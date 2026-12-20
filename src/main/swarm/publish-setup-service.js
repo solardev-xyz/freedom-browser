@@ -160,7 +160,15 @@ function ownerGoneMessage(op) {
   return op?.dispatched ? OWNER_GONE_AFTER_WRITE_MESSAGE : OWNER_GONE_MESSAGE;
 }
 const BATCH_CHANGED_MESSAGE =
-  "This storage is no longer one of your Swarm node's batches as it was, so Freedom didn't pay for it. Nothing was spent.";
+  "This storage is no longer one of your Swarm node's batches as it was, so Freedom didn't pay for it.";
+const LIST_UNREADABLE_MESSAGE =
+  "Freedom couldn't read your Swarm node's storage right before paying, so it didn't pay.";
+/** `message`, and what an earlier attempt of the same purchase may have spent, or that nothing was. */
+function withEarlierAttempt(op, message) {
+  return op?.dispatched
+    ? `${message} An earlier attempt may already have swapped xDAI for xBZZ or paid network fees: check your Swarm node wallet before buying again.`
+    : `${message} Nothing was spent.`;
+}
 const LEGACY_NODE_MESSAGE =
   "This Swarm node can't hold a purchase to the price you approve. Freedom buys storage and tops up the deposit only on Ant 0.5.80 or newer.";
 const PAYER_CHANGED_MESSAGE =
@@ -1521,7 +1529,8 @@ function createPublishSetupService({
   function spendRequest(op, record) {
     const { kind, params, quote } = op;
     let toSend = null;
-    if (quote && !quote.sufficientFunds && toBigInt(quote.xdaiToSendWei) > 0n) {
+    // A payment on its way isn't money still needed.
+    if (op.fundingTx?.status !== 'pending' && quote && !quote.sufficientFunds && toBigInt(quote.xdaiToSendWei) > 0n) {
       toSend = toBigInt(quote.xdaiToSendWei).toString();
     }
     const depth = kind === 'buy' ? params.depth : kind === 'extend' ? params.depth : null;
@@ -1662,8 +1671,9 @@ function createPublishSetupService({
     // switched or restarted during the reads below gets nothing.
     const checkedRun = nodeRun;
     const checkedUrl = typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : undefined;
+    // A payment still being tracked stays tracked: if this write goes back
+    // to a new price (a 409), its confirmation still reveals what is missing.
     clearQuoteTimer();
-    stopTxPoll();
     current.phase = 'executing';
     current.notice = null;
     current.error = null;
@@ -1704,8 +1714,16 @@ function createPublishSetupService({
       const batch = Array.isArray(listed?.data?.stamps)
         ? listed.data.stamps.find((stamp) => normalizeBatchId(stamp?.batchID) === current.params.batchId)
         : null;
-      if (!listed?.ok || !batch || batch.depth !== current.batchDepth) {
-        failOperation(current, BATCH_CHANGED_MESSAGE);
+      if (current.revoked) {
+        failOperation(current, ownerGoneMessage(current));
+        return;
+      }
+      if (!listed?.ok) {
+        failOperation(current, withEarlierAttempt(current, LIST_UNREADABLE_MESSAGE));
+        return;
+      }
+      if (!batch || batch.depth !== current.batchDepth) {
+        failOperation(current, withEarlierAttempt(current, BATCH_CHANGED_MESSAGE));
         return;
       }
     }
@@ -1724,7 +1742,9 @@ function createPublishSetupService({
       ...(checkedUrl !== undefined ? { expectUrl: checkedUrl } : {}),
     });
     if (operation !== current) return;
-    if (res?.notSent) {
+    // Stopped before it reached the node: its window closed (a remote write
+    // the transport didn't dial says `refused`), or another node answers.
+    if (res?.notSent || (res?.refused === true && current.revoked)) {
       // Stopped before it reached the node: its window closed, or another
       // node answers now than the one checked.
       spendPolicy.pause(current.id);
@@ -1744,6 +1764,16 @@ function createPublishSetupService({
     }
 
     const label = actionLabel(current.kind);
+    // A chosen amount whose one transfer landed though the write failed: Ant's
+    // own refill of the same amount, admitted first while this write waited
+    // for the node's lock, took the approved budget, and the write's own
+    // transfer was refused. The chequebook holds the amount either way: say
+    // so, instead of a failure a retry would deposit again.
+    if (current.kind === 'deposit' && current.params.amountPlur && spendPolicy.spent?.(current.id)?.depositPlur === BigInt(current.params.amountPlur)) {
+      log.warn(`[PublishSetup] ${label}: the write failed after a transfer of the chosen amount went out: ${res.message}`);
+      finishOperation(current, { deposit: true });
+      return;
+    }
     // 409 (another node transaction runs), 503 (chain init) and a funds race
     // leave nothing on chain: go back to quoting and try again.
     if (res.status === 409 || res.status === 503 || isShortOfXdai(res)) {
@@ -1879,6 +1909,9 @@ function createPublishSetupService({
     const readEpoch = current.fundingEpoch;
     const res = await fetchQuote(current);
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
+    // Started before a payment confirmed: superseded, never shown or asked
+    // about. The read the confirmation started answers instead.
+    if (readEpoch !== current.fundingEpoch) return;
 
     if (!res.ok) {
       if (antStorageApi.isStorageRouteMissing(res) && account) account.storage = 'missing';
@@ -1938,7 +1971,7 @@ function createPublishSetupService({
     // A payment still on its way, or a price read before it confirmed, asks
     // for nothing: the figure may already be paid. The next read after the
     // confirmation says what is missing.
-    if (current.fundingTx?.status === 'pending' || readEpoch !== current.fundingEpoch) {
+    if (current.fundingTx?.status === 'pending') {
       current.phase = 'quoting';
       emit();
       scheduleQuote(current);

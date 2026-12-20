@@ -1420,6 +1420,9 @@ function buildAgentOutcomeFromReceipts(activity, status, error, options = {}) {
         return false;
       }
       if (item.operation === OPERATIONS.LIST_PAGE_TOOLS) return false;
+      // Checked in the browser only by a browser operation (not a node,
+      // storage or publication read).
+      if (nonBrowserObservations.has(item.operation)) return false;
       if (item.operation === OPERATIONS.LIST_TABS || !changedPageId) return true;
       return (item.pageId || item.origin) === changedPageId;
     });

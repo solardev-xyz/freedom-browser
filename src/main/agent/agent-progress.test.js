@@ -1726,3 +1726,25 @@ describe('swarm_storage (Codex on #1565)', () => {
     expect(activityProgress('swarm_storage', { storage: { action: 'buy' } }).effect).toBe('changed');
   });
 });
+
+describe('swarm_storage in a whole turn (round 3 on #1565)', () => {
+  const { buildAgentOutcome } = require('./agent-progress');
+  test('a buy then a status check is not a result checked in the browser', () => {
+    const outcome = buildAgentOutcome(
+      [
+        { operation: 'swarm_storage', status: 'succeeded', effect: 'changed', storage: { action: 'buy', state: 'awaiting_funds' } },
+        { operation: 'swarm_storage', status: 'succeeded', effect: 'observed', storage: { action: 'status', state: 'awaiting_funds' } },
+      ],
+      'completed'
+    );
+    expect(outcome.headline).not.toBe('Result checked in the browser');
+  });
+
+  test('a status-only turn ends as an observation, not a browser change', () => {
+    const outcome = buildAgentOutcome(
+      [{ operation: 'swarm_storage', status: 'succeeded', effect: 'observed', storage: { action: 'status', state: 'none' } }],
+      'completed'
+    );
+    expect(outcome.headline).not.toMatch(/Browser actions recorded|checked in the browser/);
+  });
+});

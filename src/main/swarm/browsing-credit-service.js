@@ -516,6 +516,12 @@ function createBrowsingCreditService({
     }
     // Paying starting again asks the panel first (askToPay below), decided
     // on the same read that justifies the change.
+    // The approval is for the node asked about: the one Freedom runs, at the
+    // URL it answered from. Another node answering by the approval (an
+    // external one switched in meanwhile) gets neither the setting nor the
+    // switch.
+    const nodeUrl = () => (typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : null);
+    const askedUrl = nodeUrl();
     const askToPay = async () => {
       let answer = null;
       try {
@@ -523,8 +529,13 @@ function createBrowsingCreditService({
       } catch (err) {
         log.warn(`[BrowsingCredit] could not ask to pay peers again: ${err?.message || err}`);
       }
-      if (answer?.approved === true) return null;
-      return { ok: false, error: answer?.code === 'USER_REJECTED' ? null : 'Approve it in the approvals panel to pay peers again.' };
+      if (answer?.approved !== true) {
+        return { ok: false, error: answer?.code === 'USER_REJECTED' ? null : 'Approve it in the approvals panel to pay peers again.' };
+      }
+      if (!isManaged() || nodeUrl() !== askedUrl) {
+        return { ok: false, error: 'The Swarm node changed while you approved, so nothing was changed. Try again.' };
+      }
+      return null;
     };
     const previous = isSwapEnabled();
     const status = nodeStatus();

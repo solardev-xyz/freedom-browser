@@ -299,6 +299,24 @@ function makeService(overrides = {}) {
 }
 
 describe('createBrowsingCreditService', () => {
+  test('an approval for one node changes nothing when another node answers by then (round 3)', async () => {
+    let approve;
+    const confirmPayPeers = jest.fn(() => new Promise((resolve) => (approve = resolve)));
+    const { svc, api, deps } = makeService({ swapEnable: false, confirmPayPeers });
+    let url = 'http://127.0.0.1:1633';
+    api.currentNodeUrl = () => url;
+    const pending = svc.setSwapEnable(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(confirmPayPeers).toHaveBeenCalledTimes(1);
+    // An external node takes over while the panel asks.
+    url = 'http://external.example:1633';
+    approve({ approved: true });
+    const result = await pending;
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('changed while you approved') });
+    expect(deps.setSwapEnabled).not.toHaveBeenCalled();
+    expect(api.setSwapEnabled).not.toHaveBeenCalled();
+  });
+
   test('with nothing read yet, a fresh read that finds the node off asks before any PUT (round 2)', async () => {
     const confirmPayPeers = jest.fn(async () => ({ approved: false, code: 'USER_REJECTED' }));
     const { svc, api } = makeService({ swapEnable: true, confirmPayPeers });

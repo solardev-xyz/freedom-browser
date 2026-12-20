@@ -11,7 +11,7 @@
  *
  *   - an active operation the user approved in the approvals panel
  *     (publish-setup-service.js `open`), each component within that
- *     approval's own ceiling, counted as it is broadcast, so a retry can't
+ *     approval's own ceiling, counted when the bridge admits it (before it is routed), so a retry can't
  *     spend the same budget twice:
  *       - the swap (`BzzSwapHelper.swapXdaiForBzz`, its xDAI value) within
  *         the approved swap input, to the node wallet itself;
@@ -374,7 +374,13 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return [...operations.entries()].map(([opId, op]) => ({ opId, wallet: op.wallet, spent: { ...op.spent } }));
   }
 
-  return { open, pause, close, screen, state };
+  /** What operation `opId` has spent so far, or null. */
+  function spent(opId) {
+    const op = operations.get(opId);
+    return op ? { ...op.spent } : null;
+  }
+
+  return { open, pause, close, screen, state, spent };
 }
 
 /**

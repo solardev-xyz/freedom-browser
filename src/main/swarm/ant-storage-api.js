@@ -121,6 +121,15 @@ function nodeBackend(transport) {
   return require('./bzz-protocol').antBackend(transport);
 }
 
+function isLoopbackUrl(url) {
+  try {
+    const { hostname } = new URL(url);
+    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]' || hostname === '::1';
+  } catch {
+    return false;
+  }
+}
+
 /** The URL of the node a call would go to now, or null (a write binds to it: `expectUrl`). */
 function currentNodeUrl() {
   try {
@@ -302,7 +311,8 @@ async function antRequest(
   // closed): nothing is sent.
   if (callerSignal?.aborted) return notSent;
 
-  const signal = callerSignal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), callerSignal]) : AbortSignal.timeout(timeoutMs);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  let signal = timeout;
   let response;
   let text;
   try {
@@ -311,6 +321,14 @@ async function antRequest(
     // checked (`expectUrl`): nothing goes.
     if (!backend.url) return notSent;
     if (expectUrl !== undefined && backend.url !== expectUrl) return notSent;
+    if (callerSignal?.aborted) return notSent;
+    // The caller's stop reaches the transport only for a remote node, whose
+    // write session is prepared before it dials (the transport makes no
+    // request once it's aborted). On the loopback node the request goes at
+    // once, and a request already made is never cut off midway: the node
+    // goes on with it (a buy's swap, then its batch), and its answer is
+    // still read.
+    if (callerSignal && !isLoopbackUrl(backend.url)) signal = AbortSignal.any([timeout, callerSignal]);
     response = await backend.request({
       path: buildPath(endpoint, query),
       method,
