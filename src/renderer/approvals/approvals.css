@@ -22,12 +22,22 @@ body {
   color: var(--text);
 }
 
+/* The Ledger line and the panel share the height: the line takes what it
+   needs, the panel the rest, so the panel's action row (its Reject) always
+   stays in view. */
+body {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border-left: 1px solid var(--border);
+}
+
 .panel {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   box-sizing: border-box;
-  border-left: 1px solid var(--border);
 }
 
 .panel[hidden] {
@@ -265,6 +275,7 @@ body {
    its line, with the send's own Cancel. */
 .ledger-send {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   margin: 12px 16px 0;

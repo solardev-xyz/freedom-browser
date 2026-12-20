@@ -408,9 +408,13 @@
     root.addEventListener(
       type,
       (event) => {
-        // The Ledger line's Cancel only ever cancels: it needs no delay,
-        // as a Reject never does.
-        if (el.ledgerSendCancel && event.target === el.ledgerSendCancel && type !== 'keydown') return;
+        // The Ledger line's Cancel only ever cancels a wallet send: the
+        // prompt's input gate isn't its guard. Focus may always move to it
+        // (Tab, which activates nothing), and a pointer or Space on it acts,
+        // whether or not a prompt has armed the gate (after the document
+        // reloaded during a device wait, none has).
+        if (el.ledgerSendCancel && event.target === el.ledgerSendCancel) return;
+        if ((type === 'keydown' || type === 'keyup') && event.key === 'Tab') return;
         const admitted = gate.admit(type, {
           key: event.key,
           code: event.code,

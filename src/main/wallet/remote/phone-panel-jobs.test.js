@@ -567,6 +567,19 @@ describe('the connect answer main keeps for the add (design 0012, "One scan")', 
   });
 });
 
+describe("the core refusing to mark a job sent", () => {
+  test('ends the job at once: its panel moves on rather than stay up, blank, until the timeout', async () => {
+    const job = await coreJob(win1);
+    expect(shown(win1)).toBe(job.jobId);
+    mockPhone.sent.mockRejectedValueOnce(Object.assign(new Error('expired'), { code: 'not_found' }));
+    await expect(mockIpc.handle['phone:request-sent'](fromPanel(win1), { jobId: job.jobId })).resolves.toEqual({ allowed: false });
+    await tick();
+    expect(shown(win1)).toBeNull();
+    expect(job.state.done).toBe(true);
+    expect(job.state.error).toMatchObject({ code: 'REMOTE_UNKNOWN' });
+  });
+});
+
 describe('the sender checks', () => {
   test("a job's answer from the chrome, a page or another window's panel is ignored; its own panel's settles it", async () => {
     const job = await coreJob(win1);

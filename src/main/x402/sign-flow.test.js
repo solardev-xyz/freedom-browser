@@ -25,6 +25,11 @@ jest.mock('electron', () => ({
       return mockTabs.get(id);
     }),
   },
+  // Every tab's chrome is window 5's.
+  BrowserWindow: {
+    fromWebContents: (contents) =>
+      contents && contents.send === mockHostSend ? { id: 5, webContents: contents, isDestroyed: () => false } : null,
+  },
 }));
 
 // The identity core (cored 0.18.0: X402-1's `x402.authorize` and
@@ -44,8 +49,10 @@ jest.mock('../core/vault-backend', () => ({
 const { Wallet: MockWallet } = require('ethers');
 const mockDeviceKey = new MockWallet('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d');
 const mockOtherKey = new MockWallet('0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a');
+// The active account: the vault's (0) unless a test picks another.
+const mockActiveIndex = { value: 0 };
 jest.mock('../identity-manager', () => ({
-  getActiveWalletIndex: () => 0,
+  getActiveWalletIndex: () => mockActiveIndex.value,
   getWalletRecord: (index) =>
     ({
       100: { index, type: 'ledger', address: mockDeviceKey.address },
@@ -675,7 +682,11 @@ describe('signAndQueueRetry — device accounts', () => {
     mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
     await loadCaps();
     let endHold;
-    mockLedgerHold.wait = () => new Promise((resolve) => (endHold = resolve));
+    const heldWindows = [];
+    mockLedgerHold.wait = (windowId) => {
+      heldWindows.push(windowId);
+      return new Promise((resolve) => (endHold = resolve));
+    };
     mockDevice.sign = (_typedData, { expectedHash }) => mockDeviceKey.signingKey.sign(expectedHash).serialized;
     const realNow = Date.now;
     const start = realNow();
@@ -686,7 +697,9 @@ describe('signAndQueueRetry — device accounts', () => {
         walletIndex: 101,
       });
       await new Promise(setImmediate);
-      // Held: nothing authorized, nothing charged, no deadline running.
+      // Held, for the tab's own window: nothing authorized, nothing
+      // charged, no deadline running.
+      expect(heldWindows).toEqual([5]);
       expect(corePayments()).toEqual([]);
       expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
       // The Ledger takes 50 s; then the payment is authorized, and its 60 s
@@ -701,6 +714,73 @@ describe('signAndQueueRetry — device accounts', () => {
       Date.now = realNow;
       mockLedgerHold.wait = null;
     }
+  });
+
+  // The production caller (intercept.js) names no account: the active one
+  // pays. Pinned as the payment waits; changed after, or the page left,
+  // nothing is paid, charged or reloaded.
+  describe('a deferred auto-pay that is no longer the one to make', () => {
+    async function deferred({ resourceType = 'mainFrame' } = {}) {
+      mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
+      await loadCaps();
+      mockActiveIndex.value = 101; // a phone, active as the 402 comes
+      let endHold;
+      mockLedgerHold.wait = () => new Promise((resolve) => (endHold = resolve));
+      mockDevice.sign = (_typedData, { expectedHash }) => mockDeviceKey.signingKey.sign(expectedHash).serialized;
+      const detection = {
+        ...detectionFor(URL_, [baseAccept], { resourceType }),
+        navigationMark: intercept.navigationMark(),
+      };
+      const paying = signAndQueueRetry(7, { detection, authorizedBy: 'cap' });
+      await new Promise(setImmediate);
+      expect(corePayments()).toEqual([]);
+      return { paying, endHold: () => endHold() };
+    }
+
+    afterEach(() => {
+      mockActiveIndex.value = 0;
+      mockLedgerHold.wait = null;
+    });
+
+    test('with the same account and page after the wait, it pays from that account', async () => {
+      const { paying, endHold } = await deferred();
+      // Its own 402 page committing is no reason to drop it.
+      intercept.settlePendingPaymentsOnNavigation(7, URL_);
+      endHold();
+      await paying;
+      expect(corePayments()).toHaveLength(1);
+      expect(corePayments()[0].params.account).toBe(101);
+    });
+
+    test('the tab left the page meanwhile: nothing authorized, charged or loaded', async () => {
+      const { paying, endHold } = await deferred();
+      intercept.settlePendingPaymentsOnNavigation(7, URL_);
+      intercept.settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/');
+      endHold();
+      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      expect(corePayments()).toEqual([]);
+      expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+      expect(await consumePending(7, URL_)).toBeNull();
+      expect(mockLoadURL).not.toHaveBeenCalled();
+    });
+
+    test('another account is active after the wait: nothing paid from it, unasked', async () => {
+      const { paying, endHold } = await deferred();
+      mockActiveIndex.value = 0; // the vault, picked in another window
+      endHold();
+      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      expect(corePayments()).toEqual([]);
+      expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+      expect(mockLoadURL).not.toHaveBeenCalled();
+    });
+
+    test("a subresource's page left by any commit: nothing paid", async () => {
+      const { paying, endHold } = await deferred({ resourceType: 'xhr' });
+      intercept.settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/');
+      endHold();
+      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      expect(corePayments()).toEqual([]);
+    });
   });
 
   test("a vault account's auto-pay doesn't wait for a Ledger: it signs nothing on a device", async () => {

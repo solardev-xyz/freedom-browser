@@ -358,6 +358,26 @@ test('the approvals document: its surface, sender checks, rendering and input ru
     h: size[1],
   });
 
+  // Covered by the phone panel and uncovered (phone-panel.js
+  // `onCoverChange`): the prompt was out of sight, so the delay starts
+  // again, in main and in the document, which reports anew after its two
+  // frames.
+  after = await reportCount(electronApp, windowId);
+  await ask(electronApp, guest, 'covered', view('covered'));
+  const covered = (await nextReport(electronApp, windowId, after)).handle;
+  await sleep(PAST_DELAY_MS);
+  after = await reportCount(electronApp, windowId);
+  await electronApp.evaluate(({ BrowserWindow }, args) => {
+    const { getPhonePanels } = process.mainModule.require(`${args.root}/src/main/wallet/remote/phone-panel`);
+    const panels = getPhonePanels();
+    const record = panels.panelFor(BrowserWindow.fromId(args.id));
+    panels.setShown(record, 'a-phone-job');
+    panels.setShown(record, null);
+  }, { root: repoRoot, id: windowId });
+  expect(await clickTooSoon(electronApp, docPage, windowId, after)).toBe(covered);
+  await docPage.click('#approve');
+  await expect.poll(() => outcome(electronApp, guest, 'covered')).toEqual({ ok: 'approved:covered' });
+
   // Main's own refusal: an approval sent straight from the document sooner
   // than 500 ms after its report is refused; after it, it counts.
   after = await reportCount(electronApp, windowId);
@@ -501,6 +521,7 @@ test('the approvals document: its surface, sender checks, rendering and input ru
     ['three', true],
     ['four', true],
     ['five', true],
+    ['covered', true],
     ['six', true],
     ['small', true],
     ['tiny', false],

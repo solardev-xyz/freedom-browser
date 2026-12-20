@@ -686,12 +686,14 @@ describe('requestPhoneJob', () => {
       expect(mockPhone.sent).toHaveBeenCalledWith({ job: jobId, sender: 7 });
     });
 
-    test('a core refusal of the mark is not allowed', async () => {
+    test('a core refusal of the mark is not allowed, and the job ends at once rather than at the timeout', async () => {
       opens(SEND_REQUEST);
-      requestPhoneJob(PAYMENT);
+      const job = requestPhoneJob(PAYMENT);
+      const ended = expect(job).rejects.toMatchObject({ code: 'REMOTE_UNKNOWN', requestDelivered: false });
       await relayed();
       mockPhone.sent.mockRejectedValue(refusal('not_authorized', 'expired'));
       await expect(requestSent(7, jobId)).resolves.toEqual({ allowed: false });
+      await ended;
     });
 
     test('another webContents is refused by main, and the core is never asked', async () => {

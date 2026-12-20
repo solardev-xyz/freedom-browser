@@ -350,10 +350,11 @@ function sendSummary(tx) {
 
 /**
  * Main's own Cancel of a Ledger send when the chrome that owns it reloads
- * or goes: its send screen, the only place its Cancel and its outcome
- * show, has gone with it, so the device is let go rather than left signing
- * a payment no screen follows. Before the commit only, as any Cancel.
- * Returns the listeners' removal.
+ * or goes: its send screen, where its outcome shows (and its Cancel, which
+ * otherwise only a line over that screen carries), has gone with it, so
+ * the device is let go rather than left signing a payment no screen
+ * follows. Before the commit only, as any Cancel. Returns the listeners'
+ * removal.
  */
 function cancelWithChrome(contents, cancel) {
   if (!contents || typeof contents.on !== 'function') return () => {};

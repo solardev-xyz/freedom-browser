@@ -345,9 +345,37 @@ function expirePendingPayment(entry) {
  * attaches it. A navigation that fails, or stays within the page, commits
  * no new document and settles nothing.
  */
+// The main-frame documents each tab committed, newest last (a few each):
+// `{ seq, url }`, so a payment that waited (a device's auto-pay behind a
+// Ledger send, sign-flow.js) can tell whether its page was left meanwhile.
+const commits = new Map(); // webContentsId -> [{ seq, url }]
+let lastCommitSeq = 0;
+const KEPT_COMMITS = 8;
+
+/** The newest main-frame commit's number so far (0 for none): a payment's mark. */
+function navigationMark() {
+  return lastCommitSeq;
+}
+
+/**
+ * Whether tab `webContentsId` left the page of `detection` after `mark`
+ * (`navigationMark()` when the payment was detected): a main-frame commit
+ * since, to any URL but the paywalled page's own (whose 402 page, or paid
+ * retry, commits by design). A subresource's page is left by any commit.
+ */
+function navigatedAwaySince(webContentsId, detection, mark) {
+  if (!Number.isInteger(mark)) return false;
+  const own = detection?.resourceType === 'mainFrame' && typeof detection.url === 'string' ? withoutFragment(detection.url) : null;
+  return (commits.get(webContentsId) || []).some((commit) => commit.seq > mark && commit.url !== own);
+}
+
 function settlePendingPaymentsOnNavigation(webContentsId, url) {
-  if (pendingPayments.size === 0) return;
   const target = withoutFragment(url);
+  lastCommitSeq += 1;
+  const kept = commits.get(webContentsId) || [];
+  kept.push({ seq: lastCommitSeq, url: target });
+  commits.set(webContentsId, kept.slice(-KEPT_COMMITS));
+  if (pendingPayments.size === 0) return;
   const prefix = `${webContentsId}|`;
   for (const [key, bucket] of [...pendingPayments]) {
     if (!key.startsWith(prefix)) continue;
@@ -844,6 +872,7 @@ function notifyApprovalCardsCancelled(webContentsId, error) {
 }
 
 function cleanupWebContents(webContentsId) {
+  commits.delete(webContentsId);
   notifyApprovalCardsCancelled(webContentsId, 'The tab that requested this payment was closed.');
   detectedPayments.delete(webContentsId);
   pendingUnlockResume.delete(webContentsId);
@@ -1023,6 +1052,11 @@ const hostWindows = new Map();
  * The id is remembered, so a window that has closed since is still the one
  * named, and its job fails rather than going to another window.
  */
+// A device's auto-pay that waited and is no longer the user's to make: its
+// tab left the page, or the account it was for is no longer the active one
+// (sign-flow.js `waitOutLedgerSend`). Nothing is paid or reloaded.
+const STALE_AUTO_PAY = 'X402_STALE_AUTO_PAY';
+
 function hostWindowIdOf(webviewWebContentsId) {
   const live = resolveHost(webviewWebContentsId);
   const windowId = live ? chromeWindowIdOf(live) : null;
@@ -1263,6 +1297,9 @@ async function detectPaymentRequiredHandler(details) {
       requirements,
       resourceType: details.resourceType,
       requestShape,
+      // Where the tab's navigations stood: a payment that waits learns
+      // whether its page was left meanwhile (`navigatedAwaySince`).
+      navigationMark: navigationMark(),
     };
 
     let overCap = false;
@@ -1327,6 +1364,12 @@ async function detectPaymentRequiredHandler(details) {
         // Lazy require to dodge the intercept ↔ sign-flow circular dep.
         const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError } = require('./sign-flow');
         signAndQueueRetry(id, { detection, authorizedBy: AUTHORIZED_BY.CAP }).catch((err) => {
+          // The tab has left this page (or the payer changed) while the
+          // payment waited: nothing was paid, and nothing reloads it.
+          if (err?.code === STALE_AUTO_PAY || navigatedAwaySince(id, detection, detection.navigationMark)) {
+            log.info(`[x402:auto-pay] not paid: ${err?.message || 'the tab left the page'} (${sanitizeUrlForLog(url)})`);
+            return;
+          }
           // The tab left the user's custody before the signature could be
           // stashed (#1044): nothing went out and the charge is back. The
           // card asks for this very charge: loading the page again could
@@ -1755,6 +1798,9 @@ module.exports = {
   parsePaymentRequiredHeader,
   setPendingPayment,
   settlePendingPaymentsOnNavigation,
+  navigationMark,
+  navigatedAwaySince,
+  STALE_AUTO_PAY,
   getDetectedPayment,
   clearDetectedPayment,
   clearAllPendingPayments,

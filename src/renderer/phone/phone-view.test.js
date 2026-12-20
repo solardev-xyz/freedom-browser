@@ -5,7 +5,17 @@ const { createDocument, createElement } = require('../../../test/helpers/fake-do
 // drew (`phone:qr`). A payment the phone holds can't be asked for again with a
 // new code (design 0005, "Retrying an intent"), nor recalled from here.
 
-const IDS = ['phone-panel', 'phone-request-label', 'phone-qr-image', 'phone-status-text', 'phone-new-code', 'phone-cancel'];
+const IDS = [
+  'phone-panel',
+  'phone-request-label',
+  'phone-qr-image',
+  'phone-status-text',
+  'phone-new-code',
+  'phone-cancel',
+  'phone-ledger-send',
+  'phone-ledger-send-text',
+  'phone-ledger-send-cancel',
+];
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -20,6 +30,7 @@ async function load({ qr } = {}) {
     ])
   );
   elements['phone-panel'].hidden = true;
+  elements['phone-ledger-send'].hidden = true;
   const doc = createDocument({ elementsById: elements });
   let emit;
   const broker = {
@@ -30,10 +41,15 @@ async function load({ qr } = {}) {
     cancelJob: jest.fn(),
   };
   let show;
+  let ledgerSend = () => {};
   const host = {
     onShow: jest.fn((listener) => {
       show = listener;
     }),
+    onLedgerSend: jest.fn((listener) => {
+      ledgerSend = listener;
+    }),
+    ledgerCancel: jest.fn(async () => ({ ok: true })),
     qr: jest.fn(
       qr ||
         (async (jobId, uri) => ({ dataUrl: `data:image/png;base64,${jobId}`, bridgeUrl: `https://bridge.example/#${uri}` }))
@@ -46,7 +62,17 @@ async function load({ qr } = {}) {
   };
   const qrFor = (jobId, method, attempt = 1) =>
     emit({ jobId, kind: 'signing', phase: 'qr', method, uri: `openlv://${jobId}@${attempt}`, attempt });
-  return { elements, broker, host, view, job, qrFor, emit: (event) => emit({ kind: 'signing', ...event }), show: (jobId) => show({ jobId, theme: 'system' }) };
+  return {
+    elements,
+    broker,
+    host,
+    view,
+    job,
+    qrFor,
+    emit: (event) => emit({ kind: 'signing', ...event }),
+    show: (jobId) => show({ jobId, theme: 'system' }),
+    ledgerSend: (summary) => ledgerSend({ summary }),
+  };
 }
 
 const hidden = (element) => element.classList.contains('hidden');
@@ -194,5 +220,29 @@ describe('the phone panel view', () => {
     job('job-x', method, context, context === 'connect' ? 'connect' : 'signing');
     show('job-x');
     expect(elements['phone-request-label'].textContent).toContain(text);
+  });
+
+  test("a wallet send's Ledger line stays, and its Cancel works, after the phone's job is done and its view goes", async () => {
+    const { elements, emit, job, qrFor, show, ledgerSend, host, broker } = await load();
+    job('job-a', 'eth_sendTransaction');
+    qrFor('job-a', 'eth_sendTransaction');
+    await flush();
+    show('job-a');
+    ledgerSend('Send 0.01 xDAI');
+    expect(elements['phone-ledger-send'].hidden).toBe(false);
+    expect(elements['phone-ledger-send-text'].textContent).toBe('Your Ledger is waiting for: Send 0.01 xDAI');
+    // The phone sent the transaction: its job is done here while main still
+    // waits for the core's answer (`phone.result`) and keeps the panel up.
+    emit({ jobId: 'job-a', phase: 'done', method: 'eth_sendTransaction' });
+    expect(elements['phone-panel'].hidden).toBe(true);
+    expect(elements['phone-ledger-send'].hidden).toBe(false);
+    elements['phone-ledger-send-cancel'].dispatch('click');
+    await flush();
+    expect(host.ledgerCancel).toHaveBeenCalledTimes(1);
+    // The wallet send's Cancel is its own: the phone's job is untouched.
+    expect(broker.cancelJob).not.toHaveBeenCalled();
+    ledgerSend(null);
+    expect(elements['phone-ledger-send'].hidden).toBe(true);
+    expect(elements['phone-ledger-send-text'].textContent).toBe('');
   });
 });

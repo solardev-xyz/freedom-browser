@@ -607,6 +607,26 @@ describe('detectPaymentRequiredHandler', () => {
     });
   });
 
+  test("auto-pay: the cap no longer covers it, but the tab left the page meanwhile: nothing reloads the old page", async () => {
+    await coverWithCap();
+    const { webContents } = require('electron');
+    const loadURL = jest.fn().mockResolvedValue();
+    let refuse;
+    mockSignAndQueueRetry.mockReset().mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)));
+    detectPaymentRequiredHandler(detail({ id: 4243, resourceType: 'mainFrame' }));
+    webContents.fromId.mockImplementation(() => ({ hostWebContents: { send: mockHostSend }, loadURL }));
+    for (let i = 0; i < 10 && typeof refuse !== 'function'; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(mockSignAndQueueRetry.mock.calls.length).toBe(1);
+    expect(typeof refuse).toBe('function');
+    // The 402 page commits, then the user goes elsewhere in that tab.
+    settlePendingPaymentsOnNavigation(7, 'https://api.example/article');
+    settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/');
+    refuse(Object.assign(new Error('cap no longer covers it'), { code: 'X402_CAP_NOT_COVERED' }));
+    await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+    expect(loadURL).not.toHaveBeenCalled();
+    webContents.fromId.mockImplementation(() => ({ hostWebContents: { send: mockHostSend } }));
+  });
+
   test('consumePendingUnlockResume returns null past the TTL', async () => {
     // mainFrame keeps the legacy resume-token path (setImmediate dispatch
     // loses the detector closure, so the snapshot is stashed for the IPC
