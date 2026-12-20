@@ -1564,7 +1564,12 @@ async function startAnt() {
    */
   let bridge;
   try {
-    bridge = await startAntChainBridge({ allowBroadcast: true });
+    // Every node-wallet transaction passes main's policy: only what the user
+    // approved in the approvals panel goes out (swarm/node-spend-policy.js).
+    bridge = await startAntChainBridge({
+      allowBroadcast: true,
+      screenBroadcast: (transaction) => require('./swarm/node-spend-policy').getNodeSpendPolicy().screen(transaction),
+    });
     if (generation !== startGeneration) {
       dropHandoff();
       await bridge.close();

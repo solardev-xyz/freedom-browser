@@ -252,6 +252,10 @@ function receiptFailureIsPermanent(error) {
 // is generated per start, passed only to our child, and never persisted.
 async function startAntChainBridge({
   allowBroadcast = false,
+  // Whether a signed transaction may go out (node-spend-policy.js `screen`):
+  // `{ ok: true }`, or `{ ok: false, message }` and nothing is sent. With
+  // broadcasts allowed and no screen, none goes out.
+  screenBroadcast = null,
   router = require('../networks/chain-data'),
   log = require('../logger'),
   timeoutMs = 120000,
@@ -405,14 +409,29 @@ async function startAntChainBridge({
         return;
       }
       if (method === 'eth_sendRawTransaction') {
+        let transaction;
         try {
           if (request.params.length !== 1 || typeof request.params[0] !== 'string')
             throw new Error();
-          const transaction = Transaction.from(request.params[0]);
+          transaction = Transaction.from(request.params[0]);
           if (!transaction.isSigned() || transaction.chainId !== BigInt(CHAIN_ID))
             throw new Error();
         } catch {
           fail(-32602, 'Expected a signed Gnosis transaction');
+          return;
+        }
+        // Only what the user approved spends the node wallet: refused here,
+        // it is never sent, and Ant reports the refusal as an RPC error.
+        let verdict;
+        try {
+          verdict = screenBroadcast ? await screenBroadcast(transaction) : null;
+        } catch {
+          verdict = null;
+        }
+        if (verdict?.ok !== true) {
+          const reason = typeof verdict?.message === 'string' ? verdict.message : 'Not approved';
+          log.warn(`[Ant chain] eth_sendRawTransaction refused: ${reason}`);
+          fail(-32003, `Freedom refused the transaction: ${reason}`);
           return;
         }
       }

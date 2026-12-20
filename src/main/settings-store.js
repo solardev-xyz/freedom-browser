@@ -62,6 +62,12 @@ const DEFAULT_SETTINGS = {
   // tier. On by default, as in bee and Ant; the wallet sidebar's Nodes tab
   // switches it ("Pay peers from the chequebook") and restarts the node.
   antSwapEnable: true,
+  // How much xBZZ the bundled node may move into its chequebook on its own
+  // (Ant's background refill), `{ capPlur, windowSeconds }`, or null for
+  // none: the chain bridge refuses a refill past it (swarm/refill-cap.js,
+  // swarm/node-spend-policy.js). Set or raised only through the approvals
+  // panel.
+  antRefillCap: null,
   // The Swarm node's disk cache size in bytes (#579), one of the sizes in
   // swarm/ant-cache.js. Null until chosen: the node's first start saves the
   // default, or 10 GB for a profile whose node already has a cache from

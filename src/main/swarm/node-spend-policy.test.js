@@ -1,0 +1,220 @@
+// What the bundled Ant may broadcast from its node wallet (node-spend-policy.js):
+// real signed transactions with the calldata Ant v0.5.81 builds (ant-chain
+// tx.rs), screened against the user's approvals.
+
+const { Wallet, Interface } = require('ethers');
+const { CONTRACTS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy } = require('./node-spend-policy');
+
+const node = Wallet.createRandom();
+const other = Wallet.createRandom();
+const CHEQUEBOOK = '0x' + 'c0'.repeat(20);
+const BATCH = 'ab'.repeat(32);
+const GWEI = 1_000_000_000n;
+
+const erc20 = new Interface(['function approve(address,uint256)', 'function transfer(address,uint256)']);
+const postage = new Interface([
+  'function createBatch(address,uint256,uint8,uint8,bytes32,bool)',
+  'function topUp(bytes32,uint256)',
+  'function increaseDepth(bytes32,uint8)',
+]);
+const helper = new Interface(['function swapXdaiForBzz(address,uint256)']);
+const book = new Interface(['function cashChequeBeneficiary(address,uint256,bytes)', 'function withdraw(uint256)']);
+const factory = new Interface(['function deploySimpleSwap(address,uint256,bytes32)']);
+
+let nonce = 0;
+async function signed({ to, data = '0x', value = 0n, gasLimit = 100_000n, gasPrice = 2n * GWEI, from = node }) {
+  const { Transaction } = require('ethers');
+  const raw = await from.signTransaction({ to, data, value, gasLimit, gasPrice, nonce: nonce++, chainId: 100 });
+  return Transaction.from(raw);
+}
+
+const tx = {
+  swap: (xdaiWei, recipient = node.address) =>
+    signed({ to: CONTRACTS.SWAP_HELPER, data: helper.encodeFunctionData('swapXdaiForBzz', [recipient, 1n]), value: xdaiWei, gasLimit: 400_000n }),
+  approve: (plur, spender = CONTRACTS.POSTAGE) => signed({ to: CONTRACTS.BZZ, data: erc20.encodeFunctionData('approve', [spender, plur]) }),
+  transfer: (plur, to = CHEQUEBOOK) => signed({ to: CONTRACTS.BZZ, data: erc20.encodeFunctionData('transfer', [to, plur]) }),
+  createBatch: ({ owner = node.address, perChunk = 1000n, depth = 20, immutable = true } = {}) =>
+    signed({
+      to: CONTRACTS.POSTAGE,
+      data: postage.encodeFunctionData('createBatch', [owner, perChunk, depth, 16, `0x${'11'.repeat(32)}`, immutable]),
+      gasLimit: 1_000_000n,
+    }),
+  topUp: (perChunk, batch = BATCH) => signed({ to: CONTRACTS.POSTAGE, data: postage.encodeFunctionData('topUp', [`0x${batch}`, perChunk]), gasLimit: 1_000_000n }),
+  increaseDepth: (depth, batch = BATCH) =>
+    signed({ to: CONTRACTS.POSTAGE, data: postage.encodeFunctionData('increaseDepth', [`0x${batch}`, depth]), gasLimit: 1_000_000n }),
+  cash: () => signed({ to: CHEQUEBOOK, data: book.encodeFunctionData('cashChequeBeneficiary', [node.address, 5n, '0x' + '00'.repeat(65)]), gasLimit: 200_000n }),
+  withdraw: () => signed({ to: CHEQUEBOOK, data: book.encodeFunctionData('withdraw', [5n]), gasLimit: 150_000n }),
+  deployBook: () =>
+    signed({ to: CONTRACTS.CHEQUEBOOK_FACTORY, data: factory.encodeFunctionData('deploySimpleSwap', [node.address, 86400n, `0x${'22'.repeat(32)}`]), gasLimit: 1_500_000n }),
+};
+
+const buyBudget = (overrides = {}) => ({
+  wallet: node.address,
+  swapXdaiWei: 400n * 10n ** 15n,
+  gasWei: 15n * 10n ** 15n,
+  storagePlur: 1000n * 2n ** 20n,
+  depositPlur: 10n ** 13n,
+  chequebook: CHEQUEBOOK,
+  batch: { action: 'buy', depth: 20, newDepth: null, perChunk: 1000n, batchId: null, immutable: true },
+  ...overrides,
+});
+
+const ok = { ok: true };
+const refused = (message) => ({ ok: false, message: expect.stringContaining(message) });
+
+describe('with no approved operation', () => {
+  test('nothing that spends goes out: no swap, no allowance, no batch, no refill without a cap, no other contract', async () => {
+    const policy = createNodeSpendPolicy();
+    expect(await policy.screen(await tx.swap(10n ** 15n))).toEqual(refused('No purchase was approved'));
+    expect(await policy.screen(await tx.approve(1000n))).toEqual(refused('No purchase was approved'));
+    expect(await policy.screen(await tx.createBatch())).toEqual(refused('No purchase was approved'));
+    expect(await policy.screen(await tx.topUp(1000n))).toEqual(refused('No purchase was approved'));
+    expect(await policy.screen(await tx.transfer(10n ** 13n))).toEqual(refused('No refill was approved'));
+    // Plain xDAI to anyone, or a call to a contract Ant doesn't use.
+    expect(await policy.screen(await signed({ to: other.address, value: 1n }))).toEqual(refused('does not recognise'));
+    expect(await policy.screen(await signed({ to: other.address, data: '0xdeadbeef' }))).toEqual(refused('does not recognise'));
+  });
+
+  test('what moves no value goes out, its fee bounded: cashing a cheque, a withdrawal, a chequebook deploy', async () => {
+    const policy = createNodeSpendPolicy();
+    expect(await policy.screen(await tx.cash())).toEqual(ok);
+    expect(await policy.screen(await tx.withdraw())).toEqual(ok);
+    expect(await policy.screen(await tx.deployBook())).toEqual(ok);
+    const costly = await signed({
+      to: CONTRACTS.CHEQUEBOOK_FACTORY,
+      data: factory.encodeFunctionData('deploySimpleSwap', [node.address, 86400n, `0x${'22'.repeat(32)}`]),
+      gasLimit: 1_500_000n,
+      gasPrice: MAX_FREE_FEE_WEI / 1_500_000n + 1n,
+    });
+    expect(await policy.screen(costly)).toEqual(refused('fee is too high'));
+  });
+});
+
+describe("Ant's own chequebook refill: the standing cap (finding 2)", () => {
+  const WEEK = 7 * 24 * 3600;
+  test('within the cap and to a factory chequebook: sent; beyond it, without one, or elsewhere: refused', async () => {
+    let at = 0;
+    const deployed = new Set([CHEQUEBOOK]);
+    let cap = null;
+    const policy = createNodeSpendPolicy({
+      getRefillCap: () => cap,
+      ethCall: async ({ data }) => (deployed.has(`0x${data.slice(-40)}`) ? `0x${'0'.repeat(63)}1` : `0x${'0'.repeat(64)}`),
+      now: () => at,
+    });
+    expect(await policy.screen(await tx.transfer(10n ** 13n))).toEqual(refused('No refill was approved'));
+    cap = { capPlur: 2n * 10n ** 13n, windowSeconds: WEEK };
+    expect(await policy.screen(await tx.transfer(10n ** 13n))).toEqual(ok);
+    expect(await policy.screen(await tx.transfer(10n ** 13n))).toEqual(ok);
+    // The week's cap is spent.
+    expect(await policy.screen(await tx.transfer(1n))).toEqual(refused('refill cap'));
+    // Somewhere other than a chequebook the factory deployed.
+    at += WEEK * 1000 + 1;
+    expect(await policy.screen(await tx.transfer(10n ** 13n, other.address))).toEqual(refused('goes somewhere else'));
+    // A new week.
+    expect(await policy.screen(await tx.transfer(2n * 10n ** 13n))).toEqual(ok);
+    expect(await policy.screen(await tx.transfer(2n * 10n ** 13n + 1n))).toEqual(refused('refill cap'));
+  });
+});
+
+describe('an approved buy: each component within its own ceiling', () => {
+  test("the swap, the allowance, the batch and the deposit, as approved, go out; the operation closed, nothing more", async () => {
+    const policy = createNodeSpendPolicy();
+    policy.open(7, buyBudget());
+    expect(await policy.screen(await tx.swap(400n * 10n ** 15n))).toEqual(ok);
+    expect(await policy.screen(await tx.approve(1000n * 2n ** 20n))).toEqual(ok);
+    expect(await policy.screen(await tx.createBatch())).toEqual(ok);
+    expect(await policy.screen(await tx.transfer(10n ** 13n))).toEqual(ok);
+    expect(policy.state()[0].spent).toEqual({
+      swapXdaiWei: 400n * 10n ** 15n,
+      gasWei: (400_000n + 100_000n + 1_000_000n + 100_000n) * 2n * GWEI,
+      storagePlur: 1000n * 2n ** 20n,
+      depositPlur: 10n ** 13n,
+    });
+    policy.close(7);
+    expect(await policy.screen(await tx.createBatch())).toEqual(refused('No purchase was approved'));
+  });
+
+  test('a retry finds the swap budget spent: the same swap again is refused (finding 7)', async () => {
+    const policy = createNodeSpendPolicy();
+    policy.open(7, buyBudget());
+    expect(await policy.screen(await tx.swap(300n * 10n ** 15n))).toEqual(ok);
+    expect(await policy.screen(await tx.swap(300n * 10n ** 15n))).toEqual(refused('swap is above'));
+    // Re-opened at a new approval, the spent part carries over.
+    policy.open(7, buyBudget());
+    expect(await policy.screen(await tx.swap(200n * 10n ** 15n))).toEqual(refused('swap is above'));
+    expect(await policy.screen(await tx.swap(100n * 10n ** 15n))).toEqual(ok);
+  });
+
+  test("each component apart: a deposit can't spend the storage's xBZZ, nor a batch the deposit's (finding 5)", async () => {
+    const policy = createNodeSpendPolicy();
+    policy.open(7, buyBudget({ storagePlur: 1000n * 2n ** 20n, depositPlur: 0n }));
+    expect(await policy.screen(await tx.transfer(1n))).toEqual(refused('deposit is above'));
+    expect(await policy.screen(await tx.approve(1000n * 2n ** 20n + 1n))).toEqual(refused('storage payment is above'));
+    // A deeper batch, a higher per-chunk balance, another owner, mutable: not the one approved.
+    expect(await policy.screen(await tx.createBatch({ depth: 21 }))).toEqual(refused('Not the storage'));
+    expect(await policy.screen(await tx.createBatch({ perChunk: 1001n }))).toEqual(refused('price is above'));
+    expect(await policy.screen(await tx.createBatch({ owner: other.address }))).toEqual(refused('someone else'));
+    expect(await policy.screen(await tx.createBatch({ immutable: false }))).toEqual(refused('Not the storage'));
+    // An allowance to anyone but the PostageStamp; a swap paying someone else.
+    expect(await policy.screen(await tx.approve(1n, other.address))).toEqual(refused('another contract'));
+    expect(await policy.screen(await tx.swap(1n, other.address))).toEqual(refused('pays someone else'));
+    // A deposit to another address than the approved chequebook.
+    policy.open(8, buyBudget({ wallet: other.address }));
+    expect(policy.state()).toHaveLength(2);
+  });
+
+  test('the network fees count against the approved reserve', async () => {
+    const policy = createNodeSpendPolicy();
+    policy.open(7, buyBudget({ gasWei: 1_000_000n * 2n * GWEI }));
+    expect(await policy.screen(await tx.createBatch())).toEqual(ok);
+    expect(await policy.screen(await tx.approve(1n))).toEqual(refused('network fee is above'));
+  });
+
+  test("another wallet's transaction isn't the operation's", async () => {
+    const policy = createNodeSpendPolicy();
+    policy.open(7, buyBudget());
+    const theirs = await signed({ from: other, to: CONTRACTS.SWAP_HELPER, data: helper.encodeFunctionData('swapXdaiForBzz', [other.address, 1n]), value: 1n });
+    expect(await policy.screen(theirs)).toEqual(refused('No purchase was approved'));
+  });
+});
+
+describe('an approved extension: the batch, its depth and the resize', () => {
+  const extend = (overrides = {}) =>
+    buyBudget({
+      depositPlur: 0n,
+      storagePlur: 500n * 2n ** 20n,
+      batch: { action: 'extend', depth: 20, newDepth: 21, perChunk: 500n, batchId: BATCH, immutable: null },
+      ...overrides,
+    });
+
+  test('a top-up of the approved batch at its depth, then the resize to the approved depth', async () => {
+    const policy = createNodeSpendPolicy();
+    policy.open(9, extend());
+    expect(await policy.screen(await tx.topUp(500n))).toEqual(ok);
+    expect(await policy.screen(await tx.increaseDepth(21))).toEqual(ok);
+  });
+
+  test('another batch, a higher per-chunk balance, another depth, or a second top-up: refused', async () => {
+    const policy = createNodeSpendPolicy();
+    policy.open(9, extend());
+    expect(await policy.screen(await tx.topUp(500n, 'cd'.repeat(32)))).toEqual(refused('Not the storage'));
+    expect(await policy.screen(await tx.topUp(501n))).toEqual(refused('price is above'));
+    expect(await policy.screen(await tx.increaseDepth(22))).toEqual(refused('Not the resize'));
+    expect(await policy.screen(await tx.createBatch())).toEqual(refused('No storage purchase was approved'));
+    expect(await policy.screen(await tx.topUp(500n))).toEqual(ok);
+    expect(await policy.screen(await tx.topUp(1n))).toEqual(refused('storage payment is above'));
+  });
+});
+
+describe('the decoder', () => {
+  test("reads Ant's calls and nothing else as what they are", async () => {
+    expect(classify(await tx.swap(5n))).toMatchObject({ kind: 'swap', xdaiWei: 5n, recipient: node.address.toLowerCase() });
+    expect(classify(await tx.createBatch())).toMatchObject({ kind: 'create-batch', depth: 20, perChunk: 1000n, immutable: true });
+    expect(classify(await tx.increaseDepth(22))).toMatchObject({ kind: 'increase-depth', batchId: BATCH, depth: 22 });
+    // An xDAI value on anything but the swap is not something Ant sends.
+    expect(classify(await signed({ to: CONTRACTS.BZZ, data: erc20.encodeFunctionData('transfer', [CHEQUEBOOK, 1n]), value: 1n }))).toEqual({
+      kind: 'unknown',
+    });
+    expect(classify(await signed({ to: CONTRACTS.POSTAGE, data: '0x12345678' }))).toEqual({ kind: 'unknown' });
+  });
+});
