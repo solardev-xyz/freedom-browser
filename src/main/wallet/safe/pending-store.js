@@ -303,6 +303,26 @@ function refreshPending(safeIndex) {
   return inTurn(() => readAgain(safeIndex, current() ? loadedFrom : processMark()));
 }
 
+/**
+ * The Safe's entry as the core answers it now, or null for none: an
+ * authoritative read, for a step that must not take an unreadable store
+ * for an empty one (an account's removal, identity-manager.js). Unlike
+ * `refreshPending`, it rejects when the core can't answer, whether or not
+ * main's copy ever loaded, and leaves the copy as it was then.
+ */
+function readPending(safeIndex) {
+  return inTurn(async () => {
+    const entry = await vault().safePending.get(safeIndex, current() ? loadedFrom : processMark());
+    if (entry) {
+      cache.set(safeIndex, entry);
+      confirmed.set(safeIndex, JSON.stringify(entry));
+    } else {
+      drop(safeIndex);
+    }
+    return entry || null;
+  });
+}
+
 /** Tests: an empty copy, attached to no core, with nothing in turn. */
 function _reset() {
   cache.clear();
@@ -330,5 +350,6 @@ module.exports = {
   listPendingIndexes,
   forgetPending,
   refreshPending,
+  readPending,
   _reset,
 };

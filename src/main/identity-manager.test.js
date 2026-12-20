@@ -1934,6 +1934,40 @@ describe('identity-manager safe accounts', () => {
     expect(readVaultMeta().derivedWallets.map((w) => w.index)).not.toContain(safe.index);
   });
 
+  // Codex round 3 on #1563: an unreadable pending store is no empty one.
+  // The removal reads the core's store now and refuses unless it answers:
+  // a copy that never loaded still finds the entry, and a read that fails
+  // refuses, with nothing removed.
+  test('the pending store read now: found though main\'s copy never loaded, and a failed read refuses, nothing removed', async () => {
+    await seedOwners();
+    const safe = await addSafe();
+    const { vaultBackend } = require('./core/vault-backend');
+    const remove = jest.spyOn(vaultBackend.accounts, 'remove');
+    // The entry written, main's copy not loaded (as after a load that failed).
+    await seedPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
+    const pendingStore = require('./wallet/safe/pending-store');
+    pendingStore._reset();
+    expect(pendingStore.getPending(safe.index)).toBeNull();
+    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
+      code: 'SAFE_PENDING_WORK',
+      message: 'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.',
+    });
+    // The store can't be read at all: refused as unknown, nothing removed.
+    vaultBackend.pendingSim.fail = async () => {
+      throw new Error('the store could not be read');
+    };
+    clearPending();
+    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
+      code: 'SAFE_PENDING_WORK',
+      message: "Freedom couldn't check this account's waiting multi-owner transactions, so nothing was removed. Try again.",
+    });
+    expect(remove).not.toHaveBeenCalled();
+    // Readable and empty: removed.
+    vaultBackend.pendingSim.fail = null;
+    await identityManager.deleteDerivedWallet(safe.index);
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
   // SAFE-3's PR 6: main's approval record of a Safe's SafeTx (in memory, by
   // wallet index) goes with the Safe, and with a removal that failed after
   // the core's cleanup.

@@ -1708,11 +1708,14 @@ const PENDING_SAFE_TX_TEXT =
   'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.';
 const PENDING_SAFE_MESSAGE_TEXT =
   'This account has a multi-owner signature request waiting. Finish or reject it first.';
+const PENDING_SAFE_UNKNOWN_TEXT =
+  "Freedom couldn't check this account's waiting multi-owner transactions, so nothing was removed. Try again.";
 
 /**
  * Why account `index` can't be removed now, or null: the account, or a Safe
  * it is or owns, has work parked in main or the core, a half-signed SafeTx
- * (the core's pending store, read again) or a SafeMessage session
+ * (the core's pending store, read authoritatively: a store it can't read is
+ * refused too, never taken as empty) or a SafeMessage session
  * (core-messages.js).
  * Removing it would discard that work, which only its own board may do.
  */
@@ -1729,9 +1732,15 @@ async function pendingSafeWork(index) {
   const pendingStore = require('./wallet/safe/pending-store');
   for (const safeIndex of safes) {
     if (require('./wallet/safe/core-messages').getSession(safeIndex)) return PENDING_SAFE_MESSAGE_TEXT;
-    // Read again from the core's pending store, the one the removal clears.
-    await pendingStore.refreshPending(safeIndex);
-    if (pendingStore.getPending(safeIndex)) return PENDING_SAFE_TX_TEXT;
+    // The core's pending store, the one the removal clears, read now: an
+    // answer it can't give is no answer, and the removal waits for one.
+    let entry;
+    try {
+      entry = await pendingStore.readPending(safeIndex);
+    } catch {
+      return PENDING_SAFE_UNKNOWN_TEXT;
+    }
+    if (entry) return PENDING_SAFE_TX_TEXT;
   }
   return null;
 }
