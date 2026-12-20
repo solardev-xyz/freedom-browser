@@ -2,14 +2,13 @@
  * A wallet-sidebar screen that must stay in view and in reach while main's
  * panel shows something else (freedom-core design 0011, APS-2).
  *
- * The panel covers the open sidebar (approvals-space.js). Two screens can't
- * be covered: a Ledger send that has been approved and now waits on the
- * device, whose Cancel is the only way to call the device's request back
- * (send.js), and a storage purchase the panel is asking about, whose Cancel
- * withdraws it even when another prompt is in front (publish-setup.js). Any
- * other prompt the panel shows meanwhile answers only itself, so it shows
- * beside the sidebar instead. The screen that needs this says so here, for
- * exactly as long as it needs it; nothing is inferred from which prompts are
+ * The panel covers the open sidebar (approvals-space.js). One screen can't be
+ * covered: a Ledger send that has been approved and now waits on the device,
+ * whose Cancel is the only way to call the device's request back. Any other
+ * prompt the panel shows meanwhile (a page's, or another of the wallet's own,
+ * such as a Safe execution's fee) answers only itself, so it shows beside the
+ * sidebar instead. The screen that needs this says so here, for exactly as
+ * long as it needs it (send.js); nothing is inferred from which prompts are
  * open.
  *
  * Layout only: it decides where the panel's column comes from, never what

@@ -3401,6 +3401,22 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(service.getState().operation.phase).toBe('failed');
   });
 
+  test("Reject in the panel ends the purchase: nothing written, no budget opened, its outcome cancelled", async () => {
+    const panel = deferredPanel();
+    const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: jest.fn(() => null) };
+    const { service, api } = setup({ askSpend: panel.askSpend, spendPolicy });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    const id = service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME }).state.operation.id;
+    await settle();
+    expect(service.getState().operation.phase).toBe('approving');
+    panel.asks[0].resolve({ approved: false, code: 'USER_REJECTED' });
+    await settle();
+    expect(service.getState().operation).toBeNull();
+    expect(service.outcomeOf(id)).toMatchObject({ phase: 'cancelled' });
+    expect(api.buyStorage).not.toHaveBeenCalled();
+    expect(spendPolicy.open).not.toHaveBeenCalled();
+  });
+
   test('a cancel, or another purchase chosen, withdraws the open ask; a late approval then spends nothing', async () => {
     const panel = deferredPanel();
     const { service, api } = setup({ askSpend: panel.askSpend });
