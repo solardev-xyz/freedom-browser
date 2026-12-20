@@ -35,7 +35,10 @@
  * main itself made, and asked again above the threshold
  * (`wallet-approvals.js`). A failed execution shows the board with the
  * reason and a "try again" choice; a SafeTx another transaction superseded
- * offers only its discard.
+ * offers only its discard. An attempt that didn't land, or one the user
+ * stopped (the fee or the unlock declined), keeps every later board for
+ * that SafeTx at "try again", across restarts (wallet/safe/execution-holds.js):
+ * only the proposal's approval executes on its own, once.
  *
  * A send's board is bound to one SafeTx (its hash): the one its page's
  * request started, or (the wallet's) the one pending when it opens. Each
@@ -73,6 +76,7 @@
  */
 
 const { withHashOnlyTarget } = require('../wallet/ledger/hash-only-warning');
+const { memoryExecutionHolds } = require('../wallet/safe/execution-holds');
 
 const BOARD_KINDS = Object.freeze({
   MESSAGE: 'eth.safe_message',
@@ -196,6 +200,9 @@ function defaultWatchWindow(windowId, onClosed) {
  * @param {(tx: object) => object|null} [deps.transferOf]
  * @param {(windowId: number, onClosed: Function) => (Function|null)} [deps.watchWindow]
  *   a window's close heard, until the stop it returns; null for a window closed already.
+ * @param {object} [deps.executionHolds] which SafeTx waits for "Try again"
+ *   (wallet/safe/execution-holds.js): the app's is durable, in its file and
+ *   the intent journal; a test's default is in memory.
  */
 function createSafeBoards({
   getDerivedWallets,
@@ -210,25 +217,26 @@ function createSafeBoards({
   confirmSafeSend: confirmSafeAgain = async () => null,
   transferOf = () => null,
   watchWindow = defaultWatchWindow,
+  executionHolds = memoryExecutionHolds(),
 }) {
   // The Safes whose wallet board is open: one at a time each.
   const walletBoards = new Set();
-  // A SafeTx whose execution failed (`${safeIndex}:${safeTxHash}` -> the
-  // board's error), across boards: the next board for it, a page's or the
-  // wallet's, shows "Try again" instead of executing on opening, so its
-  // held bytes go again only on that choice (Codex round 2 on #1563). Its
-  // proposal's approval executes it once, at its threshold; a retry is the
-  // user's own decision. Dropped once it executes, is discarded or replaced,
-  // or the user chooses to try again.
-  const failedExecutions = new Map();
-  const MAX_FAILED_EXECUTIONS = 64;
-  const failedKey = (safeIndex, safeTxHash) => `${safeIndex}:${String(safeTxHash).toLowerCase()}`;
-  function rememberFailed(safeIndex, safeTxHash, error) {
-    const key = failedKey(safeIndex, safeTxHash);
-    failedExecutions.delete(key);
-    failedExecutions.set(key, error);
-    while (failedExecutions.size > MAX_FAILED_EXECUTIONS) failedExecutions.delete(failedExecutions.keys().next().value);
-  }
+  // A SafeTx whose last execution attempt didn't land, or that the user
+  // stopped (its fee or its unlock declined), waits for "Try again" on every
+  // board that shows it next, a page's or the wallet's, in this run of main
+  // or a later one (Codex rounds 2 and 3 on #1563): its proposal's approval
+  // executes it once, at its threshold, and a retry is the user's own
+  // decision. Durable (execution-holds.js): an execution held in the intent
+  // journal, or main's mark of the attempt. Checked right before every
+  // execution a board would run on its own.
+  const holds = executionHolds;
+  const quietly = (step) => {
+    try {
+      step();
+    } catch {
+      // A mark main couldn't save stays for this run (execution-holds.js).
+    }
+  };
 
   async function walletsByIndex() {
     let list;
@@ -393,6 +401,16 @@ function createSafeBoards({
     };
     const notes = new Map(); // owner index -> { note, message }
     let error = null; // { code, message }: why the last execution didn't land
+    // The user chose "Try again" on this board since its last attempt: the
+    // next execution is that decision's, whatever the durable record says.
+    let retryChosen = false;
+    // An attempt that didn't land, or the user stopped: shown, and kept
+    // durably for the boards after this one.
+    const failed = (reason) => {
+      error = reason;
+      retryChosen = false;
+      quietly(() => holds.mark(safeIndex, bound, reason));
+    };
     let confirming = false; // a send's discard, asked again
     let sending = false; // an older entry's execution, chosen ("Send")
     let feeConfirmation = null;
@@ -477,11 +495,11 @@ function createSafeBoards({
         });
       } catch (err) {
         if (err?.code === SAFE_DISCARDED) {
-          failedExecutions.delete(failedKey(safeIndex, bound));
+          quietly(() => holds.clear(safeIndex, bound));
           return { outcome: 'gone' };
         }
         if (isVaultLocked(err)) {
-          if (!(await unlock('send'))) error = { code: 'locked', message: null };
+          if (!(await unlock('send'))) failed({ code: 'locked', message: null });
           return null;
         }
         if (err?.code === FEE_CHECK_NEEDS_CONFIRMATION && isPlainObject(err.offer)) {
@@ -493,14 +511,13 @@ function createSafeBoards({
             confirmed = null;
           }
           if (confirmed) feeConfirmation = confirmed;
-          else error = { code: 'fee', message: null };
+          else failed({ code: 'fee', message: null });
           return null;
         }
-        error = { code: err?.code === SAFE_NEEDS_FUNDS ? 'needs-funds' : 'failed', message: messageOf(err) };
-        rememberFailed(safeIndex, bound, error);
+        failed({ code: err?.code === SAFE_NEEDS_FUNDS ? 'needs-funds' : 'failed', message: messageOf(err) });
         return null;
       }
-      failedExecutions.delete(failedKey(safeIndex, bound));
+      quietly(() => holds.clear(safeIndex, bound));
       if (result?.status === 'executed' && typeof result.executed?.hash === 'string') {
         return {
           outcome: 'executed',
@@ -510,7 +527,7 @@ function createSafeBoards({
         };
       }
       // Superseded: the board says so. Anything else is no execution.
-      if (result?.status !== 'superseded') error = { code: 'failed', message: null };
+      if (result?.status !== 'superseded') failed({ code: 'failed', message: null });
       return null;
     }
 
@@ -522,11 +539,6 @@ function createSafeBoards({
 
     try {
       let state = await readState();
-      // A SafeTx whose execution failed before, on another board: "Try
-      // again" first, never an execution on opening.
-      if (board !== 'message' && bound !== null && failedExecutions.has(failedKey(safeIndex, bound))) {
-        error = failedExecutions.get(failedKey(safeIndex, bound));
-      }
       // The sweep when a board opens: the free vault signatures.
       if (
         state &&
@@ -553,6 +565,22 @@ function createSafeBoards({
         const older = olderOf(state) && !sending;
         if (!superseded && !changed && !older && !confirming && !error && state.collected >= state.threshold) {
           if (board === 'message') return { outcome: 'complete' };
+          // An execution the board would run on its own: never one of a
+          // SafeTx whose last attempt didn't land, unless the user chose
+          // "Try again" here (or "Send", an older entry's). Read with the
+          // hash the board is bound to, however late it bound.
+          if (!retryChosen && !sending) {
+            let pending;
+            try {
+              pending = await holds.needsRetry(safeIndex, bound, state.chainId);
+            } catch {
+              pending = { code: 'failed', message: null };
+            }
+            if (pending) {
+              error = pending;
+              continue;
+            }
+          }
           const done = await execute();
           if (done) return done;
           continue;
@@ -608,13 +636,14 @@ function createSafeBoards({
             error = { code: 'failed', message: messageOf(err) };
             continue;
           }
-          failedExecutions.delete(failedKey(safeIndex, bound));
+          quietly(() => holds.clear(safeIndex, bound));
           return { outcome: 'discarded', safeTxHash: bound };
         }
         confirming = false;
         if (choice.action === 'retry') {
           error = null;
-          failedExecutions.delete(failedKey(safeIndex, bound));
+          retryChosen = true;
+          quietly(() => holds.clear(safeIndex, bound));
           continue;
         }
         if (choice.action === 'send') {
@@ -805,6 +834,7 @@ function getSafeBoards() {
       confirmExecutorFee,
       confirmSafeSend: confirmLedgerOwnerAgain,
       transferOf: (tx) => require('./wallet-approvals').transferOf(tx),
+      executionHolds: require('../wallet/safe/execution-holds').getExecutionHolds(),
     });
   }
   return shared;

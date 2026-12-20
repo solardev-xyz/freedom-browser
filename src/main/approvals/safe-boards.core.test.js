@@ -45,8 +45,26 @@ jest.mock('../page/page-requests', () => ({
   }),
 }));
 
+// The app's durable "Try again" record (execution-holds.js), in memory and
+// fresh for each test: the shared board service keeps the one it was given.
+const mockHolds = { current: null };
+jest.mock('../wallet/safe/execution-holds', () => {
+  const actual = jest.requireActual('../wallet/safe/execution-holds');
+  const forward = (name) => (...args) => mockHolds.current[name](...args);
+  return {
+    ...actual,
+    getExecutionHolds: () => ({
+      needsRetry: forward('needsRetry'),
+      mark: forward('mark'),
+      clear: forward('clear'),
+      forget: forward('forget'),
+    }),
+  };
+});
+
 const transactions = require('../wallet/safe/safe-transactions');
 const coreSends = require('../wallet/safe/core-sends');
+const { memoryExecutionHolds } = require('../wallet/safe/execution-holds');
 const { getSafeBoards, createSafeBoards } = require('./safe-boards');
 
 const HASH = '0x' + 'cd'.repeat(32);
@@ -67,6 +85,7 @@ const state = (collected) => ({
 });
 
 beforeEach(() => {
+  mockHolds.current = memoryExecutionHolds();
   mockPrompts.shown = [];
   mockPrompts.decisions = [];
   mockBoard.state = null;
