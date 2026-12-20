@@ -14,6 +14,12 @@
     <link rel="stylesheet" href="./approvals.css" />
   </head>
   <body>
+    <!-- A wallet send's Ledger signing in this window while something
+         already covers the sidebar: its line, with that send's Cancel. -->
+    <aside id="ledger-send" class="ledger-send" role="status" hidden>
+      <span id="ledger-send-text" class="ledger-send-text"></span>
+      <button type="button" id="ledger-send-cancel" class="ledger-send-cancel">Cancel</button>
+    </aside>
     <main id="panel" class="panel" aria-labelledby="heading" hidden>
       <header class="panel-header">
         <h1 id="heading" class="panel-heading">Request</h1>

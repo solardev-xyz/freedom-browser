@@ -297,64 +297,64 @@ describe('the panel', () => {
   });
 });
 
-// A wallet send's Ledger signing in the window holds the panel
-// (approvals-document.js `holdApprovalsForDeviceWait`): the QR never covers
-// the send screen's Cancel, and shows once the Ledger is done.
-describe("a wallet send's Ledger wait holds the panel", () => {
-  test('a job that comes during the wait stays hidden; it shows once the last wait ends', () => {
-    const env = setup();
-    const window = new FakeWindow(1);
-    const record = env.panels.panelFor(window);
-    const a = env.panels.holdForDeviceWait(1);
-    const b = env.panels.holdForDeviceWait(1);
-    env.panels.setShown(record, 'job-1');
-    expect(record.view.visible).toBe(false);
-    expect(env.panels.state()[1]).toMatchObject({ shown: 'job-1', visible: false, held: true });
-    a();
-    a();
-    expect(record.view.visible).toBe(false);
-    b();
-    expect(record.view.visible).toBe(true);
-    expect(window.children.at(-1)).toBe(record.view);
-    expect(env.panels.state()[1]).toMatchObject({ visible: true, held: false });
-  });
+// A wallet send's Ledger signing in the window (wallet-ipc.js `ledgerTurn`):
+// a code already up stays up, usable, with the send's own Cancel on a line.
+describe("the Ledger line: a wallet send's Cancel while a code covers the sidebar", () => {
+  const lines = (record) => record.contents.sent.filter(([channel]) => channel === CHANNELS.LEDGER_SEND).map(([, m]) => m);
 
-  test('a QR already up goes off screen for the wait, its job kept; a window with no panel yet is held too', () => {
+  test('a code up stays up; the panel hears the summary, and nothing once the Ledger is done', () => {
     const env = setup();
-    const window = new FakeWindow(1);
-    const record = env.panels.panelFor(window);
+    const record = env.panels.panelFor(new FakeWindow(1));
+    env.panels.ready(eventFrom(record.contents));
     env.panels.setShown(record, 'job-1');
-    const release = env.panels.holdForDeviceWait(1);
-    expect(record.view.visible).toBe(false);
-    expect(record.shown).toBe('job-1');
+    const cancel = jest.fn();
+    const release = env.panels.ledgerSend(1, { summary: 'Send 0.01 xDAI', cancel });
+    expect(record.view.visible).toBe(true);
+    expect(lines(record)).toEqual([{ summary: 'Send 0.01 xDAI' }]);
+    expect(env.panels.state()[1].ledgerSend).toBe(true);
     release();
+    release();
+    expect(lines(record)).toEqual([{ summary: 'Send 0.01 xDAI' }, { summary: null }]);
     expect(record.view.visible).toBe(true);
-
-    const held = env.panels.holdForDeviceWait(2);
-    const later = env.panels.panelFor(new FakeWindow(2));
-    env.panels.setShown(later, 'job-2');
-    expect(later.view.visible).toBe(false);
-    held();
-    expect(later.view.visible).toBe(true);
-    // A job that ended during the wait: nothing to show after it.
-    const again = env.panels.holdForDeviceWait(2);
-    env.panels.setShown(later, null);
-    again();
-    expect(later.view.visible).toBe(false);
+    expect(cancel).not.toHaveBeenCalled();
   });
 
-  test("the approvals panel hears each time the QR comes over it or goes (its input delay starts again)", () => {
+  test("its Cancel, from the window's own panel only, cancels the send through main", async () => {
+    const env = setup();
+    const record = env.panels.panelFor(new FakeWindow(1));
+    const other = env.panels.panelFor(new FakeWindow(2));
+    const cancel = jest.fn();
+    const release = env.panels.ledgerSend(1, { summary: 'Send 1 xDAI', cancel });
+    expect(env.panels.ledgerCancel(eventFrom(other.contents))).toEqual({ ok: false, reason: 'not-waiting' });
+    expect(env.panels.ledgerCancel({ sender: { id: 501 } })).toEqual({ ok: false, reason: 'not-the-panel' });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(env.panels.ledgerCancel(eventFrom(record.contents))).toEqual({ ok: true });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    release();
+    expect(env.panels.ledgerCancel(eventFrom(record.contents))).toEqual({ ok: false, reason: 'not-waiting' });
+    // Registered for the document.
+    expect(env.ipc.handle).toHaveBeenCalledWith(CHANNELS.LEDGER_CANCEL, expect.any(Function));
+  });
+
+  test('a panel made during the Ledger wait hears its line once ready', () => {
+    const env = setup();
+    env.panels.ledgerSend(1, { summary: 'Send 2 xDAI', cancel: () => {} });
+    const record = env.panels.panelFor(new FakeWindow(1));
+    expect(lines(record)).toEqual([]);
+    env.panels.ready(eventFrom(record.contents));
+    expect(lines(record)).toEqual([{ summary: 'Send 2 xDAI' }]);
+  });
+
+  test('the approvals panel hears each time the code comes over it or goes, a crash included', () => {
     const env = setup();
     const record = env.panels.panelFor(new FakeWindow(1));
     env.panels.setShown(record, 'job-1');
     env.panels.setShown(record, 'job-2');
     env.panels.setShown(record, null);
     expect(env.covers).toEqual([1, 1]);
-    const release = env.panels.holdForDeviceWait(1);
     env.panels.setShown(record, 'job-3');
-    expect(env.covers).toEqual([1, 1]);
-    release();
-    expect(env.covers).toEqual([1, 1, 1]);
+    record.contents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(env.covers).toEqual([1, 1, 1, 1]);
   });
 });
 

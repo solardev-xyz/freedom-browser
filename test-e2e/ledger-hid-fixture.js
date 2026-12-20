@@ -109,8 +109,16 @@ function fakeLedgerHid(electronApp, key, { signs = false } = {}) {
                 // (`ledgerHidApprove`).
                 seen.approve = () => {
                   seen.approve = null;
+                  seen.reject = null;
                   seen.events.push({ type: 'signed', device: number });
                   answer(signed(Buffer.concat(pieces)));
+                };
+                // The user rejecting it on the device (`ledgerHidReject`).
+                seen.reject = () => {
+                  seen.approve = null;
+                  seen.reject = null;
+                  seen.events.push({ type: 'refused', device: number });
+                  answer(Buffer.from('6985', 'hex'));
                 };
               } else answer(OK);
             });
@@ -154,4 +162,11 @@ const ledgerHidApprove = (electronApp) =>
     globalThis.__ledgerHid.approve();
   });
 
-module.exports = { fakeLedgerHid, ledgerHidEvents, ledgerHidHeld, ledgerHidSigned, ledgerHidRefuses, ledgerHidApprove };
+/** The user rejects the transaction the device holds now. */
+const ledgerHidReject = (electronApp) =>
+  electronApp.evaluate(() => {
+    if (typeof globalThis.__ledgerHid?.reject !== 'function') throw new Error('The Ledger holds nothing to reject');
+    globalThis.__ledgerHid.reject();
+  });
+
+module.exports = { fakeLedgerHid, ledgerHidEvents, ledgerHidHeld, ledgerHidSigned, ledgerHidRefuses, ledgerHidApprove, ledgerHidReject };

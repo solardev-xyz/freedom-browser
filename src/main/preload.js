@@ -902,14 +902,6 @@ contextBridge.exposeInMainWorld('wallet', {
   // The send screen's Cancel while a Ledger waits: main's own cancel of
   // that window's send in flight. The send's own answer says how it ended.
   cancelSend: () => ipcRenderer.invoke('wallet:cancel-send'),
-  // Main's word on a Ledger send in flight: `{ ledger: 'busy' }` while it
-  // waits for the Ledger to finish another request, `{ ledger: 'signing' }`
-  // once the device is asked. Returns a disposer.
-  onSendStatus: (callback) => {
-    const handler = (_event, payload) => callback(payload);
-    ipcRenderer.on('wallet:send-status', handler);
-    return () => ipcRenderer.removeListener('wallet:send-status', handler);
-  },
   // Held payments (the wallet's intent records). A resend sends the same
   // signed bytes again; `authorization` is an 'intent-resend' confirmation
   // of that intent (see confirmSigning).

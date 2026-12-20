@@ -105,3 +105,25 @@ button.primary {
 .hidden {
   display: none;
 }
+
+/* A wallet send whose Ledger signs while this code covers the sidebar: its
+   line, with the send's own Cancel. */
+.ledger-send {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+
+.ledger-send[hidden] {
+  display: none;
+}
+
+.ledger-send-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

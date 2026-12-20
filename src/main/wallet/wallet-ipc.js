@@ -235,7 +235,9 @@ async function handleSendTransaction(walletIndex, params, context = {}, authoriz
         tx,
         getSigner(
           walletIndex,
-          cancel ? { confirmation, signal: cancel.signal, aroundDevice: ledgerTurn(contents, cancel) } : { confirmation }
+          cancel
+            ? { confirmation, signal: cancel.signal, aroundDevice: ledgerTurn(contents, cancel, sendSummary(tx)) }
+            : { confirmation }
         ),
         buildTxRecordContext(PAYMENT_KINDS.WALLET_SEND, context),
         cancel ? { walletIndex, guardCommit: commitUnlessCancelled(cancel) } : { walletIndex }
@@ -305,45 +307,26 @@ function cancellableSend(event, walletIndex) {
 
 /**
  * A wallet send's turn on the Ledger, for chrome `contents`, `cancel` its
- * Cancel (`cancellableSend`): the signer's `aroundDevice` (signers.js),
- * which runs the device's request. Before the device is asked, the send
- * waits while the Ledger is busy with another request, or a device request
- * of this window still shows in its panel (approvals-document.js
- * `whenLedgerFreeFor`); the screen hears it waits (`wallet:send-status`).
- * Then, while the device signs, the window's approvals panel is held
+ * Cancel (`cancellableSend`), `summary` what it pays ("Send 0.01 xDAI"):
+ * the signer's `aroundDevice` (signers.js), which runs the device's
+ * request. The core queues that request on its Ledger lane, the device
+ * doing one at a time, and spends the send's confirmation as it queues it.
+ * While it runs, the window's approvals panel is held
  * (`holdApprovalsForDeviceWait`): no prompt covers the send screen's
- * "Confirm on your Ledger" and its Cancel. The hold ends the moment the
- * device answers, the Cancel comes, or the request fails; a step before
- * the device (the account's lock, its nonce) holds nothing, and the commit
- * boundary (`signed()`) is untouched.
+ * "Confirm on your Ledger" and its Cancel, and what already covers it (an
+ * approval still signing on the device, a phone's code) shows a line with
+ * this send's Cancel. The hold ends the moment the device answers, the
+ * Cancel comes, or the request fails; a step before the device (the
+ * account's lock, its nonce) holds nothing, and the commit boundary
+ * (`signed()`) is untouched.
  */
-function ledgerTurn(contents, cancel) {
-  const approvals = () => require('../approvals/approvals-document');
-  const tell = (status) => {
-    try {
-      if (!contents?.isDestroyed?.()) contents?.send?.('wallet:send-status', status);
-    } catch {
-      // The chrome mid-teardown: its send is cancelled with it.
-    }
-  };
-  const cancelled = () => createLedgerError(LEDGER_ERROR_CODES.CANCELLED);
+function ledgerTurn(contents, cancel, summary) {
   return async (ask) => {
-    if (cancel.signal.aborted) throw cancelled();
-    let waited = false;
-    try {
-      await approvals().whenLedgerFreeFor(contents, {
-        signal: cancel.signal,
-        onWait: () => {
-          waited = true;
-          tell({ ledger: 'busy' });
-        },
-      });
-    } catch {
-      throw cancelled();
-    }
-    if (waited) tell({ ledger: 'signing' });
-    if (cancel.signal.aborted) throw cancelled();
-    const release = approvals().holdApprovalsForDeviceWait(contents);
+    if (cancel.signal.aborted) throw createLedgerError(LEDGER_ERROR_CODES.CANCELLED);
+    const release = require('../approvals/approvals-document').holdApprovalsForDeviceWait(contents, {
+      summary,
+      cancel: () => cancel.abort(),
+    });
     cancel.signal.addEventListener('abort', release, { once: true });
     try {
       return await ask();
@@ -352,6 +335,17 @@ function ledgerTurn(contents, cancel) {
       release();
     }
   };
+}
+
+/** What a wallet send pays, in words, for its Ledger line ("Send 0.01 xDAI"). */
+function sendSummary(tx) {
+  try {
+    const summary = require('../approvals/wallet-approvals').getWalletApprovals().sendSummary(tx);
+    if (typeof summary === 'string' && summary) return summary;
+  } catch {
+    // The line says less, and still cancels.
+  }
+  return 'Send a payment';
 }
 
 /**
@@ -719,7 +713,7 @@ function registerWalletIpc() {
     const walletIndex = getActiveWalletIndex();
     const cancel = cancellableSend(event, walletIndex);
     // A Ledger's send: its signing holds the window's approvals panel
-    // (`ledgerSigning`), and a chrome that reloads or goes cancels it.
+    // (`ledgerTurn`), and a chrome that reloads or goes cancels it.
     const unwatch = cancel ? cancelWithChrome(event.sender, cancel) : () => {};
     try {
       return await handleSendTransaction(walletIndex, params, context, authorization, cancel, event.sender);

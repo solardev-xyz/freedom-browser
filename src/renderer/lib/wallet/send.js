@@ -504,29 +504,6 @@ function showSendPendingView() {
   showSendPendingCancel(ledgerSendCancels());
 }
 
-// The Ledger's state for a send in flight, as main says it
-// (`wallet:send-status`): busy with another request first, then signing.
-const LEDGER_STATUS_COPY = {
-  busy: {
-    title: 'Waiting for your Ledger',
-    text: 'Your Ledger is finishing another request. This payment goes to it next.',
-  },
-  signing: {
-    title: 'Confirm on your Ledger',
-    text: 'Review the transaction on your Ledger and approve it there.',
-  },
-};
-
-/** The pending view's words for main's `{ ledger }` status of the send in flight. */
-function showSendLedgerStatus(status) {
-  const copy = LEDGER_STATUS_COPY[status?.ledger];
-  if (!copy || sendPendingView?.classList.contains('hidden')) return;
-  const title = sendPendingView.querySelector('.send-pending-title');
-  const text = sendPendingView.querySelector('.send-pending-text');
-  if (title) title.textContent = copy.title;
-  if (text) text.textContent = copy.text;
-}
-
 /** The pending view's Cancel, shown (and ready) or hidden. */
 function showSendPendingCancel(shown) {
   if (!sendPendingCancelBtn) return;
@@ -1751,7 +1728,6 @@ async function handleSendConfirm() {
   // to replace this screen; it therefore does not take the device-flight
   // lock here.
   const flight = safe ? null : {};
-  let stopLedgerStatus = null;
   sendFlight = flight;
   if (flight) beginSignatureFlight(flight);
   if (sendBackBtn) sendBackBtn.disabled = true;
@@ -1835,13 +1811,6 @@ async function handleSendConfirm() {
     // while the device waits (approvals-document.js `holdForDeviceWait`),
     // so no other prompt covers this screen meanwhile.
     showSendPendingCancel(cancellable === true);
-    // While it waits for the Ledger to finish another request, main says so.
-    stopLedgerStatus =
-      cancellable === true && typeof window.wallet.onSendStatus === 'function'
-        ? window.wallet.onSendStatus((status) => {
-            if (!flight || sendFlight === flight) showSendLedgerStatus(status);
-          })
-        : null;
     const result = await window.wallet.sendTransaction(txParams, display, { confirmation });
 
     if (!result.success) {
@@ -1887,7 +1856,6 @@ async function handleSendConfirm() {
     // cannot release a lock a later send holds.
     if (flight && sendFlight === flight) sendFlight = null;
     if (flight) endSignatureFlight(flight);
-    stopLedgerStatus?.();
     if (sendBackBtn) sendBackBtn.disabled = false;
   }
 }

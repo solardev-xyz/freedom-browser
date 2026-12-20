@@ -10,6 +10,14 @@ const mockLoadURL = jest.fn().mockResolvedValue();
 const mockHostSend = jest.fn();
 const mockTabs = new Map();
 const { userPageCustodyVersion, setAgentPageCustody } = require('../wallet/agent-tab-custody');
+// A wallet send's Ledger holding the tab's window (approvals-document.js
+// `whenLedgerHoldEnds`): none by default; a test holds it with `wait`.
+const mockLedgerHold = { wait: null };
+jest.mock('../approvals/approvals-document', () => ({
+  ...jest.requireActual('../approvals/approvals-document'),
+  whenLedgerHoldEnds: (windowId) => (mockLedgerHold.wait ? mockLedgerHold.wait(windowId) : Promise.resolve()),
+}));
+
 jest.mock('electron', () => ({
   webContents: {
     fromId: jest.fn((id) => {
@@ -661,6 +669,51 @@ describe('signAndQueueRetry — device accounts', () => {
     expect(spentWhenAsked).toBe('10000');
     expect(mockHostSend).toHaveBeenCalledWith('x402:cap-consumed', { origin: ORIGIN });
     expect(decodedHeader(await consumePending(7, URL_)).payload.authorization.from).toBe(mockDeviceKey.address);
+  });
+
+  test("a phone's auto-pay that comes while a wallet send's Ledger signs in the window waits, unauthorized; after it, its 60 s start", async () => {
+    mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
+    await loadCaps();
+    let endHold;
+    mockLedgerHold.wait = () => new Promise((resolve) => (endHold = resolve));
+    mockDevice.sign = (_typedData, { expectedHash }) => mockDeviceKey.signingKey.sign(expectedHash).serialized;
+    const realNow = Date.now;
+    const start = realNow();
+    try {
+      const paying = signAndQueueRetry(7, {
+        detection: detectionFor(URL_, [{ ...baseAccept, maxTimeoutSeconds: 60 }]),
+        authorizedBy: 'cap',
+        walletIndex: 101,
+      });
+      await new Promise(setImmediate);
+      // Held: nothing authorized, nothing charged, no deadline running.
+      expect(corePayments()).toEqual([]);
+      expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+      // The Ledger takes 50 s; then the payment is authorized, and its 60 s
+      // start now, so the phone's signature leaves plenty of runway.
+      Date.now = () => start + 50_000;
+      endHold();
+      await paying;
+      expect(corePayments()).toHaveLength(1);
+      const header = decodedHeader(await consumePending(7, URL_));
+      expect(Number(header.payload.authorization.validBefore)).toBeGreaterThanOrEqual(Math.floor((start + 50_000) / 1000) + 59);
+    } finally {
+      Date.now = realNow;
+      mockLedgerHold.wait = null;
+    }
+  });
+
+  test("a vault account's auto-pay doesn't wait for a Ledger: it signs nothing on a device", async () => {
+    mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
+    await loadCaps();
+    const wait = jest.fn(() => new Promise(() => {}));
+    mockLedgerHold.wait = wait;
+    try {
+      await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' });
+      expect(wait).not.toHaveBeenCalled();
+    } finally {
+      mockLedgerHold.wait = null;
+    }
   });
 
   test("a phone that refuses: nothing is stashed, the phone's error is the caller's, and the charge goes back (withheld)", async () => {

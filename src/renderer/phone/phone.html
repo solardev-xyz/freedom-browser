@@ -29,6 +29,12 @@
         </p>
         <button type="button" id="phone-new-code" class="secondary">Generate a new code</button>
         <button type="button" id="phone-cancel" class="primary">Cancel</button>
+        <!-- A wallet send's Ledger signing in this window, which this code
+             covers: its line, with that send's Cancel. -->
+        <p id="phone-ledger-send" class="ledger-send" role="status" hidden>
+          <span id="phone-ledger-send-text" class="ledger-send-text"></span>
+          <button type="button" id="phone-ledger-send-cancel" class="secondary">Cancel</button>
+        </p>
       </div>
     </main>
     <script type="module" src="./phone.js"></script>

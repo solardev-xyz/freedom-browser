@@ -16,9 +16,10 @@
  * prompt that waits on a device, and the notice after a cancel, keep the
  * panel up with no prompt open.
  *
- * The panel never stands beside the sidebar. While a wallet send waits on
- * a Ledger, main shows no prompt at all (approvals-document.js
- * `holdForDeviceWait`), so the send screen's Cancel is never covered.
+ * The panel never stands beside the sidebar. While a wallet send's Ledger
+ * signs, main shows no new prompt (approvals-document.js
+ * `holdForDeviceWait`), and what already covers the sidebar shows a line
+ * with the send's own Cancel.
  *
  * Only the layout follows this; which prompt shows, and its decision, are
  * main's.

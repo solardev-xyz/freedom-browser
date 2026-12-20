@@ -398,7 +398,6 @@ async function loadSendScreen({
   global.document = createDocument({ elementsById: elements });
 
   const send = deferred();
-  const sendStatus = { listeners: new Set(), say: (status) => sendStatus.listeners.forEach((fn) => fn(status)) };
   global.window = {
     location: { href: 'file:///app/index.html' },
     internalPages: { routable: {} },
@@ -422,11 +421,6 @@ async function loadSendScreen({
       }),
       formatUnits: jest.fn(() => '0.000021'),
       cancelSend: jest.fn(cancelSend),
-      // Main's word on a Ledger send in flight (`wallet:send-status`).
-      onSendStatus: jest.fn((listener) => {
-        sendStatus.listeners.add(listener);
-        return () => sendStatus.listeners.delete(listener);
-      }),
     },
     dispatchEvent: jest.fn(),
     CustomEvent: class {},
@@ -458,7 +452,7 @@ async function loadSendScreen({
   const mod = await import('./send.js');
   mod.initSend();
 
-  return { mod, state, flight, elements, send, sendStatus };
+  return { mod, state, flight, elements, send };
 }
 
 describe('send screen sidebar ownership', () => {
@@ -546,27 +540,6 @@ describe('send screen sidebar ownership', () => {
     expect(other.elements['send-pending-cancel'].classList.contains('hidden')).toBe(true);
     other.send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
     await flush();
-  });
-
-  test("while main says the Ledger is busy with another request, the screen says so, with Cancel; then it asks to confirm", async () => {
-    const { mod, elements, send, sendStatus } = await loadSendScreen({ accountType: 'ledger', mainAccountType: 'ledger' });
-    const view = elements['send-pending-view'];
-    view.appendChild(createElement('h3', { classes: ['send-pending-title'] }));
-    view.appendChild(createElement('p', { classes: ['send-pending-text'] }));
-    await confirmFromReview(mod, elements);
-    await flush();
-    const title = () => view.querySelector('.send-pending-title').textContent;
-    expect(title()).toBe('Confirm on your Ledger');
-    sendStatus.say({ ledger: 'busy' });
-    expect(title()).toBe('Waiting for your Ledger');
-    expect(view.querySelector('.send-pending-text').textContent).toMatch(/finishing another request/);
-    expect(elements['send-pending-cancel'].classList.contains('hidden')).toBe(false);
-    sendStatus.say({ ledger: 'signing' });
-    expect(title()).toBe('Confirm on your Ledger');
-    send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
-    await flush();
-    // The send has settled: the screen stops listening.
-    expect(sendStatus.listeners.size).toBe(0);
   });
 
   test("a phone's wait offers no Cancel: nothing in main could stop it", async () => {

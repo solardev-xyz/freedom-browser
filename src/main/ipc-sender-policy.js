@@ -253,6 +253,8 @@ const APPROVALS_CHANNELS = [
   'approvals:cancel',
   // The hash-only warning's report (freedom-core design 0016, Q23; LDG-3's PR 11).
   'approvals:hash-only-shown',
+  // The Cancel on the line for a wallet send whose Ledger signs.
+  'approvals:ledger-cancel',
 ];
 const APPROVALS_CHANNEL_SET = new Set(APPROVALS_CHANNELS);
 
@@ -263,6 +265,8 @@ const PHONE_CHANNELS = [
   'phone:request-sent',
   'phone:response',
   'phone:qr',
+  // The Cancel on the line for a wallet send whose Ledger signs.
+  'phone:ledger-cancel',
 ];
 const PHONE_CHANNEL_SET = new Set(PHONE_CHANNELS);
 

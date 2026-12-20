@@ -311,7 +311,31 @@ async function signAndStash(webContentsId, opts, held) {
   }
 }
 
+/**
+ * An auto-payment within a cap, which asks nothing, from a device account
+ * (a Ledger's or a phone's) waits while a wallet send's Ledger signs in the
+ * tab's window (approvals-document.js `whenLedgerHoldEnds`), before it is
+ * authorized: the payment's deadline starts at its authorization, from
+ * the seller's timeout, so it starts when the payment can be signed, and a
+ * phone's code never covers the send's Cancel. Everything it is checked
+ * by is read afresh after.
+ */
+async function waitOutLedgerSend(webContentsId, opts) {
+  if ((opts.authorizedBy ?? AUTHORIZED_BY.MANUAL) !== AUTHORIZED_BY.CAP) return;
+  const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
+  let device;
+  try {
+    device = paymentDevice(walletIndex, getWalletRecord(walletIndex));
+  } catch {
+    // Not one that can pay: refused below, as ever.
+    return;
+  }
+  if (!device) return;
+  await require('../approvals/approvals-document').whenLedgerHoldEnds(hostWindowIdOf(webContentsId));
+}
+
 async function authorizeAndStash(webContentsId, opts, held, presenting) {
+  await waitOutLedgerSend(webContentsId, opts);
   const detected = opts.detection ?? getDetectedPayment(webContentsId);
   if (!detected) throw new Error('No pending x402 payment for this tab');
   // A slot for its history record, reserved in this turn, before the core

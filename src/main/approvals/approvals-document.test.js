@@ -840,6 +840,7 @@ describe('main\'s prompts in the document', () => {
       CHANNELS.DECIDE,
       CHANNELS.VIEW_PART,
       CHANNELS.CANCEL,
+      CHANNELS.LEDGER_CANCEL,
     ]);
   });
 });
@@ -2245,16 +2246,16 @@ describe("the hash-only warning in a Ledger's waiting state (Q23, LDG-3's PR 11)
   });
 });
 
-// A wallet send waiting on a Ledger (wallet-ipc.js) holds its window's
-// panel: no prompt covers the send screen's "Confirm on your Ledger" and its
-// Cancel, and the panel never stands beside the sidebar. What comes
-// meanwhile shows once the wait is over.
+// A wallet send's Ledger signing (wallet-ipc.js `ledgerTurn`) holds its
+// window's panel: no prompt covers the send screen's "Confirm on your
+// Ledger" and its Cancel, and the panel never stands beside the sidebar.
+// What comes meanwhile shows once the wait is over.
 describe("a wallet send's Ledger wait holds the panel (holdForDeviceWait)", () => {
   const prompts = (contents) => contents.sent.filter(([channel]) => channel === CHANNELS.PROMPT);
 
   test('a prompt that comes during the wait waits off screen, undecidable, and shows after it with the delay afresh', async () => {
     const env = setup();
-    const { window, contents, view } = attached(env);
+    const { contents, view } = attached(env);
     const release = env.docs.holdForDeviceWait(1);
     expect(env.docs.state()[1].deviceWaits).toBe(1);
     env.docs.send(1, CHANNELS.PROMPT, prompt());
@@ -2302,7 +2303,7 @@ describe("a wallet send's Ledger wait holds the panel (holdForDeviceWait)", () =
 
   test('main hiding or closing the waiting prompt drops it; a newer one takes its place', () => {
     const env = setup();
-    const { window, contents, view } = attached(env);
+    const { contents, view } = attached(env);
     let release = env.docs.holdForDeviceWait(1);
     env.docs.send(1, CHANNELS.PROMPT, prompt());
     env.docs.send(1, CHANNELS.HIDDEN, { handle: HANDLE });
@@ -2342,7 +2343,7 @@ describe("a wallet send's Ledger wait holds the panel (holdForDeviceWait)", () =
 
   test('every wait must end before the prompt shows; a release is idempotent', () => {
     const env = setup();
-    const { window, contents } = attached(env);
+    const { contents } = attached(env);
     const a = env.docs.holdForDeviceWait(1);
     const b = env.docs.holdForDeviceWait(1);
     env.docs.send(1, CHANNELS.PROMPT, prompt());
@@ -2442,32 +2443,59 @@ describe("a wallet send's Ledger wait holds the panel (holdForDeviceWait)", () =
     }
   });
 
-  test('after the wait, a prompt behind the one shown runs on with what was left of its time', async () => {
+  test('after the wait, a prompt behind the one shown runs on with what was left of its time, not a fresh one', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
     try {
       const env = withPageRequests({ timers: true });
       attached(env);
       const page = env.tab();
-      const first = page.ask({ ...VIEW, title: 'first' });
-      await flush();
-      jest.advanceTimersByTime(20_000);
-      const release = env.requests.holdForDeviceWait(1);
+      page.ask({ ...VIEW, title: 'first' });
       const second = page.ask({ ...VIEW, title: 'second' });
       await flush();
+      // 20 of the second's 60 s run before the wait.
+      jest.advanceTimersByTime(20_000);
+      const release = env.requests.holdForDeviceWait(1);
       jest.advanceTimersByTime(120_000);
       release();
-      // Shown is the first (no deadline); the second has its 60 s again,
-      // since the wait came before any of it ran.
-      jest.advanceTimersByTime(59_000);
-      await flush();
       const states = [];
       second.then((answer) => states.push(answer));
+      // 40 s were left: not yet at 39, timed out by 41.
+      jest.advanceTimersByTime(39_000);
       await flush();
       expect(states).toEqual([]);
       jest.advanceTimersByTime(2_000);
       await flush();
       expect(states).toEqual([{ error: { code: -32603, message: 'Request timed out' } }]);
-      void first;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('a partly spent deadline follows its tab during the wait: paused in front, running behind', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      const env = withPageRequests({ timers: true });
+      attached(env);
+      const a = env.tab();
+      const b = env.tab(); // in front
+      b.ask({ ...VIEW, title: 'b shown' });
+      const behindB = b.ask({ ...VIEW, title: 'b second' });
+      await flush();
+      jest.advanceTimersByTime(10_000); // 50 s left for b's second
+      const release = env.requests.holdForDeviceWait(1);
+      jest.advanceTimersByTime(30_000); // paused: still 50 s left
+      // The user brings tab a to the front during the wait: b's second now
+      // waits behind a background tab, and its time runs on from 50 s.
+      env.requests.foreground({ sender: { id: 501 } }, { guest: a.guest.id });
+      const states = [];
+      behindB.then((answer) => states.push(answer));
+      jest.advanceTimersByTime(49_000);
+      await flush();
+      expect(states).toEqual([]);
+      jest.advanceTimersByTime(2_000);
+      await flush();
+      expect(states).toEqual([{ error: { code: -32603, message: 'Request timed out' } }]);
+      release();
     } finally {
       jest.useRealTimers();
     }
@@ -2495,86 +2523,92 @@ describe("a wallet send's Ledger wait holds the panel (holdForDeviceWait)", () =
   });
 });
 
-// A wallet send's Ledger waits its turn: while a device approval still
-// signs (a Ledger's in any window, the device doing one request at a time;
-// any device's in its own window, whose panel says so over the sidebar),
-// the send's Ledger isn't asked (wallet-ipc.js `ledgerSigning`).
-describe('whenDeviceFree: a wallet send waits while a device approval still signs', () => {
+// What already covers the sidebar when a wallet send's Ledger starts
+// signing (an approval still signing on a device, which the panel says)
+// stays: the core queues the send behind it. The panel then shows the
+// send's line with its own Cancel, which main takes as the send screen's.
+describe("the Ledger line: a wallet send's Cancel when the panel covers the sidebar anyway", () => {
   const deviceView = (type) => ({ account: { index: 1000000, name: 'Device', address: null, type } });
+  const lines = (contents) => contents.sent.filter(([channel]) => channel === CHANNELS.LEDGER_SEND).map(([, m]) => m);
 
-  /** Window `id`'s approval for `type` signing, its answer held. */
-  async function signing(env, id, type) {
-    const { contents } = attached(env, id);
+  test("the document hears the send's summary with the hold, and nothing once it ends; a hold without a Cancel shows no line", () => {
+    const env = setup();
+    const { contents } = attached(env);
+    const plain = env.docs.holdForDeviceWait(1);
+    expect(lines(contents)).toEqual([]);
+    plain();
+    const cancel = jest.fn();
+    const release = env.docs.holdForDeviceWait(1, { summary: 'Send 0.01 xDAI', cancel });
+    expect(lines(contents)).toEqual([{ summary: 'Send 0.01 xDAI' }]);
+    expect(env.docs.state()[1].ledgerSend).toBe('Send 0.01 xDAI');
+    release();
+    release();
+    expect(lines(contents)).toEqual([{ summary: 'Send 0.01 xDAI' }, { summary: null }]);
+    expect(env.docs.state()[1].ledgerSend).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  test("over a page's device wait the panel stays, the line with it; its Cancel cancels the send through main, at once", async () => {
+    const env = setup();
+    const { contents, view } = attached(env);
     let answer;
     env.decide.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
-    env.docs.send(id, CHANNELS.PROMPT, prompt(HANDLE, deviceView(type)));
+    env.docs.send(1, CHANNELS.PROMPT, prompt(HANDLE, deviceView('ledger')));
     env.docs.shown(eventFrom(contents), { handle: HANDLE, revision: sentRevision(contents) });
     env.advance(INPUT_DELAY_MS);
     const decided = env.docs.decide(eventFrom(contents), { handle: HANDLE, approve: true });
-    return { contents, decided, answer: (result = { ok: true }) => answer(result) };
-  }
+    env.docs.send(1, CHANNELS.CLOSED, { handle: HANDLE, reason: 'decided' });
+    expect(env.docs.state()[1]).toMatchObject({ waiting: 'ledger', visible: true });
 
-  test('free at once when nothing signs', async () => {
-    const env = setup();
-    attached(env, 1);
-    const onWait = jest.fn();
-    await expect(env.docs.whenDeviceFree(1, { onWait })).resolves.toBeUndefined();
-    expect(onWait).not.toHaveBeenCalled();
+    const cancel = jest.fn();
+    const release = env.docs.holdForDeviceWait(1, { summary: 'Send 0.01 xDAI', cancel });
+    // The page's wait keeps the panel up, and the line shows on it.
+    expect(view.visible).toBe(true);
+    expect(lines(contents)).toEqual([{ summary: 'Send 0.01 xDAI' }]);
+    // No input delay: a Cancel never needs one.
+    expect(await env.docs.ledgerCancel(eventFrom(contents))).toEqual({ ok: true });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    release();
+    expect(await env.docs.ledgerCancel(eventFrom(contents))).toEqual({ ok: false, reason: 'not-waiting' });
+    answer({ ok: true });
+    await decided;
   });
 
-  test("its own window's device approval, or any window's Ledger, keeps it waiting until main answers it", async () => {
+  test('only the window\'s own document reaches the Cancel, and a document that reloads hears the line again once ready', () => {
     const env = setup();
-    attached(env, 3);
-    const ledger = await signing(env, 1, 'ledger');
-    const onWait = jest.fn();
+    const { contents } = attached(env);
+    const other = attached(env, 2);
+    const cancel = jest.fn();
+    env.docs.holdForDeviceWait(1, { summary: 'Send 1 xDAI', cancel });
+    expect(env.docs.ledgerCancel(eventFrom(other.contents))).toEqual({ ok: false, reason: 'not-waiting' });
+    expect(env.docs.ledgerCancel({ sender: { id: 501 } })).toEqual({ ok: false, reason: 'not-the-view' });
+    expect(cancel).not.toHaveBeenCalled();
+    contents.emit('did-navigate');
+    contents.sent.length = 0;
+    env.docs.ready(eventFrom(contents));
+    expect(lines(contents)).toEqual([{ summary: 'Send 1 xDAI' }]);
+  });
+
+  test('whenUnheld: at once with no hold, once the last hold ends, or once the window has gone', async () => {
+    const env = setup();
+    const { window } = attached(env);
+    await expect(env.docs.whenUnheld(1)).resolves.toBeUndefined();
+    await expect(env.docs.whenUnheld(99)).resolves.toBeUndefined();
+    const a = env.docs.holdForDeviceWait(1);
+    const b = env.docs.holdForDeviceWait(1);
     let free = false;
-    const waiting = env.docs.whenDeviceFree(3, { onWait }).then(() => (free = true));
-    expect(onWait).toHaveBeenCalledTimes(1);
-    expect(env.docs.state()[1].deviceRequests).toEqual(['ledger']);
+    const waiting = env.docs.whenUnheld(1).then(() => (free = true));
+    a();
     await flush();
     expect(free).toBe(false);
-    ledger.answer();
-    await ledger.decided;
+    b();
     await waiting;
     expect(free).toBe(true);
-    expect(env.docs.state()[1].deviceRequests).toEqual([]);
-  });
 
-  test("a phone's approval in another window doesn't hold this window's Ledger; in its own window it does", async () => {
-    const env = setup();
-    attached(env, 3);
-    const phone = await signing(env, 1, 'remote');
-    await expect(env.docs.whenDeviceFree(3)).resolves.toBeUndefined();
-    let free = false;
-    const waiting = env.docs.whenDeviceFree(1).then(() => (free = true));
-    await flush();
-    expect(free).toBe(false);
-    phone.answer();
-    await phone.decided;
-    await waiting;
-    expect(free).toBe(true);
-  });
-
-  test("the send's Cancel ends the wait, and the window closing frees it", async () => {
-    const env = setup();
-    const ledger = await signing(env, 1, 'ledger');
-    const controller = new AbortController();
-    const waiting = env.docs.whenDeviceFree(1, { signal: controller.signal });
-    controller.abort(new Error('cancelled'));
-    await expect(waiting).rejects.toThrow('cancelled');
-
-    attached(env, 2);
-    let free = false;
-    const other = env.docs.whenDeviceFree(2).then(() => (free = true));
-    const window1 = env.docs.state()[1];
-    expect(window1.deviceRequests).toEqual(['ledger']);
-    // Window 1 closes with its Ledger request: nothing holds window 2.
-    ledger.contents.emit('destroyed');
-    await env.runDeferred();
-    await other;
-    expect(free).toBe(true);
-    ledger.answer();
-    await ledger.decided;
+    env.docs.holdForDeviceWait(1);
+    const gone = env.docs.whenUnheld(1);
+    window.emit('closed');
+    await expect(gone).resolves.toBeUndefined();
   });
 });
 

@@ -26,5 +26,9 @@ contextBridge.exposeInMainWorld(
     respond: (payload) => ipcRenderer.send('phone:response', payload),
     // The session's URI drawn by main: `{ dataUrl, bridgeUrl }` or `{ error }`.
     qr: (jobId, uri) => ipcRenderer.invoke('phone:qr', { jobId, uri }),
+    // A wallet send's Ledger signing in this window (`{ summary }`, or
+    // `{ summary: null }` once over), and the Cancel for it, through main.
+    onLedgerSend: listen('phone:ledger-send'),
+    ledgerCancel: () => ipcRenderer.invoke('phone:ledger-cancel'),
   })
 );

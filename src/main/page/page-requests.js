@@ -506,16 +506,16 @@ function createPageRequests({
 
   /**
    * A wallet send's Ledger signing in window `windowId` (wallet-ipc.js):
-   * the window's approvals panel shows nothing meanwhile
-   * (approvals-document.js `holdForDeviceWait`), and the prompts waiting in
-   * front keep their time. The release is idempotent.
+   * the window's approvals panel shows nothing meanwhile but the send's
+   * line, `info` (approvals-document.js `holdForDeviceWait`), and the
+   * prompts waiting in front keep their time. The release is idempotent.
    */
-  function holdForDeviceWait(windowId) {
+  function holdForDeviceWait(windowId, info = {}) {
     if (!Number.isInteger(windowId)) return () => {};
     deviceHolds.set(windowId, (deviceHolds.get(windowId) || 0) + 1);
     let releasePanel = () => {};
     try {
-      releasePanel = approvals.holdForDeviceWait?.(windowId) || releasePanel;
+      releasePanel = approvals.holdForDeviceWait?.(windowId, info) || releasePanel;
     } catch {
       // The panel's own hold failed: the deadlines still wait.
     }

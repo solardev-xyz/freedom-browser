@@ -29,7 +29,7 @@ const {
   openTab,
   repoRoot,
 } = require('./approvals-fixtures');
-const { fakeLedgerHid, ledgerHidApprove, ledgerHidEvents, ledgerHidHeld } = require('./ledger-hid-fixture');
+const { fakeLedgerHid, ledgerHidApprove, ledgerHidEvents, ledgerHidHeld, ledgerHidReject } = require('./ledger-hid-fixture');
 
 const RECIPIENT = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 
@@ -266,6 +266,23 @@ test.describe('a Ledger through the core (LDG-3)', () => {
     await decideInPanel(electronApp, { approve: false, panel });
     await expect.poll(() => inGuest(electronApp, guest, 'window.__asked.p2')).toEqual({ code: 4001 });
     await expect.poll(sidebarInert).toBe(false);
+
+    // And when the device ends it with an error (the user rejects it there):
+    // the hold goes with the failed send, and the waiting prompt shows.
+    await window.click('#send-done-btn').catch(() => {});
+    await openSendOnLedger(window, RECIPIENT, CORE_LEDGER);
+    await window.click('#send-confirm-btn');
+    await decideInPanel(electronApp, { panel, heading: 'Confirm Send' });
+    await expect.poll(() => ledgerHidHeld(electronApp), { timeout: 30_000 }).toBe(3);
+    await inGuest(electronApp, guest, `window.__ask('p3', ${JSON.stringify({ title: 'p3', message: 'About p3', rows: [] })})`);
+    await expect(count).toHaveText('1');
+    expect(await panelState()).toMatchObject({ visible: false, shown: null });
+    await ledgerHidReject(electronApp);
+    await expect(window.locator('#send-error-view')).toBeVisible({ timeout: 30_000 });
+    await expect(panel.locator('#body .field-value').first()).toHaveText('p3');
+    expect((await panelState()).deviceWaits).toBe(0);
+    await decideInPanel(electronApp, { approve: false, panel });
+    await expect.poll(() => inGuest(electronApp, guest, 'window.__asked.p3')).toEqual({ code: 4001 });
   });
 
   test('Cancel while the Ledger waits: the device let go, nothing sent, the nonce released', async ({

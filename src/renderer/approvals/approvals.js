@@ -63,6 +63,9 @@
     hashOnly: doc.getElementById('hash-only'),
     reject: doc.getElementById('reject'),
     approve: doc.getElementById('approve'),
+    ledgerSend: doc.getElementById('ledger-send'),
+    ledgerSendText: doc.getElementById('ledger-send-text'),
+    ledgerSendCancel: doc.getElementById('ledger-send-cancel'),
   };
 
   const ui = createBuilders(doc);
@@ -405,6 +408,9 @@
     root.addEventListener(
       type,
       (event) => {
+        // The Ledger line's Cancel only ever cancels: it needs no delay,
+        // as a Reject never does.
+        if (el.ledgerSendCancel && event.target === el.ledgerSendCancel && type !== 'keydown') return;
         const admitted = gate.admit(type, {
           key: event.key,
           code: event.code,
@@ -444,6 +450,37 @@
     if (!waiting || typeof handle !== 'string' || waiting.handle !== handle) return;
     waiting.cancellable = true;
     setButtons();
+  });
+  // A wallet send's Ledger signing in this window, while this panel covers
+  // the sidebar and its Cancel: the send's line, with a Cancel of its own,
+  // which main takes as the send screen's (`approvals:ledger-cancel`).
+  const showLedgerSend = (summary) => {
+    if (!el.ledgerSend) return;
+    if (typeof summary !== 'string') {
+      el.ledgerSend.hidden = true;
+      el.ledgerSendText.textContent = '';
+      return;
+    }
+    el.ledgerSendText.textContent = visible(`Your Ledger is waiting for: ${summary || 'a payment'}`);
+    el.ledgerSendCancel.disabled = false;
+    el.ledgerSendCancel.textContent = 'Cancel';
+    el.ledgerSend.hidden = false;
+  };
+  bridge.onLedgerSend?.((message) => showLedgerSend(message?.summary ?? null));
+  el.ledgerSendCancel?.addEventListener('click', async (event) => {
+    if (!event.isTrusted || el.ledgerSendCancel.disabled || typeof bridge.ledgerCancel !== 'function') return;
+    el.ledgerSendCancel.disabled = true;
+    el.ledgerSendCancel.textContent = 'Cancelling…';
+    let result;
+    try {
+      result = await bridge.ledgerCancel();
+    } catch {
+      result = null;
+    }
+    if (!result?.ok) {
+      el.ledgerSendCancel.disabled = false;
+      el.ledgerSendCancel.textContent = 'Cancel';
+    }
   });
   bridge.onHidden((message) => clear(message?.handle));
   bridge.onClosed((message) => clear(message?.handle));

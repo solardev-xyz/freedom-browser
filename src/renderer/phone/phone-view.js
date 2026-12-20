@@ -57,6 +57,9 @@ export function initPhoneView({ broker, host, doc = document, applyTheme = () =>
   const statusText = doc.getElementById('phone-status-text');
   const newCodeBtn = doc.getElementById('phone-new-code');
   const cancelBtn = doc.getElementById('phone-cancel');
+  const ledgerLine = doc.getElementById('phone-ledger-send');
+  const ledgerText = doc.getElementById('phone-ledger-send-text');
+  const ledgerCancelBtn = doc.getElementById('phone-ledger-send-cancel');
 
   /** jobId → { context, method, status, dataUrl, bridgeUrl, attempt, paymentOnPhone } */
   const states = new Map();
@@ -155,6 +158,40 @@ export function initPhoneView({ broker, host, doc = document, applyTheme = () =>
       state.status = 'Preparing a new code…';
     }
     render();
+  });
+
+  // A wallet send's Ledger signing in this window, which this code covers:
+  // its line, with a Cancel of its own, which main takes as the send
+  // screen's (`phone:ledger-cancel`). Main's summary, as text.
+  function showLedgerSend(summary) {
+    if (!ledgerLine) return;
+    if (typeof summary !== 'string') {
+      ledgerLine.hidden = true;
+      if (ledgerText) ledgerText.textContent = '';
+      return;
+    }
+    if (ledgerText) ledgerText.textContent = `Your Ledger is waiting for: ${summary || 'a payment'}`;
+    if (ledgerCancelBtn) {
+      ledgerCancelBtn.disabled = false;
+      ledgerCancelBtn.textContent = CANCEL_LABEL;
+    }
+    ledgerLine.hidden = false;
+  }
+  host.onLedgerSend?.((message) => showLedgerSend(message?.summary ?? null));
+  ledgerCancelBtn?.addEventListener('click', async () => {
+    if (ledgerCancelBtn.disabled || typeof host.ledgerCancel !== 'function') return;
+    ledgerCancelBtn.disabled = true;
+    ledgerCancelBtn.textContent = 'Cancelling…';
+    let result;
+    try {
+      result = await host.ledgerCancel();
+    } catch {
+      result = null;
+    }
+    if (!result?.ok) {
+      ledgerCancelBtn.disabled = false;
+      ledgerCancelBtn.textContent = CANCEL_LABEL;
+    }
   });
 
   broker.onJobEvent(handleJobEvent);
