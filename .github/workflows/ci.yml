@@ -2379,6 +2379,9 @@ jobs:
       # `ledger-hash-only-notice.spec.js` (freedom-core design 0016, Q23;
       # LDG-3's PR 11) renders a Ledger's hash-only warning over a tab in the
       # real chrome, and reports it on screen only in a visible window.
+      # `phone-panel-layout.spec.js` lays the phone panel's real document out
+      # at a short panel height with a wallet send's Ledger line up: the
+      # whole code still fits under the line.
       # `siwe-http-auth.spec.js` (#1152) signs in to the SIWE reference server
       # on localhost through the sign-in card and the approvals document, with
       # a real vault and the real webRequest hooks.
@@ -2394,6 +2397,7 @@ jobs:
             test-e2e/send-ledger-confirm.spec.js \
             test-e2e/dapp-tx-ledger-confirm.spec.js \
             test-e2e/ledger-hash-only-notice.spec.js \
+            test-e2e/phone-panel-layout.spec.js \
             test-e2e/x402-payment-in-flight.spec.js \
             test-e2e/sidebar-in-flight-chrome.spec.js \
             test-e2e/wallet-toggle-early-start.spec.js \
