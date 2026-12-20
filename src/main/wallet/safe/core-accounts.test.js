@@ -767,14 +767,16 @@ describe('activate, on the core', () => {
     expect(journal).toEqual([]);
   });
 
-  test('a locked vault is unlocked before the fee is asked', async () => {
-    answers['safe.deploy'] = { fee_check: VERDICT };
+  test('a locked vault is unlocked before anything is asked or minted', async () => {
     answers['keys.addresses'] = { error: { code: 'vault_locked', message: 'Vault is locked' } };
-    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
-      code: 'vault_locked',
-    });
+    for (const answer of [{ fee_check: VERDICT }, SEND]) {
+      answers['safe.deploy'] = answer;
+      await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
+        code: 'vault_locked',
+      });
+    }
     expect(prompts).toEqual([]);
-    expect(sent('safe.deploy')).toHaveLength(1);
+    expect(sent('safe.deploy')).toEqual([]);
   });
 
   test('a fee that keeps changing is asked at most three times in the panel', async () => {

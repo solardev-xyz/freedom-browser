@@ -301,6 +301,9 @@ async function activateSafe(index, { sender = null, speedUp = false } = {}) {
 
   const deploy = (feeAck) => vault().safe.deploy(feeAck ? { safe: index, fee_ack: true } : { safe: index });
   const speeding = toSpeedUp !== null;
+  // A locked vault is unlocked before anything is asked or minted, not
+  // after the user approved the activation in the panel.
+  await executorAddress(record);
   // The fee the panel showed and the user approved, which the send must then be.
   let shown = null;
   let asked = 0;
@@ -308,9 +311,6 @@ async function activateSafe(index, { sender = null, speedUp = false } = {}) {
   while (feeAsked(answer)) {
     const journaled = await heldNow();
     if (journaled) return resendHeld(record, journaled, sender);
-    // A locked vault is unlocked before the fee is asked, not after the
-    // user approved it.
-    await executorAddress(record);
     asked += 1;
     if (asked > MAX_FEE_ASKS) {
       throw new Error("The activation's network fee kept changing. Nothing was sent: try again.");
