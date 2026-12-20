@@ -1484,7 +1484,7 @@
       wallet: text(42, { pattern: ADDRESS }),
       chain: SEND_CHAIN,
       cost: decimal(),
-      feeIncluded: boolean(),
+      reserve: decimal(),
       toSend: nullable(decimal()),
       price: nullable(decimal()),
       size: nullable(integer({ min: 1 })),
@@ -1509,7 +1509,8 @@
         body.append(ui.own(view.action === 'deposit' ? 'Deposit' : 'Chequebook deposit', xbzz(view.deposit)));
       }
       body.append(
-        ui.own('xDAI spent', view.feeIncluded ? `Up to ${xdai(view.cost)}, network fee included` : `Up to ${xdai(view.cost)}, plus the network fee`),
+        ui.own('Swapped for xBZZ', `Up to ${xdai(view.cost)}`),
+        ui.own('Set aside for network fees', xdai(view.reserve)),
         ui.own('Paid from', `Your Swarm node's wallet  ${view.wallet}`),
         ui.own('Network', chainText(view.chain)),
         ui.note('Your node pays in xBZZ from its wallet, and swaps xDAI for any it lacks.')

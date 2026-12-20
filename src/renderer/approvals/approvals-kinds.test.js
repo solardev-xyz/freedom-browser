@@ -1010,7 +1010,7 @@ describe('the wallet\'s own kinds', () => {
       wallet: OTHER,
       chain: GNOSIS,
       cost: '420000000000000000',
-      feeIncluded: true,
+      reserve: '15000000000000000',
       toSend: '120000000000000000',
       price: '2500000000000000',
       size: 688_000_000,
@@ -1108,7 +1108,8 @@ describe('the wallet\'s own kinds', () => {
       '30 days',
       '0.25 xBZZ',
       '0.1 xBZZ',
-      'Up to 0.42 xDAI, network fee included',
+      'Up to 0.42 xDAI',
+      '0.015 xDAI',
       `Your Swarm node's wallet  ${OTHER}`,
       'Gnosis Chain (chain 100)',
       "Your node's wallet needs 0.12 xDAI more.",
@@ -1116,7 +1117,7 @@ describe('the wallet\'s own kinds', () => {
     ]) {
       expect(text).toContain(expected);
     }
-    expect(text).not.toContain('plus the network fee');
+    expect(text).toContain('Set aside for network fees');
 
     const BATCH = 'cd'.repeat(32);
     const extend = { ...WALLET['wallet.swarm_storage'], action: 'extend', batch: BATCH, size: 2_600_000_000, days: 1, immutable: null, deposit: null, toSend: null };
@@ -1128,13 +1129,13 @@ describe('the wallet\'s own kinds', () => {
     expect(longer.body.textContent).toContain('2.6 GB');
     expect(longer.body.textContent).not.toContain('needs');
 
-    const deposit = { ...extend, action: 'deposit', batch: null, size: null, days: null, price: null, deposit: '5000000000000000', feeIncluded: false };
+    const deposit = { ...extend, action: 'deposit', batch: null, size: null, days: null, price: null, deposit: '5000000000000000' };
     expect(checkMessage(message('wallet.swarm_storage', deposit)).valid).toBe(true);
     const topUp = render('wallet.swarm_storage', deposit);
     expect([topUp.heading, topUp.approve]).toEqual(['Top Up Deposit', 'Top up']);
     expect(topUp.body.textContent).toContain('0.5 xBZZ');
     expect(topUp.body.textContent).not.toContain('Price');
-    expect(topUp.body.textContent).toContain('Up to 0.42 xDAI, plus the network fee');
+    expect(topUp.body.textContent).toContain('Up to 0.42 xDAI');
 
     // Off its schema: another action, a batch that isn't one, a field it doesn't have.
     for (const off of [

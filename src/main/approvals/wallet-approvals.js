@@ -840,7 +840,7 @@ function createWalletApprovals({
     wallet,
     chainId,
     cost,
-    feeIncluded = false,
+    reserve,
     toSend = null,
     price = null,
     size = null,
@@ -856,6 +856,8 @@ function createWalletApprovals({
     if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new Error('wallet-approvals: no chain for a storage purchase');
     const costWei = decimal(cost);
     if (costWei === null) throw new Error('wallet-approvals: no cost for a storage purchase');
+    const reserveWei = decimal(reserve);
+    if (reserveWei === null) throw new Error('wallet-approvals: no gas reserve for a storage purchase');
     const optional = (value, ok) => (value === null || value === undefined ? null : ok(value) ? value : undefined);
     const fields = {
       toSend: toSend === null || toSend === undefined ? null : decimal(toSend) ?? undefined,
@@ -882,7 +884,7 @@ function createWalletApprovals({
       wallet,
       chain: chainOf(chainId),
       cost: costWei,
-      feeIncluded: feeIncluded === true,
+      reserve: reserveWei,
       ...fields,
     };
     const decision = await walletPrompt(windowId, {

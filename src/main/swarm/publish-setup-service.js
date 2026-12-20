@@ -151,6 +151,18 @@ const APPROVAL_LIMITED_MESSAGE =
 const APPROVAL_FAILED_MESSAGE = 'Freedom could not ask you to approve this purchase. Try again.';
 const NOT_APPROVED_MESSAGE = 'Freedom has no approval for this purchase. Try again.';
 const UNREADABLE_PRICE_MESSAGE = 'The Swarm node returned a price Freedom could not read.';
+const LEGACY_NODE_MESSAGE =
+  "This Swarm node can't hold a purchase to the price you approve. Freedom buys storage and tops up the deposit only on Ant 0.5.80 or newer.";
+const PAYER_CHANGED_MESSAGE =
+  'The Swarm node or its wallet changed since you approved this purchase, so nothing was sent. Choose it again.';
+
+/** Whether a node's `/health` version holds a write to the swap cap Freedom passes (Ant v0.5.80+, freedom-hq/ant#332). */
+function supportsCappedSpends(version) {
+  const match = typeof version === 'string' ? /^antd\/v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim()) : null;
+  if (!match) return false;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  return major > 0 || minor > 5 || (minor === 5 && patch >= 80);
+}
 
 function noWindowMessage(priceRose) {
   return priceRose
@@ -386,13 +398,19 @@ function normalizeQuote(data, kind) {
   // The write's `maxXdaiWei` (freedom-hq/ant#332, Ant v0.5.80+): the most
   // xDAI the node may swap for this quote. A release without the cap sends
   // none and ignores it on the write.
+  // Every figure the approval binds, read strictly: missing is not zero,
+  // and the swap plus the gas reserve must make the total.
   const swapInputWei = readSwapInputWei(data);
-  if (swapInputWei === undefined) return null;
-  const depositPlur = kind === 'deposit' ? data.shortfallPlur : data.settlementDepositPlur;
-  const plur = (value) => {
-    const n = toBigInt(value);
-    return n !== null && n > 0n ? n.toString() : null;
-  };
+  if (swapInputWei === undefined || swapInputWei === null) return null;
+  const amount = (value) => (typeof value === 'string' && /^\d{1,78}$/.test(value) ? value : null);
+  const gasReserveWei = amount(data.gasReserveWei);
+  const xdaiRequiredWei = amount(data.xdaiRequiredWei);
+  if (gasReserveWei === null || xdaiRequiredWei === null) return null;
+  if (BigInt(swapInputWei) + BigInt(gasReserveWei) !== BigInt(xdaiRequiredWei)) return null;
+  const depositPlur = amount(kind === 'deposit' ? data.shortfallPlur : data.settlementDepositPlur);
+  if (depositPlur === null) return null;
+  const planCostPlur = kind === 'deposit' ? null : amount(data.planCostPlur);
+  if (kind !== 'deposit' && (planCostPlur === null || BigInt(planCostPlur) === 0n)) return null;
   return {
     depth: Number.isInteger(data.depth) ? data.depth : null,
     days: Number.isInteger(data.days) ? data.days : null,
@@ -404,10 +422,14 @@ function normalizeQuote(data, kind) {
     send,
     price,
     depositXbzz: toBigInt(depositPlur) > 0n ? formatUnits(depositPlur, 16) : null,
-    // Raw, for the approval's record: what the storage itself costs in xBZZ
-    // (Ant's `planCostPlur`), and the chequebook deposit it adds.
-    planCostPlur: kind === 'deposit' ? null : plur(data.planCostPlur),
-    depositPlur: plur(depositPlur),
+    // Raw, for the approval's record and the chain bridge's budget: what the
+    // storage itself costs in xBZZ (Ant's `planCostPlur`), the chequebook
+    // deposit it adds, the swap's cap and the gas reserve (their sum is
+    // `xdaiRequiredWei`).
+    planCostPlur,
+    depositPlur,
+    gasReserveWei,
+    xdaiRequiredWei,
     sufficientFunds: data.sufficientFunds,
   };
 }
@@ -440,6 +462,8 @@ function amountQuote(op, shortWei) {
     depositXbzz: formatUnits(op.params.amountPlur, 16),
     planCostPlur: null,
     depositPlur: op.params.amountPlur,
+    gasReserveWei: null,
+    xdaiRequiredWei: null,
     sufficientFunds: false,
   };
 }
@@ -701,6 +725,9 @@ function createPublishSetupService({
   // the user's approval there.
   askSpend = (request) =>
     require('../approvals/wallet-approvals').getWalletApprovals().confirmStorage(request),
+  // The chain bridge's budgets (node-spend-policy.js): what an approved
+  // operation may broadcast from the bundled node's wallet.
+  spendPolicy = { open: () => {}, close: () => {} },
 } = {}) {
   let node = readNode();
   let runningSince = node.status === 'running' ? now() : null;
@@ -1340,6 +1367,7 @@ function createPublishSetupService({
   }
 
   function finishOperation(current, result) {
+    spendPolicy.close(current.id);
     clearQuoteTimer();
     stopTxPoll();
     stopConfirmPoll();
@@ -1352,6 +1380,7 @@ function createPublishSetupService({
   }
 
   function failOperation(current, message, { uncertain = false } = {}) {
+    spendPolicy.close(current.id);
     clearQuoteTimer();
     stopTxPoll();
     stopConfirmPoll();
@@ -1418,46 +1447,82 @@ function createPublishSetupService({
   // ---------------------------------------------------------------------------
 
   /**
-   * What the operation's next write may spend from the node wallet, from
-   * main's last price: the most xDAI it may take (`xdaiWei`: Ant's swap
-   * input and gas reserve, `xdaiRequiredWei`; for a chosen-amount deposit,
-   * its capped swap or the wallet balance the screen showed), the xBZZ it
-   * pays (`bzzPlur`: the storage's price and the deposit it adds) and, for
-   * a batch, the per-chunk balance (`amountPerChunk`). Null while main has
-   * no price for it.
+   * What the operation's next write may spend, from main's last price, as
+   * separate ceilings the approval binds and the chain bridge enforces
+   * (node-spend-policy.js): the swap's xDAI cap (`swapXdaiWei`), the gas
+   * reserve (`gasWei`), the storage's xBZZ (`storagePlur`), the deposit's
+   * xBZZ (`depositPlur`) and, for a batch, the per-chunk balance; `xdaiWei`
+   * is the swap plus the reserve, as shown. It names who pays and where:
+   * the node wallet, the chain, the node run and registry, the chequebook.
+   * Raw wei and PLUR throughout. Null while main has no full price.
    */
   function spendRecord(op) {
+    const identity = { chainId: GNOSIS_CHAIN_ID, nodeRun, registryMode: node.registryMode };
     if (op.kind === 'deposit' && op.params.amountPlur) {
-      if (!isAddress(op.walletAddress)) return null;
-      const swapCap = op.amountSwapInputWei == null ? null : toBigInt(op.amountSwapInputWei);
-      const xdaiWei = swapCap ?? op.xdaiNeededWei ?? op.params.walletSpendCapWei;
-      if (xdaiWei === null || xdaiWei === undefined) return null;
-      // A swap cap leaves the gas out; the wallet's balance bounds both.
+      if (!isAddress(op.walletAddress) || op.amountSwapInputWei == null || op.amountGasReserveWei == null) return null;
+      const swapXdaiWei = BigInt(op.amountSwapInputWei);
+      const gasWei = BigInt(op.amountGasReserveWei);
       return {
-        xdaiWei,
-        bzzPlur: BigInt(op.params.amountPlur),
+        ...identity,
+        wallet: op.walletAddress.toLowerCase(),
+        chequebook: op.chequebook ?? null,
+        xdaiWei: swapXdaiWei + gasWei,
+        swapXdaiWei,
+        gasWei,
+        storagePlur: 0n,
+        depositPlur: BigInt(op.params.amountPlur),
         amountPerChunk: null,
-        feeIncluded: swapCap === null,
       };
     }
     const quote = op.quote;
-    const xdaiWei = toBigInt(quote?.price?.wei);
-    if (xdaiWei === null || !isAddress(quote?.walletAddress)) return null;
-    const bzzPlur = (toBigInt(quote.planCostPlur) ?? 0n) + (toBigInt(quote.depositPlur) ?? 0n);
-    const amountPerChunk = quote.amountPerChunk == null ? null : toBigInt(quote.amountPerChunk);
-    return { xdaiWei, bzzPlur, amountPerChunk, feeIncluded: true };
+    if (!quote || quote.xdaiRequiredWei == null || quote.gasReserveWei == null || !isAddress(quote.walletAddress)) return null;
+    return {
+      ...identity,
+      wallet: quote.walletAddress.toLowerCase(),
+      chequebook: op.kind === 'deposit' ? (op.chequebook ?? null) : null,
+      xdaiWei: BigInt(quote.xdaiRequiredWei),
+      swapXdaiWei: BigInt(quote.swapInputWei),
+      gasWei: BigInt(quote.gasReserveWei),
+      storagePlur: quote.planCostPlur == null ? 0n : BigInt(quote.planCostPlur),
+      depositPlur: BigInt(quote.depositPlur),
+      amountPerChunk: quote.amountPerChunk == null ? null : BigInt(quote.amountPerChunk),
+    };
   }
 
-  /** Whether `approval` covers `record`: nothing in it is more than was approved. */
+  const CEILINGS = ['swapXdaiWei', 'gasWei', 'storagePlur', 'depositPlur'];
+  const IDENTITY = ['wallet', 'chainId', 'nodeRun', 'registryMode', 'chequebook'];
+
+  /**
+   * Whether `approval` covers `record`: the same payer, chain, node run and
+   * destination, and no component above its own approved ceiling.
+   */
   function covers(approval, record) {
     if (!approval || !record) return false;
-    if (record.xdaiWei > approval.xdaiWei) return false;
-    if (record.bzzPlur > approval.bzzPlur) return false;
+    if (IDENTITY.some((name) => approval[name] !== record[name])) return false;
+    if (CEILINGS.some((name) => record[name] > approval[name])) return false;
     if (record.amountPerChunk !== null) {
-      if (approval.amountPerChunk === null || record.amountPerChunk > approval.amountPerChunk)
-        return false;
+      if (approval.amountPerChunk === null || record.amountPerChunk > approval.amountPerChunk) return false;
     }
     return true;
+  }
+
+  /** The chain bridge's budget for an approved record (node-spend-policy.js `open`). */
+  function budgetOf(op, record) {
+    const batch =
+      op.kind === 'buy'
+        ? { action: 'buy', depth: op.params.depth, newDepth: null, perChunk: record.amountPerChunk, batchId: null, immutable: op.params.immutable }
+        : op.kind === 'extend'
+          ? {
+              action: 'extend',
+              depth: op.batchDepth ?? op.params.depth,
+              newDepth: op.params.depth ?? null,
+              perChunk: record.amountPerChunk,
+              batchId: op.params.batchId,
+              immutable: null,
+            }
+          : null;
+    const { wallet, chequebook, swapXdaiWei, gasWei, storagePlur, depositPlur } = record;
+    return { wallet, chequebook, swapXdaiWei, gasWei, storagePlur, depositPlur, batch };
   }
 
   /** A batch's usable size at `depth`, in bytes, or null. */
@@ -1488,11 +1553,11 @@ function createPublishSetupService({
       action: kind,
       wallet: amountDeposit ? op.walletAddress : quote.walletAddress,
       chainId: GNOSIS_CHAIN_ID,
-      cost: record.xdaiWei.toString(),
-      feeIncluded: record.feeIncluded,
+      cost: record.swapXdaiWei.toString(),
+      reserve: record.gasWei.toString(),
       toSend,
       price: kind === 'deposit' ? null : (quote?.planCostPlur ?? null),
-      deposit: amountDeposit ? params.amountPlur : (quote?.depositPlur ?? null),
+      deposit: record.depositPlur > 0n ? record.depositPlur.toString() : null,
       size: sizeOf(depth),
       days: kind === 'deposit' || !params.days ? null : params.days,
       immutable: kind === 'buy' ? params.immutable : null,
@@ -1514,7 +1579,22 @@ function createPublishSetupService({
    * rejection drops the operation; a window that has closed, a full panel
    * or a failure to ask fail it. Nothing is spent either way.
    */
+  /** The node's `/health` version: the last probe's, or read now. */
+  async function nodeVersion() {
+    if (typeof probe?.version === 'string') return probe.version;
+    const res = await api.getHealth({ timeoutMs: PROBE_TIMEOUT_MS });
+    return typeof res?.data?.version === 'string' ? res.data.version : null;
+  }
+
   async function askApproval(current, record, next) {
+    // Which node this is before anything is asked: one that holds the cap.
+    const version = await nodeVersion();
+    if (disposed || operation !== current || current.revoked) return;
+    if (!supportsCappedSpends(version)) {
+      failOperation(current, LEGACY_NODE_MESSAGE);
+      return;
+    }
+    if (current.revoked) return;
     clearQuoteTimer();
     const controller = new AbortController();
     current.asking = controller;
@@ -1535,10 +1615,11 @@ function createPublishSetupService({
     } finally {
       if (current.asking === controller) current.asking = null;
     }
-    if (disposed || operation !== current || controller.signal.aborted) return;
+    if (disposed || operation !== current || controller.signal.aborted || current.revoked) return;
     if (answer?.approved === true) {
       const priceRose = Boolean(current.approval);
       current.approval = record;
+      spendPolicy.open(current.id, budgetOf(current, record));
       log.info(
         `[PublishSetup] ${actionLabel(current.kind)} approved${priceRose ? ' at a higher price' : ''}`
       );
@@ -1607,6 +1688,25 @@ function createPublishSetupService({
     const before = current.kind === 'buy' ? await stampIds() : null;
     // Shutting down while the stamps were read: send nothing.
     if (disposed || operation !== current) return;
+    // Right before the write: the node that will pay is the one approved,
+    // and its wallet the approved payer, on a node that holds the cap.
+    const payer = await api.getAddresses({ timeoutMs: PROBE_TIMEOUT_MS });
+    const version = await nodeVersion();
+    if (disposed || operation !== current || current.revoked) return;
+    const payerWallet =
+      typeof payer?.data?.ethereum === 'string' ? payer.data.ethereum.toLowerCase() : null;
+    if (!supportsCappedSpends(version)) {
+      failOperation(current, LEGACY_NODE_MESSAGE);
+      return;
+    }
+    if (
+      !payer?.ok ||
+      payerWallet !== current.approval.wallet ||
+      !covers(current.approval, spendRecord(current))
+    ) {
+      failOperation(current, PAYER_CHANGED_MESSAGE);
+      return;
+    }
     log.info(`[PublishSetup] ${actionLabel(current.kind)} (${JSON.stringify(current.request)})`);
     const res = await writeOperation(current);
     if (operation !== current) return;
@@ -1782,6 +1882,8 @@ function createPublishSetupService({
         );
         return;
       }
+      // The deposit's destination, bound by the approval and the chain bridge.
+      current.chequebook = isAddress(res.data.chequebook) ? res.data.chequebook.toLowerCase() : null;
       if (res.data.managed === false) {
         failOperation(
           current,
@@ -1871,9 +1973,16 @@ function createPublishSetupService({
       scheduleQuote(current);
       return;
     }
+    const gasReserve =
+      typeof data.gasReserveWei === 'string' && /^\d{1,78}$/.test(data.gasReserveWei) ? data.gasReserveWei : null;
+    if (swapInputWei === null || gasReserve === null) {
+      failOperation(current, LEGACY_NODE_MESSAGE);
+      return;
+    }
     current.walletAddress = data.walletAddress.toLowerCase();
     current.walletXdaiWei = wallet;
     current.amountSwapInputWei = swapInputWei;
+    current.amountGasReserveWei = gasReserve;
     if (current.xdaiNeededWei == null) {
       if (wallet > current.params.walletSpendCapWei) {
         failOperation(current, WALLET_GREW_MESSAGE);
@@ -1918,6 +2027,7 @@ function createPublishSetupService({
     clearQuoteTimer();
     stopTxPoll();
     withdrawAsk(operation);
+    if (operation) spendPolicy.close(operation.id);
     operation = {
       id: ++opSeq,
       kind: parsed.kind,
@@ -1929,6 +2039,8 @@ function createPublishSetupService({
       // ask while one is open.
       approval: null,
       asking: null,
+      // Its window closed before anything was sent: nothing more is asked or sent.
+      revoked: false,
       phase: 'quoting',
       quote: null,
       notice: null,
@@ -1946,6 +2058,13 @@ function createPublishSetupService({
       xdaiNeededWei: null,
       amountSwapInputWei: null,
     };
+    const armed = operation;
+    // The window that chose it closing revokes what it has not sent yet.
+    sender?.once?.('destroyed', () => {
+      if (operation !== armed || ['executing', 'confirming', 'done', 'failed'].includes(armed.phase)) return;
+      armed.revoked = true;
+      cancel(armed.id);
+    });
     emit();
     void requote(operation);
     return { ok: true, state: getState() };
@@ -1964,6 +2083,7 @@ function createPublishSetupService({
       return { ok: false, error: 'The purchase is already on its way and cannot be cancelled.' };
     }
     withdrawAsk(operation);
+    spendPolicy.close(operation.id);
     operation = null;
     clearQuoteTimer();
     stopTxPoll();
@@ -2156,6 +2276,7 @@ function createPublishSetupService({
   function dispose() {
     disposed = true;
     withdrawAsk(operation);
+    if (operation) spendPolicy.close(operation.id);
     clearTimeout(watchTimer);
     watchTimer = null;
     clearQuoteTimer();
@@ -2231,10 +2352,16 @@ function getPublishSetupService() {
         return count === null || count < 0n ? null : Number(count);
       },
       publish: broadcastState,
+      spendPolicy: require('./node-spend-policy').getNodeSpendPolicy(),
     });
     antManager.onStatusChange(() => service.handleNodeStatus());
   }
   return service;
+}
+
+/** On quit, at once: nothing more is quoted, asked or sent. */
+function disposePublishSetupService() {
+  service?.dispose();
 }
 
 /** The swarm provider's pre-flight: `{ ok, reason, message }`. */
@@ -2304,6 +2431,8 @@ module.exports = {
   parseDepositAmount,
   classifyChainFailure,
   getPublishSetupService,
+  disposePublishSetupService,
+  supportsCappedSpends,
   getPublishReadiness,
   registerPublishSetupIpc,
   PLANS,

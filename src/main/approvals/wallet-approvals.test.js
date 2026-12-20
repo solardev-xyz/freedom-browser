@@ -754,7 +754,7 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     wallet: NODE_WALLET,
     chainId: 100,
     cost: '420000000000000000',
-    feeIncluded: true,
+    reserve: '15000000000000000',
     toSend: null,
     price: '2500000000000000',
     size: 688_000_000,
@@ -777,7 +777,7 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
       wallet: NODE_WALLET,
       chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       cost: '420000000000000000',
-      feeIncluded: true,
+      reserve: '15000000000000000',
       toSend: null,
       price: '2500000000000000',
       size: 688_000_000,
@@ -793,12 +793,12 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     // An extension and a deposit fit the template too.
     await env.approvals.confirmStorage(request({ action: 'extend', batch: BATCH, size: null, days: 90, immutable: null }));
     await env.approvals.confirmStorage(
-      request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '5000000000000000', feeIncluded: false, toSend: '10000000000000000' })
+      request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '5000000000000000', reserve: '15000000000000000', toSend: '10000000000000000' })
     );
     for (const prompt of env.prompts.slice(1)) {
       expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
     }
-    expect(env.prompts[2].view).toMatchObject({ action: 'deposit', deposit: '5000000000000000', feeIncluded: false, toSend: '10000000000000000' });
+    expect(env.prompts[2].view).toMatchObject({ action: 'deposit', deposit: '5000000000000000', reserve: '15000000000000000', toSend: '10000000000000000' });
   });
 
   test('rejected, withdrawn or its window closed: REJECTED; the budget full: LIMITED; no window: nothing asked', async () => {

@@ -689,7 +689,7 @@ describe('a write whose deadline passes before it was dialled', () => {
     // The node's reads, as the publish setup's own suite answers them; the
     // buy is the real call, on the node's transport.
     const setupApi = {
-      getHealth: jest.fn().mockResolvedValue(ok({ status: 'ok', chainReady: true })),
+      getHealth: jest.fn().mockResolvedValue(ok({ status: 'ok', chainReady: true, version: 'antd/0.5.81' })),
       getNode: jest.fn().mockResolvedValue(ok({ beeMode: 'light' })),
       getReadiness: jest.fn().mockResolvedValue(ok({})),
       getStamps: jest.fn().mockResolvedValue(ok({ stamps: [] })),
