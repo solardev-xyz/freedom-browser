@@ -181,8 +181,13 @@ async function dialWrite(url, rawInit, source, stage) {
   try {
     lease = await leaseWriteSession(source, url, init.method, beforeDial ? AbortSignal.any([init.signal, beforeDial]) : init.signal);
   } catch (err) {
-    if (isStreamBody(init.body)) init.body.cancel(err).catch(() => {});
-    throw err;
+    // Stopped by its caller while it waited for a session: no request was
+    // made, and none will be.
+    const stopped = beforeDial?.aborted && !(err instanceof AntNotDialled)
+      ? new AntNotDialled('stopped while it waited for a write session: not dialled', { cause: err })
+      : err;
+    if (isStreamBody(init.body)) init.body.cancel(stopped).catch(() => {});
+    throw stopped;
   }
   // Ended while its session was prepared: given back, and never dialled.
   if (init.signal.aborted || beforeDial?.aborted) {

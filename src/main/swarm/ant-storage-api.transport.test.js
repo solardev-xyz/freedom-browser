@@ -680,6 +680,23 @@ describe('a write whose deadline passes before it was dialled', () => {
     expect(mockChromium.events.filter((e) => e.startsWith('dial'))).toEqual([]);
   });
 
+  test('a caller stopped while queued for a write session gets "not sent", and no ninth request goes (round 5 on #1565)', async () => {
+    const dials = playChromium({ answer: () => null });
+    const holders = await holdEveryWriteSession(dials);
+    try {
+      const owner = new AbortController();
+      const queued = api.extendStorage({ batchId: 'ab'.repeat(32), amountPerChunk: '1', maxXdaiWei: '1' }, { signal: owner.signal });
+      await new Promise(setImmediate);
+      owner.abort();
+      const res = await queued;
+      expect(res).toMatchObject({ ok: false, refused: true });
+      await new Promise(setImmediate);
+      expect(dials).toHaveLength(MAX_WRITE_SESSIONS);
+    } finally {
+      await endHolders(holders);
+    }
+  });
+
   test("a caller's stop before the remote dial sends nothing; after the request is made, the answer still comes (round 4 on #1565)", async () => {
     // Stopped while the write session is prepared: no request at all.
     const dials = playChromium();
@@ -738,7 +755,8 @@ describe('a write whose deadline passes before it was dialled', () => {
           sufficientFunds: true,
         })
       ),
-      buyStorage: jest.fn((params) => api.buyStorage(params)),
+      // The setup's options (the owner's stop, the node it checked) reach the real call.
+      buyStorage: jest.fn((params, opts) => api.buyStorage(params, opts)),
       extendStorage: jest.fn(),
       getSettlementDeposit: jest.fn().mockResolvedValue(ok({ needsTopUp: false })),
       topUpSettlementDeposit: jest.fn(),

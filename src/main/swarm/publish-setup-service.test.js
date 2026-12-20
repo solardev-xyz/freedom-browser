@@ -3222,6 +3222,47 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     }
   });
 
+  test('a chosen top-up after a transfer of its amount: a mined revert fails; growth a refill could explain, or from an unmatched or unreadable balance, is unconfirmed (round 5)', async () => {
+    const cases = [
+      { message: 'deposit into chequebook: deposit transfer: transaction reverted after using 51000 gas', after: '10000000000000', expect: { phase: 'failed', uncertain: false } },
+      { refilled: 10_000_000_000_000n, after: '10000000000000', expect: { phase: 'failed', uncertain: true } },
+      { wallet: '0x' + '9'.repeat(40), after: '10000000000000', expect: { phase: 'failed', uncertain: true } },
+      { after: 'lots', expect: { phase: 'failed', uncertain: true } },
+    ];
+    for (const c of cases) {
+      const spent = new Map();
+      const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, refilledSince: () => c.refilled ?? 0n };
+      const { service, api } = setup({ spendPolicy });
+      const priced = (depositPlur, walletAddress = WALLET) =>
+        ok(depositBody({ needsTopUp: false, depositPlur, walletAddress, walletBzzPlur: '20000000000000', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
+      api.getSettlementDeposit.mockResolvedValue(priced('0'));
+      api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+        spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n });
+        api.getSettlementDeposit.mockResolvedValue(priced(c.after, c.wallet));
+        return fail(502, c.message ?? 'deposit into chequebook: deposit transfer: Freedom refused the transaction: Not the deposit that was approved');
+      });
+      service.arm({ kind: 'deposit', amountPlur: '10000000000000' }, { sender: CHROME });
+      await settle();
+      expect(service.getState().operation).toMatchObject(c.expect);
+      expect(service.getState().operation.error).not.toMatch(/Added/);
+    }
+  });
+
+  test('a node that answers neither the payer nor the version on a retry keeps the earlier-attempt warning (round 5)', async () => {
+    const { service, api } = setup();
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    api.buyStorage.mockResolvedValueOnce(fail(502, 'authorise payment: http: error sending request for url (http://127.0.0.1:1/x)'));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    api.getAddresses.mockResolvedValue(fail(504, 'timed out'));
+    api.getHealth.mockResolvedValue(fail(504, 'timed out'));
+    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS);
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+    expect(service.getState().operation.error).toMatch(/couldn't reach your Swarm node/);
+    expect(service.getState().operation.error).toMatch(/may already have swapped/);
+    expect(service.getState().operation.error).not.toMatch(/0\.5\.80/);
+  });
+
   test('a delayed older quote across a confirmation is never shown or asked about (rounds 3-4)', async () => {
     const panel = deferredPanel();
     const { service, api, getTransactionStatus } = setup({ askSpend: panel.askSpend });
@@ -3502,6 +3543,9 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       exactDeposit: false,
     });
     expect(service.getState().operation.phase).toBe('done');
+    // A buy's deposit stays open to Ant's settlement, which follows its answer, then closes.
+    expect(spendPolicy.close).not.toHaveBeenCalledWith(opId);
+    await jest.advanceTimersByTimeAsync(120_000);
     expect(spendPolicy.close).toHaveBeenCalledWith(opId);
   });
 });

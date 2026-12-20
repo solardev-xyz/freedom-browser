@@ -57,7 +57,7 @@ async function until(check, ms = 3_000) {
 }
 
 /** A world: the node wallet, the real policy and bridge, a fake Ant and the setup service. */
-async function world({ refillCap = null, rejectTransfers = false } = {}) {
+async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, onSettle = null } = {}) {
   const wallet = Wallet.createRandom();
   let nonce = 0;
   const broadcasts = [];
@@ -66,9 +66,11 @@ async function world({ refillCap = null, rejectTransfers = false } = {}) {
     broadcastRawTransaction: jest.fn(async (_chain, raw) => {
       const { Transaction } = require('ethers');
       const tx = Transaction.from(raw);
-      if (rejectTransfers && tx.to?.toLowerCase() === CONTRACTS.BZZ && tx.data.startsWith(erc20.getFunction('transfer').selector)) {
+      const isTransfer = tx.to?.toLowerCase() === CONTRACTS.BZZ && tx.data.startsWith(erc20.getFunction('transfer').selector);
+      if (rejectTransfers && isTransfer) {
         throw Object.assign(new Error('nonce too low'), { code: -32000, outcome: 'rejected' });
       }
+      if (uncertainTransfers && isTransfer) return { result: tx.hash, source: 'direct', outcome: 'uncertain' };
       broadcasts.push(tx);
       return { result: tx.hash, source: 'direct' };
     }),
@@ -149,23 +151,30 @@ async function world({ refillCap = null, rejectTransfers = false } = {}) {
       })
     ),
     // A buy: swap, allowance, batch, then the settlement deposit (funding.rs).
+    // A buy as Ant v0.5.81 runs it (funding.rs): the swap with its minimum
+    // the xBZZ still needed, the allowance, the batch, then 201; the
+    // settlement deposit is scheduled apart from the answer (antd main.rs).
     buyStorage: jest.fn(async ({ depth, amountPerChunk, immutable, maxXdaiWei }) => {
       const cost = BigInt(amountPerChunk) * 2n ** BigInt(depth);
       const failed = await steps([
-        ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [wallet.address, 1n]), BigInt(maxXdaiWei)],
+        ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [wallet.address, cost + DEPOSIT]), BigInt(maxXdaiWei)],
         ['authorise payment', CONTRACTS.BZZ, erc20.encodeFunctionData('approve', [CONTRACTS.POSTAGE, cost])],
         ['create batch', CONTRACTS.POSTAGE, postage.encodeFunctionData('createBatch', [wallet.address, BigInt(amountPerChunk), depth, 16, '0x' + '11'.repeat(32), immutable])],
-        ['deposit into chequebook', CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT])],
       ]);
       if (failed) return failed;
       stamps = [...stamps, { batchID: 'cd'.repeat(32), usable: true, depth }];
-      depositPlur += DEPOSIT;
-      return ok({ batchID: 'cd'.repeat(32) });
+      setTimeout(async () => {
+        const settled = await send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
+        if (!settled.error) depositPlur += DEPOSIT;
+        onSettle?.(settled);
+      }, 20);
+      return { ok: true, status: 201, data: { batchID: 'cd'.repeat(32) }, message: null };
     }),
     // An extension: no swap needed here, the allowance, then the top-up at the batch's depth.
-    extendStorage: jest.fn(async ({ batchId, amountPerChunk }) => {
+    extendStorage: jest.fn(async ({ batchId, amountPerChunk, maxXdaiWei }) => {
       const cost = BigInt(amountPerChunk) * 2n ** 20n;
       const failed = await steps([
+        ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [wallet.address, cost]), BigInt(maxXdaiWei)],
         ['authorise payment', CONTRACTS.BZZ, erc20.encodeFunctionData('approve', [CONTRACTS.POSTAGE, cost])],
         ['top up batch', CONTRACTS.POSTAGE, postage.encodeFunctionData('topUp', ['0x' + batchId, BigInt(amountPerChunk)])],
       ]);
@@ -199,26 +208,37 @@ async function world({ refillCap = null, rejectTransfers = false } = {}) {
     service.dispose();
     await bridge.close();
   };
-  return { wallet, policy, bridge, router, broadcasts, service, ant, asks, send, done, stamps: () => stamps, refillLog: () => refillLog };
+  return { wallet, policy, bridge, router, broadcasts, service, ant, asks, send, steps, done, stamps: () => stamps, refillLog: () => refillLog, deposit: () => depositPlur };
 }
 
 const phase = (w) => w.service.getState().operation?.phase;
 const why = (w) => w.service.getState().operation?.error ?? null;
 
-test('an approved buy: the swap, allowance, batch and deposit go out as approved; a second batch is refused', async () => {
-  const w = await world();
+test('an approved buy: swap, allowance and batch pass; a second batch inside the write is refused; the settlement after the answer passes', async () => {
+  let settlement;
+  const w = await world({ onSettle: (reply) => (settlement = reply) });
   try {
+    let extra;
+    const buy = w.ant.buyStorage.getMockImplementation();
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      // After the batch was admitted: a second one would pay for storage nobody approved.
+      extra = await w.send(
+        CONTRACTS.POSTAGE,
+        postage.encodeFunctionData('createBatch', [w.wallet.address, PER_CHUNK, 20, 16, '0x' + '22'.repeat(32), true])
+      );
+      return answer;
+    });
     w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
-    await until(() => ['done', 'failed', 'confirming'].includes(phase(w)));
+    await until(() => ['done', 'failed'].includes(phase(w)) && settlement !== undefined);
+    expect([phase(w), why(w)]).toEqual(['done', null]);
     expect(w.asks).toHaveLength(1);
-    expect([phase(w), why(w)]).not.toContain('failed');
+    expect(extra.error.code).toBe(-32003);
+    expect(extra.error.message).toMatch(/The storage payment is above what was approved/);
+    // Swap, allowance, batch, then the settlement deposit: four, the extra batch refused.
+    expect(settlement.error).toBeUndefined();
     expect(w.broadcasts).toHaveLength(4);
-    // The operation still open (confirming): a second batch would exceed the approved storage.
-    const extra = await w.send(
-      CONTRACTS.POSTAGE,
-      postage.encodeFunctionData('createBatch', [w.wallet.address, PER_CHUNK, 20, 16, '0x' + '22'.repeat(32), true])
-    );
-    expect(extra.error?.message ?? 'refused').toMatch(/refused|No purchase was approved/);
+    expect(w.deposit()).toBe(DEPOSIT);
   } finally {
     await w.done();
   }
@@ -232,10 +252,14 @@ test('an approved extension tops up the batch at its depth; another batch is ref
       // While the write runs: another batch's top-up is not the one approved.
       const other = await w.send(CONTRACTS.POSTAGE, postage.encodeFunctionData('topUp', ['0x' + 'ef'.repeat(32), PER_CHUNK]));
       answer = other;
-      const { approve, topUp } = { approve: erc20.encodeFunctionData('approve', [CONTRACTS.POSTAGE, PER_CHUNK * 2n ** 20n]), topUp: postage.encodeFunctionData('topUp', ['0x' + args.batchId, PER_CHUNK]) };
-      const a = await w.send(CONTRACTS.BZZ, approve);
-      const t = await w.send(CONTRACTS.POSTAGE, topUp);
-      return a.error || t.error ? fail(502, 'top up batch: refused') : ok({ batchID: args.batchId });
+      const cost = PER_CHUNK * 2n ** 20n;
+      return (
+        (await w.steps([
+          ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost]), BigInt(args.maxXdaiWei)],
+          ['authorise payment', CONTRACTS.BZZ, erc20.encodeFunctionData('approve', [CONTRACTS.POSTAGE, cost])],
+          ['top up batch', CONTRACTS.POSTAGE, postage.encodeFunctionData('topUp', ['0x' + args.batchId, PER_CHUNK])],
+        ])) || ok({ batchID: args.batchId })
+      );
     });
     w.service.arm({ kind: 'extend', batchId: BATCH, days: 30 }, { sender: { once() {} } });
     await until(() => ['done', 'failed'].includes(phase(w)));
@@ -269,12 +293,61 @@ test('a chosen top-up deposits its amount once; a refill beside it, with refills
 test('a transfer the chain rejects is not counted, and the top-up is never reported added', async () => {
   const w = await world({ rejectTransfers: true });
   try {
+    let spentAtFailure;
+    const topUp = w.ant.topUpSettlementDeposit.getMockImplementation();
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+      const answer = await topUp(args);
+      spentAtFailure = w.policy.spent(w.service.getState().operation.id);
+      return answer;
+    });
     w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
     await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(w.router.broadcastRawTransaction).toHaveBeenCalledTimes(1);
+    expect(spentAtFailure.depositPlur).toBe(0n);
     expect(phase(w)).toBe('failed');
-    expect(w.service.getState().operation.error).not.toMatch(/Added/);
-    // Nothing was broadcast, and the budget kept nothing of the rejected transfer.
+    expect(why(w)).not.toMatch(/Added|couldn't confirm/);
     expect(w.broadcasts).toHaveLength(0);
+  } finally {
+    await w.done();
+  }
+});
+
+test('a transfer whose broadcast is uncertain stays counted, and the top-up is reported unconfirmed, not added', async () => {
+  const w = await world({ uncertainTransfers: true });
+  try {
+    let spentAtFailure;
+    const topUp = w.ant.topUpSettlementDeposit.getMockImplementation();
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+      const reply = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(args.amountPlur)]));
+      spentAtFailure = w.policy.spent(w.service.getState().operation.id);
+      return reply.error ? fail(502, `deposit into chequebook: deposit transfer: ${reply.error.message}`) : topUp(args);
+    });
+    w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(spentAtFailure.depositPlur).toBe(100_000_000_000_000n);
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(why(w)).toMatch(/couldn't confirm/);
+  } finally {
+    await w.done();
+  }
+});
+
+test('an equal 0.001 xBZZ refill admitted under the weekly limit before the top-up, then a reverted top-up: unconfirmed, never added', async () => {
+  const w = await world({ refillCap: { capPlur: DEPOSIT, windowSeconds: 7 * 24 * 3600 } });
+  try {
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async ({ amountPlur }) => {
+      // Ant's own refill was admitted under the limit before this write's budget opened...
+      const own = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(amountPlur)]));
+      expect(own.error).toBeUndefined();
+      // ...the refill lands, the manual transfer reverts on chain.
+      return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted after using 51000 gas');
+    });
+    const refill = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
+    expect(refill.error).toBeUndefined();
+    w.service.arm({ kind: 'deposit', amountPlur: DEPOSIT.toString() }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(phase(w)).toBe('failed');
+    expect(why(w)).not.toMatch(/Added/);
   } finally {
     await w.done();
   }

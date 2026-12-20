@@ -225,8 +225,12 @@ export function initPublishSetup() {
   // first: retrying at once could pay for a second batch.
   failedRetryBtn?.addEventListener('click', () => {
     if (setupState?.operation?.uncertain) {
+      // A top-up is checked on the chequebook's deposit; a purchase or an
+      // extension on the batch list.
+      const deposit = setupState.operation.request?.kind === 'deposit';
       void dismissOperation();
-      openStorage();
+      if (deposit) void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
+      else openStorage();
     } else {
       retryOperation();
     }
@@ -427,7 +431,9 @@ function render() {
     show(failedText, !uncertain);
     if (failedUncertainText) failedUncertainText.textContent = message;
     if (failedText) failedText.textContent = message;
-    if (failedRetryBtn) failedRetryBtn.textContent = uncertain ? 'Check Storage' : 'Try Again';
+    if (failedRetryBtn) {
+      failedRetryBtn.textContent = uncertain ? (op.request?.kind === 'deposit' ? 'Check Deposit' : 'Check Storage') : 'Try Again';
+    }
     if (failedCancelBtn) failedCancelBtn.textContent = uncertain ? 'Try Again' : 'Cancel';
   }
 }

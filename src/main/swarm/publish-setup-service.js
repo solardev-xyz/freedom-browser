@@ -175,6 +175,8 @@ const LEGACY_NODE_MESSAGE =
   "This Swarm node can't hold a purchase to the price you approve. Freedom buys storage and tops up the deposit only on Ant 0.5.80 or newer.";
 const PAYER_CHANGED_MESSAGE =
   'The Swarm node or its wallet changed since you approved this purchase, so Freedom stopped it.';
+const VERSION_UNREADABLE_MESSAGE =
+  "Freedom couldn't reach your Swarm node right before sending, so it stopped.";
 const PAYER_UNREADABLE_MESSAGE =
   "Freedom couldn't confirm which wallet would pay right before sending, so it stopped.";
 
@@ -199,6 +201,9 @@ const REJECTED_BATCH_MESSAGE =
 // moves value was sent is tried again on its own (#992), up to this often,
 // this long apart.
 const TRANSIENT_RETRY_MS = 15_000;
+// How long a finished buy's approved deposit stays open to Ant's settlement,
+// which it schedules apart from the buy's answer.
+const SETTLEMENT_GRACE_MS = 120_000;
 const MAX_TRANSIENT_RETRIES = 2;
 
 // antd names the funding step that failed, then why: `<step>: <cause>`
@@ -1374,7 +1379,16 @@ function createPublishSetupService({
   }
 
   function finishOperation(current, result) {
-    spendPolicy.close(current.id);
+    // A buy's chequebook deposit is settled by Ant after it answers
+    // (antd schedules settlement apart from the buy): its approved deposit
+    // stays open to that settlement for a while, then closes.
+    if (current.kind === 'buy' && current.approval && current.approval.depositPlur > 0n) {
+      const id = current.id;
+      const timer = setTimeout(() => spendPolicy.close(id), SETTLEMENT_GRACE_MS);
+      timer.unref?.();
+    } else {
+      spendPolicy.close(current.id);
+    }
     clearQuoteTimer();
     stopTxPoll();
     stopConfirmPoll();
@@ -1702,8 +1716,14 @@ function createPublishSetupService({
     }
     const payerWallet =
       typeof payer?.data?.ethereum === 'string' ? payer.data.ethereum.toLowerCase() : null;
+    // A node that didn't answer is not an old release: each says what it
+    // is, and what an earlier attempt of the purchase may have spent.
+    if (version === null) {
+      failOperation(current, withEarlierAttempt(current, VERSION_UNREADABLE_MESSAGE));
+      return;
+    }
     if (!supportsCappedSpends(version)) {
-      failOperation(current, LEGACY_NODE_MESSAGE);
+      failOperation(current, current.dispatched ? withEarlierAttempt(current, LEGACY_NODE_MESSAGE) : LEGACY_NODE_MESSAGE);
       return;
     }
     // A failed read is not a changed payer; either way, what an earlier
@@ -1785,12 +1805,29 @@ function createPublishSetupService({
     // and never retried blindly. (The bridge counts only a transfer that
     // wasn't refused or left unsent.)
     if (current.kind === 'deposit' && current.params.amountPlur && spendPolicy.spent?.(current.id)?.depositPlur === BigInt(current.params.amountPlur)) {
+      // Mined and reverted (or out of gas): the transfer itself failed,
+      // whatever the balance says now. Its gas stays counted.
+      if (/transaction (?:reverted|ran out of gas)\b/i.test(res.message || '')) {
+        failOperation(current, antStorageApi.describeAntError(res, label));
+        return;
+      }
       const amount = BigInt(current.params.amountPlur);
       const after = await api.getSettlementDeposit({ amountPlur: current.params.amountPlur });
       if (disposed || operation !== current) return;
-      const grown =
-        after?.ok && current.depositBefore != null ? toBigInt(after.data?.depositPlur) - current.depositBefore : null;
-      if (grown !== null && grown >= amount) {
+      // Growth counts only from the approved wallet's approved chequebook,
+      // read as a number, with no refill of Ant's own admitted since the
+      // purchase was chosen (one could explain the growth instead).
+      const data = after?.ok ? after.data : null;
+      const matched =
+        data &&
+        typeof data.walletAddress === 'string' &&
+        data.walletAddress.toLowerCase() === current.approval?.wallet &&
+        typeof data.chequebook === 'string' &&
+        data.chequebook.toLowerCase() === current.chequebook;
+      const nowPlur = matched ? toBigInt(data.depositPlur) : null;
+      const refilled = spendPolicy.refilledSince?.(current.armedAt) ?? 0n;
+      const grown = nowPlur !== null && current.depositBefore != null ? nowPlur - current.depositBefore : null;
+      if (grown !== null && grown >= amount && refilled === 0n) {
         log.warn(`[PublishSetup] ${label}: the write failed, but the chequebook holds the chosen amount more: ${res.message}`);
         finishOperation(current, { deposit: true });
         return;
@@ -2059,6 +2096,8 @@ function createPublishSetupService({
       // An extension's batch depth now, from the node's own list (knowExtendedBatch).
       batchDepth: null,
       phase: 'quoting',
+      // When it was chosen: refills of Ant's own since then can't confirm it.
+      armedAt: now(),
       quote: null,
       notice: null,
       error: null,

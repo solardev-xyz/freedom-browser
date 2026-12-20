@@ -394,13 +394,20 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return [...operations.entries()].map(([opId, op]) => ({ opId, wallet: op.wallet, spent: { ...op.spent } }));
   }
 
+  /** The xBZZ Ant's own refills admitted at or after `since` (ms), as PLUR. */
+  function refilledSince(since) {
+    const recorded = loadRefills();
+    if (!recorded) return null;
+    return recorded.filter((entry) => entry.at >= since).reduce((sum, entry) => sum + entry.plur, 0n);
+  }
+
   /** What operation `opId` has spent so far, or null. */
   function spent(opId) {
     const op = operations.get(opId);
     return op ? { ...op.spent } : null;
   }
 
-  return { open, pause, close, screen, state, spent };
+  return { open, pause, close, screen, state, spent, refilledSince };
 }
 
 /**
