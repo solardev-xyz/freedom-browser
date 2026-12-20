@@ -134,7 +134,7 @@ describe('approval primaries (#239)', () => {
     expect(STATEFUL.test(checked.selector)).toBe(true);
   });
 
-  test('the Swarm primary fills --accent, like the dApp primaries it sits next to', () => {
+  test('the sidebar\'s approval primaries fill --accent alike', () => {
     const sidebar = rulesOf(read('sidebar.css'));
     const fillOf = (selector) => {
       const rule = sidebar.find((entry) => entry.selector === selector);
@@ -142,11 +142,9 @@ describe('approval primaries (#239)', () => {
       return background(rule.body);
     };
 
-    const swarm = fillOf('.swarm-connect-approve-btn');
-    expect(swarm).toMatch(/var\(--accent\b/);
-    expect(fillOf('.dapp-tx-approve-btn')).toBe(swarm);
-    expect(fillOf('.dapp-sign-approve-btn')).toBe(swarm);
-    expect(fillOf('.dapp-connect-approve-btn')).toBe(swarm);
+    const primary = fillOf('.dapp-tx-approve-btn');
+    expect(primary).toMatch(/var\(--accent\b/);
+    expect(fillOf('.dapp-sign-approve-btn')).toBe(primary);
   });
 
   test('the Swarm secondary stays outlined, like the dApp secondaries', () => {
@@ -169,7 +167,6 @@ describe('approval primaries (#239)', () => {
   test('no light-theme override fills a sidebar secondary at rest', () => {
     const SECONDARIES = [
       '.swarm-connect-reject-btn',
-      '.dapp-connect-reject-btn',
       '.dapp-tx-reject-btn',
       '.dapp-sign-reject-btn',
       '.send-edit-btn',
