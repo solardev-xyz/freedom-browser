@@ -1,0 +1,2 @@
+- A wallet, permission or Swarm change whose confirmation is too large no longer stops the identity core; Freedom says it couldn't confirm the change and checks again ([#1572](https://github.com/solardev-xyz/freedom-browser/pull/1572))
+  - Sites hear the outcome is unknown, not that the request was rejected
