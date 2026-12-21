@@ -200,6 +200,9 @@ describeIfReady('LDG-3 gates: an x402 payment from a Ledger on the core, against
     expect(await require('../core/grants').grantStore('x402').whenLoaded()).toBe(true);
     await vaultBackend.importVault('testpass1', VAULT_PHRASE);
     await seedAccountRecords(request, path.join(root, 'identity'), WALLETS);
+    // The Ledger is the active account as the core has it too: the account
+    // a payment acts as (Codex's eighth look at #1566).
+    await vaultBackend.accounts.setActive(LEDGER_INDEX);
     pid = core.current.child.pid;
   });
 
