@@ -197,14 +197,20 @@ describe('describeBrowsingCredit', () => {
   });
 
   test.each([
-    ['the confirmation speaks', { landed: true, expired: true, holdUntil: null, confirmed: null }],
-    ['beside a newer caution', { landed: false, expired: true, holdUntil: null, confirmed: { amountPlur: '1000000000000000', since: 1, confirmedAt: 2, awaitingRead: false } }],
-  ])('an empty credit beside a confirmed top-up no read shows yet (%s): never "used up" (round 15 on #1568)', (_label, pendingDeposit) => {
+    [
+      'the confirmation speaks',
+      { landed: true, expired: true, holdUntil: null, confirmed: null },
+      "A top-up landed, and the credit doesn't show it yet. Until it does, downloads use the free tier and may be slow, and large uploads can stall.",
+    ],
+    [
+      'beside a newer caution',
+      { landed: false, expired: true, holdUntil: null, confirmed: { amountPlur: '1000000000000000', since: 1, confirmedAt: 2, awaitingRead: false } },
+      "An earlier top-up landed, and the credit doesn't show it yet; Freedom couldn't confirm a later one. Until the credit shows them, downloads use the free tier and may be slow, and large uploads can stall.",
+    ],
+  ])('an empty credit beside a confirmed top-up no read shows yet (%s): never "used up" (round 15 on #1568)', (_label, pendingDeposit, status) => {
     const view = mod.describeBrowsingCredit(withBalance(0), { ...setup(), pendingDeposit: { amountPlur: '1000000000000000', since: 3, until: 4, ...pendingDeposit } });
     expect(view.level).toBe('empty');
-    expect(view.status).toBe(
-      "Your last top-up landed, and the credit doesn't show it yet. Until it does, downloads use the free tier and may be slow, and large uploads can stall."
-    );
+    expect(view.status).toBe(status);
     expect(view.status).not.toMatch(/used up/);
     // Nothing holds: the top-up goes through the deposit screen, which says what is known.
     expect(view.showTopUp).toBe(true);

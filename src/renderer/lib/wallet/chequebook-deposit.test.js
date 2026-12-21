@@ -480,10 +480,12 @@ describe('a confirmed top-up across the end of its hold (round 21)', () => {
     const opening = screen.mod.openChequebookDeposit();
     const confirmedAt = new Date(2026, 11, 20, 13, 0).getTime();
     const since = new Date(2026, 11, 20, 12, 59).getTime();
+    // The last good read is from before the confirmation, as main has it.
+    const lastRead = new Date(2026, 11, 20, 12, 58).getTime();
     screen.answers[0](
       state({
         accountError: true,
-        account: account({ stale: true }),
+        account: account({ stale: true, readAt: lastRead }),
         pendingDeposit: {
           amountPlur: '1000000000000000',
           since,
@@ -492,7 +494,7 @@ describe('a confirmed top-up across the end of its hold (round 21)', () => {
           landed: false,
           confirmedAt: null,
           awaitingRead: false,
-          readAt: READ_AT,
+          readAt: lastRead,
           holdUntil: null,
           confirmed: {
             amountPlur: '1000000000000000',

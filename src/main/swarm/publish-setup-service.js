@@ -968,6 +968,8 @@ function createPublishSetupService({
   // receipt is still looked up, and still finishes the operation, after a
   // balance has cleared the record or the operation has failed.
   const transferAttempts = new Map();
+  // The attempts whose receipts a lookup is asking for right now.
+  const lookingUp = new Set();
   // Top-ups reported done on a balance, not a receipt (a later verified
   // revert of their transfer undoes that), by operation, with when: kept
   // only while a receipt can still correct the result (pruneAttempts).
@@ -1427,6 +1429,7 @@ function createPublishSetupService({
         uncertain: false,
       });
       current.transferHashSeen = event.hash;
+      deposits.get(event.opId)?.admitted.add(event.hash);
       // Provisional until Ant answers: no balance settles it yet (another
       // transfer could explain growth before the send's outcome is known).
       notePendingDeposit(current, event.hash, { provisional: true });
@@ -1450,6 +1453,8 @@ function createPublishSetupService({
       }
     } else if (event.type === 'released') {
       transferAttempts.delete(attemptKey(event.opId, event.hash));
+      // Given back: that transfer never went out.
+      deposits.get(event.opId)?.admitted.delete(event.hash);
       // Not sent: the hold goes, but the hash isn't ended (a new attempt may
       // send the same transaction).
       if (operation && operation.id === event.opId) {
@@ -1575,7 +1580,14 @@ function createPublishSetupService({
         }
       }
       for (const attempt of transfers) {
-        const answer = await look(attempt.hash);
+        // Kept (pruneAttempts) and counted as due (receiptDue) while asked.
+        lookingUp.add(attempt);
+        let answer;
+        try {
+          answer = await look(attempt.hash);
+        } finally {
+          lookingUp.delete(attempt);
+        }
         if (attempt.status !== 'pending' || !receiptEnds(answer, { hash: attempt.hash, from: attempt.wallet, to: BZZ_TOKEN })) continue;
         endedHashes.set(attemptKey(attempt.opId, attempt.hash), now());
         const record = attempt.chequebook ? attemptRecord(attempt.wallet, attempt.chequebook, attempt.hash, attempt.opId) : null;
@@ -1940,6 +1952,12 @@ function createPublishSetupService({
       baseError: null,
       // Whether a write of it reached the node.
       dispatched: false,
+      // The transfers the chain bridge let out for it and never gave back
+      // (refused or unsent): evidence that it may have gone out.
+      admitted: new Set(),
+      // Whether it was written to the bundled node, whose transfers the
+      // bridge sees: only there does no admission prove nothing went out.
+      bundled: null,
       at: now(),
     });
   }
@@ -1957,24 +1975,44 @@ function createPublishSetupService({
     return id ?? null;
   }
 
-  // Ended adding nothing, with no write of it at the node.
+  // Ended adding nothing, with no write of it at the node, and nothing let
+  // out for it: a retry links past it.
   function spentNothing(entry) {
-    return entry.fate === 'none' && !entry.dispatched;
+    return entry.fate === 'none' && !entry.dispatched && wentNowhere(entry);
+  }
+
+  // Positive evidence that an attempt never went out: no transfer of it the
+  // bridge let out and kept (none admitted, or every one given back), where
+  // the bridge sees every transfer (not written, or written to the bundled
+  // node), and no receipt of it due or being looked up. A result of
+  // "nothing" alone is no such evidence: a transfer let out may still land.
+  function wentNowhere(entry) {
+    if (entry.admitted.size > 0) return false;
+    if (entry.dispatched && entry.bundled !== true) return false;
+    return !receiptDue(entry.id);
+  }
+
+  // A receipt of operation `id`'s transfer still to look up, or being looked up.
+  function receiptDue(id) {
+    for (const attempt of transferAttempts.values()) if (attempt.opId === id && attempt.status === 'pending') return true;
+    for (const attempt of lookingUp) if (attempt.opId === id) return true;
+    return false;
   }
 
   // An ancestor whose standing can still change, or say something: no
   // longer known (it counts as unresolved), still open or unresolved,
-  // landed, or added nothing with a transfer whose receipt may still say
-  // otherwise. One that added nothing for good can go from a lineage.
+  // landed, or "nothing" without proof it never went out. Only one that
+  // positively never went out can go from a lineage.
   function stillMatters(id) {
     const entry = deposits.get(id);
     if (!entry || entry.fate !== 'none') return true;
-    return [...transferAttempts.values()].some((attempt) => attempt.opId === id && attempt.status === 'pending');
+    return !wentNowhere(entry);
   }
 
   // How attempts `ids` stand: 'landed' if any is confirmed landed, else
-  // 'unresolved' if any may still land or is no longer known (never 'none'
-  // on missing evidence), else 'none'. Null for none at all.
+  // 'unresolved' if any may still land (its receipt still due, whatever its
+  // result said) or is no longer known (never 'none' on missing evidence),
+  // else 'none'. Null for none at all.
   function lineageState(ids) {
     if (!ids || ids.length === 0) return null;
     let unresolved = false;
@@ -1986,6 +2024,9 @@ function createPublishSetupService({
       }
       if (entry.fate === 'landed') return 'landed';
       if (entry.fate === 'unresolved' || entry.fate === 'open') unresolved = true;
+      // "Nothing" on Ant's word while the transfer's own verified receipt is
+      // still due: it may yet say the transfer landed.
+      if (entry.fate === 'none' && receiptDue(entry.id)) unresolved = true;
     }
     return unresolved ? 'unresolved' : 'none';
   }
@@ -2151,6 +2192,8 @@ function createPublishSetupService({
     }
     pruneDeposits();
     for (const [key, attempt] of transferAttempts) {
+      // Its receipt is being looked up: it stays until the answer is handled.
+      if (lookingUp.has(attempt)) continue;
       const current = operation?.id === attempt.opId;
       const held = [...pendingDeposits.values()].some((record) => record.transferHash === attempt.hash && (record.opId ?? null) === (attempt.opId ?? null));
       const recorded = outcomes.has(attempt.opId);
@@ -2196,6 +2239,14 @@ function createPublishSetupService({
       Object.assign(entry, { fate: 'none', dispatched: true });
     }
     reconcileRetries(opId);
+  }
+
+  // Whether the bridge let a transfer of operation `current` out and never
+  // gave it back: kept apart from the budget, which a node stop closes (and
+  // its counters with it) before Ant's answer may be handled.
+  function transferLetOut(current) {
+    for (const attempt of transferAttempts.values()) if (attempt.opId === current?.id) return true;
+    return false;
   }
 
   // Whether operation `current`'s transfer's verified receipt said it reverted.
@@ -3032,6 +3083,7 @@ function createPublishSetupService({
     if (entry) {
       entry.fate = result?.earlierLanded || result?.alreadyFull ? 'none' : 'landed';
       entry.dispatched ||= Boolean(current.dispatched);
+      entry.bundled ??= (current.approval?.registryMode ?? node.registryMode) === 'bundled';
     }
     recordOutcome(current);
     if (entry) reconcileRetries(current.id);
@@ -3133,6 +3185,7 @@ function createPublishSetupService({
         fate: uncertain && current.check !== 'wallet' ? 'unresolved' : 'none',
         baseError: message,
         dispatched: Boolean(current.dispatched),
+        bundled: (current.approval?.registryMode ?? node.registryMode) === 'bundled',
       });
       Object.assign(current, linkedEnding(entry, current) ?? {});
     }
@@ -3587,7 +3640,11 @@ function createPublishSetupService({
     // went out but can't be confirmed is reported as unknown, never as done
     // and never retried blindly. (The bridge counts only a transfer that
     // wasn't refused or left unsent.)
-    if (current.kind === 'deposit' && current.params.amountPlur && spendPolicy.spent?.(current.id)?.depositPlur === BigInt(current.params.amountPlur)) {
+    if (
+      current.kind === 'deposit' &&
+      current.params.amountPlur &&
+      (spendPolicy.spent?.(current.id)?.depositPlur === BigInt(current.params.amountPlur) || transferLetOut(current))
+    ) {
       // Mined and reverted (or out of gas): the transfer itself failed,
       // whatever the balance says now. Its gas stays counted.
       if (minedFailureAt(res.message || '', 'deposit transfer')) {
@@ -3733,7 +3790,7 @@ function createPublishSetupService({
     const minedFailed = sendingStep && MINED_FAILED.test(ownCause);
     const definite = minedFailed || (sendingStep && SEND_REFUSED.test(ownCause || message));
     const spentHere = spendPolicy.spent?.(current.id) ?? null;
-    const depositSent = current.kind === 'deposit' && (spentHere?.depositPlur ?? 0n) > 0n;
+    const depositSent = current.kind === 'deposit' && ((spentHere?.depositPlur ?? 0n) > 0n || transferLetOut(current));
     // The bridge let the swap out: its receipt not read is no failure.
     const swapSent = (spentHere?.swapXdaiWei ?? 0n) > 0n;
     if (chainFailure === 'failed' && res.status === 502 && !early && !definite) {
