@@ -513,6 +513,9 @@ async function startFakeAnt(electronApp) {
             }
             state.walletXdaiWei -= PRICE_WEI;
             state.depositPlur += BigInt(amount);
+            // As the app's chain bridge would tell it: the node's transfer let out
+            // and sent, and its receipt, verified, says it landed (#1571).
+            globalThis.__fakeBridge?.transfer(BigInt(amount));
             return send(200, depositBody());
           }
           default:
@@ -559,11 +562,41 @@ async function wireRealServices(electronApp) {
       store: { get: () => null, set: () => {} },
       readRefillCap: () => refillCap.readRefillCap(refillSettings),
     });
+    // The chain bridge the bundled node pays through, as far as the setup
+    // service hears it (node-spend-policy.js's events): a top-up's transfer
+    // is told as let out and sent, and its verified receipt says it landed.
+    const crypto = load('crypto');
+    const { CONTRACTS } = load('./src/main/swarm/node-spend-policy');
+    const listeners = new Set();
+    const receipts = new Map();
+    let admission = 0;
+    globalThis.__fakeBridge = {
+      transfer(bzzPlur) {
+        const opId = globalThis.__realServices?.setup.getState().operation?.id ?? null;
+        const wallet = '0x' + 'cd'.repeat(20);
+        const hash = '0x' + crypto.randomBytes(32).toString('hex');
+        const told = { kind: 'transfer', opId, wallet, hash, admission: ++admission };
+        receipts.set(hash, { receipt: { transactionHash: hash, blockNumber: '0x1', status: '0x1', from: wallet, to: CONTRACTS.BZZ }, verified: true });
+        for (const fn of listeners) fn({ ...told, type: 'admitted', chequebook: '0x' + 'ab'.repeat(20), bzzPlur });
+        for (const fn of listeners) fn({ ...told, type: 'sent' });
+      },
+    };
     const setup = createPublishSetupService({
       getNodeStatus: running,
       getRegistryMode: () => 'bundled',
       restartNode: async () => {},
       getTransactionStatus: async () => ({ status: 'pending' }),
+      spendPolicy: {
+        open: () => {},
+        pause: () => {},
+        close: () => {},
+        spent: () => null,
+        subscribeSwaps(fn) {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      },
+      getSwapReceipt: async (hash) => receipts.get(hash) ?? { receipt: null, verified: false },
       publish: (state) => {
         for (const win of BrowserWindow.getAllWindows()) {
           win.webContents.send('swarm:setup-state', state);
