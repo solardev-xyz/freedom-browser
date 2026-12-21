@@ -188,6 +188,10 @@ function render() {
   // Past main's cutoff it holds nothing back, but stays as a caution.
   const pendingDeposit = freshRead ? setupState?.pendingDeposit : null;
   const pending = topUpHeld(pendingDeposit) ? pendingDeposit : null;
+  // A confirmed top-up past its hour whose balance still doesn't show it,
+  // or can't be read: a deliberate new top-up may go (after a price read and
+  // the approval), with what is known said beside it, never "used up".
+  const landedLate = Boolean(pendingDeposit?.landed) && !pending;
   // A swap for the last purchase or top-up may still land (its warning not
   // dismissed): unchanged balances prove nothing yet.
   const swapPending = freshRead && swapHeld(setupState);
@@ -201,7 +205,7 @@ function render() {
   }
   // Neither offers a top-up: one could add a second deposit on top of one
   // that landed, or is landing, meanwhile.
-  if (pending || swapPending || stale || (!account && failedNow)) {
+  if (pending || swapPending || (stale && !landedLate) || (!account && failedNow && !landedLate)) {
     if (depositText) depositText.textContent = holdBackText({ account, stale, failedNow, pending, swapPending });
     amountSection?.classList.add('hidden');
     targetRow?.classList.remove('hidden');
@@ -234,7 +238,10 @@ function render() {
   } else {
     text = 'The deposit is funded. Your node tops it up by itself when you buy storage.';
   }
-  if (pendingDeposit && !pending && chequebook) text = `${lateTopUpText(pendingDeposit, account)} ${text}`;
+  // Beside a confirmation the balance conflicts with, no "used up" or "top it
+  // up": only what is known.
+  if (landedLate) text = lateTopUpText(pendingDeposit, account);
+  else if (pendingDeposit && !pending && chequebook) text = `${lateTopUpText(pendingDeposit, account)} ${text}`;
   if (depositText) depositText.textContent = text;
 
   amountSection?.classList.toggle('hidden', !amountMode);
@@ -322,8 +329,12 @@ function holdBackText({ account, stale, failedNow, pending, swapPending }) {
 function lateTopUpText(pendingDeposit, account) {
   const amount = pendingDeposit.amountPlur ? ` of ${formatXbzz(pendingDeposit.amountPlur)} xBZZ` : '';
   if (pendingDeposit.landed) {
-    // Confirmed, and a balance read since still doesn't show it.
     const at = readTime(pendingDeposit.confirmedAt);
+    // Confirmed, and no balance read since has answered (failing, or out).
+    if (pendingDeposit.awaitingRead) {
+      return `Your top-up${amount} landed${at ? ` at ${at}` : ''}. Freedom can't read the balance since then, so the one shown is older. A new top-up adds to it.`;
+    }
+    // Confirmed, and a balance read since still doesn't show it.
     return `Your top-up${amount} landed${at ? ` at ${at}` : ''}, but the balance doesn't show it yet. A new top-up adds to it.`;
   }
   const since = readTime(pendingDeposit.since);

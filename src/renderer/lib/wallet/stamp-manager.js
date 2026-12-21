@@ -309,7 +309,10 @@ function renderDepositWarning() {
   holdTimer = end === null ? null : setTimeout(() => isOpen && renderDepositWarning(), end - Date.now() + 50);
   // A balance whose last read failed is last known: it says nothing now.
   const unread = setupState?.accountError === true || setupState?.account?.stale === true;
-  const dry = Boolean(chequebook?.needsTopUp) && chequebook.managed !== false && !pending && !unread;
+  // Nor beside a confirmed top-up the balance doesn't show yet: the deposit
+  // screen explains it.
+  const landed = setupState?.pendingDeposit?.landed === true;
+  const dry = Boolean(chequebook?.needsTopUp) && chequebook.managed !== false && !pending && !unread && !landed;
   depositWarning?.classList.toggle('hidden', !dry);
   depositTopUpBtn?.classList.toggle('hidden', !dry || swapPending || !setupState?.canBuy);
 }

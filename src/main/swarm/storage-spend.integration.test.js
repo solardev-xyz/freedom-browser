@@ -454,6 +454,29 @@ test.each([
   }
 });
 
+test('a transfer the chain took for certain, its answer lost and no receipt yet: the credit read settles it, and the top-up is done (round 22)', async () => {
+  const w = await world({ transfersPending: true });
+  try {
+    w.setWalletBzz(DEPOSIT * 10n);
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+      const reply = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(args.amountPlur)]));
+      expect(reply.error).toBeUndefined();
+      return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+    });
+    w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(w.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'growth', uncertain: false })]);
+    // The transfer lands: the next read shows it.
+    w.setDeposit(100_000_000_000_000n);
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.pendingStore.load()).toEqual([]);
+    expect(w.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true, confirmedLater: true } });
+  } finally {
+    await w.done();
+  }
+});
+
 test('a transfer whose broadcast the bridge cuts short (its close while the chain has it) has no balance proof: an unrelated credit frees nothing (round 21)', async () => {
   const w = await world({ deferTransfers: true, transfersPending: true });
   try {

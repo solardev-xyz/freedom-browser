@@ -16,9 +16,9 @@ export function swapHeld(state, at = Date.now()) {
  */
 export function topUpHeld(pendingDeposit, at = Date.now()) {
   if (!pendingDeposit) return false;
-  // Confirmed landed, and the balance shown was read before that: it can't
-  // show it, so nothing is offered from it, past any deadline.
-  if (pendingDeposit.landed && pendingDeposit.awaitingRead) return true;
+  // Within its hour. Past it, a confirmed top-up whose balance can't show
+  // it holds nothing back: the deposit screen says what is known beside a
+  // deliberate new top-up.
   if (pendingDeposit.expired) return false;
   return !Number.isFinite(pendingDeposit.until) || at <= pendingDeposit.until;
 }

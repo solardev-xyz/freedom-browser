@@ -526,6 +526,25 @@ test("a broadcast cut short while the chain has it is marked uncertain; a defini
   expect(cut.release).not.toHaveBeenCalled();
 });
 
+test("a broadcast that outlasts the bridge's timeout is marked uncertain once, while the router still has it (#1568)", async () => {
+  await bridge.close();
+  const wallet = Wallet.createRandom();
+  const raw = await wallet.signTransaction({ to: wallet.address, value: 0, nonce: 0, gasLimit: 21000, gasPrice: 1, chainId: 100 });
+  const admitted = { ok: true, release: jest.fn(), markUncertain: jest.fn(), markSent: jest.fn() };
+  let answer;
+  // The router keeps the send past the timeout, ignoring the abort, then answers uncertain.
+  router.broadcastRawTransaction.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  bridge = await startAntChainBridge({ router, log, allowBroadcast: true, screenBroadcast: async () => admitted, timeoutMs: 50 });
+  const reply = await post(bridge.url, rpc('eth_sendRawTransaction', [raw])).catch(() => null);
+  expect(reply?.body?.error?.code).toBe(-32002);
+  expect(admitted.markUncertain).toHaveBeenCalledTimes(1);
+  answer({ result: '0xhash', source: 'direct', outcome: 'uncertain' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(admitted.markUncertain).toHaveBeenCalledTimes(1);
+  expect(admitted.markSent).not.toHaveBeenCalled();
+  expect(admitted.release).not.toHaveBeenCalled();
+});
+
 test('stop revokes the capability and aborts pending routing', async () => {
   let entered;
   const began = new Promise((resolve) => {

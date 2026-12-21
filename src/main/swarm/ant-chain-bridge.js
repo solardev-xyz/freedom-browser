@@ -361,7 +361,11 @@ async function startAntChainBridge({
     // cut short (the bridge's own timeout, or its close), it may have gone
     // out, so its admission is marked uncertain, never left as if sent.
     let broadcasting = false;
+    // Once: the timer, the abort it causes and a late answer each report it.
+    let markedUncertain = false;
     const markUncertain = () => {
+      if (markedUncertain) return;
+      markedUncertain = true;
       try {
         admitted?.markUncertain?.();
       } catch {

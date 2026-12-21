@@ -184,8 +184,8 @@ test('a top-up that may still land holds back another, even after a fresh zero, 
   );
   await opening;
   expect(screen.balance()).toBe('0 xBZZ');
-  expect(screen.text()).toMatch(
-    /^Your last top-up of 0\.1 xBZZ may still be on its way, so the balance shown \(read at 14:05\) may not include it yet\./
+  expect(screen.text()).toBe(
+    'Your last top-up of 0.1 xBZZ may still be on its way, so the balance shown (read at 14:05) may not include it yet. Top Up comes back once Freedom confirms it, or after 15 minutes if it never arrives.'
   );
   expect(screen.topUpOffered()).toBe(false);
   expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
@@ -390,25 +390,28 @@ describe('a confirmed top-up across the end of its hold (round 21)', () => {
     ...overrides,
   });
 
-  test('the balance shown was read before the confirmation: past the end, with no new state, still "landed", no Top Up', async () => {
+  test('the balance can\'t be read since the confirmation: within the hour "landed", no Top Up; past it, a deliberate top-up with what is known, never "used up" (round 22)', async () => {
     const screen = await load({ depositAmount: true });
     const opening = screen.mod.openChequebookDeposit();
-    screen.answers[0](
-      state({
-        account: account({ stale: true }),
-        pendingDeposit: landed({ until: Date.now() + 1000, expired: false, awaitingRead: true }),
-      })
-    );
+    const held = state({
+      accountError: true,
+      account: account({ stale: true }),
+      pendingDeposit: landed({ until: Date.now() + 1000, expired: false, awaitingRead: true }),
+    });
+    screen.answers[0](held);
     await opening;
     expect(screen.text()).toMatch(
       /^Your top-up of 0\.1 xBZZ landed\. Freedom is reading the balance again/
     );
     expect(screen.topUpOffered()).toBe(false);
+    // Past the hour (main marks it expired; reads still failing).
     jest.advanceTimersByTime(1100);
-    expect(screen.text()).toMatch(/landed\. Freedom is reading the balance again/);
-    expect(screen.text()).not.toMatch(/used up|couldn't confirm/);
-    expect(screen.topUpOffered()).toBe(false);
-    expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
+    screen.push({ ...held, pendingDeposit: { ...held.pendingDeposit, expired: true } });
+    expect(screen.text()).toBe(
+      "Your top-up of 0.1 xBZZ landed at 14:05. Freedom can't read the balance since then, so the one shown is older. A new top-up adds to it."
+    );
+    expect(screen.topUpOffered()).toBe(true);
+    expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(false);
   });
 
   test('a read since the confirmation still lacks it, past the end: the caution that it landed and a new top-up adds to it', async () => {
@@ -420,8 +423,8 @@ describe('a confirmed top-up across the end of its hold (round 21)', () => {
       })
     );
     await opening;
-    expect(screen.text()).toMatch(
-      /^Your top-up of 0\.1 xBZZ landed at 14:05, but the balance doesn't show it yet\. A new top-up adds to it\./
+    expect(screen.text()).toBe(
+      "Your top-up of 0.1 xBZZ landed at 14:05, but the balance doesn't show it yet. A new top-up adds to it."
     );
     expect(screen.topUpOffered()).toBe(true);
   });
