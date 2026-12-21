@@ -65,10 +65,15 @@ async function until(check, ms = 3_000) {
 }
 
 /** A world: the node wallet, the real policy and bridge, a fake Ant and the setup service. */
-async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, deferTransfers = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
+async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, deferTransfers = false, holdTransfers = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
   const wallet = Wallet.createRandom();
   let nonce = 0;
   const broadcasts = [];
+  // holdTransfers: a transfer's broadcast waits for the test, which says
+  // whether the chain took it or it was never sent (rejected).
+  let heldTransfer = null;
+  // The next transaction the chain takes reverts (revertNext()).
+  let revertNext = false;
   const router = {
     request: jest.fn(async () => ({ result: '0x0', source: 'direct' })),
     broadcastRawTransaction: jest.fn(async (_chain, raw, opts = {}) => {
@@ -85,6 +90,14 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
           else opts.signal?.addEventListener('abort', answer, { once: true });
         });
       }
+      if (holdTransfers && isTransfer) {
+        return new Promise((resolve, reject) => {
+          heldTransfer = (outcome) =>
+            outcome === 'rejected'
+              ? reject(Object.assign(new Error('nonce too low'), { code: -32000, outcome: 'rejected' }))
+              : resolve({ result: tx.hash, source: 'direct' });
+        });
+      }
       if (rejectTransfers && isTransfer) {
         throw Object.assign(new Error('nonce too low'), { code: -32000, outcome: 'rejected' });
       }
@@ -92,6 +105,12 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
       const isBatch = tx.to?.toLowerCase() === CONTRACTS.POSTAGE && tx.data.startsWith(postage.getFunction('createBatch').selector);
       if (uncertainBatches && isBatch) return { result: tx.hash, source: 'direct', outcome: 'uncertain' };
       broadcasts.push(tx);
+      // A transaction the test said reverts: its receipt says 0x0 from the
+      // moment it was sent (a lookup can come at once).
+      if (revertNext) {
+        revertNext = false;
+        receiptStatus.set(tx.hash, '0x0');
+      }
       // The wallet's xBZZ moves as the chain would move it: a swap adds its
       // minimum, a batch payment and a transfer take theirs.
       const selector = tx.data.slice(0, 10);
@@ -285,14 +304,17 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   };
   return {
     wallet, policy, bridge, router, broadcasts, ant, asks, send, steps, done, setStatus, restartFreedom, pendingSwapStore, pendingStore,
-    // The last broadcast reverted on chain: its receipt says 0x0.
-    revertLast: () => receiptStatus.set(broadcasts.at(-1).hash, '0x0'),
+    // The next one the chain takes reverts, its receipt 0x0 from the start.
+    revertNext: () => (revertNext = true),
     get service() {
       return service;
     },
     stamps: () => stamps, refillLog: () => refillLog, deposit: () => depositPlur,
     setDeposit: (plur) => (depositPlur = plur),
     passTime: (ms) => (clockAhead += ms),
+    // The held transfer's broadcast ends: 'rejected' (never sent) or 'sent'.
+    endHeldTransfer: (outcome) => heldTransfer?.(outcome),
+    heldTransfer: () => heldTransfer !== null,
     setWalletBzz: (plur) => (walletBzz = plur),
     makeUsable: () => (stamps = stamps.map((stamp) => ({ ...stamp, usable: true, propagating: false }))),
     settle: () => heldSettlement(),
@@ -553,11 +575,12 @@ test('an equal 0.001 xBZZ refill admitted under the weekly limit before the top-
   const w = await world({ refillCap: { capPlur: DEPOSIT, windowSeconds: 7 * 24 * 3600 } });
   try {
     w.ant.topUpSettlementDeposit.mockImplementationOnce(async ({ amountPlur }) => {
-      // Ant's own refill was admitted under the limit before this write's budget opened...
+      // Ant's own refill was admitted under the limit before this write's
+      // budget opened; the refill lands, this manual transfer reverts on
+      // chain (its receipt 0x0 whenever it is read).
+      w.revertNext();
       const own = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(amountPlur)]));
       expect(own.error).toBeUndefined();
-      // ...the refill lands, the manual transfer reverts on chain.
-      w.revertLast();
       return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
     });
     const refill = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
@@ -816,8 +839,9 @@ describe('round 7 on #1565', () => {
     const r = await world();
     try {
       r.ant.topUpSettlementDeposit.mockImplementationOnce(async ({ amountPlur }) => {
+        // Reverted on chain: its verified receipt says 0x0 whenever it is read.
+        r.revertNext();
         await r.send(CONTRACTS.BZZ, transfer(BigInt(amountPlur)));
-        r.revertLast();
         // The book grows anyway (something else landed), but the transfer itself reverted.
         r.setDeposit(BigInt(amountPlur) * 2n);
         return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
@@ -1009,8 +1033,8 @@ describe('round 8 on #1565', () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
       if (how === 'stop') w.setStatus('running');
       // The record has the swap's own hash and its first time.
-      // (The bridge tells a swap admitted, and given back if unsent; never "sent".)
-      expect(w.pendingSwapStore.load()).toEqual([expect.objectContaining({ hash: swapHash, state: 'admitted', at: expect.any(Number) })]);
+      // Its xDAI as the bridge saw it, and told sent.
+      expect(w.pendingSwapStore.load()).toEqual([expect.objectContaining({ hash: swapHash, state: 'open', amountWei: expect.stringMatching(/^[1-9]\d*$/), at: expect.any(Number) })]);
       const at = w.pendingSwapStore.load()[0].at;
       // Not started afresh by the interruption or the answer.
       expect(at).toBe(atBefore);
@@ -1191,6 +1215,75 @@ describe('round 9 on #1565', () => {
       expect(w.policy.state()).toEqual([]);
       const settle = await w.settle();
       expect(settle.error.code).toBe(-32003);
+    } finally {
+      await w.done();
+    }
+  });
+});
+
+describe('round 9 on #1571: recording a payment is a condition of sending it, and a give-back is final', () => {
+  const LOST = { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+
+  test("a top-up's transfer whose record can't be saved is refused by the bridge: nothing goes out, and a new service loads nothing", async () => {
+    let saved = [];
+    let saving = false;
+    const pendingStore = { load: () => saved, save: (entries) => (saving ? ((saved = entries), true) : false) };
+    const w = await world({ pendingStore });
+    try {
+      w.setWalletBzz(DEPOSIT * 10n);
+      w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      // The bridge's decision: refused before broadcast.
+      expect(w.router.broadcastRawTransaction).not.toHaveBeenCalled();
+      expect(w.broadcasts).toEqual([]);
+      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
+      expect(why(w)).toMatch(/couldn't record the payment/);
+      expect(w.policy.state()).toEqual([]);
+      saving = true;
+      w.restartFreedom();
+      expect(w.service.getState().payments.open).toEqual([]);
+      // Kept: the same top-up goes out, and a new service loads its record.
+      w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      expect(w.broadcasts).toHaveLength(1);
+      w.restartFreedom();
+      expect(saved).toEqual([expect.objectContaining({ hash: w.broadcasts[0].hash })]);
+    } finally {
+      await w.done();
+    }
+  });
+
+  test.each([
+    ['the answer is lost, the budget closes, then the router says it was never sent', 'late'],
+    ['the router says it was never sent, then the answer is lost', 'early'],
+  ])('a give-back is final: %s, so nothing stays open and the budget stays closed', async (_label, order) => {
+    const w = await world({ holdTransfers: true });
+    try {
+      w.setWalletBzz(DEPOSIT * 10n);
+      w.ant.topUpSettlementDeposit.mockImplementationOnce(async ({ amountPlur }) => {
+        const sending = w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(amountPlur)])).catch(() => null);
+        await until(() => w.heldTransfer());
+        if (order === 'early') {
+          w.endHeldTransfer('rejected');
+          await sending;
+        }
+        return LOST;
+      });
+      w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      if (order === 'late') {
+        // Admitted and not told otherwise: open, its budget closed with the result.
+        expect(w.service.getState().payments.open).toHaveLength(1);
+        expect(w.policy.state()).toEqual([]);
+        w.endHeldTransfer('rejected');
+        await until(() => w.service.getState().payments.open.length === 0);
+      }
+      expect(w.service.getState().payments.open).toEqual([]);
+      expect(w.pendingStore.load()).toEqual([]);
+      // The retired budget got nothing back to spend.
+      expect(w.policy.state()).toEqual([]);
+      expect(w.broadcasts).toEqual([]);
+      expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: true });
     } finally {
       await w.done();
     }

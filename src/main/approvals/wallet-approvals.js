@@ -844,7 +844,7 @@ function createWalletApprovals({
   // null for none; undefined if malformed.
   function openOf(open) {
     if (open === null || open === undefined) return null;
-    if (!Array.isArray(open) || open.length > 8) return undefined;
+    if (!Array.isArray(open) || open.length > 64) return undefined;
     const list = [];
     for (const payment of open) {
       if (!payment || typeof payment !== 'object' || !['deposit', 'swap'].includes(payment.kind)) return undefined;

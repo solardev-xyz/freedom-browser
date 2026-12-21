@@ -188,22 +188,41 @@ describe('describeBrowsingCredit', () => {
     expect(view.showTopUp).toBe(true);
   });
 
-  test('an empty credit beside a top-up waiting for confirmation, or a landing no read since shows: never "used up" (#1571)', () => {
+  test('an empty or low credit beside a top-up waiting for confirmation: never "used up" or "low" (#1571)', () => {
     const open = { id: 'deposit|a', kind: 'deposit', amountPlur: '1000000000000000', at: 1, hash: null };
-    const waiting = mod.describeBrowsingCredit(withBalance(0), { ...setup(), payments: { open: [open], notes: [], landed: null } });
-    expect(waiting.level).toBe('empty');
-    expect(waiting.status).toBe(
-      'A top-up is waiting for confirmation, and the credit may not show it yet. Until it does, downloads use the free tier and may be slow, and large uploads can stall.'
-    );
-    // Its Top Up opens the deposit screen, which lists it and asks the user to say they checked.
-    expect(waiting.showTopUp).toBe(true);
-    const landed = mod.describeBrowsingCredit(withBalance(0), { ...setup(), payments: { open: [], notes: [], landed: { amountPlur: '1', at: 1, fresh: false } } });
-    expect(landed.status).toBe(
-      "A top-up landed, and the credit doesn't show it yet. Until it does, downloads use the free tier and may be slow, and large uploads can stall."
-    );
-    // A read since the landing decides.
-    const fresh = mod.describeBrowsingCredit(withBalance(0), { ...setup(), payments: { open: [], notes: [], landed: { amountPlur: '1', at: 1, fresh: true } } });
-    expect(fresh.status).toMatch(/^The credit is used up/);
+    for (const micro of [0, 300]) {
+      const view = mod.describeBrowsingCredit(withBalance(micro), { ...setup(), payments: { open: [open], notes: [], landed: null } });
+      expect(view.status).toBe(
+        'A top-up is waiting for confirmation, and the credit may not show it yet. Until it does, downloads use the free tier and may be slow, and large uploads can stall.'
+      );
+      // Its Top Up opens the deposit screen, which lists it and asks the user to say they checked.
+      expect(view.showTopUp).toBe(true);
+    }
+  });
+
+  test("the card's own credit read must have started after the landing's receipt: one out at the confirmation, or a cached one after a failed refresh, doesn't count (#1571, round 9)", () => {
+    const LANDED_AT = 5_000;
+    const landed = (book = {}) => ({ ...setup(book), payments: { open: [], notes: [], landed: { amountPlur: '1', at: LANDED_AT, fresh: true } } });
+    // A credit read of `micro`, started at `readAt` (main's `chequebook.readAt`).
+    const withRead = (micro, readAt) => {
+      const view = withBalance(micro);
+      view.chequebook = { ...view.chequebook, ...(readAt === undefined ? {} : { readAt }) };
+      return view;
+    };
+    const SINCE = "A top-up landed, and the credit doesn't show it yet. Until it does, downloads use the free tier and may be slow, and large uploads can stall.";
+    // The setup's balance read is fresh, but the card's credit read started at or before the
+    // receipt (it was out at the confirmation, or it is the cached one a failed refresh kept):
+    // neither "used up" nor "low".
+    for (const readAt of [LANDED_AT - 1, LANDED_AT, undefined]) {
+      for (const micro of [0, 300]) {
+        expect(mod.describeBrowsingCredit(withRead(micro, readAt), landed()).status).toBe(SINCE);
+      }
+    }
+    // A credit read started since: it decides.
+    expect(mod.describeBrowsingCredit(withRead(0, LANDED_AT + 1), landed()).status).toMatch(/^The credit is used up/);
+    expect(mod.describeBrowsingCredit(withRead(300, LANDED_AT + 1), landed()).status).toMatch(/^The credit is low/);
+    // Another chequebook's landing says nothing about this one's credit.
+    expect(mod.describeBrowsingCredit(withRead(0, 1), landed({ address: '0x' + 'cd'.repeat(20) })).status).toMatch(/^The credit is used up/);
   });
 
   describe('an Ant from before freedom-hq/ant#126 (top-up only to the target)', () => {

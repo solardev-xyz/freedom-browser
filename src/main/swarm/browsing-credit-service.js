@@ -303,6 +303,7 @@ function createBrowsingCreditService({
   confirmPayPeers = (request) =>
     require('../approvals/wallet-approvals')
       .getWalletApprovals()
+      // The node wallet's open payments: the setup service knows the wallet.
       .confirmCredit({ ...request, action: 'pay-peers', open: require('./publish-setup-service').openPaymentsForPanel(request.wallet ?? null) }),
   // The weekly cap on the node's own chequebook refills (refill-cap.js), or null.
   readRefillCap = () => require('./refill-cap').readRefillCap(),
@@ -447,6 +448,9 @@ function createBrowsingCreditService({
       totalPlur: chequebook.totalPlur,
       availablePlur: chequebook.availablePlur,
       availableExact: chequebook.availableExact,
+      // When the read this balance came from started: a balance read before
+      // a top-up landed can't show it (the card's freshness rule, #1571).
+      readAt: chequebook.at,
     };
   }
 

@@ -22,7 +22,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
-import { openPayments, landedUnread, describeOpenPayments } from './swap-check.js';
+import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes } from './swap-check.js';
 import { formatDays, formatStorageSize } from './swarm-readiness.js';
 import { createTab } from '../tabs.js';
 
@@ -68,8 +68,12 @@ let buyMoreBtn;
 let depositWarning;
 let depositTopUpBtn;
 let openPaymentsText;
-// Whether the top-up button goes with the user's word that they checked.
-let acknowledging = false;
+// The open payments the top-up button acknowledges (their ids, as drawn),
+// or null; and the notes shown, which its Dismiss dismisses.
+let acknowledging = null;
+let shownNotes = [];
+let notesText;
+let dismissNotesBtn;
 let moveStatusEl;
 let unpaidContainer;
 let uploadsError;
@@ -153,6 +157,11 @@ export function initStampManager() {
   depositWarning = document.getElementById('stamp-deposit-warning');
   depositTopUpBtn = document.getElementById('stamp-deposit-topup');
   openPaymentsText = document.getElementById('stamp-open-payments');
+  notesText = document.getElementById('stamp-payment-notes');
+  dismissNotesBtn = document.getElementById('stamp-dismiss-notes');
+  dismissNotesBtn?.addEventListener('click', () => {
+    for (const note of shownNotes) void window.publishSetup?.dismissPaymentNote?.(note.id);
+  });
   moveStatusEl = document.getElementById('stamp-move-status');
   unpaidContainer = document.getElementById('stamp-unpaid-uploads');
   uploadsError = document.getElementById('stamp-uploads-error');
@@ -164,12 +173,12 @@ export function initStampManager() {
     closeStampManager();
     openPublishSetup({ plans: true });
   });
-  // A top-up Freedom couldn't confirm earlier: the deposit screen, which says
-  // so with the balance and its read time, before anything is asked.
+  // The top-up, armed here: beside open payments with the ids of those the
+  // screen listed, which the user said they checked; the approval follows.
   depositTopUpBtn?.addEventListener('click', () => {
     // Beside open payments the button is the user's word that they checked:
     // main lets the top-up go ahead, and its approval names them.
-    startOperation(acknowledging ? { kind: 'deposit', acknowledged: true } : { kind: 'deposit' });
+    startOperation(acknowledging ? { kind: 'deposit', acknowledged: acknowledging } : { kind: 'deposit' });
   });
 
   window.publishSetup?.onState((state) => {
@@ -315,7 +324,12 @@ function renderDepositWarning() {
       : '';
   }
   openPaymentsText?.classList.toggle('hidden', !checkFirst);
-  acknowledging = checkFirst;
+  acknowledging = checkFirst ? open.map((payment) => payment.id) : null;
+  // Payments never confirmed, past their day: noted, with Dismiss.
+  shownNotes = managed ? paymentNotes(setupState) : [];
+  if (notesText) notesText.textContent = describePaymentNotes(shownNotes);
+  notesText?.classList.toggle('hidden', shownNotes.length === 0);
+  dismissNotesBtn?.classList.toggle('hidden', shownNotes.length === 0);
   if (depositTopUpBtn) depositTopUpBtn.textContent = checkFirst ? 'I checked, top up anyway' : 'Top Up Deposit';
   depositTopUpBtn?.classList.toggle('hidden', !(dry || (checkFirst && !unread)) || !setupState?.canBuy);
 }

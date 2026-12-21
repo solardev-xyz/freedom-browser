@@ -2158,17 +2158,22 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     );
     expect(visible('stamp-deposit-topup')).toBe(true);
     expect(elements['stamp-deposit-topup'].textContent).toBe('I checked, top up anyway');
-    // Past its day it is a note: the plain warning and top-up are back.
+    // Past its day it is a note, with Dismiss: the plain warning and top-up are back.
     await emit(dry({ payments: payments({ notes: [openTopUp] }) }));
     expect(visible('stamp-deposit-warning')).toBe(true);
     expect(visible('stamp-open-payments')).toBe(false);
     expect(elements['stamp-deposit-topup'].textContent).toBe('Top Up Deposit');
+    expect(visible('stamp-payment-notes')).toBe(true);
+    expect(elements['stamp-payment-notes'].textContent).toMatch(/^Never confirmed: A top-up of 0\.1 xBZZ sent at 14:02/);
+    window.publishSetup.dismissPaymentNote = jest.fn();
+    for (const fn of elements['stamp-dismiss-notes'].listeners.click) fn({ type: 'click' });
+    expect(window.publishSetup.dismissPaymentNote).toHaveBeenCalledWith(openTopUp.id);
     // Open again: the click is the acknowledgement.
     await emit(dry({ payments: payments({ open: [openTopUp] }) }));
     window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: true });
     for (const fn of elements['stamp-deposit-topup'].listeners.click) fn({ type: 'click' });
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', acknowledged: true });
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', acknowledged: [openTopUp.id] });
   });
 
   test('a swap that may still land: listed too, the same acknowledgement', async () => {

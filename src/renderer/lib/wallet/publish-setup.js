@@ -19,7 +19,7 @@ import { openSend } from './send.js';
 import { generateThemedQr } from './receive.js';
 import { openStampManager } from './stamp-manager.js';
 import { GNOSIS_CHAIN_ID, XDAI_TOKEN_KEY } from './funding-actions.js';
-import { swapHeld } from './swap-check.js';
+import { swapHeld, describeOpenPayments } from './swap-check.js';
 import {
   buildFundUrl,
   buildPaymentUri,
@@ -256,7 +256,7 @@ export function initPublishSetup() {
     // Beside a check first, the second button tries again (as drawn); after
     // an open payment stopped it, with the user's word that they checked.
     const op = setupState?.operation;
-    if (op?.blocked === true) retryOperation({ acknowledged: true });
+    if (op?.blocked === true) retryOperation({ acknowledged: blockedIds });
     else if (checkFirst(op)) retryOperation();
     else cancelOperation();
   });
@@ -327,6 +327,9 @@ export async function openPublishSetup({
 // What the failed view's primary button does, as last drawn: 'retry',
 // 'check' (the deposit or the storage) or 'wallet'.
 let failedPrimary = null;
+// The open payments a blocked result listed, as drawn: its "I checked,
+// continue anyway" acknowledges these ids.
+let blockedIds = [];
 
 // A failure to check before trying again: its own outcome is unknown, or an
 // open payment the user didn't say they checked stopped it (#1571).
@@ -468,9 +471,14 @@ function render() {
   if (view === 'failed') {
     const uncertain = checkFirst(op);
     const message = op.error || 'The purchase failed.';
+    // Stopped by open payments: each listed, and "I checked, continue
+    // anyway" acknowledges exactly these (main lets no other by).
+    const blockedBy = op.blocked === true && Array.isArray(op.open) ? op.open : [];
+    blockedIds = blockedBy.map((payment) => payment.id);
+    const listed = describeOpenPayments(blockedBy);
     show(failedUncertain, uncertain);
     show(failedText, !uncertain);
-    if (failedUncertainText) failedUncertainText.textContent = message;
+    if (failedUncertainText) failedUncertainText.textContent = listed ? `${message} ${listed}` : message;
     if (failedText) failedText.textContent = message;
     if (failedRetryBtn) {
       // The label and the click go by the same decision (failedPrimary).
@@ -817,9 +825,9 @@ async function dismissOperation() {
 
 // Try Again repeats the operation on screen; `acknowledged`: the user says
 // they checked the open payments that stopped it.
-function retryOperation({ acknowledged = false } = {}) {
+function retryOperation({ acknowledged = null } = {}) {
   const op = setupState?.operation;
-  if (op?.request) void armOperation(acknowledged ? { ...op.request, acknowledged: true } : { ...op.request });
+  if (op?.request) void armOperation(acknowledged ? { ...op.request, acknowledged } : { ...op.request });
 }
 
 async function restartNode() {

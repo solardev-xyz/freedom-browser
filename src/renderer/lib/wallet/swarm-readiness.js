@@ -156,6 +156,11 @@ export function describeDone(operation) {
   if (kind === 'deposit') {
     if (operation?.result?.alreadyFull) return 'The chequebook deposit is already full.';
     const amount = operation?.request?.amountPlur ? formatXbzz(operation.request.amountPlur) : null;
+    // The node says it sent it, but no verified receipt says so yet (#1571):
+    // never "added" before that proof.
+    if (operation?.result?.pending) {
+      return `Your node sent the top-up${amount ? ` of ${amount} xBZZ` : ''}, but Freedom hasn't confirmed it on Gnosis Chain yet. Check Deposit lists it while it waits for confirmation.`;
+    }
     return amount
       ? `Added ${amount} xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.`
       : 'The chequebook deposit is topped up. Uploads and faster downloads can pay for bandwidth again.';

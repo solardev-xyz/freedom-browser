@@ -188,6 +188,8 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
   // Ant's refills outside an operation: { at, plur }, restored from the
   // profile before the first refill is admitted.
   let refills = null;
+  // Each payment admission's number (payment-book.js keys its record by it).
+  let admissionSeq = 0;
 
   /** The refills this profile recorded, or null when they can't be read. */
   function loadRefills() {
@@ -307,65 +309,62 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return cap.capPlur - used;
   }
 
-  async function screenInOperation(op, tx, what) {
+  // Whether `op` may still spend for `tx`, and what it would spend: checked
+  // synchronously right before the charge, so two requests that overlap (a
+  // factory lookup awaited between) can't both take the same room.
+  // `factory`: whether the transfer's recipient is a factory chequebook,
+  // once known (undefined before the lookup).
+  function decideInOperation(op, tx, what, factory) {
+    // Retired meanwhile (expired, a node stop, shutdown): nothing of it is approved now.
+    if (op.retired || operations.get(op.opId) !== op || !op.active) return { refusal: 'No purchase was approved' };
     const fee = feeOf(tx);
-    if (op.spent.gasWei + fee > op.gasWei) return refuse('The network fee is above what was approved');
+    if (op.spent.gasWei + fee > op.gasWei) return { refusal: 'The network fee is above what was approved' };
     const remaining = (name) => op[name] - op.spent[name];
     const spend = { gasWei: fee };
-    // A swap let out: its hash, so the setup service can look up its receipt
-    // when Ant's answer doesn't say how it ended. A transfer likewise.
-    let swapHash = null;
-    let transferHash = null;
     const { batch } = op;
     switch (what.kind) {
       case 'swap':
-        if (what.recipient !== op.wallet) return refuse('The swap pays someone else');
-        if (what.xdaiWei > remaining('swapXdaiWei')) return refuse('The swap is above what was approved');
+        if (what.recipient !== op.wallet) return { refusal: 'The swap pays someone else' };
+        if (what.xdaiWei > remaining('swapXdaiWei')) return { refusal: 'The swap is above what was approved' };
         spend.swapXdaiWei = what.xdaiWei;
-        swapHash = typeof tx.hash === 'string' ? tx.hash : null;
         break;
       case 'approve':
-        if (what.spender !== CONTRACTS.POSTAGE) return refuse('An allowance to another contract');
-        if (what.bzzPlur > remaining('storagePlur')) return refuse('The storage payment is above what was approved');
+        if (what.spender !== CONTRACTS.POSTAGE) return { refusal: 'An allowance to another contract' };
+        if (what.bzzPlur > remaining('storagePlur')) return { refusal: 'The storage payment is above what was approved' };
         break;
       case 'create-batch': {
-        if (batch?.action !== 'buy') return refuse('No storage purchase was approved');
-        if (what.owner !== op.wallet) return refuse('The storage would belong to someone else');
-        if (what.depth !== batch.depth || what.immutable !== batch.immutable) return refuse('Not the storage that was approved');
-        if (what.perChunk > batch.perChunk) return refuse('The storage price is above what was approved');
+        if (batch?.action !== 'buy') return { refusal: 'No storage purchase was approved' };
+        if (what.owner !== op.wallet) return { refusal: 'The storage would belong to someone else' };
+        if (what.depth !== batch.depth || what.immutable !== batch.immutable) return { refusal: 'Not the storage that was approved' };
+        if (what.perChunk > batch.perChunk) return { refusal: 'The storage price is above what was approved' };
         const cost = what.perChunk * 2n ** BigInt(what.depth);
-        if (cost > remaining('storagePlur')) return refuse('The storage payment is above what was approved');
+        if (cost > remaining('storagePlur')) return { refusal: 'The storage payment is above what was approved' };
         spend.storagePlur = cost;
         break;
       }
       case 'top-up': {
-        if (batch?.action !== 'extend' || what.batchId !== batch.batchId) return refuse('Not the storage that was approved');
-        if (what.perChunk > batch.perChunk) return refuse('The storage price is above what was approved');
+        if (batch?.action !== 'extend' || what.batchId !== batch.batchId) return { refusal: 'Not the storage that was approved' };
+        if (what.perChunk > batch.perChunk) return { refusal: 'The storage price is above what was approved' };
         const cost = what.perChunk * 2n ** BigInt(batch.depth);
-        if (cost > remaining('storagePlur')) return refuse('The storage payment is above what was approved');
+        if (cost > remaining('storagePlur')) return { refusal: 'The storage payment is above what was approved' };
         spend.storagePlur = cost;
         break;
       }
       case 'increase-depth':
         if (batch?.action !== 'extend' || what.batchId !== batch.batchId || what.depth !== batch.newDepth) {
-          return refuse('Not the resize that was approved');
+          return { refusal: 'Not the resize that was approved' };
         }
         break;
       case 'transfer': {
         // A chosen-amount deposit is one transfer of exactly that amount; any
         // other (Ant's own refill while the write waits for its lock) is not it.
         if (op.exactDeposit && (what.bzzPlur !== op.depositPlur || op.spent.depositPlur > 0n)) {
-          return refuse('Not the deposit that was approved');
+          return { refusal: 'Not the deposit that was approved' };
         }
-        if (what.bzzPlur > remaining('depositPlur')) return refuse('The deposit is above what was approved');
-        const destination = op.chequebook
-          ? what.recipient === op.chequebook
-          : await isFactoryChequebook(what.recipient);
-        if (!destination) return refuse('The deposit goes somewhere else');
-        // Retired while the factory was asked: nothing of it is approved now.
-        if (op.retired || operations.get(op.opId) !== op) return refuse('No purchase was approved');
+        if (what.bzzPlur > remaining('depositPlur')) return { refusal: 'The deposit is above what was approved' };
+        const destination = op.chequebook ? what.recipient === op.chequebook : factory;
+        if (destination === false) return { refusal: 'The deposit goes somewhere else' };
         spend.depositPlur = what.bzzPlur;
-        transferHash = typeof tx.hash === 'string' ? tx.hash : null;
         break;
       }
       case 'helper-deploy':
@@ -373,56 +372,67 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       case 'cash-cheque':
       case 'withdraw':
         // A settlement budget pays its deposit and nothing else.
-        if (op.settlement && what.kind !== 'chequebook-deploy') return refuse('Only the purchase\'s settlement deposit is still approved');
+        if (op.settlement && what.kind !== 'chequebook-deploy') return { refusal: "Only the purchase's settlement deposit is still approved" };
         break;
       default:
-        return refuse('A transaction Freedom does not recognise');
+        return { refusal: 'A transaction Freedom does not recognise' };
     }
     if (op.settlement && !['transfer', 'chequebook-deploy'].includes(what.kind)) {
-      return refuse('Only the purchase\'s settlement deposit is still approved');
+      return { refusal: "Only the purchase's settlement deposit is still approved" };
     }
+    return { spend };
+  }
+
+  async function screenInOperation(op, tx, what) {
+    // Checked before the factory is asked, so nothing is looked up for a
+    // request that can't pass anyway, and again right before the charge.
+    const early = decideInOperation(op, tx, what, undefined);
+    if (early.refusal) return refuse(early.refusal);
+    let factory;
+    if (what.kind === 'transfer' && !op.chequebook) factory = await isFactoryChequebook(what.recipient);
+    const decision = decideInOperation(op, tx, what, factory);
+    if (decision.refusal) return refuse(decision.refusal);
+    const { spend } = decision;
     for (const [name, amount] of Object.entries(spend)) op.spent[name] += amount;
-    if (swapHash) {
-      (op.swapHashes ||= []).push(swapHash);
-      // Told at once, before Ant's answer (which a quit or a node stop can
-      // lose): the setup service keeps the wallet's swap from here.
-      notifySwap({ type: 'admitted', kind: 'swap', opId: op.opId, wallet: op.wallet, hash: swapHash, xdaiWei: what.xdaiWei });
+    // A swap or a top-up's transfer let out: the setup service records it
+    // (payment-book.js), with its hash for its receipt, before it goes. A
+    // payment it couldn't record isn't sent. Each admission is numbered, so
+    // its send and give-back reach its own record.
+    const hash = typeof tx.hash === 'string' ? tx.hash : null;
+    const paymentKind = what.kind === 'swap' ? 'swap' : what.kind === 'transfer' && !op.settlement ? 'transfer' : null;
+    const admission = paymentKind && hash ? ++admissionSeq : null;
+    const told = (type) => ({ type, kind: paymentKind, opId: op.opId, wallet: op.wallet, hash, admission });
+    if (admission !== null) {
+      const kept = notifySwap({
+        ...told('admitted'),
+        ...(paymentKind === 'swap' ? { xdaiWei: what.xdaiWei } : { chequebook: what.recipient, bzzPlur: what.bzzPlur }),
+      });
+      if (!kept) {
+        for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
+        return refuse("Freedom couldn't record the payment, so it wasn't sent");
+      }
     }
-    if (transferHash && !op.settlement) {
-      // A top-up's transfer, the same way: its chequebook is held from here.
-      notifySwap({ type: 'admitted', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash, chequebook: what.recipient, bzzPlur: what.bzzPlur });
-    }
-    // Settled: its deposit is spent, so nothing more passes; the caller
-    // retires it.
     // Given back if the broadcast is refused or sends nothing (the bridge
     // calls it): only what may have gone out stays counted.
     let released = false;
     const release = () => {
       if (released) return;
       released = true;
-      // Only while that same budget is live: one retired since (expired, a
-      // node stop or restart, shutdown) stays retired.
+      // The proof that it never went out reaches its record whatever the
+      // budget's state; only a live budget gets its room back (one retired
+      // since, by expiry, a node stop or restart, or shutdown, stays retired).
+      if (admission !== null) notifySwap(told('released'));
       if (op.retired || operations.get(op.opId) !== op) return;
       for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
-      if (swapHash) {
-        op.swapHashes = (op.swapHashes || []).filter((hash) => hash !== swapHash);
-        notifySwap({ type: 'released', kind: 'swap', opId: op.opId, wallet: op.wallet, hash: swapHash });
-      }
-      if (transferHash && !op.settlement) {
-        notifySwap({ type: 'released', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
-      }
     };
-    // Sent, but its fate unknown (the bridge's uncertain reply): told at
-    // once, so the top-up stays open until its verified receipt settles it.
+    // Sent, but its fate unknown (the bridge's uncertain reply), or sent for
+    // certain: told at once. Either way it stays open until its verified
+    // receipt settles it.
     const markUncertain = () => {
-      if (what.kind === 'transfer' && transferHash && !op.settlement) {
-        notifySwap({ type: 'uncertain', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
-      }
+      if (admission !== null) notifySwap(told('uncertain'));
     };
-    // Sent, definitely (the chain took it): a top-up's transfer may now have
-    // its balance evidence counted. Until then it has none.
     const markSent = () => {
-      if (transferHash && !op.settlement) notifySwap({ type: 'sent', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
+      if (admission !== null) notifySwap(told('sent'));
     };
     return { ok: true, release, markUncertain, markSent };
   }
@@ -452,12 +462,27 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       case 'withdraw':
         return ALLOW;
       case 'transfer': {
-        const cap = getRefillCap();
-        if (!cap) return refuse('No refill was approved for the chequebook');
-        const room = refillRoom(cap);
-        if (room === null) return refuse("Freedom can't read this week's refills");
-        if (what.bzzPlur > room) return refuse("The refill is above the chequebook's refill cap");
+        // The cap and its room, checked before the factory is asked and
+        // again right before the refill is recorded: two refills that
+        // overlap that lookup can't both take the same room.
+        const capRoom = () => {
+          const cap = getRefillCap();
+          if (!cap) return { refusal: 'No refill was approved for the chequebook' };
+          const room = refillRoom(cap);
+          if (room === null) return { refusal: "Freedom can't read this week's refills" };
+          if (what.bzzPlur > room) return { refusal: "The refill is above the chequebook's refill cap" };
+          return { cap };
+        };
+        const before = capRoom();
+        if (before.refusal) return refuse(before.refusal);
         if (!(await isFactoryChequebook(what.recipient))) return refuse('The refill goes somewhere else');
+        // A budget opened meanwhile owns the wallet's transactions now.
+        if ([...operations.values()].some((candidate) => candidate.active && candidate.wallet === from && !candidate.settlement)) {
+          return refuse('No purchase was approved');
+        }
+        const checked = capRoom();
+        if (checked.refusal) return refuse(checked.refusal);
+        const { cap } = checked;
         // Kept with the profile before it goes out: unrecorded, it isn't sent.
         const since = now() - cap.windowSeconds * 1000;
         const entry = { at: now(), plur: what.bzzPlur };
@@ -490,29 +515,32 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return op ? { ...op.spent } : null;
   }
 
-  // Who hears of each swap let out (and given back): the setup service.
+  // Who hears of each payment let out, sent and given back: the setup
+  // service (payment-book.js). An admission any listener couldn't keep
+  // (it returns false, or throws) is refused.
   const swapListeners = new Set();
   function notifySwap(event) {
+    let kept = true;
     for (const listener of swapListeners) {
       try {
-        listener(event);
+        if (listener(event) === false) kept = false;
       } catch {
-        // A listener's failure is its own.
+        kept = false;
       }
     }
+    return kept;
   }
-  /** Hear of each swap let out, `{ type: 'admitted' | 'released', ... }`. */
+  /**
+   * Hear of each swap or top-up transfer let out, `{ type: 'admitted' |
+   * 'sent' | 'uncertain' | 'released', kind, opId, wallet, hash, admission }`.
+   * Answering false to `admitted` refuses its broadcast.
+   */
   function subscribeSwaps(listener) {
     swapListeners.add(listener);
     return () => swapListeners.delete(listener);
   }
 
-  /** The hashes of the swaps operation `opId` let out (not refused or unsent). */
-  function swapHashes(opId) {
-    return [...(operations.get(opId)?.swapHashes ?? [])];
-  }
-
-  return { open, pause, close, openSettlement, screen, state, spent, swapHashes, subscribeSwaps };
+  return { open, pause, close, openSettlement, screen, state, spent, subscribeSwaps };
 }
 
 /**

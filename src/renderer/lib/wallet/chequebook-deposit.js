@@ -45,8 +45,9 @@ let dismissNotesBtn;
 let presetButtons = [];
 // The button's words beside open payments: the user's acknowledgement.
 const ACKNOWLEDGE_LABEL = 'I checked, top up anyway';
-// Whether the top-up drawn goes with that acknowledgement, and the notes shown.
-let acknowledging = false;
+// The open payments the button acknowledges (their ids, as drawn: the user
+// checked those, and main lets exactly those by), or null; and the notes shown.
+let acknowledging = null;
 let shownNotes = [];
 
 let isOpen = false;
@@ -255,7 +256,7 @@ function render() {
     text = 'The deposit is funded. Your node tops it up by itself when you buy storage.';
   }
   if (depositText) depositText.textContent = text;
-  acknowledging = checkFirst;
+  acknowledging = checkFirst ? open.map((payment) => payment.id) : null;
 
   amountSection?.classList.toggle('hidden', !amountMode);
   // The node's target caps only a target top-up; an amount can go past it, so
@@ -349,7 +350,7 @@ async function handleTopUp() {
   }
   // Beside open payments, the button is the user's word that they checked:
   // main lets it go ahead and its approval names them.
-  if (acknowledging) request.acknowledged = true;
+  if (acknowledging) request.acknowledged = acknowledging;
   if (depositBtn) depositBtn.disabled = true;
   let error = null;
   try {

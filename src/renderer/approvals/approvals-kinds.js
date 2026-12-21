@@ -1479,10 +1479,12 @@
   const dayText = (days) => `${days} day${days === 1 ? '' : 's'}`;
 
   // Payments of the node's wallet that may still land (publish-setup-service.js
-  // `payments`, #1571): listed on the cards that would pay beside them.
+  // `payments`, #1571): listed on the cards that would pay beside them. A
+  // top-up's amount is xBZZ in PLUR, a swap's xDAI in wei; each card lists
+  // all of them (main sends at most 64).
   const OPEN_PAYMENTS = nullable(
     list(
-      8,
+      64,
       record({
         kind: oneOf('deposit', 'swap'),
         amount: nullable(decimal()),
@@ -1495,14 +1497,18 @@
     const date = new Date(at);
     return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
   };
-  function appendOpenPayments(open, ui, body) {
+  const describeOpen = (payment) => {
+    const what =
+      payment.kind === 'swap'
+        ? `A swap${payment.amount !== null ? ` of ${xdai(payment.amount)}` : ''} for xBZZ`
+        : `A top-up${payment.amount !== null ? ` of ${xbzz(payment.amount)}` : ''}`;
+    const hash = payment.hash ? ` (${payment.hash.slice(0, 10)}…${payment.hash.slice(-4)})` : '';
+    return `${what} sent at ${clock(payment.at)}${hash}`;
+  };
+  function appendOpenPayments(open, ui, body, note) {
     if (!open || open.length === 0) return;
-    for (const payment of open) {
-      const what = payment.kind === 'swap' ? 'A swap of xDAI for xBZZ' : `A top-up${payment.amount !== null ? ` of ${xbzz(payment.amount)}` : ''}`;
-      const hash = payment.hash ? ` (${payment.hash.slice(0, 10)}…${payment.hash.slice(-4)})` : '';
-      body.append(ui.own('Waiting for confirmation', `${what} sent at ${clock(payment.at)}${hash}`));
-    }
-    body.append(ui.note('You said you checked: if these still land, this is paid on top of them.'));
+    for (const payment of open) body.append(ui.own('Waiting for confirmation', describeOpen(payment)));
+    body.append(ui.note(note));
   }
 
   const walletSwarmStorage = Object.freeze({
@@ -1538,7 +1544,7 @@
       if (view.deposit !== null) {
         body.append(ui.own(view.action === 'deposit' ? 'Deposit' : 'Chequebook deposit', xbzz(view.deposit)));
       }
-      appendOpenPayments(view.open, ui, body);
+      appendOpenPayments(view.open, ui, body, 'You said you checked these: if they still land, this is paid on top of them.');
       body.append(
         ui.own('Swapped for xBZZ', `Up to ${xdai(view.cost)}`),
         ui.own('Set aside for network fees', xdai(view.reserve)),
@@ -1581,13 +1587,7 @@
         body.append(ui.note("Your Swarm node pays other nodes for faster downloads and for uploads from its chequebook's deposit."));
       }
       if (view.wallet !== null) body.append(ui.own('Paid from', `Your Swarm node's wallet  ${view.wallet}`));
-      if (view.open && view.open.length > 0) {
-        for (const payment of view.open) {
-          const what = payment.kind === 'swap' ? 'A swap of xDAI for xBZZ' : `A top-up${payment.amount !== null ? ` of ${xbzz(payment.amount)}` : ''}`;
-          body.append(ui.own('Waiting for confirmation', `${what} sent at ${clock(payment.at)}`));
-        }
-        body.append(ui.note('Your node may still be paying these: check the chequebook deposit before it adds more on its own.'));
-      }
+      appendOpenPayments(view.open, ui, body, 'Your node may still be paying these: check the chequebook deposit before it adds more on its own.');
       return { choices: noChoices };
     },
   });

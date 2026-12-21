@@ -262,7 +262,8 @@ test('an open top-up: never "used up", even on a fresh zero; it is listed, and t
   window.publishSetup.arm.mockResolvedValue({ ok: true });
   screen.elements['chequebook-deposit-btn'].dispatch('click');
   await flush();
-  expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', acknowledged: true });
+  // The ids of the payments it listed: main lets exactly those by.
+  expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', acknowledged: [openTopUp().id] });
 });
 
 test('the same on a full book and on a node that takes an amount: the list, and the picked amount goes with the acknowledgement', async () => {
@@ -276,7 +277,7 @@ test('the same on a full book and on a node that takes an amount: the list, and 
   window.publishSetup.arm.mockResolvedValue({ ok: true });
   screen.elements['chequebook-deposit-btn'].dispatch('click');
   await flush();
-  expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: true });
+  expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [openTopUp().id] });
 });
 
 test('a custom amount shows in full, not cut to four decimals', async () => {

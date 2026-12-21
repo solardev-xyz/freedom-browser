@@ -1141,12 +1141,19 @@ describe('the wallet\'s own kinds', () => {
     // Beside open payments (#1571): each listed, waiting for confirmation,
     // after the user said they checked.
     const at = new Date(2026, 11, 20, 14, 5).getTime();
-    const beside = { ...deposit, deposit: '1000000000000000', open: [{ kind: 'deposit', amount: '1000000000000000', at, hash: '0x1111111111111111111111111111111111111111111111111111111111111111' }, { kind: 'swap', amount: null, at, hash: null }] };
+    const beside = { ...deposit, deposit: '1000000000000000', open: [{ kind: 'deposit', amount: '1000000000000000', at, hash: '0x1111111111111111111111111111111111111111111111111111111111111111' }, { kind: 'swap', amount: '432000000000000000', at, hash: null }, { kind: 'swap', amount: null, at, hash: null }] };
     expect(checkMessage(message('wallet.swarm_storage', beside)).valid).toBe(true);
     const listed = render('wallet.swarm_storage', beside).body.textContent;
     expect(listed).toContain('A top-up of 0.1 xBZZ sent at 14:05 (0x11111111…1111)');
-    expect(listed).toContain('A swap of xDAI for xBZZ sent at 14:05');
-    expect(listed).toContain('You said you checked: if these still land, this is paid on top of them.');
+    // A swap's amount is its xDAI.
+    expect(listed).toContain('A swap of 0.432 xDAI for xBZZ sent at 14:05');
+    expect(listed).toContain('A swap for xBZZ sent at 14:05');
+    expect(listed).toContain('You said you checked these: if they still land, this is paid on top of them.');
+    // Every payment the user checked is listed: more than eight, up to main's 64.
+    const many = { ...beside, open: Array.from({ length: 64 }, (_, i) => ({ kind: 'deposit', amount: String(i + 1), at, hash: null })) };
+    expect(checkMessage(message('wallet.swarm_storage', many)).valid).toBe(true);
+    expect(render('wallet.swarm_storage', many).body.textContent.match(/Waiting for confirmation/g)).toHaveLength(64);
+    expect(checkMessage(message('wallet.swarm_storage', { ...many, open: [...many.open, many.open[0]] })).valid).toBe(false);
     for (const off of [
       { ...beside, open: [{ kind: 'refill', amount: null, at, hash: null }] },
       { ...beside, open: [{ kind: 'deposit', amount: '0.1', at, hash: null }] },
@@ -1156,9 +1163,10 @@ describe('the wallet\'s own kinds', () => {
       expect(checkMessage(message('wallet.swarm_storage', off)).valid).toBe(false);
     }
     // The credit card lists them too.
-    const credit = { action: 'refill-cap', capPlur: '1000000000000000', windowSeconds: 604800, wallet: null, open: [{ kind: 'deposit', amount: '1000000000000000', at, hash: null }] };
+    const credit = { action: 'refill-cap', capPlur: '1000000000000000', windowSeconds: 604800, wallet: null, open: [{ kind: 'deposit', amount: '1000000000000000', at, hash: '0x1111111111111111111111111111111111111111111111111111111111111111' }] };
     expect(checkMessage(message('wallet.swarm_credit', credit)).valid).toBe(true);
-    expect(render('wallet.swarm_credit', credit).body.textContent).toContain('A top-up of 0.1 xBZZ sent at 14:05');
+    // With its hash, as on the storage card.
+    expect(render('wallet.swarm_credit', credit).body.textContent).toContain('A top-up of 0.1 xBZZ sent at 14:05 (0x11111111…1111)');
 
     // Off its schema: another action, a batch that isn't one, a field it doesn't have.
     for (const off of [

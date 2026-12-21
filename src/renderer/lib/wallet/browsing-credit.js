@@ -20,7 +20,7 @@
  *   - the node's default 0.001 xBZZ deposit buys ≈ 1.7 MB of paid burst.
  */
 
-import { topUpHeld, landedUnread } from './swap-check.js';
+import { topUpHeld } from './swap-check.js';
 
 // Bee's minimum payment, 90 000 accounting units at the oracle's 100 000
 // PLUR each: below it the node cannot write a cheque at all.
@@ -136,6 +136,19 @@ function describeToggle(credit) {
  * @param credit  browsingCredit.getState() result, or null before the first read
  * @param setupState  the publish setup state (for the deposit top-up)
  */
+/**
+ * Whether the credit card's balance read (`cb.readAt`, when it started)
+ * started at or before the latest landing of a top-up into the same
+ * chequebook (main's `payments.landed`): it can't show that top-up.
+ */
+function creditReadBeforeLanding(cb, setupState) {
+  const landed = setupState?.payments?.landed;
+  if (!landed || !Number.isFinite(landed.at)) return false;
+  const book = setupState?.account?.chequebook?.address;
+  if (book && typeof cb?.address === 'string' && cb.address.toLowerCase() !== book.toLowerCase()) return false;
+  return !Number.isFinite(cb?.readAt) || cb.readAt <= landed.at;
+}
+
 export function describeBrowsingCredit(credit, setupState) {
   if (!credit || credit.node !== 'running') return { visible: false };
 
@@ -200,17 +213,17 @@ export function describeBrowsingCredit(credit, setupState) {
     view.status = '';
   } else if (credit.swapEnable === false) {
     view.status = `Paying peers is off, so ${SWAP_OFF}.`;
+  } else if (view.level !== 'ok' && topUpHeld(setupState)) {
+    // Never "used up" or "low" while a top-up may still land (#1571): the
+    // credit may simply not show it yet. The deposit screen lists it.
+    view.status = `A top-up is waiting for confirmation, and the credit may not show it yet. Until it does, ${SWAP_OFF}.`;
+  } else if (view.level !== 'ok' && creditReadBeforeLanding(cb, setupState)) {
+    // Nor from this card's own balance read if it started before the latest
+    // top-up into this chequebook landed (the freshness rule): a cached or
+    // failed-since read can't show it.
+    view.status = `A top-up landed, and the credit doesn't show it yet. Until it does, ${SWAP_OFF}.`;
   } else if (view.level === 'empty') {
-    // Never "used up" while a top-up may still land, or right after one
-    // landed before a balance read since shows it (#1571): the credit may
-    // simply not show it yet. The deposit screen lists them.
-    if (topUpHeld(setupState)) {
-      view.status = `A top-up is waiting for confirmation, and the credit may not show it yet. Until it does, ${SWAP_OFF}.`;
-    } else if (landedUnread(setupState)) {
-      view.status = `A top-up landed, and the credit doesn't show it yet. Until it does, ${SWAP_OFF}.`;
-    } else {
-      view.status = `The credit is used up, so ${SWAP_OFF}.`;
-    }
+    view.status = `The credit is used up, so ${SWAP_OFF}.`;
   } else if (view.level === 'low') {
     view.status =
       'The credit is low. When it runs out, downloads and uploads go back to the free tier.';

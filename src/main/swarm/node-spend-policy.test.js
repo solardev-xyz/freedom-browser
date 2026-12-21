@@ -334,21 +334,81 @@ describe('the decoder', () => {
   });
 });
 
-describe("the swaps an operation let out, by hash (#1568)", () => {
-  test('a swap let out is recorded by hash; one refused or released is not', async () => {
+describe("the payments an operation let out, told to the payment book (#1568, #1571)", () => {
+  test('each admission is numbered; one no listener could keep is refused and not counted; its release still reaches its record once the budget is retired', async () => {
     const policy = createNodeSpendPolicy({});
+    const events = [];
+    let keep = true;
+    policy.subscribeSwaps((event) => {
+      events.push(event);
+      return event.type === 'admitted' ? keep : undefined;
+    });
     policy.open(1, buyBudget());
     const swap = await tx.swap(100n * 10n ** 15n);
-    const admitted = await policy.screen(swap);
-    expect(admitted).toMatchObject({ ok: true });
-    expect(policy.swapHashes(1)).toEqual([swap.hash]);
-    // A second swap past the cap is refused: not recorded.
-    expect(await policy.screen(await tx.swap(400n * 10n ** 15n))).toMatchObject({ ok: false });
-    expect(policy.swapHashes(1)).toEqual([swap.hash]);
-    // Released (the broadcast refused or unsent): gone.
-    admitted.release();
-    expect(policy.swapHashes(1)).toEqual([]);
-    expect(policy.swapHashes(2)).toEqual([]);
+    const first = await policy.screen(swap);
+    const again = await policy.screen(swap);
+    expect([first.ok, again.ok]).toEqual([true, true]);
+    // The same transaction admitted twice: two admissions, each its own number.
+    const [a, b] = events.map((event) => event.admission);
+    expect(events.map((event) => [event.type, event.hash])).toEqual([['admitted', swap.hash], ['admitted', swap.hash]]);
+    expect(a).not.toBe(b);
+    expect(policy.spent(1).swapXdaiWei).toBe(200n * 10n ** 15n);
+    // Its record couldn't be saved: not sent, and nothing counted.
+    keep = false;
+    expect(await policy.screen(await tx.swap(100n * 10n ** 15n))).toEqual(refused("couldn't record the payment"));
+    expect(policy.spent(1).swapXdaiWei).toBe(200n * 10n ** 15n);
+    // A listener that throws keeps nothing either.
+    const throwing = createNodeSpendPolicy({});
+    throwing.subscribeSwaps(() => {
+      throw new Error('disk full');
+    });
+    throwing.open(1, buyBudget());
+    expect(await throwing.screen(await tx.swap(1n))).toEqual(refused("couldn't record the payment"));
+    // The budget retires (a node stop); the bridge then says the second was never sent:
+    // its record hears it, and the retired budget gets nothing back.
+    policy.close(1);
+    events.length = 0;
+    again.release();
+    expect(events).toEqual([expect.objectContaining({ type: 'released', kind: 'swap', hash: swap.hash, admission: b })]);
+    expect(policy.spent(1)).toBeNull();
+  });
+
+  test('overlapping requests that each wait for the factory lookup can never take the same room twice', async () => {
+    let answer = [];
+    const ethCall = () => new Promise((resolve) => answer.push(resolve));
+    const policy = createNodeSpendPolicy({ ethCall });
+    // A top-up with no chequebook known: each transfer waits for the factory lookup.
+    policy.open(1, buyBudget({ batch: null, storagePlur: 0n, depositPlur: 10n ** 15n, chequebook: null }));
+    const first = policy.screen(await tx.transfer(10n ** 15n));
+    const second = policy.screen(await tx.transfer(10n ** 15n));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(answer).toHaveLength(2);
+    for (const resolve of answer) resolve('0x' + '0'.repeat(63) + '1');
+    expect((await Promise.all([first, second])).map((result) => result.ok).sort()).toEqual([false, true]);
+    expect(policy.spent(1).depositPlur).toBe(10n ** 15n);
+    // The weekly refill cap the same way, with no operation open.
+    answer = [];
+    let log = [];
+    const refills = createNodeSpendPolicy({
+      ethCall,
+      getRefillCap: () => ({ capPlur: 10n ** 13n, windowSeconds: 604800 }),
+      refillStore: { load: () => log, save: (entries) => ((log = entries), true) },
+    });
+    const one = refills.screen(await tx.transfer(10n ** 13n));
+    const two = refills.screen(await tx.transfer(10n ** 13n));
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const resolve of answer) resolve('0x' + '0'.repeat(63) + '1');
+    expect((await Promise.all([one, two])).map((result) => result.ok).sort()).toEqual([false, true]);
+    expect(log).toHaveLength(1);
+    // A budget retired while the lookup was out spends nothing.
+    answer = [];
+    policy.close(1);
+    policy.open(2, buyBudget({ batch: null, storagePlur: 0n, depositPlur: 10n ** 15n, chequebook: null }));
+    const late = policy.screen(await tx.transfer(10n ** 15n));
+    await new Promise((resolve) => setImmediate(resolve));
+    policy.close(2);
+    answer[0]('0x' + '0'.repeat(63) + '1');
+    expect(await late).toEqual(refused('No purchase was approved'));
   });
 
   test('a listener hears each swap and top-up transfer let out, and each given back (round 18)', async () => {

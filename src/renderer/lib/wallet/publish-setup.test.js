@@ -297,6 +297,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     };
     return state;
   };
+  const STOPPING = { id: `deposit|run:1|#1|0x${'7'.repeat(64)}`, kind: 'deposit', amountPlur: '1000000000000000', amountWei: null, at: Date.now(), hash: `0x${'7'.repeat(64)}` };
   const OPEN_PAYMENTS =
     "A top-up your node sent is waiting for confirmation, and the balance can't tell whether it went through. Check the chequebook deposit, which lists it: another top-up waits until Freedom confirms it, or until you say there that you checked.";
 
@@ -311,17 +312,19 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
   });
 
-  test('stopped by an open top-up: Check Deposit first, and "I checked, continue anyway" second, which goes with the acknowledgement', async () => {
-    const ctx = await load({ state: failedTopUp({ id: 13, blocked: true, error: OPEN_PAYMENTS }) });
+  test('stopped by an open top-up: it is listed, Check Deposit first, and "I checked, continue anyway" second, which acknowledges exactly the listed ids', async () => {
+    const ctx = await load({ state: failedTopUp({ id: 13, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] }) });
     window.publishSetup.arm.mockResolvedValue({ ok: true });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
     expect(ctx.visible('publish-failed-uncertain')).toBe(true);
-    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe(OPEN_PAYMENTS);
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toMatch(
+      new RegExp(`^${OPEN_PAYMENTS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} A top-up of 0\\.1 xBZZ sent at \\d{2}:\\d{2} \\(0x77777777…7777\\), waiting for confirmation\\.`)
+    );
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: true });
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id] });
     expect(window.publishSetup.cancel).not.toHaveBeenCalled();
   });
 
@@ -385,14 +388,14 @@ describe('a swap that may still land (rounds 14–15 on #1568; the open payments
   });
 
   test('a purchase stopped by the open swap: Check Node Wallet, and "I checked, continue anyway" with the acknowledgement', async () => {
-    const ctx = await load({ state: swapFailed([SWAP], { uncertain: false, blocked: true, request: { kind: 'buy', planId: 'starter' } }) });
+    const ctx = await load({ state: swapFailed([SWAP], { uncertain: false, blocked: true, open: [SWAP], request: { kind: 'buy', planId: 'starter' } }) });
     window.publishSetup.arm.mockResolvedValue({ ok: true });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'buy', planId: 'starter', acknowledged: true });
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'buy', planId: 'starter', acknowledged: [SWAP.id] });
   });
 
   test('once main settles the swap (its receipt, or a give-back) or its day ends, the label and the click agree: Check Deposit', async () => {

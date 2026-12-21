@@ -372,6 +372,23 @@ describe('createBrowsingCreditService', () => {
     expect(state.spend).toMatchObject({ day: '0.0006', week: '0.0006' });
   });
 
+  test('says when the balance read it shows started, and keeps that time when a later read fails (#1571, round 9)', async () => {
+    const ctx = makeService();
+    let answer;
+    ctx.api.getChequebookBalance.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const reading = ctx.svc.getState();
+    const startedAt = T0;
+    await new Promise((resolve) => setImmediate(resolve));
+    // The read answers later: its time is when it started.
+    ctx.advance(5_000);
+    answer({ ok: true, status: 200, data: { totalBalance: '10000000000000', availableBalance: '4000000000000' } });
+    expect((await reading).chequebook.readAt).toBe(startedAt);
+    // A refresh that fails keeps the old balance, with its old time.
+    ctx.advance(BALANCE_MAX_AGE_MS);
+    ctx.api.getChequebookBalance.mockResolvedValueOnce({ ok: false, status: 503 });
+    expect((await ctx.svc.getState()).chequebook.readAt).toBe(startedAt);
+  });
+
   test('throttles the chain reads behind the card', async () => {
     const ctx = makeService();
     await ctx.svc.getState();

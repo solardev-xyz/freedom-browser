@@ -135,6 +135,11 @@ describe('swarm-readiness view helpers', () => {
     ).toBe(
       'Added 0.1 xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.'
     );
+    // Sent in the node's word, with no verified receipt yet (#1571): never "Added".
+    expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, pending: true } })).toBe(
+      "Your node sent the top-up of 0.1 xBZZ, but Freedom hasn't confirmed it on Gnosis Chain yet. Check Deposit lists it while it waits for confirmation."
+    );
+    expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, pending: true } })).not.toMatch(/Added/);
     expect(mod.describeDone({ request: { kind: 'deposit' }, result: { alreadyFull: true } })).toBe(
       'The chequebook deposit is already full.'
     );

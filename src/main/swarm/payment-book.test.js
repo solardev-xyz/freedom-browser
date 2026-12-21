@@ -22,35 +22,31 @@ function world({ kind = 'deposit', store = createMemoryPendingStore(), runId = '
   return { book, store, clock, log };
 }
 
+// Admission `admission` of operation `opId`, told sent.
+let next = 0;
 const sent = (book, opId = 1, hash = HASH_A, extra = {}) => {
-  book.admit({ opId, wallet: WALLET, chequebook: CHEQUEBOOK, hash, amountPlur: TENTH, ...extra });
-  book.markSent(opId, hash, extra);
+  const admission = ++next;
+  book.admit({ opId, admission, wallet: WALLET, chequebook: CHEQUEBOOK, hash, amountPlur: TENTH, ...extra });
+  book.markSent(opId, admission, hash, extra);
+  return admission;
 };
 
 describe('payment book (#1571): only proof settles a payment', () => {
   test('admitted is open at once; told sent, still open; only a verified receipt settles it, landed or reverted', () => {
     const { book } = world();
-    book.admit({
-      opId: 1,
-      wallet: WALLET,
-      chequebook: CHEQUEBOOK,
-      hash: HASH_A,
-      amountPlur: TENTH,
-    });
+    expect(book.admit({ opId: 1, admission: 1, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A, amountPlur: TENTH })).toMatchObject({ kept: true });
     expect(book.blocking().map((record) => record.state)).toEqual(['admitted']);
-    book.markSent(1, HASH_A, { uncertain: true });
-    expect(book.blocking()).toEqual([
-      expect.objectContaining({ state: 'open', uncertain: true, hash: HASH_A, amountPlur: TENTH }),
-    ]);
-    expect(book.settle(HASH_A, 'landed', { seq: 4 })).toHaveLength(1);
+    book.markSent(1, 1, HASH_A, { uncertain: true });
+    expect(book.blocking()).toEqual([expect.objectContaining({ state: 'open', uncertain: true, hash: HASH_A, amountPlur: TENTH })]);
+    expect(book.settle(HASH_A, 'landed')).toHaveLength(1);
     expect(book.blocking()).toEqual([]);
-    expect(book.landed()).toMatchObject({ hash: HASH_A, landedSeq: 4 });
+    expect(book.landed()).toEqual([expect.objectContaining({ hash: HASH_A })]);
 
     const reverted = world().book;
     sent(reverted);
     reverted.settle(HASH_A, 'reverted');
     expect(reverted.blocking()).toEqual([]);
-    expect(reverted.landed()).toBeNull();
+    expect(reverted.landed()).toEqual([]);
     // A settled record is settled for good: another receipt changes nothing.
     expect(reverted.settle(HASH_A, 'landed')).toEqual([]);
   });
@@ -58,20 +54,33 @@ describe('payment book (#1571): only proof settles a payment', () => {
   test("a give-back removes only the attempt's own record: another attempt sending the same transaction keeps its own", () => {
     const { book } = world();
     sent(book, 1, HASH_A);
-    book.admit({
-      opId: 2,
-      wallet: WALLET,
-      chequebook: CHEQUEBOOK,
-      hash: HASH_A,
-      amountPlur: TENTH,
-    });
-    expect(book.giveBack(2, HASH_A)).toBe(true);
+    book.admit({ opId: 2, admission: 99, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A, amountPlur: TENTH });
+    expect(book.giveBack(2, 99, HASH_A)).toBe(true);
     expect(book.blocking()).toEqual([expect.objectContaining({ opId: 1, hash: HASH_A })]);
     // Nothing to give back for an attempt with no record, or one settled.
-    expect(book.giveBack(3, HASH_A)).toBe(false);
+    expect(book.giveBack(3, 100, HASH_A)).toBe(false);
     book.settle(HASH_A, 'landed');
-    expect(book.giveBack(1, HASH_A)).toBe(false);
-    expect(book.landed()).toMatchObject({ hash: HASH_A });
+    expect(book.giveBack(1, null, HASH_A)).toBe(false);
+    expect(book.landed()).toEqual([expect.objectContaining({ hash: HASH_A })]);
+  });
+
+  test.each([
+    ['after the first one was told sent', true],
+    ['before the first one was told sent', false],
+  ])('two admissions of one transaction by one operation each need their own give-back: %s', (_label, firstSent) => {
+    const { book } = world({ kind: 'swap' });
+    book.admit({ opId: 1, admission: 1, wallet: WALLET, hash: HASH_A, amountWei: '5' });
+    if (firstSent) book.markSent(1, 1, HASH_A);
+    book.admit({ opId: 1, admission: 2, wallet: WALLET, hash: HASH_A, amountWei: '5' });
+    expect(book.ofOperation(1)).toHaveLength(2);
+    // The second broadcast was never sent: only its own record goes.
+    expect(book.giveBack(1, 2, HASH_A)).toBe(true);
+    if (!firstSent) book.markSent(1, 1, HASH_A);
+    expect(book.blocking()).toEqual([expect.objectContaining({ admission: 1, hash: HASH_A, state: 'open' })]);
+    expect(book.due().map((record) => record.hash)).toEqual([HASH_A]);
+    // The same admission told twice is one record.
+    expect(book.admit({ opId: 1, admission: 1, wallet: WALLET, hash: HASH_A })).toMatchObject({ kept: true });
+    expect(book.ofOperation(1)).toHaveLength(1);
   });
 
   test("one verified receipt settles every attempt that sent that transaction, this run's and a restored one", () => {
@@ -85,27 +94,60 @@ describe('payment book (#1571): only proof settles a payment', () => {
     expect(second.book.blocking()).toEqual([]);
   });
 
-  test('a hashless payment (unknown, no hash): open with nothing to look up; only one for an attempt that has none', () => {
-    const { book } = world();
-    expect(
-      book.noteUnknown({ opId: 1, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH })
-    ).toMatchObject({ hash: null, state: 'open' });
-    expect(book.noteUnknown({ opId: 1, wallet: WALLET })).toBeNull();
-    sent(book, 2, HASH_A);
-    expect(book.noteUnknown({ opId: 2, wallet: WALLET })).toBeNull();
-    expect(book.due().map((record) => record.hash)).toEqual([HASH_A]);
-    expect(book.nextLookup()).not.toBeNull();
+  test("an external node's dispatch record: open before the write, gone only on evidence it was never sent, given a hash the node names", () => {
+    const store = createMemoryPendingStore();
+    const { book, clock } = world({ store });
+    expect(book.dispatch({ opId: 1, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH })).toMatchObject({ kept: true });
+    // Kept before anything is sent: a new run loads it, open.
+    expect(createPaymentBook({ kind: 'deposit', store, runId: 'run-2', now: () => clock.now }).blocking()).toEqual([
+      expect.objectContaining({ hash: null, state: 'admitted', amountPlur: TENTH }),
+    ]);
+    // Evidence it was never sent: it goes.
+    expect(book.retireDispatch(1)).toBe(true);
+    expect(store.load()).toEqual([]);
+    // Sent, maybe: open, with nothing to look up, until the node names its hash.
+    book.dispatch({ opId: 2, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH });
+    book.dispatchSent(2);
+    expect(book.due()).toEqual([]);
+    expect(book.retireDispatch(2)).toBe(false);
+    book.dispatchSent(2, { hash: HASH_B });
+    expect(book.due().map((record) => record.hash)).toEqual([HASH_B]);
+    expect(book.settle(HASH_B, 'reverted')).toHaveLength(1);
   });
 
-  test('a day after it was sent an open payment stops blocking and is a note; dismissed only then; still looked up', () => {
+  test("a new record the store can't keep isn't kept, so its payment isn't sent; a later change it can't save is kept and saved again", () => {
+    let saving = false;
+    let saved = [];
+    const store = { load: () => saved, save: (entries) => (saving ? ((saved = entries), true) : false) };
+    const { book } = world({ store });
+    expect(book.admit({ opId: 1, admission: 1, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A })).toEqual({ record: null, kept: false });
+    expect(book.dispatch({ opId: 2, wallet: WALLET })).toEqual({ record: null, kept: false });
+    expect(book.size()).toBe(0);
+    expect(book.unsaved()).toBe(false);
+    saving = true;
+    expect(book.admit({ opId: 1, admission: 1, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A })).toMatchObject({ kept: true });
+    // Told sent while the store refuses: kept in memory, saved again later.
+    saving = false;
+    book.markSent(1, 1, HASH_A);
+    expect(book.unsaved()).toBe(true);
+    expect(saved).toEqual([expect.objectContaining({ state: 'admitted' })]);
+    saving = true;
+    expect(book.retrySave()).toBe(true);
+    expect(saved).toEqual([expect.objectContaining({ state: 'open' })]);
+    expect(book.unsaved()).toBe(false);
+  });
+
+  test('one cutoff: blocking before it, a note from the very millisecond it is reached; dismissed only then; still looked up', () => {
     const { book, clock } = world();
     sent(book);
     const id = book.idOf(book.blocking()[0]);
     expect(book.dismiss(id)).toBe(false);
     expect(book.nextTransition()).toBe(clock.now + OPEN_BLOCK_MS);
-    clock.now += OPEN_BLOCK_MS;
+    clock.now += OPEN_BLOCK_MS - 1;
     expect(book.blocking()).toHaveLength(1);
+    expect(book.notes()).toEqual([]);
     clock.now += 1;
+    // Exactly at the cutoff: a note, and nothing left to wait for.
     expect(book.blocking()).toEqual([]);
     expect(book.notes()).toHaveLength(1);
     expect(book.nextTransition()).toBeNull();
@@ -115,19 +157,11 @@ describe('payment book (#1571): only proof settles a payment', () => {
     expect(book.open()).toHaveLength(1);
     // It may land yet: its receipt still settles it.
     book.settle(HASH_A, 'landed');
-    expect(book.landed()).toMatchObject({ hash: HASH_A });
+    expect(book.landed()).toEqual([expect.objectContaining({ hash: HASH_A })]);
   });
 
   test('receipt lookups back off from 30 s to 6 h, kept in the record across a restart', () => {
-    expect([1, 2, 3, 4, 10, 11, 20].map(lookupDelay)).toEqual([
-      30_000,
-      60_000,
-      120_000,
-      240_000,
-      15_360_000,
-      6 * 60 * 60_000,
-      6 * 60 * 60_000,
-    ]);
+    expect([1, 2, 3, 4, 10, 11, 20].map(lookupDelay)).toEqual([30_000, 60_000, 120_000, 240_000, 15_360_000, 6 * 60 * 60_000, 6 * 60 * 60_000]);
     const store = createMemoryPendingStore();
     const { book, clock } = world({ store });
     sent(book);
@@ -136,12 +170,7 @@ describe('payment book (#1571): only proof settles a payment', () => {
     book.asked(HASH_A);
     expect(book.due()).toEqual([]);
     expect(book.nextLookup()).toBe(clock.now + 60_000);
-    const restored = createPaymentBook({
-      kind: 'deposit',
-      store,
-      runId: 'run-2',
-      now: () => clock.now,
-    });
+    const restored = createPaymentBook({ kind: 'deposit', store, runId: 'run-2', now: () => clock.now });
     expect(restored.open()[0]).toMatchObject({ tries: 2, nextLookupAt: clock.now + 60_000 });
     expect(restored.due()).toEqual([]);
     clock.now += 60_000;
@@ -163,60 +192,27 @@ describe('payment book (#1571): only proof settles a payment', () => {
   test("a restart keeps every state; a record from another run is never this run's attempt", () => {
     const store = createMemoryPendingStore();
     const { book, clock } = world({ store });
-    book.admit({
-      opId: 1,
-      wallet: WALLET,
-      chequebook: CHEQUEBOOK,
-      hash: HASH_A,
-      amountPlur: TENTH,
-    });
+    book.admit({ opId: 1, admission: 7, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A, amountPlur: TENTH });
     sent(book, 2, HASH_B);
-    const restored = createPaymentBook({
-      kind: 'deposit',
-      store,
-      runId: 'run-2',
-      now: () => clock.now,
-    });
-    expect(restored.blocking().map((record) => [record.hash, record.state])).toEqual([
-      [HASH_A, 'admitted'],
-      [HASH_B, 'open'],
+    const restored = createPaymentBook({ kind: 'deposit', store, runId: 'run-2', now: () => clock.now });
+    expect(restored.blocking().map((record) => [record.hash, record.state, record.admission])).toEqual([
+      [HASH_A, 'admitted', 7],
+      [HASH_B, 'open', expect.any(Number)],
     ]);
     expect(restored.ofOperation(1)).toEqual([]);
-    expect(restored.giveBack(1, HASH_A)).toBe(false);
+    expect(restored.giveBack(1, 7, HASH_A)).toBe(false);
     restored.settle(HASH_A, 'landed');
     restored.settle(HASH_B, 'reverted');
-    const third = createPaymentBook({
-      kind: 'deposit',
-      store,
-      runId: 'run-3',
-      now: () => clock.now,
-    });
+    const third = createPaymentBook({ kind: 'deposit', store, runId: 'run-3', now: () => clock.now });
     expect(third.blocking()).toEqual([]);
-    // A landing restored: every read of this run comes after it.
-    expect(third.landed()).toMatchObject({ hash: HASH_A, landedSeq: 0 });
+    expect(third.landed()).toEqual([expect.objectContaining({ hash: HASH_A })]);
   });
 
   test('lists written before #1571 load as open payments, and a time ahead of the clock counts from now', () => {
     const now = 1_800_000_000_000;
     const store = createMemoryPendingStore([
-      {
-        wallet: WALLET,
-        chequebook: CHEQUEBOOK,
-        amountPlur: TENTH,
-        beforePlur: '0',
-        proof: 'none',
-        at: now - 1000,
-        transferHash: HASH_A,
-      },
-      {
-        wallet: WALLET,
-        chequebook: CHEQUEBOOK,
-        amountPlur: TENTH,
-        at: now - 2000,
-        landed: true,
-        landedAt: now - 500,
-        transferHash: HASH_B,
-      },
+      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, beforePlur: '0', proof: 'none', at: now - 1000, transferHash: HASH_A },
+      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at: now - 2000, landed: true, landedAt: now - 500, transferHash: HASH_B },
       { wallet: WALLET, at: now + 10 * 60_000, swapHash: null },
       { wallet: 'nope', at: now },
       null,
@@ -227,16 +223,18 @@ describe('payment book (#1571): only proof settles a payment', () => {
       [HASH_A, now - 1000],
       [null, now],
     ]);
-    expect(book.landed()).toMatchObject({ hash: HASH_B, settledAt: now - 500 });
+    expect(book.landed()).toEqual([expect.objectContaining({ hash: HASH_B, settledAt: now - 500 })]);
+    // What couldn't be read is gone from the store at once.
+    expect(store.load()).toHaveLength(3);
   });
 
-  test('settled records go a day after they settled; open ones stay, past MAX_RECORDS too; dismissed notes go before them', () => {
+  test('settled records go a day after they settled, also from the store on the next start; open ones stay, past MAX_RECORDS too; dismissed notes go before them', () => {
     const { book, clock, store } = world();
     sent(book, 1, HASH_A);
     book.settle(HASH_A, 'landed');
-    clock.now += SETTLED_KEEP_MS + 1;
-    expect(book.landed()).toBeNull();
-    book.save();
+    expect(book.nextPrune()).toBe(clock.now + SETTLED_KEEP_MS);
+    clock.now += SETTLED_KEEP_MS;
+    expect(createPaymentBook({ kind: 'deposit', store, runId: 'run-2', now: () => clock.now }).size()).toBe(0);
     expect(store.load()).toEqual([]);
     // More open payments than the cap: none goes.
     for (let i = 0; i < MAX_RECORDS + 6; i += 1) {
@@ -254,23 +252,23 @@ describe('payment book (#1571): only proof settles a payment', () => {
   test('matching: a wallet, and for top-ups a chequebook; a record with no chequebook matches any', () => {
     const { book } = world();
     sent(book, 1, HASH_A);
-    book.admit({ opId: 2, wallet: OTHER_WALLET, chequebook: CHEQUEBOOK, hash: HASH_B });
-    book.noteUnknown({ opId: 3, wallet: WALLET, chequebook: null });
+    book.admit({ opId: 2, admission: 50, wallet: OTHER_WALLET, chequebook: CHEQUEBOOK, hash: HASH_B });
+    book.dispatch({ opId: 3, wallet: WALLET, chequebook: null });
     expect(book.blocking({ wallet: WALLET, chequebook: CHEQUEBOOK })).toHaveLength(2);
-    expect(
-      book.blocking({ wallet: WALLET, chequebook: OTHER_BOOK }).map((record) => record.hash)
-    ).toEqual([null]);
+    expect(book.blocking({ wallet: WALLET, chequebook: OTHER_BOOK }).map((record) => record.hash)).toEqual([null]);
     expect(book.blocking()).toHaveLength(3);
     const swaps = world({ kind: 'swap' }).book;
-    swaps.admit({ opId: 1, wallet: WALLET, hash: HASH_A });
+    swaps.admit({ opId: 1, admission: 4, wallet: WALLET, hash: HASH_A, amountWei: '432000000000000000' });
     expect(swaps.blocking({ wallet: WALLET, chequebook: OTHER_BOOK })).toHaveLength(1);
     expect(swaps.publicRecord(swaps.open()[0])).toEqual({
-      id: `swap|run-1:1|${HASH_A}`,
+      id: `swap|run-1:1|#4|${HASH_A}`,
       kind: 'swap',
       amountPlur: null,
+      amountWei: '432000000000000000',
       at: expect.any(Number),
       hash: HASH_A,
     });
+    expect(swaps.byId(`swap|run-1:1|#4|${HASH_A}`)).toBe(swaps.open()[0]);
   });
 
   test('a store that fails to save is logged, and the book goes on', () => {
@@ -281,8 +279,8 @@ describe('payment book (#1571): only proof settles a payment', () => {
       save: () => false,
     };
     const { book, log } = world({ store });
-    sent(book);
-    expect(book.blocking()).toHaveLength(1);
+    expect(book.size()).toBe(0);
+    book.save();
     expect(log.warn).toHaveBeenCalledWith('[PaymentBook] could not keep the deposit list');
     const throwing = world({
       store: {
@@ -292,9 +290,7 @@ describe('payment book (#1571): only proof settles a payment', () => {
         },
       },
     });
-    sent(throwing.book);
-    expect(throwing.log.warn).toHaveBeenCalledWith(
-      '[PaymentBook] could not keep the deposit list: disk full'
-    );
+    throwing.book.save();
+    expect(throwing.log.warn).toHaveBeenCalledWith('[PaymentBook] could not keep the deposit list: disk full');
   });
 });
