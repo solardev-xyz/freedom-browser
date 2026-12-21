@@ -579,6 +579,21 @@ describe('vaultBackend', () => {
   // vault-meta.json's methods (design 0013, PRF-6(a)): each with
   // `requires: requiresStore('vault_meta')`, as the chrome or as main, the
   // reference's refusals with their codes.
+  // Codex's ninth look at #1566: main passes the signer the user approved
+  // (`expect`) with every signing and spending request; the core takes it
+  // from freedom-cored 0.48.0. Until that is pinned, no request carries it.
+  test('`expect` goes with no request until the core takes it', async () => {
+    const core = new FakeCore(() => ({ raw: '0x', hash: '0x', signature: '0x', job: 'j' }));
+    const { vaultBackend } = load(core);
+    const expect_ = { address: '0x1111111111111111111111111111111111111111', kind: 'vault' };
+    await vaultBackend.sign.transaction({ kind: 'account', index: 0 }, { chain_id: '1' }, { expect: expect_ });
+    await vaultBackend.sign.message({ kind: 'account', index: 0 }, Buffer.from('hi'), { expect: expect_ });
+    await vaultBackend.x402.authorize({ account: 0, expect: expect_ });
+    await vaultBackend.phone.job({ account: 4, expect: expect_ });
+    expect(core.calls.map(({ method }) => method)).toEqual(['sign.transaction', 'sign.message', 'x402.authorize', 'phone.job']);
+    for (const { params } of core.calls) expect(params).not.toHaveProperty('expect');
+  });
+
   test('accounts.*: wire shapes, callers and requires', async () => {
     const core = new FakeCore((method) => {
       switch (method) {

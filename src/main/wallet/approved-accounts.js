@@ -62,7 +62,9 @@ function stillApproved(token, account) {
   if (!approved) return;
   const now = signsAs(account);
   if (now === null) return;
-  if (account.index !== approved.index || now.type !== approved.type || (approved.address !== null && now.address !== approved.address)) {
+  // An account approved with no address shown (a locked one with none
+  // stored) signs as no address the user saw once its key is known.
+  if (account.index !== approved.index || now.type !== approved.type || now.address !== approved.address) {
     throw Object.assign(
       new Error('This account signs as another address than the one you approved, so nothing was signed. Check the account and try again.'),
       { code: 'ACCOUNT_CHANGED' }
@@ -70,4 +72,26 @@ function stillApproved(token, account) {
   }
 }
 
-module.exports = { bind, approvedFor, forget, signsAs, stillApproved };
+// Main's record types as the core names an account's kind.
+const KINDS = Object.freeze({ mnemonic: 'vault', ledger: 'ledger', remote: 'phone', safe: 'safe' });
+
+/**
+ * What a signing or spending request expects of its signer, `{ address,
+ * kind }` as the core names them: the account the user approved for
+ * `token`, or null for a token with none kept. The one place main builds
+ * the core's `expect` (freedom-cored 0.48.0 refuses `SIGNER_CHANGED` when
+ * the account resolves to another); every signing call passes it on, and
+ * core/vault-backend.js sends it once the core is pinned.
+ */
+function expectFor(token) {
+  const approved = approvedFor(token);
+  return expectOf(approved);
+}
+
+/** `expect` for an account shown as `{ address, type }` (a record type), or null. */
+function expectOf(account) {
+  if (!account?.address || !KINDS[account.type]) return null;
+  return { address: canonicalAddress(account.address), kind: KINDS[account.type] };
+}
+
+module.exports = { bind, approvedFor, forget, signsAs, stillApproved, expectFor, expectOf };

@@ -514,15 +514,16 @@ test('a wallet reply carrying an already-mined nonce is not confirmed', async ()
 
 // The real wallet bridge (wallet/domain-transactions.js) over the identity
 // core's answer to which account signs (`accounts.resolve`, freedom-browser
-// #1566) for `state.meta`, the wallet's file; with `state.fail` set, every
-// request fails with that code. Its signer refuses as signers.js does, from
-// the same answer, and is `options.signer`.
+// #1566) for `state.meta`, the wallet's file, `options.core` the fake core's
+// options; with `state.fail` set, every request fails with that code. Its
+// signer refuses as signers.js does, from the same answer, and is
+// `options.signer`, or one that signs as that answer's address.
 function coreWallet(records = [{ index: 0, address, type: 'mnemonic' }], options = {}) {
   const { DomainTransactions } = require('../wallet/domain-transactions');
   const { fakeAccountsCore, metaOf } = require('../../../test/helpers/accounts-resolve-core');
   const resolve = require('../wallet/account-resolve');
   const state = { meta: metaOf(records), fail: null };
-  const core = fakeAccountsCore(() => state.meta);
+  const core = fakeAccountsCore(() => state.meta, options.core);
   const accounts = { ...resolve, ...resolve.createAccountResolve(async (query, caller) => {
     if (state.fail) throw Object.assign(new Error(`accounts.resolve failed: ${state.fail}`), { code: state.fail });
     return core(query, caller);
@@ -531,7 +532,7 @@ function coreWallet(records = [{ index: 0, address, type: 'mnemonic' }], options
     const { account } = await accounts.resolveIndex(index);
     const refused = accounts.signingRefusal(account);
     if (refused) throw refused;
-    return options.signer ?? {};
+    return options.signer ?? { getAddress: async () => account.address };
   });
   const signAndRecord = jest.fn(options.signAndRecord ?? (async () => ({ hash })));
   const wallet = new DomainTransactions({
@@ -615,6 +616,36 @@ test('a second record at the index after approval is refused by signing before t
   await expect(service.execute(plan.operationId, f.context)).rejects.toMatchObject({ code: 'DOMAIN_UNAVAILABLE', message: expect.stringContaining('Two accounts') });
   expect(f.context.requestApproval).toHaveBeenCalledTimes(1);
   expect(real.getSigner).toHaveBeenCalledTimes(1);
+  expect(real.signAndRecord).not.toHaveBeenCalled();
+  expect(f.store.get(plan.operationId)).toMatchObject({ state: 'ready' });
+  expect(f.store.get(plan.operationId).dispatchDigest).toBeUndefined();
+});
+
+// Codex's eighth look at #1566: the account the signer signs as, against the
+// one the approval showed, before the dispatch marker. Another valid path at
+// the index during the last balance check, after the wallet's own check, is
+// another key: its signer signs as another address, so nothing is sent and
+// the step stays ready.
+test('another valid path at the index during the last balance check: no dispatch marker, no send, and the step stays ready', async () => {
+  const f = fixture();
+  const moved = "m/44'/60'/0'/0/7";
+  // The vault unlocked, its key at the record's path: the approved address
+  // at the index's own path, another at `moved`.
+  const real = coreWallet(undefined, { core: { unlocked: true, derive: (_index, path) => (path === moved ? other : address) } });
+  const service = new DomainService({ ...f.options, wallet: real.wallet });
+  const plan = await service.prepare({ name: f.state.name, intent: 'set_text', key: 'description', value: 'after' }, f.context);
+  let balances = 0;
+  real.wallet.balance = async () => {
+    if (++balances === 2) real.state.meta = real.metaOf([{ index: 0, address, type: 'mnemonic', path: moved }]);
+    return 10n ** 18n;
+  };
+  await expect(service.execute(plan.operationId, f.context)).rejects.toMatchObject({ code: 'DOMAIN_UNAVAILABLE', message: expect.stringContaining('account changed') });
+  expect(f.context.requestApproval).toHaveBeenCalledTimes(1);
+  // The signer was built, as the other address, and never used.
+  expect(real.getSigner).toHaveBeenCalledTimes(1);
+  expect(await (await real.getSigner.mock.results[0].value).getAddress()).toBe(other);
+  // beforeSend reads the nonce floors first: it never ran.
+  expect(f.chain.request).not.toHaveBeenCalledWith('eth_getTransactionCount', expect.anything());
   expect(real.signAndRecord).not.toHaveBeenCalled();
   expect(f.store.get(plan.operationId)).toMatchObject({ state: 'ready' });
   expect(f.store.get(plan.operationId).dispatchDigest).toBeUndefined();

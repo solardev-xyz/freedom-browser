@@ -68,7 +68,6 @@ jest.mock('./signers', () => ({
 const pageOf = (site) => ({ origin: site, top_origin: site, frame: 1, navigation: 1, agent: false });
 jest.mock('../identity-manager', () => ({
   getWalletRecord: () => null,
-  findWalletRecordByAddress: () => null,
   getActiveWalletIndex: () => 0,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));

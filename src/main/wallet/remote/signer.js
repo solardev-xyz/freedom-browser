@@ -104,6 +104,7 @@ function createRemoteBackend(record, { onAddressCheck } = {}) {
       method,
       payload,
       ...(job.authorization ? { authorization: job.authorization } : {}),
+      ...(job.expect ? { expect: job.expect } : {}),
       page: job.page || null,
       ...(job.beforeSign ? { beforeRelay: job.beforeSign } : {}),
       ...extra,

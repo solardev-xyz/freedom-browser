@@ -70,8 +70,16 @@ function checksummed(value) {
 }
 
 /** A deterministic address for a vault key the record holds no address for. */
+/**
+ * A deterministic address for the vault's key at a path: the record's own
+ * path, canonical (`canonicalWalletPath`), else Freedom's
+ * `m/44'/60'/{index}'/0/0`. One key path is one address, so two records at
+ * one key (`m/44/60` and `44/060`, or a path that is another index's own)
+ * hold the same address, as the vault derives them.
+ */
 function derivedAddress(index, path = null) {
-  return getAddress(`0x${keccak256(toUtf8Bytes(`vault:${index}:${path ?? ''}`)).slice(26)}`);
+  const at = (path ? canonicalWalletPath(path) : null) ?? `m/44'/60'/${index}'/0/0`;
+  return getAddress(`0x${keccak256(toUtf8Bytes(`vault:${at}`)).slice(26)}`);
 }
 
 /** `getWalletList(meta)`: the stored list, or the default one when none was written. */
@@ -100,27 +108,31 @@ const BEE_WALLET = "44'/60'/0'/0/1";
 const RESERVED_COIN_TYPES = [73404, 73405, 73406, 73407];
 
 /**
- * fc-keys `wallet_path.rs`: whether a mnemonic record's `path` is one the
- * vault signs at. A string, JS-trimmed, `m/` optional, at most 10 elements,
- * each 1 to 10 digits with an optional `'`, at most 2^31 − 1; not the Swarm
- * node's wallet, nor under `m/44'/{reserved}'`.
+ * fc-keys `wallet_path.rs`: a mnemonic record's `path` the vault signs at,
+ * canonical (`m/`, no leading zeros), or null for one it refuses. A string,
+ * JS-trimmed, `m/` optional, at most 10 elements, each 1 to 10 digits with
+ * an optional `'`, at most 2^31 − 1; not the Swarm node's wallet, nor under
+ * `m/44'/{reserved}'`.
  */
-function walletPathOk(path) {
-  if (typeof path !== 'string') return false;
+function canonicalWalletPath(path) {
+  if (typeof path !== 'string') return null;
   const text = path.trim().replace(/^m\//, '');
   const segments = text.split('/');
-  if (segments.length > 10) return false;
+  if (segments.length > 10) return null;
   const children = [];
   for (const segment of segments) {
     const match = /^([0-9]{1,10})('?)$/.exec(segment);
-    if (!match || Number(match[1]) > MAX_CHILD) return false;
+    if (!match || Number(match[1]) > MAX_CHILD) return null;
     children.push({ index: Number(match[1]), hardened: match[2] === "'" });
   }
   const canonical = children.map((child) => `${child.index}${child.hardened ? "'" : ''}`).join('/');
-  if (canonical === BEE_WALLET) return false;
+  if (canonical === BEE_WALLET) return null;
   const [purpose, coin] = children;
-  return !(purpose?.hardened && purpose.index === 44 && coin?.hardened && RESERVED_COIN_TYPES.includes(coin.index));
+  if (purpose?.hardened && purpose.index === 44 && coin?.hardened && RESERVED_COIN_TYPES.includes(coin.index)) return null;
+  return `m/${canonical}`;
 }
+
+const walletPathOk = (path) => canonicalWalletPath(path) !== null;
 
 /**
  * fc-ledger `path.rs`: a Ledger record's path, exactly a scheme's text (no
@@ -139,7 +151,9 @@ function vaultKeyRefusal(meta, index) {
   if (!record) return hardware ? DEVICE_GONE : null;
   if (record.type === 'safe') return SAFE;
   if (record.type !== 'mnemonic') return ON_DEVICE;
-  const path = record.path ?? null;
+  // A falsy path (`""`, `false`, `0`) is no path, as fc-wallet-state drops
+  // it: the index's own key below the hardware range, none above it.
+  const path = record.path ? record.path : null;
   if (hardware && path === null) return ON_DEVICE;
   if (path !== null && !walletPathOk(path)) return PATH;
   return null;
@@ -164,7 +178,7 @@ function resolveIndex(meta, index, { unlocked, derive }) {
     if (refused) reason = refused;
     else if (!unlocked) reason = LOCKED;
     else {
-      const derived = checksummed(derive(index, record?.path ?? null, record));
+      const derived = checksummed(derive(index, record?.path ? record.path : null, record));
       if (derived) address = derived;
       else reason = PATH;
     }

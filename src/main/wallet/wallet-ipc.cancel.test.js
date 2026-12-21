@@ -59,7 +59,7 @@ const mockActive = { index: 1000000 };
 // The wallet's records, as the core reads them; main's own read of them
 // misses while `mockLocal.missing` (a read that failed), until the signer
 // is built.
-const mockLocal = { missing: false };
+const mockLocal = { missing: false, firstAsPhone: false };
 const mockRecordOf = (index) => {
   if (index === 1000001) return { index, name: 'My phone', address: '0x' + '44'.repeat(20), type: 'remote' };
   return index === 1000000
@@ -85,7 +85,15 @@ jest.mock('../identity-manager', () => ({
 // (test/helpers/accounts-resolve-core.js).
 jest.mock('./account-resolve', () =>
   require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex(
-    (index) => mockRecordOf(index),
+    (index) => {
+      // The account's record a phone's at the first question, a Ledger's
+      // after (`mockLocal.firstAsPhone`): it switched while the send waited.
+      if (mockLocal.firstAsPhone && index === 1000000) {
+        mockLocal.firstAsPhone = false;
+        return mockRecordOf(1000001);
+      }
+      return mockRecordOf(index);
+    },
     { active: () => mockActive.index }
   )
 );
@@ -508,6 +516,20 @@ test("a missed read of main's list before the signer: the Ledger's send is still
   const pending = send();
   await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
   // The device's step holds the window's panel, with the send's Cancel.
+  expect(mockPanel.holds).toHaveLength(1);
+  expect(await cancel()).toEqual({ success: true });
+  expect(await pending).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
+  expect(mockStore.commit).not.toHaveBeenCalled();
+});
+
+// Codex's ninth look at #1566: the Cancel is retired only once the signer's
+// backend is chosen. The account answered as a phone's first and a
+// Ledger's by the time the signer is built: the Ledger's step keeps its
+// hold and Cancel.
+test('an account that became a Ledger before its signer: the Cancel still reaches the device', async () => {
+  mockLocal.firstAsPhone = true;
+  const pending = send();
+  await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
   expect(mockPanel.holds).toHaveLength(1);
   expect(await cancel()).toEqual({ success: true });
   expect(await pending).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });

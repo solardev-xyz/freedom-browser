@@ -377,8 +377,16 @@ describe('signing handlers require a main-side confirmation', () => {
         })
       );
       const confirmation = await mint('wallet-send', null, TX);
+      // Still as shown: the send goes, its signer told the account approved
+      // (`expect`, which the core takes once pinned at 0.48.0).
+      await expect(handlers['wallet:send-transaction']({}, TX, {}, { confirmation })).resolves.toMatchObject({ success: true });
+      expect(getSigner.mock.calls.at(-1)[1]).toMatchObject({ expect: { address: require('ethers').getAddress(A), kind: 'vault' } });
+      getSigner.mockClear();
+      signAndRecord.mockClear();
+      signedTxs = [];
+      const again = await mint('wallet-send', null, TX);
       mockAccounts.unlocked = true;
-      const result = await handlers['wallet:send-transaction']({}, TX, {}, { confirmation });
+      const result = await handlers['wallet:send-transaction']({}, TX, {}, { confirmation: again });
       expect(result).toMatchObject({ success: false, error: expect.stringMatching(/^This account signs as another address than the one you approved/) });
       expect(signAndRecord).not.toHaveBeenCalled();
       expect(signedTxs).toEqual([]);

@@ -797,6 +797,54 @@ describe('signAndQueueRetry — device accounts', () => {
     }
   });
 
+  // Codex's ninth look at #1566: after the hold the account is the core's
+  // answer again, and the page is checked again in the very turn the core
+  // is asked. A second record at the phone's index added while it waited,
+  // or the tab leaving the page while the core answers after the hold:
+  // nothing authorized.
+  describe('after the hold the main list missed', () => {
+    async function heldPayment(whileHeld, beforeIndex = null) {
+      mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
+      await loadCaps();
+      let endHold;
+      mockLedgerHold.wait = () => new Promise((resolve) => (endHold = resolve));
+      mockDevice.sign = (_typedData, { expectedHash }) => mockDeviceKey.signingKey.sign(expectedHash).serialized;
+      mockLocal.miss = true;
+      mockAccounts.beforeIndex = beforeIndex;
+      try {
+        const paying = signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap', walletIndex: 101 }).catch((e) => e);
+        for (let i = 0; i < 10 && !endHold; i += 1) await new Promise(setImmediate);
+        whileHeld();
+        endHold();
+        return await paying;
+      } finally {
+        mockLocal.miss = false;
+        mockLedgerHold.wait = null;
+      }
+    }
+
+    test('a second record at its index added during the hold: nothing authorized', async () => {
+      const err = await heldPayment(() => {
+        mockAccounts.meta = metaOf([mockRecordAt(101), { index: 101, name: 'Another', type: 'remote', address: '0x' + '0e'.repeat(20) }]);
+      });
+      expect(err).toMatchObject({ code: 'ACCOUNT_AMBIGUOUS' });
+      expect(corePayments()).toEqual([]);
+      expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+    });
+
+    test('the tab leaving the page while the core answers after the hold: nothing authorized', async () => {
+      const err = await heldPayment(
+        () => {},
+        (n) => {
+          if (n === 2) intercept.settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200);
+        }
+      );
+      expect(err).toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      expect(corePayments()).toEqual([]);
+      expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+    });
+  });
+
   // The production caller (intercept.js) names no account: the active one
   // pays. Pinned as the payment waits; changed after, or the page left,
   // nothing is paid, charged or reloaded.

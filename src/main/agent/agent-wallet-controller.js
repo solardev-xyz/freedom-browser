@@ -298,7 +298,10 @@ class AgentWalletController {
     // another key once unlocked. On any change nothing is sent, and the
     // Agent asks afresh (Codex's ninth look at #1566).
     const now = await this.#signingWallet(wallet.index);
-    const signer = await this.getSigner(wallet.index);
+    // `expect`: the account the user approved (wallet/approved-accounts.js).
+    const signer = await this.getSigner(wallet.index, {
+      expect: require('../wallet/approved-accounts').expectOf({ address: wallet.address, type: wallet.type }),
+    });
     const sameAddress = (a, b) => {
       const left = this.accounts.canonicalAddress(a);
       return left !== null && left === this.accounts.canonicalAddress(b);

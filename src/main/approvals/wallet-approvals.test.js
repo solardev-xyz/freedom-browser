@@ -978,6 +978,22 @@ describe("an account's removal", () => {
     ...overrides,
   });
 
+  // Codex's ninth look at #1566, through the panel itself (no mock): the
+  // vault's key at 0 is another than the address its record stores. The
+  // removal of 0 matches only the address that signs, the one it shows; a
+  // Safe's setup shows each owner by the address its record holds, the one
+  // the Safe knows it by, never the key derived there now.
+  test('stale stored addresses: the removal matches the signing address; a Safe setup shows owners as recorded', async () => {
+    const env = setup({ keys: {} });
+    const signer = derivedAddress(0);
+    const removal = (address) => ({ sender: chrome, index: 0, account: { type: 'mnemonic', address, path: null }, held: NONE });
+    expect(await env.approvals.confirmAccountRemoval(removal(ACTIVE))).toEqual(NO_ACCOUNT);
+    expect(await env.approvals.confirmAccountRemoval(removal(signer))).toEqual({ approved: true });
+    expect(env.prompts.at(-1).view.account).toMatchObject({ index: 0, address: signer });
+    expect(await env.approvals.confirmAccountRemoval(safeRequest())).toEqual({ approved: true });
+    expect(env.prompts.at(-1).view.safe.owners[0]).toMatchObject({ index: 0, address: ACTIVE });
+  });
+
   test("a Safe: shown from main's record, fitting the template; approved, it says so", async () => {
     const env = setup();
     expect(await env.approvals.confirmAccountRemoval(safeRequest({ held: { payments: 0, activation: true, executions: 2 } }))).toEqual({ approved: true });

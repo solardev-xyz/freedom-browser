@@ -531,7 +531,8 @@ async function complete(sender, { id, walletIndex, confirmation } = {}) {
         const closed = stillOpen(detection);
         if (closed) throw Object.assign(new Error(closed.error), { siwe: closed });
       };
-      const accountSigner = await getSigner(walletIndex, { confirmation: held, beforeSign });
+      const expect = require('../wallet/approved-accounts').expectFor(confirmation);
+      const accountSigner = await getSigner(walletIndex, { confirmation: held, beforeSign, expect });
       // The account signs as the address the message names (the one the
       // card showed), asked right before it signs: a vault account unlocked
       // since may be another key (Codex's ninth look at #1566).

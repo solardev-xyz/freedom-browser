@@ -1372,32 +1372,6 @@ function normalizedRecord(record, meta) {
 }
 
 /**
- * The wallet-list record stored with `address` (case-insensitive), as
- * getWalletRecord normalizes it, or null. An address names one record at
- * most: a second account at an address in the list is refused. Only stored
- * addresses count (a Safe's, a device's); synchronous and cheap.
- *
- * @param {string} address
- * @param {Object} [meta] - Already-loaded vault-meta, to skip the disk read
- * @returns {Object|null}
- */
-function findWalletRecordByAddress(address, meta = getVaultMeta()) {
-  if (!meta || typeof address !== 'string' || !address) return null;
-  const wanted = address.toLowerCase();
-  // The very row with that address, normalized (the main wallet's address
-  // from `addresses.userWallet`), never another row looked up again by its
-  // index (Codex on #1564): two rows sharing an index keep their own names.
-  // One row at a time, the first match returned: a malformed row elsewhere
-  // in the list can't fail the lookup.
-  for (const row of getWalletList(meta)) {
-    if (!row || typeof row !== 'object') continue;
-    const wallet = normalizedRecord(row, meta);
-    if (typeof wallet.address === 'string' && wallet.address.toLowerCase() === wanted) return wallet;
-  }
-  return null;
-}
-
-/**
  * Get list of derived user wallets, from the core (`accounts.list`): mnemonic
  * accounts' addresses derived while the vault is unlocked, the stored ones
  * otherwise; the first list's default written once. `caller` is `'chrome'`
@@ -1729,8 +1703,6 @@ const PENDING_SAFE_UNKNOWN_TEXT =
 const REMOVAL_UNREADABLE_TEXT =
   "Freedom couldn't read this account's details, so nothing was removed. Try again.";
 const REMOVAL_UNKNOWN_TEXT = "This account isn't in your wallet.";
-const REMOVAL_LOCKED_TEXT =
-  "Unlock your wallet so Freedom can check this account's payments that haven't gone through, then try again.";
 const REMOVAL_DUPLICATE_TEXT =
   "Two accounts in your wallet have this account's number, so nothing was removed. Removing it would remove both.";
 const REMOVAL_HELD_UNKNOWN_TEXT =
@@ -1812,6 +1784,12 @@ async function removalAccountOf(index, caller) {
         // a Safe's is its own. An unlocked vault's key may differ from what
         // its record stores.
         address: (account.kind === 'safe' ? account.recorded_address : account.address ?? account.recorded_address) ?? null,
+        // Whether `address` is the one that signs: a vault account's key is
+        // known only while the core derives it (unlocked, at a path it
+        // takes). Otherwise its waiting payments can't be counted: the
+        // panel says so, never a count of the stored address's (Codex's
+        // ninth look at #1566).
+        signsKnown: account.kind !== 'vault' || account.can_sign === true,
       },
     };
   } catch (err) {
@@ -1930,11 +1908,6 @@ async function deleteInTurn(index, caller, { sender = null } = {}) {
   }
   if (!found) return vaultBackend.accounts.remove(index, references, caller);
   const { record, wallets } = found;
-  // A vault account whose address only the locked vault can give: its
-  // waiting payments can't be counted, so it is unlocked first.
-  if (record.type === WALLET_TYPES.MNEMONIC && !record.address) {
-    throw Object.assign(new Error(REMOVAL_LOCKED_TEXT), { code: ACCOUNT_UNKNOWN });
-  }
   const isSafe = record.type === WALLET_TYPES.SAFE;
   // Lazy requires (the Safe modules are dependency-light) keep the Safe
   // stack out of ordinary wallet operations.
@@ -2402,7 +2375,6 @@ module.exports = {
   // Multi-wallet operations
   WALLET_TYPES,
   getWalletRecord,
-  findWalletRecordByAddress,
   getDerivedWallets,
   getActiveWalletIndex,
   resolveActiveWalletIndex,

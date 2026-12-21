@@ -265,12 +265,27 @@ async function handleSendTransaction(walletIndex, params, context = {}, authoriz
     const tx = { to, value, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas, gasPrice, chainId };
     const confirmation = await authorizeSigning(authorization, CONFIRM_KINDS.WALLET_SEND, walletIndex, tx);
     return await withConfirmation(confirmation.token, async () => {
+      // A Cancel that came before the signer is built stops any send:
+      // nothing is signed yet.
+      if (cancel?.signal.aborted) throw createLedgerError(LEDGER_ERROR_CODES.CANCELLED);
+      // `expect`: the signer the user approved (approved-accounts.js).
+      const expect = require('./approved-accounts').expectFor(confirmation.token);
       const signer = await getSigner(
         walletIndex,
         cancel
-          ? { confirmation, signal: cancel.signal, aroundDevice: ledgerTurn(contents, cancel, sendSummary(tx)) }
-          : { confirmation }
+          ? { confirmation, expect, signal: cancel.signal, aroundDevice: ledgerTurn(contents, cancel, sendSummary(tx)) }
+          : { confirmation, expect }
       );
+      // The Cancel is retired only once the signer's backend is chosen
+      // (Codex's ninth look at #1566): a Ledger's keeps it, with its hold
+      // and commit guard; any other has no device step to cancel, and a
+      // Cancel that already came stops it, nothing signed yet.
+      if (cancel && signer.kind !== 'ledger') {
+        const cancelled = cancel.signal.aborted;
+        cancel.release();
+        cancel = null;
+        if (cancelled) throw createLedgerError(LEDGER_ERROR_CODES.CANCELLED);
+      }
       // The account signs as the one the user approved, asked right before it
       // signs: a vault account unlocked since may be another key (Codex's
       // ninth look at #1566).
@@ -806,15 +821,13 @@ function registerWalletIpc() {
     const unwatch = cancel ? cancelWithChrome(event.sender, cancel) : () => {};
     try {
       // The active account as the core has it: the one the send's token
-      // binds, or the token is refused; and its kind, which says whether a
-      // device step is there to cancel (a Ledger's holds the window's
-      // approvals panel, `ledgerTurn`).
+      // binds, or the token is refused. Whether a device step is there to
+      // cancel is the signer's backend's to say (`handleSendTransaction`).
       const resolve = require('./account-resolve');
       let walletIndex;
-      let ledger;
       try {
         walletIndex = await resolve.resolveActiveIndex();
-        ledger = (await resolve.resolveIndex(walletIndex)).account.kind === 'ledger';
+        await resolve.resolveIndex(walletIndex);
       } catch (err) {
         if (authorization?.confirmation) discardConfirmation(authorization.confirmation);
         if (err?.code === 'ACCOUNTS_UNAVAILABLE') {
@@ -822,18 +835,7 @@ function registerWalletIpc() {
         }
         return { success: false, error: resolve.isAccountRefusal(err) ? resolve.withSentence(err.message, 'Nothing was sent.') : err.message };
       }
-      // Not a Ledger's: no device step to cancel, so no later Cancel
-      // reaches it. One pressed while the core answered stops it: nothing
-      // is signed or sent yet.
-      if (!ledger && cancel) {
-        const cancelled = cancel.signal.aborted;
-        cancel.release();
-        if (cancelled) {
-          if (authorization?.confirmation) discardConfirmation(authorization.confirmation);
-          return { success: false, error: 'Cancelled. Nothing was sent.', code: LEDGER_ERROR_CODES.CANCELLED };
-        }
-      }
-      return await handleSendTransaction(walletIndex, params, context, authorization, ledger ? cancel : null, event.sender);
+      return await handleSendTransaction(walletIndex, params, context, authorization, cancel, event.sender);
     } finally {
       unwatch();
       cancel?.release();

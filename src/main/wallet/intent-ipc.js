@@ -70,7 +70,6 @@ const { withAccountLock } = require('./nonce-reservations');
 const { getTxExplorerUrl } = require('./chains');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
-const { findWalletRecordByAddress, WALLET_TYPES } = require('../identity-manager');
 const { beginStep, endStep, refuseWhileDeleting } = require('./safe/safe-approvals');
 const { codedError } = require('./safe/errors');
 
@@ -123,7 +122,7 @@ async function replacementOffer(view, attention) {
     offer = 'speed-up';
   }
   if (offer === null) return null;
-  if (safeActivationOf(view) !== null) return offer;
+  if ((await safeActivationOf(view)) !== null) return offer;
   try {
     return (await replacementAccountOf(view)) === null ? null : offer;
   } catch {
@@ -138,13 +137,26 @@ const SAFE_DEPLOY_KEY = /^safe-deploy:(\d+):(0x[0-9a-f]{40})$/;
 /**
  * The Safe whose held deployment `view` is, by its wallet index (its
  * speed-up is the activation's, safe/core-accounts.js), or null for any
- * other intent.
+ * other intent, as the core reads the records (`accounts.resolve {}`): the
+ * one Safe at the deployment's address, at an index no other record names.
+ * A Safe two records claim, or accounts the core can't read now, is none:
+ * no speed-up is offered that the activation would refuse (Codex's ninth
+ * look at #1566).
  */
-function safeActivationOf(view) {
+async function safeActivationOf(view) {
   const match = SAFE_DEPLOY_KEY.exec(view.context?.key ?? '');
   if (!match || Number(match[1]) !== view.chainId) return null;
-  const safe = findWalletRecordByAddress(match[2]);
-  return safe?.type === WALLET_TYPES.SAFE && Number.isSafeInteger(safe.index) ? safe.index : null;
+  let accounts;
+  try {
+    ({ accounts } = await require('./account-resolve').resolveAll());
+  } catch {
+    return null;
+  }
+  const safes = accounts.filter(
+    (account) => account?.kind === 'safe' && String(account.recorded_address ?? '').toLowerCase() === match[2].toLowerCase()
+  );
+  if (safes.length !== 1 || safes[0].duplicate === true || !Number.isSafeInteger(safes[0].index)) return null;
+  return safes[0].index;
 }
 
 /**
@@ -174,7 +186,7 @@ async function intentSummary(view, observation = null) {
       : null,
     attention,
     replacement: await replacementOffer(view, attention),
-    safeActivation: safeActivationOf(view),
+    safeActivation: await safeActivationOf(view),
   };
 }
 
@@ -513,7 +525,11 @@ async function replaceHeldIntent(intentId, fees, authorization) {
   const endSafeStep = await takeSafeStep(view);
   try {
     return await withConfirmation(confirmation.token, async () =>
-      replaceAndRecord(view.intentId, confirmed, await getSigner(walletIndex, { confirmation }))
+      replaceAndRecord(
+        view.intentId,
+        confirmed,
+        await getSigner(walletIndex, { confirmation, expect: require('./approved-accounts').expectFor(confirmation.token) })
+      )
     );
   } finally {
     endSafeStep();

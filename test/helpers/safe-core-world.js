@@ -135,8 +135,6 @@ function mockSafeCoreModules(world) {
       getWalletRecord: find,
       getDerivedWallets: async () => readWallets(world),
       getActiveWalletIndex: () => 0,
-      findWalletRecordByAddress: (address) =>
-        readWallets(world).find((wallet) => wallet.address.toLowerCase() === String(address).toLowerCase()) ?? null,
       getLedgerRecordsToCheck: () => readWallets(world).filter((wallet) => wallet.type === WALLET_TYPES.LEDGER),
       isVaultUnlocked: async () => (await require(main('core/vault-backend.js')).vaultBackend.status()).unlocked === true,
       recordLedgerAddressCheck() {},

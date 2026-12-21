@@ -1078,6 +1078,12 @@ describe('the wallet\'s own kinds', () => {
     expect(held).toContain("This account's activation is still recorded in Payments waiting. Removing the account doesn't cancel it");
     expect(held).toContain('2 transactions of this account are still recorded in Payments waiting');
     expect(held).not.toMatch(/was sent|were sent/);
+    // Codex's ninth look at #1566: a count main can't tell (the account's
+    // signing key unknown while locked) is said as unknown, never as none.
+    const unknown = { ...WALLET['wallet.account_remove'], held: { payments: null, activation: false, executions: 0 } };
+    expect(checkMessage(message('wallet.account_remove', unknown)).valid).toBe(true);
+    expect(render('wallet.account_remove', unknown).body.textContent).toContain("Freedom can't tell right now which payments in Payments waiting are from this account");
+    expect(render('wallet.account_remove', WALLET['wallet.account_remove']).body.textContent).not.toContain("can't tell right now");
     expect(checkMessage(message('wallet.account_remove', { ...WALLET['wallet.account_remove'], safe: { ...WALLET['wallet.account_remove'].safe, threshold: 0 } })).valid).toBe(false);
     expect(checkMessage(message('wallet.account_remove', { ...WALLET['wallet.account_remove'], salt: '1' })).valid).toBe(false);
   });

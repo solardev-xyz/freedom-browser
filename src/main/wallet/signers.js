@@ -79,10 +79,14 @@ const { assertSignableMessage } = require('../../shared/personal-message');
  * Safe steps (design 0016, `safe.sign_owner`, `safe.message_sign`), never
  * here.
  */
-function signOptions({ confirmation = null, page = null, standing = null } = {}) {
-  if (confirmation) return signingAuthorization(confirmation);
-  if (page && standing) return { authorization: { standing: { ...standing } }, page };
-  return { page };
+function signOptions({ confirmation = null, page = null, standing = null, expect = null } = {}) {
+  // The signer the user approved (wallet/approved-accounts.js `expectFor`),
+  // passed on with every request; core/vault-backend.js sends it once the
+  // pinned core takes it.
+  const expecting = expect ? { expect } : {};
+  if (confirmation) return { ...signingAuthorization(confirmation), ...expecting };
+  if (page && standing) return { authorization: { standing: { ...standing } }, page, ...expecting };
+  return { page, ...expecting };
 }
 
 /**
@@ -564,6 +568,9 @@ async function getSigner(walletIndex, authorized = {}) {
 
   let address = null;
   const signer = {
+    // The backend chosen: main's record type for the account the core
+    // answered (`mnemonic`, `ledger`, `remote`).
+    kind: type ?? WALLET_TYPES.MNEMONIC,
     getAddress: async () => {
       if (address === null) {
         address = await backend.getAddress();

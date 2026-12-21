@@ -845,7 +845,10 @@ function createWalletApprovals({
       const owners = [];
       for (const owner of Array.isArray(safe.owners) ? safe.owners : []) {
         const known = Number.isSafeInteger(owner) ? await accountOf({ index: owner }) : null;
-        owners.push(known ? { index: known.index, name: known.name, address: known.address, type: known.type } : { index: null, name: '', address: null, type: 'unknown' });
+        // Each owner by the address its record holds, the one the Safe knows
+        // it by, never a key the vault derives there now (Codex's ninth look
+        // at #1566).
+        owners.push(known ? { index: known.index, name: known.name, address: known.recorded, type: known.type } : { index: null, name: '', address: null, type: 'unknown' });
       }
       setup = {
         chain: chainOf(chainId),

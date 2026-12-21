@@ -645,8 +645,24 @@ async function safeDeviceCall(method, params, caller, device, requires) {
  * page's under `page` with its PageContext. None, from main itself, as
  * before.
  */
-function signed(params, { authorization = null } = {}) {
-  return authorization ? { ...params, authorization } : params;
+function signed(params, { authorization = null, expect = null } = {}) {
+  return withExpect(authorization ? { ...params, authorization } : params, expect);
+}
+
+/**
+ * Whether the pinned core takes `expect: { address, kind }` on a signing or
+ * spending request: the signer the user approved, which it refuses with
+ * `SIGNER_CHANGED` when the account resolves to another (freedom-cored
+ * 0.48.0). Main builds `expect` for every such request already
+ * (wallet/approved-accounts.js `expectFor`); until the core is pinned at
+ * that release it is not sent, as an older core refuses a member it
+ * doesn't know. Flip this, and nothing else, with the pin.
+ */
+const CORE_TAKES_EXPECT = false;
+
+/** `params` with `expect`, where the pinned core takes it (`CORE_TAKES_EXPECT`). */
+function withExpect(params, expect) {
+  return CORE_TAKES_EXPECT && expect ? { ...params, expect } : params;
 }
 
 /**
@@ -1564,8 +1580,8 @@ const vaultBackend = {
      * Ledger's `device`: main's clock, which the authorization's times
      * are built on. The payload is a signed authorization: never logged.
      */
-    authorize(params) {
-      return call('x402.authorize', params);
+    authorize({ expect = null, ...params }) {
+      return call('x402.authorize', withExpect(params, expect));
     },
     /**
      * `{ reservation, outcome: 'withheld' | 'sent' }` → `{ refunded, durable? }`;
@@ -1771,8 +1787,8 @@ const vaultBackend = {
      * `{ job, expires_in_ms, request: { method, params } }`, under `page`
      * with the request's PageContext, or as main's own (`shell`).
      */
-    job(params, page = null) {
-      return call('phone.job', params, page);
+    job({ expect = null, ...params }, page = null) {
+      return call('phone.job', withExpect(params, expect), page);
     },
     /** `{ job, sender }` → `{}`: the job marked possibly sent. `sender` is the IPC sender's id, never the message's. */
     sent(params) {

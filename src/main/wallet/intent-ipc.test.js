@@ -104,15 +104,6 @@ let mockVaultExists = true;
 let mockCoreFail = null;
 // Whether the vault is unlocked, as the core reads it.
 let mockUnlocked = true;
-const mockFindByAddress = (address) => {
-  if (typeof address !== 'string') return null;
-  // As production on a torn or moved-aside list: the ordinary lookups find nothing.
-  if (mockListUnreadable) return null;
-  const wanted = address.toLowerCase();
-  if (mockSafeRecord && wanted === mockSafeRecord.address.toLowerCase()) return mockSafeRecord;
-  const holds = (record) => String(record.address ?? '').toLowerCase() === wanted;
-  return Object.values(mockRecords).find(holds) ?? mockAddressRows.find(holds) ?? null;
-};
 // The file the identity core reads: the suite's records in the order main's
 // list holds them (a row at an index another already holds after it), then
 // the Safe; set aside when the list is torn.
@@ -148,7 +139,6 @@ jest.mock('./account-resolve', () => {
 // offered (`signerIndexOf`) and the Safe a held deployment names.
 jest.mock('../identity-manager', () => ({
   getWalletRecord: (index) => (mockListUnreadable ? null : (mockRecords[index] ?? null)),
-  findWalletRecordByAddress: (address) => mockFindByAddress(address),
   getActiveWalletIndex: () => mockActiveIndex,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
@@ -971,6 +961,27 @@ describe("a Safe's held deployment on the core's Safe backend (SAFE-3's PR 7)", 
       expect(replaced).toMatchObject({ success: false, code: 'INTENT_SIGNER_UNKNOWN' });
     } finally {
       mockSafeRecord = null;
+    }
+  });
+
+  // Codex's ninth look at #1566: the deployment's Safe is the core's one
+  // Safe at its address, at an index no other record names. A Safe two
+  // records claim is no Safe the activation would speed up: none named,
+  // nothing offered.
+  test('a deployment whose Safe two records claim: none named, no speed-up offered', async () => {
+    mockSafeRecord = { index: 9, address: SAFE_ADDRESS, type: 'safe' };
+    mockAddressRows = [{ index: 9, name: 'Another', type: 'mnemonic', address: '0x' + '0e'.repeat(20) }];
+    try {
+      const running = start();
+      require('./intent-ipc').registerIntentIpc({ windows: () => [] });
+      const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
+      await uncertainDeployment(running);
+      const [intent] = (await handlers['wallet:intents-list']({})).intents;
+      expect(intent.safeActivation).toBeNull();
+      expect(intent.replacement).toBeNull();
+    } finally {
+      mockSafeRecord = null;
+      mockAddressRows = [];
     }
   });
 

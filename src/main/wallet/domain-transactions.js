@@ -115,9 +115,28 @@ class DomainTransactions {
     // step may have been sent, and the operation stays ready to retry.
     let signer;
     try {
-      signer = await this.getSigner(account.index);
+      // `expect`: the account the user approved (approved-accounts.js).
+      signer = await this.getSigner(account.index, { expect: require('./approved-accounts').expectOf(account) });
     } catch (error) {
       throw this.#refusal(error);
+    }
+    // The account the signer signs as, against the one the approval showed
+    // (Codex's eighth look at #1566). The check after approval comes before
+    // the last balance check, and the record can change during it: another
+    // valid path at the index is another key and address, another kind of
+    // account another device. Either is refused here, before the dispatch
+    // marker, so nothing is sent and the step stays ready. The signer's own
+    // address is the one it signs with (a vault signer keeps the first it
+    // answers), so it is asked last.
+    const now = await this.account(account.index);
+    let signerAddress;
+    try {
+      signerAddress = this.accounts.canonicalAddress(await signer.getAddress());
+    } catch (error) {
+      throw this.#refusal(error);
+    }
+    if (now.type !== account.type || now.address !== account.address || signerAddress !== account.address) {
+      refuse('The wallet account changed after approval. Nothing was sent.');
     }
     context.signal?.throwIfAborted();
     // Journal durably before signing/broadcast; failure from this point is

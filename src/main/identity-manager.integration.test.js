@@ -428,7 +428,7 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
     await expect(coreAddsLedger(client, undefined, LEDGER, LEDGER_PATH)).rejects.toThrow(
       'This account is already in your wallet list as "Ledger 1"'
     );
-    expect(mod.findWalletRecordByAddress(PHONE.toLowerCase())).toMatchObject({ index: HW + 1 });
+    await expect(require('./wallet/account-resolve').resolveAddress(PHONE.toLowerCase())).resolves.toMatchObject({ index: HW + 1, kind: 'phone' });
     for (const method of ['accounts.add_remote', 'accounts.record_address_check']) {
       expect(
         calls
@@ -1088,10 +1088,36 @@ describeIfCurrent('accounts.resolve on the pinned freedom-cored (freedom-browser
         },
       ],
       ['a stale stored address', { derivedWallets: [{ index: 0, name: 'Main Wallet', address: derived.get(0) }, { index: 1, name: 'Stale', address: BOB }] }],
+      // Codex's ninth look at #1566: a falsy path is no path (the index's
+      // own key below the hardware range, none above), and one key path
+      // written two ways is one key, so its address is held twice.
+      [
+        'falsy paths',
+        {
+          derivedWallets: [
+            { index: 0, name: 'Main Wallet', address: derived.get(0) },
+            { index: 1, name: 'Empty', path: '' },
+            { index: 2, name: 'False', path: false },
+            { index: 3, name: 'Zero', path: 0 },
+            { index: HW, name: 'Empty above', path: '' },
+            { index: HW + 1, name: 'Zero above', path: 0 },
+          ],
+        },
+      ],
+      [
+        'one key path written two ways',
+        {
+          derivedWallets: [
+            { index: 0, name: 'Main Wallet', address: derived.get(0) },
+            { index: HW, name: 'Short', path: 'm/44/60' },
+            { index: HW + 1, name: 'Leading zero', path: '44/060' },
+          ],
+        },
+      ],
     ];
     // Each valid path's key, as the core derives it: the fake gets it
     // independently of what the record stores.
-    const VALID_PATHS = ['m/44/60', "m/44'/60'/7'/0/3"];
+    const VALID_PATHS = ['m/44/60', '44/060', "m/44'/60'/7'/0/3"];
     const atPath = new Map();
     seed([{ index: 0, name: 'Main Wallet', address: derived.get(0) }]);
     for (const path of VALID_PATHS) atPath.set(path, (await vaultBackend.accounts.previewPath(path)).address);
@@ -1108,6 +1134,7 @@ describeIfCurrent('accounts.resolve on the pinned freedom-cored (freedom-browser
       { address: SENDER, prefer_index: HW + 1 },
       { address: derived.get(1) },
       { address: derived.get(2) },
+      { address: derived.get(3) },
       { address: atPath.get('m/44/60') },
       { address: BOB },
       { address: LEDGER },

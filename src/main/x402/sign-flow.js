@@ -401,7 +401,7 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // The core's answer for the account (freedom-browser #1566): two records
   // at the index, a device account gone, or accounts it can't read now
   // refuse here, before anything is asked.
-  const { account } = await accountResolve.resolveIndex(walletIndex);
+  let { account } = await accountResolve.resolveIndex(walletIndex);
   // A manual payment pays from the account the user approved, as they saw
   // it: a vault account unlocked since may be another key (Codex's ninth
   // look at #1566).
@@ -410,12 +410,20 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   }
   // A Ledger's or a phone's, or null for the vault's: an account that can't
   // pay (a Safe, a device account deleted) is refused here, unasked.
-  const device = paymentDevice(account);
+  let device = paymentDevice(account);
   // The same-turn guess missed a device the core answers for (a failed
   // read of main's list): its auto-pay waits out a wallet send's Ledger
-  // now, as it would have (Codex's eighth look at #1566).
-  if (device && authorizedBy === AUTHORIZED_BY.CAP && !waited) {
+  // now, as it would have (Codex's eighth look at #1566). The account is
+  // the core's answer after the hold, never the one before it: one that
+  // changed meanwhile (a second record at its index, another device) pays
+  // nothing (Codex's ninth look at #1566).
+  const heldBack = Boolean(device && authorizedBy === AUTHORIZED_BY.CAP && !waited);
+  if (heldBack) {
     await waitTheHold(webContentsId, detected, mark, walletIndex, opts.walletIndex);
+    ({ account } = await accountResolve.resolveIndex(walletIndex));
+    const after = paymentDevice(account);
+    if (after?.kind !== device.kind || after?.address !== device.address) throw staleAutoPay('the account changed');
+    device = after;
   }
   // A Ledger (design 0016, D2 option A): main's own wall-clock reading in
   // whole seconds, taken once for this payment, which every time in the
@@ -453,6 +461,10 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
       throw new Error('Signing was not confirmed: no confirmation token');
     }
     params.authorization = { token: confirmation.token };
+    // The account the user approved (wallet/approved-accounts.js), which
+    // core/vault-backend.js sends once the pinned core takes it.
+    const expect = require('../wallet/approved-accounts').expectFor(confirmation.token);
+    if (expect) params.expect = expect;
     params.accept_index = confirmation.payload?.accept_index;
     if (confirmation.payload?.grant) params.grant = confirmation.payload.grant;
   }
@@ -469,6 +481,10 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
     // on the core, and the tab may change hands meanwhile (Codex's eighth
     // look at #1566).
     if (authorizedBy === AUTHORIZED_BY.CAP) params.authorization = capAuthorization();
+    // A payment that waited out a Ledger: its page, checked again in the
+    // very turn the core is asked, as the lookups after the hold awaited
+    // (Codex's ninth look at #1566).
+    if ((waited || heldBack) && navigatedAwaySince(webContentsId, detected, mark)) throw staleAutoPay('the tab left the page');
     // Only a token sent to the core is spent there: one the payment
     // doesn't present (a cap's) is burnt here, as one never asked.
     if (params.authorization.token) presenting();

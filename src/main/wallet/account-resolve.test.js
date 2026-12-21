@@ -177,6 +177,28 @@ describe('no file', () => {
   });
 });
 
+// The test core's own rules, as the real core's (Codex's ninth look at
+// #1566; the parity test in identity-manager.integration.test.js checks
+// them against the core): a falsy path is no path, and one key path is one
+// key, however it is written.
+describe("the test core's paths", () => {
+  test('a falsy path: the index\'s own key below the device range, none above', async () => {
+    const meta = metaOf([{ index: 1, path: '' }, { index: 2, path: false }, { index: 3, path: 0 }, { index: HW, path: '' }, { index: HW + 1, path: 0 }]);
+    const resolver = over(meta, { unlocked: true });
+    for (const index of [1, 2, 3]) await expect(resolver.resolveIndex(index)).resolves.toMatchObject({ account: { kind: 'vault', can_sign: true } });
+    for (const index of [HW, HW + 1]) await expect(resolver.resolveIndex(index)).resolves.toMatchObject({ account: { reason: 'on_device' } });
+  });
+
+  test('one key path written two ways is one address, held twice', async () => {
+    const meta = metaOf([{ index: HW, path: 'm/44/60' }, { index: HW + 1, path: '44/060' }]);
+    const resolver = over(meta, { unlocked: true });
+    const { account: first } = await resolver.resolveIndex(HW);
+    const { account: second } = await resolver.resolveIndex(HW + 1);
+    expect(second.address).toBe(first.address);
+    expect(await errorOf(resolver.resolveAddress(first.address))).toMatchObject({ code: 'ACCOUNT_AMBIGUOUS' });
+  });
+});
+
 describe('signingRefusal', () => {
   const account = (fields) => ({ index: 3, kind: 'vault', can_sign: false, ...fields });
 
