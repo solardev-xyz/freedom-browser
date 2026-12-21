@@ -16,6 +16,11 @@ export function swapHeld(state, at = Date.now()) {
  */
 export function topUpHeld(pendingDeposit, at = Date.now()) {
   if (!pendingDeposit) return false;
+  // Main's latest hold end of every record on the chequebook (another record
+  // may hold past the one that speaks): Top Up waits for it.
+  if (pendingDeposit.holdUntil !== undefined) {
+    return Number.isFinite(pendingDeposit.holdUntil) && at <= pendingDeposit.holdUntil;
+  }
   // Within its hour. Past it, a confirmed top-up whose balance can't show
   // it holds nothing back: the deposit screen says what is known beside a
   // deliberate new top-up.
@@ -25,7 +30,8 @@ export function topUpHeld(pendingDeposit, at = Date.now()) {
 
 /** When the screen should look again: the earliest hold end ahead, or null. */
 export function nextHoldEnd(state, at = Date.now()) {
-  const ends = [state?.pendingSwap?.until, state?.pendingDeposit?.expired ? null : state?.pendingDeposit?.until]
+  const deposit = state?.pendingDeposit;
+  const ends = [state?.pendingSwap?.until, deposit?.expired ? null : deposit?.until, deposit?.holdUntil]
     .filter((end) => Number.isFinite(end) && end >= at);
   return ends.length ? Math.min(...ends) : null;
 }

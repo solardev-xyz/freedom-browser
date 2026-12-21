@@ -29,3 +29,17 @@ test('a confirmed top-up holds within its hour; past it, nothing is held back, w
   expect(topUpHeld({ landed: true, awaitingRead: true, expired: true, until: 0 }, 5000)).toBe(false);
   expect(topUpHeld({ landed: true, awaitingRead: false, expired: true, until: 0 }, 5000)).toBe(false);
 });
+
+test("Top Up waits for main's latest hold on the chequebook, whichever record speaks (round 13 on #1568)", () => {
+  // An unresolved attempt speaks until 2000; a confirmation holds to 9000.
+  const both = { until: 2000, expired: false, holdUntil: 9000 };
+  expect(topUpHeld(both, 2500)).toBe(true);
+  expect(topUpHeld(both, 9000)).toBe(true);
+  expect(topUpHeld(both, 9001)).toBe(false);
+  // Nothing holds any more: an expired caution beside a deliberate top-up.
+  expect(topUpHeld({ until: 2000, expired: true, holdUntil: null }, 0)).toBe(false);
+  // The screen looks again at the speaking record's end, then at the last hold's.
+  const state = { pendingDeposit: both };
+  expect(nextHoldEnd(state, 0)).toBe(2000);
+  expect(nextHoldEnd(state, 2001)).toBe(9000);
+});

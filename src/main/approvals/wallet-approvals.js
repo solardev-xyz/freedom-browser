@@ -840,6 +840,16 @@ function createWalletApprovals({
    *
    * @param {object} request
    */
+  // The earlier top-up a retry repeats, as the panel shows it, or null;
+  // undefined if malformed.
+  function earlierOf(earlier) {
+    if (earlier === null || earlier === undefined) return null;
+    if (typeof earlier !== 'object' || !['unconfirmed', 'nothing'].includes(earlier.state)) return undefined;
+    const amount = earlier.deposit === null || earlier.deposit === undefined ? null : decimal(earlier.deposit);
+    if (earlier.deposit != null && amount === null) return undefined;
+    return { state: earlier.state, deposit: amount };
+  }
+
   async function confirmStorage({
     sender,
     windowId: inWindow,
@@ -856,6 +866,8 @@ function createWalletApprovals({
     immutable = null,
     batch = null,
     deposit = null,
+    // A top-up's Try Again: the earlier top-up it repeats (`{ state, deposit }`).
+    earlier = null,
   }) {
     if (!STORAGE_ACTIONS.has(action)) throw new Error(`wallet-approvals: not a storage action: ${action}`);
     if (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet)) {
@@ -875,6 +887,7 @@ function createWalletApprovals({
       immutable: optional(immutable, (v) => typeof v === 'boolean'),
       batch: optional(batch, (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)),
       deposit: deposit === null || deposit === undefined ? null : decimal(deposit) ?? undefined,
+      earlier: earlierOf(earlier),
     };
     const bad = Object.keys(fields).find((name) => fields[name] === undefined);
     if (bad) throw new Error(`wallet-approvals: a storage purchase's ${bad} is malformed`);

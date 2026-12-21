@@ -1492,7 +1492,10 @@
       immutable: nullable(boolean()),
       batch: nullable(text(64, { pattern: /^[0-9a-f]{64}$/ })),
       deposit: nullable(decimal()),
-    }),
+      // A top-up's Try Again: the earlier top-up it repeats, and whether that
+      // one may still land or added nothing.
+      earlier: nullable(record({ state: oneOf('unconfirmed', 'nothing'), deposit: nullable(decimal()) })),
+    }, { optional: ['earlier'] }),
     heading: (view) => STORAGE_HEADINGS[view.action],
     approve: (view) => STORAGE_APPROVE[view.action],
     render(view, ui, body) {
@@ -1507,6 +1510,14 @@
       if (view.price !== null) body.append(ui.own('Price', xbzz(view.price)));
       if (view.deposit !== null) {
         body.append(ui.own(view.action === 'deposit' ? 'Deposit' : 'Chequebook deposit', xbzz(view.deposit)));
+      }
+      if (view.earlier) {
+        const of = view.earlier.deposit !== null ? ` of ${xbzz(view.earlier.deposit)}` : '';
+        const unconfirmed = view.earlier.state === 'unconfirmed';
+        body.append(
+          ui.own('Retries', unconfirmed ? `An earlier top-up${of}, not confirmed: it may still land` : `An earlier top-up${of}, which added nothing`)
+        );
+        if (unconfirmed) body.append(ui.note('If the earlier top-up still lands, the chequebook receives both.'));
       }
       body.append(
         ui.own('Swapped for xBZZ', `Up to ${xdai(view.cost)}`),

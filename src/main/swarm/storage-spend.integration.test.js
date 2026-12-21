@@ -437,9 +437,14 @@ test.each([
       else w.restartFreedom();
       return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
     });
-    w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+    const first = w.service;
+    first.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
     await until(() => w.pendingStore.load().length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The first handler is through before the store is read: its write has
+    // answered, and (a stop) its operation has ended; a quit's disposed
+    // service records nothing more.
+    await w.ant.topUpSettlementDeposit.mock.results[0].value;
+    if (how === 'stop') await until(() => first.getState().operation?.phase !== 'executing');
     if (how === 'stop') w.setStatus('running');
     expect(w.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'none', requiredPlur: null, uncertain: true })]);
     // Another transfer credits the book by the same amount.

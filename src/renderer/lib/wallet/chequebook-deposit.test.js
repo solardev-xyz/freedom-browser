@@ -435,4 +435,54 @@ describe('a confirmed top-up across the end of its hold (round 21)', () => {
     );
     expect(screen.topUpOffered()).toBe(true);
   });
+
+  test("a read since the confirmation still lacks it, and the read after that fails: when it was read, and that it can't be read again now (round 13 on #1568)", async () => {
+    const screen = await load({ depositAmount: true });
+    const opening = screen.mod.openChequebookDeposit();
+    screen.answers[0](
+      state({
+        accountError: true,
+        account: account({ stale: true }),
+        pendingDeposit: landed({
+          until: Date.now() - 1,
+          expired: true,
+          awaitingRead: false,
+          holdUntil: null,
+        }),
+      })
+    );
+    await opening;
+    expect(screen.text()).toBe(
+      "Your top-up of 0.1 xBZZ landed at 14:05, but the balance read at 14:05 doesn't show it yet, and Freedom can't read it again right now. A new top-up adds to it."
+    );
+    expect(screen.topUpOffered()).toBe(true);
+  });
+
+  test("an unresolved attempt that speaks past its own end, while a confirmation still holds: no Top Up until main's last hold ends (round 13 on #1568)", async () => {
+    const screen = await load({ depositAmount: true });
+    const opening = screen.mod.openChequebookDeposit();
+    screen.answers[0](
+      state({
+        pendingDeposit: {
+          amountPlur: '1000000000000000',
+          since: READ_AT,
+          until: Date.now() + 1000,
+          expired: false,
+          landed: false,
+          confirmedAt: null,
+          awaitingRead: false,
+          readAt: READ_AT,
+          holdUntil: Date.now() + 5000,
+        },
+      })
+    );
+    await opening;
+    expect(screen.topUpOffered()).toBe(false);
+    // Past the speaking attempt's end, before main's next state: still held.
+    jest.advanceTimersByTime(1100);
+    expect(screen.topUpOffered()).toBe(false);
+    // Past the last hold.
+    jest.advanceTimersByTime(4000);
+    expect(screen.topUpOffered()).toBe(true);
+  });
 });

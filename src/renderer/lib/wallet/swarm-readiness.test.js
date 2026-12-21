@@ -139,6 +139,10 @@ describe('swarm-readiness view helpers', () => {
     expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, earlierLanded: true } })).toBe(
       "Your earlier top-up of 0.1 xBZZ landed, so this one, which didn't go through, isn't needed. The balance may take a moment to show it."
     );
+    // A retry withdrawn before it was sent, because the earlier top-up landed.
+    expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, earlierLanded: true, withdrawn: true } })).toBe(
+      "Your earlier top-up of 0.1 xBZZ landed, so Freedom didn't send this retry. The balance may take a moment to show it."
+    );
     expect(mod.describeDone({ request: { kind: 'deposit' }, result: { alreadyFull: true } })).toBe(
       'The chequebook deposit is already full.'
     );

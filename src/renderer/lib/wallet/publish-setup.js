@@ -236,10 +236,10 @@ export function initPublishSetup() {
       void import('./node-status.js').then((module) => module.revealSwarmWallet());
       return;
     }
-    if (setupState?.operation?.uncertain) {
+    if (failedPrimary === 'check') {
       // A top-up is checked on the chequebook's deposit; a purchase or an
       // extension on the batch list.
-      const deposit = setupState.operation.request?.kind === 'deposit';
+      const deposit = setupState?.operation?.request?.kind === 'deposit';
       void dismissOperation();
       if (deposit) {
         // One screen at a time: this one closes before the deposit opens.
@@ -253,7 +253,8 @@ export function initPublishSetup() {
     }
   });
   failedCancelBtn?.addEventListener('click', () => {
-    if (setupState?.operation?.uncertain) retryOperation();
+    // Beside a check first, the second button tries again (as drawn).
+    if (checkFirst(setupState?.operation)) retryOperation();
     else cancelOperation();
   });
   nodeActionBtn?.addEventListener('click', () => restartNode());
@@ -326,6 +327,12 @@ let failedPrimary = null;
 // A wallet check drawn while main holds a swap: drawn again when the hold
 // ends, so the label never outlives its action on a quiet node.
 let holdRepaint = null;
+
+// A failure to check before trying again: its own outcome is unknown, or
+// (a top-up's Try Again) the earlier attempt it repeats may still land.
+function checkFirst(op) {
+  return op?.uncertain === true || op?.earlier === 'unconfirmed';
+}
 
 function walletCheck(state) {
   const op = state?.operation;
@@ -459,7 +466,7 @@ function render() {
   show(executingCancelBtn, view === 'executing' && op?.phase === 'approving');
   if (view === 'done' && doneText) doneText.textContent = describeDone(op);
   if (view === 'failed') {
-    const uncertain = op.uncertain === true;
+    const uncertain = checkFirst(op);
     const message = op.error || 'The purchase failed.';
     show(failedUncertain, uncertain);
     show(failedText, !uncertain);
@@ -812,9 +819,11 @@ async function dismissOperation() {
   if (result?.state) setupState = result.state;
 }
 
+// Try Again repeats the operation on screen, and says which (main links a
+// top-up's retry to it, and withdraws the retry if that one landed).
 function retryOperation() {
-  const request = setupState?.operation?.request;
-  if (request) void armOperation(request);
+  const op = setupState?.operation;
+  if (op?.request) void armOperation({ ...op.request, retryOf: op.id });
 }
 
 async function restartNode() {
