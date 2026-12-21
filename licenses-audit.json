@@ -323,7 +323,7 @@
     },
     {
       "name": "Microsoft Visual C++ runtime, statically linked",
-      "version": "MSVC 14.52 (14.52.37032 with Visual Studio Enterprise 2026 18.13 for cored-v0.47.0 and colibrid-v0.2.2, 14.52.37029 with 18.12 for the other three) and Windows SDK 10.0.26100.0, as the four pinned service releases were built",
+      "version": "MSVC 14.52 (14.52.37032 with Visual Studio Enterprise 2026 18.13 for cored-v0.47.0 and colibrid-v0.2.2, 14.52.37029 with 18.12 for the other two) and Windows SDK 10.0.26100.0, as the four pinned service releases were built",
       "type": "static-runtime",
       "scope": "runtime",
       "source": {
