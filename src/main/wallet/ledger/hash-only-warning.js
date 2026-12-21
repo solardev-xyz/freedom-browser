@@ -447,7 +447,9 @@ function createHashOnlyWarnings({
   /** `ledger:hash-only-notice-shown { id }`: the notice is on screen. */
   function noticeShown(event, payload) {
     const notice = noticeOf(event, payload);
-    if (!notice) return false;
+    // Reported already: it stays up until the operation ends, and a report
+    // after that (a duplicate) changes nothing, nor puts it up again.
+    if (!notice?.settle) return false;
     // Out of front now: put up again, for a fresh report, once it is back.
     if (!inFront(notice.windowId)) {
       stale.add(notice);

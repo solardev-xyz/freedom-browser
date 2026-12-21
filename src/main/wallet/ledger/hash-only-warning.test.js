@@ -593,6 +593,48 @@ describe('where the warning shows', () => {
       await expect(pending).resolves.toBe(true);
     });
 
+    test('reported already, the operation still on: a duplicate report while a dialog covers the window, and another once it closed, change nothing and put nothing up again', async () => {
+      const { warnings, sent, chrome } = env();
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, args(life));
+      const [{ id }] = notices(sent);
+      expect(warnings.noticeShown({ sender: chrome }, { id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+      const release = nativeDialogs.cover(1);
+      expect(warnings.noticeShown({ sender: chrome }, { id })).toBe(false);
+      release();
+      expect(warnings.noticeShown({ sender: chrome }, { id })).toBe(false);
+      expect(notices(sent)).toHaveLength(1);
+      life.abort();
+      expect(notices(sent).at(-1)).toEqual({ id, closed: true });
+    });
+
+    test("its Cancel across a refresh, before anything is cleaned up: with the operation still on, Cancel(A) and then Cancel(B) cancel it once; once it ends, both ids cancel nothing", async () => {
+      const { warnings, sent, chrome, setFocus, look } = env();
+      const life = new AbortController();
+      // A cancel that leaves the operation on, as if the relay ended it later.
+      const cancel = jest.fn();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, { ...args(life), cancel });
+      const [{ id: first }] = notices(sent);
+      setFocus(false, 1, { quiet: true });
+      look();
+      setFocus(true, 1, { quiet: true });
+      look();
+      const again = notices(sent).at(-1);
+      expect(again.id).not.toBe(first);
+      expect(warnings.noticeCancel({ sender: chrome }, { id: first })).toBe(true);
+      expect(warnings.noticeCancel({ sender: chrome }, { id: again.id })).toBe(true);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      // The operation ends: its notice goes, and its ids with it.
+      life.abort();
+      await expect(pending).resolves.toBe(false);
+      expect(notices(sent).at(-1)).toEqual({ id: again.id, closed: true });
+      expect(warnings.noticeCancel({ sender: chrome }, { id: first })).toBe(false);
+      expect(warnings.noticeCancel({ sender: chrome }, { id: again.id })).toBe(false);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(warnings.state()).toEqual([]);
+    });
+
     test("its Cancel across a refresh: a click naming the old id, still on its way when the notice went up again, cancels that operation, once; the old id's report doesn't count, and once the operation ends the old id cancels nothing", async () => {
       const { warnings, sent, chrome, setFocus, look } = env();
       const life = new AbortController();
