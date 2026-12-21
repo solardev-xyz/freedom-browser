@@ -138,6 +138,7 @@ test('with no balances from the node, the wallet group and its note stay, the ba
   expect(visible('swarm-wallet-group')).toBe(true);
   expect(elements['swarm-balance-xdai'].textContent).toBe('unavailable');
   expect(elements['swarm-balance-xbzz'].textContent).toBe('unavailable');
+  expect(visible('swarm-swap-pending')).toBe(true);
   expect(elements['swarm-swap-pending'].textContent).toMatch(/and the node gave none just now/);
 });
 

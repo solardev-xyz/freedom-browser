@@ -318,8 +318,9 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     const remaining = (name) => op[name] - op.spent[name];
     const spend = { gasWei: fee };
     // A swap let out: its hash, so the setup service can look up its receipt
-    // when Ant's answer doesn't say how it ended.
+    // when Ant's answer doesn't say how it ended. A transfer likewise.
     let swapHash = null;
+    let transferHash = null;
     const { batch } = op;
     switch (what.kind) {
       case 'swap':
@@ -369,6 +370,7 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
         // Retired while the factory was asked: nothing of it is approved now.
         if (op.retired || operations.get(op.opId) !== op) return refuse('No purchase was approved');
         spend.depositPlur = what.bzzPlur;
+        transferHash = typeof tx.hash === 'string' ? tx.hash : null;
         break;
       }
       case 'helper-deploy':
@@ -389,7 +391,11 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       (op.swapHashes ||= []).push(swapHash);
       // Told at once, before Ant's answer (which a quit or a node stop can
       // lose): the setup service keeps the wallet's swap from here.
-      notifySwap({ type: 'admitted', opId: op.opId, wallet: op.wallet, hash: swapHash, xdaiWei: what.xdaiWei });
+      notifySwap({ type: 'admitted', kind: 'swap', opId: op.opId, wallet: op.wallet, hash: swapHash, xdaiWei: what.xdaiWei });
+    }
+    if (transferHash && !op.settlement) {
+      // A top-up's transfer, the same way: its chequebook is held from here.
+      notifySwap({ type: 'admitted', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash, chequebook: what.recipient, bzzPlur: what.bzzPlur });
     }
     // Settled: its deposit is spent, so nothing more passes; the caller
     // retires it.
@@ -405,7 +411,10 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
       if (swapHash) {
         op.swapHashes = (op.swapHashes || []).filter((hash) => hash !== swapHash);
-        notifySwap({ type: 'released', opId: op.opId, wallet: op.wallet, hash: swapHash });
+        notifySwap({ type: 'released', kind: 'swap', opId: op.opId, wallet: op.wallet, hash: swapHash });
+      }
+      if (transferHash && !op.settlement) {
+        notifySwap({ type: 'released', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
       }
     };
     // Sent, but its fate unknown (the bridge's uncertain reply): a balance

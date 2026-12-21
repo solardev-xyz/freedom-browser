@@ -350,6 +350,31 @@ describe("the swaps an operation let out, by hash (#1568)", () => {
     expect(policy.swapHashes(1)).toEqual([]);
     expect(policy.swapHashes(2)).toEqual([]);
   });
+
+  test('a listener hears each swap and top-up transfer let out, and each given back (round 18)', async () => {
+    const factoryCall = async () => '0x' + '0'.repeat(63) + '1';
+    const policy = createNodeSpendPolicy({ ethCall: factoryCall });
+    const events = [];
+    const stop = policy.subscribeSwaps((event) => events.push(event));
+    policy.open(1, { ...buyBudget({ batch: null, storagePlur: 0n, depositPlur: 10n ** 15n }), exactDeposit: true });
+    const swap = await tx.swap(100n * 10n ** 15n);
+    const swapAdmitted = await policy.screen(swap);
+    const transfer = await tx.transfer(10n ** 15n);
+    const transferAdmitted = await policy.screen(transfer);
+    expect(events).toEqual([
+      expect.objectContaining({ type: 'admitted', kind: 'swap', opId: 1, hash: swap.hash }),
+      expect.objectContaining({ type: 'admitted', kind: 'transfer', opId: 1, hash: transfer.hash, chequebook: CHEQUEBOOK.toLowerCase(), bzzPlur: 10n ** 15n }),
+    ]);
+    swapAdmitted.release();
+    transferAdmitted.release();
+    expect(events.slice(2)).toEqual([
+      expect.objectContaining({ type: 'released', kind: 'swap', hash: swap.hash }),
+      expect.objectContaining({ type: 'released', kind: 'transfer', hash: transfer.hash }),
+    ]);
+    stop();
+    await policy.screen(await tx.swap(1n));
+    expect(events).toHaveLength(4);
+  });
 });
 
 describe('a broadcast that fails gives its admission back (round 4 on #1565)', () => {

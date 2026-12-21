@@ -1,4 +1,5 @@
 - **Check Deposit** no longer shows an old chequebook balance as current ([#1568](https://github.com/solardev-xyz/freedom-browser/pull/1568))
   - The screen reads the node again before it shows a balance; when that read fails, it says the balance shown may be out of date and offers no top-up until the node answers
-  - After a top-up whose outcome is unclear, it says the top-up may still be on its way, and Freedom starts no second one into that chequebook until the balance shows it, or for 15 minutes, even across a restart
-  - After a swap whose outcome is unclear, **Check Node Wallet** shows the node wallet's balances, and Freedom asks for no purchase or top-up that needs another swap from that wallet until the balance shows the first, or for 15 minutes, even across a restart
+  - After a top-up whose outcome is unclear, it says the top-up may still be on its way, and Freedom starts no second one into that chequebook until it confirms the first, or for 15 minutes, even across a restart
+  - After a swap whose outcome is unclear, **Check Node Wallet** shows the node wallet's balances, and Freedom asks for no purchase or top-up that needs another swap from that wallet until it confirms the first, or for 15 minutes from when it started, even across a restart
+  - A gateway's own 409 or 503 in front of an external node no longer makes Freedom send the same purchase or top-up again under one approval
