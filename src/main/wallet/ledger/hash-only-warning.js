@@ -57,8 +57,10 @@
  * finds it so) main sends every warning there still waiting again, under a
  * new id, for a fresh report: the surface stops looking once it has
  * reported, so it would never send another, and a report measured before
- * no longer counts. A window that goes out of front and back between two
- * looks with no event at all is the one return main can miss. All within
+ * no longer counts. A stale report from a window already back in front
+ * gets that fresh measurement asked for at once, not at the next look,
+ * which may come after the relay's deadline. A window that goes out of
+ * front and back between two looks with no event at all is the one return main can miss. All within
  * the relay's wait: when that ends, nothing is put up or counted.
  *
  * **The target** is read where the request starts, as `request-window.js`
@@ -77,7 +79,10 @@
  * **Cancel** (point 19, a user decision still open; the recommended option
  * is built): the notice over a tab has a Cancel button, which cancels the
  * request (main's own cancel of the relay's parent: the core is told, and
- * the device let go). To drop it: `NOTICE_CANCEL` here, the button in the
+ * the device let go), once. A click naming an id the notice had before it
+ * was put up again (the click on its way as the new id went out) still
+ * cancels its operation while that is up; a report needs the current id.
+ * To drop it: `NOTICE_CANCEL` here, the button in the
  * chrome's notice, `cancel` in its preload, and the relay's `cancel`
  * argument to the hook.
  *
@@ -247,6 +252,9 @@ function createHashOnlyWarnings({
   // The notices up, by id: one per operation (the core's device lane runs
   // one at a time).
   const notices = new Map();
+  // Every id a notice still up has had, for its Cancel only: put up again
+  // under a new id, a click on the old one may still be on its way.
+  const cancelIds = new Map();
   // Presentations waiting for their window to come in front.
   const waiters = new Set();
   // Notices up while their window went out of front (seen by an event or
@@ -319,9 +327,11 @@ function createHashOnlyWarnings({
         notices.delete(notice.id);
         notice.id = randomId();
         notices.set(notice.id, notice);
+        cancelIds.set(notice.id, notice);
         send(contents, { id: notice.id, ...notice.message });
       };
       notices.set(notice.id, notice);
+      cancelIds.set(notice.id, notice);
       send(contents, { id: notice.id, ...notice.message });
       look();
       // Up until the operation ends (the relay's signal: its parent's end,
@@ -330,6 +340,7 @@ function createHashOnlyWarnings({
         'abort',
         () => {
           notices.delete(notice.id);
+          for (const [id, held] of [...cancelIds]) if (held === notice) cancelIds.delete(id);
           stale.delete(notice);
           send(contents, { id: notice.id, closed: true });
           settle(false);
@@ -419,11 +430,13 @@ function createHashOnlyWarnings({
   }
 
   /** The notice a chrome's report names, if it is that window's own and still up. */
-  function noticeOf(event, payload) {
+  // `byId`: the current ids (a report), or every id a notice up has had
+  // (its Cancel).
+  function noticeOf(event, payload, byId = notices) {
     if (!isPlainObject(payload) || Object.keys(payload).length !== 1 || !NOTICE_ID.test(payload.id ?? '')) {
       return null;
     }
-    const notice = notices.get(payload.id);
+    const notice = byId.get(payload.id);
     if (!notice) return null;
     const sender = event?.sender;
     if (!sender || sender !== notice.contents) return null;
@@ -435,22 +448,36 @@ function createHashOnlyWarnings({
   function noticeShown(event, payload) {
     const notice = noticeOf(event, payload);
     if (!notice) return false;
-    // Out of front, or out of front since it was put up: put up again, for
-    // a fresh report, once the window is back in front.
-    if (!inFront(notice.windowId) || stale.has(notice)) {
+    // Out of front now: put up again, for a fresh report, once it is back.
+    if (!inFront(notice.windowId)) {
       stale.add(notice);
       look();
+      return false;
+    }
+    // In front now, but out of front since this was measured: the
+    // measurement doesn't count, and a fresh one is asked for at once (the
+    // relay's wait goes on; the next look may be too late).
+    if (stale.has(notice)) {
+      notice.again();
       return false;
     }
     notice.report();
     return true;
   }
 
-  /** `ledger:hash-only-notice-cancel { id }`: the user's Cancel (point 19). */
+  /**
+   * `ledger:hash-only-notice-cancel { id }`: the user's Cancel (point 19),
+   * by any id the notice has had while it is up (put up again under a new
+   * id, the click may name the old one), from its own chrome; the
+   * operation is cancelled once.
+   */
   function noticeCancel(event, payload) {
-    const notice = noticeOf(event, payload);
+    const notice = noticeOf(event, payload, cancelIds);
     if (!notice?.cancel) return false;
-    safely(() => notice.cancel());
+    if (!notice.cancelled) {
+      notice.cancelled = true;
+      safely(() => notice.cancel());
+    }
     return true;
   }
 

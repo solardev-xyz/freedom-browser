@@ -2193,21 +2193,68 @@ describe("the hash-only warning in a Ledger's waiting state (Q23, LDG-3's PR 11)
         await decided;
       });
 
-      test('a report measured while the panel was out of front, which a look saw, arriving once it is back: turned down, and the next look sends the warning again', async () => {
+      test("a report measured while the panel was out of front, which a look saw, arriving once it is back: turned down, and the warning sent again at once, so a return near the relay's deadline still makes it", async () => {
         const { env, window, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
         const life = new AbortController();
         const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
         const [first] = warningsSent(contents);
+        // 9,750 ms: a look sees the window out of front.
         window.focused = false;
         look(env);
+        // The focus back with no event; the panel's report at 9,800 ms: turned
+        // down, and the warning sent again there and then, before the next look.
         window.focused = true;
         expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toEqual({
           ok: false,
           reason: 'covered',
         });
-        look(env);
+        expect(warningsSent(contents)).toHaveLength(2);
         const again = warningsSent(contents).at(-1);
         expect(again.warning).toBe(first.warning + 1);
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
+        expect(await shown).toBe(true);
+        // The next look sends nothing again.
+        look(env);
+        expect(warningsSent(contents)).toHaveLength(2);
+        life.abort();
+        answer({ ok: true });
+        await decided;
+      });
+
+      test('a dialog opening over the window marks it stale by itself: open, disabled silently, closed while disabled, enabled silently, with no look, blur or report between: the old report turned down, the warning sent once again, and only that report counts', async () => {
+        const { env, window, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+        const life = new AbortController();
+        const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
+        const [first] = warningsSent(contents);
+        const release = nativeDialogs.cover(1);
+        window.enabled = false;
+        release();
+        expect(warningsSent(contents)).toHaveLength(1);
+        window.enabled = true;
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toMatchObject({ ok: false });
+        expect(warningsSent(contents)).toHaveLength(2);
+        const again = warningsSent(contents).at(-1);
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toMatchObject({ ok: false });
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
+        expect(await shown).toBe(true);
+        life.abort();
+        answer({ ok: true });
+        await decided;
+      });
+
+      test('the phone panel coming over it marks it stale by itself: over, the window disabled silently, gone while disabled, enabled silently: the old report turned down, the warning sent once again, and only that report counts', async () => {
+        const { env, window, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+        const life = new AbortController();
+        const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
+        const [first] = warningsSent(contents);
+        env.docs.rearm(1, true);
+        window.enabled = false;
+        env.docs.rearm(1, false);
+        expect(warningsSent(contents)).toHaveLength(1);
+        window.enabled = true;
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toMatchObject({ ok: false });
+        expect(warningsSent(contents)).toHaveLength(2);
+        const again = warningsSent(contents).at(-1);
         expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
         expect(await shown).toBe(true);
         life.abort();
@@ -2216,7 +2263,7 @@ describe("the hash-only warning in a Ledger's waiting state (Q23, LDG-3's PR 11)
       });
 
       test("a blur, or the phone panel coming over it, marks it stale at once: the report after a silent return is turned down", async () => {
-        const { env, window, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+        const { env, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
         const life = new AbortController();
         const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
         const [first] = warningsSent(contents);

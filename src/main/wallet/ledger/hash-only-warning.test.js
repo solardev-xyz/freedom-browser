@@ -546,21 +546,83 @@ describe('where the warning shows', () => {
       expect(looking()).toBe(0);
     });
 
-    test('a report measured while the window was out of front, which a look saw, arriving once it is back: turned down, and the next look puts the notice up again', async () => {
+    test("a report measured while the window was out of front, which a look saw, arriving once it is back: turned down, and the notice put up again at once, so a return near the relay's deadline still makes it", async () => {
       const { warnings, sent, chrome, setFocus, look } = env();
+      // The relay's wait: 10 s from the warning. Main's looks every 250 ms.
+      const life = new AbortController();
+      let settled = null;
+      warnings.present({ windowId: 1, guest: TAB }, args(life)).then((value) => (settled = value));
+      const [{ id: first }] = notices(sent);
+      // 9,750 ms: a look sees the window out of front.
+      setFocus(false, 1, { quiet: true });
+      look();
+      // The focus back with no event; the chrome, measuring a whole notice,
+      // reports at 9,800 ms: turned down, and put up again there and then.
+      setFocus(true, 1, { quiet: true });
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      expect(notices(sent)).toHaveLength(2);
+      const again = notices(sent).at(-1);
+      expect(again.id).not.toBe(first);
+      // Its report, two frames later, before 10,000 ms: it counts.
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await flush();
+      expect(settled).toBe(true);
+      // 10,000 ms: the next look puts nothing up again, and the wait's end changes nothing.
+      look();
+      expect(notices(sent)).toHaveLength(2);
+      life.abort();
+      await flush();
+      expect(settled).toBe(true);
+    });
+
+    test('a dialog opening over the window marks it stale by itself: open, the window disabled silently, closed while disabled, enabled silently, with no look, blur or report between: the old report is turned down, the notice put up once again, and only that report counts', async () => {
+      const { warnings, sent, chrome, setEnabled } = env();
       const life = new AbortController();
       const pending = warnings.present({ windowId: 1, guest: TAB }, args(life));
       const [{ id: first }] = notices(sent);
-      // A sheet opens and closes with no event; a look in between sees it.
+      const release = nativeDialogs.cover(1);
+      setEnabled(false);
+      release();
+      expect(notices(sent)).toHaveLength(1);
+      setEnabled(true);
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      expect(notices(sent)).toHaveLength(2);
+      const again = notices(sent).at(-1);
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+    });
+
+    test("its Cancel across a refresh: a click naming the old id, still on its way when the notice went up again, cancels that operation, once; the old id's report doesn't count, and once the operation ends the old id cancels nothing", async () => {
+      const { warnings, sent, chrome, setFocus, look } = env();
+      const life = new AbortController();
+      const cancel = jest.fn(() => life.abort());
+      const pending = warnings.present({ windowId: 1, guest: TAB }, { ...args(life), cancel });
+      const [{ id: first }] = notices(sent);
+      // A look sees the window out of front; the focus back silently; the next look puts it up again.
       setFocus(false, 1, { quiet: true });
       look();
       setFocus(true, 1, { quiet: true });
-      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
       look();
       const again = notices(sent).at(-1);
       expect(again.id).not.toBe(first);
-      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
-      await expect(pending).resolves.toBe(true);
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      // Cancel(A) lands just after B went out.
+      expect(warnings.noticeCancel({ sender: {} }, { id: first })).toBe(false);
+      expect(warnings.noticeCancel({ sender: chrome }, { id: first })).toBe(true);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      await expect(pending).resolves.toBe(false);
+      // The chrome may have let B's Cancel be clicked too: the operation is cancelled once.
+      warnings.noticeCancel({ sender: chrome }, { id: again.id });
+      expect(cancel).toHaveBeenCalledTimes(1);
+      // A later operation: the old ids are nothing to it.
+      const life2 = new AbortController();
+      const cancel2 = jest.fn();
+      warnings.present({ windowId: 1, guest: TAB }, { ...args(life2), cancel: cancel2 });
+      expect(warnings.noticeCancel({ sender: chrome }, { id: first })).toBe(false);
+      expect(warnings.noticeCancel({ sender: chrome }, { id: again.id })).toBe(false);
+      expect(cancel2).not.toHaveBeenCalled();
+      life2.abort();
     });
 
     test("a blur marks it stale at once: the report that follows the focus's silent return is turned down", async () => {

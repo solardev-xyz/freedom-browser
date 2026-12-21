@@ -1342,11 +1342,19 @@ function createApprovalsDocuments({
       entry.stale = true;
       return { ok: false, reason: 'hidden' };
     }
-    // Out of front now, or since it was sent: what the panel measured is
-    // not what counts. Sent again once the panel is back in front.
-    if (panelCovered(record) || entry.stale) {
+    // Out of front now: what the panel measured is not what counts. Sent
+    // again once the panel is back in front.
+    if (panelCovered(record)) {
       trace({ kind: 'hash-only-covered', window: record.windowId, handle: entry.handle });
       entry.stale = true;
+      return { ok: false, reason: 'covered' };
+    }
+    // In front now, but out of front since it was measured: sent again at
+    // once, for a fresh measurement (the relay's wait goes on; the next
+    // look may be too late).
+    if (entry.stale) {
+      trace({ kind: 'hash-only-covered', window: record.windowId, handle: entry.handle });
+      lookAgainAtHashOnly(record);
       return { ok: false, reason: 'covered' };
     }
     trace({ kind: 'hash-only-shown', window: record.windowId, handle: entry.handle, warning: entry.warning });
