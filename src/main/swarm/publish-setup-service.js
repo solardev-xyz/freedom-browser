@@ -1216,11 +1216,26 @@ function createPublishSetupService({
       if (pendingDeposits.size <= MAX_PENDING_RECORDS) break;
       const key = pendingKey(record.wallet, record.chequebook);
       if (counts.get(key) <= 1) continue;
+      // A later record whose growth counts past this one's credit
+      // (attributedBase) still needs it: that credit must not settle the
+      // later one, so it stays.
+      if (dependedOn(record)) continue;
       dropRecord(record);
       counts.set(key, counts.get(key) - 1);
       changed = true;
     }
     return changed;
+  }
+
+  // Whether a later record of `record`'s chequebook can't include its credit
+  // in its own baseline yet: its growth is attributed past this one.
+  function dependedOn(record) {
+    if (record.amountPlur === null || record.beforePlur === null) return true;
+    const past = record.beforePlur + record.amountPlur;
+    const records = recordsFor(record.wallet, record.chequebook);
+    return records
+      .slice(records.indexOf(record) + 1)
+      .some((later) => later.transferHash !== record.transferHash && (later.beforePlur === null || later.beforePlur < past));
   }
 
   function savePendingDeposits() {
@@ -1659,15 +1674,36 @@ function createPublishSetupService({
           // still be given back) keeps its own record and its own fate. One
           // confirmation carries the one credit: an existing one, else the
           // senders' oldest record, else a new one for the first sender.
-          const senders = open.filter((attempt) => attempt.sent !== false);
-          if (senders.length === 0) continue;
+          // Possibly sent: the bridge said sent, or that the send's outcome
+          // is uncertain (it says one or the other, never both), or a
+          // restored attempt. Only an admission with neither (one a give-back
+          // can still end) is not.
+          const possiblySent = (attempt) => attempt.sent === true || attempt.uncertain === true || attempt.opId == null;
+          const senders = open.filter(possiblySent);
+          if (senders.length === 0) {
+            // Only admissions that may still be given back: the transaction
+            // is verified mined all the same. Its confirmation is kept in a
+            // record of its own, which no give-back removes.
+            const confirmation = transactionRecords(first.wallet, first.chequebook, hash).find((record) => record.landed);
+            for (const attempt of open) {
+              endedHashes.set(attemptKey(attempt.opId, hash), now());
+              attempt.status = 'landed';
+            }
+            if (!confirmation) transferLanded({ ...first, opId: null }, null);
+            for (const attempt of open) operationLanded(attempt.opId);
+            emit();
+            continue;
+          }
           const owners = new Set(senders.map((attempt) => (attempt.opId != null ? ownerOf(attempt.opId) : null)));
           const restoredSender = senders.some((attempt) => attempt.opId == null);
           const theirs = records.filter(
             (record) => record.landed || owners.has(record.owner) || (restoredSender && !String(record.owner ?? '').startsWith(`${runId}:`))
           );
           const keep = theirs.find((record) => record.landed) ?? theirs[0] ?? null;
-          for (const record of theirs) if (record !== keep) dropRecord(record);
+          const twins = theirs.filter((record) => record !== keep);
+          for (const record of twins) dropRecord(record);
+          // Saved now: the confirmation keeping its time saves nothing itself.
+          if (twins.length > 0) savePendingDeposits();
           for (const attempt of senders) {
             endedHashes.set(attemptKey(attempt.opId, hash), now());
             attempt.status = 'landed';
