@@ -46,7 +46,7 @@ jest.mock('./account-resolve', () => {
       // The core's active account is the suite's, unless a test gives a file.
       const active = jest.requireMock('../identity-manager').getActiveWalletIndex();
       const meta = mockAccounts.meta !== undefined ? mockAccounts.meta : core.metaOf(Object.values(mockRecords), { activeWalletIndex: active });
-      return core.fakeAccountsCore(() => meta, { fail: mockAccounts.fail })(query, caller);
+      return core.fakeAccountsCore(() => meta, { fail: mockAccounts.fail, unlocked: mockAccounts.unlocked === true })(query, caller);
     }),
   };
 });
@@ -218,6 +218,7 @@ describe('signing handlers require a main-side confirmation', () => {
     mockAccounts.meta = undefined;
     mockAccounts.fail = null;
     mockAccounts.asked = [];
+    mockAccounts.unlocked = false;
     // The account's signer presents its confirmation to the (simulated)
     // core as it signs, which spends it there (design 0012, APB-1).
     getSigner.mockReset().mockImplementation(async (index, authorized = {}) => ({
@@ -358,6 +359,29 @@ describe('signing handlers require a main-side confirmation', () => {
         error: expect.stringMatching(/^Freedom couldn't read the wallet's accounts right now/),
       });
       expect(signAndRecord).toHaveBeenCalledTimes(sent);
+    });
+
+    // Codex's ninth look at #1566: the panel showed the locked account by
+    // the address its record stores (A); the vault is unlocked before the
+    // send, and the key at that index is another (B). Nothing is signed or
+    // sent: the account no longer signs as the one approved.
+    test('a send approved for A, the account unlocked to another key B: nothing signed or sent', async () => {
+      const { metaOf } = require('../../../test/helpers/accounts-resolve-core');
+      const A = '0x' + '1a'.repeat(20);
+      mockAccounts.meta = metaOf([{ index: 0, name: 'Main Wallet', type: 'mnemonic', address: A }]);
+      // The panel shows main's view of the account: A, while locked.
+      mockWalletApprovals.confirm.mockImplementation(async (request, onApproved) =>
+        Object.defineProperty({ ...(await onApproved({ feeAcknowledged: false })), approved: true }, 'account', {
+          value: { index: 0, address: require('ethers').getAddress(A), type: 'mnemonic' },
+          enumerable: false,
+        })
+      );
+      const confirmation = await mint('wallet-send', null, TX);
+      mockAccounts.unlocked = true;
+      const result = await handlers['wallet:send-transaction']({}, TX, {}, { confirmation });
+      expect(result).toMatchObject({ success: false, error: expect.stringMatching(/^This account signs as another address than the one you approved/) });
+      expect(signAndRecord).not.toHaveBeenCalled();
+      expect(signedTxs).toEqual([]);
     });
 
     test('a wallet send has no auto-approve, whatever rule the site holds in the core', async () => {

@@ -56,7 +56,11 @@ jest.mock('../../identity-manager', () => ({
 // against them.
 jest.mock('../account-resolve', () => {
   const core = require('../../../../test/helpers/accounts-resolve-core');
-  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+  // The vault's keys are the addresses its records store (this suite's vault).
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), {
+    unlocked: true,
+    derive: (index) => Object.values(mockRecords).find((r) => r.index === index)?.address ?? core.derivedAddress(index),
+  });
 });
 const coreMessages = require('./core-messages');
 const { getSession, discardSession } = coreMessages;

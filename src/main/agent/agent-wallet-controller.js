@@ -292,8 +292,25 @@ class AgentWalletController {
       );
     }
     abortIfRequested(context.signal);
+    // The account signs as the one the user approved, asked again after the
+    // approval (which may have unlocked the vault) and right before it
+    // signs: a vault account whose record stores a stale address signs as
+    // another key once unlocked. On any change nothing is sent, and the
+    // Agent asks afresh (Codex's ninth look at #1566).
+    const now = await this.#signingWallet(wallet.index);
+    const signer = await this.getSigner(wallet.index);
+    const sameAddress = (a, b) => {
+      const left = this.accounts.canonicalAddress(a);
+      return left !== null && left === this.accounts.canonicalAddress(b);
+    };
+    if (now.type !== wallet.type || !sameAddress(now.address, wallet.address)) {
+      throw new AutomationError(
+        ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        'The account now signs as another address than the one you approved, so nothing was sent. Ask again to see it.'
+      );
+    }
     await this.#assertTransferBalance(wallet.address, token, atomicAmount, maxFee);
-    const result = await this.signAndRecord(tx, await this.getSigner(wallet.index), {
+    const result = await this.signAndRecord(tx, signer, {
       kind: KINDS.WALLET_SEND,
       origin: 'freedom-agent',
       asset: token.address,

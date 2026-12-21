@@ -47,8 +47,12 @@ jest.mock('../wallet/account-resolve', () =>
 // otherwise.
 let mockSign = null;
 const mockSigned = [];
+// The address the account's signer signs as: its record's, unless a test
+// says the key is another (`mockKey.address`).
+const mockKey = { address: null };
 jest.mock('../wallet/signers', () => ({
   getSigner: (walletIndex, authorized) => ({
+    getAddress: async () => mockKey.address ?? mockWallets.find((wallet) => wallet.index === walletIndex)?.address,
     signMessage: async (message) => {
       await authorized.beforeSign?.();
       mockSigned.push({ walletIndex, message, confirmation: authorized.confirmation });
@@ -573,6 +577,20 @@ describe('signing under the sign-in token', () => {
     const result = await siwe.prepare({ id, walletIndex });
     return { id, ...result };
   }
+
+  // Codex's ninth look at #1566: a vault account unlocked after the message
+  // was prepared may be another key than the address the message names
+  // (the one the card showed): nothing is signed.
+  test('an account that now signs as another address than the message names signs nothing', async () => {
+    const { id } = await prepared();
+    mockKey.address = otherSigner.address;
+    try {
+      expect(await complete(0, id)).toMatchObject({ success: false, code: 'bad_signature', error: expect.stringMatching(/^This account signs as another address/) });
+      expect(mockSigned).toEqual([]);
+    } finally {
+      mockKey.address = null;
+    }
+  });
 
   test('the account signs the prepared message with the token, once', async () => {
     const { id, message } = await prepared();

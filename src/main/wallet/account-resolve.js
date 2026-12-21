@@ -129,6 +129,10 @@ function createAccountResolve(ask, { vaultExists = async () => false } = {}) {
    */
   async function resolveActiveIndex({ caller = null } = {}) {
     const answer = await answerTo({}, caller);
+    // No file beside a vault names no active account: the core's 0 then is
+    // its default, not the one last used (Codex's ninth look at #1566), so
+    // nothing acts as it unasked.
+    if (await missingBesideVault(answer)) throw coded(UNREADABLE, 'ACCOUNTS_UNAVAILABLE');
     const active = answer.active_index;
     if (!Number.isSafeInteger(active) || active < 0) throw coded(UNREADABLE, 'ACCOUNTS_UNAVAILABLE');
     return active;

@@ -26,7 +26,11 @@ const mockRecords = [
 ];
 jest.mock('../wallet/account-resolve', () => {
   const core = require('../../../test/helpers/accounts-resolve-core');
-  return core.accountResolveFor(() => core.metaOf(mockRecords), { unlocked: true });
+  // The vault's keys are the addresses its records store (this suite's vault).
+  return core.accountResolveFor(() => core.metaOf(mockRecords), {
+    unlocked: true,
+    derive: (index) => mockRecords.find((r) => r.index === index)?.address ?? core.derivedAddress(index),
+  });
 });
 const mockBoard = { state: null };
 jest.mock('../wallet/safe/core-sends', () => ({

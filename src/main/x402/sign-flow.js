@@ -402,6 +402,12 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // at the index, a device account gone, or accounts it can't read now
   // refuse here, before anything is asked.
   const { account } = await accountResolve.resolveIndex(walletIndex);
+  // A manual payment pays from the account the user approved, as they saw
+  // it: a vault account unlocked since may be another key (Codex's ninth
+  // look at #1566).
+  if (authorizedBy !== AUTHORIZED_BY.CAP && opts.confirmation?.token) {
+    require('../wallet/approved-accounts').stillApproved(opts.confirmation.token, account);
+  }
   // A Ledger's or a phone's, or null for the vault's: an account that can't
   // pay (a Safe, a device account deleted) is refused here, unasked.
   const device = paymentDevice(account);

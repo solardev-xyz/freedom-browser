@@ -548,13 +548,26 @@ function createWalletApprovals({
    *   confirmed a fee above the threshold again; what it returns joins the
    *   answer.
    */
-  /** Throws unless the account a direct-signing token binds is still one the core signs as. */
-  async function signerStillSigns(kind, index, payload) {
+  /**
+   * Throws unless the account a direct-signing token binds is still one the
+   * core signs as, as the user saw it (`shown`, the view's account): the
+   * same address and kind. A vault account unlocked while the prompt was up
+   * may sign as another key than the address its record stores (Codex's
+   * ninth look at #1566): then nothing is minted, and the user asks again.
+   */
+  async function signerStillSigns(kind, index, payload, shown) {
     const account =
       kind === 'intent-replace'
         ? await accountOf({ address: payload?.sender, preferIndex: Number.isSafeInteger(index) ? index : null, signs: true })
         : await accountOf({ index, signs: true });
     if (!account || account.index === null || (Number.isSafeInteger(index) && account.index !== index)) throw unreadable();
+    const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+    if (shown && (!same(account.address, shown.address) || account.type !== shown.type)) {
+      throw Object.assign(
+        new Error('This account now signs as another address than the one shown, so nothing was asked. Try again to see it.'),
+        { code: 'ACCOUNT_UNKNOWN' }
+      );
+    }
   }
 
   async function confirm({ sender, windowId: inWindow, kind, index, payload, feeChecked }, onApproved = () => ({})) {
@@ -606,7 +619,7 @@ function createWalletApprovals({
         // before it is minted: one that stopped being an account the core
         // signs as while the prompt was up mints nothing (Codex's eighth
         // look at #1566).
-        if (DIRECT_SIGNING.has(kind)) await signerStillSigns(kind, index, payload);
+        if (DIRECT_SIGNING.has(kind)) await signerStillSigns(kind, index, payload, view.account);
         let minted;
         try {
           // The core runs its own fee check as it mints (design 0012): a fee
@@ -622,7 +635,13 @@ function createWalletApprovals({
           throw err;
         }
         if (kind === 'intent-resend') rememberResend(payload);
-        return { ...minted, approved: true };
+        // The account the user saw, for the flow that uses the token to
+        // check right before it signs (wallet/approved-accounts.js). Main's,
+        // never the chrome's.
+        return Object.defineProperty({ ...minted, approved: true }, 'account', {
+          value: DIRECT_SIGNING.has(kind) && view.account ? { index: view.account.index, address: view.account.address, type: view.account.type } : null,
+          enumerable: false,
+        });
       } finally {
         release();
       }

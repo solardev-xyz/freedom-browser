@@ -271,6 +271,12 @@ async function handleSendTransaction(walletIndex, params, context = {}, authoriz
           ? { confirmation, signal: cancel.signal, aroundDevice: ledgerTurn(contents, cancel, sendSummary(tx)) }
           : { confirmation }
       );
+      // The account signs as the one the user approved, asked right before it
+      // signs: a vault account unlocked since may be another key (Codex's
+      // ninth look at #1566).
+      const approvedAccounts = require('./approved-accounts');
+      approvedAccounts.stillApproved(confirmation.token, (await require('./account-resolve').resolveIndex(walletIndex)).account);
+      approvedAccounts.forget(confirmation.token);
       // Main never signs fees the user didn't see: a send that doesn't name
       // its own would be given today's after its confirmation
       // (resolveFeeParams). It goes back to its screen instead, with nothing
@@ -778,6 +784,10 @@ function registerWalletIpc() {
         ({ feeAcknowledged } = {}) => issueConfirmation(kind, index, payload, { feeAcknowledged, phone })
       );
       if (!outcome.approved) return { success: false, error: outcome.error, code: outcome.code };
+      // The account the user saw, kept with the token: the send, payment or
+      // sign-in that uses it signs only as that address and kind (Codex's
+      // ninth look at #1566).
+      if (SIGNER_CHECKED_KINDS.has(kind)) require('./approved-accounts').bind(outcome.token, outcome.account);
       return confirmed(outcome.token, outcome.expiresAt);
     } catch (err) {
       if (err?.code === FEE_CHECK_ASK_AGAIN) {

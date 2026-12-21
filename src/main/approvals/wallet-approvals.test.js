@@ -135,6 +135,33 @@ describe('the wallet kinds ask in the window\'s panel', () => {
   // right before the token is minted. An account that stopped being one the
   // core signs as (here its record gains a path the vault refuses, its
   // stored address still the right one) is refused, and nothing is minted.
+  // Codex's ninth look at #1566: shown locked by the address its record
+  // stores, the account is unlocked while the prompt is up and its key is
+  // another: nothing is minted, and the user asks again. Otherwise the
+  // account the user saw goes with the token, for the send to check.
+  test('an account unlocked to another key while the prompt is up mints nothing; the token carries the account shown', async () => {
+    const [, payload] = PAYLOADS['wallet-send'];
+    const vault = { unlocked: false };
+    const env = setup({ unlocked: () => vault.unlocked, keys: {} });
+    const push = env.prompts.push.bind(env.prompts);
+    env.prompts.push = (prompt) => {
+      vault.unlocked = true;
+      return push(prompt);
+    };
+    const onApproved = jest.fn(async () => ({ token: 't' }));
+    await expect(env.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false }, onApproved)).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^This account now signs as another address than the one shown/),
+    });
+    expect(env.prompts[0].view.account).toMatchObject({ index: 0, address: ACTIVE });
+    expect(onApproved).not.toHaveBeenCalled();
+
+    const steady = setup({ unlocked: false });
+    const outcome = await steady.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false }, onApproved);
+    expect(outcome).toEqual({ token: 't', approved: true });
+    expect(outcome.account).toEqual({ index: 0, address: ACTIVE, type: 'mnemonic' });
+  });
+
   test("an account the core no longer signs as: refused at the view, and again right before the mint", async () => {
     const [, payload] = PAYLOADS['wallet-send'];
     const refusedAtView = setup({ meta: metaOf([{ ...WALLETS[0], path: 7 }, ...WALLETS.slice(1)]) });

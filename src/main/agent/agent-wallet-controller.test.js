@@ -317,6 +317,31 @@ describe('AgentWalletController', () => {
       expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
     });
 
+    // Codex's ninth look at #1566: a locked vault account is shown by the
+    // address its record stores (A). The approval unlocks the vault, and the
+    // key at that index is another (B); both hold funds. Nothing is sent:
+    // the account no longer signs as the one approved.
+    test('shown locked as A, unlocked to another key B by the approval: nothing is sent', async () => {
+      const vault = { unlocked: false };
+      const harness = createHarness({ core: { unlocked: () => vault.unlocked } });
+      const requestApproval = jest.fn(async (request) => {
+        expect(request.wallet.account.address).toBe(ADDRESS);
+        vault.unlocked = true;
+        return 'approved';
+      });
+      await expect(
+        harness.controller.transfer(
+          { recipient: '0x3333333333333333333333333333333333333333', amount: '0.25', asset: 'xDAI', chainId: 100 },
+          { requestApproval }
+        )
+      ).rejects.toMatchObject({
+        code: ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        message: expect.stringMatching(/another address than the one you approved/),
+      });
+      expect(requestApproval).toHaveBeenCalledTimes(1);
+      expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
+    });
+
     test('sends a native transfer with the approved amount and fee fields', async () => {
       const harness = createHarness();
 

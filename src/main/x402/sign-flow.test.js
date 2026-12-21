@@ -83,10 +83,13 @@ jest.mock('../wallet/account-resolve', () => {
   const unlocked = () => !mockAccounts.locked;
   // The core's active account: the suite's, unless a test gives a file.
   const byIndex = core.accountResolveByIndex((index) => mockRecordAt(index), { unlocked, active: () => mockActiveIndex.value });
-  const overFile = byIndex.createAccountResolve((query, caller) =>
-    core.fakeAccountsCore(() => mockAccounts.meta, { unlocked, fail: mockAccounts.fail })(query, caller)
+  // `mockAccounts.noFile`: no vault-meta.json beside the vault.
+  const overFile = byIndex.createAccountResolve(
+    (query, caller) =>
+      core.fakeAccountsCore(() => (mockAccounts.noFile ? undefined : mockAccounts.meta), { unlocked, fail: mockAccounts.fail })(query, caller),
+    { vaultExists: async () => true }
   );
-  const pick = () => (mockAccounts.meta || mockAccounts.fail ? overFile : byIndex);
+  const pick = () => (mockAccounts.meta || mockAccounts.fail || mockAccounts.noFile ? overFile : byIndex);
   return {
     ...byIndex,
     // `mockAccounts.beforeIndex(n)`, when a test sets it, runs before the
@@ -196,7 +199,8 @@ beforeEach(async () => {
   intercept.clearAllDetectedPayments();
   intercept.clearAllAwaitingResponse();
   mockCore.reset();
-  Object.assign(mockAccounts, { meta: null, fail: null, locked: false, asked: 0, beforeIndex: null });
+  Object.assign(mockAccounts, { meta: null, fail: null, locked: false, asked: 0, beforeIndex: null, noFile: false });
+  mockActiveIndex.value = 0;
   _reset();
   mockTabs.clear();
   mockLoadURL.mockClear();
@@ -1084,6 +1088,36 @@ describe("signAndQueueRetry — the account is the core's answer (#1566)", () =>
     const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' }).catch((e) => e);
     expect(err).toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
     expect(corePayments()).toHaveLength(1);
+  });
+
+  // Codex's ninth look at #1566: the card showed the locked account by the
+  // address its record stores (A), and its token was approved for it. The
+  // vault is unlocked before the payment, and the key at that index is
+  // another (B): nothing is authorized or charged.
+  test('a manual payment approved for A, the account unlocked to another key B: nothing authorized', async () => {
+    const A = '0x' + '1a'.repeat(20);
+    mockAccounts.meta = metaOf([{ index: 0, name: 'Main Wallet' }, { index: SPARE, name: 'Spare', address: A }]);
+    const d = detectionFor(URL_, [baseAccept]);
+    const confirmation = await approved(d, { account: SPARE });
+    require('../wallet/approved-accounts').bind(confirmation.token, { index: SPARE, address: A, type: 'mnemonic' });
+    const err = await signAndQueueRetry(7, { detection: d, confirmation, walletIndex: SPARE }).catch((e) => e);
+    expect(err).toMatchObject({ code: 'ACCOUNT_CHANGED' });
+    expect(corePayments()).toEqual([]);
+    expect(await consumePending(7, URL_)).toBeNull();
+  });
+
+  // Codex's ninth look at #1566: a profile that last used account 2, its
+  // vault-meta.json gone, the vault there: the core answers active 0, its
+  // default. No active account is known, so a covered auto-pay pays from
+  // none.
+  test('no file beside the vault: a covered auto-pay pays from no account', async () => {
+    mockActiveIndex.value = 2;
+    mockAccounts.noFile = true;
+    const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' }).catch((e) => e);
+    expect(err).toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
+    expect(corePayments()).toEqual([]);
+    expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+    expect(await consumePending(7, URL_)).toBeNull();
   });
 
   // Codex's eighth look at #1566: the vault gate asks the core again before

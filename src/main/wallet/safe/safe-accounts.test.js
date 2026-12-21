@@ -38,7 +38,8 @@ const records = () => [
 /** The module over the core's answer for `list` (or `meta`), with `options` for the fake core. */
 function accountsOver(list, { meta = null, ...options } = {}) {
   mockRecords.list = list;
-  const resolve = accountResolveFor(() => meta ?? metaOf(list), { unlocked: true, ...options });
+  // The vault's key at 0 is VAULT, the owner the Safe knows.
+  const resolve = accountResolveFor(() => meta ?? metaOf(list), { unlocked: true, derive: (index) => (index === 0 ? VAULT : OTHER), ...options });
   return createSafeAccounts({ resolveAll: () => resolve.resolveAll() });
 }
 
@@ -87,6 +88,14 @@ describe('its owners and executor', () => {
     ['an owner whose index is no account number', (list) => list, { ...STATE, owners: [{ index: '6', address: PHONE }] }, /^An owner of this Safe isn't/],
   ])('%s: refused', async (_label, change, state, message) => {
     await expect(accountsOver(change(records())).check(5, fromState(state))).rejects.toMatchObject({ ...UNKNOWN('owner'), message: expect.stringMatching(message) });
+  });
+
+  // Codex's ninth look at #1566: a vault owner whose record stores the
+  // Safe's owner address while the unlocked vault's key there is another
+  // would sign as that other key: refused.
+  test("a vault owner whose unlocked key isn't the address the Safe knows: refused; locked, its record's address counts", async () => {
+    await expect(accountsOver(records(), { derive: () => OTHER }).check(5, fromState(STATE))).rejects.toMatchObject(UNKNOWN('owner'));
+    await expect(accountsOver(records(), { derive: () => OTHER, unlocked: false }).check(5, fromState(STATE))).resolves.toBeDefined();
   });
 
   test("owners by index alone (no state yet): an index two records name refuses, an address isn't compared", async () => {

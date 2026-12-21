@@ -162,6 +162,13 @@ describe('no file', () => {
     await expect(resolver.resolveIndex(0)).resolves.toMatchObject({ account: { kind: 'vault' } });
   });
 
+  // Codex's ninth look at #1566: the core answers active 0 then, its
+  // default, not the account last used: no active account is known.
+  test('beside a vault: no active account', async () => {
+    expect(await errorOf(resolverFor(true).resolveActiveIndex())).toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
+    await expect(resolverFor(false).resolveActiveIndex()).resolves.toBe(0);
+  });
+
   test('with no vault: no account, and no records', async () => {
     const resolver = resolverFor(false);
     expect(await errorOf(resolver.resolveIndex(HW))).toMatchObject({ code: 'ACCOUNT_ABSENT' });

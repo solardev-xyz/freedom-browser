@@ -254,9 +254,16 @@ function setup(options = {}) {
       const hook = state.beforeWallets;
       state.beforeWallets = null;
       if (hook) hook();
-      const core = fakeAccountsCore(() => state.meta ?? metaOf(state.records), {
+      // The vault's keys are the addresses its owners' records store (this
+      // suite's vault), unless a test says a key is another (`state.keys`).
+      const file = () => state.meta ?? metaOf(state.records);
+      const core = fakeAccountsCore(file, {
         unlocked: state.unlocked,
         fail: state.accountsFail,
+        derive: (index) =>
+          state.keys?.[index] ??
+          (Array.isArray(file()?.derivedWallets) ? file().derivedWallets.find((r) => r?.index === index)?.address : null) ??
+          derivedAddress(index),
       });
       return createAccountResolve(core).resolveAll();
     },
@@ -426,7 +433,9 @@ describe('a Safe send\'s board, a page\'s or the wallet\'s own', () => {
       tx: { to: TO, value: '400000000000000000', data: '0xabcd' },
       transfer: null,
       // The account that pays, as the core resolves it: the vault's key.
-      executor: { index: 0, name: 'Main Wallet', address: derivedAddress(0) },
+      // The vault's key at 0, which this suite's vault holds at the
+      // address its record stores.
+      executor: { index: 0, name: 'Main Wallet', address: require('ethers').getAddress(OWNER_A) },
       step: STEPS.COLLECT,
     });
     expect(JSON.stringify(view)).not.toContain('sending everything');

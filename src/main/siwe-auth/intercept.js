@@ -531,9 +531,18 @@ async function complete(sender, { id, walletIndex, confirmation } = {}) {
         const closed = stillOpen(detection);
         if (closed) throw Object.assign(new Error(closed.error), { siwe: closed });
       };
-      signature = await (await getSigner(walletIndex, { confirmation: held, beforeSign })).signMessage(
-        prepared.message
-      );
+      const accountSigner = await getSigner(walletIndex, { confirmation: held, beforeSign });
+      // The account signs as the address the message names (the one the
+      // card showed), asked right before it signs: a vault account unlocked
+      // since may be another key (Codex's ninth look at #1566).
+      if (getAddress(await accountSigner.getAddress()) !== getAddress(prepared.address)) {
+        return {
+          success: false,
+          error: 'This account signs as another address than the one the sign-in names, so nothing was signed. Choose the account again.',
+          code: 'bad_signature',
+        };
+      }
+      signature = await accountSigner.signMessage(prepared.message);
     } catch (err) {
       if (err?.siwe) return err.siwe;
       return {

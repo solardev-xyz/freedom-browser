@@ -108,7 +108,11 @@ jest.mock('../../identity-manager', () => ({
 // panel's labels and a board's owners.
 jest.mock('../account-resolve', () => {
   const core = require('../../../../test/helpers/accounts-resolve-core');
-  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+  // The vault's keys are the addresses its records store (this suite's vault).
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), {
+    unlocked: true,
+    derive: (index) => Object.values(mockRecords).find((r) => r.index === index)?.address ?? core.derivedAddress(index),
+  });
 });
 const mockPanel = { approvals: null, documents: null };
 jest.mock('../../approvals/wallet-approvals', () => ({

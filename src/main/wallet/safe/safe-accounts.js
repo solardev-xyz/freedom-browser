@@ -97,11 +97,19 @@ function createSafeAccounts({ resolveAll = () => resolve().resolveAll() } = {}) 
     return wallets;
   }
 
-  /** Whether `wallets` hold, at `index`, an account whose recorded address is `address` in any form a record may hold. */
+  /**
+   * Whether `wallets` hold, at `index`, an account whose recorded address is
+   * `address` in any form a record may hold, and, for a vault account the
+   * core derives now (unlocked), whose key is that address too: a record
+   * storing a stale address would sign as another key (Codex's ninth look at
+   * #1566).
+   */
   function holds(wallets, index, address) {
     const { canonicalAddress } = resolve();
     const named = canonicalAddress(address);
-    return named !== null && canonicalAddress(wallets.get(index)?.recorded_address) === named;
+    const account = wallets.get(index);
+    if (named === null || canonicalAddress(account?.recorded_address) !== named) return false;
+    return !(account.kind === 'vault' && account.can_sign === true && canonicalAddress(account.address) !== named);
   }
 
   /**
