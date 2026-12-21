@@ -208,6 +208,11 @@ export const HELD = Object.freeze({
   message:
     'These payments are signed but not confirmed yet. Sending one again sends the same ' +
     'payment: it can only be paid once.',
+  // The list couldn't be read (the identity core's answer too large, or the
+  // core gone): the last list read stays.
+  unreadable:
+    "Freedom couldn't read the payments waiting just now, so this list may be out of date. " +
+    'Sending one again sends the same payment: it can only be paid once.',
   nonce: (nonce) => `nonce ${nonce}`,
   requestedBy: (origin) => `Requested by ${origin}`,
   contractCall: (to) => `Contract call to ${to}`,

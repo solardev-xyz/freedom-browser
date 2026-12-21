@@ -110,16 +110,18 @@ export function initHeldPayments() {
 
 /**
  * The held payments no receipt has confirmed yet, by chain and account,
- * oldest nonce first: the order the network takes them in.
+ * oldest nonce first: the order the network takes them in. Null when the
+ * list can't be read (the identity core's answer too large for one frame,
+ * freedom-core #697, or the core gone), which is not an empty list.
  */
 export async function listWaitingPayments() {
   let result;
   try {
     result = await window.wallet.intentsList?.();
   } catch {
-    return [];
+    return null;
   }
-  if (!result?.success) return [];
+  if (!result?.success || !Array.isArray(result.intents)) return null;
   return result.intents
     .filter((intent) => !intent.receipt)
     .sort((a, b) => a.chainId - b.chainId || a.sender.localeCompare(b.sender) || a.nonce - b.nonce);
@@ -133,7 +135,9 @@ export async function listWaitingPayments() {
  */
 export async function waitingPaymentBehind(chainId, sender) {
   const account = String(sender || '').toLowerCase();
-  const payments = await listWaitingPayments();
+  // A list that can't be read is the last one read, not none: its gap
+  // still stands.
+  const payments = (await listWaitingPayments()) ?? waiting;
   return (
     payments.find(
       (payment) =>
@@ -146,8 +150,13 @@ export async function waitingPaymentBehind(chainId, sender) {
 }
 
 export async function refreshHeldPayments() {
-  waiting = await listWaitingPayments();
-  if (active && !waiting.some((payment) => payment.intentId === active.intentId)) active = null;
+  const listed = await listWaitingPayments();
+  // One that can't be read keeps the last list and its open step, and says so.
+  if (listed !== null) {
+    waiting = listed;
+    if (active && !waiting.some((payment) => payment.intentId === active.intentId)) active = null;
+  }
+  if (messageEl) messageEl.textContent = listed === null ? HELD.unreadable : HELD.message;
   row?.classList.toggle('hidden', waiting.length === 0);
   if (countBadge) countBadge.textContent = String(waiting.length);
   if (screen && !screen.classList.contains('hidden')) render();

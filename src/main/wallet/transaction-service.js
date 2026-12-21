@@ -458,6 +458,23 @@ function commitUnknown(err) {
   return error;
 }
 
+// The identity core's answer to a replacement's commit was lost, or came
+// back too large for one frame, its state unknown (freedom-core #697): the
+// replacement may be recorded, and this attempt sent nothing. The intent's
+// earlier transactions at its nonce may still land.
+function replacementUnknown(err) {
+  const error = new Error(
+    "The wallet couldn't confirm it recorded this replacement, and sent nothing for it. " +
+      'The payment may still go through at its earlier fee: check Payments waiting before trying again.',
+    { cause: err }
+  );
+  error.code = 'INTENT_REPLACEMENT_UNKNOWN';
+  return error;
+}
+
+// A lost answer to a commit: `core_unavailable`, or `state_unknown`.
+const commitLost = (err) => err?.code === 'core_unavailable' || isStateUnknown(err);
+
 // Committed, but not handed off: nothing left main.
 function notSent(err, intentId) {
   const error = toSendError(err);
@@ -561,7 +578,7 @@ async function commitNewIntent(params, signer, { context = {}, key = null, guard
             context: intentContext(context, key),
           })
           .catch((err) => {
-            throw err?.code === 'core_unavailable' || isStateUnknown(err) ? commitUnknown(err) : err;
+            throw commitLost(err) ? commitUnknown(err) : err;
           });
       // The caller's guard, after the signature's wait: it commits in the
       // same run as its last checks, or withdraws the send.
@@ -819,15 +836,19 @@ async function replaceIntent(intentId, fees, signer) {
           chainId: current.chainId,
         });
         const raw = await signer.signTransaction(tx);
-        committed = await store.commit({
-          intentId,
-          chainId: current.chainId,
-          sender: current.sender,
-          nonce: current.nonce,
-          hash: keccak256(raw),
-          raw,
-          via: 'replacement',
-        });
+        committed = await store
+          .commit({
+            intentId,
+            chainId: current.chainId,
+            sender: current.sender,
+            nonce: current.nonce,
+            hash: keccak256(raw),
+            raw,
+            via: 'replacement',
+          })
+          .catch((err) => {
+            throw commitLost(err) ? replacementUnknown(err) : err;
+          });
         return store.handoff(intentId, committed.hash);
       }
     );
@@ -913,15 +934,19 @@ async function replaceIntentWith(intentId, params, signer) {
           chainId: current.chainId,
         });
         const raw = await signer.signTransaction(tx);
-        committed = await store.commit({
-          intentId,
-          chainId: current.chainId,
-          sender: current.sender,
-          nonce: current.nonce,
-          hash: keccak256(raw),
-          raw,
-          via: 'replacement',
-        });
+        committed = await store
+          .commit({
+            intentId,
+            chainId: current.chainId,
+            sender: current.sender,
+            nonce: current.nonce,
+            hash: keccak256(raw),
+            raw,
+            via: 'replacement',
+          })
+          .catch((err) => {
+            throw commitLost(err) ? replacementUnknown(err) : err;
+          });
         return store.handoff(intentId, committed.hash);
       }
     );

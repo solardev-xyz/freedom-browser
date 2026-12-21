@@ -179,11 +179,14 @@ function createIntentTracker({
     timer?.unref?.();
   }
 
+  // The held intents, or null when they can't be read (the identity core's
+  // answer too large for one frame, freedom-core #697; the core gone). That
+  // is not "nothing held": what the tracker keeps stays, and it looks again.
   async function heldNow() {
     try {
       return await store.held();
     } catch {
-      return [];
+      return null;
     }
   }
 
@@ -229,7 +232,8 @@ function createIntentTracker({
       if (observations.delete(intentId) || wasShown) emit();
       // Settled or voided outside a pass: its chain may have nothing held
       // left, and no pass may come to release its headers.
-      releaseIdleSegments(await heldNow());
+      const held = await heldNow();
+      if (held) releaseIdleSegments(held);
       return;
     }
     const handedOff = lastHandoffAt(intent);
@@ -378,7 +382,7 @@ function createIntentTracker({
       try {
         await store.ready;
         const held = await heldNow();
-        if (held.length === 0) return;
+        if (held === null || held.length === 0) return;
         if (!coreReady()) {
           scheduleAt(now() + schedule.coreDownMs);
           return;
@@ -424,16 +428,23 @@ function createIntentTracker({
         for (const id of usedNonces.keys()) {
           if (!held.some((intent) => intent.intentId === id)) usedNonces.delete(id);
         }
-        const shownChanged = refreshShown(await heldNow());
+        const heldAfter = await heldNow();
+        const shownChanged = heldAfter !== null && refreshShown(heldAfter);
         if (changed.some(Boolean) || shownChanged) emit();
       } finally {
         // Every pass, an empty one or one the core being down cut short
         // among them. One read serves both, as one state did when reads
         // were synchronous.
         const after = await heldNow();
-        releaseIdleSegments(after);
         passing = null;
-        scheduleNext(after);
+        if (after === null) {
+          // Unread, not empty: nothing is released, and the next pass is
+          // soon, so a list that reads again is tracked again.
+          scheduleAt(now() + schedule.fastMs);
+        } else {
+          releaseIdleSegments(after);
+          scheduleNext(after);
+        }
         if (wokenDuringPass) {
           wokenDuringPass = false;
           scheduleAt(now() + schedule.fastMs);

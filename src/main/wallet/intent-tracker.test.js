@@ -249,6 +249,32 @@ describe('the schedule', () => {
 });
 
 describe('the bounds', () => {
+  // freedom-core #697: the held list can be too large for one frame while
+  // the core runs on. Unread is not "nothing held": the tracker looks again
+  // soon, and tracks the payments once the list reads again.
+  test("a held list that can't be read is looked at again soon, never taken for none", async () => {
+    const store = fakeStore([intent(5)]);
+    const held = store.held;
+    let readable = false;
+    store.held = async () => {
+      if (!readable) throw Object.assign(new Error('Too large'), { code: 'too_large' });
+      return held();
+    };
+    const { instance, request } = tracker({ store });
+    instance.start();
+    await jest.advanceTimersByTimeAsync(SCHEDULE.startupMs);
+    expect(request).not.toHaveBeenCalled();
+    expect(instance.nextPassAt()).toBe(Date.now() + SCHEDULE.fastMs);
+    await jest.advanceTimersByTimeAsync(SCHEDULE.fastMs);
+    expect(request).not.toHaveBeenCalled();
+    expect(instance.nextPassAt()).toBe(Date.now() + SCHEDULE.fastMs);
+    readable = true;
+    await jest.advanceTimersByTimeAsync(SCHEDULE.fastMs);
+    expect(finalizedReads(request)).toBe(1);
+    expect(instance.nextPassAt()).toBe(Date.now() + SCHEDULE.fastMs);
+    instance.stop();
+  });
+
   test('no reads while the core is down; it retries soon', async () => {
     const store = fakeStore([intent(5)]);
     let up = false;

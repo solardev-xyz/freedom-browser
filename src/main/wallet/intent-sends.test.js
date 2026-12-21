@@ -927,6 +927,29 @@ describe("a Safe deployment's speed-up (replaceIntentWith, SAFE-3's PR 7)", () =
     expect(pendingReads()).toHaveLength(1);
   });
 
+  // freedom-core #697: a replacement's commit answered too large for one
+  // frame (or lost) may be recorded. Nothing of this attempt is sent, the
+  // intent keeps its id, and the error says the replacement may be recorded.
+  test.each(['state_unknown', 'core_unavailable'])(
+    "a replacement whose commit answer is lost (%s): nothing sent, the intent's id kept",
+    async (code) => {
+      const { tx, store } = start();
+      const first = await held(tx);
+      const sim = require('../core/vault-backend').simulatedIntents;
+      const sends = broadcastRaws().length;
+      sim.loseReply('intents.commit', code);
+      await expect(tx.replaceIntentWith(first.intentId, quoted(), signer)).rejects.toMatchObject({
+        code: 'INTENT_REPLACEMENT_UNKNOWN',
+        intentId: first.intentId,
+        message: expect.stringContaining('sent nothing for it'),
+      });
+      expect(broadcastRaws()).toHaveLength(sends);
+      expect(sim.calls.filter(([method]) => method === 'intents.handoff')).toHaveLength(1);
+      // The commit landed: the replacement is recorded, never handed off.
+      expect((await store.get(first.intentId)).hashes).toHaveLength(2);
+    }
+  );
+
   test('a fee not 10% above the held one, another payment, another account: refused, nothing signed or sent', async () => {
     const { tx } = start();
     const first = await held(tx);
