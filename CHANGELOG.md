@@ -2,6 +2,163 @@
 
 All notable changes to Freedom will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Tor windows: private windows that send every page through the bundled Tor client ([#473](https://github.com/solardev-xyz/freedom-browser/issues/473)):
+  - File > New Tor Window, or `Cmd+Option+N` (`Alt+Shift+N` on Windows and Linux)
+  - Pages don't load while Tor is disconnected, rather than going direct
+  - Swarm, IPFS, Radicle and ENS names don't open there, as they'd bypass Tor
+- Secure DNS ([#472](https://github.com/solardev-xyz/freedom-browser/issues/472)):
+  - On by default with Quad9, falling back to your network's DNS
+- Third-party cookie blocking ([#474](https://github.com/solardev-xyz/freedom-browser/issues/474)):
+  - On by default, under Settings > Privacy and security > Cookies
+- Passkeys with Touch ID on macOS ([#1417](https://github.com/solardev-xyz/freedom-browser/pull/1417)):
+  - On Apple silicon and Macs with a T2 chip
+- Screen sharing ([#951](https://github.com/solardev-xyz/freedom-browser/issues/951)):
+  - Pick a tab, a window or the whole screen, each time a site asks
+- Markdown pages ([#1035](https://github.com/solardev-xyz/freedom-browser/issues/1035)):
+  - Files from the web, Swarm, IPFS and disk open in a reading style
+  - [Web of Markdown](https://github.com/scripting/markdownWeb) titles, bylines and page links
+- Sign-In with Ethereum over HTTP authentication ([#1152](https://github.com/solardev-xyz/freedom-browser/issues/1152)):
+  - The wallet sidebar shows the site, the account and the exact message
+- BIP-39 passphrase ("25th word") for recovery phrases ([#1038](https://github.com/solardev-xyz/freedom-browser/issues/1038))
+- Custom derivation paths ([#1039](https://github.com/solardev-xyz/freedom-browser/issues/1039)):
+  - Ledger Live, MetaMask and Legacy presets, or your own path
+- Export and import of the wallet's account list, without keys ([#1037](https://github.com/solardev-xyz/freedom-browser/issues/1037))
+- Storage of any size and duration ([#1257](https://github.com/solardev-xyz/freedom-browser/issues/1257)):
+  - About 112 MB to 994 GB, for 1 to 3,650 days
+- Site-funded storage ([#1405](https://github.com/solardev-xyz/freedom-browser/issues/1405)):
+  - A storage provider adds storage it paid for, after asking you
+- Batch overview on the storage screen ([#1406](https://github.com/solardev-xyz/freedom-browser/issues/1406)):
+  - Who pays for each batch, with a warning before one expires
+- Saved IPFS pages load with IPFS switched off ([#30](https://github.com/solardev-xyz/freedom-browser/issues/30))
+- Trackpad swipe back and forward on macOS, as in Safari and Chrome ([#980](https://github.com/solardev-xyz/freedom-browser/issues/980))
+- Hide Toolbars ([#1418](https://github.com/solardev-xyz/freedom-browser/pull/1418)):
+  - Keeps the page in a normal window, for recordings and streams
+- Shared Swarm content with access control (ACT) ([#648](https://github.com/solardev-xyz/freedom-browser/issues/648)):
+  - Sites open it with your consent for each publisher
+- `window.swarm.publishSingleOwnerChunk` for chunks a site signed itself ([#647](https://github.com/solardev-xyz/freedom-browser/issues/647))
+- A per-site encryption key in `window.swarm`, restored with your recovery phrase ([#991](https://github.com/solardev-xyz/freedom-browser/issues/991))
+- Missed PSS messages for Swarm apps, with `history: true` ([#1157](https://github.com/solardev-xyz/freedom-browser/issues/1157))
+- `swarm-manifest.json`, the Swarm provider standard's manifest name ([#1159](https://github.com/solardev-xyz/freedom-browser/issues/1159))
+- Freedom Agent reads a site's own Markdown and llms.txt where offered ([#1128](https://github.com/solardev-xyz/freedom-browser/issues/1128))
+- Claude Team and Enterprise subscriptions in Freedom Agent ([#986](https://github.com/solardev-xyz/freedom-browser/issues/986)):
+  - Existing Claude connections need one reconnect
+- "What can AI see?" guide, linked from Settings > AI ([#985](https://github.com/solardev-xyz/freedom-browser/issues/985))
+
+### Changed
+
+- `.onion` addresses wait for Tor to connect instead of failing ([#1248](https://github.com/solardev-xyz/freedom-browser/issues/1248)):
+  - Tor starts if needed, after asking when a page links there
+  - Never handed to your system's DNS while Tor is off
+- Storage plans show Swarm's estimate of what a batch holds, such as 688 MB for Starter ([#1257](https://github.com/solardev-xyz/freedom-browser/issues/1257))
+- Wallet setup shows one task per screen ([#1038](https://github.com/solardev-xyz/freedom-browser/issues/1038))
+- Check for Updates opens Settings > About Freedom > Updates ([#918](https://github.com/solardev-xyz/freedom-browser/issues/918))
+- A site's new publisher identity can be restored from your recovery phrase ([#1155](https://github.com/solardev-xyz/freedom-browser/issues/1155))
+- `window.swarm.readFeedEntry` returns the latest entry's own bytes, as at an index ([#989](https://github.com/solardev-xyz/freedom-browser/issues/989))
+- Unsubscribing in `window.swarm` always succeeds ([#1157](https://github.com/solardev-xyz/freedom-browser/issues/1157))
+
+### Fixed
+
+- Signing in to Google no longer ends on "This browser or app may not be secure" ([#1326](https://github.com/solardev-xyz/freedom-browser/issues/1326))
+- ENS names no longer fail with "RPC servers disagreed" when one public RPC can't answer ([#1543](https://github.com/solardev-xyz/freedom-browser/issues/1543))
+- Finding your existing Swarm storage takes seconds again, not most of an hour ([#596](https://github.com/solardev-xyz/freedom-browser/issues/596)):
+  - The full history comes from one Gnosis Chain server, unverified
+- Buying or extending storage survives a dropped Gnosis Chain connection ([#992](https://github.com/solardev-xyz/freedom-browser/issues/992))
+- Keep Longer no longer runs out of gas ([#1462](https://github.com/solardev-xyz/freedom-browser/pull/1462))
+- Buy More Storage opens the plans, not a page that leads back ([#1257](https://github.com/solardev-xyz/freedom-browser/issues/1257))
+- Swarm files stored with redundancy no longer stop downloading part-way ([#1174](https://github.com/solardev-xyz/freedom-browser/issues/1174))
+- Files published to Swarm at some sizes read back whole ([#1174](https://github.com/solardev-xyz/freedom-browser/issues/1174)):
+  - Republish one published before if its end reads back wrong
+- Unfinished Safe transactions survive a damaged or unreadable file ([#1068](https://github.com/solardev-xyz/freedom-browser/issues/1068), thanks @GauravPatil2515!)
+- Typed data a Ledger would receive garbled is refused with a clear message ([#1064](https://github.com/solardev-xyz/freedom-browser/issues/1064))
+- Wallet requests from a tab Agent controlled no longer open after its task ends ([#1115](https://github.com/solardev-xyz/freedom-browser/issues/1115))
+- Freedom Agent registers and renews `.eth` names again since ENSv2, paying in USDC or DAI ([#1005](https://github.com/solardev-xyz/freedom-browser/issues/1005))
+- Ollama models without tool support are flagged before an Agent chat starts ([#1240](https://github.com/solardev-xyz/freedom-browser/pull/1240))
+- ChatGPT sign-in failures say why ([#1253](https://github.com/solardev-xyz/freedom-browser/pull/1253))
+- Agent no longer reads a page before its own key press or click lands ([#1347](https://github.com/solardev-xyz/freedom-browser/issues/1347))
+- Agent's scrolls move a just-loaded page on fast Macs ([#1531](https://github.com/solardev-xyz/freedom-browser/issues/1531))
+- Agent's full view stays open as task tabs open and close ([#920](https://github.com/solardev-xyz/freedom-browser/issues/920))
+- Agent's Workspace stays above the composer in short chats ([#995](https://github.com/solardev-xyz/freedom-browser/pull/995))
+- The floating Agent panel's model menu shows the whole list ([#1495](https://github.com/solardev-xyz/freedom-browser/issues/1495))
+- Agent tasks on Windows no longer fail to write files when several start at once ([#1144](https://github.com/solardev-xyz/freedom-browser/issues/1144))
+- Swarm apps' point-to-point messages reach the bundled node ([#1062](https://github.com/solardev-xyz/freedom-browser/issues/1062))
+- `window.swarm.publishFiles` keeps folder structure on Windows ([#1052](https://github.com/solardev-xyz/freedom-browser/issues/1052))
+- A feed write at an explicit index no longer overwrites an entry the node failed to fetch ([#1054](https://github.com/solardev-xyz/freedom-browser/issues/1054))
+- Feed names such as `toString` create real feeds ([#1327](https://github.com/solardev-xyz/freedom-browser/issues/1327), also @GauravPatil2515)
+- Swarm apps hear `connect` and `disconnect` in every open tab ([#1158](https://github.com/solardev-xyz/freedom-browser/issues/1158))
+- `window.swarm` calls wait for a restarting Swarm node instead of failing ([#988](https://github.com/solardev-xyz/freedom-browser/issues/988))
+- `HEAD` requests on `bzz://` pages report `Accept-Ranges: bytes` ([#169](https://github.com/solardev-xyz/freedom-browser/issues/169))
+- A Radicle unseed request no longer times out while you decide ([#1001](https://github.com/solardev-xyz/freedom-browser/issues/1001), also @GauravPatil2515)
+- Re-creating your identity no longer leaves Ant and Radicle on different identities ([#958](https://github.com/solardev-xyz/freedom-browser/issues/958))
+- A tab no longer keeps the previous site's icon ([#1131](https://github.com/solardev-xyz/freedom-browser/pull/1131))
+- A tab no longer keeps loading after its Settings link switches to an open Settings tab ([#1493](https://github.com/solardev-xyz/freedom-browser/issues/1493))
+- Right-clicking linked images, video and audio offers both link and media actions ([#979](https://github.com/solardev-xyz/freedom-browser/issues/979), also @GauravPatil2515)
+- Sidebar approval prompts show their intended hover and label colours ([#1198](https://github.com/solardev-xyz/freedom-browser/issues/1198))
+- Linux systems too old for the IPFS node get a message saying so ([#350](https://github.com/solardev-xyz/freedom-browser/issues/350))
+- Settings > Nodes refuses a `.onion` address for an external Swarm node ([#360](https://github.com/solardev-xyz/freedom-browser/issues/360))
+
+### Security
+
+- Locking the vault stops all use of its keys, not only wallet signing ([#932](https://github.com/solardev-xyz/freedom-browser/issues/932))
+- Repeated wrong vault passwords pause further attempts, for up to a minute ([#960](https://github.com/solardev-xyz/freedom-browser/issues/960))
+- The vault file is replaced safely and readable only by your account ([#937](https://github.com/solardev-xyz/freedom-browser/issues/937))
+- Node keys and the Touch ID credential are readable only by your account on macOS and Linux ([#942](https://github.com/solardev-xyz/freedom-browser/issues/942)):
+  - The Swarm node's keystore password moves to the system keychain
+  - Going back to 0.8.8 or earlier then stops its Swarm node from starting
+- RPC provider API keys are saved readable only by your account ([#944](https://github.com/solardev-xyz/freedom-browser/issues/944))
+- Malformed or empty `personal_sign` messages are refused before signing ([#1329](https://github.com/solardev-xyz/freedom-browser/issues/1329), also @GauravPatil2515)
+- Ledger signatures are checked against your account and the request ([#1063](https://github.com/solardev-xyz/freedom-browser/issues/1063))
+- Adding a Ledger account checks its address on the Ledger ([#1065](https://github.com/solardev-xyz/freedom-browser/issues/1065)):
+  - Only checked Ledger and phone accounts can own a new Safe
+- Adding a phone account has the phone sign a check as that account ([#1078](https://github.com/solardev-xyz/freedom-browser/issues/1078))
+- A new Safe's address no longer rests on a single RPC answer ([#1066](https://github.com/solardev-xyz/freedom-browser/issues/1066))
+- dApp transactions and signatures use the network the page was told ([#935](https://github.com/solardev-xyz/freedom-browser/issues/935))
+- Automatic x402 payments need fresh approval once Agent takes over the tab ([#1044](https://github.com/solardev-xyz/freedom-browser/issues/1044))
+- Chain reads Colibri didn't prove are no longer marked verified ([#1048](https://github.com/solardev-xyz/freedom-browser/pull/1048)):
+  - Gas prices, contract calls and past-block reads use your RPC servers
+- Reads no longer fall back to Colibri's built-in public servers when its prover is down ([#1059](https://github.com/solardev-xyz/freedom-browser/issues/1059))
+- Private windows leave no record on disk of the contracts their pages read ([#1058](https://github.com/solardev-xyz/freedom-browser/issues/1058))
+- RPC answers count as verified only when distinct providers agree ([#1094](https://github.com/solardev-xyz/freedom-browser/issues/1094)):
+  - Two hostnames for one remote node still count as two
+- A public server can't forge a verified ENS, WNS or GNS address or primary name ([#1076](https://github.com/solardev-xyz/freedom-browser/issues/1076))
+- A crafted name can't make Freedom drop honest ENS endpoints ([#811](https://github.com/solardev-xyz/freedom-browser/issues/811))
+- ENS answers are verified only when enough sources agree, even after some fail ([#813](https://github.com/solardev-xyz/freedom-browser/issues/813))
+- An `ipfs://` address with an encoded `..` can't load other content under its origin ([#814](https://github.com/solardev-xyz/freedom-browser/issues/814))
+- Sites sharing a Swarm publisher identity can't write each other's feeds ([#949](https://github.com/solardev-xyz/freedom-browser/issues/949))
+- `window.swarm` feed reads count against the page's read budget ([#1051](https://github.com/solardev-xyz/freedom-browser/issues/1051))
+- `window.swarm` feed writes are refused above 10 MiB ([#1053](https://github.com/solardev-xyz/freedom-browser/issues/1053))
+- Malicious peers and crafted content can't crash the Swarm node or cash one payment twice ([#1426](https://github.com/solardev-xyz/freedom-browser/issues/1426))
+- Storage purchases and credit top-ups never swap more xDAI than quoted ([#1426](https://github.com/solardev-xyz/freedom-browser/issues/1426))
+- Sites with Radicle signing access ask before each write they publish as you ([#940](https://github.com/solardev-xyz/freedom-browser/issues/940))
+- Private windows can't seed, sync or write to Radicle ([#953](https://github.com/solardev-xyz/freedom-browser/issues/953))
+- Web pages can't tell whether your Radicle node holds a private repository ([#956](https://github.com/solardev-xyz/freedom-browser/issues/956))
+- A page can't tie up the Radicle node with unlimited `rad:` reads ([#947](https://github.com/solardev-xyz/freedom-browser/issues/947))
+- Radicle errors no longer show sites where your Radicle data is on disk ([#1050](https://github.com/solardev-xyz/freedom-browser/issues/1050))
+- Packaged builds load only the Radicle add-on they ship ([#952](https://github.com/solardev-xyz/freedom-browser/issues/952))
+- Updated bundled nodes:
+  - [Ant](https://github.com/freedom-hq/ant) 0.5.77 to 0.5.81
+  - [Arti](https://gitlab.torproject.org/tpo/core/arti) 2.7.0 to 2.9.0
+  - [Myotis](https://github.com/VesperBats/myotis) 0.1.18 to 0.1.25
+- Updated runtime dependencies:
+  - Electron 45.2.1 to 45.8.1 (Chromium 156.0.8078.75 to 156.0.8078.157, Node 24.22.1 to 24.24.0)
+  - `@earendil-works/pi-coding-agent` 1.0.2 to 1.10.0
+  - `@ensdomains/content-hash` 3.1.1 to 3.2.0
+  - `@ethersphere/bee-js` 13.2.0 to 14.0.0
+  - `@ledgerhq/hw-app-eth` 7.11.1 to 7.15.0
+  - `@phala/dcap-qvl` 0.6.5 to 0.7.5
+  - `@safe-global/protocol-kit` 8.0.11 to 8.0.13
+  - `@scure/bip39` 2.4.0 to 2.5.0
+  - `@x402/core` 2.29.0 to 2.34.0
+  - `@x402/evm` 2.29.0 to 2.34.0
+  - `better-sqlite3` 13.0.3 to 13.2.0
+  - `cross-spawn` 7.0.6 to 7.1.2
+  - `micro-key-producer` 0.10.2 to 0.11.0
+  - `pdfjs-dist` 6.3.289 to 6.5.438
+  - `ws` 8.22.0 to 8.23.3
+
 ## [0.8.8] - 2026-10-31 "Goa"
 
 ### Added
