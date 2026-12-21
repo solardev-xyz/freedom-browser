@@ -420,7 +420,12 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     // Sent, but its fate unknown (the bridge's uncertain reply): a balance
     // that grew can't confirm a deposit that went out like that.
     const markUncertain = () => {
-      if (what.kind === 'transfer') op.depositUncertain = true;
+      if (what.kind === 'transfer') {
+        op.depositUncertain = true;
+        // Told at once, so a record written at admission can't be settled
+        // by a balance before the write's answer is handled.
+        if (transferHash && !op.settlement) notifySwap({ type: 'uncertain', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
+      }
     };
     return { ok: true, release, markUncertain };
   }

@@ -160,14 +160,26 @@ const READ_STEP = /^(?:read|verify|check) /;
 // freedom-core's broadcast.rs classifies it (ambiguous).
 const SEND_REFUSED =
   /insufficient funds|nonce too low|replacement transaction underpriced|intrinsic gas too low|gas required exceeds|exceeds block gas limit/i;
-// Ant's own pre-write refusals (ant-gateway error.rs chain_initializing,
-// chain.rs busy and the chequebook catch-up answer).
-const ANT_BUSY = /^another on-chain operation\b/i;
-const ANT_NOT_READY = /^chain init in progress\b|nothing was sent\b/i;
+// Ant v0.5.81's own pre-write refusals, word for word, each in the shape
+// its json_error writes (`{ code: <status>, message }`): ant-gateway
+// chain.rs busy() and the chequebook catch-up answer, error.rs
+// chain_initializing(). Nothing else counts, so a gateway's own message
+// that happens to read alike can't send a write again.
+const ANT_PRE_WRITE_REFUSALS = Object.freeze({
+  409: ['another on-chain operation of this node is in progress; retry when it finishes'],
+  503: [
+    'chain init in progress; retry shortly',
+    "the chain RPC hasn't caught up with this node's just-deployed chequebook yet; nothing was sent, try again in a few minutes",
+  ],
+});
+function isAntPreWriteRefusal(res) {
+  const known = ANT_PRE_WRITE_REFUSALS[res?.status];
+  return Boolean(known) && res.data?.code === res.status && known.includes(res.data?.message);
+}
 const SWAP_PENDING_MESSAGE =
   "A swap of xDAI for xBZZ your node started may still be on its way, and unchanged balances can still mean it is pending. A purchase or top-up that needs another swap can start once Freedom confirms the first, or 15 minutes after it started.";
 const PENDING_DEPOSIT_MESSAGE =
-  'Your last top-up may still be on its way. Check the chequebook deposit: another top-up is possible once the balance shows it, or after 15 minutes.';
+  'Your last top-up may still be on its way. Check the chequebook deposit: another top-up is possible once Freedom confirms the first, or after 15 minutes.';
 const DEPOSIT_AMBIGUOUS_MESSAGE =
   "Freedom couldn't tell whether the top-up went through. Check the chequebook deposit before you top it up again.";
 const RESIZE_FAILED_AFTER_TOPUP_MESSAGE =
@@ -911,8 +923,13 @@ function createPublishSetupService({
   // For this process: when the bridge let each swap or transfer out (a late
   // answer keeps that time), and which have ended (verified, expired, given
   // back, proved): a late answer never brings one of those back.
+  // Both keyed by the attempt (`attemptKey`: the operation and the hash): a
+  // new operation that sends a transaction with the same hash (an earlier
+  // attempt never sent, re-signed the same) is a new attempt with its own
+  // hold, while a late answer for the earlier one still brings nothing back.
   const admittedAt = new Map();
   const endedHashes = new Set();
+  const attemptKey = (opId, hash) => `${opId ?? 'restored'}:${hash}`;
   // The bridge tells of each swap it lets out, before Ant answers.
   const stopSwapEvents = typeof spendPolicy.subscribeSwaps === 'function' ? spendPolicy.subscribeSwaps((event) => handleSwapEvent(event)) : null;
   let lastPublished = null;
@@ -1128,7 +1145,7 @@ function createPublishSetupService({
   // A swap record ends: gone from the map and the store, and its hash marked
   // ended for this process.
   function endSwapRecord(record) {
-    if (record.swapHash) endedHashes.add(record.swapHash);
+    if (record.swapHash) endedHashes.add(attemptKey(record.opId, record.swapHash));
     if (pendingSwaps.get(record.wallet) === record) pendingSwaps.delete(record.wallet);
     savePendingSwaps();
   }
@@ -1154,20 +1171,25 @@ function createPublishSetupService({
         hash = [...(current.swapHashesSeen ?? [])].at(-1) ?? null;
       }
     }
+    // Every swap this operation let out was given back (refused, or never
+    // sent): none can land, so no hold, hashless or not.
+    if (!hash && (current.releasedHashes?.size ?? 0) > 0) return;
+    const key = hash ? attemptKey(current.id, hash) : null;
     const existing = pendingSwaps.get(wallet);
     // The same swap again (its admission first, then Ant's answer): its
     // original time and evidence stay.
     if (existing && existing.swapHash && existing.swapHash === hash) return;
-    // A late answer for a swap that has ended (verified, expired, given back)
+    // A late answer for a swap that has ended (verified, expired, proved)
     // brings nothing back, and never starts its 15 minutes afresh.
-    if (hash && endedHashes.has(hash)) return;
-    const at = (hash && admittedAt.get(hash)) ?? now();
+    if (key && endedHashes.has(key)) return;
+    const at = (key && admittedAt.get(key)) ?? now();
     if (now() - at > PENDING_DEPOSIT_MS) {
-      if (hash) endedHashes.add(hash);
+      if (key) endedHashes.add(key);
       return;
     }
     pendingSwaps.set(wallet, {
       wallet,
+      opId: current.id ?? null,
       at,
       xdaiWei: current.walletBefore?.xdaiWei ?? null,
       bzzPlur: current.walletBefore?.bzzPlur ?? null,
@@ -1190,22 +1212,27 @@ function createPublishSetupService({
       return;
     }
     if (event.type === 'admitted') {
-      admittedAt.set(event.hash, now());
+      admittedAt.set(attemptKey(event.opId, event.hash), now());
       const current = operation && operation.id === event.opId ? operation : null;
       if (current) (current.swapHashesSeen ||= new Set()).add(event.hash);
       notePendingSwap(
-        current ?? { approval: { wallet }, quote: { swapInputWei: String(event.xdaiWei ?? '') } },
+        current ?? { id: event.opId, approval: { wallet }, quote: { swapInputWei: String(event.xdaiWei ?? '') } },
         event.hash
       );
       emit();
     } else if (event.type === 'released') {
-      // Refused, or nothing sent: no transaction exists, so no receipt will.
-      // The bridge's own record is the evidence.
-      endedHashes.add(event.hash);
-      if (operation?.swapHashesSeen) operation.swapHashesSeen.delete(event.hash);
+      // Refused, or nothing sent: no transaction went out, so its hold goes.
+      // Not marked ended: the same transaction may be sent again by a new
+      // attempt, which gets its own hold. This attempt keeps it as given
+      // back, so its own late answer brings nothing back.
+      if (operation && operation.id === event.opId) {
+        operation.swapHashesSeen?.delete(event.hash);
+        (operation.releasedHashes ||= new Set()).add(event.hash);
+      }
       const record = pendingSwaps.get(wallet);
-      if (record?.swapHash === event.hash) {
-        endSwapRecord(record);
+      if (record?.swapHash === event.hash && (record.opId ?? null) === (event.opId ?? null)) {
+        pendingSwaps.delete(wallet);
+        savePendingSwaps();
         emit();
       }
     }
@@ -1218,14 +1245,30 @@ function createPublishSetupService({
     if (event.type === 'admitted') {
       const current = operation && operation.id === event.opId && operation.kind === 'deposit' ? operation : null;
       if (!current) return;
-      admittedAt.set(event.hash, now());
+      admittedAt.set(attemptKey(event.opId, event.hash), now());
       current.transferHashSeen = event.hash;
-      notePendingDeposit(current, event.hash);
+      // Provisional until Ant answers: no balance settles it yet (another
+      // transfer could explain growth before the send's outcome is known).
+      notePendingDeposit(current, event.hash, { provisional: true });
       emit();
-    } else if (event.type === 'released') {
-      endedHashes.add(event.hash);
-      for (const [key, record] of pendingDeposits) {
+    } else if (event.type === 'uncertain') {
+      // The send's outcome is unknown: no balance can settle it, kept so.
+      for (const record of pendingDeposits.values()) {
         if (record.wallet === wallet && record.transferHash === event.hash) {
+          record.requiredPlur = null;
+          record.proof = 'none';
+          savePendingDeposits();
+        }
+      }
+    } else if (event.type === 'released') {
+      // Not sent: the hold goes, but the hash isn't ended (a new attempt may
+      // send the same transaction).
+      if (operation && operation.id === event.opId) {
+        operation.transferHashSeen = null;
+        (operation.releasedHashes ||= new Set()).add(event.hash);
+      }
+      for (const [key, record] of pendingDeposits) {
+        if (record.wallet === wallet && record.transferHash === event.hash && (record.opId ?? null) === (event.opId ?? null)) {
           pendingDeposits.delete(key);
           savePendingDeposits();
           emit();
@@ -1317,16 +1360,22 @@ function createPublishSetupService({
         }
       }
       for (const record of transfers) {
+        if (record.landed) continue;
         const answer = await look(record.transferHash);
         const key = pendingKey(record.wallet, record.chequebook);
-        // Mined (the deposit landed) or reverted (it never will): either way
-        // it can't land later.
-        if (receiptEnds(answer, { hash: record.transferHash, from: record.wallet, to: BZZ_TOKEN }) && pendingDeposits.get(key) === record) {
-          endedHashes.add(record.transferHash);
+        if (!receiptEnds(answer, { hash: record.transferHash, from: record.wallet, to: BZZ_TOKEN }) || pendingDeposits.get(key) !== record) continue;
+        endedHashes.add(attemptKey(record.opId, record.transferHash));
+        if (answer.receipt.status === '0x0') {
+          // Reverted: it never will land, so a new top-up may go.
           pendingDeposits.delete(key);
           savePendingDeposits();
-          emit();
+        } else {
+          // Mined: the deposit landed. Reads started before may not show it,
+          // so the hold stays until one started after does; the result that
+          // offered Try Again is done.
+          transferLanded(record);
         }
+        emit();
       }
     })().finally(() => {
       swapReceiptCheck = null;
@@ -1365,6 +1414,8 @@ function createPublishSetupService({
       // When the hold ends: a screen open on a quiet node looks again then.
       until: record.at + PENDING_DEPOSIT_MS,
       expired: !isActive(record),
+      // Its verified receipt says it landed; the balance is being read again.
+      landed: record.landed === true,
     };
   }
 
@@ -1383,14 +1434,21 @@ function createPublishSetupService({
   //     to the target), plus any refill of Ant's own that could explain it;
   //   - 'none': another transfer could explain any growth (an uncertain send,
   //     or a refill record that can't be read), so no balance settles it.
-  function notePendingDeposit(current, transferHash = null) {
+  //   - while the send's outcome isn't known yet (the record written at the
+  //     bridge's admission, `provisional`), no balance settles it either.
+  // A record that once had no balance proof never gains one.
+  function notePendingDeposit(current, transferHash = null, { provisional = false } = {}) {
     const wallet = current.approval?.wallet ?? null;
     const chequebook = current.chequebook ?? null;
     if (!isAddress(wallet) || !isAddress(chequebook)) return;
     const hash = transferHash ?? current.transferHashSeen ?? null;
+    // Every transfer this operation let out was given back: nothing can land.
+    if (!hash && (current.releasedHashes?.size ?? 0) > 0) return;
+    const key = hash ? attemptKey(current.id, hash) : null;
     // A late answer for a transfer that has ended brings nothing back.
-    if (hash && endedHashes.has(hash)) return;
+    if (key && endedHashes.has(key)) return;
     const existing = pendingDeposits.get(pendingKey(wallet, chequebook));
+    const sameAttempt = Boolean(hash) && existing?.transferHash === hash && (existing.opId ?? null) === (current.id ?? null);
     const amountPlur = current.params.amountPlur ? BigInt(current.params.amountPlur) : null;
     let refilled;
     let uncertainSend = false;
@@ -1400,24 +1458,62 @@ function createPublishSetupService({
     } catch {
       refilled = null;
     }
-    const proof = current.pendingProof ?? (uncertainSend || refilled === null ? { kind: 'none' } : { kind: 'growth', refilledPlur: refilled });
+    const proof =
+      provisional || (sameAttempt && existing.proof === 'none' && !existing.provisional)
+        ? { kind: 'none' }
+        : current.pendingProof ?? (uncertainSend || refilled === null ? { kind: 'none' } : { kind: 'growth', refilledPlur: refilled });
     const base = amountPlur ?? (current.shortfallBefore > 0n ? current.shortfallBefore : 1n);
     const requiredPlur = proof.kind === 'none' ? null : base + (proof.refilledPlur ?? 0n);
     pendingDeposits.set(pendingKey(wallet, chequebook), {
       wallet,
       chequebook,
+      opId: current.id ?? null,
       amountPlur,
       beforePlur: current.depositBefore ?? null,
       requiredPlur,
       proof: requiredPlur === null ? 'none' : 'growth',
+      provisional,
       // The same transfer (its admission first, then Ant's answer): its
       // first time stays.
-      at: hash && existing?.transferHash === hash ? existing.at : ((hash && admittedAt.get(hash)) ?? now()),
+      at: sameAttempt ? existing.at : ((key && admittedAt.get(key)) ?? now()),
       transferHash: hash,
+      landed: false,
       // Only a read started after this one was recorded can settle it.
-      afterSeq: hash && existing?.transferHash === hash ? existing.afterSeq : accountSeq,
+      afterSeq: sameAttempt ? existing.afterSeq : accountSeq,
     });
     savePendingDeposits();
+  }
+
+  // A top-up's transfer whose verified receipt says it mined: the deposit
+  // landed. Reads started before may still show the old balance, so the hold
+  // stays until a read started after this (settlePendingDeposit), and none
+  // started before counts; the result that offered Try Again is done.
+  function transferLanded(record) {
+    record.landed = true;
+    record.afterSeq = accountSeq;
+    accountFloor = accountSeq;
+    savePendingDeposits();
+    const op = operation;
+    if (op && op.kind === 'deposit' && op.transferHashSeen === record.transferHash && op.phase === 'failed') {
+      op.phase = 'done';
+      op.result = { deposit: true, confirmedLater: true };
+      op.error = null;
+      op.notice = null;
+      op.uncertain = false;
+      op.check = null;
+      recordOutcome(op);
+    }
+    void refresh({ withAccount: true, freshAccount: true });
+  }
+
+  // Ant answered a top-up whose transfer was admitted: its record, written
+  // provisionally at admission, gets the evidence it can (a send that went
+  // out only uncertainly, or a refill, may leave a balance proving nothing).
+  function finalizeTransfer(current) {
+    const hash = current.transferHashSeen;
+    if (!hash) return;
+    const record = pendingDeposits.get(pendingKey(current.approval?.wallet ?? '', current.chequebook ?? ''));
+    if (record?.transferHash === hash && record.provisional) notePendingDeposit(current, hash);
   }
 
   // A read settles a record only if it started after the record, for the
@@ -1428,11 +1524,26 @@ function createPublishSetupService({
     if (typeof data?.chequebook !== 'string' || typeof data.walletAddress !== 'string') return;
     const key = pendingKey(data.walletAddress.toLowerCase(), data.chequebook.toLowerCase());
     const record = pendingDeposits.get(key);
-    if (!record || seq <= record.afterSeq || record.requiredPlur === null) return;
+    if (!record || seq <= record.afterSeq) return;
+    // Its verified receipt said it landed: any read started since includes it.
+    if (record.landed) {
+      pendingDeposits.delete(key);
+      savePendingDeposits();
+      return;
+    }
+    if (record.requiredPlur === null) return;
+    // A refill of Ant's own since the hold could explain growth: no proof.
+    let refilled;
+    try {
+      refilled = typeof spendPolicy.refilledSince === 'function' ? spendPolicy.refilledSince(record.at) : 0n;
+    } catch {
+      refilled = null;
+    }
+    if (refilled !== 0n) return;
     const nowPlur = toBigInt(data.depositPlur);
     if (nowPlur === null || record.beforePlur === null) return;
     if (nowPlur - record.beforePlur >= record.requiredPlur) {
-      if (record.transferHash) endedHashes.add(record.transferHash);
+      if (record.transferHash) endedHashes.add(attemptKey(record.opId, record.transferHash));
       pendingDeposits.delete(key);
       savePendingDeposits();
     }
@@ -2585,8 +2696,11 @@ function createPublishSetupService({
       log.info(
         `[PublishSetup] ${actionLabel(current.kind)} succeeded${batchId ? `: batch ${batchId}` : ''}`
       );
-      // Done: any swap it made was mined before Ant went on.
+      // Done, in Ant's word: any swap it made, and its transfer, are looked
+      // up by their verified receipts; the transfer's record gets its
+      // balance evidence meanwhile.
       verifySwapHold(current);
+      if (current.kind === 'deposit') finalizeTransfer(current);
       if (current.kind === 'buy' && batchId) {
         // Answered: the full write budget goes, and only what is left of its
         // deposit and fees stays, for this node run, while the batch
@@ -2600,6 +2714,10 @@ function createPublishSetupService({
     }
 
     const label = actionLabel(current.kind);
+    // A transfer that was admitted keeps its provisional record (no balance
+    // settles it) until failOperation records what this failure shows.
+    // The node as it was approved (its mode then), not as it may be now.
+    const mode = current.approval?.registryMode ?? node.registryMode;
     // A step after the swap: the swap was mined (antd waits for its receipt);
     // the swap's own step with a receipt of status 0x0: it reverted. Either
     // way it can't land later: its hold goes.
@@ -2718,9 +2836,7 @@ function createPublishSetupService({
     // that doesn't carry that text (a gateway's own, in front of an
     // external node) places nothing: the write may have gone through, so it
     // is ambiguous below, never sent again under the same approval.
-    const antRefusedBeforeWrite =
-      (res.status === 409 && ANT_BUSY.test(res.message || '')) ||
-      (res.status === 503 && ANT_NOT_READY.test(res.message || ''));
+    const antRefusedBeforeWrite = isAntPreWriteRefusal(res);
     if (antRefusedBeforeWrite || isShortOfXdai(res)) {
       spendPolicy.pause(current.id);
       current.executed = false;
@@ -2760,15 +2876,17 @@ function createPublishSetupService({
     const swapSent = (spentHere?.swapXdaiWei ?? 0n) > 0n;
     if (chainFailure === 'failed' && res.status === 502 && !early && !definite) {
       if (SWAP_STEPS.includes(failedAt)) {
-        if (node.registryMode !== 'bundled' || swapSent) chainFailure = 'swap-unclear';
-      } else if (node.registryMode !== 'bundled' || depositSent) {
+        if (mode !== 'bundled' || swapSent) chainFailure = 'swap-unclear';
+      } else if (mode !== 'bundled' || depositSent) {
         chainFailure = 'unmined';
         current.ambiguousAnswer = true;
       }
     }
-    // A 409 or 503 that isn't Ant's refusal (above), after the write went
-    // out: unknown, like a lost answer.
-    if (chainFailure === 'failed' && (res.status === 409 || res.status === 503)) {
+    // A 409, or a server error (500, 503 and the like), that isn't Ant's
+    // refusal (above), after the write went out: unknown, like a lost
+    // answer. A gateway in front of an external node answers these when it
+    // loses Ant's reply. (501 is Ant's "can't fund storage": definite.)
+    if (chainFailure === 'failed' && (res.status === 409 || (res.status >= 500 && res.status !== 501 && res.status !== 502))) {
       chainFailure = 'unmined';
       current.ambiguousAnswer = true;
     }
@@ -2793,7 +2911,7 @@ function createPublishSetupService({
     // can't be counted, so a retry could swap again under the same cap.
     if (
       chainFailure === 'retry' &&
-      node.registryMode !== 'bundled' &&
+      mode !== 'bundled' &&
       (/(?:^|: )authorise payment: /.test(res.message) || /^deposit into chequebook: /.test(res.message))
     ) {
       log.warn(`[PublishSetup] ${label}: lost Gnosis Chain after a possible swap on an external node: ${res.message}`);
@@ -2847,7 +2965,7 @@ function createPublishSetupService({
       // The bridge's evidence as it stands now, not as it was before the list
       // was read (a swap admitted meanwhile counts).
       const swapLetOut = swapSent || (spendPolicy.spent?.(current.id)?.swapXdaiWei ?? 0n) > 0n;
-      if (stepUnknown && (swapLetOut || (node.registryMode !== 'bundled' && swapCap > 0n))) notePendingSwap(current);
+      if (stepUnknown && (swapLetOut || (mode !== 'bundled' && swapCap > 0n))) notePendingSwap(current);
       if (before) {
         const listed = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
         if (operation !== current) return;
@@ -2865,7 +2983,7 @@ function createPublishSetupService({
         // On an external node nothing links a batch to this payment but its
         // plan, which another purchase can share: no batch counts as this one.
         const spentNow = spendPolicy.spent?.(current.id) ?? null;
-        const paidHere = node.registryMode === 'bundled' && (spentNow === null || (spentNow.storagePlur ?? 0n) > 0n);
+        const paidHere = mode === 'bundled' && (spentNow === null || (spentNow.storagePlur ?? 0n) > 0n);
         if (added && paidHere) {
           toSettlement(current);
           confirmBatch(current, normalizeBatchId(added.batchID));

@@ -350,3 +350,29 @@ test("reopening after amount support was known still waits for this opening's an
   await opening;
   expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(false);
 });
+
+test('a top-up whose verified receipt says it landed: no Top Up while the balance is read again (round 19)', async () => {
+  const screen = await load({ depositAmount: true });
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](
+    state({
+      pendingDeposit: {
+        amountPlur: '1000000000000000',
+        since: READ_AT,
+        until: Date.now() + 60_000,
+        expired: false,
+        landed: true,
+      },
+    })
+  );
+  await opening;
+  expect(screen.balance()).toBe('0 xBZZ');
+  expect(screen.text()).toBe(
+    'Your top-up of 0.1 xBZZ landed. Freedom is reading the balance again before it offers another.'
+  );
+  expect(screen.topUpOffered()).toBe(false);
+  // The read that shows it: the record goes, the balance is current.
+  screen.push(state({ account: account({ chequebook: book('0.1', false) }) }));
+  expect(screen.balance()).toBe('0.1 xBZZ');
+  expect(screen.text()).not.toMatch(/landed/);
+});

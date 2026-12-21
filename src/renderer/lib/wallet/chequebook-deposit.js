@@ -302,10 +302,14 @@ function holdBackText({ account, stale, failedNow, pending, swapPending }) {
   if (swapPending && !pending) {
     return `${unread}A swap of xDAI for xBZZ your node started may still be on its way, and unchanged balances can still mean it is pending. Check the node wallet's balances on the Nodes card before you top up again.`;
   }
+  if (pending?.landed) {
+    const amount = pending.amountPlur ? ` of ${formatXbzz(pending.amountPlur)} xBZZ` : '';
+    return `Your top-up${amount} landed. Freedom is reading the balance again before it offers another.`;
+  }
   if (pending) {
     const amount = pending.amountPlur ? ` of ${formatXbzz(pending.amountPlur)} xBZZ` : '';
     const shown = account ? `, so the balance shown${at ? ` (read at ${at})` : ''} may not include it yet` : '';
-    return `${unread}Your last top-up${amount} may still be on its way${shown}. Top Up comes back once the balance shows it, or after 15 minutes if it never arrives.`;
+    return `${unread}Your last top-up${amount} may still be on its way${shown}. Top Up comes back once Freedom confirms it, or after 15 minutes if it never arrives.`;
   }
   if (!account) return `${unread}This screen updates when the node answers again.`;
   return `${unread}The balance shown${at ? ` is from ${at} and` : ''} may be out of date. This screen updates when the node answers again.`;

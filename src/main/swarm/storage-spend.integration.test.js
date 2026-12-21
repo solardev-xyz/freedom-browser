@@ -225,12 +225,14 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   // Freedom's service; a restart of Freedom makes another over the same stores.
   // The fake chain's receipts, verified: a broadcast it took is mined (a
   // swap only when swaps aren't held pending); anything else has none yet.
+  // A receipt status the test sets (a transfer that reverted on chain).
+  const receiptStatus = new Map();
   const getSwapReceipt = async (hash) => {
     const tx = broadcasts.find((sent) => sent.hash === hash);
     const isSwap = tx && tx.data.startsWith(helper.getFunction('swapXdaiForBzz').selector);
     const isTransfer = tx && tx.data.startsWith(erc20.getFunction('transfer').selector);
     if (!tx || (isSwap && swapsPending) || (isTransfer && transfersPending)) return { receipt: null, verified: false };
-    return { receipt: { transactionHash: tx.hash, blockNumber: '0x1', status: '0x1', from: tx.from, to: tx.to }, verified: true };
+    return { receipt: { transactionHash: tx.hash, blockNumber: '0x1', status: receiptStatus.get(hash) ?? '0x1', from: tx.from, to: tx.to }, verified: true };
   };
   const makeService = () => createPublishSetupService({
     pendingSwapStore,
@@ -269,6 +271,8 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   };
   return {
     wallet, policy, bridge, router, broadcasts, ant, asks, send, steps, done, setStatus, restartFreedom, pendingSwapStore, pendingStore,
+    // The last broadcast reverted on chain: its receipt says 0x0.
+    revertLast: () => receiptStatus.set(broadcasts.at(-1).hash, '0x0'),
     get service() {
       return service;
     },
@@ -381,6 +385,35 @@ test('a transfer the chain rejects is not counted, and the top-up is never repor
   }
 });
 
+test("a transfer whose broadcast is uncertain is held even when the book then grows by the amount from elsewhere, across a restart (round 19)", async () => {
+  const w = await world({ uncertainTransfers: true, transfersPending: true });
+  try {
+    w.setWalletBzz(DEPOSIT * 10n);
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+      const reply = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(args.amountPlur)]));
+      // Another transfer credits the book by the same amount meanwhile.
+      w.setDeposit(BigInt(args.amountPlur));
+      return fail(502, `deposit into chequebook: deposit transfer: ${reply.error.message}`);
+    });
+    w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'none', transferHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) })]);
+    expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+    const asked = w.asks.length;
+    expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: false });
+    expect(w.asks).toHaveLength(asked);
+    // Freedom starts again: still held.
+    w.restartFreedom();
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+    expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: false });
+  } finally {
+    await w.done();
+  }
+});
+
 test('a transfer whose broadcast is uncertain stays counted, and the top-up is reported unconfirmed, not added', async () => {
   const w = await world({ uncertainTransfers: true });
   try {
@@ -409,6 +442,7 @@ test('an equal 0.001 xBZZ refill admitted under the weekly limit before the top-
       const own = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(amountPlur)]));
       expect(own.error).toBeUndefined();
       // ...the refill lands, the manual transfer reverts on chain.
+      w.revertLast();
       return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
     });
     const refill = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
@@ -670,6 +704,7 @@ describe('round 7 on #1565', () => {
     try {
       r.ant.topUpSettlementDeposit.mockImplementationOnce(async ({ amountPlur }) => {
         await r.send(CONTRACTS.BZZ, transfer(BigInt(amountPlur)));
+        r.revertLast();
         // The book grows anyway (something else landed), but the transfer itself reverted.
         r.setDeposit(BigInt(amountPlur) * 2n);
         return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
@@ -888,8 +923,10 @@ describe('round 8 on #1565', () => {
     try {
       w.setWalletBzz(DEPOSIT * 10n);
       let atBefore = null;
+      let transferHash = null;
       w.ant.topUpSettlementDeposit.mockImplementationOnce(async ({ amountPlur }) => {
         await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(amountPlur)]));
+        transferHash = w.broadcasts.at(-1).hash;
         atBefore = w.pendingStore.load()[0]?.at ?? null;
         if (how === 'stop') w.setStatus('stopped');
         else w.restartFreedom();
@@ -899,7 +936,7 @@ describe('round 8 on #1565', () => {
       await until(() => atBefore !== null);
       await new Promise((resolve) => setTimeout(resolve, 50));
       if (how === 'stop') w.setStatus('running');
-      expect(w.pendingStore.load()).toEqual([expect.objectContaining({ chequebook: CHEQUEBOOK.toLowerCase(), amountPlur: '100000000000000', at: atBefore, transferHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) })]);
+      expect(w.pendingStore.load()).toEqual([expect.objectContaining({ chequebook: CHEQUEBOOK.toLowerCase(), amountPlur: '100000000000000', at: atBefore, transferHash })]);
       // A fresh read, the book unchanged: the same chequebook is held, unasked.
       await w.service.refresh({ withAccount: true, freshAccount: true });
       expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
