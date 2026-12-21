@@ -985,6 +985,38 @@ describe("a Safe's held deployment on the core's Safe backend (SAFE-3's PR 7)", 
     }
   });
 
+  // Codex's ninth look at #1566: a held deployment's resend, once a second
+  // record claims its Safe's index: refused, nothing sent (its resend would
+  // be marked deployed at the first record).
+  test('a deployment whose Safe two records claim: its resend is refused, nothing sent', async () => {
+    mockSafeRecord = { index: 9, address: SAFE_ADDRESS, type: 'safe' };
+    try {
+      const running = start();
+      require('./intent-ipc').registerIntentIpc({ windows: () => [] });
+      const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
+      await uncertainDeployment(running);
+      const [intent] = (await handlers['wallet:intents-list']({})).intents;
+      const minted = await handlers['wallet:confirm-signing']({}, 'intent-resend', null, {
+        intentId: intent.intentId,
+        chainId: intent.chainId,
+        sender: intent.sender,
+        nonce: intent.nonce,
+        hash: intent.hash,
+      });
+      expect(minted.success).toBe(true);
+      mockAddressRows = [{ index: 9, name: 'Another', type: 'mnemonic', address: '0x' + '0e'.repeat(20) }];
+      const sent = mockBroadcast.mock.calls.length;
+      await expect(handlers['wallet:intent-resend']({}, intent.intentId, { confirmation: minted.token })).resolves.toMatchObject({
+        success: false,
+        code: 'ACCOUNT_UNKNOWN',
+      });
+      expect(mockBroadcast).toHaveBeenCalledTimes(sent);
+    } finally {
+      mockSafeRecord = null;
+      mockAddressRows = [];
+    }
+  });
+
   test('a deployment key for no Safe in the wallet names none', async () => {
     mockSafeRecord = null;
     {

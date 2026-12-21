@@ -434,10 +434,34 @@ async function replacementSignerOf(view) {
   }
 }
 
+/**
+ * Refuses a held deployment whose Safe two records claim, as the core reads
+ * them: its resend would be marked deployed at the first of them (Codex's
+ * ninth look at #1566). A Safe since removed isn't one: its bytes still go.
+ */
+async function refuseAmbiguousDeployment(view) {
+  const match = SAFE_DEPLOY_KEY.exec(view.context?.key ?? '');
+  if (!match) return;
+  let accounts;
+  try {
+    ({ accounts } = await require('./account-resolve').resolveAll());
+  } catch (err) {
+    if (!require('./account-resolve').isAccountRefusal(err)) throw err;
+    throw codedError(ACCOUNTS_UNREADABLE, 'ACCOUNT_UNKNOWN');
+  }
+  const named = new Set(
+    accounts.filter((account) => String(account?.recorded_address ?? '').toLowerCase() === match[2]).map((account) => account.index)
+  );
+  if (accounts.some((account) => named.has(account?.index) && account.duplicate === true)) {
+    throw codedError(SAFE_AMBIGUOUS, 'ACCOUNT_UNKNOWN');
+  }
+}
+
 async function resendHeldIntent(intentId, authorization) {
   const store = getIntentStore();
   await store.ready;
   const view = await heldView(store, intentId);
+  await refuseAmbiguousDeployment(view);
   // A Safe's execution: its Safe's step, through the broadcast.
   const endSafeStep = await takeSafeStep(view);
   try {

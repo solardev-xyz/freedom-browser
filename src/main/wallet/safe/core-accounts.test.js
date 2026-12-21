@@ -1036,13 +1036,13 @@ describe("the Safe's index two records name (safe-accounts.js)", () => {
     delete mockRecords.twin;
   });
 
+  const held = () => journal.push({ key: INTENT_KEY, raw: '0x02', hash: '0x' + 'cd'.repeat(32), intentId: 'intent-held', nonce: 7, context: {} });
   test.each([
     ['an activation', {}, () => {}],
-    [
-      "a held activation's speed-up",
-      { speedUp: true },
-      () => journal.push({ key: INTENT_KEY, raw: '0x02', hash: '0x' + 'cd'.repeat(32), intentId: 'intent-held', nonce: 7, context: {} }),
-    ],
+    ["a held activation's speed-up", { speedUp: true }, held],
+    // Codex's ninth look at #1566 (Round 8's #14): a deployment journaled
+    // before, which an activation sends again on its resend prompt.
+    ["a held activation's resend", {}, held],
   ])('%s: no deploy, no prompt, no send', async (_label, options, before) => {
     before();
     answers['safe.deploy'] = SEND;
@@ -1057,6 +1057,31 @@ describe("the Safe's index two records name (safe-accounts.js)", () => {
     expect(core.sent('sign.transaction')).toEqual([]);
     expect(mockSignAndRecord).not.toHaveBeenCalled();
     expect(mockReplaceWithAndRecord).not.toHaveBeenCalled();
+    expect(mockResendWithApproval).not.toHaveBeenCalled();
+    expect(mockResendAndRecord).not.toHaveBeenCalled();
+    expect(mockBroadcast).not.toHaveBeenCalled();
+  });
+
+  // Codex's ninth look at #1566: while the fee's prompt waits, another
+  // window's activation commits its deployment and a second record takes
+  // the Safe's index. The next fee asked finds that deployment held: its
+  // resend is asked only once the Safe's index is checked again.
+  test("named twice while the fee's prompt waited, a deployment journaled meanwhile: no resend asked, nothing sent", async () => {
+    answers['safe.deploy'] = { fee_check: VERDICT };
+    whilePrompted.run = async () => {
+      const { raw, hash } = signAsCore({ key: { index: 0 }, tx: { ...DEPLOY_TX, nonce: 7 } });
+      journal.push({ key: INTENT_KEY, raw, hash, intentId: 'intent-other', nonce: 7, context: { kind: 'safe-deploy' } });
+      mockRecords.twin = twin;
+    };
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^Two accounts in your wallet have this Safe's number/),
+    });
+    expect(prompts.map((prompt) => prompt.kind)).toEqual(['wallet.safe_activate']);
+    expect(events).toEqual(['safe.deploy', 'prompt', 'safe.deploy']);
+    expect(mockResendWithApproval).not.toHaveBeenCalled();
+    expect(mockResendAndRecord).not.toHaveBeenCalled();
+    expect(core.sent('sign.transaction')).toEqual([]);
     expect(mockBroadcast).not.toHaveBeenCalled();
   });
 

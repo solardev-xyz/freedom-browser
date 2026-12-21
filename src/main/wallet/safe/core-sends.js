@@ -580,20 +580,23 @@ const SITE_PAYLOAD_KEYS = Object.freeze(['safe', 'chain_id', 'safe_tx', 'safe_tx
  *   deletion waits;
  * - the Safe and each owner its record lists one account the core reads
  *   (safe-accounts.js; Codex's eighth look at #1566), or ACCOUNT_UNKNOWN;
+ * - the page's own checks again, after that lookup's wait (`siteHolds`,
+ *   page-core-sends.js: its name, its grant for the Safe and its document;
+ *   Codex's ninth look at #1566), or nothing is proposed;
  * - `safe.propose` under `page`, presenting `{ token, handle }` and naming
  *   `safe_tx_hash` (only to a core that took `safe3`): the core spends the
  *   token for that SafeTx, reads the Safe again, signs with the vault
  *   owners while the vault is unlocked and writes the entry with its
  *   proposal mark and `display`, the board's text for the site.
  * Refused, the token burnt and nothing proposed, for another Safe or
- * chain, a payload of another shape, no page or handle, and a SafeTx that
- * doesn't hash to its hash. A failed propose drops the record; the token
- * is burnt however it ends. Resolves the board's state.
+ * chain, a payload of another shape, no page, handle or `siteHolds`, and a
+ * SafeTx that doesn't hash to its hash. A failed propose drops the record;
+ * the token is burnt however it ends. Resolves the board's state.
  *
  * @param {{ safeIndex: number, payload: object, token: string, handle: string,
- *   page: object, display?: object }} options
+ *   page: object, display?: object, siteHolds: () => Promise<boolean> }} options
  */
-async function proposeForSite({ safeIndex, payload, token, handle, page, display }) {
+async function proposeForSite({ safeIndex, payload, token, handle, page, display, siteHolds }) {
   const burn = () => {
     if (typeof token === 'string' && token) signing().discardConfirmation(token);
   };
@@ -602,7 +605,9 @@ async function proposeForSite({ safeIndex, payload, token, handle, page, display
     return notConfirmed(reason);
   };
   if (typeof token !== 'string' || !token) throw refuse('no confirmation token');
-  if (typeof handle !== 'string' || !handle || !isObject(page)) throw refuse("the site's request is not this one");
+  if (typeof handle !== 'string' || !handle || !isObject(page) || typeof siteHolds !== 'function') {
+    throw refuse("the site's request is not this one");
+  }
   let record;
   try {
     record = safeRecord(safeIndex);
@@ -641,6 +646,9 @@ async function proposeForSite({ safeIndex, payload, token, handle, page, display
     // Before the core signs with the vault owners and saves the entry: the
     // Safe and its owners each one account (Codex's eighth look at #1566).
     await safeAccounts.checkRecord(safeIndex);
+    // That lookup waited on the core: the page's name, its grant and its
+    // document checked again, as before it (Codex's ninth look at #1566).
+    if ((await siteHolds()) !== true) throw notConfirmed('the site no longer holds this request');
     const answer = await vault().safe.propose(
       { safe: safeIndex, safe_tx_hash: safeTxHash, authorization: { token, handle }, display },
       page

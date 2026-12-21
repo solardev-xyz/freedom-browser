@@ -64,11 +64,19 @@ jest.mock('../../identity-manager', () => ({
 // answers `accounts.resolve` over these records (freedom-browser #1566). The
 // vault's key at the executor's index is the one the scripted core signs
 // with (EXECUTOR, below): the vault signer checks its signatures against it.
+// `mockLookup.during`, while set, runs once as the core reads the records.
+const mockLookup = { during: null };
 jest.mock('../account-resolve', () => {
   const core = require('../../../../test/helpers/accounts-resolve-core');
   const { Wallet } = require('ethers');
   const executor = new Wallet('0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80').address;
-  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), {
+  const records = () => {
+    const during = mockLookup.during;
+    mockLookup.during = null;
+    during?.();
+    return core.metaOf(Object.values(mockRecords));
+  };
+  return core.accountResolveFor(records, {
     unlocked: true,
     derive: (index, path) => (index === 0 ? executor : core.derivedAddress(index, path)),
   });
@@ -563,6 +571,29 @@ describe('refused: nothing proposed or recorded, the token burnt', () => {
     } finally {
       delete mockRecords.another;
     }
+    await arrived();
+    expect(fake.sent('safe.propose')).toEqual([]);
+    expect(records.recordFor(5)).toBeNull();
+    expect(coreSends.cachedState(5)).toBeNull();
+    expect(new Set(fake.sent('approval.discard').map((m) => m.params.token))).toEqual(new Set([TOKEN]));
+    safeApprovals.reserveSend(5).release();
+  });
+
+  // Codex's ninth look at #1566: main's lookup of the Safe's accounts, right
+  // before safe.propose, waits on the core after the page's checks. The
+  // page's name, its grant or its key lost meanwhile proposes nothing.
+  test.each([
+    ['its name', (state) => (state.nameHolds = false), { code: 4100, message: 'This page has no address to connect from yet' }],
+    ['its grant', (state) => (state.grant = null), { code: 4100, message: 'Not connected. Call eth_requestAccounts first.' }],
+    ["its document's key", (state) => (state.holdsKey = false), { code: 4100, message: 'This page has no address to connect from yet' }],
+  ])("the page's %s lost during the lookup of the Safe's accounts: no propose, no record, no board, the token burnt", async (_label, lose, refusal) => {
+    await setup();
+    const { context, sends, prompts, state } = pageRequest();
+    mockLookup.during = () => lose(state);
+    expect(await sends.device(context, DEVICE, PAGE)).toEqual({ error: refusal });
+    // The lookup ran, between the page's two checks.
+    expect(mockLookup.during).toBeNull();
+    expect(prompts).toEqual([]);
     await arrived();
     expect(fake.sent('safe.propose')).toEqual([]);
     expect(records.recordFor(5)).toBeNull();

@@ -63,8 +63,9 @@
  *   activation, its speed-up or a held deployment's resend goes on only
  *   while that index is one record, a Safe's at the address main's record
  *   holds, as the core reads it: checked before anything is asked or
- *   deployed, and again right before the executor signs. Otherwise
- *   ACCOUNT_UNKNOWN, nothing asked, deployed or sent.
+ *   deployed, again right before the executor signs, and again right
+ *   before a held deployment's resend is asked (Codex's ninth look at
+ *   #1566). Otherwise ACCOUNT_UNKNOWN, nothing asked, deployed or sent.
  *
  * Main never mints `executor-send` here (the plan's point 2): the token is
  * the core's, from `safe.deploy`, used only on the panel's approval. A refusal of the core's keeps its code
@@ -270,12 +271,26 @@ async function askActivation({ approvals, sender, record, executor, verdict = nu
 }
 
 /**
+ * The Safe's own index one record, a Safe's at the address main's record
+ * holds, as the core reads it now (safe-accounts.js; Codex's eighth look at
+ * #1566), or ACCOUNT_UNKNOWN: the core deploys, and marks deployed, the
+ * first record at the index.
+ */
+function safeHolds(record) {
+  return safeAccounts.check(record.index, { address: record.address });
+}
+
+/**
  * A deployment journaled before, sent again as it was, on the approval of
  * the same `intent-resend` prompt the held-payments list asks
  * (intent-ipc.js `resendWithApproval`): no signature and no token, only
- * the user's word that it goes again.
+ * the user's word that it goes again. Asked only while the Safe's index is
+ * one record (`safeHolds`), read again here: a deployment found held after
+ * a fee's prompt, or under the key's lock, comes after a wait (Codex's
+ * ninth look at #1566).
  */
 async function resendHeld(record, held, sender) {
+  await safeHolds(record);
   const { resendWithApproval } = require('../intent-ipc');
   const sent = await resendWithApproval(held.intentId, { sender });
   return finishDeployment(record, sent.hash);
@@ -315,8 +330,7 @@ async function activateHeld(index, record, { sender = null, speedUp = false } = 
   // The Safe's own index one record, a Safe's at its address, as the core
   // reads it (Codex's eighth look at #1566): before anything is asked or
   // deployed, and again once the panel's wait is over.
-  const safeHolds = () => safeAccounts.check(index, { address: record.address });
-  await safeHolds();
+  await safeHolds(record);
   const intentKey = deployIntentKey(DEPLOY_CHAIN_ID, record.address);
   const transactions = require('../transaction-service');
   // The deployment to speed up: the one journaled under its key, read
@@ -371,7 +385,7 @@ async function activateHeld(index, record, { sender = null, speedUp = false } = 
   }
   // Right before the executor signs, after the panel's wait.
   try {
-    await safeHolds();
+    await safeHolds(record);
   } catch (err) {
     burn(send.token);
     throw err;

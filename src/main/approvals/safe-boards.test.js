@@ -1317,6 +1317,34 @@ describe("a board's accounts, as the identity core reads them", () => {
     await env.panel.decide(false);
     expect(await run).toEqual({ outcome: 'parked' });
   });
+
+  // Codex's ninth look at #1566: after the fee's approval, a second record
+  // at the Safe's index (the right one first) and `safe.pending` failing
+  // once. The SafeTx last read is still the board's, but its accounts are
+  // checked only on a state read again: the board ends with the read's
+  // error, and nothing executes a second time.
+  test.each(Object.keys(KINDS))("%s: the executor's fee confirmed, then the board's state unreadable while the Safe came to be named twice: the board refuses, nothing executed again", async (board) => {
+    const env = setup();
+    env.state.signed = new Set([0, 5]);
+    const offer = { executorIndex: 0, chainId: 100, to: SAFE, value: '0', data: '0x', gasLimit: '90000', gasPrice: '1' };
+    env.state.executeFails.push(Object.assign(coded('needs confirmation', 'FEE_CHECK_NEEDS_CONFIRMATION'), { offer }));
+    env.state.feeHold = deferred();
+    const run = settled(BOARDS[board](env));
+    await flush();
+    expect(env.fees).toHaveLength(1);
+    env.state.records.push({ index: SAFE_INDEX, name: 'Other Safe', address: TO, type: 'safe' });
+    let reads = 0;
+    env.sends.refresh = jest.fn(async () => {
+      reads += 1;
+      if (reads === 1) throw new Error('the core is busy');
+    });
+    env.state.feeHold.resolve();
+    expect(await run).toEqual({ error: expect.objectContaining({ message: 'the core is busy' }) });
+    expect(env.sends.refresh).toHaveBeenCalledTimes(1);
+    expect(env.sends.execute).toHaveBeenCalledTimes(1);
+    expect(env.state.executed).toEqual([{ safeTxHash: HASH_A }]);
+    expect(env.panel.shown).toEqual([]);
+  });
 });
 
 // Codex round 1 on #1214, finding 2: the wallet's board lives as long as its

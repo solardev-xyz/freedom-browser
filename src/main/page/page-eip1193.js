@@ -91,7 +91,11 @@
  *         SafeTx the core built before the prompt and its hash, checked
  *         here (its hash recomputed for the Safe shown) and shown by its
  *         nonce; its approve's `{ device }` must be design 0016's
- *         `safe-send` for exactly that SafeTx.
+ *         `safe-send` for exactly that SafeTx. It opens only while the
+ *         Safe and the owners main's record lists are each one account the
+ *         core reads (safe-accounts.js; Codex's ninth look at #1566):
+ *         otherwise the page gets main's refusal and the core a closed
+ *         prompt.
  *       - `vault.unlock` with reason "send" (APB-4c): a rule's send while
  *         the vault is locked, as for a signature.
  *     In a tab the Agent holds (APB-5, design 0012 "The Agent's answer"),
@@ -312,6 +316,9 @@ function defaultDependencies() {
     agentPrompt: async (guestId, prompt, options) =>
       (agentPromptRoute ? agentPromptRoute(guestId, prompt, options) : { handled: false }),
     chainServingGeneration: () => require('../core/chain').chainServingGeneration(),
+    // A Safe and the owners main's record lists, each one account the core
+    // reads (safe-accounts.js), or ACCOUNT_UNKNOWN.
+    checkSafeAccounts: (safeIndex) => require('../wallet/safe/safe-accounts').checkRecord(safeIndex),
   };
 }
 
@@ -546,6 +553,7 @@ function createEip1193Relay(deps = {}) {
     custodyUndecided,
     chainServingGeneration,
     coreRequests,
+    checkSafeAccounts,
   } = { ...defaultDependencies(), ...deps };
 
   // The requests main sent the core, while they run: shared with window.swarm
@@ -1398,6 +1406,25 @@ function createEip1193Relay(deps = {}) {
     throw invalid();
   }
 
+  /**
+   * A Safe's send prompt opens only while the Safe and the owners main's
+   * record lists are each one account the core reads (safe-accounts.js):
+   * the core proposes and signs by the first record at each index, and
+   * main's own check before `safe.propose` (core-sends.js) comes only after
+   * the user approved (Codex's ninth look at #1566). Otherwise the page
+   * gets the refusal, the core a closed prompt, and nothing is shown,
+   * minted or proposed. Null for a Safe whose accounts hold.
+   */
+  async function safeRefusal(entry, prompt, safeIndex) {
+    try {
+      await checkSafeAccounts(safeIndex);
+      return null;
+    } catch (err) {
+      entry.override = failure(err).error;
+      return { prompt, closed: 'cancelled' };
+    }
+  }
+
   async function approvalRequest(params, { signal, generation } = {}) {
     const entry = runningFor(params, generation, PROMPT_KEYS);
     const { prompt } = params;
@@ -1413,6 +1440,13 @@ function createEip1193Relay(deps = {}) {
     const onAbort = () => context.cancelPrompt(prompt);
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
+      // A Safe's send: its accounts checked before either prompt, the
+      // user's or the Agent's sheet.
+      if (params.kind === 'eth.send' && shown.safe) {
+        const refused = await safeRefusal(entry, prompt, shown.view.account.index);
+        if (refused) return refused;
+        if (signal?.aborted) return { prompt, closed: 'cancelled' };
+      }
       return await ask();
     } finally {
       signal?.removeEventListener('abort', onAbort);

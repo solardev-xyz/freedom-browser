@@ -81,7 +81,10 @@
  * (ACCOUNT_UNKNOWN). A send's offers only the discard, shown as a changed
  * Safe's board is (Codex's eighth look at #1566): its entry can still be
  * discarded, and nothing else is signed or executed for it. Accounts the
- * core can't read now refuse either board.
+ * core can't read now refuse either board, and so does a send's state that
+ * can't be read again right before its execution (Codex's ninth look at
+ * #1566): an execution is checked on the state it reads then, never on one
+ * read before.
  */
 
 const { withHashOnlyTarget } = require('../wallet/ledger/hash-only-warning');
@@ -466,11 +469,15 @@ function createSafeBoards({
       release = () => {};
       done();
     };
-    const readState = async () => {
+    // The board's state, read again: null when none (or another SafeTx) is
+    // pending, or when the read fails. `strict`, a read that fails throws
+    // instead: an execution never goes on from the state last read.
+    const readState = async ({ strict = false } = {}) => {
       try {
         if (board !== 'message' && sends.refresh) await sends.refresh(safeIndex);
         return (await api.state()) || null;
-      } catch {
+      } catch (err) {
+        if (strict) throw err;
         return null;
       }
     };
@@ -553,9 +560,15 @@ function createSafeBoards({
     async function execute() {
       releasePrevious();
       // Its executor and owners still each one account, as the core reads
-      // them: otherwise the board shows again, offering only its discard.
-      const current = await readState();
-      if (current && (await accountsFor(current)) === null) return null;
+      // them, on its state read again now: otherwise the board shows again,
+      // offering only its discard. A read that fails ends the board with
+      // its error, and none pending ends it: the check is never skipped
+      // (Codex's ninth look at #1566: a failed `safe.pending` read after the
+      // fee's approval executed the SafeTx last read, its accounts
+      // unchecked).
+      const current = await readState({ strict: true });
+      if (!current) return { outcome: 'gone' };
+      if ((await accountsFor(current)) === null) return null;
       // The board's SafeTx, named in the same run as its execution.
       const end = ended();
       if (end) return end;
