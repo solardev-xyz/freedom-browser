@@ -149,17 +149,17 @@ function resetPoisonedRuntime(runtime, err) {
 // `v3.2.5` tag; `c4w.wasm` links the prover). Its prover asks the package's
 // built-in public beacon API and RPC hosts, which the user never configured,
 // for the read's account and block data, and the proving runs in Colibri's
-// worker. The answer is still
-// verified; what changes is who learns what the user reads, and where the work
-// runs.
+// worker. The answer is still verified; what changes is who learns what the
+// user reads, and where the work runs.
 //
 // The package has no setting for this: 3.2.5's C core has one
 // (`VERIFY_FLAG_NO_LOCAL_FALLBACK`), but its JS `Colibri` config can't set it.
 // Both prover modes that ask a remote prover (`remote`, `proxy`) fall back,
-// and the other modes prove locally from the start. Refusing whole server types on the fetch side would break honest
-// reads: the verifier's own requests use the same types (the light-client sync
-// on `beacon_api`, a contract call's code and storage reads on `eth_rpc`), and
-// a local prover's request can look like one of those.
+// and the other modes prove locally from the start. Refusing whole server
+// types on the fetch side would break honest reads: the verifier's own
+// requests use the same types (the light-client sync on `beacon_api`, a
+// contract call's code and storage reads on `eth_rpc`), and a local prover's
+// request can look like one of those.
 //
 // So the stop sits on the one transition into the fallback. A context that
 // starts with a remote proof (a proofable method in a remote mode, as the C
@@ -303,12 +303,13 @@ upstreamRuntime.setRuntimeProvider(provideRuntime);
 // (major << 16 | minor << 8 | patch): the installed build's own
 // `_c4w_get_current_version_number()` returns 197125 for 3.2.5 (verified
 // 2026-12-22 by calling that export on the shipped `c4w.wasm`; 3.2.4 gave
-// 197124, 3.0.3 196611), which is what the encoding below produces. A version outside that shape — a pre-release
-// tag, a part >= 256, a 2- or 4-part version — has no representation here, and
-// guessing one would hand the prover a wrong but plausible integer that passes
-// the worker's `Number.isSafeInteger` guard. Refuse instead: `null` fails that
-// guard closed (`CHECKPOINT_INCOMPATIBLE`), so such a bump has to re-derive the
-// encoding from the WASM export above rather than silently misroute proofs.
+// 197124, 3.0.3 196611), which is what the encoding below produces. A version
+// outside that shape — a pre-release tag, a part >= 256, a 2- or 4-part version
+// — has no representation here, and guessing one would hand the prover a wrong
+// but plausible integer that passes the worker's `Number.isSafeInteger` guard.
+// Refuse instead: `null` fails that guard closed (`CHECKPOINT_INCOMPATIBLE`),
+// so such a bump has to re-derive the encoding from the WASM export above
+// rather than silently misroute proofs.
 const versionParts = /^(\d+)\.(\d+)\.(\d+)$/
   .exec(require('@corpus-core/colibri-stateless/package.json').version)
   ?.slice(1)

@@ -300,9 +300,9 @@ Verifier changes (re-read in the upstream source between `v3.2.4` and
 
 - The ZK sync guest is rotated and bound to its own program identity
   (corpus-core/colibri-stateless#405, #485, #486). 3.2.5 pins the new
-  program: a proof from the old guest fails with `unregistered zk program
-  hash!`. That is why the hosted provers send ZK sync data only to 3.2.5
-  clients (see the 3.2.4 section).
+  program: a proof from the old guest fails with
+  `unregistered zk program hash!`. That is why the hosted provers send ZK sync
+  data only to 3.2.5 clients (see the 3.2.4 section).
 - #404 checks the weak subjectivity period before it stores a sync committee,
   and now verifies a bootstrap's committee branch. #478 rejects duplicate or
   skipped light-client update periods and accepts ZK sync data only with a
