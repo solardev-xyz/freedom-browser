@@ -14,7 +14,9 @@ authority's actual HTTP response body/status, and the resulting authenticated
 checkpoint. The manifest records Colibri's version, the outgoing proof request,
 capture time and proof SHA256. No user profile, credential, wallet or private
 address is involved. The original v2 captures remain historical evidence and
-are also used as rejection controls.
+are also used as rejection controls. Since 3.2.5 these 3.0.0 captures are
+rejection controls too, and the positive replays use `captures-3.2.5/` (see
+the 3.2.5 section).
 
 `checkpoint-verifier-worker.test.js` restores the capture clock and runs the
 real pinned WASM in a fresh process. It verifies both fixtures and rejects
@@ -273,6 +275,88 @@ Checks:
   four runs; the other runs failed one to three quorum-labelled lookups as
   `unverified`. Two runs on 3.0.3 failed the same way. Names never reach
   Colibri (#1076), so this is public-RPC quorum flakiness, not the verifier.
+- Linux x64, Node 24.24.0. The native path (`C4_DISABLE_NATIVE` unset), the
+  macOS native Myotis recovery campaigns and the Electron recovery harness
+  were not re-run.
+
+## 3.2.5 re-validation — 22 December 2026
+
+Freedom now pins 3.2.5 (published 2026-12-21). `c4w.wasm` is `c9c04133…`,
+1465263 bytes (3.2.4: `799475c7…`, 1454971). The registry tarball's sha512
+matches the lockfile, its `gitHead` is upstream's `v3.2.5` tag (`68ccb831`),
+it was published by the same maintainer as 3.2.4 (`scorpus`) without npm
+provenance (as before), and it has no dependencies and no install script. The
+`package.json` exports, the `node` conditional export, `prebuilds/` for the
+same five platforms and `runtime_node.js`'s `C4_DISABLE_NATIVE` check are
+unchanged, so `colibri-runtime.js` keeps disabling native. `LICENSE` is
+byte-identical MIT. The JS adds `set_fixed_time` and `skip_fork_schedule`,
+passes the latest-block age to the C core instead of a timestamp, reports why
+`decode_proof` rejects a proof, stops asking the prover for checkpointz
+answers, and lists more default beacon and checkpointz hosts for L2s Freedom
+does not configure. No new `process.env` access or dynamic code loading.
+
+Verifier changes (re-read in the upstream source between `v3.2.4` and
+`v3.2.5`):
+
+- The ZK sync guest is rotated and bound to its own program identity
+  (corpus-core/colibri-stateless#405, #485, #486). 3.2.5 pins the new
+  program: a proof from the old guest fails with `unregistered zk program
+  hash!`. That is why the hosted provers send ZK sync data only to 3.2.5
+  clients (see the 3.2.4 section).
+- #404 checks the weak subjectivity period before it stores a sync committee,
+  and now verifies a bootstrap's committee branch. #478 rejects duplicate or
+  skipped light-client update periods and accepts ZK sync data only with a
+  `CheckpointProof` anchor.
+- #472 adds a fork-schedule refresh: before a read, the RPC context fetches
+  `/eth/v1/config/fork_schedule` from the package's built-in beacon APIs, then
+  the prover, and lets the answer override the compiled fork epochs. That
+  contacts hosts the user never configured, which #1059 rules out, and the
+  first request of a read is then no longer the prover request
+  `refuseLocalProving` watches for. `colibri-worker.js` sets
+  `skip_fork_schedule`, so reads ask the prover only, as at 3.2.4
+  (`colibri-no-local-proving.test.js` pins this). The checkpoint worker's
+  `verifyProof` never makes that request.
+- The `"latest"` freshness bound is computed in the C core from the time the
+  request started; the bound Freedom sets (`max_latest_age_seconds: 60`) is
+  unchanged.
+- Unchanged and re-checked: every Colibri behaviour the router and resolver
+  comments cite still holds; only `colibri_common.c`'s local-proving fallback
+  moved, to lines 817-831. 3.2.5 adds `VERIFY_FLAG_NO_LOCAL_FALLBACK` in the C
+  core, but the JS config can't set it, so `refuseLocalProving` stays.
+
+Checks:
+
+- `_c4w_get_current_version_number()` on the shipped 3.2.5 WASM returns 197125
+  (3.2.4: 197124), which is what `colibri-runtime.js` encodes.
+- **`capture.cjs` passed on both chains**: Ethereum slot 15922464 (sigp,
+  EthStaker, ChainSafe) and Gnosis slot 31780223 (gnosischain, DAppNode,
+  PublicNode). With client version 197125 the provers send ZK sync data again,
+  and Colibri's only checkpointz request is `/eth/v1/beacon/blocks/<slot>/root`,
+  which the worker answers from its quorum. This fixes
+  [#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541). Its
+  version assertion now reads 3.2.5, and these captures are kept as fixtures
+  in `captures-3.2.5/`.
+- The offline fixtures in `captures/`, captured on 3.0.0, no longer verify:
+  their ZK proofs come from the old guest. They stay as historical evidence,
+  and `checkpoint-verifier-worker.test.js` now replays them as a rejection
+  control. The positive replays use `captures-3.2.5/`, and the Gnosis
+  Checkpointz-offline replay uses
+  `../gnosis-recovery-2026-09/capture-3.2.5/`, captured live the same day with
+  that script's injected outage of `checkpoint.gnosischain.com`. Every other
+  rejection control still rejects (`checkpoint-verifier-worker.test.js`, 73
+  tests).
+- `colibri-runtime.test.js` passed with `FREEDOM_COLIBRI_TRAP_PROBE_REQUIRED=1`
+  under Electron 45.8.1 (runtime `wasm`).
+- The colibri worker's own service and client config, with fresh in-memory
+  storage, verified every read the router sends to Colibri on mainnet and
+  Gnosis against the hosted provers (the same set as at 3.2.4). Besides the
+  prover, the only request was the ZK anchor's
+  `/eth/v1/beacon/blocks/<slot>/root` to the package's first default
+  checkpointz host, as before.
+- The live `test-e2e/live/eth-sites.spec.js` cold start passed on Electron
+  45.8.1, on the second run; the first stopped at `meinhard.wei`, a WNS name
+  resolved by RPC quorum, which never reached Colibri.
+- The real ENS suite (`ENS_COLIBRI_E2E=1`) passed all six scenarios.
 - Linux x64, Node 24.24.0. The native path (`C4_DISABLE_NATIVE` unset), the
   macOS native Myotis recovery campaigns and the Electron recovery harness
   were not re-run.
