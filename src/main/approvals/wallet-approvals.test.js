@@ -873,7 +873,7 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
       immutable: true,
       batch: null,
       deposit: null,
-      earlier: null,
+      open: null,
     });
     expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
     expect(prompt.choices({})).toEqual({});
@@ -889,11 +889,12 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     }
     expect(env.prompts[2].view).toMatchObject({ action: 'deposit', deposit: '5000000000000000', reserve: '15000000000000000', toSend: '10000000000000000' });
 
-    // A top-up's Try Again: the earlier top-up it repeats, and how that one stands.
+    // Beside open payments (#1571): listed.
+    const open = [{ kind: 'deposit', amount: '1000000000000000', at: 1797000000000, hash: '0x1111111111111111111111111111111111111111111111111111111111111111' }];
     await env.approvals.confirmStorage(
-      request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', earlier: { state: 'unconfirmed', deposit: '1000000000000000' } })
+      request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', open })
     );
-    expect(env.prompts[3].view.earlier).toEqual({ state: 'unconfirmed', deposit: '1000000000000000' });
+    expect(env.prompts[3].view.open).toEqual(open);
     expect(kinds.checkMessage(message(env.prompts[3].kind, env.prompts[3].view)).valid).toBe(true);
   });
 
@@ -919,8 +920,8 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     await expect(env.approvals.confirmStorage(request({ batch: 'not-a-batch' }))).rejects.toThrow("batch is malformed");
     await expect(env.approvals.confirmStorage(request({ deposit: 'lots' }))).rejects.toThrow("deposit is malformed");
     await expect(env.approvals.confirmStorage(request({ price: '0.25' }))).rejects.toThrow('price is malformed');
-    await expect(env.approvals.confirmStorage(request({ earlier: { state: 'landed', deposit: null } }))).rejects.toThrow('earlier is malformed');
-    await expect(env.approvals.confirmStorage(request({ earlier: { state: 'nothing', deposit: 'lots' } }))).rejects.toThrow('earlier is malformed');
+    await expect(env.approvals.confirmStorage(request({ open: [{ kind: 'refill', amount: null, at: 1, hash: null }] }))).rejects.toThrow('open is malformed');
+    await expect(env.approvals.confirmStorage(request({ open: [{ kind: 'deposit', amount: 'lots', at: 1, hash: null }] }))).rejects.toThrow('open is malformed');
     expect(env.prompts).toEqual([]);
   });
 });

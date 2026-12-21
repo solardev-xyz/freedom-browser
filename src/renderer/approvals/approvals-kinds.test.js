@@ -1136,22 +1136,29 @@ describe('the wallet\'s own kinds', () => {
     expect(topUp.body.textContent).toContain('0.5 xBZZ');
     expect(topUp.body.textContent).not.toContain('Price');
     expect(topUp.body.textContent).toContain('Up to 0.42 xDAI');
-    expect(topUp.body.textContent).not.toContain('Before this');
+    expect(topUp.body.textContent).not.toContain('Waiting for confirmation');
 
-    // A top-up's Try Again names the earlier top-up it repeats, and how that one stands.
-    const retry = { ...deposit, deposit: '1000000000000000', earlier: { state: 'unconfirmed', deposit: '1000000000000000' } };
-    expect(checkMessage(message('wallet.swarm_storage', retry)).valid).toBe(true);
-    const retried = render('wallet.swarm_storage', retry).body.textContent;
-    expect(retried).toContain('An earlier top-up of 0.1 xBZZ, not confirmed: it may still land');
-    expect(retried).toContain('If the earlier top-up still lands, the chequebook receives both.');
-    const afterNothing = { ...retry, earlier: { state: 'nothing', deposit: null } };
-    expect(checkMessage(message('wallet.swarm_storage', afterNothing)).valid).toBe(true);
-    const nothing = render('wallet.swarm_storage', afterNothing).body.textContent;
-    expect(nothing).toContain('An earlier top-up, which added nothing');
-    expect(nothing).not.toContain('receives both');
-    for (const off of [{ ...retry, earlier: { state: 'landed', deposit: null } }, { ...retry, earlier: { state: 'nothing' } }, { ...retry, earlier: 'unconfirmed' }]) {
+    // Beside open payments (#1571): each listed, waiting for confirmation,
+    // after the user said they checked.
+    const at = new Date(2026, 11, 20, 14, 5).getTime();
+    const beside = { ...deposit, deposit: '1000000000000000', open: [{ kind: 'deposit', amount: '1000000000000000', at, hash: '0x1111111111111111111111111111111111111111111111111111111111111111' }, { kind: 'swap', amount: null, at, hash: null }] };
+    expect(checkMessage(message('wallet.swarm_storage', beside)).valid).toBe(true);
+    const listed = render('wallet.swarm_storage', beside).body.textContent;
+    expect(listed).toContain('A top-up of 0.1 xBZZ sent at 14:05 (0x11111111…1111)');
+    expect(listed).toContain('A swap of xDAI for xBZZ sent at 14:05');
+    expect(listed).toContain('You said you checked: if these still land, this is paid on top of them.');
+    for (const off of [
+      { ...beside, open: [{ kind: 'refill', amount: null, at, hash: null }] },
+      { ...beside, open: [{ kind: 'deposit', amount: '0.1', at, hash: null }] },
+      { ...beside, open: [{ kind: 'deposit', amount: null, at, hash: 'nope' }] },
+      { ...beside, open: 'some' },
+    ]) {
       expect(checkMessage(message('wallet.swarm_storage', off)).valid).toBe(false);
     }
+    // The credit card lists them too.
+    const credit = { action: 'refill-cap', capPlur: '1000000000000000', windowSeconds: 604800, wallet: null, open: [{ kind: 'deposit', amount: '1000000000000000', at, hash: null }] };
+    expect(checkMessage(message('wallet.swarm_credit', credit)).valid).toBe(true);
+    expect(render('wallet.swarm_credit', credit).body.textContent).toContain('A top-up of 0.1 xBZZ sent at 14:05');
 
     // Off its schema: another action, a batch that isn't one, a field it doesn't have.
     for (const off of [

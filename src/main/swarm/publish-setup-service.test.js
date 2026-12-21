@@ -164,8 +164,6 @@ function setup({
   pendingSwapStore = createMemoryPendingStore(),
   // A swap's raw receipt read, when a test looks one up.
   getSwapReceipt = undefined,
-  // The service's test hooks, for what no public path reaches.
-  exposeTestHooks = false,
 } = {}) {
   const node = { status, error, registryMode, startedAt };
   const published = [];
@@ -186,7 +184,6 @@ function setup({
     pendingStore,
     pendingSwapStore,
     ...(getSwapReceipt ? { getSwapReceipt } : {}),
-    exposeTestHooks,
   });
   // The kept records' chequebooks, whichever node is read now.
   const pendingBooks = () => (pendingStore.load() || []).map((entry) => entry.chequebook);
@@ -1970,7 +1967,7 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
       uncertain: true,
       check: 'wallet',
       error:
-        "Buying storage failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Unchanged balances can still mean it is pending, and a change alone may be unrelated. A purchase or top-up that needs another swap can start once Freedom sees this swap land, or after 15 minutes; any xBZZ it got stays in the node wallet.",
+        "Buying storage failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Unchanged balances can still mean it is pending, and a change alone may be unrelated. A purchase or top-up that needs another swap waits until Freedom confirms this one, or until you say you checked; any xBZZ it got stays in the node wallet.",
     });
 
     await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 5);
@@ -2554,7 +2551,6 @@ describe('a deposit of a chosen amount (freedom-hq/ant#126)', () => {
     expect(api.getSettlementDeposit).not.toHaveBeenCalled();
   });
 
-
 });
 
 describe('the payment from the Freedom wallet', () => {
@@ -2866,6 +2862,7 @@ describe('registerPublishSetupIpc', () => {
       [
         'swarm:setup-arm',
         'swarm:setup-cancel',
+        'swarm:setup-dismiss-payment-note',
         'swarm:setup-get-extend-options',
         'swarm:setup-get-plans',
         'swarm:setup-get-state',
@@ -2986,7 +2983,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       days: 30,
       immutable: true,
       batch: null,
-      earlier: null,
+      open: null,
     });
     await jest.advanceTimersByTimeAsync(REQUOTE_MS * 5);
     expect(api.getStorageQuote).toHaveBeenCalledTimes(1);
@@ -3242,84 +3239,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(service.getState().operation.error).not.toMatch(/Nothing was spent/);
   });
 
-  test('a chosen deposit whose write failed after a transfer of its amount is done only if the deposit grew by it; otherwise unknown (rounds 3-4)', async () => {
-    for (const landed of [true, false]) {
-      const spent = new Map();
-      const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null };
-      const { service, api } = setup({ spendPolicy });
-      const priced = (depositPlur) =>
-        // As Ant v0.5.81 answers: the book's shortfall from its target, and no xBZZ to acquire with enough in the wallet.
-        ok(depositBody({ depositPlur, shortfallPlur: (BigInt(depositPlur) >= 10_000_000_000_000n ? 0n : 10_000_000_000_000n - BigInt(depositPlur)).toString(), needsTopUp: BigInt(depositPlur) < 10_000_000_000_000n, walletBzzPlur: '20000000000000', bzzToAcquirePlur: '0', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
-      api.getSettlementDeposit.mockResolvedValue(priced('0'));
-      api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-        // The bridge let one transfer of exactly the amount out, then refused the write's own.
-        spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n });
-        api.getSettlementDeposit.mockResolvedValue(priced(landed ? '10000000000000' : '0'));
-        return fail(502, 'deposit into chequebook: deposit transfer: Freedom refused the transaction: Not the deposit that was approved');
-      });
-      service.arm({ kind: 'deposit', amountPlur: '10000000000000' }, { sender: CHROME });
-      await settle();
-      if (landed) {
-        expect(service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true } });
-      } else {
-        expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, error: expect.stringMatching(/couldn't confirm/) });
-      }
-      await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 2);
-      expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    }
-  });
-
-  test('a chosen top-up after a transfer of its amount: a revert only the node reports, growth a refill could explain, or from an unmatched or unreadable balance, is unconfirmed (round 5)', async () => {
-    // Ant's own receipt comes unverified: a revert it reports for a transfer
-    // the bridge let out is unknown until the verified receipt says so, and
-    // no balance settles it meanwhile (#1571).
-    const reported = { phase: 'failed', uncertain: true, error: expect.stringMatching(/^Your Swarm node says the top-up's transfer reverted on Gnosis Chain, but Freedom couldn't verify that/) };
-    const cases = [
-      { message: 'deposit into chequebook: deposit transfer: transaction reverted: 0x0', after: '10000000000000', expect: reported, holds: true },
-      // A receipt the RPC answered without a status (Ant writes it as ""): no
-      // proof it failed. The book's growth decides, as for any unclear end.
-      { message: 'deposit into chequebook: deposit transfer: transaction reverted: ', after: '10000000000000', expect: { phase: 'done' } },
-      { message: 'deposit into chequebook: deposit transfer: transaction reverted: ', after: '0', expect: { phase: 'failed', uncertain: true }, holds: true },
-      // Growth a refill could explain, or no refill record: the next read of
-      // that same balance can't settle the pending top-up either (round 13).
-      { refilled: 10_000_000_000_000n, after: '10000000000000', expect: { phase: 'failed', uncertain: true }, holds: true },
-      { wallet: '0x' + '9'.repeat(40), after: '10000000000000', expect: { phase: 'failed', uncertain: true }, holds: true },
-      // Another book's balance confirms nothing.
-      { chequebook: '0x' + 'a1'.repeat(20), after: '10000000000000', expect: { phase: 'failed', uncertain: true } },
-      // A swap that reverted is not the transfer's revert: unconfirmed, not a definite failure.
-      { message: 'deposit into chequebook: swap xDAI for xBZZ: transaction reverted: 0x0', after: '0', expect: { phase: 'failed', uncertain: true } },
-      { message: 'deposit into chequebook: deposit transfer: transaction ran out of gas: used all of its 100000 gas limit (receipt status 0x0)', after: '10000000000000', expect: reported, holds: true },
-      { after: 'lots', expect: { phase: 'failed', uncertain: true } },
-      // A refill record that can't be read is unknown, not empty.
-      { refilled: null, after: '10000000000000', expect: { phase: 'failed', uncertain: true }, holds: true },
-    ];
-    for (const c of cases) {
-      const spent = new Map();
-      const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, refilledSince: () => ('refilled' in c ? c.refilled : 0n) };
-      const { service, api, pendingBooks } = setup({ spendPolicy });
-      const priced = (depositPlur, walletAddress = WALLET, chequebook = CHEQUEBOOK) =>
-        // As Ant v0.5.81 answers: the book's shortfall from its target, and no xBZZ to acquire with enough in the wallet.
-        ok(depositBody({ depositPlur, walletAddress, chequebook, shortfallPlur: /^\d+$/.test(depositPlur) && BigInt(depositPlur) < 10_000_000_000_000n ? (10_000_000_000_000n - BigInt(depositPlur)).toString() : '0', needsTopUp: /^\d+$/.test(depositPlur) && BigInt(depositPlur) < 10_000_000_000_000n, walletBzzPlur: '20000000000000', bzzToAcquirePlur: '0', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
-      api.getSettlementDeposit.mockResolvedValue(priced('0'));
-      api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-        spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n });
-        api.getSettlementDeposit.mockResolvedValue(priced(c.after, c.wallet, c.chequebook));
-        return fail(502, c.message ?? 'deposit into chequebook: deposit transfer: Freedom refused the transaction: Not the deposit that was approved');
-      });
-      service.arm({ kind: 'deposit', amountPlur: '10000000000000' }, { sender: CHROME });
-      await settle();
-      expect(service.getState().operation).toMatchObject(c.expect);
-      expect(service.getState().operation.error ?? '').not.toMatch(/Added/);
-      if (c.holds) {
-        await service.refresh({ withAccount: true, freshAccount: true });
-        // Kept for the approved chequebook, whatever the read showed; shown
-        // only while the node's own wallet and chequebook are read.
-        expect(pendingBooks()).toEqual([CHEQUEBOOK]);
-        if (!c.wallet && !c.chequebook) expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-      }
-    }
-  });
-
   test('a node that answers neither the payer nor the version on a retry keeps the earlier-attempt warning (round 5)', async () => {
     const { service, api } = setup();
     api.getStorageQuote.mockResolvedValue(ok(funded()));
@@ -3479,7 +3398,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ['deposit', 'read xBZZ balance: decode: Odd number of digits', false, /Odd number of digits/],
     ['deposit', 'deposit into chequebook: read chequebook deposit: rpc: limit exceeded', false, /limit exceeded/],
     // The swap: unknown, so it is checked before trying again.
-    ['buy', 'swap xDAI for xBZZ: rpc: rpc: {"code":-32005,"message":"limit exceeded"}', true, /couldn't tell whether the swap went through\. Unchanged balances can still mean it is pending, and a change alone may be unrelated\. A purchase or top-up that needs another swap can start once Freedom sees this swap land, or after 15 minutes/],
+    ['buy', 'swap xDAI for xBZZ: rpc: rpc: {"code":-32005,"message":"limit exceeded"}', true, /couldn't tell whether the swap went through\. Unchanged balances can still mean it is pending, and a change alone may be unrelated\. A purchase or top-up that needs another swap waits until Freedom confirms this one, or until you say you checked/],
   ])('on an external node, %s failing with "%s": uncertain %s (rounds 12–13)', async (kind, message, uncertain, says) => {
     const { service, api } = setup({ registryMode: 'external' });
     api.getStorageQuote.mockResolvedValue(ok(funded()));
@@ -3495,90 +3414,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(kind === 'buy' ? api.buyStorage : api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
   });
 
-  test("on the bundled node, a top-up's final read that fails after the bridge let its transfer out is ambiguous (round 13)", async () => {
-    const spent = new Map();
-    const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null };
-    const { service, api } = setup({ spendPolicy });
-    api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ sufficientFunds: true })));
-    api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n, storagePlur: 0n, gasWei: 1n });
-      return fail(502, 'read settlement deposit: decode: Odd number of digits');
-    });
-    service.arm({ kind: 'deposit' });
-    await settle();
-    expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    expect(service.getState().operation.error).toMatch(DEPOSIT_AMBIGUOUS);
-    // Nothing went out: the same read failing is a plain failure.
-    const other = setup({ spendPolicy: { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: () => null } });
-    other.api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ sufficientFunds: true })));
-    other.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, 'read settlement deposit: decode: Odd number of digits'));
-    other.service.arm({ kind: 'deposit' });
-    await settle();
-    expect(other.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
-  });
-
-  test('a top-up that may still be pending holds back another until a read of its own chequebook shows it (round 13)', async () => {
-    const { service, api, askSpend, pendingBooks } = setup({ registryMode: 'external' });
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, 'deposit into chequebook: deposit transfer: rpc: receipt unavailable'));
-    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    expect(service.getState().pendingDeposit).toEqual({ amountPlur: '1000000000000000', since: expect.any(Number), until: expect.any(Number), expired: false, landed: false, confirmedAt: null, awaitingRead: false, readAt: expect.any(Number), holdUntil: expect.any(Number), confirmed: null });
-    // Another top-up into that chequebook is held back meanwhile, from any surface.
-    expect(service.arm({ kind: 'deposit' }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/may still be on its way/) });
-    // A fresh read of the same book, still empty: it may be on its way.
-    await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).not.toBeNull();
-    // The same chequebook under another wallet settles nothing; its warning
-    // isn't shown on that wallet's screen, and the record is kept.
-    api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ walletAddress: '0x' + '9'.repeat(40), depositPlur: '1000000000000000', needsTopUp: false, shortfallPlur: '0' }))
-    );
-    await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).toBeNull();
-    expect(pendingBooks()).toEqual([CHEQUEBOOK]);
-    // Another chequebook (B) holding the amount settles nothing either, and
-    // B isn't held: its own top-up may be armed.
-    const BOOK_B = '0x' + 'cd'.repeat(20);
-    api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ chequebook: BOOK_B, depositPlur: '1000000000000000', needsTopUp: false, shortfallPlur: '0' }))
-    );
-    await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).toBeNull();
-    expect(pendingBooks()).toEqual([CHEQUEBOOK]);
-    // With B cached, a top-up arms; its price names the first chequebook,
-    // still empty: held there, before anything is asked.
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    askSpend.mockClear();
-    expect(service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, error: expect.stringMatching(/may still be on its way/) });
-    expect(askSpend).not.toHaveBeenCalled();
-    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    // The same book with the amount: it landed.
-    api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ depositPlur: '1000000000000000', needsTopUp: false, shortfallPlur: '0' })));
-    await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).toBeNull();
-    expect(pendingBooks()).toEqual([]);
-  });
-
-  test('after fifteen minutes a pending top-up holds back nothing, but stays as a caution until the balance shows it (round 13)', async () => {
-    const { service, api } = setup({ registryMode: 'external' });
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, 'read settlement deposit: rpc: limit exceeded'));
-    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    await jest.advanceTimersByTimeAsync(15 * 60_000 + 1000);
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: true });
-    expect(service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
-    service.cancel();
-    api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ depositPlur: '1000000000000000', needsTopUp: false, shortfallPlur: '0' })));
-    await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).toBeNull();
-  });
-
   const SWAP_LOST = 'swap xDAI for xBZZ: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}';
   const OTHER_WALLET = '0x' + '9'.repeat(40);
 
@@ -3591,169 +3426,17 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, check: 'wallet' });
   }
 
-  test('an unclear swap leaves no pending top-up, but a pending swap for its wallet (rounds 13–15)', async () => {
-    const ctx = setup({ registryMode: 'external' });
-    await loseSwap(ctx);
-    expect(ctx.service.getState().pendingDeposit).toBeNull();
-    expect(ctx.service.getState().pendingSwap).toEqual({ since: expect.any(Number), until: expect.any(Number) });
-    expect(ctx.pendingSwapStore.load()).toEqual([
-      expect.objectContaining({ wallet: WALLET, xdaiWei: '900000000000000000', bzzPlur: '0', swapXdaiWei: '85000000000000000' }),
-    ]);
-  });
-
-  test('a pending swap survives a restart of Freedom: no second swap is asked for that wallet, another wallet is not held, and the swap showing ends it (round 15)', async () => {
-    const pendingSwapStore = createMemoryPendingStore();
-    const first = setup({ registryMode: 'external', pendingSwapStore });
-    await loseSwap(first);
-    first.service.dispose();
-
-    const again = setup({ registryMode: 'external', pendingSwapStore });
-    again.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    await again.service.watch('deposit', true, { fresh: true });
-    // Same wallet, unchanged balances: the warning, and no second swap approval.
-    expect(again.service.getState().pendingSwap).not.toBeNull();
-    again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(again.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/swap of xDAI for xBZZ your node started may still be on its way/) });
-    expect(again.askSpend).not.toHaveBeenCalled();
-    expect(again.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-    // Another wallet is not held.
-    again.api.getSettlementDeposit.mockResolvedValue(ok({ ...EMPTY_BOOK().data, walletAddress: OTHER_WALLET }));
-    again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(again.askSpend).toHaveBeenCalledTimes(1);
-    again.service.cancel();
-    // Back on the first wallet, still unchanged: still held (B didn't drop it).
-    again.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(again.askSpend).toHaveBeenCalledTimes(1);
-    expect(again.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/may still be on its way/) });
-    // The swap shows (the wallet holds xBZZ now): ended, here and in the store.
-    again.api.getSettlementDeposit.mockResolvedValue(ok({ ...EMPTY_BOOK().data, walletBzzPlur: '1000000000000000', bzzToAcquirePlur: '0', swapInputWei: '0' }));
-    await again.service.refresh({ withAccount: true });
-    expect(again.service.getState().pendingSwap).toBeNull();
-    expect(pendingSwapStore.load()).toEqual([]);
-    again.service.watch('deposit', false);
-  });
-
   // The wallet after the lost swap: a small unrelated credit (0.00001 xBZZ),
   // or xDAI gone on fees, the book still empty.
   const PARTIAL_CREDIT = () => ok({ ...EMPTY_BOOK().data, walletBzzPlur: '100000000000' });
   const XDAI_ONLY = () => ok({ ...EMPTY_BOOK().data, walletXdaiWei: '800000000000000000' });
 
-  test.each([
-    ['a partial xBZZ credit, read by a fresh watch', PARTIAL_CREDIT, 'watch'],
-    ['a partial xBZZ credit, read by the retry price alone', PARTIAL_CREDIT, 'price'],
-    ['xDAI gone with no xBZZ, read by a fresh watch', XDAI_ONLY, 'watch'],
-  ])('after a restart, %s proves nothing: the swap stays held, nothing is asked or sent (round 16)', async (_label, read, via) => {
-    const pendingSwapStore = createMemoryPendingStore();
-    const first = setup({ registryMode: 'external', pendingSwapStore });
-    await loseSwap(first);
-    first.service.dispose();
-    // Freedom starts again some minutes later: the hold keeps its own end.
-    await jest.advanceTimersByTimeAsync(5 * 60_000);
-    const again = setup({ registryMode: 'external', pendingSwapStore });
-    again.api.getSettlementDeposit.mockResolvedValue(read());
-    if (via === 'watch') {
-      await again.service.watch('deposit', true, { fresh: true });
-      expect(again.service.getState().pendingSwap).toMatchObject({ until: pendingSwapStore.load()[0].at + 15 * 60_000 });
-    }
-    again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(again.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/swap of xDAI for xBZZ your node started may still be on its way/) });
-    expect(again.askSpend).not.toHaveBeenCalled();
-    expect(again.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-    expect(pendingSwapStore.load()).toHaveLength(1);
-    expect(again.service.getState().pendingSwap).not.toBeNull();
-    // Its own end: ten more minutes, from the first record, not a new fifteen.
-    await jest.advanceTimersByTimeAsync(10 * 60_000 + 1000);
-    expect(again.service.getState().pendingSwap).toBeNull();
-    if (via === 'watch') again.service.watch('deposit', false);
-  });
-
-  test("only the swap's own receipt, verified and complete, ends a hold with a hash; another's, an empty one or an unverified one doesn't (round 17)", async () => {
-    const hash = `0x${'5'.repeat(64)}`;
-    const SWAP_HELPER = '0x5f346eee2056edfae2a98e6675f63f34702c3f68';
-    const own = { transactionHash: hash, blockNumber: '0x10', status: '0x1', from: WALLET, to: SWAP_HELPER };
-    const answers = [
-      ['none yet', { receipt: null, verified: false }, true],
-      ["another transaction's", { receipt: { ...own, transactionHash: `0x${'7'.repeat(64)}` }, verified: true }, true],
-      ['an empty one', { receipt: {}, verified: true }, true],
-      ['one with no status', { receipt: { ...own, status: undefined }, verified: true }, true],
-      ['one from another sender', { receipt: { ...own, from: '0x' + '9'.repeat(40) }, verified: true }, true],
-      ['one to another contract', { receipt: { ...own, to: '0x' + '8'.repeat(40) }, verified: true }, true],
-      ['one with no block number', { receipt: { ...own, blockNumber: null }, verified: true }, true],
-      ['its own, unverified', { receipt: own, verified: false }, true],
-      ['its own, verified', { receipt: own, verified: true }, false],
-    ];
-    const pendingSwapStore = createMemoryPendingStore([{ wallet: WALLET, at: Date.now(), xdaiWei: '900000000000000000', bzzPlur: '0', swapXdaiWei: '85000000000000000', requiredBzzPlur: '1000000000000000', swapHash: hash }]);
-    const getSwapReceipt = jest.fn();
-    const { service, api, askSpend } = setup({ registryMode: 'external', pendingSwapStore, getSwapReceipt });
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    for (const [label, answer, held] of answers) {
-      getSwapReceipt.mockResolvedValueOnce(answer);
-      await service.refresh({ withAccount: true });
-      await settle();
-      expect([label, service.getState().pendingSwap !== null, pendingSwapStore.load().length === 1]).toEqual([label, held, held]);
-      if (held) {
-        service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-        await settle();
-        expect(askSpend).not.toHaveBeenCalled();
-      }
-    }
-    expect(getSwapReceipt).toHaveBeenCalledWith(hash);
-  });
-
-  test('with a recorded hash, no balance ends the hold, not even a full credit; without one, growth by the minimum output does, from any starting balance (round 17)', async () => {
-    const hash = `0x${'5'.repeat(64)}`;
-    for (const [swapHash, before, after, held] of [
-      [hash, '0', '1000000000000000', true],
-      [null, '99990000000000', '1099989999999999', true],
-      [null, '99990000000000', '1099990000000000', false],
-    ]) {
-      const pendingSwapStore = createMemoryPendingStore([{ wallet: WALLET, at: Date.now(), xdaiWei: '900000000000000000', bzzPlur: before, swapXdaiWei: '85000000000000000', requiredBzzPlur: '1000000000000000', swapHash }]);
-      const { service, api } = setup({ registryMode: 'external', pendingSwapStore });
-      api.getSettlementDeposit.mockResolvedValue(ok({ ...EMPTY_BOOK().data, walletBzzPlur: after }));
-      await service.refresh({ withAccount: true });
-      expect([swapHash, after, service.getState().pendingSwap !== null]).toEqual([swapHash, after, held]);
-    }
-  });
-
-  test("a refill of Ant's own since the hold leaves the balance proving nothing (round 17)", async () => {
-    const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: () => null, refilledSince: () => 10_000_000_000_000n };
+  test('a swap kept from before #1571, with all the xBZZ it needed in the wallet since: still open, as no balance settles it (round 17)', async () => {
     const pendingSwapStore = createMemoryPendingStore([{ wallet: WALLET, at: Date.now(), xdaiWei: '1', bzzPlur: '0', swapXdaiWei: '1', requiredBzzPlur: '1000000000000000', swapHash: null }]);
-    const { service, api } = setup({ spendPolicy, pendingSwapStore });
+    const { service, api } = setup({ pendingSwapStore });
     api.getSettlementDeposit.mockResolvedValue(ok({ ...EMPTY_BOOK().data, walletBzzPlur: '2000000000000000' }));
     await service.refresh({ withAccount: true });
-    expect(service.getState().pendingSwap).not.toBeNull();
-  });
-
-  test("a lost answer after the bridge let a swap out holds the wallet's swap, across a restart; with nothing let out, none (round 16)", async () => {
-    for (const swapLetOut of [true, false]) {
-      const pendingSwapStore = createMemoryPendingStore();
-      const spent = new Map();
-      const hash = `0x${'6'.repeat(64)}`;
-      const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, swapHashes: () => (swapLetOut ? [hash] : []) };
-      const first = setup({ spendPolicy, pendingSwapStore });
-      first.api.getStorageQuote.mockResolvedValue(ok(funded()));
-      first.api.buyStorage.mockImplementationOnce(async () => {
-        if (swapLetOut) spent.set(first.service.getState().operation.id, { swapXdaiWei: 432000000000000000n, gasWei: 1n, storagePlur: 0n, depositPlur: 0n });
-        return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
-      });
-      first.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
-      await settle();
-      expect(first.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-      expect(pendingSwapStore.load()).toHaveLength(swapLetOut ? 1 : 0);
-      if (swapLetOut) expect(pendingSwapStore.load()[0]).toMatchObject({ wallet: WALLET, swapHash: hash, requiredBzzPlur: '78491306598400' });
-      first.service.dispose();
-      const again = setup({ pendingSwapStore });
-      again.api.getStorageQuote.mockResolvedValue(ok(funded()));
-      again.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
-      await settle();
-      expect(again.askSpend).toHaveBeenCalledTimes(swapLetOut ? 0 : 1);
-      again.service.cancel();
-    }
+    expect(service.getState().payments.open).toEqual([expect.objectContaining({ kind: 'swap', hash: null })]);
   });
 
   test("on an external node, a gateway's own 502, with a message or none, places nothing: a buy that could swap holds the wallet's swap; a known step after the swap doesn't (round 17)", async () => {
@@ -3778,24 +3461,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       expect(ctx.askSpend).toHaveBeenCalledTimes(held ? 0 : 1);
       ctx.service.cancel();
     }
-  });
-
-  test('on the bundled node a matching new batch with no batch payment let out is not this purchase: the swap stays held (round 17)', async () => {
-    const spent = new Map();
-    const hash = `0x${'6'.repeat(64)}`;
-    const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, swapHashes: () => [hash] };
-    const { service, api, pendingSwapStore } = setup({ spendPolicy });
-    api.getStorageQuote.mockResolvedValue(ok(funded()));
-    // Another batch of the same depth and per-chunk amount appears meanwhile.
-    api.getStamps.mockResolvedValueOnce(ok({ stamps: [] })).mockResolvedValue(ok({ stamps: [{ batchID: BATCH_B, depth: 20, amount: '65318400', usable: true }] }));
-    api.buyStorage.mockImplementationOnce(async () => {
-      spent.set(service.getState().operation.id, { swapXdaiWei: 432000000000000000n, gasWei: 1n, storagePlur: 0n, depositPlur: 0n });
-      return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
-    });
-    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
-    await settle();
-    expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    expect(pendingSwapStore.load()).toEqual([expect.objectContaining({ swapHash: hash })]);
   });
 
   // A book the wallet's own xBZZ can top up: no swap needed.
@@ -3930,255 +3595,9 @@ describe("the approvals panel approves what the node's wallet spends", () => {
 
   const LOST = { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
 
-  test('a transfer that was never sent leaves its hash free: a new top-up sending the same transaction gets its own hold, across a restart (round 19)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, pendingStore });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    // First attempt: admitted, then not sent (the core unavailable).
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, hash, '1000000000000000');
-      policy.releaseTransfer(id, hash);
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent');
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(pendingStore.load()).toEqual([]);
-    // A new top-up re-signs the same transaction; this time it goes out, and the answer is lost.
-    await jest.advanceTimersByTimeAsync(60_000);
-    let admittedAt;
-    let answer;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(() => {
-      admittedAt = Date.now();
-      policy.admitTransfer(ctx.service.getState().operation.id, hash, '1000000000000000');
-      return new Promise((resolve) => (answer = resolve));
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    // The answer comes five seconds later, lost.
-    await jest.advanceTimersByTimeAsync(5_000);
-    answer(LOST);
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    // Its own hold, from its own admission, not the answer's time.
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: hash, at: admittedAt })]);
-    ctx.service.dispose();
-    const again = setup({ spendPolicy: eventPolicy(), pendingStore });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false });
-    expect(again.askSpend).not.toHaveBeenCalled();
-  });
-
-  test('a swap that was never sent leaves no hold, even hashless, and a new purchase sending the same swap gets its own (round 19)', async () => {
-    const hash = `0x${'6'.repeat(64)}`;
-    const policy = eventPolicy();
-    const ctx = setup({ spendPolicy: policy });
-    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
-    // Given back before Ant's own wait for its receipt times out.
-    ctx.api.buyStorage.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      policy.admit(id, hash);
-      policy.release(id, hash);
-      return fail(502, `swap xDAI for xBZZ: transaction ${hash} was sent but no receipt arrived within 70s; it may still be mined`);
-    });
-    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
-    await settle();
-    expect(ctx.pendingSwapStore.load()).toEqual([]);
-    ctx.api.buyStorage.mockImplementationOnce(async () => {
-      policy.admit(ctx.service.getState().operation.id, hash);
-      return LOST;
-    });
-    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
-    await settle();
-    expect(ctx.pendingSwapStore.load()).toEqual([expect.objectContaining({ swapHash: hash })]);
-  });
-
-  test("a swap's hold stays after a successful write or a later step while its verified receipt can't be had (round 19)", async () => {
-    for (const answer of [ok({ batchID: BATCH_B }), fail(502, 'authorise payment: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}')]) {
-      const hash = `0x${'6'.repeat(64)}`;
-      const policy = eventPolicy();
-      const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
-      const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-      ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
-      ctx.api.buyStorage.mockImplementationOnce(async () => {
-        policy.admit(ctx.service.getState().operation.id, hash);
-        return answer;
-      });
-      ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
-      await settle();
-      expect(getSwapReceipt).toHaveBeenCalledWith(hash);
-      expect(ctx.pendingSwapStore.load()).toEqual([expect.objectContaining({ swapHash: hash })]);
-      ctx.service.dispose();
-    }
-  });
-
-  test('a verified mined transfer: the top-up is done, and the hold stays until a read started after shows the credit; a verified revert frees a new one (round 19)', async () => {
-    for (const status of ['0x1', '0x0']) {
-      const hash = `0x${'7'.repeat(64)}`;
-      const policy = eventPolicy();
-      let answerReceipt;
-      const getSwapReceipt = jest.fn(() => new Promise((resolve) => (answerReceipt = resolve)));
-      const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-      ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-      ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-        policy.admitTransfer(ctx.service.getState().operation.id, hash, '1000000000000000');
-        return LOST;
-      });
-      ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-      await settle();
-      expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-      // A fresh read still shows zero (the transfer not mined yet), then the receipt comes.
-      await ctx.service.refresh({ withAccount: true, freshAccount: true });
-      expect(ctx.service.getState().account.chequebook).toMatchObject({ deposit: '0' });
-      let held;
-      ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (held = resolve)));
-      answerReceipt({ receipt: { transactionHash: hash, blockNumber: '0x10', status, from: WALLET, to: '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da' }, verified: true });
-      await settle();
-      if (status === '0x1') {
-        // Landed: done, and still held while the balance is read again.
-        expect(ctx.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true, confirmedLater: true } });
-        expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-        expect(ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false });
-        held?.(FUNDED_WALLET_BOOK('1000000000000000'));
-        await settle();
-        expect(ctx.service.getState().pendingDeposit).toBeNull();
-      } else {
-        held?.(FUNDED_WALLET_BOOK());
-        await settle();
-        expect(ctx.service.getState().pendingDeposit).toBeNull();
-        expect(ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
-        ctx.service.cancel();
-      }
-      ctx.service.dispose();
-    }
-  });
-
   const VERIFIED = (hash, status = '0x1') => ({
     receipt: { transactionHash: hash, blockNumber: '0x10', status, from: WALLET, to: '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da' },
     verified: true,
-  });
-
-  test('the credit before the receipt: the top-up is done, its outcome too, and no Try Again stays on it (round 20)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    let answerReceipt;
-    const getSwapReceipt = jest.fn(() => new Promise((resolve) => (answerReceipt = resolve)));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, hash, '1000000000000000');
-      return LOST;
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    const id = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    // The credit shows while the receipt lookup is still out.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true, confirmedLater: true } });
-    expect(ctx.service.outcomeOf(id)).toMatchObject({ phase: 'done' });
-    // The receipt comes after: still done.
-    answerReceipt?.(VERIFIED(hash));
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done' });
-    expect(ctx.service.outcomeOf(id)).toMatchObject({ phase: 'done' });
-  });
-
-  test("the receipt during the failed POST's balance check: the answer that follows reads it, and the top-up is done (round 20)", async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const getSwapReceipt = jest.fn(async () => VERIFIED(hash));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    let releaseCheck;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, hash, '1000000000000000');
-      // The failed POST's own balance check is held after it read zero.
-      ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (releaseCheck = resolve)));
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}');
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    const id = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation.phase).toBe('executing');
-    // Meanwhile a watch verifies the transfer and reads the credit.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    await settle();
-    // The held check answers its old zero.
-    releaseCheck(FUNDED_WALLET_BOOK());
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true } });
-    expect(ctx.service.outcomeOf(id)).toMatchObject({ phase: 'done' });
-  });
-
-  test('a landed top-up stays landed through a read that still shows zero and past fifteen minutes, until a read shows the credit (round 20)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, hash, '1000000000000000');
-      return LOST;
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    // Verified just before the fifteen minutes run out.
-    await jest.advanceTimersByTimeAsync(14 * 60_000);
-    getSwapReceipt.mockResolvedValueOnce(VERIFIED(hash));
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    // A later read still shows zero (the balance source behind): still landed.
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    // Past the old fifteen minutes, still landed, still held; and across a restart.
-    await jest.advanceTimersByTimeAsync(5 * 60_000);
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ landed: true })]);
-    ctx.service.dispose();
-    const again = setup({ spendPolicy: eventPolicy(), pendingStore, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })) });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true });
-    expect(again.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false });
-    // The read that shows the credit: gone.
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await again.service.refresh({ withAccount: true });
-    expect(again.service.getState().pendingDeposit).toBeNull();
-  });
-
-  test("a top-up's failed write that the book already shows as added: done, and its record goes with it (round 20)", async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })) });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, hash, '1000000000000000');
-      ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-      return fail(502, 'deposit into chequebook: deposit transfer: Freedom refused the transaction: Not the deposit that was approved');
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true } });
-    expect(ctx.pendingBooks()).toEqual([]);
-  });
-
-  test("a refill of Ant's own after the hold leaves even full growth proving nothing (round 20)", async () => {
-    const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: () => null, refilledSince: (since) => (since >= Date.now() - 1000 ? 5n : 0n) };
-    const pendingStore = createMemoryPendingStore([
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1000000000000000', beforePlur: '0', requiredPlur: '1000000000000000', proof: 'growth', at: Date.now() },
-    ]);
-    const { service, api } = setup({ spendPolicy, pendingStore });
-    api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('2000000000000000'));
-    await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
   });
 
   test('a failure is classed by the node mode the write was approved under, not one it changed to meanwhile (round 20)', async () => {
@@ -4212,77 +3631,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     return ctx.service.getState().operation.id;
   }
 
-  test.each([
-    ['no balance read answers after it, to minute 75', 'no-read'],
-    ['the machine sleeps across the deadline while the read is out', 'sleep'],
-  ])('a confirmed top-up never turns back into "used up" from the snapshot read before it: %s (round 21)', async (_label, how) => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    await lostTopUp(ctx, policy, hash);
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    await jest.advanceTimersByTimeAsync(14 * 60_000);
-    // Verified; the read that follows doesn't answer (failing, or out while asleep).
-    getSwapReceipt.mockResolvedValueOnce(VERIFIED(hash));
-    if (how === 'no-read') ctx.api.getSettlementDeposit.mockResolvedValue(fail(504, 'timed out'));
-    else ctx.api.getSettlementDeposit.mockImplementation(() => new Promise(() => {}));
-    void ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, awaitingRead: true, expired: false });
-    await jest.advanceTimersByTimeAsync(61 * 60_000);
-    const state = ctx.service.getState();
-    // Past the hour: no longer holding a deliberate top-up in main, but the
-    // snapshot is marked last known and the confirmation still says so.
-    expect(state.pendingDeposit).toMatchObject({ landed: true, awaitingRead: true, expired: true, confirmedAt: expect.any(Number) });
-    expect(state.account).toMatchObject({ stale: true, chequebook: { deposit: '0' } });
-    // Main's refusal ends with the hour; a deliberate top-up still needs its
-    // price read, which fails here: nothing is asked.
-    ctx.askSpend.mockClear();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
-    await jest.advanceTimersByTimeAsync(1000);
-    expect(ctx.askSpend).not.toHaveBeenCalled();
-    ctx.service.cancel();
-  });
-
-  test('a balance read since the confirmation that still lacks the credit: past the hour, a caution beside it, and a new top-up allowed (round 21)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    await lostTopUp(ctx, policy, hash);
-    getSwapReceipt.mockResolvedValueOnce(VERIFIED(hash));
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    // The read after the confirmation answers zero (the balance source behind).
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, awaitingRead: false, expired: false });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/landed/) });
-    await jest.advanceTimersByTimeAsync(61 * 60_000);
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, awaitingRead: false, expired: true });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
-    ctx.service.cancel();
-  });
-
-  test('the credit first, then the receipt, then a read that goes back to zero: still confirmed and held (round 21)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    let answerReceipt;
-    const getSwapReceipt = jest.fn(() => new Promise((resolve) => (answerReceipt = resolve)));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    await lostTopUp(ctx, policy, hash);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toBeNull();
-    // The receipt now, and the balance source answers the old zero again.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    answerReceipt(VERIFIED(hash));
-    await settle();
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false });
-  });
-
   test("a dismissed top-up whose receipt comes later has its recorded outcome made done, and the one on screen is left alone (round 21)", async () => {
     const hash = `0x${'7'.repeat(64)}`;
     const policy = eventPolicy();
@@ -4309,65 +3657,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.published.at(-1).operation).toMatchObject({ id: second });
   });
 
-  test('an uncertain send stays uncertain when the budget closes during the amount check: a matching credit then proves nothing (round 21)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const ctx = setup({ spendPolicy: policy });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    let releaseCheck;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, hash, '1000000000000000');
-      policy.uncertainTransfer(id, hash);
-      ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (releaseCheck = resolve)));
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}');
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    // The node stops while the amount check is out: the budget is gone.
-    policy.forget(ctx.service.getState().operation.id);
-    releaseCheck(FUNDED_WALLET_BOOK('1000000000000000'));
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    expect(ctx.pendingStore.load()).toEqual([expect.objectContaining({ uncertain: true, proof: 'none' })]);
-  });
-
-  test('a transfer the bridge never said was sent (its broadcast cut short) has no balance proof (round 21)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const ctx = setup({ spendPolicy: policy });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, hash, '1000000000000000', { sent: false });
-      policy.forget(id);
-      return LOST;
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(ctx.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'none', requiredPlur: null })]);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ expired: false });
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed' });
-  });
-
-  test('a top-up done on a balance whose verified receipt then says it reverted is a failure after all (round 21)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    let answerReceipt;
-    const getSwapReceipt = jest.fn(() => new Promise((resolve) => (answerReceipt = resolve)));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    await lostTopUp(ctx, policy, hash);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done' });
-    answerReceipt(VERIFIED(hash, '0x0'));
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, error: expect.stringMatching(/reverted/) });
-  });
-
-  test('while a top-up is held, the watch reads the balance even in its startup cadence (round 21)', async () => {
+  test('while a top-up is open, the watch reads the balance even in its startup cadence (round 21)', async () => {
     const pendingStore = createMemoryPendingStore([
       { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1000000000000000', beforePlur: '0', requiredPlur: null, proof: 'none', at: Date.now() },
     ]);
@@ -4382,99 +3672,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     service.watch('deposit', false);
   });
 
-  test('a confirmation time ahead of the clock counts from now, kept so, and its hold ends an hour later (round 21)', async () => {
-    const future = Date.now() + 365 * 24 * 60 * 60_000;
-    const pendingStore = createMemoryPendingStore([
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1000000000000000', beforePlur: '0', requiredPlur: null, proof: 'none', at: future, landed: true, landedAt: future, transferHash: `0x${'7'.repeat(64)}` },
-    ]);
-    const { service, api } = setup({ pendingStore });
-    await settle();
-    expect(pendingStore.load()[0].landedAt).toBeLessThan(future);
-    api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await service.refresh({ withAccount: true });
-    const { until } = service.getState().pendingDeposit;
-    expect(until).toBeLessThanOrEqual(Date.now() + 60 * 60_000 + 1000);
-    expect(service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false });
-    await jest.advanceTimersByTimeAsync(until - Date.now() + 1);
-    expect(service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
-    service.cancel();
-  });
-
-  test.each([
-    ["A's confirmation first, then B's revert", 'A-then-B'],
-    ["B's revert first, then A's confirmation", 'B-then-A'],
-  ])("a retry B that reverts while the earlier top-up A is confirmed: A's confirmation stays, B is done, no Try Again, a new top-up is refused, also after a restart (round 23): %s", async (_label, order) => {
-    const hashA = `0x${'7'.repeat(64)}`;
-    const hashB = `0x${'8'.repeat(64)}`;
-    const policy = eventPolicy();
-    const receipts = {};
-    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    // A: lost, the book still empty.
-    const opA = await lostTopUp(ctx, policy, hashA);
-    const atA = pendingStore.load()[0].at;
-    // Minute 16: A's fifteen-minute hold is over; Try Again (linked to A) approves B.
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    let releaseCheck;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, hashB, '1000000000000000');
-      ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (releaseCheck = resolve)));
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}');
-    });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: opA }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(opB).not.toBe(opA);
-    expect(ctx.service.getState().operation.phase).toBe('executing');
-    // While B's amount check is out: A verified, B reverted, in either order.
-    await jest.advanceTimersByTimeAsync(30_000);
-    if (order === 'A-then-B') {
-      receipts[hashA] = VERIFIED(hashA);
-      receipts[hashB] = VERIFIED(hashB, '0x0');
-      await ctx.service.refresh({ withAccount: true });
-      await settle();
-    } else {
-      receipts[hashB] = VERIFIED(hashB, '0x0');
-      await ctx.service.refresh({ withAccount: true });
-      await settle();
-      receipts[hashA] = VERIFIED(hashA);
-      await ctx.service.refresh({ withAccount: true });
-      await settle();
-    }
-    // B's check answers zero.
-    releaseCheck(FUNDED_WALLET_BOOK());
-    await settle();
-    // A is done in history; B is done because A landed: no Try Again.
-    expect(ctx.service.outcomeOf(opA)).toMatchObject({ phase: 'done' });
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'done', result: { deposit: true, earlierLanded: true } });
-    // A's confirmation, with its first time and amount, still speaks; a new top-up is refused unasked.
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: hashA, at: atA, amountPlur: '1000000000000000', landed: true })]);
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    ctx.askSpend.mockClear();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/landed/) });
-    await settle();
-    expect(ctx.askSpend).not.toHaveBeenCalled();
-    // After a restart, the same.
-    ctx.service.dispose();
-    const again = setup({ spendPolicy: eventPolicy(), pendingStore, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })) });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true });
-    await settle();
-    expect(again.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false });
-    await settle();
-    expect(again.askSpend).not.toHaveBeenCalled();
-    // A's credit shows: a deliberate top-up may go.
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await again.service.refresh({ withAccount: true });
-    expect(again.service.getState().pendingDeposit).toBeNull();
-    expect(again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
-    again.service.cancel();
-  });
-
-  // Round 24: Try Again on a top-up is a linked retry. A is lost at minute 0
-  // with the book at zero; at minute 16 B repeats it for the same 0.1 xBZZ.
+  // Two top-ups of 0.1 xBZZ, A and B, and their transactions' hashes.
   const TENTH = '1000000000000000';
   const HASH_A = `0x${'7'.repeat(64)}`;
   const HASH_B = `0x${'8'.repeat(64)}`;
@@ -4488,913 +3686,39 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   }
   const opensFor = (policy, id) => policy.open.mock.calls.filter(([opId]) => opId === id);
 
-  test("a retry B whose own uncertain result is on screen: B's verified revert keeps Check Deposit first while A is unresolved, and A's success then makes B done, recorded and told (round 24)", async () => {
+  test.each([[31], [32]])("after %i top-ups the user said they checked, each refused before any approval or POST, A is still listed, and the next one's approval names it (round 25)", async (failures) => {
     const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    const ends = [];
-    ctx.service.onOperationEnd((outcome) => ends.push(outcome));
-    const opA = await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, HASH_B, TENTH);
-      return B_502();
-    });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    // B's check reads zero before either receipt: B may have gone out.
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', uncertain: true, retryOf: opA, earlier: 'unconfirmed' });
-    // B's verified revert alone, the book still at zero: B added nothing, and A may still land.
-    receipts[HASH_B] = VERIFIED(HASH_B, '0x0');
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({
-      id: opB,
-      phase: 'failed',
-      uncertain: false,
-      earlier: 'unconfirmed',
-      error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing. The earlier top-up you retried may still land: check the chequebook deposit before you try again.",
-    });
-    expect(ctx.service.outcomeOf(opB)).toMatchObject({ phase: 'failed', earlier: 'unconfirmed' });
-    // A's verified success; the read after it shows exactly A's 0.1.
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    const done = { phase: 'done', result: { deposit: true, earlierLanded: true }, earlier: 'landed', error: null };
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, ...done });
-    expect(ctx.service.getState().operation.result.withdrawn).toBeUndefined();
-    expect(ctx.service.outcomeOf(opB)).toMatchObject(done);
-    expect(ctx.service.outcomeOf(opA)).toMatchObject({ phase: 'done', result: { deposit: true, confirmedLater: true } });
-    expect(ends.filter((outcome) => outcome.id === opB).at(-1)).toMatchObject(done);
-    // A's credit retired its hold. Try Again on A has nothing to retry; a
-    // deliberate top-up (no link) still goes.
-    expect(ctx.service.getState().pendingDeposit).toBeNull();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/has landed, so there is nothing to try again/) });
-    ctx.askSpend.mockClear();
-    ctx.api.topUpSettlementDeposit.mockClear();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
-    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true }, retryOf: null, earlier: null });
-  });
-
-  test.each([
-    ["A verified and credited, then B's revert", 'credit-first'],
-    ["B's revert, then A verified and credited", 'revert-first'],
-  ])("A's credit clears its record before B's paused check answers: B is still done because A landed, and its outcome too (round 24): %s", async (_label, order) => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    const opA = await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    let releaseCheck;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, HASH_B, TENTH);
-      ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (releaseCheck = resolve)));
-      return B_502();
-    });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation.phase).toBe('executing');
-    await jest.advanceTimersByTimeAsync(30_000);
-    const creditA = async () => {
-      receipts[HASH_A] = VERIFIED(HASH_A);
-      ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-      await ctx.service.refresh({ withAccount: true, freshAccount: true });
-      await settle();
-      // The credit read cleared A's record: no confirmation is left to find.
-      expect(pendingStore.load().some((entry) => entry.transferHash === HASH_A)).toBe(false);
-    };
-    const revertB = async () => {
-      receipts[HASH_B] = VERIFIED(HASH_B, '0x0');
-      await ctx.service.refresh({ withAccount: true });
-      await settle();
-    };
-    if (order === 'credit-first') {
-      await creditA();
-      await revertB();
-    } else {
-      await revertB();
-      await creditA();
-    }
-    // B's paused check answers its old zero.
-    releaseCheck(FUNDED_WALLET_BOOK());
-    await settle();
-    const done = { phase: 'done', result: { deposit: true, earlierLanded: true } };
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, ...done });
-    expect(ctx.service.outcomeOf(opB)).toMatchObject(done);
-    expect(ctx.service.outcomeOf(opA)).toMatchObject({ phase: 'done' });
-    expect(pendingStore.load()).toEqual([]);
-    // A deliberate top-up still goes.
-    ctx.askSpend.mockClear();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
-  });
-
-  test('the same revert on a top-up chosen afresh, not a Try Again: its own failure is said, whatever else landed (round 24)', async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    let releaseCheck;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, HASH_B, TENTH);
-      ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (releaseCheck = resolve)));
-      return B_502();
-    });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    receipts[HASH_B] = VERIFIED(HASH_B, '0x0');
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    releaseCheck(FUNDED_WALLET_BOOK());
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({
-      id: opB,
-      phase: 'failed',
-      uncertain: false,
-      error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing.",
-      retryOf: null,
-      earlier: null,
-    });
-  });
-
-  test.each([
-    ['the same amount', { kind: 'deposit', amountPlur: TENTH }],
-    ['a top-up to the target', { kind: 'deposit' }],
-  ])("past a confirmed top-up's hour, a deliberate new top-up whose payer read fails says so, not that an earlier one landed (round 24): %s", async (_label, request) => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    await lostTopUp(ctx, policy, HASH_A);
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    await jest.advanceTimersByTimeAsync(61 * 60_000);
-    ctx.api.getAddresses.mockImplementation(async () =>
-      ctx.service.getState().operation?.phase === 'executing' ? fail(503, 'unavailable') : ok({ ethereum: WALLET })
-    );
-    ctx.api.topUpSettlementDeposit.mockClear();
-    expect(ctx.service.arm(request, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', result: null, error: expect.stringMatching(/^Freedom couldn't confirm which wallet would pay/) });
-    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-  });
-
-  test.each([
-    ['a Try Again (linked to A)', true],
-    ['a top-up chosen afresh', false],
-  ])("A confirmed while B's payer read is out: B is never sent, no POST and no budget (round 24): %s", async (_label, linked) => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    const opA = await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    let answerPayer = null;
-    ctx.api.getAddresses.mockImplementation(() =>
-      ctx.service.getState().operation?.phase === 'executing' && !answerPayer
-        ? new Promise((resolve) => (answerPayer = resolve))
-        : Promise.resolve(ok({ ethereum: WALLET }))
-    );
-    ctx.api.topUpSettlementDeposit.mockClear();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, ...(linked ? { retryOf: opA } : {}) }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation.phase).toBe('executing');
-    expect(answerPayer).not.toBeNull();
-    // A verified while the payer is read, the book still at zero: a fresh hold.
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    answerPayer(ok({ ethereum: WALLET }));
-    await settle();
-    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-    expect(opensFor(policy, opB)).toEqual([]);
-    if (linked) {
-      expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'done', result: { deposit: true, earlierLanded: true, withdrawn: true } });
-    } else {
-      expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', uncertain: false, error: expect.stringMatching(/^Your last top-up landed.* Nothing was spent\.$/) });
-    }
-  });
-
-  test.each([
-    ['a Try Again (linked to A)', true],
-    ['a top-up chosen afresh', false],
-  ])("A confirmed during B's automatic retry wait after a pre-payment 502: one POST for B, no B transfer, no second POST (round 24): %s", async (_label, linked) => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    const opA = await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    ctx.api.topUpSettlementDeposit.mockClear();
-    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, 'read xBZZ balance: http: error sending request for url (x)'));
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, ...(linked ? { retryOf: opA } : {}) }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation.phase).toBe('executing');
-    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    // A linked retry between tries is withdrawn at once.
-    if (linked) expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'done', result: { deposit: true, earlierLanded: true, withdrawn: true } });
-    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 3);
-    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    expect(opensFor(policy, opB)).toHaveLength(1);
-    expect(policy.spent(opB)).toBeNull();
-    if (!linked) expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', error: expect.stringMatching(/^Your last top-up landed/) });
-  });
-
-  test("A confirmed and credited while B's approval is open: the ask is withdrawn and B is never sent; the panel had named A as unconfirmed (round 24)", async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    let answerB = null;
-    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerB = resolve)) : { approved: true }));
+    const askSpend = jest.fn(async () => ({ approved: true }));
     const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend });
     const opA = await lostTopUp(ctx, policy, HASH_A);
     await jest.advanceTimersByTimeAsync(16 * 60_000);
     ctx.api.topUpSettlementDeposit.mockClear();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'approving', earlier: 'unconfirmed' });
-    const asked = askSpend.mock.calls.at(-1)[0];
-    expect(asked).toMatchObject({ action: 'deposit', deposit: TENTH, earlier: { state: 'unconfirmed', deposit: TENTH } });
-    // A verified, and the book shows its 0.1.
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(asked.signal.aborted).toBe(true);
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'done', result: { deposit: true, earlierLanded: true, withdrawn: true } });
-    answerB({ approved: true });
-    await settle();
-    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-    expect(opensFor(policy, opB)).toEqual([]);
-    // A deliberate top-up still goes, asked with no earlier attempt.
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(askSpend.mock.calls.at(-1)[0]).toMatchObject({ earlier: null });
-    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-  });
-
-  test.each([
-    ['in one run', false],
-    ['with a restart between the reads', true],
-  ])("one credit settles one top-up: A's 0.1 explains a read of 0.1, and B's hold stays until the book shows 0.2 (round 24): %s", async (_label, restart) => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    // B, a deliberate second 0.1 priced at the same zero, lost the same way.
-    const opB = await lostTopUp(ctx, policy, HASH_B);
-    expect(pendingStore.load()).toEqual([
-      expect.objectContaining({ transferHash: HASH_A, proof: 'growth', beforePlur: '0' }),
-      expect.objectContaining({ transferHash: HASH_B, proof: 'growth', beforePlur: '0' }),
-    ]);
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    // One read shows 0.1: A's credit, and none of it B's.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_B, beforePlur: TENTH, landed: false })]);
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: false, expired: false });
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', uncertain: true });
-    let service = ctx.service;
-    let api = ctx.api;
-    if (restart) {
-      ctx.service.dispose();
-      const again = setup({ spendPolicy: eventPolicy(), getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), pendingStore });
-      again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-      await again.service.refresh({ withAccount: true });
-      ({ service, api } = again);
-    }
-    expect(service.getState().pendingDeposit).toMatchObject({ landed: false, expired: false });
-    expect(service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false });
-    // 0.2: B's own credit too.
-    api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('2000000000000000'));
-    await service.refresh({ withAccount: true, freshAccount: true });
-    expect(service.getState().pendingDeposit).toBeNull();
-    expect(pendingStore.load()).toEqual([]);
-    if (!restart) expect(service.getState().operation).toMatchObject({ id: opB, phase: 'done', result: { deposit: true, confirmedLater: true } });
-  });
-
-  test("B's own amount check reads A's credit: growth A explains is not B's, so B stays unconfirmed (round 24)", async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, HASH_B, TENTH);
-      // A is verified while B's write is out, and the book shows A's 0.1.
-      receipts[HASH_A] = VERIFIED(HASH_A);
-      ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-      await ctx.service.refresh({ withAccount: true });
-      return B_502();
-    });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, result: null, error: expect.stringMatching(/couldn't confirm/) });
-  });
-
-  test('age alone never removes an unresolved record: six lost top-ups stay, in memory and saved, past day eight, until their credits settle them (round 30)', async () => {
-    const policy = eventPolicy();
-    const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    // A lost top-up every 16 minutes, the book staying at zero: each adds a record.
-    const hashes = ['1', '2', '3', '4', '5', '6'].map((digit) => `0x${digit.repeat(64)}`);
-    for (const hash of hashes) {
-      await lostTopUp(ctx, policy, hash);
-      await jest.advanceTimersByTimeAsync(16 * 60_000);
-    }
-    expect(pendingStore.load().map((entry) => entry.transferHash)).toEqual(hashes);
-    // Day eight: still all kept; nothing holds, the newest speaks as an expired caution.
-    await jest.advanceTimersByTimeAsync(8 * 24 * 60 * 60_000);
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(pendingStore.load().map((entry) => entry.transferHash)).toEqual(hashes);
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ expired: true, landed: false, holdUntil: null });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    ctx.service.cancel();
-    // Also across a restart.
-    ctx.service.dispose();
-    const again = setup({ spendPolicy: eventPolicy(), getSwapReceipt, pendingStore });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(pendingStore.load().map((entry) => entry.transferHash)).toEqual(hashes);
-    // One credit settles one record, the oldest.
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(pendingStore.load().map((entry) => entry.transferHash)).toEqual(hashes.slice(1));
-    // The book shows all six credits: each settles on its own, oldest first.
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('6000000000000000'));
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toBeNull();
-    expect(pendingStore.load()).toEqual([]);
-  });
-
-  test("the cap never takes the node's own chequebook's records, nor any chequebook's only confirmation: only other chequebooks' extra confirmations go (round 31, round 32)", async () => {
-    const minute = 60_000;
-    const book = (digit) => `0x${digit.repeat(40)}`;
-    const [Y, Z, W] = [book('9'), book('8'), book('7')];
-    let n = 0;
-    const unresolved = (chequebook, at) => ({ wallet: WALLET, chequebook, amountPlur: TENTH, beforePlur: '0', requiredPlur: TENTH, proof: 'growth', at, transferHash: null, owner: `old:${(n += 1)}` });
-    const confirmed = (chequebook, at, beforePlur = '0') => {
-      n += 1;
-      return { wallet: WALLET, chequebook, amountPlur: TENTH, beforePlur, requiredPlur: null, proof: 'none', at, transferHash: `0x${n.toString(16).padStart(64, '0')}`, landed: true, landedAt: at + minute, owner: `old:${n}` };
-    };
-    const ownConfirmedAt = Date.now() - 61 * minute;
-    const entries = [
-      // The node's own chequebook: one unresolved, two confirmations past their hour.
-      unresolved(CHEQUEBOOK, Date.now() - 500 * minute),
-      confirmed(CHEQUEBOOK, Date.now() - 600 * minute),
-      confirmed(CHEQUEBOOK, ownConfirmedAt - minute),
-      // Sixteen unresolved on Y.
-      ...Array.from({ length: 16 }, (_, i) => unresolved(Y, Date.now() - (300 - i) * minute)),
-      // Z: a lone confirmation. W: three confirmations, each later one priced
-      // with the earlier credits already in its baseline (none depends on another).
-      confirmed(Z, Date.now() - 900 * minute),
-      confirmed(W, Date.now() - 800 * minute, '0'),
-      confirmed(W, Date.now() - 700 * minute, TENTH),
-      confirmed(W, Date.now() - 650 * minute, '2000000000000000'),
-    ];
-    const pendingStore = createMemoryPendingStore(entries);
-    const { service, api } = setup({ pendingStore });
-    api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await service.refresh({ withAccount: true, freshAccount: true });
-    const kept = pendingStore.load();
-    const on = (chequebook) => kept.filter((entry) => entry.chequebook === chequebook);
-    // Only W's two older confirmations went; W keeps its newest.
-    expect(on(W)).toEqual([expect.objectContaining({ at: Date.now() - 650 * minute })]);
-    expect(on(Z)).toHaveLength(1);
-    expect(on(Y)).toHaveLength(16);
-    expect(on(CHEQUEBOOK)).toHaveLength(3);
-    // The node's own chequebook still says the payment landed, past its hour: no hold, a deliberate top-up allowed.
-    expect(service.getState().pendingDeposit).toMatchObject({ landed: true, expired: true, holdUntil: null, confirmedAt: ownConfirmedAt });
-    expect(service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    service.cancel();
-  });
-
-  test("the cap keeps a chequebook's only confirmation even when another record there can still revert, and after that one reverts the confirmation speaks, also after a restart (round 32)", async () => {
-    const minute = 60_000;
-    const Y = `0x${'9'.repeat(40)}`;
-    const HASH_C = `0x${'c'.repeat(64)}`;
-    const confirmedAt = Date.now() - 90 * minute;
-    const entries = [
-      // The current chequebook X: fifteen older unresolved records.
-      ...Array.from({ length: 15 }, (_, i) => ({ wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, beforePlur: '0', requiredPlur: TENTH, proof: 'growth', at: Date.now() - (300 - i) * minute, transferHash: null, owner: `old:${i}` })),
-      // Y: A confirmed 90 minutes ago, its credit not shown; B unresolved, another transaction.
-      { wallet: WALLET, chequebook: Y, amountPlur: TENTH, beforePlur: '0', requiredPlur: null, proof: 'none', at: confirmedAt - minute, transferHash: HASH_A, landed: true, landedAt: confirmedAt, owner: 'old:a' },
-      { wallet: WALLET, chequebook: Y, amountPlur: TENTH, beforePlur: '0', requiredPlur: null, proof: 'none', at: Date.now() - 20 * minute, transferHash: HASH_C, uncertain: true, owner: 'old:b' },
-    ];
-    const pendingStore = createMemoryPendingStore(entries);
-    const receipts = {};
-    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
-    const ctx = setup({ pendingStore, getSwapReceipt });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    await settle();
-    expect(pendingStore.load()).toContainEqual(expect.objectContaining({ chequebook: Y, transferHash: HASH_A, landed: true }));
-    // Back on Y, at zero: B's verified revert.
-    const onY = ok({ ...FUNDED_WALLET_BOOK().data, chequebook: Y });
-    ctx.api.getSettlementDeposit.mockResolvedValue(onY);
-    receipts[HASH_C] = { receipt: { transactionHash: HASH_C, blockNumber: '0x10', status: '0x0', from: WALLET, to: '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da' }, verified: true };
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    await settle();
-    const expectA = { landed: true, expired: true, holdUntil: null, confirmedAt };
-    expect(ctx.service.getState().pendingDeposit).toMatchObject(expectA);
-    // After a restart, the same.
-    ctx.service.dispose();
-    const again = setup({ pendingStore, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })) });
-    again.api.getSettlementDeposit.mockResolvedValue(onY);
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toMatchObject(expectA);
-    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    again.service.cancel();
-  });
-
-  test('a record whose time is corrected for a clock set back is still the one a matching credit settles (round 24)', async () => {
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: eventPolicy(), pendingStore });
-    // An external top-up's answer lost, nothing admitted: a hashless record.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(LOST);
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: null, proof: 'growth' })]);
-    // The clock goes back three hours: the record's time is corrected to now.
-    jest.setSystemTime(Date.now() - 3 * 60 * 60_000);
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ expired: false });
-    expect(pendingStore.load()[0].at).toBe(Date.now());
-    // Its credit settles it.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(pendingStore.load()).toEqual([]);
-    expect(ctx.service.getState().pendingDeposit).toBeNull();
-  });
-
-  test('a dismissed uncertain top-up whose verified receipt then says it reverted: its recorded outcome says so plainly, and listeners hear it (round 24)', async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    const ends = [];
-    ctx.service.onOperationEnd((outcome) => ends.push(outcome));
-    const opA = await lostTopUp(ctx, policy, HASH_A);
-    ctx.service.dismiss(opA);
-    expect(ctx.service.getState().operation).toBeNull();
-    receipts[HASH_A] = VERIFIED(HASH_A, '0x0');
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    const told = { phase: 'failed', uncertain: false, error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing." };
-    expect(ctx.service.outcomeOf(opA)).toMatchObject(told);
-    expect(ends.at(-1)).toMatchObject({ id: opA, ...told });
-  });
-
-  test("a restart while A is confirmed but uncredited and B is pending keeps both, with their hashes and times: B's warning first, then A's once B alone reverts (round 24)", async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    await lostTopUp(ctx, policy, HASH_A);
-    const atA = pendingStore.load()[0].at;
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    await lostTopUp(ctx, policy, HASH_B);
-    const atB = pendingStore.load().find((entry) => entry.transferHash === HASH_B).at;
-    await jest.advanceTimersByTimeAsync(60_000);
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    const landedAt = pendingStore.load().find((entry) => entry.transferHash === HASH_A).landedAt;
-    expect(landedAt).toBe(Date.now());
-    ctx.service.dispose();
-    const later = {};
-    const again = setup({ spendPolicy: eventPolicy(), pendingStore, getSwapReceipt: jest.fn(async (hash) => later[hash] ?? { receipt: null, verified: false }) });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true });
-    await settle();
-    expect(pendingStore.load()).toEqual([
-      expect.objectContaining({ transferHash: HASH_A, at: atA, landed: true, landedAt }),
-      expect.objectContaining({ transferHash: HASH_B, at: atB, landed: false }),
-    ]);
-    expect(again.service.getState().pendingDeposit).toMatchObject({ landed: false, expired: false, since: atB });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/may still be on its way/) });
-    // B alone reverts: A's confirmation speaks, and still refuses.
-    later[HASH_B] = VERIFIED(HASH_B, '0x0');
-    await again.service.refresh({ withAccount: true });
-    await settle();
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, at: atA, landed: true, landedAt })]);
-    expect(again.service.getState().pendingDeposit).toMatchObject({ landed: true, since: atA, confirmedAt: landedAt });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/landed/) });
-  });
-
-  test("B's transfer given back while A is confirmed: A's confirmation survives it, and a restart (round 24)", async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    await lostTopUp(ctx, policy, HASH_A);
-    const atA = pendingStore.load()[0].at;
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, HASH_B, TENTH, { sent: false });
-      // A is verified while B's transfer is held; then the bridge gives B's back.
-      receipts[HASH_A] = VERIFIED(HASH_A);
-      await ctx.service.refresh({ withAccount: true });
-      policy.releaseTransfer(id, HASH_B);
-      return LOST;
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, at: atA, landed: true })]);
-    ctx.service.dispose();
-    const again = setup({ spendPolicy: eventPolicy(), pendingStore, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })) });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true });
-    expect(again.service.getState().pendingDeposit).toMatchObject({ landed: true, since: atA });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/landed/) });
-  });
-
-  test("B's warning gives way to A's confirmation when B's fifteen minutes end, pushed on a quiet node; holdUntil is A's hour throughout (round 24)", async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    await lostTopUp(ctx, policy, HASH_B);
-    await jest.advanceTimersByTimeAsync(60_000);
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    const before = ctx.service.getState().pendingDeposit;
-    expect(before).toMatchObject({ landed: false, expired: false });
-    expect(before.holdUntil).toBe(Date.now() + 60 * 60_000);
-    expect(before.holdUntil).toBeGreaterThan(before.until);
-    ctx.published.length = 0;
-    // No read, no request: main pushes the change when B's hold ends.
-    await jest.advanceTimersByTimeAsync(before.until - Date.now() + 2);
-    expect(ctx.published.at(-1).pendingDeposit).toMatchObject({ landed: true, expired: false, holdUntil: before.holdUntil, confirmed: null });
-    // Past A's hour too, with zero read again (round 25): B's caution
-    // speaks, and A's confirmation, which no read has shown, is published
-    // beside it. Nothing holds; a deliberate top-up may go.
-    const confirmedAt = before.holdUntil - 60 * 60_000;
-    await jest.advanceTimersByTimeAsync(before.holdUntil - Date.now() + 2);
-    expect(ctx.published.at(-1).pendingDeposit).toMatchObject({ landed: false, expired: true, holdUntil: null, confirmed: { amountPlur: TENTH, confirmedAt } });
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({
-      landed: false,
-      expired: true,
-      holdUntil: null,
-      confirmed: { amountPlur: TENTH, confirmedAt, awaitingRead: false },
-    });
-    expect(ctx.service.getState().account.chequebook).toMatchObject({ deposit: '0', needsTopUp: true });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    ctx.service.cancel();
-  });
-
-  test("after a restart with both records and no receipt for B, past A's hour: B's caution speaks with A's confirmation beside it, and a deliberate top-up may go (round 25)", async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    await lostTopUp(ctx, policy, HASH_B);
-    await jest.advanceTimersByTimeAsync(60_000);
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    const landedAt = pendingStore.load().find((entry) => entry.transferHash === HASH_A).landedAt;
-    ctx.service.dispose();
-    const again = setup({ spendPolicy: eventPolicy(), pendingStore, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })) });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await jest.advanceTimersByTimeAsync(landedAt + 60 * 60_000 - Date.now() + 1);
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    const atB = pendingStore.load().find((entry) => entry.transferHash === HASH_B).at;
-    expect(again.service.getState().pendingDeposit).toMatchObject({
-      since: atB,
-      landed: false,
-      expired: true,
-      holdUntil: null,
-      confirmed: { amountPlur: TENTH, confirmedAt: landedAt, awaitingRead: false },
-    });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    again.service.cancel();
-  });
-
-  test('past both holds, the newer unresolved caution speaks, not an older confirmation (round 24)', async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    await lostTopUp(ctx, policy, HASH_A);
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    await jest.advanceTimersByTimeAsync(61 * 60_000);
-    await lostTopUp(ctx, policy, HASH_B);
-    const atB = pendingStore.load().find((entry) => entry.transferHash === HASH_B).at;
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    // A's confirmation, which the read after it didn't show, stays beside it (round 25).
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: false, expired: true, since: atB, holdUntil: null, confirmed: { amountPlur: TENTH } });
-  });
-
-  test.each([[31], [32]])("after %i retries that failed before any approval or POST, the next retry still names A as unconfirmed, and A's success withdraws it: no budget, no POST (round 25)", async (failures) => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    let answerLast = null;
-    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerLast = resolve)) : { approved: true }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend });
-    const opA = await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    ctx.api.topUpSettlementDeposit.mockClear();
-    // Each Try Again repeats the failure on screen; each price is refused.
-    let shown = opA;
+    // Each price is refused: nothing asked, nothing written, nothing recorded.
     ctx.api.getSettlementDeposit.mockResolvedValue(fail(400, 'bad request'));
     for (let i = 0; i < failures; i += 1) {
-      expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: shown }, { sender: CHROME })).toMatchObject({ ok: true });
+      expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, acknowledged: true }, { sender: CHROME })).toMatchObject({ ok: true });
       await settle();
-      const op = ctx.service.getState().operation;
-      expect(op).toMatchObject({ phase: 'failed', uncertain: false, earlier: 'unconfirmed', retryOf: opA });
-      shown = op.id;
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
+      expect(ctx.service.getState().payments.open.map((payment) => payment.hash)).toEqual([HASH_A]);
     }
     expect(askSpend).toHaveBeenCalledTimes(1);
-    // The next one prices: its panel names A, still unconfirmed.
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false, blocked: true });
+    // The next one prices: its approval names A, still waiting for confirmation.
     ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: shown }, { sender: CHROME })).toMatchObject({ ok: true });
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, acknowledged: true }, { sender: CHROME })).toMatchObject({ ok: true });
     await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'approving', earlier: 'unconfirmed', retryOf: opA });
-    const asked = askSpend.mock.calls.at(-1)[0];
-    expect(asked).toMatchObject({ earlier: { state: 'unconfirmed', deposit: TENTH } });
-    // A verified, and the book shows its 0.1: the ask is withdrawn.
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(asked.signal.aborted).toBe(true);
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'done', result: { deposit: true, earlierLanded: true, withdrawn: true } });
-    answerLast({ approved: true });
-    await settle();
-    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-    expect(opensFor(policy, opB)).toEqual([]);
-    // A fresh Top Up still goes.
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
+    expect(askSpend.mock.calls.at(-1)[0]).toMatchObject({ open: [{ kind: 'deposit', amount: TENTH, hash: HASH_A }] });
     expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-  });
-
-  test("a swap another operation let out while a write's payer is read: the write that needs a swap stops before it is sent (round 25)", async () => {
-    const policy = eventPolicy();
-    const ctx = setup({ spendPolicy: policy });
-    // A top-up whose price needs a swap.
-    ctx.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    let answerPayer = null;
-    ctx.api.getAddresses.mockImplementation(() =>
-      ctx.service.getState().operation?.phase === 'executing' && !answerPayer
-        ? new Promise((resolve) => (answerPayer = resolve))
-        : Promise.resolve(ok({ ethereum: WALLET }))
-    );
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const id = ctx.service.getState().operation.id;
-    expect(answerPayer).not.toBeNull();
-    // An earlier operation's swap is let out meanwhile (a late admission).
-    policy.admit(id - 1, `0x${'5'.repeat(64)}`);
-    answerPayer(ok({ ethereum: WALLET }));
-    await settle();
-    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-    expect(opensFor(policy, id)).toEqual([]);
-    expect(ctx.service.getState().operation).toMatchObject({ id, phase: 'failed', error: expect.stringMatching(/^A swap of xDAI for xBZZ your node started may still be on its way/) });
-  });
-
-  test("every balance read since A's confirmation fails, past both holds: B's caution speaks, with A beside it awaiting a read (round 26)", async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    await lostTopUp(ctx, policy, HASH_B);
-    const atB = pendingStore.load().find((entry) => entry.transferHash === HASH_B).at;
-    // From here every balance read times out.
-    ctx.api.getSettlementDeposit.mockResolvedValue(fail(504, 'timed out'));
-    await jest.advanceTimersByTimeAsync(60_000);
+    // A's verified success lands A; it doesn't undo a top-up the user chose.
     receipts[HASH_A] = VERIFIED(HASH_A);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    const landedAt = pendingStore.load().find((entry) => entry.transferHash === HASH_A).landedAt;
-    expect(landedAt).toBe(Date.now());
-    // Within the hour: B first while it holds, then A.
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false });
-    // Minute 78, past both holds, the read failing again.
-    await jest.advanceTimersByTimeAsync(landedAt + 60 * 60_000 - Date.now() + 1);
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({
-      since: atB,
-      landed: false,
-      expired: true,
-      holdUntil: null,
-      confirmed: { amountPlur: TENTH, confirmedAt: landedAt, awaitingRead: true },
-    });
-    expect(ctx.service.getState().account).toMatchObject({ stale: true });
-    // Nothing holds: a deliberate top-up may arm (its price read fails here, so nothing is asked).
-    ctx.askSpend.mockClear();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(ctx.askSpend).not.toHaveBeenCalled();
-    ctx.service.cancel();
+    await jest.advanceTimersByTimeAsync(6 * 60 * 60_000 + 1000);
+    expect(ctx.service.getState().payments).toMatchObject({ open: [], landed: { amountPlur: TENTH } });
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done' });
+    expect(opensFor(policy, opA)).toHaveLength(1);
   });
 
-  test("a refusal while B may still be on its way and A's confirmation holds longer doesn't promise 15 minutes (round 26)", async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    await lostTopUp(ctx, policy, HASH_B);
-    await jest.advanceTimersByTimeAsync(60_000);
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    const refused = ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    expect(refused).toMatchObject({ ok: false });
-    expect(refused.error).toBe(
-      "Your last top-up may still be on its way, and an earlier one landed that the balance doesn't show yet. Check the chequebook deposit: another top-up can start once the balance shows them, or within the hour if it doesn't."
-    );
-    expect(refused.error).not.toMatch(/15 minutes/);
-  });
-
-  test("after 32 retries that each priced, were approved, posted and failed for certain (HTTP 400), the next retry still names A as unconfirmed, and A's success withdraws it: no budget, no POST (round 26)", async () => {
-    const { policy, receipts, getSwapReceipt } = receiptWorld();
-    let deferNext = false;
-    let answerLast = null;
-    const askSpend = jest.fn(async () => (deferNext ? new Promise((resolve) => (answerLast = resolve)) : { approved: true }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend, exposeTestHooks: true });
-    const opA = await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    // Each retry prices, is approved and posts; Ant refuses each for certain,
-    // with no transfer. Each reached the node, so none is skipped as spending nothing.
-    ctx.api.topUpSettlementDeposit.mockClear();
-    ctx.api.topUpSettlementDeposit.mockResolvedValue(fail(400, 'invalid deposit amount'));
-    let shown = opA;
-    for (let i = 0; i < 32; i += 1) {
-      expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: shown }, { sender: CHROME })).toMatchObject({ ok: true });
-      await settle();
-      const op = ctx.service.getState().operation;
-      expect(op).toMatchObject({ phase: 'failed', uncertain: false, earlier: 'unconfirmed', retryOf: shown });
-      shown = op.id;
-    }
-    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(32);
-    // The 33rd: its panel names A, still unconfirmed.
-    deferNext = true;
-    ctx.api.topUpSettlementDeposit.mockClear();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: shown }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'approving', earlier: 'unconfirmed', retryOf: shown });
-    const asked = askSpend.mock.calls.at(-1)[0];
-    expect(asked).toMatchObject({ earlier: { state: 'unconfirmed', deposit: TENTH } });
-    // Its lineage keeps what can still matter: the attempt it repeats, and A.
-    // The 32 that added nothing for good don't pile up in every entry.
-    expect(ctx.service.testHooks.lineageOf(opB)).toEqual([shown, opA]);
-    // A verified, and the book shows its 0.1: the ask is withdrawn.
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(asked.signal.aborted).toBe(true);
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'done', result: { deposit: true, earlierLanded: true, withdrawn: true } });
-    answerLast({ approved: true });
-    await settle();
-    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-    expect(opensFor(policy, opB)).toEqual([]);
-    // The recorded retries that failed for certain are corrected too.
-    expect(ctx.service.outcomeOf(shown)).toMatchObject({ phase: 'done', result: { deposit: true, earlierLanded: true } });
-    // A fresh Top Up still goes.
-    deferNext = false;
-    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(ok(depositBody({ needsTopUp: false })));
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true }, retryOf: null });
-  });
-
-  test("an ancestor gone from the ledger counts as one that may still land, never as one that added nothing (round 26)", async () => {
-    const { policy, getSwapReceipt } = receiptWorld();
-    let answerLast = null;
-    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerLast = resolve)) : { approved: true }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend, exposeTestHooks: true });
-    const opA = await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    // B retries A: approved, posted, refused for certain. It added nothing.
-    askSpend.mockImplementationOnce(async () => ({ approved: true }));
-    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(400, 'invalid deposit amount'));
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', earlier: 'unconfirmed' });
-    // A's entry is lost. With nothing known of it, B's caution stays.
-    ctx.service.testHooks.forgetDeposit(opA);
-    await ctx.service.refresh();
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, earlier: 'unconfirmed' });
-    // C retries B: B added nothing, but A is unknown, so the panel cautions.
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opB }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'approving', earlier: 'unconfirmed', retryOf: opB });
-    expect(askSpend.mock.calls.at(-1)[0]).toMatchObject({ earlier: { state: 'unconfirmed' } });
-    expect(answerLast).not.toBeNull();
-    ctx.service.cancel();
-  });
-
-  // Round 27 (Codex on #1571): A's transfer was let out, A's result came to
-  // "nothing" or unknown, and its receipt is asked for across the hour after
-  // which attempts are pruned. B retries A and is refused for certain (400);
-  // C retries B. A's verified success must withdraw C.
-  test.each([
-    ["the node stops and closes A's budget before Ant's 502 is handled", 'budget-closed'],
-    ["Ant reports A's transfer reverted, on its own unverified receipt", 'reported-revert'],
-  ])("A's transfer let out, its receipt asked across the hour (%s): C, retrying B, is withdrawn when A lands, with no budget and no POST (round 27)", async (_label, how) => {
-    const policy = eventPolicy();
-    let deferA = false;
-    let answerA = null;
-    const getSwapReceipt = jest.fn((hash) =>
-      hash === HASH_A && deferA ? new Promise((resolve) => (answerA = resolve)) : Promise.resolve({ receipt: null, verified: false })
-    );
-    let deferAsk = false;
-    let answerAsk = null;
-    const askSpend = jest.fn(async () => (deferAsk ? new Promise((resolve) => (answerAsk = resolve)) : { approved: true }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, HASH_A, TENTH);
-      if (how === 'budget-closed') {
-        // The node stopped: main closed the budget, and its counters with it.
-        policy.forget(id);
-        return B_502();
-      }
-      return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
-    });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opA = ctx.service.getState().operation.id;
-    const atA = Date.now();
-    if (how === 'budget-closed') {
-      // The transfer the bridge let out still counts: the amount is read
-      // again, and the outcome is unknown, not a plain failure.
-      expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, error: expect.stringMatching(/^Freedom couldn't confirm the top-up: a transfer of that amount/) });
-    } else {
-      // Ant's word alone, unverified: unknown too (round 28).
-      expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, error: expect.stringMatching(/couldn't verify that, so it may still have landed/) });
-    }
-    // Minute 16: B retries A; it posts and is refused for certain, with no transfer.
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(400, 'invalid deposit amount'));
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', retryOf: opA, earlier: 'unconfirmed' });
-    // 59:59 after A's admission, a receipt pass asks for A's, and waits.
-    await jest.advanceTimersByTimeAsync(atA + 60 * 60_000 - 1000 - Date.now());
-    deferA = true;
-    void ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(answerA).not.toBeNull();
-    // One hour and 1 ms after it: Try Again on B, and C's approval stays open.
-    await jest.advanceTimersByTimeAsync(1001);
-    deferAsk = true;
-    ctx.api.topUpSettlementDeposit.mockClear();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opB }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    const opC = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'approving', retryOf: opB, earlier: 'unconfirmed' });
-    const asked = askSpend.mock.calls.at(-1)[0];
-    expect(asked).toMatchObject({ earlier: { state: 'unconfirmed' } });
-    // A's receipt: verified, landed; the book shows its 0.1.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    answerA(VERIFIED(HASH_A));
-    await settle();
-    await settle();
-    expect(asked.signal.aborted).toBe(true);
-    expect(ctx.service.getState().operation).toMatchObject({ id: opC, phase: 'done', result: { deposit: true, earlierLanded: true, withdrawn: true } });
-    expect(ctx.service.outcomeOf(opB)).toMatchObject({ phase: 'done', result: { deposit: true, earlierLanded: true } });
-    expect(ctx.service.outcomeOf(opA)).toMatchObject({ phase: 'done', result: { deposit: true, confirmedLater: true } });
-    answerAsk({ approved: true });
-    await settle();
-    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-    expect(opensFor(policy, opC)).toEqual([]);
-    // A fresh top-up, approved on its own, still goes.
-    deferAsk = false;
-    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(ok(depositBody({ needsTopUp: false })));
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true }, retryOf: null });
-  });
-
-  // Round 28 (Codex on #1571): A's transfer let out, Ant reports it reverted,
-  // and no verified receipt ever says so. A's result stays unconfirmed for
-  // good, past the hour its lookups stop and its attempt is pruned.
+  // A's transfer let out, and Ant reports it reverted on its own unverified
+  // receipt: unknown until its verified receipt says so.
   async function reportedRevert(ctx, policy) {
     ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
     ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
@@ -5406,110 +3730,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed' });
     return ctx.service.getState().operation.id;
   }
-
-  test.each([
-    ['no verified receipt ever comes', 'unverified'],
-    ['its verified receipt says 0x0 (the control)', 'verified'],
-  ])("Ant reports A reverted and %s: at minute 66, C (retrying B, refused for certain) is asked accordingly, and A stays in its history unless proven (round 28)", async (_label, how) => {
-    const policy = eventPolicy();
-    const receipts = {};
-    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
-    let answerAsk = null;
-    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerAsk = resolve)) : { approved: true }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend, exposeTestHooks: true });
-    const opA = await reportedRevert(ctx, policy);
-    if (how === 'verified') {
-      receipts[HASH_A] = VERIFIED(HASH_A, '0x0');
-      await ctx.service.refresh({ withAccount: true });
-      await settle();
-      // Proven: a plain failure, Try Again first.
-      expect(ctx.service.getState().operation).toMatchObject({ id: opA, phase: 'failed', uncertain: false, error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing." });
-    }
-    // B retries A at minute 16, approved, and is refused for certain.
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    askSpend.mockImplementationOnce(async () => ({ approved: true }));
-    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(400, 'invalid deposit amount'));
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    // Minute 66: past the hour, a last receipt pass finds nothing, and A's transfer is no longer looked up.
-    await jest.advanceTimersByTimeAsync(50 * 60_000);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    // C retries B.
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opB }, { sender: CHROME });
-    await settle();
-    const opC = ctx.service.getState().operation.id;
-    expect(answerAsk).not.toBeNull();
-    if (how === 'unverified') {
-      expect(askSpend.mock.calls.at(-1)[0].earlier.state).toBe('unconfirmed');
-      expect(ctx.service.getState().operation).toMatchObject({ earlier: 'unconfirmed' });
-      expect(ctx.service.testHooks.lineageOf(opC)).toEqual([opB, opA]);
-    } else {
-      // Both proven to have added nothing: said so, and A leaves the history.
-      expect(askSpend.mock.calls.at(-1)[0].earlier.state).toBe('nothing');
-      expect(ctx.service.testHooks.lineageOf(opC)).toEqual([opB]);
-    }
-    ctx.service.cancel();
-    if (how !== 'unverified') return;
-    // D retries C and is cancelled in the panel before anything went out: a
-    // retry of D links past it, and A stays in the history.
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opC }, { sender: CHROME });
-    await settle();
-    const opD = ctx.service.getState().operation.id;
-    ctx.service.cancel();
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opD }, { sender: CHROME });
-    await settle();
-    const opE = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ retryOf: opB, earlier: 'unconfirmed' });
-    expect(ctx.service.testHooks.lineageOf(opE)).toEqual([opB, opA]);
-    ctx.service.cancel();
-  });
-
-  test("Ant reports A reverted, unverified, and A stays on screen past the hour: Check Deposit comes first, and Try Again on A directly is asked as unconfirmed (round 28)", async () => {
-    const policy = eventPolicy();
-    let answerAsk = null;
-    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerAsk = resolve)) : { approved: true }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), askSpend });
-    const opA = await reportedRevert(ctx, policy);
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, error: expect.stringMatching(/couldn't verify that/) });
-    await jest.advanceTimersByTimeAsync(66 * 60_000);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ id: opA, phase: 'failed', uncertain: true });
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME });
-    await settle();
-    expect(answerAsk).not.toBeNull();
-    expect(askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
-    ctx.service.cancel();
-  });
-
-  test("Ant reports A reverted, unverified, and the next balance read shows the 0.1: A doesn't settle on that unproven record, nothing says to pay again, and a retry is asked as unconfirmed (round 28)", async () => {
-    const policy = eventPolicy();
-    let answerAsk = null;
-    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerAsk = resolve)) : { approved: true }));
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), askSpend, pendingStore });
-    const opA = await reportedRevert(ctx, policy);
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, error: expect.stringMatching(/couldn't verify that/) });
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, proof: 'none', requiredPlur: null })]);
-    // The next read shows the 0.1.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    // Not settled: the record has no balance proof, A isn't made done.
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, landed: false })]);
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: false, expired: false });
-    expect(ctx.service.getState().operation).toMatchObject({ id: opA, phase: 'failed', uncertain: true, result: null });
-    // Check Deposit first (uncertain), and another top-up is refused while held.
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/may still be on its way/) });
-    // Past the hold: Try Again on A is asked as unconfirmed, with the warning that both may land.
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME });
-    await settle();
-    expect(answerAsk).not.toBeNull();
-    expect(askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
-    ctx.service.cancel();
-  });
 
   test("a target top-up whose sole transfer's verified 0x0 arrives while its POST runs, then a closed budget and an RPC 502: a failure, not unknown (round 28)", async () => {
     const policy = eventPolicy();
@@ -5531,117 +3751,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
   });
 
-  // Round 29 (Codex on #1571): B's transfer let out and given back before
-  // broadcast must not lose A's caution, and a fresh top-up names A.
-  test("Ant reports A reverted, unverified; at minute 66 B retries it and its transfer is given back: A's caution stays on Check Deposit, and a fresh Top Up's approval names A, also when its price shows A's credit (round 29)", async () => {
-    const policy = eventPolicy();
-    let answerAsk = null;
-    let deferFresh = false;
-    const askSpend = jest.fn(async () => (deferFresh ? new Promise((resolve) => (answerAsk = resolve)) : { approved: true }));
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), askSpend, pendingStore });
-    const opA = await reportedRevert(ctx, policy);
-    const atA = pendingStore.load()[0].at;
-    // Minute 66: Try Again; B is approved (warned about A), let out, then given back before broadcast.
-    await jest.advanceTimersByTimeAsync(66 * 60_000);
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, HASH_B, TENTH, { sent: false });
-      policy.releaseTransfer(id, HASH_B);
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent');
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME });
-    await settle();
-    expect(askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', earlier: 'unconfirmed' });
-    // Check Deposit: B's result dismissed; A's record is still kept, and a fresh zero read shows its caution.
-    ctx.service.dismiss(opB);
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, at: atA })]);
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ since: atA, expired: true, landed: false, amountPlur: TENTH });
-    // A fresh Top Up (no link): its approval names A, unconfirmed, even with
-    // A's credit now in the price read.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    ctx.api.topUpSettlementDeposit.mockClear();
-    deferFresh = true;
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'approving', retryOf: null });
-    expect(askSpend.mock.calls.at(-1)[0]).toMatchObject({ action: 'deposit', deposit: TENTH, earlier: { state: 'unconfirmed', deposit: TENTH } });
-    expect(answerAsk).not.toBeNull();
-    // A's unproven record doesn't settle on that credit, and the caution stays.
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A })]);
-    ctx.service.cancel();
-    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-  });
-
-  test("with A's record gone from the pending list, the ledger still keeps its caution on Check Deposit and in a fresh top-up's approval (round 29)", async () => {
-    const policy = eventPolicy();
-    let answerAsk = null;
-    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerAsk = resolve)) : { approved: true }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), askSpend, exposeTestHooks: true });
-    await reportedRevert(ctx, policy);
-    const admittedAt = Date.now();
-    await jest.advanceTimersByTimeAsync(66 * 60_000);
-    // The pending list loses A's record.
-    ctx.service.testHooks.forgetPendingRecord(HASH_A);
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ since: admittedAt, expired: true, landed: false, amountPlur: TENTH, holdUntil: null });
-    // A fresh top-up still may go, and its approval names A.
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    expect(askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
-    expect(answerAsk).not.toBeNull();
-    ctx.service.cancel();
-  });
-
-  test("a withdrawn retry whose earlier history is still unresolved says only that it wasn't sent and an earlier top-up may still land (round 29)", async () => {
-    const policy = eventPolicy();
-    const receipts = {};
-    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
-    let answerAsk = null;
-    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerAsk = resolve)) : { approved: true }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend });
-    // A: sent for certain, its answer lost, zero growth: unresolved, with growth proof.
-    const opA = await lostTopUp(ctx, policy, HASH_A);
-    // Minute 16: B retries A; only Ant's word that its transfer reverted.
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    askSpend.mockImplementationOnce(async () => ({ approved: true }));
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, HASH_B, TENTH);
-      return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', uncertain: true });
-    // Minute 32: C retries B, its approval open.
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opB }, { sender: CHROME });
-    await settle();
-    const opC = ctx.service.getState().operation.id;
-    expect(answerAsk).not.toBeNull();
-    // A read of 0.1 settles A by growth: C is withdrawn.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ id: opC, phase: 'done', result: { deposit: true, earlierLanded: true, withdrawn: true } });
-    // Then A alone is verified reverted; B is still unresolved.
-    receipts[HASH_A] = VERIFIED(HASH_A, '0x0');
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    const op = ctx.service.getState().operation;
-    expect(op).toMatchObject({
-      id: opC,
-      phase: 'failed',
-      uncertain: false,
-      earlier: 'unconfirmed',
-      error: "This retry wasn't sent. An earlier top-up it repeats may still land: check the chequebook deposit before you try again.",
-    });
-    expect(op.error).not.toMatch(/turned out to add nothing|Try again to top up/);
-  });
-
   test('a chosen top-up whose sole transfer is verified reverted, then a closed budget and a lost answer: a failure, not unknown (round 29)', async () => {
     const policy = eventPolicy();
     const receipts = {};
@@ -5661,575 +3770,23 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing." });
   });
 
-  // Round 30 (Codex on #1571): the persisted list is the source of truth for
-  // an unresolved attempt. A's caution survives a later attempt's
-  // replacement, proof and give-back, and a restart, with no test hooks.
-  test.each([
-    ["B's amount check inconclusive, then B verified reverted", 'reverted'],
-    ["B re-sends A's very transaction, and the bridge gives it back", 'same-hash'],
-  ])("Ant reports A reverted, unverified; at minute 66 B retries it (%s); after B's dismissal and a restart, Check Deposit keeps A's caution and a fresh approval names A, also on a credited quote (round 30)", async (_label, how) => {
-    const policy = eventPolicy();
-    const receipts = {};
-    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    const opA = await reportedRevert(ctx, policy);
-    const atA = pendingStore.load()[0].at;
-    await jest.advanceTimersByTimeAsync(66 * 60_000);
-    let admittedBoth = 0;
-    let released = false;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      if (how === 'reverted') {
-        policy.admitTransfer(id, HASH_B, TENTH);
-        return B_502();
-      }
-      policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
-      // Both attempts' records, side by side.
-      admittedBoth = pendingStore.load().filter((entry) => entry.transferHash === HASH_A).length;
-      policy.releaseTransfer(id, HASH_A);
-      released = true;
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent');
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    if (how === 'same-hash') {
-      expect(admittedBoth).toBe(2);
-      expect(released).toBe(true);
-    }
-    if (how === 'reverted') {
-      // B ends unconfirmed (zero growth); its own verified revert comes later.
-      expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', uncertain: true });
-      receipts[HASH_B] = VERIFIED(HASH_B, '0x0');
-      await ctx.service.refresh({ withAccount: true });
-      await settle();
-    }
-    // A's record is still in the list, with its own time.
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, at: atA })]);
-    ctx.service.dismiss(opB);
-    // Freedom restarts: the list alone carries A.
-    ctx.service.dispose();
-    let answerAsk = null;
-    const again = setup({
-      spendPolicy: eventPolicy(),
-      getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })),
-      pendingStore,
-      askSpend: jest.fn(() => new Promise((resolve) => (answerAsk = resolve))),
-    });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toMatchObject({ since: atA, expired: true, holdUntil: null, landed: false, amountPlur: TENTH });
-    // A fresh top-up, its price showing A's 0.1: the approval names A, unconfirmed.
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    expect(again.service.getState().operation).toMatchObject({ phase: 'approving', retryOf: null });
-    expect(again.askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
-    expect(answerAsk).not.toBeNull();
-    // A's unproven record didn't settle on that credit.
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, at: atA })]);
-    again.service.cancel();
-    expect(again.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-  });
-
-  // Round 31 (Codex on #1571): records keep the attempt that owns them
-  // across a restart; a re-sent transaction is credited once; a retry's
-  // approval tells everything a fresh one would.
+  // A reported reverted, then 66 minutes and a restart of Freedom, sharing
+  // the kept records.
   async function restartAfterA() {
     const policy = eventPolicy();
     const pendingStore = createMemoryPendingStore();
     const first = setup({ spendPolicy: policy, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), pendingStore });
     await reportedRevert(first, policy);
-    const atA = pendingStore.load()[0].at;
     await jest.advanceTimersByTimeAsync(66 * 60_000);
     first.service.dispose();
     const policyB = eventPolicy();
-    let answerAsk = null;
-    const askSpend = jest.fn(async () => (answerAsk ? { approved: true } : { approved: true }));
-    const ctx = setup({ spendPolicy: policyB, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), pendingStore, askSpend });
+    const ctx = setup({ spendPolicy: policyB, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), pendingStore });
     ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
     await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    return { ctx, policy: policyB, pendingStore, atA, askSpend, setAnswer: (fn) => (answerAsk = fn) };
+    return { ctx, policy: policyB };
   }
 
-  test("a restart between A and a fresh B that re-sends A's transaction and is given back: A's restored record stays, and after another restart Check Deposit and a credited quote's approval still name A (round 31)", async () => {
-    const { ctx, policy, pendingStore, atA, askSpend } = await restartAfterA();
-    let atAdmission = null;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
-      atAdmission = pendingStore.load().filter((entry) => entry.transferHash === HASH_A);
-      policy.releaseTransfer(id, HASH_A);
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent');
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    // B's approval warned of A (restored from the list).
-    expect(askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
-    // At admission both records; after the give-back A's alone, as it was.
-    expect(atAdmission).toHaveLength(2);
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, at: atA, proof: 'none', requiredPlur: null })]);
-    ctx.service.dismiss(ctx.service.getState().operation.id);
-    ctx.service.dispose();
-    let answer = null;
-    const again = setup({
-      spendPolicy: eventPolicy(),
-      getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })),
-      pendingStore,
-      askSpend: jest.fn(() => new Promise((resolve) => (answer = resolve))),
-    });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toMatchObject({ since: atA, expired: true, holdUntil: null, landed: false });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    expect(again.askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
-    expect(answer).not.toBeNull();
-    again.service.cancel();
-    expect(again.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-  });
-
-  test("a restart with both A's and B's records of one re-sent transaction keeps both, apart; its verified success and one 0.1 credit settle both (round 31)", async () => {
-    const { ctx, policy, pendingStore, atA } = await restartAfterA();
-    // B re-sends A's very transaction, and its answer is lost.
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, HASH_A, TENTH);
-      return LOST;
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    const saved = pendingStore.load();
-    expect(saved).toHaveLength(2);
-    expect(new Set(saved.map((entry) => entry.owner)).size).toBe(2);
-    const atB = saved.find((entry) => entry.at !== atA).at;
-    expect(atB).toBeGreaterThan(atA);
-    // Another restart: both come back, apart.
-    ctx.service.dispose();
-    const receipts = {};
-    const again = setup({ spendPolicy: eventPolicy(), getSwapReceipt: jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false }), pendingStore });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    await settle();
-    expect(pendingStore.load()).toHaveLength(2);
-    expect(pendingStore.load()).toContainEqual(expect.objectContaining({ at: atA }));
-    // Live, B (the newer) speaks: both were restored apart.
-    expect(again.service.getState().pendingDeposit).toMatchObject({ since: atB });
-    // The transaction's verified success: one confirmation, one credit, with A's time.
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    await again.service.refresh({ withAccount: true });
-    await settle();
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, landed: true, at: atA })]);
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toBeNull();
-    expect(pendingStore.load()).toEqual([]);
-  });
-
-  test('one run, A and B sending the same transaction 16 minutes apart, both unresolved: one verified success and one 0.1 credit clear both holds (round 31)', async () => {
-    const policy = eventPolicy();
-    const receipts = {};
-    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    await lostTopUp(ctx, policy, HASH_A);
-    expect(pendingStore.load()).toHaveLength(2);
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    getSwapReceipt.mockClear();
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    // Asked once for the two attempts.
-    expect(getSwapReceipt.mock.calls.filter(([hash]) => hash === HASH_A)).toHaveLength(1);
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, landed: true })]);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toBeNull();
-    expect(pendingStore.load()).toEqual([]);
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    ctx.service.cancel();
-  });
-
-  test("after a restart, a fresh B fails on a full approvals panel; Try Again on B is asked about A, still unconfirmed, not told B added nothing (round 31)", async () => {
-    const { ctx } = await restartAfterA();
-    ctx.askSpend.mockImplementationOnce(async () => ({ approved: false, code: 'LIMIT_EXCEEDED' }));
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    const opB = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', uncertain: false });
-    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
-    let answer = null;
-    ctx.askSpend.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opB }, { sender: CHROME });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'approving', retryOf: opB });
-    expect(ctx.askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
-    expect(answer).not.toBeNull();
-    ctx.service.cancel();
-  });
-
-  test('a receipt pass asks each transaction once, recent ones first, then at most four older ones (round 31)', async () => {
-    const old = Date.now() - 3 * 60 * 60_000;
-    const entry = (hash, at, owner) => ({ wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, beforePlur: '0', requiredPlur: null, proof: 'none', at, transferHash: hash, owner });
-    const oldHashes = ['1', '2', '3', '4', '5', '6'].map((digit) => `0x${digit.repeat(64)}`);
-    const pendingStore = createMemoryPendingStore([
-      ...oldHashes.map((hash, i) => entry(hash, old + i * 1000, `old:${i}`)),
-      // One recent transaction, sent by two attempts.
-      entry(HASH_B, Date.now() - 60_000, 'old:b1'),
-      entry(HASH_B, Date.now() - 30_000, 'old:b2'),
-    ]);
-    const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
-    const { service, api } = setup({ pendingStore, getSwapReceipt });
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    await service.refresh({ withAccount: true });
-    await settle();
-    const asked = getSwapReceipt.mock.calls.map(([hash]) => hash);
-    expect(asked[0]).toBe(HASH_B);
-    expect(asked.filter((hash) => hash === HASH_B)).toHaveLength(1);
-    expect(asked.filter((hash) => oldHashes.includes(hash))).toHaveLength(4);
-  });
-
-  // Round 32 (Codex on #1571): a verified receipt confirms the attempts
-  // that sent it, on their own records; a transaction is answered for every
-  // live attempt; a twin settled in a pass is skipped.
-  test.each([
-    ['in one run', false],
-    ['with A restored and its first lookup deferred', true],
-  ])("A settled by its credit while its receipt is out; the balance goes back to zero; a fresh B lets A's transaction out unsent; A's verified success confirms A itself, and B's give-back leaves that confirmation (round 32): %s", async (_label, restored) => {
-    let answerA = null;
-    const getSwapReceipt = jest.fn((hash) =>
-      hash === HASH_A && answerA === null ? new Promise((resolve) => (answerA = resolve)) : Promise.resolve({ receipt: null, verified: false })
-    );
-    const pendingStore = createMemoryPendingStore();
-    let policy = eventPolicy();
-    let ctx = setup({ spendPolicy: policy, getSwapReceipt: restored ? jest.fn(async () => ({ receipt: null, verified: false })) : getSwapReceipt, pendingStore });
-    await lostTopUp(ctx, policy, HASH_A);
-    const atA = pendingStore.load()[0].at;
-    if (restored) {
-      ctx.service.dispose();
-      policy = eventPolicy();
-      ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-      ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-      await ctx.service.refresh({ withAccount: true });
-      await settle();
-    }
-    expect(answerA).not.toBeNull();
-    // The book shows A's 0.1: A's record settles on it.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(pendingStore.load()).toEqual([]);
-    // The balance source goes back to zero; a fresh B lets A's very transaction out, unsent, its POST still open.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    let finishB;
-    let idB;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(() => {
-      idB = ctx.service.getState().operation.id;
-      policy.admitTransfer(idB, HASH_A, TENTH, { sent: false });
-      return new Promise((resolve) => (finishB = resolve));
-    });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    await settle();
-    expect(finishB).toBeDefined();
-    // A's verified success, and the fresh zero read after it.
-    answerA(VERIFIED(HASH_A));
-    await settle();
-    await settle();
-    const confirmation = pendingStore.load().find((entry) => entry.landed);
-    expect(confirmation).toMatchObject({ transferHash: HASH_A, at: atA, beforePlur: '0', landed: true });
-    // B is given back: its own record goes, A's confirmation stays.
-    policy.releaseTransfer(idB, HASH_A);
-    finishB(fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent'));
-    await settle();
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, at: atA, beforePlur: '0', landed: true })]);
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/landed/) });
-    // After a restart, the same hold.
-    ctx.service.dispose();
-    const again = setup({ spendPolicy: eventPolicy(), getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), pendingStore });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false });
-    // Past the hour: a deliberate top-up may go, beside the warning that A landed.
-    await jest.advanceTimersByTimeAsync(61 * 60_000);
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: true, holdUntil: null });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    again.service.cancel();
-  });
-
-  test('two attempts of one transaction and another, all at zero with no receipts: one read of 0.2 settles all three, each credit counted once (round 32)', async () => {
-    const policy = eventPolicy();
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), pendingStore });
-    await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    await lostTopUp(ctx, policy, HASH_A);
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    const opJ = await lostTopUp(ctx, policy, HASH_B);
-    expect(pendingStore.load()).toHaveLength(3);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('2000000000000000'));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(pendingStore.load()).toEqual([]);
-    expect(ctx.service.getState().operation).toMatchObject({ id: opJ, phase: 'done' });
-  });
-
-  test("a transaction's verified success answers every live attempt of it, one the hourly throttle left out included (round 32)", async () => {
-    const policy = eventPolicy();
-    const receipts = {};
-    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    const opA = await lostTopUp(ctx, policy, HASH_A);
-    // Minute 59: a pass finds no receipt.
-    await jest.advanceTimersByTimeAsync(59 * 60_000);
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    // Minute 66: B re-sends A's transaction, its answer lost. A is throttled; B is recent.
-    await jest.advanceTimersByTimeAsync(7 * 60_000);
-    const opB = await lostTopUp(ctx, policy, HASH_A);
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    getSwapReceipt.mockClear();
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(getSwapReceipt.mock.calls.filter(([hash]) => hash === HASH_A)).toHaveLength(1);
-    expect(ctx.service.outcomeOf(opA)).toMatchObject({ phase: 'done' });
-    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'done' });
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, landed: true })]);
-    // The credit shows: nothing is left, and no caution speaks.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toBeNull();
-    expect(pendingStore.load()).toEqual([]);
-  });
-
-  // Round 33 (Codex on #1571).
-  test("a send the bridge calls uncertain (never sent), its answer lost: its verified success makes it done and holds another top-up through a restart, until its credit or the hour (round 33)", async () => {
-    const policy = eventPolicy();
-    const receipts = {};
-    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
-      policy.uncertainTransfer(id, HASH_A);
-      return LOST;
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    const opA = ctx.service.getState().operation.id;
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    receipts[HASH_A] = VERIFIED(HASH_A);
-    getSwapReceipt.mockClear();
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(getSwapReceipt).toHaveBeenCalledWith(HASH_A);
-    // Its own record is the confirmation: an uncertain send counts as sent.
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, landed: true, owner: expect.stringMatching(new RegExp(`:${opA}$`)) })]);
-    // Minute 16, still at zero.
-    await jest.advanceTimersByTimeAsync(16 * 60_000);
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    const state = ctx.service.getState();
-    expect([state.operation.phase, state.pendingDeposit.landed, ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME }).ok]).toEqual(['done', true, false]);
-    expect(ctx.service.outcomeOf(opA)).toMatchObject({ phase: 'done', result: { deposit: true, confirmedLater: true } });
-    // Through a restart: still held.
-    ctx.service.dispose();
-    const again = setup({ spendPolicy: eventPolicy(), getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), pendingStore });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/landed/) });
-    // Its credit ends the hold.
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toBeNull();
-    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    again.service.cancel();
-  });
-
-  test("a transaction verified mined while its only attempt may still be given back: its confirmation is a record of its own, which the give-back leaves (round 33)", async () => {
-    const policy = eventPolicy();
-    let answer = null;
-    const getSwapReceipt = jest.fn(() => (answer === null ? new Promise((resolve) => (answer = resolve)) : Promise.resolve({ receipt: null, verified: false })));
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    let finish;
-    let id;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(() => {
-      id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
-      return new Promise((resolve) => (finish = resolve));
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
-    await settle();
-    // A receipt pass while the POST is open: the transaction is verified mined.
-    void ctx.service.refresh({ withAccount: true });
-    await settle();
-    answer(VERIFIED(HASH_A));
-    await settle();
-    await settle();
-    expect(pendingStore.load()).toContainEqual(expect.objectContaining({ transferHash: HASH_A, landed: true }));
-    // The attempt is given back: its own record goes, the confirmation stays.
-    policy.releaseTransfer(id, HASH_A);
-    finish(fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent'));
-    await settle();
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, landed: true })]);
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-  });
-
-  test("a pruned confirmation's credit never settles another payment's hold: with A's credit depended on by B, the cap keeps A; one 0.1 read clears A only, 0.2 clears B (round 33)", async () => {
-    const minute = 60_000;
-    const Y = `0x${'9'.repeat(40)}`;
-    const HASH_C = `0x${'c'.repeat(64)}`;
-    const entries = [
-      ...Array.from({ length: 15 }, (_, i) => ({ wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, beforePlur: '0', requiredPlur: TENTH, proof: 'growth', at: Date.now() - (300 - i) * minute, transferHash: null, owner: `old:${i}` })),
-      // Y: A and B, both 0.1 priced at zero, confirmed 90 and 20 minutes ago, neither credit shown.
-      { wallet: WALLET, chequebook: Y, amountPlur: TENTH, beforePlur: '0', requiredPlur: null, proof: 'none', at: Date.now() - 91 * minute, transferHash: HASH_A, landed: true, landedAt: Date.now() - 90 * minute, owner: 'old:a' },
-      { wallet: WALLET, chequebook: Y, amountPlur: TENTH, beforePlur: '0', requiredPlur: null, proof: 'none', at: Date.now() - 21 * minute, transferHash: HASH_C, landed: true, landedAt: Date.now() - 20 * minute, owner: 'old:b' },
-    ];
-    const pendingStore = createMemoryPendingStore(entries);
-    const ctx = setup({ pendingStore });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    // Over the cap, yet both of Y's confirmations stay: B's growth counts past A's credit.
-    expect(pendingStore.load().filter((entry) => entry.chequebook === Y)).toHaveLength(2);
-    // Back on Y after a restart: 0.1 shows, enough for A alone.
-    ctx.service.dispose();
-    const onY = (deposit) => ok({ ...FUNDED_WALLET_BOOK(deposit).data, chequebook: Y });
-    const again = setup({ pendingStore });
-    again.api.getSettlementDeposit.mockResolvedValue(onY(TENTH));
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(pendingStore.load().filter((entry) => entry.chequebook === Y)).toEqual([expect.objectContaining({ transferHash: HASH_C, landed: true })]);
-    expect(again.service.getState().pendingDeposit).toMatchObject({ landed: true, expired: false });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/landed/) });
-    // 0.2: B's credit too.
-    again.api.getSettlementDeposit.mockResolvedValue(onY('2000000000000000'));
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toBeNull();
-  });
-
-  test('records of one transaction merged by its verified success are saved at once, even when the confirmation keeps its time (round 33)', async () => {
-    const minute = 60_000;
-    const pendingStore = createMemoryPendingStore([
-      // A: confirmed long ago, its credit not shown; and a recent unresolved copy of the same transaction.
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, beforePlur: '0', requiredPlur: null, proof: 'none', at: Date.now() - 200 * minute, transferHash: HASH_A, landed: true, landedAt: Date.now() - 199 * minute, owner: 'old:a' },
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, beforePlur: '0', requiredPlur: null, proof: 'none', at: Date.now() - 5 * minute, transferHash: HASH_A, uncertain: true, owner: 'old:b' },
-    ]);
-    const getSwapReceipt = jest.fn(async () => VERIFIED(HASH_A));
-    const { service, api } = setup({ pendingStore, getSwapReceipt });
-    api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await service.refresh({ withAccount: true });
-    await settle();
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ owner: 'old:a', landed: true })]);
-    // No hold: A's old confirmation keeps its time.
-    expect(service.getState().pendingDeposit).toMatchObject({ landed: true, expired: true, holdUntil: null });
-  });
-
-  test('the service carries no test hooks unless asked for (round 27)', () => {
-    expect(setup().service.testHooks).toBeUndefined();
-    expect(setup({ exposeTestHooks: true }).service.testHooks).toEqual({ forgetDeposit: expect.any(Function), lineageOf: expect.any(Function), forgetPendingRecord: expect.any(Function) });
-  });
-
-  test("a late receipt for top-up A never replaces a later top-up B's hold on the same chequebook (round 22)", async () => {
-    const hashA = `0x${'7'.repeat(64)}`;
-    const hashB = `0x${'8'.repeat(64)}`;
-    const policy = eventPolicy();
-    const receipts = {};
-    const getSwapReceipt = jest.fn((hash) => receipts[hash] ?? Promise.resolve({ receipt: null, verified: false }));
-    let answerA;
-    receipts[hashA] = new Promise((resolve) => (answerA = resolve));
-    const pendingStore = createMemoryPendingStore();
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    // A: its answer lost, then the book shows its 0.1; its hold clears, it is done.
-    await lostTopUp(ctx, policy, hashA);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toBeNull();
-    await jest.advanceTimersByTimeAsync(60_000);
-    // B, a deliberate second 0.1: its send uncertain (the bridge says
-    // uncertain instead of sent), its answer lost.
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      const id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, hashB, '1000000000000000', { sent: false });
-      policy.uncertainTransfer(id, hashB);
-      return LOST;
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    const heldB = pendingStore.load()[0];
-    expect(heldB).toMatchObject({ transferHash: hashB, uncertain: true, proof: 'none' });
-    await jest.advanceTimersByTimeAsync(60_000);
-    // A's verified receipt comes now.
-    answerA(VERIFIED(hashA));
-    await settle();
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    // B's hold, its time and its warning stay; no second top-up is asked.
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: hashB, at: heldB.at, uncertain: true })]);
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: false, expired: false });
-    ctx.askSpend.mockClear();
-    expect(ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false });
-    expect(ctx.askSpend).not.toHaveBeenCalled();
-    // Also after a restart.
-    ctx.service.dispose();
-    receipts[hashB] = Promise.resolve({ receipt: null, verified: false });
-    const again = setup({ spendPolicy: eventPolicy(), getSwapReceipt, pendingStore });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await again.service.refresh({ withAccount: true });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false });
-    // B's own receipt and credit settle it.
-    receipts[hashB] = Promise.resolve(VERIFIED(hashB));
-    await again.service.refresh({ withAccount: true });
-    await settle();
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('2000000000000000'));
-    await again.service.refresh({ withAccount: true, freshAccount: true });
-    expect(again.service.getState().pendingDeposit).toBeNull();
-  });
-
-  test('after a restart, a credit that clears an unresolved record and then its receipt: the confirmation keeps its evidence, and the credit read settles it (round 22)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const at = Date.now() - 60_000;
-    const pendingStore = createMemoryPendingStore([
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1000000000000000', beforePlur: '0', requiredPlur: '1000000000000000', proof: 'growth', at, transferHash: hash },
-    ]);
-    let answerReceipt;
-    const getSwapReceipt = jest.fn(() => new Promise((resolve) => (answerReceipt = resolve)));
-    const { service, api } = setup({ pendingStore, getSwapReceipt });
-    api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await service.refresh({ withAccount: true });
-    expect(pendingStore.load()).toEqual([]);
-    // Minutes later, the receipt: a confirmation rebuilt from the restored
-    // evidence, with the record's own time and the confirmation's.
-    await jest.advanceTimersByTimeAsync(5 * 60_000);
-    let held;
-    api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (held = resolve)));
-    answerReceipt(VERIFIED(hash));
-    await settle();
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ landed: true, amountPlur: '1000000000000000', beforePlur: '0', at, landedAt: Date.now() })]);
-    // Part of it shown: still held.
-    held(FUNDED_WALLET_BOOK('500000000000000'));
-    await settle();
-    expect(service.getState().pendingDeposit).toMatchObject({ landed: true });
-    // All of it: settled.
-    await service.refresh({ withAccount: true, freshAccount: true });
-    expect(service.getState().pendingDeposit).toBeNull();
-  });
-
-  test('with no chequebook known yet, a refusal while only confirmations are held says the top-up landed (round 23)', async () => {
-    const pendingStore = createMemoryPendingStore([
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1', beforePlur: '0', requiredPlur: null, proof: 'none', at: Date.now(), landed: true, landedAt: Date.now(), transferHash: `0x${'7'.repeat(64)}` },
-    ]);
-    const { service } = setup({ pendingStore });
-    expect(service.getState().account).toBeNull();
-    expect(service.arm({ kind: 'deposit' }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/landed/) });
-  });
-
-  test("an expired caution for another chequebook doesn't keep the startup cadence reading balances (round 23)", async () => {
+  test("an open top-up into another chequebook doesn't keep the startup cadence reading balances (round 23)", async () => {
     const pendingStore = createMemoryPendingStore([
       { wallet: WALLET, chequebook: '0x' + 'cd'.repeat(20), amountPlur: '1', beforePlur: '0', requiredPlur: null, proof: 'none', at: Date.now() - 30 * 60_000 },
     ]);
@@ -6241,60 +3798,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await jest.advanceTimersByTimeAsync(STARTUP_REFRESH_MS + 100);
     expect(api.getSettlementDeposit.mock.calls.length).toBe(before);
     service.watch('deposit', false);
-  });
-
-  test.each([
-    ['a swap input alone', { swapInputWei: '85000000000000000', bzzToAcquirePlur: '0' }],
-    ['xBZZ to acquire alone', { swapInputWei: '0', bzzToAcquirePlur: '1000000000000000' }],
-  ])("a held swap stops a request that needs another, by %s (round 23)", async (_label, signs) => {
-    const pendingSwapStore = createMemoryPendingStore([{ wallet: WALLET, at: Date.now(), xdaiWei: '900000000000000000', bzzPlur: '0', swapXdaiWei: '85000000000000000', requiredBzzPlur: '1000000000000000', swapHash: null }]);
-    const ctx = setup({ registryMode: 'external', pendingSwapStore });
-    ctx.api.getSettlementDeposit.mockResolvedValue(ok({ ...EMPTY_BOOK().data, ...signs }));
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/swap of xDAI for xBZZ your node started may still be on its way/) });
-    expect(ctx.askSpend).not.toHaveBeenCalled();
-  });
-
-  test("its own verified revert during the amount check outweighs a matching credit: a failure, not done (round 22)", async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const getSwapReceipt = jest.fn(async () => VERIFIED(hash, '0x0'));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    let releaseCheck;
-    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      policy.admitTransfer(ctx.service.getState().operation.id, hash, '1000000000000000');
-      ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (releaseCheck = resolve)));
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}');
-    });
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    // A watch verifies the revert while the check is out.
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    releaseCheck(FUNDED_WALLET_BOOK('1000000000000000'));
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, error: expect.stringMatching(/reverted/) });
-  });
-
-  test('a dismissed top-up done on a balance, whose receipt then says it reverted: its recorded outcome becomes a failure (round 22)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    let answerReceipt;
-    const getSwapReceipt = jest.fn(() => new Promise((resolve) => (answerReceipt = resolve)));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    const ended = [];
-    ctx.service.onOperationEnd((outcome) => ended.push(outcome));
-    const id = await lostTopUp(ctx, policy, hash);
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('1000000000000000'));
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done' });
-    ctx.service.dismiss(id);
-    answerReceipt(VERIFIED(hash, '0x0'));
-    await settle();
-    expect(ctx.service.outcomeOf(id)).toMatchObject({ phase: 'failed', error: expect.stringMatching(/reverted/) });
-    expect(ended.at(-1)).toMatchObject({ id, phase: 'failed' });
   });
 
   test('a transfer admitted and never told sent or uncertain, with the budget still live: a matching credit during the amount check proves nothing (round 22)', async () => {
@@ -6313,124 +3816,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     releaseCheck(FUNDED_WALLET_BOOK('1000000000000000'));
     await settle();
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-  });
-
-  test('a confirmation and the read before it in the same millisecond: still the read before it (round 22)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    await lostTopUp(ctx, policy, hash);
-    await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    // No time passes; the receipt is verified, and the next read never answers.
-    getSwapReceipt.mockResolvedValueOnce(VERIFIED(hash));
-    ctx.api.getSettlementDeposit.mockImplementation(() => new Promise(() => {}));
-    void ctx.service.refresh({ withAccount: true });
-    await Promise.resolve();
-    await Promise.resolve();
-    await settle();
-    expect(ctx.service.getState().pendingDeposit).toMatchObject({ landed: true, awaitingRead: true });
-    expect(ctx.service.getState().account).toMatchObject({ stale: true });
-  });
-
-  test('a confirmed hold ends exactly an hour after its confirmation, across a restart (round 22)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const policy = eventPolicy();
-    const pendingStore = createMemoryPendingStore();
-    const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
-    await lostTopUp(ctx, policy, hash);
-    await jest.advanceTimersByTimeAsync(14 * 60_000);
-    const minute14 = Date.now();
-    getSwapReceipt.mockResolvedValueOnce(VERIFIED(hash));
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    const confirmedAt = pendingStore.load()[0].landedAt;
-    expect(confirmedAt).toBe(minute14);
-    ctx.service.dispose();
-    const again = setup({ spendPolicy: eventPolicy(), pendingStore, getSwapReceipt });
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
-    await again.service.refresh({ withAccount: true });
-    expect(again.service.getState().pendingDeposit.until).toBe(confirmedAt + 60 * 60_000);
-    await jest.advanceTimersByTimeAsync(confirmedAt + 60 * 60_000 - Date.now());
-    expect(again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/landed/) });
-    await jest.advanceTimersByTimeAsync(1);
-    expect(again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
-    again.service.cancel();
-  });
-
-  test('an old unresolved transfer is no longer looked up on every pass, but still once an hour while its record is kept (round 22, round 30)', async () => {
-    const hash = `0x${'7'.repeat(64)}`;
-    const pendingStore = createMemoryPendingStore([
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1', beforePlur: '0', requiredPlur: null, proof: 'none', at: Date.now(), transferHash: hash, uncertain: true },
-    ]);
-    const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
-    const { service, api } = setup({ pendingStore, getSwapReceipt });
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    await service.refresh({ withAccount: true });
-    await settle();
-    expect(getSwapReceipt).toHaveBeenCalledTimes(1);
-    await jest.advanceTimersByTimeAsync(61 * 60_000);
-    getSwapReceipt.mockClear();
-    for (let pass = 0; pass < 3; pass += 1) {
-      await service.refresh({ withAccount: true });
-      await settle();
-    }
-    // Past its first hour: once in the hour, not on every pass.
-    expect(getSwapReceipt).toHaveBeenCalledTimes(1);
-    await jest.advanceTimersByTimeAsync(30 * 60_000);
-    for (let pass = 0; pass < 3; pass += 1) {
-      await service.refresh({ withAccount: true });
-      await settle();
-    }
-    expect(getSwapReceipt).toHaveBeenCalledTimes(1);
-    // An hour later, its verified receipt can still settle it.
-    getSwapReceipt.mockResolvedValue(VERIFIED(hash, '0x0'));
-    await jest.advanceTimersByTimeAsync(31 * 60_000);
-    await service.refresh({ withAccount: true });
-    await settle();
-    expect(getSwapReceipt).toHaveBeenCalledTimes(2);
-    expect(pendingStore.load()).toEqual([]);
-  });
-
-  test('a late answer never brings back a swap whose hold has run out, or one a verified receipt ended (round 18)', async () => {
-    for (const ending of ['expiry', 'verified']) {
-      const hash = `0x${'6'.repeat(64)}`;
-      const policy = eventPolicy();
-      const receipt = { transactionHash: hash, blockNumber: '0x10', status: '0x1', from: WALLET, to: '0x5f346eee2056edfae2a98e6675f63f34702c3f68' };
-      // Verified once, then the source goes quiet.
-      const getSwapReceipt = jest.fn(async () => (ending === 'verified' && getSwapReceipt.mock.calls.length === 1 ? { receipt, verified: true } : { receipt: null, verified: false }));
-      const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-      ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
-      let answer;
-      ctx.api.buyStorage.mockImplementationOnce(async () => {
-        policy.admit(ctx.service.getState().operation.id, hash);
-        return new Promise((resolve) => (answer = resolve));
-      });
-      ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
-      await settle();
-      const first = ctx.pendingSwapStore.load()[0];
-      expect(first).toMatchObject({ swapHash: hash });
-      if (ending === 'expiry') {
-        // With the wallet read, a state read past the end lets it go.
-        await jest.advanceTimersByTimeAsync(15 * 60_000 + 1);
-        await ctx.service.refresh({ withAccount: true });
-        ctx.service.getState();
-      } else {
-        await ctx.service.refresh({ withAccount: true });
-        await settle();
-      }
-      expect(ctx.pendingSwapStore.load()).toEqual([]);
-      // The POST times out at last: no hold comes back.
-      answer({ ok: false, status: 504, data: null, message: null });
-      await settle();
-      expect(ctx.pendingSwapStore.load()).toEqual([]);
-      ctx.askSpend.mockClear();
-      ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
-      await settle();
-      expect(ctx.askSpend).toHaveBeenCalledTimes(1);
-      ctx.service.cancel();
-    }
   });
 
   test('a swap the bridge gave back while the stamp list was read is not brought back by the answer (round 18)', async () => {
@@ -6456,32 +3841,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.pendingSwapStore.load()).toEqual([]);
   });
 
-  test("Ant's own unverified receipt saying a let-out swap reverted is disputed: held and uncertain until its verified receipt (round 18)", async () => {
-    const hash = `0x${'6'.repeat(64)}`;
-    const policy = eventPolicy();
-    const receipt = { transactionHash: hash, blockNumber: '0x10', status: '0x0', from: WALLET, to: '0x5f346eee2056edfae2a98e6675f63f34702c3f68' };
-    const getSwapReceipt = jest.fn(async () => ({ receipt: { transactionHash: hash, status: '0x0' }, verified: false }));
-    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
-    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
-    ctx.api.buyStorage.mockImplementationOnce(async () => {
-      policy.admit(ctx.service.getState().operation.id, hash);
-      return fail(502, 'swap xDAI for xBZZ: transaction reverted: 0x0');
-    });
-    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, check: 'wallet' });
-    expect(ctx.pendingSwapStore.load()).toHaveLength(1);
-    ctx.askSpend.mockClear();
-    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
-    await settle();
-    expect(ctx.askSpend).not.toHaveBeenCalled();
-    // The verified revert: released.
-    getSwapReceipt.mockResolvedValue({ receipt, verified: true });
-    await ctx.service.refresh({ withAccount: true });
-    await settle();
-    expect(ctx.pendingSwapStore.load()).toEqual([]);
-  });
-
   test('on an external node a lost answer holds the swap only when the write could swap (a positive cap) (round 16)', async () => {
     for (const cap of ['85000000000000000', '0']) {
       const ctx = setup({ registryMode: 'external' });
@@ -6496,119 +3855,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
       expect(ctx.pendingSwapStore.load()).toHaveLength(cap === '0' ? 0 : 1);
     }
-  });
-
-  test('a pending swap outlasts a replacement that is then rejected, and holds exactly fifteen minutes (round 15)', async () => {
-    // The first top-up is approved; every request after it is rejected.
-    const askSpend = jest.fn().mockResolvedValueOnce({ approved: true }).mockResolvedValue({ approved: false, code: 'USER_REJECTED' });
-    const ctx = setup({ registryMode: 'external', askSpend });
-    await loseSwap(ctx);
-    // Keep Longer on an existing batch, paid from xBZZ already in the wallet
-    // (no swap): asked, then rejected. The failed operation is gone.
-    ctx.api.getStorageQuote.mockResolvedValue(ok(funded({ depth: 20, days: 30, settlementDepositPlur: '0', walletBzzPlur: '68491306598400', bzzToAcquirePlur: '0', swapInputWei: '0', xdaiRequiredWei: '15000000000000000', walletXdaiWei: '900000000000000000' })));
-    ownBatch(ctx.api);
-    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
-    await settle();
-    expect(ctx.askSpend).toHaveBeenCalledTimes(2);
-    expect(ctx.service.getState().operation?.check ?? null).toBeNull();
-    // The swap warning stays; a top-up that needs a swap is held, unasked.
-    expect(ctx.service.getState().pendingSwap).not.toBeNull();
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/may still be on its way/) });
-    expect(ctx.askSpend).toHaveBeenCalledTimes(2);
-    // Make Bigger, needing a swap: held too, for that batch, with nothing sent.
-    ctx.api.getStorageQuote.mockResolvedValue(ok(resizeQuote()));
-    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
-    await settle();
-    expect(ctx.askSpend).toHaveBeenCalledTimes(2);
-    expect(ctx.service.getState().operation).toMatchObject({
-      kind: 'extend',
-      request: { batchId: BATCH_A, depth: 21 },
-      phase: 'failed',
-      error: expect.stringMatching(/swap of xDAI for xBZZ your node started may still be on its way/),
-    });
-    expect(ctx.api.extendStorage).not.toHaveBeenCalled();
-    // Still held just before fifteen minutes, free just after.
-    await jest.advanceTimersByTimeAsync(15 * 60_000 - 5_000);
-    expect(ctx.service.getState().pendingSwap).not.toBeNull();
-    await jest.advanceTimersByTimeAsync(10_000);
-    expect(ctx.service.getState().pendingSwap).toBeNull();
-    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(ctx.askSpend).toHaveBeenCalledTimes(3);
-  });
-
-  test('a kept time ahead of the clock counts from now and is kept so: a record no balance can settle still ends (round 15)', async () => {
-    const future = Date.now() + 365 * 24 * 60 * 60_000;
-    const pendingStore = createMemoryPendingStore([
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1000000000000000', beforePlur: '0', requiredPlur: null, proof: 'none', at: future },
-    ]);
-    const pendingSwapStore = createMemoryPendingStore([{ wallet: WALLET, at: future, xdaiWei: '1', bzzPlur: '0', swapXdaiWei: '1' }]);
-    const { service, api } = setup({ registryMode: 'external', pendingStore, pendingSwapStore });
-    await settle();
-    // Rewritten from now: a restart can't renew it.
-    expect(pendingStore.load()[0].at).toBeLessThan(future);
-    expect(pendingSwapStore.load()[0].at).toBeLessThan(future);
-    api.getSettlementDeposit.mockResolvedValue(FUNDED_BOOK());
-    await service.refresh({ withAccount: true });
-    // Growth settles nothing here ('none'); the hold still ends. The swap,
-    // with nothing saved that proves it, survives the read and ends too.
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    expect(service.getState().pendingSwap).not.toBeNull();
-    await jest.advanceTimersByTimeAsync(15 * 60_000 + 1000);
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: true });
-    expect(service.getState().pendingSwap).toBeNull();
-    expect(service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
-    service.cancel();
-  });
-
-  test('two chequebooks pending at once: each read settles only its own (round 15)', async () => {
-    const BOOK_B = '0x' + 'cd'.repeat(20);
-    const pendingStore = createMemoryPendingStore([
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1000000000000000', beforePlur: '0', requiredPlur: '1000000000000000', proof: 'growth', at: Date.now() },
-      { wallet: WALLET, chequebook: BOOK_B, amountPlur: '1000000000000000', beforePlur: '0', requiredPlur: '1000000000000000', proof: 'growth', at: Date.now() },
-    ]);
-    const { service, api, pendingBooks } = setup({ pendingStore });
-    api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ chequebook: BOOK_B, depositPlur: '1000000000000000', needsTopUp: false, shortfallPlur: '0' })));
-    await service.refresh({ withAccount: true });
-    expect(pendingBooks()).toEqual([CHEQUEBOOK]);
-    expect(service.getState().pendingDeposit).toBeNull();
-  });
-
-  test('an eight-day-old unresolved record still shows its caution, expired, on its own chequebook, and holds nothing back (round 15, round 30)', async () => {
-    const at = Date.now() - 8 * 24 * 60 * 60_000;
-    const pendingStore = createMemoryPendingStore([
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1', beforePlur: '0', requiredPlur: '1', proof: 'growth', at },
-    ]);
-    const { service, api } = setup({ pendingStore });
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).toMatchObject({ since: at, expired: true, holdUntil: null });
-    await settle();
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ at })]);
-    expect(service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
-    service.cancel();
-  });
-
-  test("a target top-up whose transfer the bridge let out is settled by its shortfall, not by less (round 15)", async () => {
-    const spent = new Map();
-    const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, refilledSince: () => 0n, depositUncertain: () => false };
-    const { service, api } = setup({ spendPolicy });
-    api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ sufficientFunds: true })));
-    api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n });
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}');
-    });
-    service.arm({ kind: 'deposit' }, { sender: CHROME });
-    await settle();
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ depositPlur: '9999999999999', shortfallPlur: '1', sufficientFunds: true })));
-    await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ depositPlur: '10000000000000', shortfallPlur: '0', needsTopUp: false })));
-    await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).toBeNull();
   });
 
   test("a fresh watch superseded by another window's answers with that newer read, not the old snapshot (round 13)", async () => {
@@ -6648,89 +3894,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     service.watch('deposit', false);
   });
 
-  test('an old balance read can never settle a newer pending top-up (round 13)', async () => {
-    const { service, api } = setup({ registryMode: 'external' });
-    service.watch('card', true);
-    await settle();
-    // A background read already under way saw the funded book ...
-    const releaseOld = holdAccountRead(api);
-    void service.refresh({ withAccount: true });
-    await settle();
-    // ... a peer cashed a cheque since: the price reads an empty one.
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, 'deposit into chequebook: deposit transfer: rpc: receipt unavailable'));
-    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    // The old funded answer arrives after the record: it settles nothing,
-    // and doesn't show as current.
-    releaseOld(FUNDED_BOOK());
-    await settle();
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    expect(service.getState().account.chequebook).toMatchObject({ deposit: '0' });
-    // Check Deposit's fresh read: still empty, still pending.
-    await service.watch('deposit', true, { fresh: true });
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    // The credit arrives.
-    api.getSettlementDeposit.mockResolvedValue(FUNDED_BOOK());
-    await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).toBeNull();
-    service.watch('card', false);
-    service.watch('deposit', false);
-  });
-
-  test('only a read started after the pending record can settle it, even one started after the price (round 13)', async () => {
-    const { service, api } = setup({ registryMode: 'external' });
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    let releaseDuring;
-    api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      // A background read starts while the write runs, before its outcome is known.
-      releaseDuring = holdAccountRead(api);
-      void service.refresh({ withAccount: true });
-      await Promise.resolve();
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: receipt unavailable');
-    });
-    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    releaseDuring(FUNDED_BOOK());
-    await settle();
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    // A read started now settles it.
-    api.getSettlementDeposit.mockResolvedValue(FUNDED_BOOK());
-    await service.refresh({ withAccount: true, freshAccount: true });
-    expect(service.getState().pendingDeposit).toBeNull();
-  });
-
-  test('a restart of Freedom keeps a pending top-up: its warning and its hold survive, until the credit shows (round 14)', async () => {
-    const pendingStore = createMemoryPendingStore();
-    const first = setup({ registryMode: 'external', pendingStore });
-    first.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    first.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}'));
-    first.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(first.service.getState().pendingDeposit).toMatchObject({ expired: false });
-    expect(pendingStore.load()).toEqual([
-      expect.objectContaining({ wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1000000000000000', beforePlur: '0', requiredPlur: '1000000000000000', proof: 'growth', at: expect.any(Number) }),
-    ]);
-    first.service.dispose();
-
-    // Freedom starts again against the same node, which still reads zero.
-    const again = setup({ registryMode: 'external', pendingStore });
-    again.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    await again.service.watch('deposit', true, { fresh: true });
-    expect(again.service.getState().pendingDeposit).toEqual({ amountPlur: '1000000000000000', since: expect.any(Number), until: expect.any(Number), expired: false, landed: false, confirmedAt: null, awaitingRead: false, readAt: expect.any(Number), holdUntil: expect.any(Number), confirmed: null });
-    expect(again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/may still be on its way/) });
-    expect(again.askSpend).not.toHaveBeenCalled();
-    // The credit shows: settled, and the kept record goes too.
-    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_BOOK());
-    await again.service.refresh({ withAccount: true });
-    expect(again.service.getState().pendingDeposit).toBeNull();
-    expect(pendingStore.load()).toEqual([]);
-    again.service.watch('deposit', false);
-  });
-
   test("the app keeps pending top-ups in the profile's settings, as antPendingTopUps", () => {
     const saved = [];
     let settings = { antPendingTopUps: [{ wallet: WALLET }] };
@@ -6749,62 +3912,14 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(store.load()).toEqual([]);
   });
 
-  test('a kept record that is unreadable, or long past its hold, is dropped on start', () => {
+  test('a kept record that is unreadable is dropped on start; one past its day is a note that holds nothing back', () => {
     const pendingStore = createMemoryPendingStore([
       { wallet: 'nope', chequebook: CHEQUEBOOK, at: Date.now() },
       { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1', beforePlur: '0', requiredPlur: '1', proof: 'growth', at: Date.now() - 8 * 24 * 60 * 60_000 },
     ]);
     const { service } = setup({ pendingStore });
+    expect(service.getState().payments).toMatchObject({ open: [], notes: [{ kind: 'deposit', amountPlur: '1', hash: null }] });
     expect(service.arm({ kind: 'deposit' }, { sender: CHROME })).toMatchObject({ ok: true });
-  });
-
-  test('a refill of Ant\'s own raises what settles the record: the amount plus the refill; an uncertain send leaves only the time limit (round 14)', async () => {
-    for (const evidence of ['refill', 'uncertain']) {
-      const spent = new Map();
-      const spendPolicy = {
-        open: jest.fn(),
-        pause: jest.fn(),
-        close: jest.fn(),
-        spent: (id) => spent.get(id) ?? null,
-        // The refill was admitted before the top-up was chosen, none since its hold.
-        refilledSince: (since) => (evidence === 'refill' && since < Date.now() - 60_000 ? 10_000_000_000_000n : 0n),
-        depositUncertain: () => evidence === 'uncertain',
-      };
-      const { service, api } = setup({ spendPolicy });
-      const book = (depositPlur) => ok(depositBody({ depositPlur, shortfallPlur: '0', needsTopUp: depositPlur === '0', walletBzzPlur: '20000000000000', bzzToAcquirePlur: '0', walletXdaiWei: '900000000000000000', swapInputWei: '0', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
-      api.getSettlementDeposit.mockResolvedValue(book('0'));
-      api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-        spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n });
-        api.getSettlementDeposit.mockResolvedValue(book('10000000000000'));
-        return fail(502, 'deposit into chequebook: deposit transfer: Freedom refused the transaction: Not the deposit that was approved');
-      });
-      service.arm({ kind: 'deposit', amountPlur: '10000000000000' }, { sender: CHROME });
-      await settle();
-      expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-      // Grown by the amount plus the refill.
-      api.getSettlementDeposit.mockResolvedValue(book('20000000000000'));
-      await service.refresh({ withAccount: true, freshAccount: true });
-      if (evidence === 'refill') expect(service.getState().pendingDeposit).toBeNull();
-      else expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    }
-  });
-
-  test('a later completed top-up, here an already-full one, does not clear a pending record (round 14)', async () => {
-    const { service, api, pendingBooks } = setup({ registryMode: 'external' });
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, 'read settlement deposit: rpc: limit exceeded'));
-    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    await jest.advanceTimersByTimeAsync(15 * 60_000 + 1000);
-    // A target top-up on a full book, after the hold: done at once.
-    api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ depositPlur: '20000000000000', shortfallPlur: '0', needsTopUp: false })));
-    service.arm({ kind: 'deposit' }, { sender: CHROME });
-    await settle();
-    expect(service.getState().operation).toMatchObject({ phase: 'done', result: { alreadyFull: true } });
-    // Not grown by the pending amount since it was priced (0 → 0.002): kept,
-    // and still shown as the caution, not only in the store.
-    expect(pendingBooks()).toEqual([CHEQUEBOOK]);
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: true });
   });
 
   test('a read answers with the balance as of when it was asked, not when it answered (round 14)', async () => {
@@ -6833,33 +3948,6 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await settle();
     expect(service.getState().account.chequebook).toMatchObject({ deposit: '0' });
     approve({ approved: false, code: 'USER_REJECTED' });
-    await settle();
-  });
-
-  test('the record notes the read sequence: a read that entered before the failure cannot settle it, even with the fresh read held (round 14)', async () => {
-    const { service, api } = setup({ registryMode: 'external' });
-    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
-    let releaseDuring;
-    let releaseHealth;
-    api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      // A background deposit read enters while the write runs.
-      const before = api.getSettlementDeposit.mock.calls.length;
-      releaseDuring = holdAccountRead(api);
-      void service.refresh({ withAccount: true });
-      for (let i = 0; i < 50 && api.getSettlementDeposit.mock.calls.length === before; i += 1) await Promise.resolve();
-      expect(api.getSettlementDeposit.mock.calls.length).toBe(before + 1);
-      // The failure's own fresh read waits at its health check.
-      api.getHealth.mockImplementationOnce(() => new Promise((resolve) => (releaseHealth = resolve)));
-      return fail(502, 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}');
-    });
-    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
-    await settle();
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    // The read that entered before the failure answers with the credit.
-    releaseDuring(FUNDED_BOOK());
-    await settle();
-    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
-    releaseHealth(ok({ status: 'ok', chainReady: true, version: 'antd/0.5.81' }));
     await settle();
   });
 
@@ -7249,5 +4337,519 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(service.getState().operation.phase).toBe('done');
     // The operation's budget closes at its end; only a settlement budget may follow (openSettlement).
     expect(spendPolicy.close).toHaveBeenCalledWith(opId);
+  });
+
+  // ---------------------------------------------------------------------------
+  // The rule (#1571), which replaces balance attribution: only a verified
+  // receipt for one of its hashes, or the bridge handing it back unsent (or a
+  // refusal before anything was sent), settles a payment. A balance never
+  // settles, attributes or clears one. While one is open (for a day), the
+  // screens list it and another top-up waits for the user's "I checked".
+  // ---------------------------------------------------------------------------
+  const { SWAP_HELPER } = require('./node-spend-policy').CONTRACTS;
+  const DAY = 24 * 60 * 60_000;
+  // Long enough for the receipt backoff to ask again, whatever its step (at most 6 h).
+  const NEXT_LOOKUP = 6 * 60 * 60_000 + 1000;
+  const SWAP_VERIFIED = (hash, status = '0x1') => ({
+    receipt: { transactionHash: hash, blockNumber: '0x10', status, from: WALLET, to: SWAP_HELPER },
+    verified: true,
+  });
+  const payments = (ctx) => ctx.service.getState().payments;
+  const openHashes = (ctx) => payments(ctx).open.map((payment) => payment.hash);
+  // Where balance attribution said "used up" and offered Top up: the open
+  // payments listed, and a top-up only once the user says they checked.
+  function expectCheckFirst(ctx, hashes) {
+    expect(openHashes(ctx)).toEqual(hashes);
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toEqual({
+      ok: false,
+      error: expect.stringContaining('waiting for confirmation'),
+      blocked: true,
+    });
+  }
+  // A top-up the user says they checked, whose POST runs `write`.
+  async function topUpAnyway(ctx, write) {
+    if (write) ctx.api.topUpSettlementDeposit.mockImplementationOnce(() => write(ctx.service.getState().operation.id));
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, acknowledged: true }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    return ctx.service.getState().operation;
+  }
+
+  test('a verified 0x1 lands an open top-up; no balance before it settles anything, not even more than its amount', async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    const opA = await lostTopUp(ctx, policy, HASH_A);
+    expect(payments(ctx).open).toEqual([{ id: expect.any(String), kind: 'deposit', amountPlur: TENTH, at: expect.any(Number), hash: HASH_A }]);
+    // The book shows the 0.1 and more: it settles nothing.
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('5000000000000000'));
+    await ctx.service.refresh({ withAccount: true, freshAccount: true });
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    expectCheckFirst(ctx, [HASH_A]);
+    expect(ctx.service.getState().operation).toMatchObject({ id: opA, phase: 'failed', uncertain: true });
+    // Its verified receipt does.
+    receipts[HASH_A] = VERIFIED(HASH_A);
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(ctx.service.getState().operation).toMatchObject({ id: opA, phase: 'done', result: { deposit: true, confirmedLater: true } });
+    expect(payments(ctx)).toMatchObject({ open: [], notes: [], landed: { amountPlur: TENTH, fresh: true } });
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+  });
+
+  test("a verified 0x0: the top-up failed and paid nothing, said plainly, and holds nothing back", async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    const opA = await lostTopUp(ctx, policy, HASH_A);
+    receipts[HASH_A] = VERIFIED(HASH_A, '0x0');
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(ctx.service.getState().operation).toMatchObject({ id: opA, phase: 'failed', uncertain: false, error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing." });
+    expect(payments(ctx)).toEqual({ open: [], notes: [], landed: null });
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+  });
+
+  test('a receipt that is not verified, not complete, or not this transaction from the node wallet settles nothing', async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    await lostTopUp(ctx, policy, HASH_A);
+    const good = VERIFIED(HASH_A).receipt;
+    for (const answer of [
+      { receipt: good, verified: false },
+      { receipt: { ...good, blockNumber: null }, verified: true },
+      { receipt: { ...good, transactionHash: HASH_B }, verified: true },
+      { receipt: { ...good, from: '0x' + '9'.repeat(40) }, verified: true },
+      { receipt: { ...good, to: SWAP_HELPER }, verified: true },
+      { receipt: { ...good, status: '0x2' }, verified: true },
+    ]) {
+      receipts[HASH_A] = answer;
+      const asked = getSwapReceipt.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(ctx.pendingStore.load()[0].nextLookupAt - Date.now() + 10);
+      expect(getSwapReceipt.mock.calls.length).toBe(asked + 1);
+      expectCheckFirst(ctx, [HASH_A]);
+    }
+  });
+
+  test('the bridge handing a transfer back unsent removes its record; a refusal before anything was sent leaves none', async () => {
+    const policy = eventPolicy();
+    const ctx = setup({ spendPolicy: policy });
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      const id = ctx.service.getState().operation.id;
+      policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
+      // Admitted and not yet told sent: open, since it may go out.
+      expect(openHashes(ctx)).toEqual([HASH_A]);
+      policy.releaseTransfer(id, HASH_A);
+      return fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent');
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    expect(ctx.pendingStore.load()).toEqual([]);
+    expect(payments(ctx).open).toEqual([]);
+    // Ant refuses the write before anything goes out.
+    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(400, 'bad request'));
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
+    expect(ctx.pendingStore.load()).toEqual([]);
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+  });
+
+  test("after 24 hours an open top-up stops holding back and is a note, told on a quiet node; dismissed only then, and so across a restart", async () => {
+    const { policy, getSwapReceipt } = receiptWorld();
+    const pendingStore = createMemoryPendingStore();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
+    await lostTopUp(ctx, policy, HASH_A);
+    const [open] = payments(ctx).open;
+    // Not a note yet: nothing to dismiss.
+    expect(ctx.service.dismissPaymentNote(open.id)).toMatchObject({ ok: false });
+    await jest.advanceTimersByTimeAsync(DAY - 60_000);
+    expectCheckFirst(ctx, [HASH_A]);
+    const told = ctx.published.length;
+    await jest.advanceTimersByTimeAsync(2 * 60_000);
+    expect(ctx.published.length).toBeGreaterThan(told);
+    expect(ctx.published.at(-1).payments).toMatchObject({ open: [], notes: [{ id: open.id, hash: HASH_A }] });
+    // Its receipt is still looked up: it may land yet.
+    const asked = getSwapReceipt.mock.calls.length;
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(getSwapReceipt.mock.calls.length).toBeGreaterThan(asked);
+    expect(ctx.service.dismissPaymentNote(open.id)).toMatchObject({ ok: true, state: { payments: { open: [], notes: [] } } });
+    expect(pendingStore.load()).toEqual([expect.objectContaining({ hash: HASH_A, state: 'open', dismissed: true })]);
+    ctx.service.dispose();
+    const again = setup({ spendPolicy: eventPolicy(), getSwapReceipt, pendingStore });
+    expect(payments(again)).toEqual({ open: [], notes: [], landed: null });
+    expect(again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+  });
+
+  test('after a landing, advice waits for a balance read started since its receipt: one already out is not it (the freshness rule)', async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    await lostTopUp(ctx, policy, HASH_A);
+    // A read starts, and is out when the receipt comes.
+    let answerOld;
+    ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (answerOld = resolve)));
+    void ctx.service.refresh({ withAccount: true });
+    await settle();
+    let answerFresh;
+    ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (answerFresh = resolve)));
+    receipts[HASH_A] = VERIFIED(HASH_A);
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(payments(ctx)).toMatchObject({ open: [], landed: { amountPlur: TENTH, fresh: false } });
+    expect(ctx.service.getState().account.stale).toBe(true);
+    // The read from before answers: still zero, and still not fresh.
+    answerOld(FUNDED_WALLET_BOOK());
+    await settle();
+    expect(payments(ctx).landed.fresh).toBe(false);
+    expect(ctx.service.getState().account.stale).toBe(true);
+    // The read since the receipt answers: it is what the screens go by.
+    answerFresh(FUNDED_WALLET_BOOK(TENTH));
+    await settle();
+    expect(payments(ctx).landed.fresh).toBe(true);
+    expect(ctx.service.getState().account).toMatchObject({ stale: false, chequebook: { deposit: '0.1', needsTopUp: false } });
+  });
+
+  test('a restart in each state: admitted, open with its backoff, landed, reverted, and a note', async () => {
+    const pendingStore = createMemoryPendingStore();
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    // Admitted, then Freedom stops before the bridge says how the send went.
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(() => {
+      policy.admitTransfer(ctx.service.getState().operation.id, HASH_A, TENTH, { sent: false });
+      return new Promise(() => {});
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    ctx.service.dispose();
+    const second = setup({ spendPolicy: eventPolicy(), getSwapReceipt, pendingStore });
+    second.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    await second.service.refresh({ withAccount: true });
+    expectCheckFirst(second, [HASH_A]);
+    // Its lookups go on, and their backoff is kept.
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    const [kept] = pendingStore.load();
+    expect(kept.tries).toBeGreaterThan(2);
+    expect(kept.nextLookupAt).toBeGreaterThan(Date.now());
+    second.service.dispose();
+    getSwapReceipt.mockClear();
+    const third = setup({ spendPolicy: eventPolicy(), getSwapReceipt, pendingStore });
+    await settle();
+    expect(getSwapReceipt).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(kept.nextLookupAt - Date.now() + 10);
+    expect(getSwapReceipt).toHaveBeenCalledWith(HASH_A);
+    // Landed, then a restart: listed as landed, fresh only after a read of this run.
+    receipts[HASH_A] = VERIFIED(HASH_A);
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(pendingStore.load()).toEqual([expect.objectContaining({ hash: HASH_A, state: 'landed' })]);
+    third.service.dispose();
+    const fourth = setup({ spendPolicy: eventPolicy(), getSwapReceipt, pendingStore });
+    expect(payments(fourth)).toMatchObject({ open: [], landed: { amountPlur: TENTH } });
+    fourth.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
+    await fourth.service.refresh({ withAccount: true });
+    expect(payments(fourth).landed.fresh).toBe(true);
+    // Settled records go a day after they settled.
+    await jest.advanceTimersByTimeAsync(DAY + 60_000);
+    await fourth.service.refresh({ withAccount: true });
+    expect(payments(fourth).landed).toBeNull();
+    fourth.service.dispose();
+    // Reverted and a note, restored.
+    const at = Date.now();
+    const reverted = { owner: 'old:1', wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at, hash: HASH_A, state: 'reverted', settledAt: at };
+    const note = { owner: 'old:2', wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at: at - DAY - 1, hash: HASH_B, state: 'open' };
+    const fifth = setup({ spendPolicy: eventPolicy(), pendingStore: createMemoryPendingStore([reverted, note]) });
+    expect(payments(fifth)).toMatchObject({ open: [], notes: [{ hash: HASH_B }], landed: null });
+    expect(fifth.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+  });
+
+  test('a hashless uncertain top-up (an external node) stays open a day with no receipt to ask, then is a note', async () => {
+    const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
+    const ctx = setup({ registryMode: 'external', getSwapReceipt });
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(503));
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(payments(ctx).open).toEqual([{ id: expect.any(String), kind: 'deposit', amountPlur: TENTH, at: expect.any(Number), hash: null }]);
+    // The balance shows it: still open.
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
+    await ctx.service.refresh({ withAccount: true });
+    expectCheckFirst(ctx, [null]);
+    await jest.advanceTimersByTimeAsync(DAY + 60_000);
+    expect(getSwapReceipt).not.toHaveBeenCalled();
+    const { notes } = payments(ctx);
+    expect(notes).toEqual([expect.objectContaining({ hash: null })]);
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+    expect(ctx.service.dismissPaymentNote(notes[0].id)).toMatchObject({ ok: true });
+    expect(payments(ctx).notes).toEqual([]);
+  });
+
+  test("swaps follow the rule: a swap is settled by its receipt or a give-back, never by the xBZZ arriving; a purchase that needs one waits for 'I checked'", async () => {
+    const SWAP = `0x${'6'.repeat(64)}`;
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const askSpend = jest.fn(async () => ({ approved: true }));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend });
+    ctx.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      policy.admit(ctx.service.getState().operation.id, SWAP);
+      return fail(502, SWAP_LOST);
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, check: 'wallet' });
+    expect(payments(ctx).open).toEqual([expect.objectContaining({ kind: 'swap', hash: SWAP })]);
+    // The xBZZ it would buy, and more, arrive: nothing settles.
+    for (const book of [PARTIAL_CREDIT(), XDAI_ONLY(), ok({ ...EMPTY_BOOK().data, walletBzzPlur: '5000000000000000' })]) {
+      ctx.api.getSettlementDeposit.mockResolvedValue(book);
+      await ctx.service.refresh({ withAccount: true, freshAccount: true });
+      expect(payments(ctx).open.map((payment) => payment.hash)).toEqual([SWAP]);
+    }
+    // A top-up that needs another swap stops before its approval, and says to check the wallet.
+    ctx.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    askSpend.mockClear();
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', blocked: true, check: 'wallet' });
+    expect(askSpend).not.toHaveBeenCalled();
+    // "I checked, continue anyway": asked, with the swap listed.
+    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(400, 'bad request'));
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, acknowledged: true }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    expect(askSpend).toHaveBeenCalledTimes(1);
+    expect(askSpend.mock.calls[0][0].open).toEqual([{ kind: 'swap', amount: null, at: expect.any(Number), hash: SWAP }]);
+    // Its verified receipt settles it.
+    receipts[SWAP] = SWAP_VERIFIED(SWAP);
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(payments(ctx).open).toEqual([]);
+    // A swap given back unsent leaves nothing.
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      const id = ctx.service.getState().operation.id;
+      policy.admit(id, `0x${'5'.repeat(64)}`);
+      policy.release(id, `0x${'5'.repeat(64)}`);
+      return fail(400, 'bad request');
+    });
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    expect(payments(ctx).open).toEqual([]);
+    expect(ctx.pendingSwapStore.load()).toEqual([expect.objectContaining({ hash: SWAP, state: 'landed' })]);
+  });
+
+  test('a hashless swap that may be pending (an external node) is open a day, then a note; its reverted receipt would have freed it', async () => {
+    const ctx = setup({ registryMode: 'external' });
+    await loseSwap(ctx);
+    expect(payments(ctx).open).toEqual([expect.objectContaining({ kind: 'swap', hash: null })]);
+    await jest.advanceTimersByTimeAsync(DAY + 60_000);
+    expect(payments(ctx)).toMatchObject({ open: [], notes: [expect.objectContaining({ kind: 'swap' })] });
+    // Another wallet's swap is never listed for this one.
+    const other = setup({ pendingSwapStore: createMemoryPendingStore([{ owner: 'old:1', wallet: OTHER_WALLET, at: Date.now(), hash: null, state: 'open' }]) });
+    other.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    await other.service.refresh({ withAccount: true });
+    expect(payments(other).open).toEqual([]);
+  });
+
+  test("I checked, top up anyway: the top-up goes ahead and its approval lists the open payments", async () => {
+    const { policy, getSwapReceipt } = receiptWorld();
+    const askSpend = jest.fn(async () => ({ approved: true }));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend });
+    await lostTopUp(ctx, policy, HASH_A);
+    expectCheckFirst(ctx, [HASH_A]);
+    const at = payments(ctx).open[0].at;
+    const op = await topUpAnyway(ctx);
+    expect(op).toMatchObject({ phase: 'done' });
+    expect(askSpend.mock.calls.at(-1)[0]).toMatchObject({ action: 'deposit', open: [{ kind: 'deposit', amount: TENTH, at, hash: HASH_A }] });
+    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(2);
+    // A still open: the next top-up waits for "I checked" again.
+    expectCheckFirst(ctx, [HASH_A]);
+  });
+
+  // Codex's eight looks at #1571, each a sequence where balance attribution
+  // ended with "used up" and a plain Top up, a second payment for one that
+  // may still land. Under the rule each ends with the open payments listed
+  // and a top-up only after "I checked".
+  test("Codex round 1: A's budget closed by a node stop before Ant's 502, Try Again refused for certain, A's receipt unanswered past the hour", async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      const id = ctx.service.getState().operation.id;
+      policy.admitTransfer(id, HASH_A, TENTH);
+      policy.forget(id);
+      return B_502();
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    const opA = ctx.service.getState().operation.id;
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    await jest.advanceTimersByTimeAsync(61 * 60_000);
+    expectCheckFirst(ctx, [HASH_A]);
+    const b = await topUpAnyway(ctx, async () => fail(400, 'bad request'));
+    expect(b).toMatchObject({ phase: 'failed', uncertain: false });
+    expectCheckFirst(ctx, [HASH_A]);
+    receipts[HASH_A] = VERIFIED(HASH_A);
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(payments(ctx).open).toEqual([]);
+    expect(ctx.service.outcomeOf(opA)).toMatchObject({ phase: 'done' });
+  });
+
+  test("Codex round 2: Ant reports A's transfer reverted on its own unverified receipt, and lookups find nothing for hours: A stays listed, never 'added nothing'", async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const askSpend = jest.fn(async () => ({ approved: true }));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend });
+    const opA = await reportedRevert(ctx, policy);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    await jest.advanceTimersByTimeAsync(5 * 60 * 60_000);
+    expect(getSwapReceipt.mock.calls.length).toBeGreaterThan(3);
+    expectCheckFirst(ctx, [HASH_A]);
+    await topUpAnyway(ctx);
+    expect(askSpend.mock.calls.at(-1)[0].open).toEqual([expect.objectContaining({ kind: 'deposit', hash: HASH_A })]);
+    receipts[HASH_A] = VERIFIED(HASH_A, '0x0');
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(ctx.service.outcomeOf(opA)).toMatchObject({ phase: 'failed', uncertain: false, error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing." });
+  });
+
+  test("Codex round 3: B re-sends A's very transaction and the bridge gives it back: A stays listed", async () => {
+    const { policy, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    await reportedRevert(ctx, policy);
+    await jest.advanceTimersByTimeAsync(66 * 60_000);
+    await topUpAnyway(ctx, async (id) => {
+      policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
+      policy.releaseTransfer(id, HASH_A);
+      return fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent');
+    });
+    expectCheckFirst(ctx, [HASH_A]);
+    expect(ctx.pendingStore.load()).toEqual([expect.objectContaining({ hash: HASH_A, state: 'open' })]);
+  });
+
+  test('Codex round 4: B, with its own hash, verified reverted, dismissed, and a restart: A is still listed', async () => {
+    const pendingStore = createMemoryPendingStore();
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
+    await reportedRevert(ctx, policy);
+    await jest.advanceTimersByTimeAsync(66 * 60_000);
+    const b = await topUpAnyway(ctx, async (id) => {
+      policy.admitTransfer(id, HASH_B, TENTH);
+      return B_502();
+    });
+    receipts[HASH_B] = VERIFIED(HASH_B, '0x0');
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(ctx.service.getState().operation).toMatchObject({ id: b.id, phase: 'failed', uncertain: false });
+    ctx.service.dismiss(b.id);
+    ctx.service.dispose();
+    const again = setup({ spendPolicy: eventPolicy(), getSwapReceipt, pendingStore });
+    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    await again.service.refresh({ withAccount: true });
+    expectCheckFirst(again, [HASH_A]);
+  });
+
+  test("Codex round 5: a restart before B re-sends A's transaction and the bridge gives it back: A's restored record stays", async () => {
+    const { ctx, policy } = await restartAfterA();
+    expectCheckFirst(ctx, [HASH_A]);
+    await topUpAnyway(ctx, async (id) => {
+      policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
+      policy.releaseTransfer(id, HASH_A);
+      return fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent');
+    });
+    expectCheckFirst(ctx, [HASH_A]);
+  });
+
+  test("Codex round 6: A's credit shows and goes back to zero; B re-sends A's transaction; A's late receipt lands it, and advice waits for a read since", async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    await lostTopUp(ctx, policy, HASH_A);
+    // Its credit shows, then the book reads zero again: A is open throughout.
+    for (const deposit of [TENTH, '0']) {
+      ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(deposit));
+      await ctx.service.refresh({ withAccount: true, freshAccount: true });
+      expectCheckFirst(ctx, [HASH_A]);
+    }
+    let answerB;
+    await topUpAnyway(ctx, async (id) => {
+      policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
+      return new Promise((resolve) => (answerB = resolve));
+    });
+    let answerFresh;
+    ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (answerFresh = resolve)));
+    receipts[HASH_A] = VERIFIED(HASH_A);
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(payments(ctx)).toMatchObject({ open: [], landed: { fresh: false } });
+    expect(ctx.service.getState().account.stale).toBe(true);
+    const idB = ctx.service.getState().operation.id;
+    policy.releaseTransfer(idB, HASH_A);
+    answerB(fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent'));
+    await settle();
+    expect(payments(ctx)).toMatchObject({ open: [], landed: { fresh: false } });
+    answerFresh(FUNDED_WALLET_BOOK(TENTH));
+    await settle();
+    expect(payments(ctx).landed.fresh).toBe(true);
+  });
+
+  test('Codex round 6: three lost top-ups at zero and one read of 0.2: all three stay open', async () => {
+    const { policy, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    const hashes = [HASH_A, HASH_B, `0x${'9'.repeat(64)}`];
+    await lostTopUp(ctx, policy, hashes[0]);
+    for (const hash of hashes.slice(1)) {
+      await jest.advanceTimersByTimeAsync(16 * 60_000);
+      await topUpAnyway(ctx, async (id) => {
+        policy.admitTransfer(id, hash, TENTH);
+        return LOST;
+      });
+    }
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('2000000000000000'));
+    await ctx.service.refresh({ withAccount: true, freshAccount: true });
+    expectCheckFirst(ctx, hashes);
+  });
+
+  test("Codex round 7: an uncertain broadcast's verified success lands it; another landing's credit never clears a different open top-up", async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      const id = ctx.service.getState().operation.id;
+      policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
+      policy.uncertainTransfer(id, HASH_A);
+      return LOST;
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    const opA = ctx.service.getState().operation.id;
+    expectCheckFirst(ctx, [HASH_A]);
+    await jest.advanceTimersByTimeAsync(16 * 60_000);
+    await topUpAnyway(ctx, async (id) => {
+      policy.admitTransfer(id, HASH_B, TENTH);
+      return LOST;
+    });
+    receipts[HASH_A] = VERIFIED(HASH_A);
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(ctx.service.outcomeOf(opA)).toMatchObject({ phase: 'done' });
+    // Both credits show, and one PLUR more: B is still open.
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('2000000000000001'));
+    await ctx.service.refresh({ withAccount: true, freshAccount: true });
+    expectCheckFirst(ctx, [HASH_B]);
+  });
+
+  test("Codex round 8: B's verified receipt before the bridge's callbacks, its POST open, then uncertain and lost: B landed, and advice waits for a read since", async () => {
+    const at = Date.now() - 90 * 60_000;
+    // A landed 90 minutes ago, the book still at zero.
+    const pendingStore = createMemoryPendingStore([{ owner: 'old:1', wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at, hash: HASH_A, state: 'landed', settledAt: at }]);
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    await ctx.service.refresh({ withAccount: true });
+    expect(payments(ctx).landed).toMatchObject({ fresh: true });
+    let answerB;
+    receipts[HASH_B] = VERIFIED(HASH_B);
+    const b = await topUpAnyway(ctx, async (id) => {
+      policy.admitTransfer(id, HASH_B, TENTH, { sent: false });
+      return new Promise((resolve) => (answerB = resolve));
+    });
+    let answerFresh;
+    ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (answerFresh = resolve)));
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    expect(payments(ctx)).toMatchObject({ open: [], landed: { fresh: false } });
+    policy.uncertainTransfer(b.id, HASH_B);
+    answerB(LOST);
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ id: b.id, phase: 'done' });
+    expect(payments(ctx)).toMatchObject({ open: [], landed: { fresh: false } });
+    expect(ctx.service.getState().account.stale).toBe(true);
+    answerFresh(FUNDED_WALLET_BOOK(TENTH));
+    await settle();
+    expect(payments(ctx).landed.fresh).toBe(true);
   });
 });

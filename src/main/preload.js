@@ -1042,6 +1042,8 @@ contextBridge.exposeInMainWorld('publishSetup', {
   // Leave a finished result this window showed; another window's screen may
   // still have it up, so main drops it only once none does.
   dismiss: (opId) => ipcRenderer.invoke('swarm:setup-cancel', opId, { dismiss: true }),
+  // Dismiss the note of a payment that may still land, past its day.
+  dismissPaymentNote: (id) => ipcRenderer.invoke('swarm:setup-dismiss-payment-note', id),
   trackFundingTx: (hash) => ipcRenderer.invoke('swarm:setup-track-funding-tx', hash),
   restartNode: () => ipcRenderer.invoke('swarm:setup-restart-node'),
   onState: (callback) => {

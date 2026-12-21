@@ -840,14 +840,22 @@ function createWalletApprovals({
    *
    * @param {object} request
    */
-  // The earlier top-up a retry repeats, as the panel shows it, or null;
-  // undefined if malformed.
-  function earlierOf(earlier) {
-    if (earlier === null || earlier === undefined) return null;
-    if (typeof earlier !== 'object' || !['unconfirmed', 'nothing'].includes(earlier.state)) return undefined;
-    const amount = earlier.deposit === null || earlier.deposit === undefined ? null : decimal(earlier.deposit);
-    if (earlier.deposit != null && amount === null) return undefined;
-    return { state: earlier.state, deposit: amount };
+  // Open payments of the node's wallet (#1571), as the panel lists them, or
+  // null for none; undefined if malformed.
+  function openOf(open) {
+    if (open === null || open === undefined) return null;
+    if (!Array.isArray(open) || open.length > 8) return undefined;
+    const list = [];
+    for (const payment of open) {
+      if (!payment || typeof payment !== 'object' || !['deposit', 'swap'].includes(payment.kind)) return undefined;
+      const amount = payment.amount === null || payment.amount === undefined ? null : decimal(payment.amount);
+      if (payment.amount != null && amount === null) return undefined;
+      if (!Number.isSafeInteger(payment.at) || payment.at < 0) return undefined;
+      const hash = payment.hash === null || payment.hash === undefined ? null : payment.hash;
+      if (hash !== null && (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/.test(hash))) return undefined;
+      list.push({ kind: payment.kind, amount, at: payment.at, hash });
+    }
+    return list.length ? list : null;
   }
 
   async function confirmStorage({
@@ -866,8 +874,9 @@ function createWalletApprovals({
     immutable = null,
     batch = null,
     deposit = null,
-    // A top-up's Try Again: the earlier top-up it repeats (`{ state, deposit }`).
-    earlier = null,
+    // Open payments of the node's wallet it goes ahead beside (the user said
+    // they checked): `[{ kind, amount, at, hash }]`.
+    open = null,
   }) {
     if (!STORAGE_ACTIONS.has(action)) throw new Error(`wallet-approvals: not a storage action: ${action}`);
     if (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet)) {
@@ -887,7 +896,7 @@ function createWalletApprovals({
       immutable: optional(immutable, (v) => typeof v === 'boolean'),
       batch: optional(batch, (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)),
       deposit: deposit === null || deposit === undefined ? null : decimal(deposit) ?? undefined,
-      earlier: earlierOf(earlier),
+      open: openOf(open),
     };
     const bad = Object.keys(fields).find((name) => fields[name] === undefined);
     if (bad) throw new Error(`wallet-approvals: a storage purchase's ${bad} is malformed`);
@@ -927,7 +936,7 @@ function createWalletApprovals({
    * (`pay-peers`, browsing-credit-service.js). `wallet` is the node wallet,
    * or null when main doesn't know it yet.
    */
-  async function confirmCredit({ sender, windowId: inWindow, action, capPlur = null, windowSeconds = null, wallet = null }) {
+  async function confirmCredit({ sender, windowId: inWindow, action, capPlur = null, windowSeconds = null, wallet = null, open = null }) {
     if (action !== 'refill-cap' && action !== 'pay-peers') throw new Error(`wallet-approvals: not a credit action: ${action}`);
     const cap = action === 'refill-cap' ? decimal(capPlur) : null;
     if (action === 'refill-cap' && (cap === null || cap === '0' || !Number.isSafeInteger(windowSeconds) || windowSeconds <= 0)) {
@@ -936,6 +945,9 @@ function createWalletApprovals({
     if (wallet !== null && (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet))) {
       throw new Error('wallet-approvals: not a node wallet');
     }
+    // The node's payments that may still land, listed beside it (#1571).
+    const openList = openOf(open);
+    if (openList === undefined) throw new Error('wallet-approvals: open payments are malformed');
     let windowId = Number.isInteger(inWindow) ? inWindow : null;
     if (windowId === null) {
       try {
@@ -947,7 +959,7 @@ function createWalletApprovals({
     if (!Number.isInteger(windowId)) return NO_WINDOW;
     const decision = await walletPrompt(windowId, {
       kind: CREDIT_PROMPT_KIND,
-      view: { action, capPlur: cap, windowSeconds: action === 'refill-cap' ? windowSeconds : null, wallet },
+      view: { action, capPlur: cap, windowSeconds: action === 'refill-cap' ? windowSeconds : null, wallet, open: openList },
       choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
     });
     if (decision?.error) return LIMITED;

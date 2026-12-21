@@ -1,37 +1,74 @@
 /**
- * A swap of xDAI for xBZZ from the node's wallet that may still land
- * (publish-setup-service.js `pendingSwap`, kept by wallet and across a
- * restart): until it shows in the balances, or its hold ends, the user checks
- * the node wallet before paying again, and no top-up is offered.
+ * Payments of the node's wallet that may still land (publish-setup-service.js
+ * `payments`, kept with the profile, #1571): top-ups of the chequebook
+ * deposit and swaps of xDAI for xBZZ. Only a verified receipt, or the bridge
+ * handing one back, settles a payment; a balance never does. While one is
+ * open (for a day), no screen says the deposit is used up or offers a plain
+ * top-up: they list it, and offer to go on once the user has checked.
  */
-export function swapHeld(state, at = Date.now()) {
-  const pending = state?.pendingSwap;
-  // Main holds through `until` itself (its age <= the hold).
-  return Boolean(pending) && Number.isFinite(pending.until) && at <= pending.until;
+import { formatXbzz } from './browsing-credit.js';
+
+/** Open payments holding back another (`{ id, kind, amountPlur, at, hash }`). */
+export function openPayments(state) {
+  return Array.isArray(state?.payments?.open) ? state.payments.open : [];
 }
 
-/**
- * A top-up that may still land, still within its hold: main's flag, or its
- * end time passed on a quiet node before the next state arrives.
- */
-export function topUpHeld(pendingDeposit, at = Date.now()) {
-  if (!pendingDeposit) return false;
-  // Main's latest hold end of every record on the chequebook (another record
-  // may hold past the one that speaks): Top Up waits for it.
-  if (pendingDeposit.holdUntil !== undefined) {
-    return Number.isFinite(pendingDeposit.holdUntil) && at <= pendingDeposit.holdUntil;
-  }
-  // Within its hour. Past it, a confirmed top-up whose balance can't show
-  // it holds nothing back: the deposit screen says what is known beside a
-  // deliberate new top-up.
-  if (pendingDeposit.expired) return false;
-  return !Number.isFinite(pendingDeposit.until) || at <= pendingDeposit.until;
+/** Open payments past their day, not dismissed: notes, holding nothing back. */
+export function paymentNotes(state) {
+  return Array.isArray(state?.payments?.notes) ? state.payments.notes : [];
 }
 
-/** When the screen should look again: the earliest hold end ahead, or null. */
-export function nextHoldEnd(state, at = Date.now()) {
-  const deposit = state?.pendingDeposit;
-  const ends = [state?.pendingSwap?.until, deposit?.expired ? null : deposit?.until, deposit?.holdUntil]
-    .filter((end) => Number.isFinite(end) && end >= at);
-  return ends.length ? Math.min(...ends) : null;
+/** A swap from the node's wallet that may still land. */
+export function swapHeld(state) {
+  return openPayments(state).some((payment) => payment.kind === 'swap');
+}
+
+/** A top-up that may still land. */
+export function topUpHeld(state) {
+  return openPayments(state).some((payment) => payment.kind === 'deposit');
+}
+
+/** The latest landing, when no balance read since it is shown: advice waits for one. */
+export function landedUnread(state) {
+  const landed = state?.payments?.landed;
+  return landed && landed.fresh !== true ? landed : null;
+}
+
+/** "HH:MM" today, else "Mon D, HH:MM", of a time in ms, or ''. */
+export function paymentTime(at, now = Date.now()) {
+  if (!Number.isFinite(at)) return '';
+  const date = new Date(at);
+  const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  const today = new Date(now);
+  if (date.toDateString() === today.toDateString()) return time;
+  return `${date.toLocaleString('en-US', { month: 'short' })} ${date.getDate()}, ${time}`;
+}
+
+/** One payment in words: what, how much, when, and its hash if known. */
+export function describePayment(payment, now = Date.now()) {
+  const amount = payment.amountPlur ? ` of ${formatXbzz(payment.amountPlur)} xBZZ` : '';
+  const what = payment.kind === 'swap' ? 'A swap of xDAI for xBZZ' : `A top-up${amount}`;
+  const at = paymentTime(payment.at, now);
+  const hash =
+    typeof payment.hash === 'string'
+      ? ` (${payment.hash.slice(0, 10)}…${payment.hash.slice(-4)})`
+      : '';
+  return `${what}${at ? ` sent at ${at}` : ''}${hash}`;
+}
+
+/** The open payments in words, each "waiting for confirmation". */
+export function describeOpenPayments(payments, now = Date.now()) {
+  if (payments.length === 0) return '';
+  const lines = payments.map(
+    (payment) => `${describePayment(payment, now)}, waiting for confirmation`
+  );
+  const them = payments.length > 1 ? 'they' : 'it';
+  return `${lines.join('. ')}. The balance can't tell whether ${them} went through: check it before you pay again.`;
+}
+
+/** Notes in words: open past their day, holding nothing back. */
+export function describePaymentNotes(notes, now = Date.now()) {
+  if (notes.length === 0) return '';
+  const lines = notes.map((payment) => describePayment(payment, now));
+  return `Never confirmed: ${lines.join('; ')}. ${notes.length > 1 ? 'They no longer hold' : 'It no longer holds'} back a top-up.`;
 }

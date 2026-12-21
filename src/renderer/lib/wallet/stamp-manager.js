@@ -22,7 +22,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
-import { swapHeld, topUpHeld, nextHoldEnd } from './swap-check.js';
+import { openPayments, landedUnread, describeOpenPayments } from './swap-check.js';
 import { formatDays, formatStorageSize } from './swarm-readiness.js';
 import { createTab } from '../tabs.js';
 
@@ -67,6 +67,9 @@ let scanWarningText;
 let buyMoreBtn;
 let depositWarning;
 let depositTopUpBtn;
+let openPaymentsText;
+// Whether the top-up button goes with the user's word that they checked.
+let acknowledging = false;
 let moveStatusEl;
 let unpaidContainer;
 let uploadsError;
@@ -149,6 +152,7 @@ export function initStampManager() {
   buyMoreBtn = document.getElementById('stamp-buy-another-btn');
   depositWarning = document.getElementById('stamp-deposit-warning');
   depositTopUpBtn = document.getElementById('stamp-deposit-topup');
+  openPaymentsText = document.getElementById('stamp-open-payments');
   moveStatusEl = document.getElementById('stamp-move-status');
   unpaidContainer = document.getElementById('stamp-unpaid-uploads');
   uploadsError = document.getElementById('stamp-uploads-error');
@@ -163,12 +167,9 @@ export function initStampManager() {
   // A top-up Freedom couldn't confirm earlier: the deposit screen, which says
   // so with the balance and its read time, before anything is asked.
   depositTopUpBtn?.addEventListener('click', () => {
-    if (setupState?.pendingDeposit) {
-      closeStampManager();
-      void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
-      return;
-    }
-    startOperation({ kind: 'deposit' });
+    // Beside open payments the button is the user's word that they checked:
+    // main lets the top-up go ahead, and its approval names them.
+    startOperation(acknowledging ? { kind: 'deposit', acknowledged: true } : { kind: 'deposit' });
   });
 
   window.publishSetup?.onState((state) => {
@@ -294,27 +295,29 @@ function stampsKey(state) {
   return `${state?.stamps?.usable}/${state?.stamps?.total}/${op?.id}:${op?.phase}`;
 }
 
-let holdTimer = null;
-
 function renderDepositWarning() {
   const chequebook = setupState?.account?.chequebook;
-  // A top-up that may still land: the balance may not show it yet, so it
-  // isn't "used up", and another top-up could pay twice.
-  const pending = topUpHeld(setupState?.pendingDeposit);
-  // A swap that may still land (its warning not dismissed): no top-up yet.
-  const swapPending = swapHeld(setupState);
-  // On a quiet node no new state arrives when a hold ends: look again then.
-  clearTimeout(holdTimer);
-  const end = isOpen ? nextHoldEnd(setupState) : null;
-  holdTimer = end === null ? null : setTimeout(() => isOpen && renderDepositWarning(), end - Date.now() + 50);
+  // Payments that may still land (#1571): the balance can't tell whether
+  // they went through, so nothing says "used up" and no plain top-up is
+  // offered; they are listed, beside "I checked, top up anyway". Likewise
+  // right after a landing, until a balance read since its receipt is shown.
+  const open = openPayments(setupState);
+  const landed = landedUnread(setupState);
   // A balance whose last read failed is last known: it says nothing now.
   const unread = setupState?.accountError === true || setupState?.account?.stale === true;
-  // Nor beside a confirmed top-up no balance read since shows yet, the one
-  // that speaks or one beside a newer caution: the deposit screen explains it.
-  const landed = setupState?.pendingDeposit?.landed === true || Boolean(setupState?.pendingDeposit?.confirmed);
-  const dry = Boolean(chequebook?.needsTopUp) && chequebook.managed !== false && !pending && !unread && !landed;
+  const managed = Boolean(chequebook) && chequebook.managed !== false;
+  const checkFirst = managed && (open.length > 0 || Boolean(landed));
+  const dry = managed && Boolean(chequebook.needsTopUp) && !checkFirst && !unread;
   depositWarning?.classList.toggle('hidden', !dry);
-  depositTopUpBtn?.classList.toggle('hidden', !dry || swapPending || !setupState?.canBuy);
+  if (openPaymentsText) {
+    openPaymentsText.textContent = checkFirst
+      ? [landed ? `Your last top-up landed; Freedom is reading the balance again.` : '', describeOpenPayments(open)].filter(Boolean).join(' ')
+      : '';
+  }
+  openPaymentsText?.classList.toggle('hidden', !checkFirst);
+  acknowledging = checkFirst;
+  if (depositTopUpBtn) depositTopUpBtn.textContent = checkFirst ? 'I checked, top up anyway' : 'Top Up Deposit';
+  depositTopUpBtn?.classList.toggle('hidden', !(dry || (checkFirst && !unread)) || !setupState?.canBuy);
 }
 
 // Ant's search for storage this wallet bought before (#510,

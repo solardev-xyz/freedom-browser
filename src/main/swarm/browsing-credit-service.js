@@ -301,7 +301,9 @@ function createBrowsingCreditService({
   // window that asked (wallet-approvals.js `confirmCredit`), so an opt-out
   // holds against the chrome; turning them off asks nothing.
   confirmPayPeers = (request) =>
-    require('../approvals/wallet-approvals').getWalletApprovals().confirmCredit({ ...request, action: 'pay-peers' }),
+    require('../approvals/wallet-approvals')
+      .getWalletApprovals()
+      .confirmCredit({ ...request, action: 'pay-peers', open: require('./publish-setup-service').openPaymentsForPanel(request.wallet ?? null) }),
   // The weekly cap on the node's own chequebook refills (refill-cap.js), or null.
   readRefillCap = () => require('./refill-cap').readRefillCap(),
 }) {

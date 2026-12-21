@@ -111,7 +111,7 @@ const held = (account) => ({
   canBuy: true,
   accountError: false,
   account,
-  pendingSwap: { since: Date.now(), until: Date.now() + 15 * 60_000 },
+  payments: { open: [{ id: 'swap|run:1|at:1', kind: 'swap', amountPlur: null, at: Date.now(), hash: null }], notes: [], landed: null },
 });
 
 test('Check Node Wallet opens a collapsed card to the wallet, which says the swap may still be on its way', async () => {
@@ -142,11 +142,11 @@ test('with no balances from the node, the wallet group and its note stay, the ba
   expect(elements['swarm-swap-pending'].textContent).toMatch(/and the node gave none just now/);
 });
 
-test('with no swap held, no balances hide the group, and no note shows', async () => {
+test('with no swap open, no balances hide the group, and no note shows', async () => {
   const { visible, push } = await load({
     canBuy: true,
     accountError: false,
-    pendingSwap: null,
+    payments: { open: [], notes: [], landed: null },
     account: { walletAddress: WALLET, xdai: null, bzz: null, chequebook: null },
   });
   expect(visible('swarm-wallet-group')).toBe(false);

@@ -227,8 +227,8 @@ export function initPublishSetup() {
   failedRetryBtn?.addEventListener('click', () => {
     // A swap that may still be pending is checked on the node wallet's
     // balances, on the Nodes card under this screen, opened to them. Main
-    // keeps the swap by wallet (pendingSwap): the deposit and Storage
-    // screens hold back a top-up meanwhile, whatever happens to this result.
+    // keeps the swap (payments): the deposit and Storage screens list it,
+    // whatever happens to this result.
     // The click does what the button says: the action decided when it was
     // drawn (a hold can end between the two).
     if (failedPrimary === 'wallet') {
@@ -253,8 +253,11 @@ export function initPublishSetup() {
     }
   });
   failedCancelBtn?.addEventListener('click', () => {
-    // Beside a check first, the second button tries again (as drawn).
-    if (checkFirst(setupState?.operation)) retryOperation();
+    // Beside a check first, the second button tries again (as drawn); after
+    // an open payment stopped it, with the user's word that they checked.
+    const op = setupState?.operation;
+    if (op?.blocked === true) retryOperation({ acknowledged: true });
+    else if (checkFirst(op)) retryOperation();
     else cancelOperation();
   });
   nodeActionBtn?.addEventListener('click', () => restartNode());
@@ -324,19 +327,16 @@ export async function openPublishSetup({
 // What the failed view's primary button does, as last drawn: 'retry',
 // 'check' (the deposit or the storage) or 'wallet'.
 let failedPrimary = null;
-// A wallet check drawn while main holds a swap: drawn again when the hold
-// ends, so the label never outlives its action on a quiet node.
-let holdRepaint = null;
 
-// A failure to check before trying again: its own outcome is unknown, or
-// (a top-up's Try Again) the earlier attempt it repeats may still land.
+// A failure to check before trying again: its own outcome is unknown, or an
+// open payment the user didn't say they checked stopped it (#1571).
 function checkFirst(op) {
-  return op?.uncertain === true || op?.earlier === 'unconfirmed';
+  return op?.uncertain === true || op?.blocked === true;
 }
 
 function walletCheck(state) {
   const op = state?.operation;
-  return op?.phase === 'failed' && op.uncertain === true && op.check === 'wallet' && swapHeld(state);
+  return op?.phase === 'failed' && checkFirst(op) && op.check === 'wallet' && swapHeld(state);
 }
 
 export function closePublishSetup() {
@@ -482,14 +482,10 @@ function render() {
           : op.request?.kind === 'deposit'
             ? 'Check Deposit'
             : 'Check Storage';
-      clearTimeout(holdRepaint);
-      holdRepaint = null;
-      const until = state?.pendingSwap?.until;
-      if (failedPrimary === 'wallet' && Number.isFinite(until)) {
-        holdRepaint = setTimeout(() => isOpen && render(), Math.max(0, until - Date.now()) + 50);
-      }
     }
-    if (failedCancelBtn) failedCancelBtn.textContent = uncertain ? 'Try Again' : 'Cancel';
+    if (failedCancelBtn) {
+      failedCancelBtn.textContent = op.blocked === true ? 'I checked, continue anyway' : uncertain ? 'Try Again' : 'Cancel';
+    }
   }
 }
 
@@ -819,11 +815,11 @@ async function dismissOperation() {
   if (result?.state) setupState = result.state;
 }
 
-// Try Again repeats the operation on screen, and says which (main links a
-// top-up's retry to it, and withdraws the retry if that one landed).
-function retryOperation() {
+// Try Again repeats the operation on screen; `acknowledged`: the user says
+// they checked the open payments that stopped it.
+function retryOperation({ acknowledged = false } = {}) {
   const op = setupState?.operation;
-  if (op?.request) void armOperation({ ...op.request, retryOf: op.id });
+  if (op?.request) void armOperation(acknowledged ? { ...op.request, acknowledged: true } : { ...op.request });
 }
 
 async function restartNode() {

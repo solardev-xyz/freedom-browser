@@ -42,7 +42,11 @@ async function setRefillCap(
   {
     loadSettings = () => require('../settings-store').loadSettings(),
     saveSettings = (patch) => require('../settings-store').saveSettings(patch),
-    confirm = (request) => require('../approvals/wallet-approvals').getWalletApprovals().confirmCredit(request),
+    // The card also lists the node's payments that may still land (#1571).
+    confirm = (request) =>
+      require('../approvals/wallet-approvals')
+        .getWalletApprovals()
+        .confirmCredit({ ...request, open: require('./publish-setup-service').openPaymentsForPanel(request.wallet ?? null) }),
     nodeWallet = () => null,
   } = {}
 ) {

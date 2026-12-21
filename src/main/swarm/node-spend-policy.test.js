@@ -441,8 +441,10 @@ describe('coverage carried forward (round 8 on #1565)', () => {
     expect(policy.state().find((entry) => entry.opId === 'settle:1').spent.depositPlur).toBe(0n);
   });
 
-  test('a released transfer gives back its gas too; an uncertain one is marked', async () => {
+  test('a released transfer gives back its gas too; an uncertain one is told', async () => {
     const policy = createNodeSpendPolicy({ ethCall: factory(true) });
+    const events = [];
+    policy.subscribeSwaps((event) => events.push(event));
     policy.open(1, buyBudget());
     const admitted = await policy.screen(await tx.transfer(DEP));
     expect(policy.state()[0].spent.gasWei).toBeGreaterThan(0n);
@@ -450,7 +452,7 @@ describe('coverage carried forward (round 8 on #1565)', () => {
     expect(policy.state()[0].spent).toMatchObject({ gasWei: 0n, depositPlur: 0n });
     const second = await policy.screen(await tx.transfer(DEP));
     second.markUncertain();
-    expect(policy.depositUncertain(1)).toBe(true);
+    expect(events.at(-1)).toMatchObject({ type: 'uncertain', kind: 'transfer', opId: 1 });
   });
 
   test('each weekly-refill guard on its own: no limit, beyond it, not a factory book, an unrecordable refill', async () => {

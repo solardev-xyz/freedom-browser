@@ -1478,6 +1478,33 @@
   const xbzz = (plur) => `${units(plur, 16)} xBZZ`;
   const dayText = (days) => `${days} day${days === 1 ? '' : 's'}`;
 
+  // Payments of the node's wallet that may still land (publish-setup-service.js
+  // `payments`, #1571): listed on the cards that would pay beside them.
+  const OPEN_PAYMENTS = nullable(
+    list(
+      8,
+      record({
+        kind: oneOf('deposit', 'swap'),
+        amount: nullable(decimal()),
+        at: integer({ min: 0 }),
+        hash: nullable(text(66, { pattern: /^0x[0-9a-f]{64}$/ })),
+      })
+    )
+  );
+  const clock = (at) => {
+    const date = new Date(at);
+    return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  };
+  function appendOpenPayments(open, ui, body) {
+    if (!open || open.length === 0) return;
+    for (const payment of open) {
+      const what = payment.kind === 'swap' ? 'A swap of xDAI for xBZZ' : `A top-up${payment.amount !== null ? ` of ${xbzz(payment.amount)}` : ''}`;
+      const hash = payment.hash ? ` (${payment.hash.slice(0, 10)}…${payment.hash.slice(-4)})` : '';
+      body.append(ui.own('Waiting for confirmation', `${what} sent at ${clock(payment.at)}${hash}`));
+    }
+    body.append(ui.note('You said you checked: if these still land, this is paid on top of them.'));
+  }
+
   const walletSwarmStorage = Object.freeze({
     schema: record({
       action: oneOf('buy', 'extend', 'deposit'),
@@ -1492,11 +1519,10 @@
       immutable: nullable(boolean()),
       batch: nullable(text(64, { pattern: /^[0-9a-f]{64}$/ })),
       deposit: nullable(decimal()),
-      // The earlier top-up a top-up's Try Again repeats, or one still
-      // unconfirmed beside a top-up chosen afresh: whether it may still land
-      // or added nothing.
-      earlier: nullable(record({ state: oneOf('unconfirmed', 'nothing'), deposit: nullable(decimal()) })),
-    }, { optional: ['earlier'] }),
+      // The node's payments that may still land, beside which it goes ahead
+      // (the user said they checked, #1571).
+      open: OPEN_PAYMENTS,
+    }, { optional: ['open'] }),
     heading: (view) => STORAGE_HEADINGS[view.action],
     approve: (view) => STORAGE_APPROVE[view.action],
     render(view, ui, body) {
@@ -1512,14 +1538,7 @@
       if (view.deposit !== null) {
         body.append(ui.own(view.action === 'deposit' ? 'Deposit' : 'Chequebook deposit', xbzz(view.deposit)));
       }
-      if (view.earlier) {
-        const of = view.earlier.deposit !== null ? ` of ${xbzz(view.earlier.deposit)}` : '';
-        const unconfirmed = view.earlier.state === 'unconfirmed';
-        body.append(
-          ui.own('Before this', unconfirmed ? `An earlier top-up${of}, not confirmed: it may still land` : `An earlier top-up${of}, which added nothing`)
-        );
-        if (unconfirmed) body.append(ui.note('If the earlier top-up still lands, the chequebook receives both.'));
-      }
+      appendOpenPayments(view.open, ui, body);
       body.append(
         ui.own('Swapped for xBZZ', `Up to ${xdai(view.cost)}`),
         ui.own('Set aside for network fees', xdai(view.reserve)),
@@ -1548,7 +1567,8 @@
       capPlur: nullable(decimal()),
       windowSeconds: nullable(integer({ min: 1 })),
       wallet: nullable(text(42, { pattern: ADDRESS })),
-    }),
+      open: OPEN_PAYMENTS,
+    }, { optional: ['open'] }),
     heading: (view) => (view.action === 'refill-cap' ? 'Automatic Refills' : 'Pay Peers'),
     approve: (view) => (view.action === 'refill-cap' ? 'Allow' : 'Turn on'),
     render(view, ui, body) {
@@ -1561,6 +1581,13 @@
         body.append(ui.note("Your Swarm node pays other nodes for faster downloads and for uploads from its chequebook's deposit."));
       }
       if (view.wallet !== null) body.append(ui.own('Paid from', `Your Swarm node's wallet  ${view.wallet}`));
+      if (view.open && view.open.length > 0) {
+        for (const payment of view.open) {
+          const what = payment.kind === 'swap' ? 'A swap of xDAI for xBZZ' : `A top-up${payment.amount !== null ? ` of ${xbzz(payment.amount)}` : ''}`;
+          body.append(ui.own('Waiting for confirmation', `${what} sent at ${clock(payment.at)}`));
+        }
+        body.append(ui.note('Your node may still be paying these: check the chequebook deposit before it adds more on its own.'));
+      }
       return { choices: noChoices };
     },
   });

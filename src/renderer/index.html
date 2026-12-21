@@ -5010,6 +5010,8 @@
                     chequebook, and the deposit there is used up.</span
                   >
                 </div>
+                <!-- Payments that may still land (#1571): listed instead of "used up" -->
+                <p class="stamp-manager-intro hidden" id="stamp-open-payments"></p>
                 <button
                   type="button"
                   class="stamp-retry-btn stamp-deposit-topup hidden"
@@ -5090,6 +5092,9 @@
                 </div>
 
                 <p class="stamp-manager-intro" id="chequebook-deposit-text"></p>
+                <!-- Payments never confirmed, past their day: they hold nothing back (#1571) -->
+                <p class="stamp-manager-intro hidden" id="chequebook-payment-notes"></p>
+                <button type="button" class="stamp-retry-btn hidden" id="chequebook-dismiss-notes">Dismiss</button>
 
                 <!-- Any amount (freedom-hq/ant#126); hidden on an older node, which
                      only tops up to its target. Presets come from browsing-credit.js. -->

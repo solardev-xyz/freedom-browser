@@ -285,11 +285,6 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     });
   }
 
-  /** Whether operation `opId`'s deposit transfer went out only uncertainly. */
-  function depositUncertain(opId) {
-    return operations.get(opId)?.depositUncertain === true;
-  }
-
   async function isFactoryChequebook(address) {
     if (!ethCall) return false;
     try {
@@ -417,14 +412,11 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
         notifySwap({ type: 'released', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
       }
     };
-    // Sent, but its fate unknown (the bridge's uncertain reply): a balance
-    // that grew can't confirm a deposit that went out like that.
+    // Sent, but its fate unknown (the bridge's uncertain reply): told at
+    // once, so the top-up stays open until its verified receipt settles it.
     const markUncertain = () => {
-      if (what.kind === 'transfer') {
-        op.depositUncertain = true;
-        // Told at once, so a record written at admission can't be settled
-        // by a balance before the write's answer is handled.
-        if (transferHash && !op.settlement) notifySwap({ type: 'uncertain', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
+      if (what.kind === 'transfer' && transferHash && !op.settlement) {
+        notifySwap({ type: 'uncertain', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
       }
     };
     // Sent, definitely (the chain took it): a top-up's transfer may now have
@@ -492,13 +484,6 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return [...operations.entries()].map(([opId, op]) => ({ opId, wallet: op.wallet, spent: { ...op.spent } }));
   }
 
-  /** The xBZZ Ant's own refills admitted at or after `since` (ms), as PLUR. */
-  function refilledSince(since) {
-    const recorded = loadRefills();
-    if (!recorded) return null;
-    return recorded.filter((entry) => entry.at >= since).reduce((sum, entry) => sum + entry.plur, 0n);
-  }
-
   /** What operation `opId` has spent so far, or null. */
   function spent(opId) {
     const op = operations.get(opId);
@@ -527,7 +512,7 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return [...(operations.get(opId)?.swapHashes ?? [])];
   }
 
-  return { open, pause, close, openSettlement, depositUncertain, screen, state, spent, swapHashes, subscribeSwaps, refilledSince };
+  return { open, pause, close, openSettlement, screen, state, spent, swapHashes, subscribeSwaps };
 }
 
 /**

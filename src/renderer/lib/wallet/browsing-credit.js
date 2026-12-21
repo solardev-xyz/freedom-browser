@@ -20,7 +20,7 @@
  *   - the node's default 0.001 xBZZ deposit buys ≈ 1.7 MB of paid burst.
  */
 
-import { swapHeld, topUpHeld } from './swap-check.js';
+import { topUpHeld, landedUnread } from './swap-check.js';
 
 // Bee's minimum payment, 90 000 accounting units at the oracle's 100 000
 // PLUR each: below it the node cannot write a cheque at all.
@@ -201,13 +201,12 @@ export function describeBrowsingCredit(credit, setupState) {
   } else if (credit.swapEnable === false) {
     view.status = `Paying peers is off, so ${SWAP_OFF}.`;
   } else if (view.level === 'empty') {
-    // Beside a top-up Freedom confirmed landed that no balance read shows
-    // yet, never "used up": the credit may simply not show it yet. Beside a
-    // later top-up Freedom couldn't confirm, that one is said too.
-    const pending = setupState?.pendingDeposit;
-    if (pending?.confirmed) {
-      view.status = `An earlier top-up landed, and the credit doesn't show it yet; Freedom couldn't confirm a later one. Until the credit shows them, ${SWAP_OFF}.`;
-    } else if (pending?.landed === true) {
+    // Never "used up" while a top-up may still land, or right after one
+    // landed before a balance read since shows it (#1571): the credit may
+    // simply not show it yet. The deposit screen lists them.
+    if (topUpHeld(setupState)) {
+      view.status = `A top-up is waiting for confirmation, and the credit may not show it yet. Until it does, ${SWAP_OFF}.`;
+    } else if (landedUnread(setupState)) {
       view.status = `A top-up landed, and the credit doesn't show it yet. Until it does, ${SWAP_OFF}.`;
     } else {
       view.status = `The credit is used up, so ${SWAP_OFF}.`;
@@ -235,9 +234,9 @@ export function describeBrowsingCredit(credit, setupState) {
       view.status = `${view.status ? `${view.status} ` : ''}The deposit still reads full on chain until peers cash the cheques the node wrote, so there is nothing to top up yet.`;
     }
   }
-  // A swap or a top-up that may still land: no top-up offered meanwhile
-  // (the deposit screen says why).
-  if (swapHeld(setupState) || topUpHeld(setupState?.pendingDeposit)) view.showTopUp = false;
+  // A swap or a top-up that may still land: the card's Top Up opens the
+  // deposit screen, which lists them and asks the user to say they checked
+  // before another goes (#1571).
 
   return view;
 }

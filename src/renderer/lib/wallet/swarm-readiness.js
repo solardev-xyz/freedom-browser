@@ -156,14 +156,6 @@ export function describeDone(operation) {
   if (kind === 'deposit') {
     if (operation?.result?.alreadyFull) return 'The chequebook deposit is already full.';
     const amount = operation?.request?.amountPlur ? formatXbzz(operation.request.amountPlur) : null;
-    // This retry added nothing, but the earlier top-up it repeated landed:
-    // stopped before it was sent, or sent and failed.
-    if (operation?.result?.earlierLanded) {
-      const earlier = `Your earlier top-up${amount ? ` of ${amount} xBZZ` : ''} landed`;
-      return operation.result.withdrawn
-        ? `${earlier}, so Freedom didn't send this retry. The balance may take a moment to show it.`
-        : `${earlier}, so this one, which didn't go through, isn't needed. The balance may take a moment to show it.`;
-    }
     return amount
       ? `Added ${amount} xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.`
       : 'The chequebook deposit is topped up. Uploads and faster downloads can pay for bandwidth again.';
