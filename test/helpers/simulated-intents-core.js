@@ -35,8 +35,10 @@
  *   - `restart()`: the core restarted under the same run of main. The file
  *     is loaded again by a new store of the same module, so every held
  *     intent is recovered (design 0013, `intents-core-restart`);
- *   - `loseReply(method)`: the next request of `method` (wire name) runs,
- *     then its answer is lost (`core_unavailable`); `failBefore(method,
+ *   - `loseReply(method, code)`: the next request of `method` (wire name)
+ *     runs, then its answer is lost (`core_unavailable`), or comes back as
+ *     a success too large for one frame (`state_unknown`, freedom-core
+ *     #697); `failBefore(method,
  *     code)`: the next one fails before the store sees it;
  *   - `calls` records `[method, params]`; `store()` is the reference store,
  *     `reference()` its module.
@@ -257,8 +259,14 @@ function simulatedIntents({ filePath = null, limits = {}, now, moved = true } = 
       throw invalidParameters();
     }
     if (sim.lost.has(method)) {
+      const code = sim.lost.get(method);
       sim.lost.delete(method);
-      throw coded('core_unavailable', 'The identity core is not running');
+      throw code === 'state_unknown'
+        ? coded(
+            code,
+            "Freedom couldn't confirm whether that took effect. Check, then try again if it didn't."
+          )
+        : coded(code, 'The identity core is not running');
     }
     // The wire's copy: nothing the store keeps is shared with main.
     return JSON.parse(JSON.stringify(answer));
@@ -288,7 +296,7 @@ function simulatedIntents({ filePath = null, limits = {}, now, moved = true } = 
   sim.restart = () => {
     store = null;
   };
-  sim.loseReply = (method) => sim.lost.set(method, true);
+  sim.loseReply = (method, code = 'core_unavailable') => sim.lost.set(method, code);
   sim.failBefore = (method, code = 'core_unavailable') => sim.failing.set(method, code);
   sim.store = referenceStore;
   sim.reference = referenceModule;

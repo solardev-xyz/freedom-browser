@@ -272,6 +272,39 @@ function withGrantArgs(args, grantRoot, userDataDir) {
   ];
 }
 
+/**
+ * A change whose answer is past one frame (freedom-core #697, from cored
+ * 0.47.0): the core answers `{ reply_too_large: true, state: "unknown",
+ * reread: { … } }`, which claims nothing about what the call changed, and
+ * `reread` holds hints for reading the state back (an index, a site, an
+ * intent's id; never a secret). It is no success, so it reaches the caller
+ * as an error with this code, `reread` (when it is an object) in its data.
+ * Like a lost reply, it leaves the outcome unknown: a caller that
+ * reconciles a lost reply does the same for it, and one that doesn't shows
+ * `STATE_UNKNOWN_MESSAGE`. Never sent again blindly.
+ */
+const STATE_UNKNOWN = 'state_unknown';
+const STATE_UNKNOWN_MESSAGE =
+  "Freedom couldn't confirm whether that took effect. Check, then try again if it didn't.";
+
+/**
+ * The error a core result stands for (`resultError`): `STATE_UNKNOWN` for
+ * one that says `reply_too_large`, null for any other. Any result with
+ * `reply_too_large: true` counts, whatever else it holds: no method's
+ * success has that member, so a malformed one is never read as a success.
+ */
+function stateUnknownError(result) {
+  if (!isObject(result) || result.reply_too_large !== true) return null;
+  const data = { reason: 'reply_too_large' };
+  if (isObject(result.reread)) data.reread = result.reread;
+  return new CoreError(STATE_UNKNOWN, STATE_UNKNOWN_MESSAGE, data);
+}
+
+/** Whether `err` is a change's answer whose state is unknown. */
+function isStateUnknown(err) {
+  return err?.code === STATE_UNKNOWN;
+}
+
 const NODE_RECOVERY_STATUS = new Set(['pending_recovery', 'corrupt']);
 const OP_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
@@ -345,6 +378,9 @@ function coreService(storeMoved = STORE_MOVED) {
     // (design 0015, Methods main calls; freedom-cored's `swarm/stream.rs`,
     // `body_head`).
     headOpens: (method) => method === 'swarm.body',
+    // A change's success past one frame, its state unknown (freedom-core
+    // #697): an error to its caller, never a result.
+    resultError: stateUnknownError,
   });
 }
 
@@ -465,6 +501,9 @@ module.exports = {
   STORE_MOVED,
   requiresStore,
   requiresSafe3,
+  STATE_UNKNOWN,
+  STATE_UNKNOWN_MESSAGE,
+  isStateUnknown,
   // For tests.
-  _internal: { coreService, validHello, withGrantArgs },
+  _internal: { coreService, validHello, withGrantArgs, stateUnknownError },
 };

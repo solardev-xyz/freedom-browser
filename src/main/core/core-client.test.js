@@ -17,6 +17,9 @@ const {
   STORE_MOVED,
   requiresStore,
   requiresSafe3,
+  STATE_UNKNOWN,
+  STATE_UNKNOWN_MESSAGE,
+  isStateUnknown,
   _internal: coreInternal,
   RESTART_DELAYS_MS,
   MAX_PENDING,
@@ -285,6 +288,83 @@ describe('CoreClient', () => {
     expect(error).toBeInstanceOf(CoreError);
     expect(error.code).toBe('vault_locked');
     expect(error.message).toBe('Vault is locked');
+  });
+
+  // freedom-core #697 (cored 0.47.0): a change's success past one frame is
+  // answered `{ reply_too_large: true, state: "unknown", reread }`, which
+  // claims nothing about what the call changed. It is no result: the caller
+  // gets `state_unknown`, the hints in its data, and the core goes on.
+  test("a change's success too large for one frame fails state_unknown, with its reread hints", async () => {
+    const reread = { index: 3, address: '0x' + 'ab'.repeat(20) };
+    const { client, children } = makeClient([
+      helloHandler((message, core) => {
+        if (message.method === 'accounts.rename') {
+          core.reply({
+            type: 'response',
+            id: message.id,
+            result: { reply_too_large: true, state: 'unknown', reread },
+          });
+        } else if (message.method === 'approval.forget_account') {
+          // Fragmented, as the core may send any reply main takes so.
+          core.replyFragmented(
+            { type: 'response', id: message.id, result: { reply_too_large: true, state: 'unknown' } },
+            3
+          );
+        } else {
+          core.reply({ type: 'response', id: message.id, result: { exists: true } });
+        }
+      }),
+    ]);
+    await client.start();
+    const error = await client.request('accounts.rename', { index: 3, name: 'x' }).catch((e) => e);
+    expect(error).toBeInstanceOf(CoreError);
+    expect(error.code).toBe(STATE_UNKNOWN);
+    expect(isStateUnknown(error)).toBe(true);
+    expect(error.message).toBe(STATE_UNKNOWN_MESSAGE);
+    expect(error.data).toEqual({ reason: 'reply_too_large', reread });
+    // No hints is none in its data; fragments are taken the same way.
+    const forgot = await client.request('approval.forget_account', { wallet_index: 3 }).catch((e) => e);
+    expect(forgot.code).toBe(STATE_UNKNOWN);
+    expect(forgot.data).toEqual({ reason: 'reply_too_large' });
+    // The same connection serves on: nothing about it was a fault.
+    await expect(client.request('vault.status')).resolves.toEqual({ exists: true });
+    expect(children).toHaveLength(1);
+    expect(client.state).toBe('ready');
+  });
+
+  test('stateUnknownError: any result with reply_too_large is no success; any other is', () => {
+    const { stateUnknownError } = coreInternal;
+    for (const result of [
+      { reply_too_large: true, state: 'unknown', reread: { index: 1 } },
+      { reply_too_large: true, state: 'unknown' },
+      // A malformed one is never read as a success either.
+      { reply_too_large: true },
+      { reply_too_large: true, state: 'committed', grant: {} },
+    ]) {
+      const error = stateUnknownError(result);
+      expect(error).toBeInstanceOf(CoreError);
+      expect(error.code).toBe(STATE_UNKNOWN);
+    }
+    // Hints that aren't an object are left out.
+    expect(stateUnknownError({ reply_too_large: true, reread: 'x' }).data).toEqual({
+      reason: 'reply_too_large',
+    });
+    expect(stateUnknownError({ reply_too_large: true, reread: [1] }).data).toEqual({
+      reason: 'reply_too_large',
+    });
+    for (const result of [
+      null,
+      'unknown',
+      [],
+      { exists: true },
+      { reply_too_large: false, state: 'unknown' },
+      { reply_too_large: 'true' },
+      { state: 'unknown' },
+    ]) {
+      expect(stateUnknownError(result)).toBeNull();
+    }
+    expect(isStateUnknown(null)).toBe(false);
+    expect(isStateUnknown(new CoreError('too_large', 'Too large'))).toBe(false);
   });
 
   // freedom-core design 0012, APR-3: the pinned core (0.47.0, as every core

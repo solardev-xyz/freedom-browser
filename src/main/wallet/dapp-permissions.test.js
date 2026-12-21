@@ -278,6 +278,36 @@ describe("dapp-permissions — a failed write, as the core reports it (design 00
     expect(getPermission(SITE)).not.toBeNull();
   });
 
+  // freedom-core #697: a write the core answered too large for one frame
+  // may have been done. Main's copy reads the core's again, never guesses.
+  test("a write whose state is unknown has main's copy read again from the core", async () => {
+    const unknown = () =>
+      Object.assign(new Error("Freedom couldn't confirm whether that took effect."), {
+        code: 'state_unknown',
+      });
+    await grant(SITE, 2);
+    await grant('https://keep.example', 0);
+    // The core did forget the account; its answer was too large to say so.
+    const original = mockApprovals.approval.forgetAccount;
+    jest.spyOn(mockApprovals.approval, 'forgetAccount').mockImplementationOnce(async (...args) => {
+      await original(...args);
+      throw unknown();
+    });
+    expect(await revokePermissionsForWalletIndex(2)).toEqual([]);
+    expect(getPermission(SITE)).toBeNull();
+    expect(getPermission('https://keep.example')).not.toBeNull();
+    expect(logs.error).toHaveBeenCalledWith(expect.stringContaining('too large to say whether it was done'));
+    // A revoke that did nothing: the key read again keeps it.
+    jest.spyOn(mockApprovals.approval, 'revoke').mockRejectedValueOnce(unknown());
+    expect(await revokePermission('https://keep.example')).toBe(false);
+    await new Promise(setImmediate);
+    expect(getPermission('https://keep.example')).not.toBeNull();
+    expect(mockApprovals.calls.filter((call) => call.method === 'approval.grants').at(-1).params).toEqual({
+      store: 'dapp',
+      key: 'https://keep.example',
+    });
+  });
+
   test('applied but not durable (`durable: false`) is warned about, and stands', async () => {
     await grant(SITE);
     const original = mockApprovals.approval.touch;

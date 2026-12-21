@@ -11,6 +11,7 @@ const chainData = require('../networks/chain-data');
 const { getTxExplorerUrl } = require('./chains');
 const { isRemoteSendProvablyUnsent } = require('./remote/errors');
 const { closedText, getIntentStore } = require('./intent-store');
+const { isStateUnknown } = require('../core/core-client');
 const { reserve, withAccountLock, withIntentKeyLock } = require('./nonce-reservations');
 // Every send is built one way, which a confirmation binds (signing-confirmation.js).
 const { buildTransaction } = require('./signing-utils');
@@ -442,7 +443,8 @@ async function broadcastIntent(intent, handoff, extra = {}, { redact = false } =
 }
 
 // The identity core's answer to a commit was lost (it died or hung with the
-// request written: design 0013's coordinator call G9). The intent may be
+// request written: design 0013's coordinator call G9), or came back too
+// large for one frame, its state unknown (freedom-core #697). The intent may be
 // held at its nonce, never handed off: nothing was sent, the commit is never
 // sent again, and once the core answers it shows among the held intents,
 // for the user to send again rather than pay a second time.
@@ -559,7 +561,7 @@ async function commitNewIntent(params, signer, { context = {}, key = null, guard
             context: intentContext(context, key),
           })
           .catch((err) => {
-            throw err?.code === 'core_unavailable' ? commitUnknown(err) : err;
+            throw err?.code === 'core_unavailable' || isStateUnknown(err) ? commitUnknown(err) : err;
           });
       // The caller's guard, after the signature's wait: it commits in the
       // same run as its last checks, or withdraws the send.

@@ -31,6 +31,7 @@ const {
   StreamedReply,
   POOL_EXEMPT_BYTES,
   RESTART_DELAYS_MS,
+  STATE_UNKNOWN,
 } = require('./core-client');
 const {
   encodeAbort,
@@ -1091,6 +1092,39 @@ describe("main's Swarm I/O pool (design 0015)", () => {
     await settle();
     expect(client.current.idleWatchdogs.size).toBe(0);
     expect(core().killed).toBeNull();
+  });
+
+  // freedom-core #697: a stream request's head that says its state is
+  // unknown is no head. Its request fails `state_unknown`, no body opens
+  // (not even for `swarm.body`, whose head always opens one), its idle
+  // watchdog ends, and the connection serves on.
+  test('a stream head that says its state is unknown fails state_unknown and opens no body', async () => {
+    makeClient(coreWith());
+    await client.start();
+    const shell = { caller: 'shell' };
+    const upload = sendOwn((onSent) =>
+      client.callStream('swarm.body', { for: 1 }, shell, { idleWatchdogMs: 75_000, onSent })
+    );
+    const change = sendOwn((onSent) =>
+      client.callStream('swarm.request', { method: { string: 'swarm_publishData' } }, shell, { onSent })
+    );
+    await settle();
+    const unknown = { reply_too_large: true, state: 'unknown', reread: { site: 'a.eth' } };
+    core().send({ type: 'response', id: upload.sent.id, result: unknown });
+    core().send({ type: 'response', id: change.sent.id, result: { ...unknown, body: true } });
+    for (const pending of [upload.pending, change.pending]) {
+      const error = await pending.catch((e) => e);
+      expect(error.code).toBe(STATE_UNKNOWN);
+      expect(error.data).toEqual({ reason: 'reply_too_large', reread: { site: 'a.eth' } });
+    }
+    await settle();
+    expect(client.current.idleWatchdogs.size).toBe(0);
+    expect(core().killed).toBeNull();
+    // The next stream request is answered as before.
+    const next = sendOwn((onSent) => client.callStream('dweb.verify', {}, shell, { onSent }));
+    await settle();
+    core().send({ type: 'response', id: next.sent.id, result: { ok: true } });
+    expect(await next.pending).toEqual({ result: { ok: true }, body: null });
   });
 
   test("a reply dropped unwritten, or its core's end, releases its handler's charge", async () => {

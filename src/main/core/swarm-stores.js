@@ -31,7 +31,9 @@
  * `swarm_stores`, or `swarm` for a manifest op before the grants moved),
  * `invalid_argument` (an op or member the core doesn't read),
  * `forbidden` (main's own op from the chrome), `busy`, `cancelled`,
- * `core_unavailable` and `requirement_unmet`.
+ * `core_unavailable` and `requirement_unmet`; and `state_unknown`
+ * (core-client.js) for a change op whose answer was too large for one
+ * frame (freedom-core #697), which may have taken effect.
  *
  * **The ops** (`OPS`), as the core defines them, each with its members and
  * who may call it; an op, a member or a caller not listed throws a

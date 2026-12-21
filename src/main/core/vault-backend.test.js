@@ -859,6 +859,37 @@ describe('vaultBackend', () => {
     });
   });
 
+  // freedom-core #697: a success too large for one frame, its state
+  // unknown, is reconciled as a lost reply is, the core still running; one
+  // that didn't commit keeps its own error.
+  test('a create answered state_unknown is reconciled; not committed, its error stands', async () => {
+    let created = false;
+    let commits = true;
+    const core = new FakeCore((method) => {
+      if (method === 'vault.status') return { exists: created, fingerprint: created ? FP : null };
+      if (method === 'vault.create') {
+        created = commits;
+        throw coreError('state_unknown', "Freedom couldn't confirm whether that took effect.");
+      }
+      if (method === 'vault.reconcile') {
+        if (!created) return { status: 'not_committed' };
+        return { status: 'committed', mnemonic_b64: b64('m'), addresses: { user_wallet: '0x2' } };
+      }
+      return {};
+    });
+    const { vaultBackend } = load(core);
+    await expect(vaultBackend.createVault('password1')).resolves.toEqual({
+      mnemonic: 'm',
+      addresses: { user_wallet: '0x2' },
+    });
+    created = false;
+    commits = false;
+    await expect(vaultBackend.createVault('password1')).rejects.toMatchObject({
+      code: 'state_unknown',
+    });
+    expect(core.calls.filter(({ method }) => method === 'vault.reconcile')).toHaveLength(2);
+  });
+
   test('a lock during the lost mutation means no install', async () => {
     const core = new FakeCore((method, params, self) => {
       if (method === 'vault.status') return { exists: true, fingerprint: FP };
@@ -1062,6 +1093,23 @@ describe('vaultBackend', () => {
         'op-1'
       )
     ).resolves.toEqual({ status: 'installed', reconciled: true });
+  });
+
+  test('a node write answered state_unknown reconciles through op_status too', async () => {
+    let status = 'installed';
+    const core = new FakeCore((method) => {
+      if (method === 'nodes.write_identity') {
+        throw coreError('state_unknown', "Freedom couldn't confirm whether that took effect.");
+      }
+      if (method === 'nodes.op_status') return { status };
+      return {};
+    });
+    const { vaultBackend } = load(core);
+    const write = () =>
+      vaultBackend.writeNodeIdentity({ node: 'radicle', home: '/h', alias: 'A', custody: 'sealed' }, 'op-3');
+    await expect(write()).resolves.toEqual({ status: 'installed', reconciled: true });
+    status = 'not_committed';
+    await expect(write()).rejects.toMatchObject({ code: 'state_unknown' });
   });
 
   test('mutations run one at a time, through reconciliation (M1)', async () => {
