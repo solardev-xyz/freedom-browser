@@ -137,6 +137,20 @@ const harnessOn = () => {
   return harness;
 };
 
+/**
+ * A held payment as the journal holds it (intent-store.js): for a resend's
+ * view and a replacement's signer (wallet-ipc.js `intentAccount`), read the
+ * same way. The E2E harness's held payments, which its stubs answer for,
+ * only with the test harness on (test-mode.js decides, read once).
+ */
+async function readHeldIntent(intentId) {
+  const planted = harnessOn() ? globalThis.__freedomTestHeldIntents?.get?.(intentId) : undefined;
+  if (planted) return planted;
+  const store = require('../wallet/intent-store').getIntentStore();
+  await store.ready;
+  return store.get(intentId);
+}
+
 const isQuantity = (value) => typeof value === 'string' && /^(?:0|[1-9][0-9]*)$/.test(value);
 
 function decimal(value) {
@@ -211,7 +225,7 @@ function builtSafeTxView(safeTx) {
  * @param {object} deps
  * @param {(windowId: number, spec: object) => Promise<object>} deps.walletPrompt
  * @param {(contents: object) => number|null} deps.chromeWindowOf
- * @param {() => Promise<object[]>} deps.getDerivedWallets
+ * @param {object} [deps.accounts] - wallet/account-resolve.js, or a fake of it
  * @param {(chainId: number) => string|null} deps.chainName
  * @param {(chainId: number) => string|null} deps.nativeSymbol
  * @param {(tx: object) => Promise<object>} deps.checkFees
@@ -227,7 +241,6 @@ function builtSafeTxView(safeTx) {
 function createWalletApprovals({
   walletPrompt,
   chromeWindowOf,
-  getDerivedWallets,
   chainName = () => null,
   nativeSymbol = () => null,
   checkFees,
@@ -237,23 +250,11 @@ function createWalletApprovals({
   x402Origin = () => null,
   // A held payment as the journal holds it (intent-store.js), for its
   // resend's view: the Safe it activates or executes for, and its fee.
-  heldIntent = async (intentId) => {
-    // The E2E harness's held payments, which its stubs answer for: only
-    // with the test harness on (test-mode.js decides, read once).
-    const planted = harnessOn() ? globalThis.__freedomTestHeldIntents?.get?.(intentId) : undefined;
-    if (planted) return planted;
-    const store = require('../wallet/intent-store').getIntentStore();
-    await store.ready;
-    return store.get(intentId);
-  },
+  heldIntent = readHeldIntent,
   now = () => Date.now(),
-  // The account with this address in main's own metadata, read strictly
-  // (identity-manager.js `findWalletRecordByAddressStrict`): null when the
-  // metadata was read and lists none; throws when it can't be read.
-  localAccountByAddress = (address) => {
-    const find = require('../identity-manager').findWalletRecordByAddressStrict;
-    return typeof find === 'function' ? find(address) : null;
-  },
+  // Which account the core signs as (wallet/account-resolve.js,
+  // `accounts.resolve`): every label the panel shows for an account.
+  accounts = require('../wallet/account-resolve'),
 }) {
   // A held payment's last approved resend, by intent id: the hash it bound.
   const resends = new Map();
@@ -279,57 +280,55 @@ function createWalletApprovals({
     while (resends.size > RESEND_MEMORY_MAX) resends.delete(resends.keys().next().value);
   }
 
-  const labelOf = (wallet) => ({
-    index: wallet.index,
-    name: typeof wallet.name === 'string' ? wallet.name : '',
-    address: typeof wallet.address === 'string' ? wallet.address : null,
-    type: typeof wallet.type === 'string' ? wallet.type : 'mnemonic',
-  });
+  const unreadable = () =>
+    Object.assign(new Error("Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again."), {
+      code: 'ACCOUNT_UNKNOWN',
+    });
+  // An account the core answered (`accounts.resolve`), as the panel shows it:
+  // the address it signs as, and the one its record holds (`recorded`).
+  const labelOf = (account) =>
+    Object.defineProperty(
+      {
+        index: account.index,
+        name: typeof account.name === 'string' ? account.name : '',
+        address: account.address ?? account.recorded_address ?? null,
+        type: require('../wallet/account-resolve').typeOf(account) ?? 'unknown',
+      },
+      // Main's, never the panel's.
+      'recorded',
+      { value: account.recorded_address ?? account.address ?? null, enumerable: false }
+    );
 
-  // The account as main's wallet list has it. By index (the account a
-  // token signs with): null unless the list is read and has it. By address
-  // (an intent's sender): the core's list, else main's own metadata, read
-  // strictly (Codex rounds 7 and 8 on #1563): a list the core couldn't give,
-  // or an empty one it answered for metadata it moved aside, is no answer.
-  // The address alone, `unknown`, only once the metadata was read and lists
-  // no such account; metadata that can't be read asks nothing.
-  async function accountOf({ index = null, address = null } = {}) {
+  // The account as the core signs as it (`accounts.resolve`, freedom-browser
+  // #1566): main reads no metadata of its own for a label. By index (the
+  // account a token signs with): null when no record names it (a device
+  // account gone, or a vault index the wallet doesn't list: the panel shows
+  // only the wallet's accounts). By address (an intent's sender;
+  // `preferIndex` the index its replacement signs with): the account that
+  // signs for it, or the address alone, `unknown`, when no record holds
+  // it. Two records at the index, a sender's record that another at its
+  // index shadows (signing reads the other), a locked vault that may hold
+  // it, or accounts the core can't read now ask nothing (ACCOUNT_UNKNOWN,
+  // the reason said).
+  async function accountOf({ index = null, address = null, preferIndex = null } = {}) {
     const byIndex = index !== null;
     if (byIndex && !Number.isSafeInteger(index)) return null;
-    let wallets;
     try {
-      wallets = await getDerivedWallets();
-    } catch {
-      wallets = null;
-    }
-    if (byIndex) {
-      const wallet = Array.isArray(wallets) ? wallets.find((candidate) => candidate?.index === index) : null;
-      return wallet ? labelOf(wallet) : null;
-    }
-    const wanted = typeof address === 'string' ? address.toLowerCase() : null;
-    const listed = Array.isArray(wallets)
-      ? wallets.find((candidate) => wanted !== null && String(candidate?.address).toLowerCase() === wanted)
-      : null;
-    if (listed) return labelOf(listed);
-    let local;
-    try {
-      local = wanted === null ? null : localAccountByAddress(address);
-    } catch {
-      throw Object.assign(new Error("Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again."), {
-        code: 'ACCOUNT_UNKNOWN',
-      });
-    }
-    if (local) {
-      // Only that very account: a record of another address (an
-      // inconsistent list) is no answer, and nothing is asked (Codex on #1564).
-      if (!Number.isSafeInteger(local.index) || String(local.address ?? '').toLowerCase() !== wanted) {
-        throw Object.assign(new Error("Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again."), {
-          code: 'ACCOUNT_UNKNOWN',
-        });
+      if (byIndex) {
+        const { account } = await accounts.resolveIndex(index);
+        return account.recorded === false ? null : labelOf(account);
       }
-      return labelOf(local);
+      const found = typeof address === 'string' ? await accounts.resolveAddress(address, { preferIndex }) : null;
+      if (found?.reason === 'shadowed') throw require('../wallet/account-resolve').signingRefusal(found);
+      return found ? labelOf(found) : { index: null, name: '', address: typeof address === 'string' ? address : null, type: 'unknown' };
+    } catch (err) {
+      if (err?.code === 'ACCOUNT_ABSENT') return null;
+      if (err?.code === 'ACCOUNT_AMBIGUOUS' || err?.code === 'ACCOUNTS_LOCKED') {
+        throw Object.assign(new Error(require('../wallet/account-resolve').withSentence(err.message, 'Nothing was asked.')), { code: 'ACCOUNT_UNKNOWN' });
+      }
+      if (err?.code === 'ACCOUNTS_UNAVAILABLE') throw unreadable();
+      throw err;
     }
-    return { index: null, name: '', address: typeof address === 'string' ? address : null, type: 'unknown' };
   }
 
   function chainOf(chainId) {
@@ -465,8 +464,14 @@ function createWalletApprovals({
       }
       case 'intent-replace': {
         const tx = txOf(payload);
+        // The account the replacement signs with: the core's answer for the
+        // payment's sender, the index main resolved for it preferred
+        // (wallet-ipc.js `intentAccount`), so the label and any device
+        // instructions are that account's (Codex's sixth look at #1566).
+        const account = await accountOf({ address: payload.sender, preferIndex: Number.isSafeInteger(index) ? index : null });
+        if (Number.isSafeInteger(index) && account?.index !== index) throw unreadable();
         return {
-          account: await accountOf({ address: payload.sender }),
+          account,
           chain: chainOf(payload.chainId),
           nonce: payload.nonce,
           tx,
@@ -772,7 +777,9 @@ function createWalletApprovals({
     if (!Number.isInteger(windowId)) return NO_WINDOW;
     const account = Number.isSafeInteger(index) ? await accountOf({ index }) : null;
     const address = isSafe ? safe.address : record?.address;
-    if (!account || (typeof address === 'string' && String(account.address).toLowerCase() !== address.toLowerCase())) return NO_ACCOUNT;
+    // The account the core answers at the index still holds the address the
+    // removal was decided for (its record's own, as the core reads it).
+    if (!account || (typeof address === 'string' && String(account.recorded ?? '').toLowerCase() !== address.toLowerCase())) return NO_ACCOUNT;
     const recovery = isSafe
       ? 'safe'
       : record?.type === 'ledger'
@@ -1001,7 +1008,6 @@ function getWalletApprovals() {
         if (!win || win.isDestroyed() || win.webContents !== contents) return null;
         return win.id;
       },
-      getDerivedWallets: () => require('../identity-manager').getDerivedWallets(),
       chainName: (chainId) => registry()?.[chainId]?.name ?? null,
       nativeSymbol: (chainId) => {
         const symbol = registry()?.[chainId]?.nativeSymbol;
@@ -1020,4 +1026,4 @@ function getWalletApprovals() {
   return shared;
 }
 
-module.exports = { PROMPT_KINDS, REJECTED, LIMITED, NO_ACCOUNT, createWalletApprovals, getWalletApprovals, transferOf };
+module.exports = { PROMPT_KINDS, REJECTED, LIMITED, NO_ACCOUNT, createWalletApprovals, getWalletApprovals, readHeldIntent, transferOf };

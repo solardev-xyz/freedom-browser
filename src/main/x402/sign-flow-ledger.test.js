@@ -39,7 +39,9 @@
  *   a cancel, the core's exit), the reservation is spent: main never
  *   settles it `withheld` again, and reads `data.refunded` instead.
  * - **A settle main refuses unsent** (a path main can't derive a stream
- *   for) leaves the reservation to be settled `withheld`.
+ *   for, read after the core answered for the account) leaves the
+ *   reservation to be settled `withheld`. The core's own answer refuses
+ *   such a record before anything is asked (freedom-browser #1566).
  * - **The hash-only warning comes first** (Q23; LDG-3's PR 11): a device
  *   that answers `6D00` to the first `E0 1A` gets no answer, and no
  *   `E0 0C 00 00` reaches it, until the chrome's notice over the payment's
@@ -56,6 +58,9 @@ const mockState = {
   client: null,
   relay: null,
   records: new Map(),
+  // The record as the core read it, where a test has it differ from the
+  // one main's list holds when main reads it after.
+  coreRecords: new Map(),
   addressChecks: [],
   tabs: new Map(),
   // The caps' mirror main reads (core/grants.js), by origin.
@@ -109,14 +114,20 @@ jest.mock('../core/grants', () => ({
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => 100,
   getWalletRecord: (index) => mockState.records.get(index) ?? null,
-  isHardwareWalletIndex: (index) => index >= 100,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
   recordLedgerAddressCheck: (index, matched) => {
     mockState.addressChecks.push([index, matched]);
   },
 }));
+// Which account pays, as the identity core answers it (`accounts.resolve`,
+// freedom-browser #1566): over the record main's list holds at the index,
+// or the one a test has the core read instead (`coreRecords`). The scripted
+// core here answers no `accounts.resolve` of its own.
+jest.mock('../wallet/account-resolve', () =>
+  require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex(
+    (index) => mockState.coreRecords.get(index) ?? mockState.records.get(index) ?? null
+  )
+);
 // The signer factory (a phone's path, #392's `{ signature }` form): never
 // asked for a Ledger's payment.
 jest.mock('../wallet/signers', () => ({
@@ -295,6 +306,7 @@ beforeEach(async () => {
   jest.spyOn(Date, 'now').mockReturnValue(1_762_000_000_000);
   reservations = [];
   mockState.addressChecks = [];
+  mockState.coreRecords.clear();
   mockState.tabs.clear();
   mockState.caps.clear();
   mockState.reread = () => Promise.resolve();
@@ -339,6 +351,18 @@ afterEach(async () => {
 /** The case's record, as main holds it: its path and address. */
 function recordFor(c, overrides = {}) {
   mockState.records.set(ACCOUNT, { index: ACCOUNT, type: 'ledger', ...c.record, ...overrides });
+}
+
+/**
+ * The case's record as the core read it (`accounts.resolve`), and main's
+ * list holding `path` when main reads the path after: the record changed
+ * between the two reads. The core reads a path main can't derive a stream
+ * for as no Ledger's (freedom-browser #1566), so only this way does one
+ * reach main's own refusal.
+ */
+function recordChangedTo(c, path) {
+  mockState.coreRecords.set(ACCOUNT, { index: ACCOUNT, type: 'ledger', ...c.record });
+  recordFor(c, { path });
 }
 
 describeIfVectors('a Ledger payment on the core: the core changes the authorization', () => {
@@ -626,7 +650,8 @@ describeIfVectors("a Ledger auto-pay on the core: main's holds against the cap",
 
   test.each(AT_ONCE)('%s: the hold is let go at once', async (_what, how) => {
     const [, c] = FORMS[0];
-    recordFor(c, how.path ? { path: `m/${c.record.path}` } : {});
+    if (how.path) recordChangedTo(c, `m/${c.record.path}`);
+    else recordFor(c);
     capFor(c, '15000');
     readHeld();
     if (how.lane) started.devices.respond = answersOf(c, how.lane(c));
@@ -1070,9 +1095,9 @@ describeIfVectors('a Ledger payment on the core: whatever ends a sent settle, it
 });
 
 describeIfVectors('a Ledger payment on the core: a settle main refuses unsent', () => {
-  test("a record path main can't derive a stream for: nothing sent, the reservation withheld", async () => {
+  test("a record path main can't derive a stream for, read after the core answered: nothing sent, the reservation withheld", async () => {
     const [, c] = FORMS[0];
-    recordFor(c, { path: `m/${c.record.path}` });
+    recordChangedTo(c, `m/${c.record.path}`);
     const fc = serveX402({ authorize: () => authorizeReply(c) });
 
     const { error } = await pay(c);
@@ -1080,6 +1105,23 @@ describeIfVectors('a Ledger payment on the core: a settle main refuses unsent', 
     expect(error).toMatchObject({ code: 'invalid_argument', data: { rule: 'path' } });
     expect(ledgerSettles()).toEqual([]);
     expect(outcomeSettles()).toEqual([{ reservation: reservations[0], outcome: 'withheld' }]);
+    expect(started.devices.events).toEqual([]);
+    expect(fc.faults).toEqual([]);
+  });
+
+  // freedom-browser #1566, option B: the same record as the core reads it
+  // is no Ledger's, refused before x402.authorize is asked.
+  test("that record as the core reads it: refused before x402.authorize, nothing reserved or sent", async () => {
+    const [, c] = FORMS[0];
+    recordFor(c, { path: `m/${c.record.path}` });
+    const fc = serveX402({ authorize: () => authorizeReply(c) });
+
+    const { error } = await pay(c);
+
+    expect(error).toMatchObject({ code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/Ledger/) });
+    expect(requests('x402.authorize')).toEqual([]);
+    expect(reservations).toEqual([]);
+    expect(requests('x402.settle')).toEqual([]);
     expect(started.devices.events).toEqual([]);
     expect(fc.faults).toEqual([]);
   });

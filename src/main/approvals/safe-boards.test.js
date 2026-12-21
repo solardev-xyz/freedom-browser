@@ -5,6 +5,8 @@
 
 const { createSafeBoards, boardChoices, STEPS } = require('./safe-boards');
 const { createExecutionHolds } = require('../wallet/safe/execution-holds');
+const { createAccountResolve } = require('../wallet/account-resolve');
+const { fakeAccountsCore, metaOf, SET_ASIDE } = require('../../../test/helpers/accounts-resolve-core');
 
 const SAFE = '0x3333333333333333333333333333333333333333';
 const OWNER_A = '0x1111111111111111111111111111111111111111';
@@ -55,6 +57,7 @@ function backends({ threshold = 2 } = {}) {
     cancelled: [],
     swept: 0,
     signs: [],
+    executorIndex: 0,
   };
   const owners = [
     { index: 0, address: OWNER_A, type: 'mnemonic' },
@@ -68,7 +71,7 @@ function backends({ threshold = 2 } = {}) {
     threshold,
     collected: state.signed.size,
     owners: owners.map((owner) => ({ ...owner, signed: state.signed.has(owner.index) })),
-    executorIndex: 0,
+    executorIndex: state.executorIndex,
     display: { site: 'bzz://evil', label: 'sending everything', amount: '1' },
     createdAt: 1,
     status: state.superseded ? 'superseded' : 'awaiting',
@@ -229,18 +232,29 @@ function setup(options = {}) {
       },
       log: { warn: () => {} },
     });
+  // The wallet's accounts, as the identity core answers `accounts.resolve
+  // {}` over its records (freedom-browser #1566): `state.records` holds
+  // them, `state.meta` (SET_ASIDE) another file in their place, and
+  // `state.accountsFail` a code the core's answer fails with.
+  state.meta = null;
+  state.records = [
+    { index: 0, name: 'Main Wallet', address: OWNER_A, type: 'mnemonic' },
+    { index: 5, name: 'Ledger 1', address: OWNER_B, type: 'ledger' },
+    { index: 6, name: 'Phone', address: OWNER_C, type: 'remote' },
+    { index: SAFE_INDEX, name: 'Team Safe', address: SAFE, type: 'safe' },
+  ];
+  state.accountsFail = null;
   const boardsWith = () => createSafeBoards({
     executionHolds: holdsOn(),
-    getDerivedWallets: async () => {
+    resolveAccounts: async () => {
       const hook = state.beforeWallets;
       state.beforeWallets = null;
       if (hook) hook();
-      return [
-      { index: 0, name: 'Main Wallet', address: OWNER_A, type: 'mnemonic' },
-      { index: 5, name: 'Ledger 1', address: OWNER_B, type: 'ledger' },
-      { index: 6, name: 'Phone', address: OWNER_C, type: 'remote' },
-      { index: SAFE_INDEX, name: 'Team Safe', address: SAFE, type: 'safe' },
-      ];
+      const core = fakeAccountsCore(() => state.meta ?? metaOf(state.records), {
+        unlocked: state.unlocked,
+        fail: state.accountsFail,
+      });
+      return createAccountResolve(core).resolveAll();
     },
     chainName: (id) => (id === 100 ? 'Gnosis Chain' : null),
     nativeSymbol: () => 'xDAI',
@@ -1065,6 +1079,107 @@ describe('a send board is bound to the SafeTx it shows', () => {
     ]);
     expect(env.sends.tx.mock.calls.every(([, hash]) => hash === HASH_A)).toBe(true);
     expect(env.sends.execute).toHaveBeenCalledWith(SAFE_INDEX, { safeTxHash: HASH_A });
+  });
+});
+
+// freedom-browser #1566, option B (Codex's fifth and sixth looks): a board's
+// accounts are the identity core's (`accounts.resolve {}`). The Safe, an
+// owner or the executor at an index two records name (the core's
+// `duplicate`), or an owner whose record no longer holds the address the
+// Safe knows it by (the core's `recorded_address`), isn't one account
+// Freedom can name: no board is shown, nothing signed or executed. Accounts
+// the core can't read refuse the same way, never a guess.
+describe("a board's accounts, as the identity core reads them", () => {
+  const UNKNOWN = { code: 'ACCOUNT_UNKNOWN' };
+  const BOARDS = {
+    "the wallet's board": (env) => env.boards.openWalletBoard(WINDOW, SAFE_INDEX),
+    "a page's send board": (env) => env.boards.runSendBoard(env.context, { safeIndex: SAFE_INDEX, safeTxHash: HASH_A }),
+    "a page's message board": (env) => env.boards.runMessageBoard(env.context, { safeIndex: SAFE_INDEX, token: 'session-1' }),
+  };
+  const CASES = [
+    ['an owner at an index two records name', (state) => state.records.push({ index: 5, name: 'Another', address: TO, type: 'mnemonic' }), UNKNOWN],
+    ['the Safe at an index two records name', (state) => state.records.push({ index: SAFE_INDEX, name: 'Other Safe', address: TO, type: 'safe' }), UNKNOWN],
+    [
+      'the executor at an index two records name',
+      (state) => {
+        // An executor that owns nothing, so only its own index refuses.
+        state.executorIndex = 7;
+        state.records.push({ index: 7, name: 'Payer', address: TO, type: 'mnemonic' }, { index: 7, name: 'Another', address: SAFE, type: 'mnemonic' });
+      },
+      UNKNOWN,
+    ],
+    [
+      'an owner whose record holds another address now',
+      (state) => {
+        state.records = state.records.map((record) => (record.index === 6 ? { ...record, address: TO } : record));
+      },
+      UNKNOWN,
+    ],
+    [
+      'an owner no longer in the wallet',
+      (state) => {
+        state.records = state.records.filter((record) => record.index !== 6);
+      },
+      UNKNOWN,
+    ],
+    ["the wallet's accounts the core can't read", (state) => (state.accountsFail = 'storage'), UNKNOWN],
+    ['a reply too large to say', (state) => (state.accountsFail = 'state_unknown'), UNKNOWN],
+    ['a vault-meta.json the core set aside', (state) => (state.meta = SET_ASIDE), UNKNOWN],
+    // Before the metadata handoff the core's own error goes on as it is.
+    ['the core before the metadata handoff', (state) => (state.accountsFail = 'not_moved'), { code: 'not_moved' }],
+  ];
+
+  describe.each(Object.keys(BOARDS))('%s', (board) => {
+    // A message has no executor to name.
+    const cases = board.includes('message') ? CASES.filter(([label]) => !label.startsWith('the executor')) : CASES;
+    test.each(cases)('%s: no board shown, nothing signed or executed, even at its threshold', async (_label, change, refused) => {
+      // None signed (the sweep would sign and show the board), one (the
+      // sweep would meet the threshold) and two (at the threshold as it
+      // opens: a send executes, a message completes, before any view).
+      for (const signed of [[], [5], [0, 5]]) {
+        const env = setup();
+        change(env.state);
+        env.state.signed = new Set(signed);
+        await expect(BOARDS[board](env)).rejects.toMatchObject(refused);
+        expect(env.panel.shown).toEqual([]);
+        expect(env.state.signs).toEqual([]);
+        expect(env.sends.execute).not.toHaveBeenCalled();
+        expect(env.unlocks).toEqual([]);
+        expect(env.fees).toEqual([]);
+      }
+    });
+  });
+
+  test("the same accounts in another form the core reads: the board shows, with the core's names", async () => {
+    const env = setup();
+    // The phone's record holds its address without `0x`: the core's
+    // `recorded_address` is the address the Safe knows.
+    env.state.records = env.state.records.map((record) => (record.index === 6 ? { ...record, address: OWNER_C.slice(2) } : record));
+    const run = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+    await flush();
+    expect(env.panel.last().view.owners.map((owner) => owner.name)).toEqual(['Main Wallet', 'Ledger 1', 'Phone']);
+    await env.panel.decide(false);
+    expect(await run).toEqual({ outcome: 'parked' });
+  });
+
+  test.each([
+    // Three of three: the signature leaves the board short, and its next view is refused.
+    ['the next view', 3],
+    // Two of three: the signature meets the threshold, and its execution is refused.
+    ['the execution', 2],
+  ])("an owner's record changed while the board shows: %s refused", async (_label, threshold) => {
+    const env = setup({ threshold });
+    const run = env.boards.openWalletBoard(WINDOW, SAFE_INDEX).then(
+      () => null,
+      (err) => err
+    );
+    await flush();
+    expect(env.panel.shown).toHaveLength(1);
+    env.state.records = env.state.records.map((record) => (record.index === 6 ? { ...record, address: TO } : record));
+    await env.panel.decide(true, { action: 'sign', owner: 5 });
+    expect(await run).toMatchObject(UNKNOWN);
+    expect(env.panel.shown).toHaveLength(1);
+    expect(env.sends.execute).not.toHaveBeenCalled();
   });
 });
 

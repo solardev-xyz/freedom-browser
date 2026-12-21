@@ -299,7 +299,7 @@ class AgentWalletController {
     }
     abortIfRequested(context.signal);
     await this.#assertTransferBalance(wallet.address, token, atomicAmount, maxFee);
-    const result = await this.signAndRecord(tx, this.getSigner(wallet.index), {
+    const result = await this.signAndRecord(tx, await this.getSigner(wallet.index), {
       kind: KINDS.WALLET_SEND,
       origin: 'freedom-agent',
       asset: token.address,

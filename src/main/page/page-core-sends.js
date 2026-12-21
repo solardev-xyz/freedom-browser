@@ -342,10 +342,10 @@ async function sendDappPayment(
       throw silent && err?.code === 'SITE_TURN_BUSY' ? paused() : err;
     }
     if (silent && (await sitePaymentWaiting(site))) throw paused();
-    const send = () =>
+    const send = async () =>
       signAndRecord(
         tx,
-        getSigner(walletIndex, authorized ? authorized() : undefined),
+        await getSigner(walletIndex, authorized ? authorized() : undefined),
         { kind: 'dapp-send', origin: site, ...paymentContext(tx) },
         { walletIndex, onCommitted: release, guardCommit: afterSignature }
       );

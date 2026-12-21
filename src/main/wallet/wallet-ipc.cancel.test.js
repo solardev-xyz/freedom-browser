@@ -73,11 +73,16 @@ jest.mock('../identity-manager', () => ({
   },
   recordLedgerAddressCheck: jest.fn(),
   recordRemoteAddressCheck: jest.fn(),
-  isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// Which account signs is the identity core's answer (`accounts.resolve`,
+// freedom-browser #1566, option B), faked over the records above
+// (test/helpers/accounts-resolve-core.js).
+jest.mock('./account-resolve', () =>
+  require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex((index) =>
+    jest.requireMock('../identity-manager').getWalletRecord(index)
+  )
+);
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
 // The window's approvals panel: each hold a send takes, with its chrome's
 // id, the send's line (its summary and Cancel), and whether it was released.
@@ -105,8 +110,8 @@ jest.mock('./signers', () => {
   const actual = jest.requireActual('./signers');
   return {
     ...actual,
-    getSigner: (index, authorized) => {
-      const signer = actual.getSigner(index, authorized);
+    getSigner: async (index, authorized) => {
+      const signer = await actual.getSigner(index, authorized);
       return {
         ...signer,
         signTransaction: async (tx) => {
@@ -420,7 +425,7 @@ test("a page's send from the same account waits for the account, not the other w
   const page = new AbortController();
   const pageSend = require('./transaction-service').signAndSendTransaction(
     SEND,
-    require('./signers').getSigner(LEDGER_INDEX, { confirmation: CONFIRMED, signal: page.signal }),
+    await require('./signers').getSigner(LEDGER_INDEX, { confirmation: CONFIRMED, signal: page.signal }),
     { context: { kind: 'dapp-send', walletIndex: LEDGER_INDEX } }
   );
   await settle();

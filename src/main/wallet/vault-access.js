@@ -5,7 +5,9 @@
  * through it wallet IPC, the x402 client and Safe owners — performs the
  * same sequence:
  *
- *   1. Guard the account record (no device or Safe accounts).
+ *   1. Guard the account: the core's answer for the index
+ *      (`accounts.resolve`, ./account-resolve.js) must be a vault account it
+ *      signs as, or would once unlocked (no device or Safe accounts).
  *   2. Hand the operation the account's key *reference*; the identity core
  *      signs with the key and never returns it (freedom-core design 0002).
  *      A locked vault is refused with VAULT_LOCKED_MESSAGE.
@@ -13,7 +15,6 @@
  *      through multi-step flows (server settlement, follow-up retries).
  */
 
-const { getWalletRecord, hasVaultKey } = require('../identity-manager');
 const { resetVaultAutoLockTimer } = require('../vault-timer');
 
 /**
@@ -54,15 +55,21 @@ async function withVaultAccount(walletIndex, operation) {
   // hardware/phone account's index would silently use a key whose address
   // the user has never seen.
   //
-  // `hasVaultKey` refuses the whole device range but for a mnemonic record
-  // there that names its path: a *deleted* device account has no record at
-  // all, and a stale reference to it (dApp permission, publisher identity,
-  // an index from untrusted renderer code) would otherwise reach derivation
-  // at m/44'/60'/<hardware index>'/0/0 — a phantom account.
-  const record = getWalletRecord(walletIndex);
-  if (!hasVaultKey(walletIndex, record)) {
+  // The core answers which account signs at the index (freedom-browser
+  // #1566): a *deleted* device account has no record at all, and a stale
+  // reference to it (dApp permission, publisher identity, an index from
+  // untrusted renderer code) is `absent`, never derivation at
+  // m/44'/60'/<hardware index>'/0/0 — a phantom account. Two records at the
+  // index, a path the vault refuses, or accounts the core can't read now
+  // refuse here too; a vault account the lock alone stops goes on, and the
+  // operation offers the unlock.
+  const resolve = require('./account-resolve');
+  const { account } = await resolve.resolveIndex(walletIndex);
+  if (account.kind !== 'vault') {
     throw new Error('This account keeps its key on another device; sign via its device signer');
   }
+  const refused = resolve.signingRefusal(account);
+  if (refused) throw refused;
   const result = await operation({ kind: 'account', index: walletIndex });
   resetVaultAutoLockTimer();
   return result;

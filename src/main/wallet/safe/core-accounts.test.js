@@ -75,12 +75,16 @@ jest.mock('../../core/core-process', () => ({
 
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
-  isHardwareWalletIndex: () => false,
-  hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
   recordLedgerAddressCheck: () => {},
   recordRemoteAddressCheck: () => {},
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// Which account signs and how the panel names it, as the identity core
+// answers `accounts.resolve` over these records (freedom-browser #1566).
+jest.mock('../account-resolve', () => {
+  const core = require('../../../../test/helpers/accounts-resolve-core');
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+});
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
 jest.mock('../remote/signer', () => ({ createRemoteBackend: () => ({}) }));
 

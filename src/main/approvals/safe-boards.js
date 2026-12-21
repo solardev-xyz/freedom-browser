@@ -178,7 +178,8 @@ function defaultWatchWindow(windowId, onClosed) {
 
 /**
  * @param {object} deps
- * @param {() => Promise<object[]>} deps.getDerivedWallets main's wallet list.
+ * @param {() => Promise<{accounts: object[]}>} [deps.resolveAccounts] every record as the
+ *   core reads it (`accounts.resolve {}`, wallet/account-resolve.js `resolveAll`).
  * @param {(chainId: number) => string|null} [deps.chainName]
  * @param {(chainId: number) => string|null} [deps.nativeSymbol]
  * @param {object} deps.sends `{ state(i), sign(i, owner?, safeTxHash), execute(i, options),
@@ -205,7 +206,7 @@ function defaultWatchWindow(windowId, onClosed) {
  *   the intent journal; a test's default is in memory.
  */
 function createSafeBoards({
-  getDerivedWallets,
+  resolveAccounts = () => require('../wallet/account-resolve').resolveAll(),
   chainName = () => null,
   nativeSymbol = () => null,
   sends,
@@ -258,16 +259,57 @@ function createSafeBoards({
     }
   };
 
+  const refusal = (message) => Object.assign(new Error(message), { code: 'ACCOUNT_UNKNOWN' });
+
+  /**
+   * The wallet's accounts as the core reads them (`accounts.resolve {}`,
+   * freedom-browser #1566), by index: the first record at each, as signing
+   * reads it, and `duplicates`, the indexes more than one record names.
+   * Accounts the core can't read now refuse: nothing is shown, signed or
+   * executed on a guess.
+   */
   async function walletsByIndex() {
-    let list;
+    let accounts;
     try {
-      list = await getDerivedWallets();
-    } catch {
-      list = null;
+      ({ accounts } = await resolveAccounts());
+    } catch (err) {
+      if (err?.code && /^(ACCOUNTS_|ACCOUNT_)/.test(err.code)) {
+        throw refusal("Freedom couldn't read the wallet's accounts right now, so nothing was shown or signed. Try again.");
+      }
+      throw err;
     }
     const byIndex = new Map();
-    for (const wallet of Array.isArray(list) ? list : []) {
-      if (Number.isSafeInteger(wallet?.index)) byIndex.set(wallet.index, wallet);
+    byIndex.duplicates = new Set();
+    for (const account of Array.isArray(accounts) ? accounts : []) {
+      if (!Number.isSafeInteger(account?.index)) continue;
+      if (account.duplicate === true) byIndex.duplicates.add(account.index);
+      if (!byIndex.has(account.index)) byIndex.set(account.index, account);
+    }
+    return byIndex;
+  }
+
+  /**
+   * Refused when the Safe, an owner or the executor isn't one account the
+   * core can name (Codex's fifth and sixth looks at #1566; design 0013,
+   * `accounts.resolve`: main checks a Safe's owners against
+   * `recorded_address` and `duplicate`): an index more than one record
+   * names, or an owner whose record no longer holds the address the Safe
+   * knows it by. Nothing is shown, signed or executed. `wallets`: a reading
+   * already made, else one made now.
+   */
+  async function refuseUnknownAccounts(safeIndex, state, wallets = null) {
+    const byIndex = wallets ?? (await walletsByIndex());
+    const owners = Array.isArray(state?.owners) ? state.owners : [];
+    const named = [safeIndex, state?.executorIndex, ...owners.map((owner) => owner?.index)];
+    if (named.some((index) => Number.isSafeInteger(index) && byIndex.duplicates.has(index))) {
+      throw refusal("Two accounts in your wallet have the same number, so Freedom can't show this transaction.");
+    }
+    for (const owner of owners) {
+      if (!Number.isSafeInteger(owner?.index) || typeof owner.address !== 'string') continue;
+      const recorded = byIndex.get(owner.index)?.recorded_address;
+      if (typeof recorded !== 'string' || recorded.toLowerCase() !== owner.address.toLowerCase()) {
+        throw refusal("An owner of this Safe isn't the account in your wallet at its number any more, so Freedom can't show this transaction.");
+      }
     }
     return byIndex;
   }
@@ -279,7 +321,8 @@ function createSafeBoards({
   const addressOf = (value) => (typeof value === 'string' ? value : null);
 
   function accountOf(wallets, index) {
-    return { index, name: nameOf(wallets, index), address: addressOf(wallets.get(index)?.address) };
+    const account = wallets.get(index);
+    return { index, name: nameOf(wallets, index), address: addressOf(account?.address ?? account?.recorded_address) };
   }
 
   function chainOf(chainId) {
@@ -315,7 +358,7 @@ function createSafeBoards({
 
   /** Main's view of a board: no token, nothing the chrome said. */
   async function viewOf(board, safeIndex, state, { step, notes, error }) {
-    const wallets = await walletsByIndex();
+    const wallets = await refuseUnknownAccounts(safeIndex, state);
     const view = {
       safe: accountOf(wallets, safeIndex),
       threshold: state.threshold,
@@ -516,6 +559,8 @@ function createSafeBoards({
     // A send's execution: its outcome, or null to show the board again.
     async function execute() {
       releasePrevious();
+      // Its executor and owners still each one account's, as the core reads them.
+      await refuseUnknownAccounts(safeIndex, (await readState()) ?? null);
       // The board's SafeTx, named in the same run as its execution.
       const end = ended();
       if (end) return end;
@@ -576,6 +621,8 @@ function createSafeBoards({
 
     try {
       let state = await readState();
+      // Before anything signs or executes on its own.
+      if (state) await refuseUnknownAccounts(safeIndex, state);
       // The sweep when a board opens: the free vault signatures.
       if (
         state &&
@@ -879,7 +926,6 @@ function getSafeBoards() {
     const safeMessages = () => require('../wallet/safe/core-messages');
     const pageRequests = () => require('../page/page-requests').getPageRequests();
     shared = createSafeBoards({
-      getDerivedWallets: () => require('../identity-manager').getDerivedWallets(),
       chainName: (chainId) => registry()?.[chainId]?.name ?? null,
       nativeSymbol: (chainId) => {
         const symbol = registry()?.[chainId]?.nativeSymbol;

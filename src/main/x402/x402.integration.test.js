@@ -163,9 +163,6 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
       getActiveWalletIndex: () => activeIndex,
       getActiveWalletAddress: async () => ACCOUNTS[activeIndex],
       getWalletRecord: (index) => DEVICE_RECORDS[index] ?? null,
-      isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-      hasVaultKey: (index, record) =>
-        (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
       recordLedgerAddressCheck: () => {},
       recordRemoteAddressCheck: () => {},
       WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },

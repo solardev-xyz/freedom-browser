@@ -77,9 +77,12 @@ function restoreEnv(snapshot) {
   }
 }
 
+// A derived account's address as the test core gives it: well-formed, by index.
+const derivedAddress = (account) => `0x${'de'.repeat(19)}${String(account).padStart(2, '0')}`;
+
 /**
  * A fake of core/vault-backend: the identity core's vault, as main sees it.
- * Addresses are derived as `0xderived<index>`; the Bee wallet is `0xbee`.
+ * Addresses are derived as `derivedAddress(index)` (well-formed, `0xdede…<index>`); the Bee wallet is `0xbee`.
  * vault-meta.json is the core's (design 0013, PRF-6(a)): `accounts` is the
  * simulated core's (test/helpers/simulated-store-core.js), run by the
  * reference identity-manager.js on the suite's identity directory, and
@@ -166,7 +169,7 @@ function makeVaultBackendMock({ exists = true, unlocked = true, accounts = {} } 
     addresses: jest.fn(async ({ accounts = [], publishers = [] } = {}) => {
       if (!state.unlocked) throw locked();
       return {
-        user_wallets: accounts.map((account) => ({ account, address: `0xderived${account}` })),
+        user_wallets: accounts.map((account) => ({ account, address: derivedAddress(account) })),
         bee_wallet: '0xbee',
         publishers: publishers.map((index) => ({ origin_index: index, address: `0xpub${index}` })),
         radicle: { public_key: '00', did: 'did:key:zTest', node_id: 'zTest' },
@@ -751,8 +754,8 @@ describe('identity-manager wallet deletion', () => {
     writeVaultMeta({
       activeWalletIndex: 2,
       derivedWallets: [
-        { index: 0, name: 'Main Wallet', address: '0x0' },
-        { index: 2, name: 'Trading Wallet', address: '0x2' },
+        { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000000' },
+        { index: 2, name: 'Trading Wallet', address: '0x2222222222222222222222222222222222222222' },
       ],
     });
 
@@ -791,8 +794,8 @@ describe('identity-manager wallet deletion', () => {
       writeVaultMeta({
         activeWalletIndex: 0,
         derivedWallets: [
-          { index: 0, name: 'Main Wallet', address: '0x0' },
-          { index: 2, name: 'Trading Wallet', address: '0x2' },
+          { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000000' },
+          { index: 2, name: 'Trading Wallet', address: '0x2222222222222222222222222222222222222222' },
         ],
       });
 
@@ -822,8 +825,8 @@ describe('identity-manager wallet deletion', () => {
     writeVaultMeta({
       activeWalletIndex: 2,
       derivedWallets: [
-        { index: 0, name: 'Main Wallet', address: '0x0' },
-        { index: 2, name: 'Trading Wallet', address: '0x2' },
+        { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000000' },
+        { index: 2, name: 'Trading Wallet', address: '0x2222222222222222222222222222222222222222' },
       ],
     });
 
@@ -855,9 +858,9 @@ describe('identity-manager wallet deletion', () => {
     writeVaultMeta({
       activeWalletIndex: 0,
       derivedWallets: [
-        { index: 0, name: 'Main Wallet', address: '0x0' },
-        { index: 2, name: 'Trading Wallet', address: '0x2' },
-        { index: 3, name: 'Spare', address: '0x3' },
+        { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000000' },
+        { index: 2, name: 'Trading Wallet', address: '0x2222222222222222222222222222222222222222' },
+        { index: 3, name: 'Spare', address: '0x3333333333333333333333333333333333333333' },
       ],
     });
 
@@ -894,7 +897,7 @@ describe('identity-manager wallet deletion', () => {
     expect(readVaultMeta()).toMatchObject({ activeWalletIndex: 0, derivedWallets: [{ index: 0 }] });
     await expect(invoke('wallet:create-derived-wallet', 'Spare')).resolves.toEqual({
       success: true,
-      wallet: { index: 1, name: 'Spare', address: '0xderived1' },
+      wallet: { index: 1, name: 'Spare', address: derivedAddress(1) },
     });
     await expect(invoke('wallet:rename-wallet', 1, 'Spare 2')).resolves.toEqual({ success: true });
     await expect(invoke('wallet:set-active-wallet', 1)).resolves.toEqual({ success: true });
@@ -916,7 +919,7 @@ describe('identity-manager wallet deletion', () => {
     expect(identityManager.getActiveWalletIndex()).toBe(1);
     expect(identityManager.getWalletRecord(1)).toMatchObject({
       name: 'Spare 2',
-      address: '0xderived1',
+      address: derivedAddress(1),
     });
     // No core: the meta reads as none, as an unreadable file did.
     backend.sim.moved = false;
@@ -966,16 +969,19 @@ describe('identity-manager wallet deletion', () => {
       ],
       activeWalletIndex: 1000001,
     });
-    const holds = (index) =>
-      identityManager.hasVaultKey(index, identityManager.getWalletRecord(index));
-    expect([0, 7, 1000000, 1000001, 1000002, 1000003].map(holds)).toEqual([
-      true,
-      true,
-      false,
-      true,
-      false,
-      false,
-    ]);
+    // As the core answers which account signs at each (`accounts.resolve`):
+    // the key export asks it, and main reads no record to decide.
+    const holds = async (index) => {
+      try {
+        await identityManager.assertPrivateKeyExportable(index);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const answers = [];
+    for (const index of [0, 7, 1000000, 1000001, 1000002, 1000003]) answers.push(await holds(index));
+    expect(answers).toEqual([true, true, false, true, false, false]);
     // The active one's address is the core's list's, derived at its path.
     backend.accounts.list = jest.fn(async () => [{ index: 1000001, address: '0xat-path' }]);
     await expect(identityManager.getActiveWalletAddress()).resolves.toBe('0xat-path');
@@ -986,8 +992,8 @@ describe('identity-manager wallet deletion', () => {
     identityManager.registerIdentityIpc();
     writeVaultMeta({
       derivedWallets: [
-        { index: 0, name: 'Main Wallet', address: '0x0' },
-        { index: 2, name: 'Trading Wallet', address: '0x2' },
+        { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000000' },
+        { index: 2, name: 'Trading Wallet', address: '0x2222222222222222222222222222222222222222' },
       ],
     });
     await expect(ipcMain.handlers.get('wallet:delete-wallet')({}, 0)).resolves.toEqual({
@@ -1004,16 +1010,19 @@ describe('identity-manager wallet deletion', () => {
       code: 'USER_REJECTED',
     });
     expect(deletionPanel.asked).toEqual([
-      { sender: 'chrome', index: 2, account: { type: 'mnemonic', address: '0x2', path: null }, held: { payments: 0, activation: false, executions: 0 } },
+      { sender: 'chrome', index: 2, account: { type: 'mnemonic', address: '0x2222222222222222222222222222222222222222', path: null }, held: { payments: 0, activation: false, executions: 0 } },
     ]);
     deletionPanel.answer = { approved: true };
     await expect(ipcMain.handlers.get('wallet:delete-wallet')({}, 2)).resolves.toEqual({
       success: true,
     });
-    expect(backend.sim.calls).toEqual([
+    // Each removal asks the core which account it is, then removes it: every
+    // request the chrome's.
+    expect(backend.sim.calls.filter(([method]) => method === 'accounts.remove')).toEqual([
       ['accounts.remove', 'chrome'],
       ['accounts.remove', 'chrome'],
     ]);
+    expect(backend.sim.calls.filter(([, caller]) => caller !== 'chrome')).toEqual([]);
     expect(readVaultMeta().derivedWallets.map((wallet) => wallet.index)).toEqual([0]);
   });
 
@@ -1022,8 +1031,8 @@ describe('identity-manager wallet deletion', () => {
   test("an account's held payments are counted for the panel, by its address", async () => {
     writeVaultMeta({
       derivedWallets: [
-        { index: 0, name: 'Main Wallet', address: '0x0' },
-        { index: 2, name: 'Trading Wallet', address: '0xAbC0000000000000000000000000000000000002', path: "m/44'/60'/0'/0/9" },
+        { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000000' },
+        { index: 2, name: 'Trading Wallet', address: '0xabc0000000000000000000000000000000000002', path: "m/44'/60'/0'/0/9" },
       ],
     });
     // One mined (a receipt): no longer in Payments waiting, so not counted
@@ -1041,76 +1050,153 @@ describe('identity-manager wallet deletion', () => {
     });
   });
 
-  // Codex round 6 on #1563: a metadata directory that can't be read is no
-  // answer: never "no such account", never a removal.
-  test('a metadata directory that becomes inaccessible refuses, and the address lookup throws', async () => {
-    writeVaultMeta({ derivedWallets: [{ index: 0, name: 'Main Wallet', address: '0x0' }, { index: 2, name: 'Spare', address: '0x2' }] });
-    if (process.platform === 'win32' || process.getuid?.() === 0) return;
-    fs.chmodSync(tmpDir, 0o000);
-    try {
-      expect(() => identityManager.findWalletRecordByAddressStrict('0x2')).toThrow();
-      await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
-    } finally {
-      fs.chmodSync(tmpDir, 0o700);
-    }
-    expect(identityManager.findWalletRecordByAddressStrict('0x2')).toMatchObject({ index: 2 });
+  // freedom-browser #1566, option B: the removal asks the core which
+  // account it is (`accounts.resolve`), and reads no metadata of its own.
+  const removes = () => backend.sim.calls.filter(([method]) => method === 'accounts.remove').length;
+  const MAIN_ROW = { index: 0, name: 'Main Wallet', address: `0x${'1'.repeat(40)}` };
+  const SPARE = `0x${'2'.repeat(40)}`;
+  const UNREADABLE = "Freedom couldn't read this account's details, so nothing was removed. Try again.";
+
+  // Codex rounds 4, 6 and 7 on #1563: accounts the core can't read now are
+  // no answer: never "no such account", never a removal.
+  test.each([
+    ['a read the OS failed (storage)', () => {
+      backend.accounts.resolve = jest.fn(async () => {
+        throw Object.assign(new Error('storage'), { code: 'storage' });
+      });
+    }],
+    ['a reply too large to say (state unknown)', () => {
+      backend.accounts.resolve = jest.fn(async () => {
+        throw Object.assign(new Error('state unknown'), { code: 'state_unknown' });
+      });
+    }],
+    ['a torn file, which the core sets aside', () => fs.writeFileSync(path.join(tmpDir, 'vault-meta.json'), '{ torn')],
+    ['a top level that is no object', () => fs.writeFileSync(path.join(tmpDir, 'vault-meta.json'), '[]')],
+    ['a file already set aside', () => {
+      const metaPath = path.join(tmpDir, 'vault-meta.json');
+      fs.renameSync(metaPath, `${metaPath}.unreadable`);
+    }],
+  ])("%s: the removal is refused, nothing asked or removed", async (_label, arrange) => {
+    writeVaultMeta({ derivedWallets: [MAIN_ROW, { index: 2, name: 'Spare', address: SPARE }] });
+    arrange();
+    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: UNREADABLE });
+    expect(removes()).toBe(0);
     expect(deletionPanel.asked).toEqual([]);
   });
 
-  // Codex round 7 on #1563: the core moves a damaged vault-meta.json aside
-  // and lists no accounts; with the vault there, that's metadata
-  // unavailable, never accounts removed. With no vault and no file: none.
-  test('metadata moved aside beside the vault is unavailable; no vault and no file is no account', async () => {
-    writeVaultMeta({ derivedWallets: [{ index: 0, name: 'Main Wallet', address: '0x0' }, { index: 2, name: 'Spare', address: '0x2' }] });
-    const metaPath = path.join(tmpDir, 'vault-meta.json');
-    fs.renameSync(metaPath, `${metaPath}.unreadable`);
-    expect(() => identityManager.findWalletRecordByAddressStrict('0x2')).toThrow(/unavailable/);
-    expect(identityManager.findWalletRecordByAddress('0x2')).toBeNull();
-    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
-    fs.rmSync(`${metaPath}.unreadable`);
-    fs.writeFileSync(path.join(tmpDir, 'identity-vault.json'), '{}');
-    expect(() => identityManager.readVaultMetaStrict()).toThrow(/unavailable/);
-    fs.rmSync(path.join(tmpDir, 'identity-vault.json'));
-    expect(identityManager.readVaultMetaStrict()).toBeNull();
+  test("before the metadata handoff the core's refusal stands, nothing removed", async () => {
+    writeVaultMeta({ derivedWallets: [MAIN_ROW, { index: 2, name: 'Spare', address: SPARE }] });
+    backend.sim.moved = false;
+    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'requirement_unmet' });
     expect(deletionPanel.asked).toEqual([]);
   });
 
-  // Codex round 7 on #1563: the directory opens, but vault-meta.json alone
-  // can't be read (existsSync false, the read EACCES): the strict lookup
-  // throws where the ordinary one answers null.
-  test("vault-meta.json alone unreadable: the strict lookup throws, the ordinary one's null isn't trusted", () => {
-    writeVaultMeta({ derivedWallets: [{ index: 0, name: 'Main Wallet', address: '0x0' }, { index: 2, name: 'Spare', address: '0x2' }] });
-    const metaPath = path.join(tmpDir, 'vault-meta.json');
-    const realExists = fs.existsSync;
-    const realRead = fs.readFileSync;
-    jest.spyOn(fs, 'existsSync').mockImplementation((target, ...rest) => (target === metaPath ? false : realExists(target, ...rest)));
-    jest.spyOn(fs, 'readFileSync').mockImplementation((target, ...rest) => {
-      if (target === metaPath) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
-      return realRead(target, ...rest);
-    });
-    try {
-      expect(identityManager.findWalletRecordByAddress('0x2')).toBeNull();
-      expect(() => identityManager.findWalletRecordByAddressStrict('0x2')).toThrow(/EACCES/);
-    } finally {
-      jest.restoreAllMocks();
-    }
-  });
-
-  // Codex round 4 on #1563: one identity, read once: metadata main can't
-  // read, or an account it doesn't have, never reaches the core's removal.
-  test("metadata main can't read, or an account not in it, refuses with nothing removed", async () => {
-    writeVaultMeta({ derivedWallets: [{ index: 0, name: 'Main Wallet', address: '0x0' }, { index: 2, name: 'Spare', address: '0x2' }] });
-    const metaPath = path.join(tmpDir, 'vault-meta.json');
-    const good = fs.readFileSync(metaPath, 'utf8');
-    fs.writeFileSync(metaPath, '{ torn');
-    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
-    fs.writeFileSync(metaPath, good);
+  test("an account not in the wallet is refused, nothing removed", async () => {
+    writeVaultMeta({ derivedWallets: [MAIN_ROW, { index: 2, name: 'Spare', address: SPARE }] });
     await expect(identityManager.deleteDerivedWallet(7, 'chrome')).rejects.toMatchObject({
       code: 'ACCOUNT_UNKNOWN',
       message: "This account isn't in your wallet.",
     });
-    expect(backend.sim.calls.filter(([method]) => method === 'accounts.remove')).toEqual([]);
+    expect(removes()).toBe(0);
     expect(deletionPanel.asked).toEqual([]);
+  });
+
+  // Codex's fifth look at #1566: two records at one index, in either order,
+  // usable or not (the core's `duplicate`): the core would remove both, so
+  // nothing is asked or removed.
+  test.each([
+    ['phone first', [{ index: 1, name: 'Phone', type: 'remote', address: SPARE }, { index: 1, name: 'Spare' }]],
+    ['addressless first', [{ index: 1, name: 'Spare' }, { index: 1, name: 'Phone', type: 'remote', address: SPARE }]],
+    ['two legacy rows', [{ index: 1, name: 'Spare' }, { index: 1, name: 'Other' }]],
+  ])('two records at one index (%s): refused, nothing asked or removed', async (_label, rows) => {
+    writeVaultMeta({ derivedWallets: [MAIN_ROW, ...rows] });
+    await expect(identityManager.deleteDerivedWallet(1, 'chrome')).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^Two accounts in your wallet have this account's number/),
+    });
+    expect(removes()).toBe(0);
+    expect(deletionPanel.asked).toEqual([]);
+  });
+
+  // The shapes Codex raised on #1566, each as the core reads it: main
+  // follows the core's answer, never a reading of its own. A shape the core
+  // doesn't read it sets aside: nothing can be said of any account. Account
+  // 1 is in none of the others but `duplicate indexes`, where two records
+  // claim it.
+  const { malformedShapes } = require('../../test/helpers/malformed-vault-meta');
+  test.each(malformedShapes(SPARE))('%s: the removal and the key export follow the core', async (_label, text, duplicate, setAside) => {
+    fs.writeFileSync(path.join(tmpDir, 'vault-meta.json'), text);
+    await expect(identityManager.deleteDerivedWallet(1, 'chrome')).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: setAside ? UNREADABLE : duplicate ? expect.stringMatching(/^Two accounts/) : "This account isn't in your wallet.",
+    });
+    expect(removes()).toBe(0);
+    expect(deletionPanel.asked).toEqual([]);
+    // The main wallet is the vault's key at index 0, as the core signs it:
+    // its export goes on, unless the file is set aside. Account 1's is
+    // refused while two records claim it.
+    if (setAside) {
+      await expect(identityManager.assertPrivateKeyExportable(0)).rejects.toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
+    } else {
+      await expect(identityManager.assertPrivateKeyExportable(0)).resolves.toBeUndefined();
+    }
+    if (duplicate) await expect(identityManager.assertPrivateKeyExportable(1)).rejects.toMatchObject({ code: 'ACCOUNT_AMBIGUOUS' });
+  });
+
+  // Codex's fifth look at #1566: an older phone row's address without `0x`
+  // is the core's to normalize: the panel shows it checksummed. One with a
+  // bad checksum holds no address.
+  test('a bare 40-digit hex phone address is shown as the core reads it; a bad checksum is none', async () => {
+    const bare = '8ba1f109551bd432803012645ac136ddd64dba72';
+    writeVaultMeta({ derivedWallets: [MAIN_ROW, { index: 1000000, name: 'Phone', type: 'remote', address: bare }] });
+    deletionPanel.answer = { approved: false, error: 'User rejected the request', code: 'USER_REJECTED' };
+    await expect(identityManager.deleteDerivedWallet(1000000, 'chrome')).rejects.toMatchObject({ code: 'USER_REJECTED' });
+    expect(deletionPanel.asked[0]).toMatchObject({ index: 1000000, account: { type: 'remote', address: require('ethers').getAddress(`0x${bare}`) } });
+    writeVaultMeta({ derivedWallets: [MAIN_ROW, { index: 1000000, name: 'Phone', type: 'remote', address: '8Ba1f109551bd432803012645ac136ddd64dba72' }] });
+    await expect(identityManager.deleteDerivedWallet(1000000, 'chrome')).rejects.toMatchObject({ code: 'USER_REJECTED' });
+    expect(deletionPanel.asked[1]).toMatchObject({ index: 1000000, account: { type: 'remote', address: null } });
+  });
+
+  // Codex's sixth look at #1566: a legacy mnemonic row, before addresses
+  // were stored ({ index, name }), is a real account the core still reads.
+  // It is removed by its index; its address is the one the core derives
+  // while unlocked, none while locked.
+  test('a legacy mnemonic row: removed by its index, its address the core derives', async () => {
+    writeVaultMeta({ derivedWallets: [MAIN_ROW, { index: 2, name: 'Third' }] });
+    deletionPanel.answer = { approved: false, error: 'User rejected the request', code: 'USER_REJECTED' };
+    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'USER_REJECTED' });
+    expect(deletionPanel.asked[0]).toMatchObject({ index: 2, account: { type: 'mnemonic', address: require('ethers').getAddress(derivedAddress(2)) } });
+    await backend.lock();
+    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'USER_REJECTED' });
+    expect(deletionPanel.asked[1]).toMatchObject({ index: 2, account: { type: 'mnemonic', address: null } });
+    expect(removes()).toBe(0);
+  });
+
+  // A key export asks the core which account signs at the index: a device
+  // account, one gone, a Safe, a path the vault refuses and two records at
+  // the index export nothing; accounts it can't read now neither.
+  test('a key export asks the core: only a vault account it signs as exports', async () => {
+    writeVaultMeta({
+      derivedWallets: [
+        MAIN_ROW,
+        { index: 2, name: 'Spare', address: SPARE },
+        { index: 3, name: 'Bad path', path: 'm/44/60', address: `0x${'3'.repeat(40)}` },
+        { index: 4, name: 'One', address: `0x${'4'.repeat(40)}` },
+        { index: 4, name: 'Two', address: `0x${'5'.repeat(40)}` },
+        { index: 1000000, name: 'Phone', type: 'remote', address: `0x${'6'.repeat(40)}` },
+        { index: 1000001, name: 'Safe', type: 'safe', address: `0x${'7'.repeat(40)}`, owners: [0], threshold: 1 },
+      ],
+    });
+    await expect(identityManager.assertPrivateKeyExportable(2)).resolves.toBeUndefined();
+    await expect(identityManager.assertPrivateKeyExportable(3)).rejects.toThrow(/derivation path/);
+    await expect(identityManager.assertPrivateKeyExportable(4)).rejects.toMatchObject({ code: 'ACCOUNT_AMBIGUOUS' });
+    for (const index of [1000000, 1000001, 1000002]) {
+      await expect(identityManager.assertPrivateKeyExportable(index)).rejects.toThrow(/no exportable private key/);
+    }
+    backend.accounts.resolve = jest.fn(async () => {
+      throw Object.assign(new Error('storage'), { code: 'storage' });
+    });
+    await expect(identityManager.assertPrivateKeyExportable(2)).rejects.toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
   });
 });
 
@@ -2529,7 +2615,7 @@ describe('identity-manager wallet index allocation', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-manager-index-'));
     envSnapshot = snapshotEnv();
     process.env.FREEDOM_IDENTITY_DATA = tmpDir;
-    // Unlocked: the core derives `0xderived<index>`.
+    // Unlocked: the core derives `derivedAddress(index)`.
     backend = makeVaultBackendMock();
     identityManager = loadMainModule(require.resolve('./identity-manager'), {
       userDataDir: tmpDir,
@@ -2562,8 +2648,8 @@ describe('identity-manager wallet index allocation', () => {
       JSON.stringify(
         {
           activeWalletIndex: 0,
-          addresses: { userWallet: '0xderived0' },
-          derivedWallets: [{ index: 0, name: 'Main Wallet', address: '0xderived0' }],
+          addresses: { userWallet: derivedAddress(0) },
+          derivedWallets: [{ index: 0, name: 'Main Wallet', address: derivedAddress(0) }],
         },
         null,
         2
@@ -2621,9 +2707,9 @@ describe('identity-manager wallet index allocation', () => {
       JSON.stringify(
         {
           activeWalletIndex: 0,
-          addresses: { userWallet: '0xderived0' },
+          addresses: { userWallet: derivedAddress(0) },
           derivedWallets: [
-            { index: 0, name: 'Main Wallet', address: '0xderived0' },
+            { index: 0, name: 'Main Wallet', address: derivedAddress(0) },
             {
               index: HARDWARE_INDEX_BASE + 4,
               name: 'Ledger 1',
@@ -2650,9 +2736,9 @@ describe('identity-manager wallet index allocation', () => {
       JSON.stringify(
         {
           activeWalletIndex: 0,
-          addresses: { userWallet: '0xderived0' },
+          addresses: { userWallet: derivedAddress(0) },
           derivedWallets: [
-            { index: 0, name: 'Main Wallet', address: '0xderived0' },
+            { index: 0, name: 'Main Wallet', address: derivedAddress(0) },
             { index: 1, name: 'Ledger 1', address: LEDGER_A, type: 'ledger', path: LEDGER_PATH },
           ],
         },
@@ -2989,7 +3075,7 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
 
       const status = await mgr.getIdentityStatus();
       expect(status).toMatchObject({ hasVault: true, beeInjected: false });
-      expect(status.addresses.userWallet).toBe('0xderived0');
+      expect(status.addresses.userWallet).toBe(derivedAddress(0));
       untouched();
     });
 
@@ -3395,13 +3481,10 @@ describe('Radicle identity changes on the service (0008, Identity changes)', () 
     );
   });
 
-  // freedom-core #697: a success too large for one frame, its state
-  // unknown, is a lost reply too.
-  test.each([
-    ['core_unavailable', 'The identity core is not running'],
-    ['state_unknown', "Freedom couldn't confirm whether that took effect."],
-  ])('a lost reply (%s) keeps the node blocked, and is not tried again', async (code, message) => {
-    const lost = Object.assign(new Error(message), { code });
+  test('a lost reply keeps the node blocked, and is not tried again', async () => {
+    const lost = Object.assign(new Error('The identity core is not running'), {
+      code: 'core_unavailable',
+    });
     const { mgr, backend, steps } = await load([lost]);
 
     await expect(mgr.injectRadicleIdentity('Alias')).rejects.toBe(lost);

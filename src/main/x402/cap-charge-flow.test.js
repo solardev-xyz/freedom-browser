@@ -31,16 +31,29 @@ jest.mock('electron', () => ({
 // `x402-payment` tokens, `x402.authorize` and `x402.settle`.
 const mockCore = require('../../../test/helpers/simulated-approvals').simulatedApprovals();
 jest.mock('../core/vault-backend', () => ({ vaultBackend: { approval: mockCore.approval, x402: mockCore.x402 } }));
+// The vault's lock is one for the core's x402 signing and for its account
+// answers below, as the real core's is: a test sets it on the core.
+const mockVault = { locked: false };
+const setX402Locked = mockCore.setX402Locked;
+mockCore.setX402Locked = (locked) => {
+  mockVault.locked = locked === true;
+  setX402Locked(locked);
+};
 
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => 0,
   getActiveWalletAddress: async () => '0x0000000000000000000000000000000000000001',
   getWalletRecord: () => null,
-  isHardwareWalletIndex: (index) => index >= 100,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic' },
 }));
+// Which account pays, as the identity core answers it (`accounts.resolve`,
+// freedom-browser #1566): every account here is the vault's own, with no
+// record of its own.
+jest.mock('../wallet/account-resolve', () =>
+  require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex(() => null, {
+    unlocked: () => !mockVault.locked,
+  })
+);
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));
 jest.mock('../wallet/balance-service', () => ({
   getBalancesWithCache: async () => ({ balances: {}, fromCache: true }),
@@ -114,6 +127,7 @@ beforeAll(() => registerX402Ipc());
 
 beforeEach(async () => {
   mockCore.reset();
+  mockVault.locked = false;
   mockCore.setX402Signer(mockSigner);
   mockSigner.mockClear();
   confirmations._reset();

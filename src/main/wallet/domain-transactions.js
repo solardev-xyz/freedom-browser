@@ -85,7 +85,7 @@ class DomainTransactions {
     // uncertain until reconciled. No signer failure authorizes a second send.
     await context.beforeSend();
     context.signal?.throwIfAborted();
-    return this.signAndRecord(tx, this.getSigner(account.index), {
+    return this.signAndRecord(tx, await this.getSigner(account.index), {
       kind: require('./tx-recorder').KINDS.DAPP_SEND, fromAddress: account.address,
       metadata: { domainOperationId: plan.id, domain: plan.name, domainStep: plan.step },
     });

@@ -12,6 +12,7 @@ const nativeDialogs = require('../windows/native-dialogs');
 const { createPageDocuments } = require('../page/page-documents');
 const { createPageRequests } = require('../page/page-requests');
 const { createWalletApprovals, REJECTED, LIMITED } = require('./wallet-approvals');
+const { accountResolveFor, metaOf } = require('../../../test/helpers/accounts-resolve-core');
 
 // The identity core's approval tokens (design 0012, APB-1), simulated: main's
 // issuer mints through it.
@@ -1654,12 +1655,15 @@ describe('APS-3: the wallet\'s own approvals, through walletPrompt to the docume
   const SEND = { chainId: 100, to: TO, value: '1', data: '0x', gasLimit: '21000', gasPrice: '1000000000' };
   const BELOW = { maxCost: '21000000000000', comparable: true, ratio: '1.0', above: false, oneEndpoint: false, basis: 'header', autoApprove: true };
   const chrome = { id: 501 };
+  // The accounts the panel labels: the identity core's answer over WALLETS
+  // (`accounts.resolve`, freedom-browser #1566).
+  const accounts = () => accountResolveFor(() => metaOf(WALLETS), { unlocked: true });
 
   function walletApprovals(env, { checkFees = async () => BELOW, atPress = [] } = {}) {
     return createWalletApprovals({
       walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
       chromeWindowOf: (contents) => (contents?.id >= 500 && contents.id < 600 ? contents.id - 500 : null),
-      getDerivedWallets: async () => WALLETS,
+      accounts: accounts(),
       checkFees,
       checkAtApproval: async () => (atPress.length ? atPress.shift() : { ...BELOW, askAgain: false }),
     });
@@ -1725,7 +1729,7 @@ describe('APS-3: the wallet\'s own approvals, through walletPrompt to the docume
     const approvals = createWalletApprovals({
       walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
       chromeWindowOf: (sent) => (sent?.id === 501 ? 1 : null),
-      getDerivedWallets: async () => WALLETS,
+      accounts: accounts(),
       checkFees: async () => BELOW,
       checkAtApproval: async () => ({ ...BELOW, askAgain: false }),
     });
@@ -1811,7 +1815,8 @@ describe('the prompt budget, through wallet:confirm-signing and a page\'s prompt
     createWalletApprovals({
       walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
       chromeWindowOf: (contents) => (contents?.id >= 500 && contents.id < 600 ? contents.id - 500 : null),
-      getDerivedWallets: async () => WALLETS,
+      // The identity core's answer over WALLETS (`accounts.resolve`).
+      accounts: accountResolveFor(() => metaOf(WALLETS), { unlocked: true }),
     });
 
   test('many concurrent confirmations from one window: past its 64 open prompts each is refused, nothing asked or minted', async () => {

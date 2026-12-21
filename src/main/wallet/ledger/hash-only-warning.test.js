@@ -50,11 +50,15 @@ jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords.get(index) ?? null,
   recordLedgerAddressCheck: () => {},
   recordRemoteAddressCheck: () => {},
-  isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// Which account signs at an index, as the identity core answers
+// `accounts.resolve` over the record there (freedom-browser #1566).
+jest.mock('../account-resolve', () =>
+  require('../../../../test/helpers/accounts-resolve-core').accountResolveByIndex((index) => mockRecords.get(index) ?? null, {
+    unlocked: true,
+  })
+);
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
 jest.mock('../remote/signer', () => ({
   createRemoteBackend: () => {
@@ -92,6 +96,7 @@ const {
   currentHashOnlyTarget,
 } = require('./hash-only-warning');
 const { fakeLedgerDevices, startLedgerCore, until } = require('../../../../test/helpers/fake-ledger-core');
+const { accountResolveFor, metaOf } = require('../../../../test/helpers/accounts-resolve-core');
 const { APP_ANSWER } = require('../../../../test/helpers/fake-node-hid');
 
 const mockWindows = new Map();
@@ -1099,8 +1104,8 @@ describe('the hash-only warning comes first', () => {
   test('a standing rule: no approval waits on the device, so the notice over the tab', async () => {
     await startCore();
     const win = openWindow();
-    const signed = asPageRequest(() =>
-      getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 }).signTypedData(MAIL)
+    const signed = asPageRequest(async () =>
+      (await getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 })).signTypedData(MAIL)
     );
     const shown = await heldThenReported(
       () => chromeNotices(win).find((m) => !m.closed),
@@ -1139,7 +1144,7 @@ describe('the hash-only warning comes first', () => {
       await gate;
       // The owner's Ledger signs the typed data through the core's device
       // lane (the board's step stands in for ledger-owners.js's).
-      signatures.push(await getSigner(owner).signTypedData(data));
+      signatures.push(await (await getSigner(owner)).signTypedData(data));
       signed = true;
     };
     // Each turn's prompt in the document; its decision (naming its handle,
@@ -1153,8 +1158,13 @@ describe('the hash-only warning comes first', () => {
         });
         win.docs.send(1, DOC.PROMPT, { handle, guest, kind, site: { key: SITE, label: SITE }, view });
       });
+    // The board's accounts: the identity core's answer over the Ledger's
+    // record and the Safe's (`accounts.resolve {}`, freedom-browser #1566).
+    const accounts = accountResolveFor(() =>
+      metaOf([RECORD, { index: safeIndex, name: 'Team Safe', address: '0x' + 'aa'.repeat(20), type: 'safe' }])
+    );
     const boards = createSafeBoards({
-      getDerivedWallets: async () => [RECORD, { index: safeIndex, name: 'Team Safe', address: '0x' + 'aa'.repeat(20) }],
+      resolveAccounts: () => accounts.resolveAll(),
       sends: {
         state,
         tx: () => ({ to: SAFE_TX.message.to, value: '1000', data: '0x' }),
@@ -1348,8 +1358,8 @@ describe('the hash-only warning comes first', () => {
     const outcomeB = b.boards.openWalletBoard(1, SAFE_INDEX);
     const pickedB = await pickOwner(win);
 
-    const signed = asPageRequest(() =>
-      getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 }).signTypedData(MAIL)
+    const signed = asPageRequest(async () =>
+      (await getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 })).signTypedData(MAIL)
     );
     await until(() => chromeNotices(win).some((m) => !m.closed), 'the notice up', 10_000);
     const [notice] = chromeNotices(win);
@@ -1376,8 +1386,8 @@ describe('the hash-only warning comes first', () => {
     await startCore(realTimers(300));
     const win = openWindow();
     win.window.shows = false;
-    const signed = asPageRequest(() =>
-      getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 }).signTypedData(MAIL)
+    const signed = asPageRequest(async () =>
+      (await getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 })).signTypedData(MAIL)
     );
     await expect(signed).rejects.toMatchObject({ code: 'LEDGER_UNKNOWN' });
     expect(chromeNotices(win)).toEqual([]);
@@ -1388,8 +1398,8 @@ describe('the hash-only warning comes first', () => {
   test('a window that loses the focus once the notice is up: its report counts for nothing, LEDGER_UNKNOWN, nothing signed', async () => {
     await startCore(realTimers(300));
     const win = openWindow();
-    const signed = asPageRequest(() =>
-      getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 }).signTypedData(MAIL)
+    const signed = asPageRequest(async () =>
+      (await getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 })).signTypedData(MAIL)
     );
     await until(() => chromeNotices(win).some((m) => !m.closed), 'the notice up');
     const [notice] = chromeNotices(win);
@@ -1431,8 +1441,8 @@ describe('the hash-only warning comes first', () => {
   test("the notice's Cancel (point 19): the request cancelled, the core told, nothing signed", async () => {
     await startCore();
     const win = openWindow();
-    const signed = asPageRequest(() =>
-      getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 }).signTypedData(MAIL)
+    const signed = asPageRequest(async () =>
+      (await getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 })).signTypedData(MAIL)
     );
     await until(() => chromeNotices(win).some((m) => !m.closed), 'the notice up');
     const [notice] = chromeNotices(win);

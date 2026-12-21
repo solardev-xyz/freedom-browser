@@ -74,12 +74,16 @@ const mockRecords = {
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
   getDerivedWallets: async () => Object.values(mockRecords),
-  isHardwareWalletIndex: () => false,
-  hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
   recordLedgerAddressCheck: () => {},
   recordRemoteAddressCheck: (index, matched) => mockChecks.push([index, matched]),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// The wallet's accounts, as the identity core answers `accounts.resolve`
+// over these records (freedom-browser #1566): the panel's labels.
+jest.mock('../account-resolve', () => {
+  const core = require('../../../../test/helpers/accounts-resolve-core');
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+});
 const mockPanel = { approvals: null };
 jest.mock('../../approvals/wallet-approvals', () => ({
   ...jest.requireActual('../../approvals/wallet-approvals'),
@@ -357,7 +361,6 @@ function panel() {
       return { approve: true, choices: {} };
     }),
     chromeWindowOf: () => null,
-    getDerivedWallets: async () => Object.values(mockRecords),
     chainName: () => 'Gnosis Chain',
     nativeSymbol: () => 'xDAI',
     checkFees: jest.fn(async () => null),

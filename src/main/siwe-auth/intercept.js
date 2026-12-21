@@ -518,7 +518,7 @@ async function complete(sender, { id, walletIndex, confirmation } = {}) {
         const closed = stillOpen(detection);
         if (closed) throw Object.assign(new Error(closed.error), { siwe: closed });
       };
-      signature = await getSigner(walletIndex, { confirmation: held, beforeSign }).signMessage(
+      signature = await (await getSigner(walletIndex, { confirmation: held, beforeSign })).signMessage(
         prepared.message
       );
     } catch (err) {

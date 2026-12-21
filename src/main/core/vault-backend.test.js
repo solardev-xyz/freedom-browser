@@ -588,6 +588,8 @@ describe('vaultBackend', () => {
           return { meta: { userKnowsPassword: true } };
         case 'accounts.active':
           return { index: 2 };
+        case 'accounts.resolve':
+          return { metadata: 'ok', unlocked: true, status: 'ok', account: { index: 2, kind: 'vault' } };
         case 'accounts.record_address_check':
           return { address_check: 'matched' };
         case 'accounts.add_mnemonic':
@@ -609,6 +611,16 @@ describe('vaultBackend', () => {
     await expect(accounts.list()).resolves.toEqual([{ index: 0 }]);
     await expect(accounts.meta('chrome')).resolves.toEqual({ userKnowsPassword: true });
     await expect(accounts.active()).resolves.toBe(2);
+    // `accounts.resolve` (freedom-browser #1566): the question as asked, the
+    // core's whole answer back (wallet/account-resolve.js reads it).
+    await expect(accounts.resolve({ index: 2 }, 'chrome')).resolves.toEqual({
+      metadata: 'ok',
+      unlocked: true,
+      status: 'ok',
+      account: { index: 2, kind: 'vault' },
+    });
+    await accounts.resolve({ address: '0xB', prefer_index: 2 });
+    await accounts.resolve();
     await expect(accounts.addMnemonic('Spare', 'chrome')).resolves.toEqual({ index: 7 });
     await expect(accounts.addMnemonic(undefined)).resolves.toEqual({ index: 7 });
     await expect(accounts.previewPath("m/44'/60'/0'/0/02", 'chrome')).resolves.toEqual({
@@ -642,6 +654,9 @@ describe('vaultBackend', () => {
       ['accounts.list', {}, 'shell'],
       ['accounts.meta', {}, 'chrome'],
       ['accounts.active', {}, 'shell'],
+      ['accounts.resolve', { index: 2 }, 'chrome'],
+      ['accounts.resolve', { address: '0xB', prefer_index: 2 }, 'shell'],
+      ['accounts.resolve', {}, 'shell'],
       ['accounts.add_mnemonic', { name: 'Spare' }, 'chrome'],
       ['accounts.add_mnemonic', {}, 'shell'],
       ['accounts.preview_path', { path: "m/44'/60'/0'/0/02" }, 'chrome'],
@@ -1501,6 +1516,7 @@ describe('vaultBackend', () => {
       'accounts.list',
       'accounts.meta',
       'accounts.active',
+      'accounts.resolve',
       'accounts.add_mnemonic',
       'accounts.preview_path',
       'accounts.add_at_path',
@@ -1612,6 +1628,7 @@ describe('vaultBackend', () => {
     await accounts.list();
     await accounts.meta();
     await accounts.active();
+    await accounts.resolve({ index: 0 });
     await accounts.addMnemonic('n');
     await accounts.previewPath("m/44'/60'/0'/0/2");
     await accounts.addAtPath('n', "m/44'/60'/0'/0/2");

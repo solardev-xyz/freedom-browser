@@ -70,13 +70,7 @@ const { withAccountLock } = require('./nonce-reservations');
 const { getTxExplorerUrl } = require('./chains');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
-const {
-  findWalletRecordByAddress,
-  findWalletRecordByAddressStrict,
-  getWalletRecord,
-  readVaultMetaStrict,
-  WALLET_TYPES,
-} = require('../identity-manager');
+const { findWalletRecordByAddress, getWalletRecord, WALLET_TYPES } = require('../identity-manager');
 const { beginStep, endStep, refuseWhileDeleting } = require('./safe/safe-approvals');
 const { codedError } = require('./safe/errors');
 
@@ -324,64 +318,115 @@ const SAFE_EXEC_KEY = /^safe-exec:/;
  * ended, as the execution's own is (`safe-approvals.js`): a deletion of the
  * Safe is refused while it runs, and it is refused (SAFE_BUSY) while one
  * runs or another step of the Safe does. Its Safe is the account its
- * transaction calls (`execTransaction` goes to the Safe), and an address
- * names one record at most. With none, the Safe was removed from the wallet
- * since: nothing of it runs to exclude, and its execution, whose bytes the
- * journal holds and whose executor signs a replacement, still goes again
- * (Codex round 4 on #1563). Taken in the same run as that lookup. Returns
- * the step's end, or a no-op.
+ * transaction calls (`execTransaction` goes to the Safe), as the core reads
+ * the records. With none, the Safe was removed from the wallet since:
+ * nothing of it runs to exclude, and its execution, whose bytes the journal
+ * holds and whose executor signs a replacement, still goes again (Codex
+ * round 4 on #1563). Taken in the same run as the deletion check after that
+ * lookup. Returns the step's end, or a no-op.
  */
-function takeSafeStep(view) {
+async function takeSafeStep(view) {
   if (!SAFE_EXEC_KEY.test(view.context?.key ?? '')) return () => {};
   const to = view.fields?.to;
   // Its Safe being deleted, by address, through the record's removal too.
   refuseWhileDeleting(to);
-  // A list main can't read is no answer (Codex round 5 on #1563): never
-  // taken as the Safe removed.
+  // The Safe as the core reads the wallet's records (`accounts.resolve`,
+  // freedom-browser #1566): accounts it can't read now are no answer (Codex
+  // round 5 on #1563), never taken as the Safe removed, and a Safe at an
+  // index another record names is no one Safe.
   let safe;
   try {
-    safe = findWalletRecordByAddressStrict(to);
-  } catch {
-    throw codedError("Freedom couldn't read the wallet's accounts right now, so nothing was sent. Try again.", 'ACCOUNT_UNKNOWN');
+    const { accounts } = await require('./account-resolve').resolveAll();
+    const wanted = typeof to === 'string' ? to.toLowerCase() : null;
+    const safes = accounts.filter(
+      (account) => account?.kind === 'safe' && wanted !== null && String(account.recorded_address ?? '').toLowerCase() === wanted
+    );
+    if (safes.some((account) => account.duplicate === true) || safes.length > 1) throw codedError(SAFE_AMBIGUOUS, 'ACCOUNT_UNKNOWN');
+    safe = safes[0] ?? null;
+  } catch (err) {
+    if (err?.code === 'ACCOUNT_UNKNOWN') throw err;
+    if (!require('./account-resolve').isAccountRefusal(err)) throw err;
+    throw codedError(ACCOUNTS_UNREADABLE, 'ACCOUNT_UNKNOWN');
   }
-  if (safe?.type !== WALLET_TYPES.SAFE) return () => {};
+  if (!safe) return () => {};
+  // In the same run as the step: a removal that began meanwhile refuses it.
+  refuseWhileDeleting(to);
   beginStep(safe.index);
   return () => endStep(safe.index);
 }
 
+const ACCOUNTS_UNREADABLE = "Freedom couldn't read the wallet's accounts right now, so nothing was sent. Try again.";
+const SAFE_AMBIGUOUS = "Two accounts in your wallet have this Safe's number, so nothing was sent.";
+
 /**
- * The account that signs a held intent again: the one its journal entry
- * names (`context.walletIndex`) while that is still the account that sent
- * it, else the wallet's account with the intent's sender address, an
+ * Whether a held intent's replacement is offered: the account its journal
+ * entry names (`context.walletIndex`) while that is still the account that
+ * sent it, else the wallet's account with the intent's sender address, an
  * account removed and added again at another index included (Codex round 4
- * on #1563). Never a Safe, which has no key. Null when the wallet has none:
- * its replacement is refused, its resend isn't.
+ * on #1563), as the list shows it. Never a Safe, which has no key. Null
+ * when the list has none. Display only: the replacement itself, and its
+ * token, sign as the core answers (`replacementSignerOf`).
  */
-function signerIndexOf(view, { strict = false } = {}) {
+function signerIndexOf(view) {
   // A Safe's deployment is replaced only by its speed-up (core-accounts.js),
   // never the journal's intent-replace.
   if (/^safe-deploy:/.test(view?.context?.key ?? '')) return null;
   const recorded = view?.context?.walletIndex;
   const sender = typeof view?.sender === 'string' ? view.sender.toLowerCase() : null;
   if (!sender) return null;
-  // `strict`: a wallet list main can't read throws ACCOUNT_UNKNOWN, never
-  // answers "not in the wallet" (Codex round 6 on #1563); one read for both lookups.
-  let meta;
-  if (strict) {
-    try {
-      meta = readVaultMetaStrict() ?? undefined;
-    } catch {
-      throw codedError("Freedom couldn't read the wallet's accounts right now, so nothing was sent. Try again.", 'ACCOUNT_UNKNOWN');
-    }
-  }
   const signs = (record) => record && record.type !== WALLET_TYPES.SAFE && String(record.address ?? '').toLowerCase() === sender;
-  if (Number.isSafeInteger(recorded) && recorded >= 0 && signs(getWalletRecord(recorded, meta))) return recorded;
-  const found = findWalletRecordByAddress(sender, meta);
+  if (Number.isSafeInteger(recorded) && recorded >= 0 && signs(getWalletRecord(recorded))) return recorded;
+  const found = findWalletRecordByAddress(sender);
   if (!signs(found)) return null;
   // The index signs as the account at it: one another row shares (an
   // inconsistent list) would sign as that one, so no replacement is offered
-  // or signed (Codex on #1564).
-  return signs(getWalletRecord(found.index, meta)) ? found.index : null;
+  // (Codex on #1564).
+  return signs(getWalletRecord(found.index)) ? found.index : null;
+}
+
+/**
+ * The account that signs a held intent again, as the core answers it
+ * (`accounts.resolve { address: sender, prefer_index: recorded }`,
+ * ./account-resolve.js; freedom-browser #1566, option B): the payment's
+ * recorded index while the account there signs for its sender, else the
+ * one account that does, an account removed and added again at another
+ * index included. Null when the wallet has none (or it is a Safe, which
+ * has no key). Throws account-resolve.js's refusal when the core can't say:
+ * two records claim it, the vault is locked and a record only it could
+ * give an address to may be it, a record signing would refuse, or accounts
+ * it can't read now. For the replacement's token (wallet-ipc.js
+ * `intentAccount`), which says it as its own refusal.
+ */
+async function replacementAccountOf(view) {
+  if (/^safe-deploy:/.test(view?.context?.key ?? '')) return null;
+  const sender = typeof view?.sender === 'string' ? view.sender : null;
+  if (!sender) return null;
+  const recorded = view?.context?.walletIndex;
+  const resolve = require('./account-resolve');
+  const account = await resolve.resolveAddress(sender, {
+    preferIndex: Number.isSafeInteger(recorded) && recorded >= 0 ? recorded : null,
+  });
+  if (!account || account.kind === 'safe') return null;
+  const refused = resolve.signingRefusal(account);
+  if (refused) throw refused;
+  return account.index;
+}
+
+/**
+ * `replacementAccountOf`, for the replacement itself: a refusal is
+ * ACCOUNT_UNKNOWN, and nothing is signed or sent.
+ */
+async function replacementSignerOf(view) {
+  const resolve = require('./account-resolve');
+  try {
+    return await replacementAccountOf(view);
+  } catch (err) {
+    if (!resolve.isAccountRefusal(err)) throw err;
+    throw codedError(
+      err.code === 'ACCOUNTS_UNAVAILABLE' ? ACCOUNTS_UNREADABLE : resolve.withSentence(err.message, 'Nothing was sent.'),
+      'ACCOUNT_UNKNOWN'
+    );
+  }
 }
 
 async function resendHeldIntent(intentId, authorization) {
@@ -389,7 +434,7 @@ async function resendHeldIntent(intentId, authorization) {
   await store.ready;
   const view = await heldView(store, intentId);
   // A Safe's execution: its Safe's step, through the broadcast.
-  const endSafeStep = takeSafeStep(view);
+  const endSafeStep = await takeSafeStep(view);
   try {
     // The user confirmed this intent as main records it; nothing the caller
     // submits takes part.
@@ -448,7 +493,7 @@ async function replaceHeldIntent(intentId, fees, authorization) {
   const store = getIntentStore();
   await store.ready;
   const view = await heldView(store, intentId);
-  const walletIndex = signerIndexOf(view, { strict: true });
+  const walletIndex = await replacementSignerOf(view);
   if (!Number.isSafeInteger(walletIndex)) {
     const error = new Error("This payment's account isn't in your wallet: add it again to replace the payment.");
     error.code = 'INTENT_SIGNER_UNKNOWN';
@@ -472,10 +517,10 @@ async function replaceHeldIntent(intentId, fees, authorization) {
   );
   // A Safe's execution: its Safe's step, through the replacement's
   // broadcast.
-  const endSafeStep = takeSafeStep(view);
+  const endSafeStep = await takeSafeStep(view);
   try {
-    return await withConfirmation(confirmation.token, () =>
-      replaceAndRecord(view.intentId, confirmed, getSigner(walletIndex, { confirmation }))
+    return await withConfirmation(confirmation.token, async () =>
+      replaceAndRecord(view.intentId, confirmed, await getSigner(walletIndex, { confirmation }))
     );
   } finally {
     endSafeStep();
@@ -624,6 +669,8 @@ function registerIntentIpc({
 module.exports = {
   attentionOf,
   signerIndexOf,
+  replacementAccountOf,
+  replacementSignerOf,
   closeBinding,
   currentIntent,
   intentFailure,

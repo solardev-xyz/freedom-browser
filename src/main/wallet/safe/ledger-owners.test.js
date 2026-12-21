@@ -99,13 +99,17 @@ const mockLedgerChecks = [];
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
   getDerivedWallets: async () => Object.values(mockRecords),
-  isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
   recordLedgerAddressCheck: (...args) => mockLedgerChecks.push(args),
   recordRemoteAddressCheck: () => {},
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// The wallet's accounts, as the identity core answers `accounts.resolve`
+// over these records (freedom-browser #1566): the Ledger that signs, the
+// panel's labels and a board's owners.
+jest.mock('../account-resolve', () => {
+  const core = require('../../../../test/helpers/accounts-resolve-core');
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+});
 const mockPanel = { approvals: null, documents: null };
 jest.mock('../../approvals/wallet-approvals', () => ({
   ...jest.requireActual('../../approvals/wallet-approvals'),
@@ -389,7 +393,6 @@ function panel(decisions = []) {
       return decisions.length ? decisions.shift() : { approve: true, choices: {} };
     }),
     chromeWindowOf: () => null,
-    getDerivedWallets: async () => Object.values(mockRecords),
     chainName: () => 'Gnosis Chain',
     nativeSymbol: () => 'xDAI',
     checkFees: jest.fn(async () => null),
@@ -414,7 +417,6 @@ function walletBoard(decide) {
     cancelSafeSend: (i, options) => coreSends.discard(i, options),
   });
   const boards = createSafeBoards({
-    getDerivedWallets: async () => Object.values(mockRecords),
     sends: boardSends(transactions),
     messages: {},
     walletPrompt: async (_windowId, { view, choices }) => {
@@ -680,7 +682,6 @@ describe("confirm again with no record (the plan's point 6)", () => {
         return new Promise((resolve) => (answer = resolve));
       }),
       chromeWindowOf: () => null,
-      getDerivedWallets: async () => Object.values(mockRecords),
       chainName: () => 'Gnosis Chain',
       nativeSymbol: () => 'xDAI',
       checkFees: jest.fn(async () => null),
@@ -855,15 +856,15 @@ describe("the Ledger owner's route (the plan's point 4)", () => {
     }
   });
 
-  test("LDG-3's point-11 path is gone: no signer takes a Safe approval, a Ledger's or a vault account's", () => {
+  test("LDG-3's point-11 path is gone: no signer takes a Safe approval, a Ledger's or a vault account's", async () => {
     const { getSigner } = require('../signers');
     for (const index of [LEDGER_INDEX, 0]) {
-      expect(() => getSigner(index, { safe: { id: 'f'.repeat(32), page: null } })).toThrow(
+      await expect(getSigner(index, { safe: { id: 'f'.repeat(32), page: null } })).rejects.toThrow(
         "A Safe's owners sign through the Safe's own steps"
       );
     }
     // A Ledger account's own signature is as before.
-    expect(() => getSigner(LEDGER_INDEX, {})).not.toThrow();
+    await expect(getSigner(LEDGER_INDEX, {})).resolves.toBeDefined();
   });
 });
 

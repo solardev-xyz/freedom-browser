@@ -1,27 +1,37 @@
 // withVaultAccount: the guard every vault-account signing goes through. It
 // hands the operation a key reference for the identity core (freedom-core
 // design 0002); no key reaches JS.
+// Which account it is, the identity core answers (`accounts.resolve`,
+// freedom-browser #1566): here its fake (test/helpers/accounts-resolve-core.js)
+// over the file `mockWallet.meta` holds, the vault locked or not.
 const mockResetVaultAutoLockTimer = jest.fn();
-const mockGetWalletRecord = jest.fn();
+const mockWallet = { meta: undefined, unlocked: true, fail: null };
+const { metaOf, SET_ASIDE } = require('../../../test/helpers/accounts-resolve-core');
 
-jest.mock('../identity-manager', () => ({
-  getWalletRecord: (...args) => mockGetWalletRecord(...args),
-  // Mirrors identity-manager's HARDWARE_INDEX_BASE (inlined: jest.mock
-  // factories may not close over out-of-scope constants).
-  isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-  // Mirrors identity-manager's hasVaultKey.
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (index < 1000000 || Boolean(record?.path)),
-  WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger' },
-}));
+jest.mock('./account-resolve', () => {
+  const core = require('../../../test/helpers/accounts-resolve-core');
+  const actual = jest.requireActual('./account-resolve');
+  return {
+    ...actual,
+    ...actual.createAccountResolve((query, caller) =>
+      // `fail`: the code every request fails with (`not_moved` before the handoff).
+      core.fakeAccountsCore(() => mockWallet.meta, { unlocked: mockWallet.unlocked, fail: mockWallet.fail })(query, caller)
+    ),
+  };
+});
 jest.mock('../vault-timer', () => ({
   resetVaultAutoLockTimer: mockResetVaultAutoLockTimer,
 }));
 
 const { withVaultAccount } = require('./vault-access');
+const records = (...rows) => {
+  mockWallet.meta = metaOf(rows);
+};
 
 beforeEach(() => {
-  mockGetWalletRecord.mockReset().mockReturnValue(null);
+  mockWallet.meta = undefined;
+  mockWallet.unlocked = true;
+  mockWallet.fail = null;
   mockResetVaultAutoLockTimer.mockClear();
 });
 
@@ -59,11 +69,7 @@ describe('withVaultAccount', () => {
   });
 
   test('hands on a mnemonic account in the high range that names its path', async () => {
-    mockGetWalletRecord.mockReturnValue({
-      index: 1000000,
-      type: 'mnemonic',
-      path: "m/44'/60'/0'/0/2",
-    });
+    records({ index: 1000000, type: 'mnemonic', path: "m/44'/60'/0'/0/2" });
     const operation = jest.fn();
     await withVaultAccount(1000000, operation);
     expect(operation).toHaveBeenCalledWith({ kind: 'account', index: 1000000 });
@@ -72,7 +78,7 @@ describe('withVaultAccount', () => {
   test('refuses a mnemonic record in the high range that names no path', async () => {
     // Nothing writes this record, but signing at its index would be the
     // phantom account the deleted-account test below guards against.
-    mockGetWalletRecord.mockReturnValue({ index: 1000000, type: 'mnemonic' });
+    records({ index: 1000000, type: 'mnemonic' });
     const operation = jest.fn();
     await expect(withVaultAccount(1000000, operation)).rejects.toThrow(
       'This account keeps its key on another device'
@@ -81,12 +87,13 @@ describe('withVaultAccount', () => {
   });
 
   test.each([
-    ['ledger', '0xstax'],
-    ['remote', '0xphone'],
+    ['ledger', '0x209693Bc6afc0C5328bA36FaF03C514EF312287C'],
+    ['remote', '0x70997970C51812dc3A010C7d01b50e0d17dc79C8'],
+    ['safe', '0x41aD4887971f90BB3fE4d83eCa65177281283261'],
   ])('refuses a %s account index', async (type, address) => {
     // The chokepoint guard: even a caller that bypasses the signer factory
     // must never sign with a mnemonic key at a device account's index.
-    mockGetWalletRecord.mockReturnValue({ index: 3, type, address });
+    records({ index: 3, type, address, path: "44'/60'/0'/0/0" });
     const operation = jest.fn();
     await expect(withVaultAccount(3, operation)).rejects.toThrow(
       'This account keeps its key on another device'
@@ -98,12 +105,39 @@ describe('withVaultAccount', () => {
     // Deleting a Ledger removes its record, so the record-type guard no
     // longer fires. The index range must be decisive on its own: otherwise
     // a stale reference signs with a phantom key at m/44'/60'/1000000'/0/0.
-    mockGetWalletRecord.mockReturnValue(null);
+    // The core answers no account there (`absent`).
+    records({ index: 0, name: 'Main Wallet' });
     const operation = jest.fn();
-    await expect(withVaultAccount(1000000, operation)).rejects.toThrow(
-      'This account keeps its key on another device'
-    );
+    await expect(withVaultAccount(1000000, operation)).rejects.toMatchObject({
+      code: 'ACCOUNT_ABSENT',
+      message: 'Device account no longer exists; reconnect the device',
+    });
     expect(operation).not.toHaveBeenCalled();
+  });
+
+  // freedom-browser #1566 (option B): the account is the core's answer, and
+  // each answer that can't be a vault account it signs as refuses here,
+  // before the operation runs. A locked vault goes on: the core refuses the
+  // operation itself, and the flow offers the unlock.
+  test.each([
+    ['two records at the index', () => records({ index: 3, name: 'One' }, { index: 3, name: 'Two' }), { code: 'ACCOUNT_AMBIGUOUS' }],
+    ['a path the vault refuses', () => records({ index: 3, path: 'm/44/60' }), { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/derivation path/) }],
+    ["accounts the core can't read now", () => (mockWallet.fail = 'storage'), { code: 'ACCOUNTS_UNAVAILABLE' }],
+    ['a reply too large to say', () => (mockWallet.fail = 'state_unknown'), { code: 'ACCOUNTS_UNAVAILABLE' }],
+    ['a file the core set aside', () => (mockWallet.meta = SET_ASIDE), { code: 'ACCOUNTS_UNAVAILABLE' }],
+    ['the metadata not handed over yet', () => (mockWallet.fail = 'not_moved'), { code: 'not_moved' }],
+  ])('%s: refused, nothing run', async (_label, arrange, refusal) => {
+    arrange();
+    const operation = jest.fn();
+    await expect(withVaultAccount(3, operation)).rejects.toMatchObject(refusal);
+    expect(operation).not.toHaveBeenCalled();
+  });
+
+  test('a locked vault goes on to the core, which refuses the operation itself', async () => {
+    records({ index: 3, name: 'Spare' });
+    mockWallet.unlocked = false;
+    const operation = jest.fn(async () => 'ran');
+    await expect(withVaultAccount(3, operation)).resolves.toBe('ran');
   });
 
   test.each([

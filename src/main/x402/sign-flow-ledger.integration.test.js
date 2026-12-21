@@ -159,9 +159,6 @@ describeIfReady('LDG-3 gates: an x402 payment from a Ledger on the core, against
       getActiveWalletIndex: () => LEDGER_INDEX,
       getActiveWalletAddress: async () => LEDGER.address,
       getWalletRecord: (index) => (index === LEDGER_INDEX ? { ...LEDGER, name: 'Ledger 1' } : null),
-      isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-      hasVaultKey: (index, record) =>
-        (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
       recordLedgerAddressCheck: () => {},
       recordRemoteAddressCheck: () => {},
       WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },

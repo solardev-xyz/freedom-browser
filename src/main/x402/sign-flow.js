@@ -34,6 +34,7 @@ const { webContents } = require('electron');
 const { TypedDataEncoder } = require('ethers');
 const log = require('../logger');
 const { getActiveWalletIndex, getWalletRecord } = require('../identity-manager');
+const accountResolve = require('../wallet/account-resolve');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const {
   X402_HEADERS,
@@ -124,31 +125,30 @@ const CAP_REFUSALS = new Set(['cap', 'custody', 'no_rule']);
 const SIGNATURE_REFUSALS = new Set(['wrong_account', 'bad_response']);
 
 /**
- * The device a payment from `walletIndex` is signed on, as the core's
- * device path names it (`x402.authorize { device: { kind, address } }`):
- * a Ledger or a phone, its address on main's word (the account record), or
+ * The device a payment is signed on, as the core's device path names it
+ * (`x402.authorize { device: { kind, address } }`): a Ledger or a phone,
+ * its address the one its record holds as the core reads it, or
  * null for an account of the vault's, which the core signs with. Refuses,
  * before the core is asked, an account that can't pay: a Safe (it has no
  * key; its owners sign through the Safe flow) and an index in the device
  * range that no account holds any more (the vault would derive a key the
- * user never saw there). `record` is main's snapshot of the account's
- * record (`getWalletRecord`), read once for the payment.
+ * user never saw there). `account` is the core's answer for the index
+ * (`accounts.resolve`, wallet/account-resolve.js; freedom-browser #1566),
+ * asked once for the payment: any other record signing would refuse (a
+ * path the vault refuses, a device record no device signs with, one of two
+ * at the index) is refused here too.
  */
-function paymentDevice(walletIndex, record) {
-  const { isHardwareWalletIndex, WALLET_TYPES } = require('../identity-manager');
-  if (!record) {
-    if (isHardwareWalletIndex(walletIndex)) throw new Error('Device account no longer exists; reconnect the device');
-    return null;
-  }
-  switch (record.type) {
-    case WALLET_TYPES.MNEMONIC:
+function paymentDevice(account) {
+  if (account?.kind === 'safe') throw new Error("A Safe account can't pay an x402 payment: switch to one of its owners");
+  const refused = accountResolve.signingRefusal(account);
+  if (refused) throw refused;
+  switch (account.kind) {
+    case 'vault':
       return null;
-    case WALLET_TYPES.LEDGER:
-      return { kind: 'ledger', address: record.address };
-    case WALLET_TYPES.REMOTE:
-      return { kind: 'phone', address: record.address };
-    case WALLET_TYPES.SAFE:
-      throw new Error("A Safe account can't pay an x402 payment: switch to one of its owners");
+    case 'ledger':
+      return { kind: 'ledger', address: account.recorded_address ?? account.address };
+    case 'phone':
+      return { kind: 'phone', address: account.recorded_address ?? account.address };
     default:
       throw new Error("This account can't pay an x402 payment");
   }
@@ -164,9 +164,9 @@ function paymentDevice(walletIndex, record) {
  * (`x402.authorize`). A Ledger's payment never comes here
  * (`settledByLedger`).
  */
-function signOnPhone(walletIndex, device) {
+async function signOnPhone(walletIndex, device) {
   const { getSigner } = require('../wallet/signers');
-  return getSigner(walletIndex).signTypedData(device?.typed_data, { expectedHash: device?.hash });
+  return (await getSigner(walletIndex)).signTypedData(device?.typed_data, { expectedHash: device?.hash });
 }
 
 
@@ -328,13 +328,12 @@ async function signAndStash(webContentsId, opts, held) {
  */
 function waitsForLedger(opts) {
   if ((opts.authorizedBy ?? AUTHORIZED_BY.MANUAL) !== AUTHORIZED_BY.CAP) return false;
-  const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
-  try {
-    return Boolean(paymentDevice(walletIndex, getWalletRecord(walletIndex)));
-  } catch {
-    // Not one that can pay: refused below, as ever.
-    return false;
-  }
+  // Whether to wait at all is read from the list, in this same turn (the
+  // core's answer would take a turn of its own): a device account's
+  // auto-pay waits. Which account pays, and whether it can, is the core's
+  // answer afterwards (`authorizeAndStash`), as for every payment.
+  const type = getWalletRecord(opts.walletIndex ?? getActiveWalletIndex())?.type;
+  return type === 'ledger' || type === 'remote';
 }
 
 async function waitOutLedgerSend(webContentsId, opts) {
@@ -374,17 +373,20 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
 
   const authorizedBy = opts.authorizedBy ?? AUTHORIZED_BY.MANUAL;
   const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
-  const record = getWalletRecord(walletIndex);
+  // The core's answer for the account (freedom-browser #1566): two records
+  // at the index, a device account gone, or accounts it can't read now
+  // refuse here, before anything is asked.
+  const { account } = await accountResolve.resolveIndex(walletIndex);
   // A Ledger's or a phone's, or null for the vault's: an account that can't
   // pay (a Safe, a device account deleted) is refused here, unasked.
-  const device = paymentDevice(walletIndex, record);
+  const device = paymentDevice(account);
   // A Ledger (design 0016, D2 option A): main's own wall-clock reading in
   // whole seconds, taken once for this payment, which every time in the
-  // authorization is built on, and the record's address and path as main
-  // holds them now.
+  // authorization is built on, the record's address as the core answered
+  // it, and its path as the list holds it now (the core checks both again).
   const ledger =
     device?.kind === 'ledger'
-      ? { walletIndex, address: record.address, path: record.path, nowS: Math.floor(Date.now() / 1000) }
+      ? { walletIndex, address: device.address, path: getWalletRecord(walletIndex)?.path, nowS: Math.floor(Date.now() / 1000) }
       : null;
   const params = {
     account: walletIndex,

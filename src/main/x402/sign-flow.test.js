@@ -44,26 +44,44 @@ jest.mock('../core/vault-backend', () => ({
   vaultBackend: { approval: mockCore.approval, x402: mockCore.x402, payments: mockPayments },
 }));
 
-// Account 0 is the vault's; 100 a Ledger's, 101 a phone's, 102 a Safe's,
-// and 103 a device account since deleted (the device index range).
+// Account 0 is the vault's; 100 a Ledger's, 101 a phone's, 102 a Safe's
+// (the core reads an account's kind from its record, whatever its number),
+// and 1000003 a device account since deleted (the core's device range,
+// where an index with no record is `absent`).
 const { Wallet: MockWallet } = require('ethers');
 const mockDeviceKey = new MockWallet('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d');
 const mockOtherKey = new MockWallet('0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a');
+const LEDGER_PATH = "44'/60'/0'/0/0";
+const GONE = 1000003;
 // The active account: the vault's (0) unless a test picks another.
 const mockActiveIndex = { value: 0 };
+const mockRecords = {
+  100: { type: 'ledger', address: mockDeviceKey.address, path: LEDGER_PATH },
+  101: { type: 'remote', address: mockDeviceKey.address },
+  102: { type: 'safe', address: '0x' + '5a'.repeat(20) },
+};
+const mockRecordAt = (index) => (mockRecords[index] ? { index, ...mockRecords[index] } : null);
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => mockActiveIndex.value,
-  getWalletRecord: (index) =>
-    ({
-      100: { index, type: 'ledger', address: mockDeviceKey.address },
-      101: { index, type: 'remote', address: mockDeviceKey.address },
-      102: { index, type: 'safe', address: '0x' + '5a'.repeat(20) },
-    })[index] ?? null,
-  isHardwareWalletIndex: (index) => index >= 100,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
+  getWalletRecord: (index) => mockRecordAt(index),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// Which account pays, as the identity core answers it (`accounts.resolve`,
+// freedom-browser #1566) over the record getWalletRecord gives at the
+// index; or, where a test sets `mockAccounts.meta` (or `fail`), over that
+// whole file as the core reads it. The vault's lock is the one the test
+// sets on the core (`lockVault`): the answer reads it as x402 signing does.
+const mockAccounts = { meta: null, fail: null, locked: false };
+jest.mock('../wallet/account-resolve', () => {
+  const core = require('../../../test/helpers/accounts-resolve-core');
+  const unlocked = () => !mockAccounts.locked;
+  const byIndex = core.accountResolveByIndex((index) => mockRecordAt(index), { unlocked });
+  const overFile = byIndex.createAccountResolve((query, caller) =>
+    core.fakeAccountsCore(() => mockAccounts.meta, { unlocked, fail: mockAccounts.fail })(query, caller)
+  );
+  const pick = () => (mockAccounts.meta || mockAccounts.fail ? overFile : byIndex);
+  return { ...byIndex, resolveIndex: (...args) => pick().resolveIndex(...args) };
+});
 // A phone's signature (wallet/signers.js: the phone's through its core
 // job), faked by a key over the hash the core gave; the signer factory
 // itself runs in x402.integration.test.js. A Ledger's payment never asks
@@ -91,6 +109,7 @@ const grants = require('../core/grants');
 const { KINDS, NOT_CONFIRMED, issueConfirmation, confirmationFor, _reset } = require('../wallet/signing-confirmation');
 const { isVaultLockedError } = require('../wallet/vault-errors');
 const { signAndQueueRetry, CAP_NOT_COVERED, CUSTODY_CHANGED } = require('./sign-flow');
+const { metaOf, SET_ASIDE } = require('../../../test/helpers/accounts-resolve-core');
 
 // Lowercase canonical — matches what `tupleFromAccept` emits.
 const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
@@ -148,11 +167,19 @@ function settles() {
 // The mirror main reads caps from, loaded from the simulated core.
 const loadCaps = () => grants._useBackendForTests(mockCore.approval);
 
+// The vault locked: the core's x402 signing refuses, and its account
+// answers say `locked`.
+function lockVault() {
+  mockCore.setX402Locked(true);
+  mockAccounts.locked = true;
+}
+
 beforeEach(async () => {
   intercept.clearAllPendingPayments();
   intercept.clearAllDetectedPayments();
   intercept.clearAllAwaitingResponse();
   mockCore.reset();
+  Object.assign(mockAccounts, { meta: null, fail: null, locked: false });
   _reset();
   mockTabs.clear();
   mockLoadURL.mockClear();
@@ -606,7 +633,7 @@ describe('signAndQueueRetry — custody', () => {
   });
 
   test('a locked vault signs nothing and charges nothing', async () => {
-    mockCore.setX402Locked(true);
+    lockVault();
 
     const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' }).catch((e) => e);
 
@@ -659,7 +686,7 @@ describe('signAndQueueRetry — device accounts', () => {
   test("a phone's auto-pay: the cap is charged before the phone signs, and a locked vault doesn't stop it", async () => {
     mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
     await loadCaps();
-    mockCore.setX402Locked(true);
+    lockVault();
     let spentWhenAsked = null;
     mockDevice.sign = (_typedData, { expectedHash }) => {
       spentWhenAsked = mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount;
@@ -900,9 +927,9 @@ describe('signAndQueueRetry — device accounts', () => {
     const detection = detectionFor();
     const confirmation = await approved(detection, { account: 100 });
 
-    // This core's typed data isn't main's rebuild (its record has no path,
-    // and its clock isn't main's), so main refuses it before any device:
-    // what matters here is the path taken.
+    // This core's typed data isn't main's rebuild (its clock isn't main's),
+    // so main refuses it before any device: what matters here is the path
+    // taken.
     await signAndQueueRetry(7, { detection, confirmation, walletIndex: 100 }).catch(() => {});
 
     const [{ params }] = corePayments();
@@ -915,7 +942,7 @@ describe('signAndQueueRetry — device accounts', () => {
 
   test.each([
     [102, /A Safe account can't pay/],
-    [103, /no longer exists/],
+    [GONE, /no longer exists/],
   ])('account %i is refused unasked, and its token burnt', async (walletIndex, message) => {
     const detection = detectionFor();
     const confirmation = await approved(detection, { account: walletIndex });
@@ -926,6 +953,112 @@ describe('signAndQueueRetry — device accounts', () => {
     expect(mockDevice.asked).toEqual([]);
     expect(mockCore.calls.filter(({ method }) => method === 'approval.discard').map(({ params }) => params))
       .toEqual([{ token: confirmation.token }]);
+  });
+});
+
+// freedom-browser #1566, option B: the account a payment is from is the
+// identity core's answer for its index (`accounts.resolve`,
+// wallet/account-resolve.js), asked before anything else is. An account
+// signing would refuse is refused here, before the core's `x402.authorize`
+// is asked: nothing is charged, signed or stashed. A vault account only the
+// lock stops goes on, and the core offers the unlock.
+describe("signAndQueueRetry — the account is the core's answer (#1566)", () => {
+  const SPARE = 3;
+
+  beforeEach(async () => {
+    mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
+    await loadCaps();
+  });
+
+  test.each([
+    [
+      'two records at the index',
+      SPARE,
+      () => (mockAccounts.meta = metaOf([{ index: SPARE, name: 'Spare' }, { index: SPARE, type: 'remote', address: mockDeviceKey.address }])),
+      { code: 'ACCOUNT_AMBIGUOUS' },
+    ],
+    ['a device account gone', GONE, () => (mockAccounts.meta = metaOf([{ index: 0, name: 'Main Wallet' }])), { code: 'ACCOUNT_ABSENT' }],
+    [
+      'a Safe',
+      SPARE,
+      () => (mockAccounts.meta = metaOf([{ index: SPARE, type: 'safe', address: '0x' + '5a'.repeat(20) }])),
+      { message: expect.stringMatching(/A Safe account can't pay/) },
+    ],
+    [
+      'a path the vault refuses',
+      SPARE,
+      () => (mockAccounts.meta = metaOf([{ index: SPARE, path: 'm/44/60' }])),
+      { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/derivation path/) },
+    ],
+    [
+      'a Ledger record no Ledger signs with',
+      100,
+      () => (mockAccounts.meta = metaOf([{ index: 100, type: 'ledger', address: mockDeviceKey.address, path: 'nope' }])),
+      { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/Ledger/) },
+    ],
+    ["accounts the core can't read (storage)", SPARE, () => (mockAccounts.fail = 'storage'), { code: 'ACCOUNTS_UNAVAILABLE' }],
+    // What #1566 first found: a vault-meta.json the core can't read. It
+    // sets the file aside and answers as if there were none, which is no
+    // answer to pay on.
+    ['a file the core set aside', SPARE, () => (mockAccounts.meta = SET_ASIDE), { code: 'ACCOUNTS_UNAVAILABLE' }],
+    ['the metadata not handed over yet', SPARE, () => (mockAccounts.fail = 'not_moved'), { code: 'not_moved' }],
+  ])("%s: a covered auto-pay is refused before x402.authorize, and nothing is charged", async (_case, walletIndex, given, refusal) => {
+    given();
+
+    const err = await signAndQueueRetry(7, {
+      detection: detectionFor(URL_, [baseAccept]),
+      authorizedBy: 'cap',
+      walletIndex,
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err).toMatchObject(refusal);
+    expect(corePayments()).toEqual([]);
+    expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+    expect(settles()).toEqual([]);
+    expect(mockDevice.asked).toEqual([]);
+    expect(await consumePending(7, URL_)).toBeNull();
+    expect(mockLoadURL).not.toHaveBeenCalled();
+  });
+
+  test('a vault account only the lock stops goes on to withVaultAccount: the core is asked, and refuses it locked', async () => {
+    mockAccounts.meta = metaOf([{ index: 0, name: 'Main Wallet' }, { index: SPARE, name: 'Spare' }]);
+    lockVault();
+    const { resolveIndex } = require('../wallet/account-resolve');
+    expect((await resolveIndex(SPARE)).account).toMatchObject({ kind: 'vault', can_sign: false, reason: 'locked' });
+
+    const err = await signAndQueueRetry(7, {
+      detection: detectionFor(URL_, [baseAccept]),
+      authorizedBy: 'cap',
+      walletIndex: SPARE,
+    }).catch((e) => e);
+
+    // The vault's own payment (no device), asked of the core, which refuses
+    // it locked: the flow offers the unlock. Nothing charged.
+    expect(isVaultLockedError(err)).toBe(true);
+    expect(corePayments()).toHaveLength(1);
+    expect(corePayments()[0].params.account).toBe(SPARE);
+    expect(corePayments()[0].params).not.toHaveProperty('device');
+    expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+    expect(await consumePending(7, URL_)).toBeNull();
+  });
+
+  test("a Ledger's device address is the core's recorded_address, not its record's own text", async () => {
+    // The record holds the address lowercase, without 0x: the core reads
+    // it as the checksummed address, and that is the one the core is given.
+    mockAccounts.meta = metaOf([
+      { index: 100, type: 'ledger', address: mockDeviceKey.address.slice(2).toLowerCase(), path: LEDGER_PATH },
+    ]);
+    const detection = detectionFor();
+    const confirmation = await approved(detection, { account: 100 });
+
+    // Refused before any device (this core's clock isn't main's): what
+    // matters here is what the core was asked.
+    await signAndQueueRetry(7, { detection, confirmation, walletIndex: 100 }).catch(() => {});
+
+    const [{ params }] = corePayments();
+    expect(params).toMatchObject({ account: 100, device: { kind: 'ledger', address: mockDeviceKey.address } });
+    expect(mockDevice.asked).toEqual([]);
   });
 });
 

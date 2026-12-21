@@ -154,8 +154,8 @@ function createDeviceSigning(deps = {}) {
       context.deviceWait?.();
       authorized.signal = context.signal;
     }
-    return withHashOnlyTarget({ handle: device.handle }, () => {
-      const signer = getSigner(device.account, authorized);
+    return withHashOnlyTarget({ handle: device.handle }, async () => {
+      const signer = await getSigner(device.account, authorized);
       if (device.kind === 'sign-message') return signer.signMessage(device.payload.message);
       // The page's typed data, which the core hashes again: it must hash to
       // what the token bound, or nothing is spent or signed.

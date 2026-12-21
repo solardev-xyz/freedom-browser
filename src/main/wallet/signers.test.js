@@ -48,14 +48,24 @@ jest.mock('../identity-manager', () => ({
   getWalletRecord: (...args) => mockGetWalletRecord(...args),
   recordLedgerAddressCheck: (...args) => mockRecordLedgerAddressCheck(...args),
   recordRemoteAddressCheck: (...args) => mockRecordRemoteAddressCheck(...args),
-  // Mirrors identity-manager's HARDWARE_INDEX_BASE (inlined: jest.mock
-  // factories may not close over out-of-scope constants).
-  isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-  // Mirrors identity-manager's hasVaultKey.
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (index < 1000000 || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// Which account signs at an index, as the identity core answers it
+// (`accounts.resolve`, freedom-browser #1566) over the record the test's
+// getWalletRecord gives there; or, where a test sets `mockAccounts.meta`
+// (or `fail`), over that whole file, as the core reads it.
+const mockAccounts = { meta: null, fail: null };
+jest.mock('./account-resolve', () => {
+  const core = require('../../../test/helpers/accounts-resolve-core');
+  const byIndex = core.accountResolveByIndex((index) => mockGetWalletRecord(index), {
+    unlocked: () => mockIdentity.isUnlocked(),
+  });
+  const overFile = byIndex.createAccountResolve((query, caller) =>
+    core.fakeAccountsCore(() => mockAccounts.meta, { unlocked: () => mockIdentity.isUnlocked(), fail: mockAccounts.fail })(query, caller)
+  );
+  const pick = () => (mockAccounts.meta || mockAccounts.fail ? overFile : byIndex);
+  return { ...byIndex, resolveIndex: (...args) => pick().resolveIndex(...args) };
+});
 jest.mock('../vault-timer', () => ({
   resetVaultAutoLockTimer: mockResetVaultAutoLockTimer,
 }));
@@ -66,6 +76,8 @@ jest.mock('./remote/signer', () => ({
 const { getSigner } = require('./signers');
 
 beforeEach(() => {
+  mockAccounts.meta = null;
+  mockAccounts.fail = null;
   mockIdentity.isUnlocked.mockReset().mockReturnValue(true);
   mockIdentity.exportPrivateKey.mockReset().mockReturnValue(TEST_PRIVATE_KEY);
   mockGetWalletRecord
@@ -114,19 +126,19 @@ function safeMessageTypedData(safeAddress, digest) {
 }
 
 describe('getSigner (vault-backed)', () => {
-  test('rejects an invalid wallet index up front', () => {
-    expect(() => getSigner(-1)).toThrow('Invalid wallet index');
-    expect(() => getSigner('0')).toThrow('Invalid wallet index');
+  test('rejects an invalid wallet index up front', async () => {
+    await expect(getSigner(-1)).rejects.toThrow('Invalid wallet index');
+    await expect(getSigner('0')).rejects.toThrow('Invalid wallet index');
   });
 
   test('getAddress resolves the address for the wallet index', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     await expect(signer.getAddress()).resolves.toBe(testWallet.address);
     expect(coreCalls('keys.addresses')).toEqual([['keys.addresses', [0]]]);
   });
 
   test('signMessage matches ethers Wallet.signMessage for plain text', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     const signature = await signer.signMessage('hello freedom');
     expect(signature).toBe(await testWallet.signMessage('hello freedom'));
     expect(verifyMessage('hello freedom', signature)).toBe(testWallet.address);
@@ -137,14 +149,14 @@ describe('getSigner (vault-backed)', () => {
     ['binary data that is not valid UTF-8', '0xfffefd00010203deadbeef'],
     ['a 32-byte hash', '0x' + 'ab'.repeat(32)],
   ])('signMessage treats 0x-hex input as raw bytes: %s', async (_label, hexMessage) => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     const signature = await signer.signMessage(hexMessage);
     expect(signature).toBe(await testWallet.signMessage(getBytes(hexMessage)));
     expect(verifyMessage(getBytes(hexMessage), signature)).toBe(testWallet.address);
   });
 
   test('signTypedData accepts a full EIP-712 payload including EIP712Domain in types', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     const domain = { name: 'Test', version: '1', chainId: 1 };
     const types = {
       EIP712Domain: [
@@ -169,14 +181,14 @@ describe('getSigner (vault-backed)', () => {
   });
 
   test('getAddress memoizes: repeated calls ask the core once', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     await signer.getAddress();
     await signer.getAddress();
     expect(coreCalls('keys.addresses')).toHaveLength(1);
   });
 
   test('the core gets a key reference and wire-form inputs, never a key', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     await signer.signTransaction({
       to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
       value: 1000n,
@@ -201,7 +213,7 @@ describe('getSigner (vault-backed)', () => {
   });
 
   test('x402-style BigInt and byte values reach the core as strings and hex', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     const types = {
       TransferWithAuthorization: [
         { name: 'value', type: 'uint256' },
@@ -223,7 +235,7 @@ describe('getSigner (vault-backed)', () => {
   });
 
   test('a lock right after the core signs does not discard the signature', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     // The simulated core locks the vault as soon as it has signed (its
     // first key use is the address lookup, the second the signature).
     let uses = 0;
@@ -250,7 +262,7 @@ describe('getSigner (vault-backed)', () => {
     }
     types.T40 = [{ name: 'v', type: 'uint8' }];
     const started = Date.now();
-    await expect(getSigner(0).signTypedData({ domain: {}, types, message: {} })).rejects.toThrow(
+    await expect((await getSigner(0)).signTypedData({ domain: {}, types, message: {} })).rejects.toThrow(
       'too many nested types'
     );
     expect(Date.now() - started).toBeLessThan(1000);
@@ -325,14 +337,14 @@ describe('getSigner (vault-backed)', () => {
   });
 
   test('a 0x message must be well-formed hex', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     await expect(signer.signMessage('0xzz')).rejects.toThrow('Invalid hex message');
     await expect(signer.signMessage('0x123')).rejects.toThrow('Invalid hex message');
     expect(coreCalls('sign.message')).toHaveLength(0);
   });
 
   test('a transaction from another address is refused before the core signs', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     await expect(
       signer.signTransaction({
         from: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
@@ -349,7 +361,7 @@ describe('getSigner (vault-backed)', () => {
   // request changed after that (here, by calling the signer with other
   // data, as a test hook) is refused by the core, and nothing is signed.
   test('typed data is signed only over the confirmed hash', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     const typed = {
       domain: { name: 'D' },
       types: { M: [{ name: 'v', type: 'uint8' }] },
@@ -375,11 +387,11 @@ describe('getSigner (vault-backed)', () => {
   // freedom-core design 0016, SAFE-3: a Safe's owners sign only through the
   // core's own Safe steps (`safe.sign_owner`, `safe.message_sign`), so no
   // signer takes a Safe approval: refused before anything is sent.
-  test('a Safe approval is refused, nothing sent', () => {
+  test('a Safe approval is refused, nothing sent', async () => {
     const id = mockCore.approvals.openSafeApproval({ page: null });
     mockCore.approvals.calls.length = 0;
     mockCore.calls = [];
-    expect(() => getSigner(0, { safe: { id, page: null } })).toThrow(
+    await expect(getSigner(0, { safe: { id, page: null } })).rejects.toThrow(
       "A Safe's owners sign through the Safe's own steps"
     );
     expect(mockCore.approvals.calls).toEqual([]);
@@ -408,7 +420,7 @@ describe('getSigner (vault-backed)', () => {
     async (_label, types, primaryType, message) => {
       const domain = { name: 'D', chainId: 1 };
       const hash = TypedDataEncoder.hash(domain, types, message);
-      const signature = await getSigner(0).signTypedData(
+      const signature = await (await getSigner(0)).signTypedData(
         { domain, types, primaryType, message },
         { expectedHash: hash }
       );
@@ -420,7 +432,7 @@ describe('getSigner (vault-backed)', () => {
   // its own: the core hashes it with typed_data.hash right before signing,
   // and the signature passes that hash (#88).
   test("main's own typed data is hashed by the core, and that hash passed", async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     const typed = {
       domain: { chainId: 100 },
       types: { M: [{ name: 'v', type: 'uint256' }] },
@@ -457,14 +469,14 @@ describe('getSigner (vault-backed)', () => {
     ['SafeMessage', () => safeMessageTypedData('0x1234567890AbcdEF1234567890aBcdef12345678', '0x' + '5e'.repeat(32))],
   ])("a vault owner's signature over a %s on main's word alone is refused before the key", async (_label, build) => {
     const typedData = build();
-    await expect(getSigner(0).signTypedData(typedData)).rejects.toMatchObject({
+    await expect((await getSigner(0)).signTypedData(typedData)).rejects.toMatchObject({
       code: 'SIGNING_NOT_CONFIRMED',
       reason: 'no_token',
     });
   });
 
   test('a core result for another key or another request is refused', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     await signer.getAddress();
     // The core (simulated) signs with a different key from now on.
     mockIdentity.exportPrivateKey.mockReturnValue('0x' + '11'.repeat(32));
@@ -483,7 +495,7 @@ describe('getSigner (vault-backed)', () => {
   });
 
   test('signTransaction returns a serialized signed tx recoverable to the wallet', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     const signedTx = await signer.signTransaction({
       to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
       value: '1000',
@@ -504,7 +516,7 @@ describe('getSigner (vault-backed)', () => {
 
   test('every method rejects when the vault is locked', async () => {
     mockIdentity.isUnlocked.mockReturnValue(false);
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     await expect(signer.getAddress()).rejects.toThrow(/locked/i);
     await expect(signer.signMessage('x')).rejects.toThrow(/locked/i);
     await expect(signer.signTypedData({ domain: {}, types: {}, message: {} })).rejects.toThrow(
@@ -515,14 +527,14 @@ describe('getSigner (vault-backed)', () => {
   });
 
   test('successful signing resets the vault auto-lock timer', async () => {
-    const signer = getSigner(0);
+    const signer = await getSigner(0);
     await signer.signMessage('keep the vault alive');
     expect(mockResetVaultAutoLockTimer).toHaveBeenCalledTimes(1);
   });
 
   test('an unknown wallet record falls through to the vault backend', async () => {
     mockGetWalletRecord.mockReturnValue(null);
-    const signer = getSigner(3);
+    const signer = await getSigner(3);
     await expect(signer.getAddress()).resolves.toBe(testWallet.address);
     expect(coreCalls('keys.addresses')).toEqual([['keys.addresses', [3]]]);
   });
@@ -534,7 +546,7 @@ describe('getSigner (vault-backed)', () => {
     const listed = { index: 1000000, type: 'mnemonic', path, address: testWallet.address };
     vaultBackend.accounts = { list: jest.fn(async () => [{ index: 0, address: '0xmain' }, listed]) };
 
-    const signer = getSigner(1000000);
+    const signer = await getSigner(1000000);
     await expect(signer.getAddress()).resolves.toBe(testWallet.address);
     // The index's own address, at m/44'/60'/1000000'/0/0, is never asked for.
     expect(coreCalls('keys.addresses')).toEqual([]);
@@ -544,7 +556,7 @@ describe('getSigner (vault-backed)', () => {
 
     // A core that signed with another key than the path's is refused.
     listed.address = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
-    await expect(getSigner(1000000).signMessage('hello freedom')).rejects.toThrow('does not match');
+    await expect((await getSigner(1000000)).signMessage('hello freedom')).rejects.toThrow('does not match');
   });
 });
 
@@ -577,7 +589,7 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
 
   test("a rule's signature goes under its page with `{ standing }`, its typed data viewed on the page's chain", async () => {
     approvals().setStanding(() => ({ covered: true }));
-    const signer = getSigner(0, { page: PAGE, standing: {}, chainId: 100 });
+    const signer = await getSigner(0, { page: PAGE, standing: {}, chainId: 100 });
     const signature = await signer.signMessage('hello');
     expect(verifyMessage('hello', signature)).toBe(testWallet.address);
     expect(signed('sign.message')).toMatchObject({
@@ -591,7 +603,7 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
       params: { primary_type: 'Permit', chain_id: '100', authorization: { standing: {} } },
     });
     // A send's pause rides with it.
-    await getSigner(0, { page: PAGE, standing: { paused: false } }).signTransaction({
+    await (await getSigner(0, { page: PAGE, standing: { paused: false } })).signTransaction({
       to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
       value: '0',
       data: '0x095ea7b3',
@@ -609,13 +621,13 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
 
   test('a rule the core refuses is a confirmation refused, with its reason; no page, no rule', async () => {
     approvals().setStanding(() => ({ covered: false, reason: 'custody' }));
-    const refused = await getSigner(0, { page: PAGE, standing: {} })
+    const refused = await (await getSigner(0, { page: PAGE, standing: {} }))
       .signMessage('hello')
       .catch((err) => err);
     expect(refused).toMatchObject({ code: 'SIGNING_NOT_CONFIRMED', reason: 'custody' });
     expect(refused.message).toBe('Signing was not confirmed: the agent holds this tab');
     // `{ standing }` without a page is never sent: a rule answers only a page.
-    await getSigner(0, { standing: {} }).signMessage('hello');
+    await (await getSigner(0, { standing: {} })).signMessage('hello');
     expect(signed('sign.message')).toMatchObject({ page: null, params: { account: 0 } });
     expect(signed('sign.message').params).not.toHaveProperty('authorization');
   });
@@ -634,7 +646,7 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
     const heard = [];
     for (const remember of [true, false]) {
       const confirmation = await mintPageToken('dapp-send', 0, send, page, { remember });
-      await getSigner(0, { confirmation, onRule: (rule) => heard.push(rule) }).signTransaction({
+      await (await getSigner(0, { confirmation, onRule: (rule) => heard.push(rule) })).signTransaction({
         ...send,
         nonce: 1,
         type: 0,
@@ -682,7 +694,7 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
         phone: true,
       });
       expect(confirmation.payload.tx).toMatchObject({ to: send.to, data: send.data });
-      const signer = getSigner(record.index, {
+      const signer = await getSigner(record.index, {
         confirmation,
         onRule: (rule) => heard.push(rule),
       });
@@ -731,37 +743,37 @@ describe('getSigner (a Ledger account)', () => {
     }
   });
 
-  test("a Ledger's signer is built without touching the core or the device", () => {
-    getSigner(2);
+  test("a Ledger's signer is built without touching the core or the device", async () => {
+    await getSigner(2);
     expect(mockCore.calls).toEqual([]);
   });
 
-  test('vault and ledger signers do not advertise the sendTransaction capability', () => {
-    expect(getSigner(2).sendTransaction).toBeUndefined();
+  test('vault and ledger signers do not advertise the sendTransaction capability', async () => {
+    expect((await getSigner(2)).sendTransaction).toBeUndefined();
     mockGetWalletRecord.mockReturnValue({ index: 0, name: 'Main Wallet', type: 'mnemonic' });
-    expect(getSigner(0).sendTransaction).toBeUndefined();
+    expect((await getSigner(0)).sendTransaction).toBeUndefined();
   });
 
-  test('a deleted hardware account fails loudly instead of falling through to the vault', () => {
+  test('a deleted hardware account fails loudly instead of falling through to the vault', async () => {
     // Deleting a Ledger leaves no record, so the type check can't fire.
     // A stale reference to its index (dApp permission, publisher identity)
     // must not reach the vault backend, which would derive and sign with a
     // phantom mnemonic key at that index.
     mockGetWalletRecord.mockReturnValue(null);
-    expect(() => getSigner(1000000)).toThrow('Device account no longer exists');
+    await expect(getSigner(1000000)).rejects.toThrow('Device account no longer exists');
     expect(mockCore.calls).toEqual([]);
   });
 });
 
 describe('getSigner (safe records)', () => {
-  test('throws: a Safe is an account, not a signer', () => {
+  test('throws: a Safe is an account, not a signer', async () => {
     mockGetWalletRecord.mockReturnValue({
       index: 5,
       name: 'Joint account',
       address: '0x41aD4887971f90BB3fE4d83eCa65177281283261',
       type: 'safe',
     });
-    expect(() => getSigner(5)).toThrow(/Safe account.*cannot sign directly/i);
+    await expect(getSigner(5)).rejects.toThrow(/Safe account.*cannot sign directly/i);
     expect(mockIdentity.exportPrivateKey).not.toHaveBeenCalled();
   });
 });
@@ -783,17 +795,18 @@ describe('getSigner (remote-backed dispatch)', () => {
   });
 
   test('routes to the remote backend built from the wallet record, never the vault', async () => {
-    const signer = getSigner(4);
+    const signer = await getSigner(4);
     await expect(signer.getAddress()).resolves.toBe(REMOTE_RECORD.address);
     expect(mockCreateRemoteBackend).toHaveBeenCalledWith(REMOTE_RECORD, {
       onAddressCheck: expect.any(Function),
     });
-    expect(mockIdentity.isUnlocked).not.toHaveBeenCalled();
+    // No key of the vault's is asked (the core's answer says only whether
+    // it is locked).
     expect(mockIdentity.exportPrivateKey).not.toHaveBeenCalled();
   });
 
-  test("keeps what the phone's answer showed on the record (#1078)", () => {
-    getSigner(4);
+  test("keeps what the phone's answer showed on the record (#1078)", async () => {
+    await getSigner(4);
     const [, { onAddressCheck }] = mockCreateRemoteBackend.mock.calls[0];
 
     onAddressCheck(true);
@@ -805,7 +818,7 @@ describe('getSigner (remote-backed dispatch)', () => {
   test("advertises the backend sendTransaction capability, and returns the core's reply", async () => {
     const reply = { hash: '0x' + 'ab'.repeat(32), outcome: 'unverified', job: 'j-1' };
     mockRemoteBackend.sendTransaction.mockResolvedValue(reply);
-    const signer = getSigner(4);
+    const signer = await getSigner(4);
     const tx = { to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C', chainId: 100 };
     await expect(signer.sendTransaction(tx)).resolves.toBe(reply);
     // Main's own send: no authorization, no page, and the send in the
@@ -828,7 +841,7 @@ describe('getSigner (remote-backed dispatch)', () => {
   });
 
   test("a send's quoted gas and fees go in the core's form, with no nonce: the phone picks its own", async () => {
-    const signer = getSigner(4);
+    const signer = await getSigner(4);
     const to = '0x209693Bc6afc0C5328bA36FaF03C514EF312287C';
     await signer.sendTransaction({
       to,
@@ -869,7 +882,7 @@ describe('getSigner (remote-backed dispatch)', () => {
   });
 
   test('factory-level normalization applies to remote backends too', async () => {
-    const signer = getSigner(4);
+    const signer = await getSigner(4);
     await signer.signMessage('0x48656c6c6f');
     // Main's own message: the backend makes the payload from the bytes.
     expect(mockRemoteBackend.signMessage).toHaveBeenCalledWith(Buffer.from('Hello', 'utf8'), {
@@ -910,7 +923,7 @@ describe('getSigner (remote-backed dispatch)', () => {
         handle,
         context: PAGE,
       });
-      await getSigner(4, { confirmation }).signMessage('hello');
+      await (await getSigner(4, { confirmation })).signMessage('hello');
       expect(mockRemoteBackend.signMessage).toHaveBeenCalledWith('hello', {
         authorization: { token: confirmation.token, handle },
         page: PAGE,
@@ -931,7 +944,7 @@ describe('getSigner (remote-backed dispatch)', () => {
         { handle, context: PAGE },
         { chainId: 100 }
       );
-      await getSigner(4, { confirmation }).signTypedData(TYPED, { expectedHash: HASH });
+      await (await getSigner(4, { confirmation })).signTypedData(TYPED, { expectedHash: HASH });
       const [, options] = mockRemoteBackend.signTypedData.mock.calls[0];
       expect(options).toEqual({
         expectedHash: HASH,
@@ -968,7 +981,7 @@ describe('getSigner (remote-backed dispatch)', () => {
       );
       expect(confirmation.payload).toMatchObject({ primary_type: 'Mail', chain_id: '1' });
       expect(confirmation.hash).toBe(ETH_SIG_UTIL_V4[1]);
-      await getSigner(4, { confirmation }).signTypedData(dapp, {
+      await (await getSigner(4, { confirmation })).signTypedData(dapp, {
         expectedHash: ETH_SIG_UTIL_V4[1],
       });
       const [hashed] = coreCalls('typed_data.hash');
@@ -989,14 +1002,14 @@ describe('getSigner (remote-backed dispatch)', () => {
     });
 
     test('without a bound primary_type the core refuses the unused Group, and the phone is never asked', async () => {
-      await expect(getSigner(4).signTypedData(testDappV4Text(1))).rejects.toThrow(
+      await expect((await getSigner(4)).signTypedData(testDappV4Text(1))).rejects.toThrow(
         /ambiguous primary types/
       );
       expect(mockRemoteBackend.signTypedData).not.toHaveBeenCalled();
     });
 
     test("a standing rule: `{ standing }` under the page, typed data viewed on the page's chain", async () => {
-      await getSigner(4, { page: PAGE, standing: {}, chainId: 100 }).signTypedData(TYPED, {
+      await (await getSigner(4, { page: PAGE, standing: {}, chainId: 100 })).signTypedData(TYPED, {
         expectedHash: HASH,
       });
       expect(mockRemoteBackend.signTypedData.mock.calls[0][1].job).toEqual({
@@ -1004,7 +1017,7 @@ describe('getSigner (remote-backed dispatch)', () => {
         page: PAGE,
         payload: { typed_data: toCoreTypedData(TYPED), primary_type: 'Permit', chain_id: '100' },
       });
-      await getSigner(4, { page: PAGE, standing: { paused: false } }).sendTransaction({
+      await (await getSigner(4, { page: PAGE, standing: { paused: false } })).sendTransaction({
         to: TO,
         chainId: 100,
       });
@@ -1015,8 +1028,8 @@ describe('getSigner (remote-backed dispatch)', () => {
       });
     });
 
-    test("a Safe owner's `{ safe }` is refused: no phone job opens with a Safe approval", () => {
-      expect(() => getSigner(4, { safe: { id: 'safe-approval-1', page: PAGE } })).toThrow(
+    test("a Safe owner's `{ safe }` is refused: no phone job opens with a Safe approval", async () => {
+      await expect(getSigner(4, { safe: { id: 'safe-approval-1', page: PAGE } })).rejects.toThrow(
         "A Safe's owners sign through the Safe's own steps"
       );
       expect(mockRemoteBackend.signTypedData).not.toHaveBeenCalled();
@@ -1024,7 +1037,7 @@ describe('getSigner (remote-backed dispatch)', () => {
 
     test("the caller's last check goes to the job as `beforeSign`, and the signer doesn't run it", async () => {
       const beforeSign = jest.fn(async () => {});
-      const signer = getSigner(4, { page: PAGE, standing: {}, chainId: 100, beforeSign });
+      const signer = await getSigner(4, { page: PAGE, standing: {}, chainId: 100, beforeSign });
       await signer.signMessage('hello');
       await signer.signTypedData(TYPED, { expectedHash: HASH });
       await signer.sendTransaction({ to: TO, chainId: 100 });
@@ -1033,7 +1046,7 @@ describe('getSigner (remote-backed dispatch)', () => {
       expect(mockRemoteBackend.sendTransaction.mock.calls[0][1].beforeSign).toBe(beforeSign);
       expect(beforeSign).not.toHaveBeenCalled();
       // None given, none in the job.
-      await getSigner(4, { page: PAGE, standing: {} }).signMessage('hello');
+      await (await getSigner(4, { page: PAGE, standing: {} })).signMessage('hello');
       expect(mockRemoteBackend.signMessage.mock.calls[1][1]).not.toHaveProperty('beforeSign');
     });
 
@@ -1047,7 +1060,7 @@ describe('getSigner (remote-backed dispatch)', () => {
           rule: { added: false, reason: 'not_exposed' },
         })
         .mockResolvedValueOnce({ hash: '0x' + 'ab'.repeat(32), outcome: 'unverified', job: 'j-2' });
-      const signer = getSigner(4, { page: PAGE, standing: {}, onRule: (rule) => heard.push(rule) });
+      const signer = await getSigner(4, { page: PAGE, standing: {}, onRule: (rule) => heard.push(rule) });
       await signer.sendTransaction({ to: TO, chainId: 100 });
       await signer.sendTransaction({ to: TO, chainId: 100 });
       expect(heard).toEqual([{ added: false, reason: 'not_exposed' }, null]);
@@ -1146,7 +1159,7 @@ describe("getSigner: main's own typed data on a device", () => {
           hashedFirst = coreCalls('typed_data.hash').length === 1;
           return '0xsig712';
         });
-        await expect(getSigner(record.index).signTypedData(typed)).resolves.toBe('0xsig712');
+        await expect((await getSigner(record.index)).signTypedData(typed)).resolves.toBe('0xsig712');
         expect(hashedFirst).toBe(true);
         const [[, hashed]] = coreCalls('typed_data.hash');
         expect(hashed).toEqual({
@@ -1181,7 +1194,7 @@ describe("getSigner: main's own typed data on a device", () => {
             Object.assign(new Error('invalid typed data'), { code: 'invalid_argument' })
           );
         await expect(
-          getSigner(record.index).signTypedData(PAYLOADS[primaryType]())
+          (await getSigner(record.index)).signTypedData(PAYLOADS[primaryType]())
         ).rejects.toThrow('invalid typed data');
         expect(backend.signTypedData).not.toHaveBeenCalled();
       }
@@ -1301,7 +1314,7 @@ describe("getSigner: the caller's last check, right before the signature", () =>
         await hashed.promise;
         return real(data, options);
       });
-      const signing = getSigner(record.index, authorized()).signTypedData(TYPED, {
+      const signing = (await getSigner(record.index, authorized())).signTypedData(TYPED, {
         expectedHash: HASH,
       });
       await tick();
@@ -1315,14 +1328,14 @@ describe("getSigner: the caller's last check, right before the signature", () =>
     test("typed data: a check that refuses after the hash: the device is never asked, the refusal is the caller's", async () => {
       refusal = Object.assign(new Error('rule gone'), { code: 'STANDING_WITHDRAWN' });
       await expect(
-        getSigner(record.index, authorized()).signTypedData(TYPED, { expectedHash: HASH })
+        (await getSigner(record.index, authorized())).signTypedData(TYPED, { expectedHash: HASH })
       ).rejects.toBe(refusal);
       expect(backend.signTypedData).not.toHaveBeenCalled();
     });
 
     test('typed data that changed after its confirmation fails before the check', async () => {
       await expect(
-        getSigner(record.index, authorized()).signTypedData(TYPED, {
+        (await getSigner(record.index, authorized())).signTypedData(TYPED, {
           expectedHash: '0x' + '00'.repeat(32),
         })
       ).rejects.toThrow('The typed data changed after it was confirmed');
@@ -1331,7 +1344,7 @@ describe("getSigner: the caller's last check, right before the signature", () =>
     });
 
     test("a message, a transaction and a phone's send: the check right before the device, and its refusal stops it", async () => {
-      const signer = getSigner(record.index, authorized());
+      const signer = await getSigner(record.index, authorized());
       // A phone signs no raw transaction: refused before any check.
       const signTransaction = () =>
         device === 'phone'
@@ -1417,7 +1430,7 @@ describe("getSigner: the caller's last check, right before the signature", () =>
           order.push(['check', coreCalls('keys.addresses').length, coreCalls(method).length]);
         });
         const minted = await mint(kind, 0, payload, options);
-        await sign(getSigner(0, { confirmation: { ...minted, page: AGENT }, beforeSign }), minted);
+        await sign(await getSigner(0, { confirmation: { ...minted, page: AGENT }, beforeSign }), minted);
         // The address resolved, the core not yet asked, when the check ran.
         expect(order).toEqual([['check', 1, 0]]);
         expect(coreCalls(method)).toHaveLength(1);
@@ -1426,7 +1439,7 @@ describe("getSigner: the caller's last check, right before the signature", () =>
         const again = await mint(kind, 0, payload, options);
         await expect(
           sign(
-            getSigner(0, {
+            await getSigner(0, {
               confirmation: { ...again, page: AGENT },
               beforeSign: async () => {
                 throw refusal;
@@ -1463,20 +1476,20 @@ describe("getSigner: the caller's last check, right before the signature", () =>
         });
       }
       const typed = await mint('sign-typed-data', record.index, TYPED, { chainId: 100 });
-      await getSigner(record.index, {
+      await (await getSigner(record.index, {
         confirmation: { ...typed, page: AGENT },
         beforeSign,
-      }).signTypedData(TYPED, { expectedHash: typed.hash });
+      })).signTypedData(TYPED, { expectedHash: typed.hash });
       const message = await mint('sign-message', record.index, 'hello');
-      await getSigner(record.index, {
+      await (await getSigner(record.index, {
         confirmation: { ...message, page: AGENT },
         beforeSign,
-      }).signMessage('hello');
+      })).signMessage('hello');
       const send = await mint('dapp-send', record.index, SEND, { phone: true });
-      await getSigner(record.index, {
+      await (await getSigner(record.index, {
         confirmation: { ...send, page: AGENT },
         beforeSign,
-      }).sendTransaction(TX);
+      })).sendTransaction(TX);
       expect(order).toEqual([
         ['check', 0],
         ['signTypedData'],
@@ -1502,10 +1515,10 @@ describe("getSigner: the caller's last check, right before the signature", () =>
       order.length = 0;
       const refusedSend = await mint('dapp-send', record.index, SEND, { phone: true });
       await expect(
-        getSigner(record.index, {
+        (await getSigner(record.index, {
           confirmation: { ...refusedSend, page: AGENT },
           beforeSign,
-        }).sendTransaction(TX)
+        })).sendTransaction(TX)
       ).rejects.toBe(refusal);
       expect(order).toEqual([['check', 0]]);
       expect(count('approval.spend')).toBe(0);
@@ -1523,7 +1536,7 @@ describe("getSigner: the caller's last check, right before the signature", () =>
       ]);
       if (refusal) throw refusal;
     });
-    const signer = getSigner(0, { beforeSign });
+    const signer = await getSigner(0, { beforeSign });
     const signature = await signer.signTypedData(TYPED);
     expect(verifyTypedData(TYPED.domain, TYPED.types, TYPED.message, signature)).toBe(
       testWallet.address
@@ -1551,7 +1564,7 @@ describe("getSigner: the caller's last check, right before the signature", () =>
         coreCalls('sign.typed_data').length,
       ]);
     });
-    await getSigner(0, { page: PAGE, standing: {}, chainId: 100, beforeSign }).signTypedData(
+    await (await getSigner(0, { page: PAGE, standing: {}, chainId: 100, beforeSign })).signTypedData(
       TYPED,
       { expectedHash: HASH }
     );
@@ -1560,13 +1573,13 @@ describe("getSigner: the caller's last check, right before the signature", () =>
     // A refusal there: the core is never asked to sign.
     const refusal = new Error('custody');
     await expect(
-      getSigner(0, {
+      (await getSigner(0, {
         page: PAGE,
         standing: { paused: false },
         beforeSign: async () => {
           throw refusal;
         },
-      }).signTransaction({
+      })).signTransaction({
         ...TX,
         from: testWallet.address,
       })
@@ -1586,7 +1599,7 @@ describe('personal_sign input validation (every backend)', () => {
 
   test.each(INVALID)('the vault backend refuses %s before the core is asked', async (_label, message) => {
     mockGetWalletRecord.mockReturnValue({ index: 0, type: 'mnemonic' });
-    await expect(getSigner(0).signMessage(message)).rejects.toMatchObject({
+    await expect((await getSigner(0)).signMessage(message)).rejects.toMatchObject({
       code: -32602,
       message: expect.stringMatching(/Empty messages cannot be signed|Invalid hex message/),
     });
@@ -1597,8 +1610,8 @@ describe('personal_sign input validation (every backend)', () => {
     'the remote backend refuses %s before the phone call',
     async (_label, message) => {
       mockRemoteBackend.signMessage.mockReset();
-      mockGetWalletRecord.mockReturnValue({ index: 4, type: 'remote' });
-      await expect(getSigner(4).signMessage(message)).rejects.toThrow(
+      mockGetWalletRecord.mockReturnValue({ index: 4, type: 'remote', address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' });
+      await expect((await getSigner(4)).signMessage(message)).rejects.toThrow(
         /Empty messages cannot be signed|Invalid hex message/
       );
       expect(mockRemoteBackend.signMessage).not.toHaveBeenCalled();
@@ -1606,7 +1619,54 @@ describe('personal_sign input validation (every backend)', () => {
   );
 
   test('valid hex and plain text still reach the backend unchanged', async () => {
-    await expect(getSigner(0).signMessage('0xdeadbeef')).resolves.toMatch(/^0x/);
-    await expect(getSigner(0).signMessage('hello freedom')).resolves.toMatch(/^0x/);
+    await expect((await getSigner(0)).signMessage('0xdeadbeef')).resolves.toMatch(/^0x/);
+    await expect((await getSigner(0)).signMessage('hello freedom')).resolves.toMatch(/^0x/);
+  });
+});
+
+// freedom-browser #1566, option B: the signer is the core's answer for the
+// index, never main's reading of vault-meta.json. Each answer that isn't an
+// account the core signs as refuses before a backend is built, so nothing
+// reaches a key, a device or a phone.
+describe('getSigner: the account the core answers', () => {
+  const { metaOf, SET_ASIDE } = require('../../../test/helpers/accounts-resolve-core');
+  const PHONE = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+  const LEDGER = '0x209693Bc6afc0C5328bA36FaF03C514EF312287C';
+
+  beforeEach(() => {
+    mockCreateRemoteBackend.mockClear();
+    mockCore.calls.length = 0;
+  });
+
+  test.each([
+    ['two records at the index', () => (mockAccounts.meta = metaOf([{ index: 3, name: 'One' }, { index: 3, name: 'Phone', type: 'remote', address: PHONE }])), { code: 'ACCOUNT_AMBIGUOUS' }],
+    ['a device account gone', () => (mockAccounts.meta = metaOf([{ index: 0, name: 'Main Wallet' }])), { code: 'ACCOUNT_ABSENT' }, 1000003],
+    ['a path the vault refuses', () => (mockAccounts.meta = metaOf([{ index: 3, path: 'm/44/60' }])), { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/derivation path/) }],
+    ['a Ledger record no Ledger signs with', () => (mockAccounts.meta = metaOf([{ index: 3, type: 'ledger', address: LEDGER, path: 'nope' }])), { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/Ledger/) }],
+    ['a phone record with no address', () => (mockAccounts.meta = metaOf([{ index: 3, type: 'remote', address: [PHONE] }])), { code: 'ACCOUNT_REFUSED' }],
+    ['a type the core does not know', () => (mockAccounts.meta = metaOf([{ index: 3, type: 'hsm', address: PHONE }])), { code: 'ACCOUNT_REFUSED' }],
+    ["accounts the core can't read", () => (mockAccounts.fail = 'storage'), { code: 'ACCOUNTS_UNAVAILABLE' }],
+    ['a file the core set aside', () => (mockAccounts.meta = SET_ASIDE), { code: 'ACCOUNTS_UNAVAILABLE' }],
+    ['the metadata not handed over yet', () => (mockAccounts.fail = 'not_moved'), { code: 'not_moved' }],
+  ])('%s: refused, no backend built', async (_label, arrange, refusal, index = 3) => {
+    arrange();
+    await expect(getSigner(index)).rejects.toMatchObject(refusal);
+    expect(mockCreateRemoteBackend).not.toHaveBeenCalled();
+    expect(mockIdentity.exportPrivateKey).not.toHaveBeenCalled();
+    expect(mockCore.calls.filter(([method]) => method.startsWith('sign.') || method === 'keys.addresses')).toEqual([]);
+  });
+
+  test("a vault account the lock alone stops goes on; the core's refusal comes with the signature", async () => {
+    mockAccounts.meta = metaOf([{ index: 3, name: 'Spare' }]);
+    mockIdentity.isUnlocked.mockReturnValue(false);
+    const signer = await getSigner(3);
+    await expect(signer.signMessage('hi')).rejects.toThrow(/locked/i);
+  });
+
+  test("a phone's backend gets the address its record holds as the core reads it", async () => {
+    mockAccounts.meta = metaOf([{ index: 3, name: 'Phone', type: 'remote', address: PHONE.slice(2).toLowerCase() }]);
+    mockGetWalletRecord.mockReturnValue({ index: 3, name: 'Phone', type: 'remote', address: PHONE.slice(2).toLowerCase() });
+    await getSigner(3);
+    expect(mockCreateRemoteBackend).toHaveBeenCalledWith(expect.objectContaining({ index: 3, type: 'remote', address: PHONE }), expect.anything());
   });
 });

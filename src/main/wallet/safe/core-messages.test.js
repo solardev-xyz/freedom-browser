@@ -49,6 +49,13 @@ jest.mock('../../identity-manager', () => ({
   getDerivedWallets: async () => Object.values(mockRecords),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// The wallet's accounts, as the identity core answers `accounts.resolve`
+// over these records (freedom-browser #1566): a board's owners are checked
+// against them.
+jest.mock('../account-resolve', () => {
+  const core = require('../../../../test/helpers/accounts-resolve-core');
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+});
 const coreMessages = require('./core-messages');
 const { getSession, discardSession } = coreMessages;
 // The calls as the chrome's IPC and page-devices.js make them.
@@ -703,8 +710,8 @@ describe("a page's request through page-devices.js", () => {
   test("the approvals document's board: main runs it over the core's session; no token or ID in its views", async () => {
     await setup({ unlocked: false });
     let id = null;
+    // Its accounts: the core's answer over mockRecords (the default).
     const boards = createSafeBoards({
-      getDerivedWallets: async () => WALLETS,
       sends: {},
       messages: {
         state: (safeIndex, token) => messages.getSafeMessageState(safeIndex, token),

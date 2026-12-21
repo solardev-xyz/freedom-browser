@@ -1,0 +1,2 @@
+- Freedom asks the identity core which account signs, sends, pays, signs in, replaces a payment or is removed, instead of reading the account list itself ([#1566](https://github.com/solardev-xyz/freedom-browser/pull/1566))
+  - A damaged account list, or two accounts with the same number, now stops the action and says why, rather than picking an account the core wouldn't sign as

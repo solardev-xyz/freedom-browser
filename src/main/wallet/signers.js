@@ -26,7 +26,6 @@ const { Transaction, getAddress, verifyMessage, recoverAddress } = require('ethe
 const { withVaultAccount, isValidWalletIndex } = require('./vault-access');
 const {
   getWalletRecord,
-  isHardwareWalletIndex,
   recordLedgerAddressCheck,
   recordRemoteAddressCheck,
   WALLET_TYPES,
@@ -500,37 +499,36 @@ function keepAddressCheck(record, walletIndex, matched) {
   }
 }
 
-function getSigner(walletIndex, authorized = {}) {
+async function getSigner(walletIndex, authorized = {}) {
   if (!isValidWalletIndex(walletIndex)) {
     throw new Error('Invalid wallet index');
   }
 
-  // Unknown mnemonic-range indexes fall through to the vault backend,
-  // which fails with its own vault-derivation errors — the
-  // pre-hardware-wallet behaviour. An unknown index in the *hardware*
-  // range is different: it is a stale reference to a device account that
-  // was deleted (dApp permission, publisher identity, an index replayed
-  // by a dApp), and the vault backend would happily derive a mnemonic key
-  // there. Fail loudly instead.
-  const record = getWalletRecord(walletIndex);
-  if (!record && isHardwareWalletIndex(walletIndex)) {
-    // "Device", not "hardware wallet": remote (phone) accounts share the
-    // same index range as Ledger accounts, so a deleted phone account
-    // lands here too.
-    throw new Error('Device account no longer exists; reconnect the device');
-  }
-  if (record && record.type === WALLET_TYPES.SAFE) {
-    // A Safe is a smart-contract account whose owners are other wallet
-    // records — it has no key of its own. Its steps are the core's
-    // (./safe/core-sends.js), which its owners and executor sign.
-    throw new Error('Safe accounts cannot sign directly — execute through the Safe flow');
-  }
+  // The account the core signs as at this index (`accounts.resolve`,
+  // freedom-browser #1566, option B): main reads no metadata to decide.
+  // Two records at the index, a device account gone, a Safe, or any other
+  // record signing would refuse is refused here, before a backend is
+  // chosen; a vault account the lock alone stops goes on, so the flow
+  // offers the unlock when the core asks for it.
   // A Safe's owners sign only through the core's own Safe steps
   // (`safe.sign_owner`, `safe.message_sign`; design 0016): no signer here
-  // takes a Safe approval, so none signs a SafeTx or SafeMessage as one.
+  // takes a Safe approval, so none signs a SafeTx or SafeMessage as one,
+  // whatever the account.
   if (authorized?.safe !== undefined) {
     throw new Error("A Safe's owners sign through the Safe's own steps");
   }
+  const resolve = require('./account-resolve');
+  const { account } = await resolve.resolveIndex(walletIndex);
+  const refused = resolve.signingRefusal(account);
+  if (refused) throw refused;
+  const type = resolve.typeOf(account);
+  // A device's own details (a Ledger's path, a phone's check) as the list
+  // shows them, its address the core's: the core checks both again as it
+  // signs (`ledger_record`, `address`).
+  const record =
+    type === WALLET_TYPES.LEDGER || type === WALLET_TYPES.REMOTE
+      ? { ...(getWalletRecord(walletIndex) || {}), index: walletIndex, type, address: account.recorded_address ?? account.address }
+      : null;
   let backend;
   // The core signs, and checks and spends the authorization as it does: a
   // vault account's signature, and a Ledger's (design 0016), whose last
@@ -540,10 +538,10 @@ function getSigner(walletIndex, authorized = {}) {
   // as it opens the job, as `sign.*` would, and runs nothing here first.
   let coreSigned = false;
   let phoneJob = false;
-  if (record && record.type === WALLET_TYPES.LEDGER) {
+  if (type === WALLET_TYPES.LEDGER) {
     backend = createCoreLedgerBackend(walletIndex, record, authorized || {});
     coreSigned = true;
-  } else if (record && record.type === WALLET_TYPES.REMOTE) {
+  } else if (type === WALLET_TYPES.REMOTE) {
     backend = createRemoteBackend(record, {
       // What the phone's answer showed about the record (#1078): kept on
       // it, so a record added before the phone check gets checked.

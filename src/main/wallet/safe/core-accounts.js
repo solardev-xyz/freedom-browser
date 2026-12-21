@@ -387,7 +387,7 @@ async function activateHeld(index, record, { sender = null, speedUp = false } = 
 async function speedUpHeld(record, { token, account, tx }, held) {
   const { getSigner } = require('../signers');
   const { replaceWithAndRecord } = require('../tx-recorder');
-  const executor = getSigner(account, { confirmation: { token, kind: SEND_KIND } });
+  const executor = await getSigner(account, { confirmation: { token, kind: SEND_KIND } });
   return replaceWithAndRecord(held.intentId, sendParamsOf(tx), executor);
 }
 
@@ -414,7 +414,7 @@ function historyOf(record, executor) {
 async function sendDeployment(record, { token, account, tx }, intentKey) {
   const { getSigner } = require('../signers');
   const { signAndRecord } = require('../tx-recorder');
-  const executor = getSigner(account, { confirmation: { token, kind: SEND_KIND } });
+  const executor = await getSigner(account, { confirmation: { token, kind: SEND_KIND } });
   const from = await executor.getAddress();
   // A new deployment, at the fee the user approved: a held one that another
   // window's activation committed meanwhile is refused under the key's lock

@@ -16,17 +16,38 @@ jest.mock('./tx-recorder', () => ({
   signAndRecord: jest.fn(),
   KINDS: { WALLET_SEND: 'wallet-send', DAPP_SEND: 'dapp-send' },
 }));
+// The wallet's accounts: the main vault account 0; Safe 7, whose address a
+// safe-send token binds; Ledger 11, whose send's device step the send
+// screen can cancel; and a phone (1000001), which picks its own fee.
+const mockRecords = {
+  0: { index: 0, name: 'Main', address: '0x' + 'aa'.repeat(20), type: 'mnemonic' },
+  7: { index: 7, type: 'safe', address: '0x' + '77'.repeat(20) },
+  11: { index: 11, type: 'ledger', address: '0x' + '11'.repeat(20), path: "44'/60'/0'/0/0" },
+  1000001: { index: 1000001, name: 'My phone', type: 'remote', address: '0x' + '44'.repeat(20) },
+};
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: jest.fn(() => 0),
-  // Safe 7, whose address a safe-send token binds.
-  getWalletRecord: (index) => {
-    if (index === 7) return { index, type: 'safe', address: '0x' + '77'.repeat(20) };
-    // Ledger 11, whose send's device step the send screen can cancel.
-    if (index === 11) return { index, type: 'ledger', address: '0x' + '11'.repeat(20) };
-    return null;
-  },
+  getWalletRecord: (index) => mockRecords[index] ?? null,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// Which account signs is the identity core's answer (`accounts.resolve`,
+// freedom-browser #1566, option B), faked over these records
+// (test/helpers/accounts-resolve-core.js), or over a file a test gives the
+// core instead (`meta`), or failing as a test says (`fail`). `asked`: each
+// question, in order.
+const mockAccounts = { meta: undefined, fail: null, asked: [] };
+jest.mock('./account-resolve', () => {
+  const core = require('../../../test/helpers/accounts-resolve-core');
+  const actual = jest.requireActual('./account-resolve');
+  return {
+    ...actual,
+    ...actual.createAccountResolve((query, caller) => {
+      mockAccounts.asked.push(query);
+      const meta = mockAccounts.meta !== undefined ? mockAccounts.meta : core.metaOf(Object.values(mockRecords));
+      return core.fakeAccountsCore(() => meta, { fail: mockAccounts.fail })(query, caller);
+    }),
+  };
+});
 jest.mock('./rpc-manager', () => ({ retiredApiKeys: () => [] }));
 // No stored key; a redactor that can't list them fails closed (rpc-errors.js).
 jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
@@ -192,9 +213,12 @@ describe('signing handlers require a main-side confirmation', () => {
     ipcMain.handle.mockClear();
     registerWalletIpc();
     handlers = Object.fromEntries(ipcMain.handle.mock.calls.map(([channel, fn]) => [channel, fn]));
+    mockAccounts.meta = undefined;
+    mockAccounts.fail = null;
+    mockAccounts.asked = [];
     // The account's signer presents its confirmation to the (simulated)
     // core as it signs, which spends it there (design 0012, APB-1).
-    getSigner.mockReset().mockImplementation((index, authorized = {}) => ({
+    getSigner.mockReset().mockImplementation(async (index, authorized = {}) => ({
       signTransaction: async (tx) => {
         try {
           mockApprovals.authorize(
@@ -308,7 +332,7 @@ describe('signing handlers require a main-side confirmation', () => {
       const confirmation = await mint('wallet-send', 9, TX);
       const result = await handlers['wallet:send-transaction']({}, TX, {}, { confirmation });
       expect(result).toMatchObject({ success: true });
-      expect(getSigner).toHaveBeenCalledWith(4);
+      expect(getSigner.mock.calls.map(([index]) => index)).toEqual([4]);
     });
 
     test('a wallet send has no auto-approve, whatever rule the site holds in the core', async () => {
@@ -430,11 +454,11 @@ describe('signing handlers require a main-side confirmation', () => {
       await mint('safe-send', 7, { tx: { to: TX.to, value: '0', data: '0x' }, chainId: 100 });
       // A phone picks and pays its own fee: main signs nothing, and the
       // panel checks no fee for it.
-      getSigner.mockReturnValue({ sendTransaction: jest.fn() });
+      getActiveWalletIndex.mockReturnValue(1000001);
       await mint('wallet-send', null, TX);
       expect(mockWalletApprovals.confirm.mock.calls.map(([request]) => request.feeChecked)).toEqual([false]);
       // An account main signs for: the panel checks the fee.
-      getSigner.mockReset().mockReturnValue({ signTransaction: jest.fn() });
+      getActiveWalletIndex.mockReturnValue(0);
       await mint('wallet-send', null, TX);
       expect(mockWalletApprovals.confirm.mock.calls.map(([request]) => request.feeChecked)).toEqual([false, true]);
       expect(feeCheck.checkAtApproval).not.toHaveBeenCalled();
@@ -460,11 +484,9 @@ describe('signing handlers require a main-side confirmation', () => {
           return prompts.length === 1 ? { approve: true, choices: {} } : { approve: false };
         },
         chromeWindowOf: () => 1,
-        getDerivedWallets: async () => [{ index: 0, name: 'Main', address: '0x' + 'aa'.repeat(20), type: 'mnemonic' }],
         checkFees: (tx) => feeCheck.checkFees(tx),
         checkAtApproval: (tx, options) => feeCheck.checkAtApproval(tx, options),
       });
-      getSigner.mockReset().mockReturnValue({ signTransaction: jest.fn() });
       const tokensBefore = outstanding();
       const answer = await handlers['wallet:confirm-signing']({ sender: { id: 501 } }, 'wallet-send', null, TX, {
         feeAcknowledged: true,
@@ -493,8 +515,10 @@ describe('signing handlers require a main-side confirmation', () => {
         });
       }
       expect(signAndRecord).not.toHaveBeenCalled();
-      // A phone picks its own fee.
-      getSigner.mockReturnValue({ sendTransaction: jest.fn() });
+      // A phone picks its own fee: the core's account is a phone's, and
+      // its signer sends itself.
+      getActiveWalletIndex.mockReturnValue(1000001);
+      getSigner.mockResolvedValue({ sendTransaction: jest.fn() });
       const phone = await handlers['wallet:send-transaction'](
         {}, noFee, {}, { confirmation: await mint('wallet-send', null, noFee) });
       expect(phone).toMatchObject({ success: true });
@@ -879,6 +903,196 @@ describe('signing handlers require a main-side confirmation', () => {
       });
       expect(asked).toEqual([]);
       expect(outstanding()).toBe(0);
+    });
+  });
+
+  // freedom-browser #1566, option B: the account a wallet send, a manual
+  // x402 payment, a sign-in or an intent replacement signs with is the
+  // identity core's answer (`accounts.resolve`, wallet/account-resolve.js),
+  // asked before the panel asks anything. What signing would refuse, or
+  // accounts the core can't read now, ask nothing and mint nothing (the
+  // earlier branch read main's own snapshot of vault-meta.json for this).
+  // A vault account the lock alone stops goes on: its signature offers the
+  // unlock.
+  describe("wallet:confirm-signing's account is the core's answer (#1566, option B)", () => {
+    const { SET_ASIDE, metaOf } = require('../../../test/helpers/accounts-resolve-core');
+    const walletApprovals = require('../approvals/wallet-approvals');
+    const intercept = require('../siwe-auth/intercept');
+    const NOT_CONFIRMED = 'SIGNING_NOT_CONFIRMED';
+    const SENDER = '0x' + '33'.repeat(20);
+    const vault = (index, fields = {}) => ({ index, name: `Account ${index}`, address: SENDER, type: 'mnemonic', ...fields });
+    const SIGN_IN = { id: 'sign-in-1' };
+    const SIGN_IN_REQUEST = { message: 'app.example wants you to sign in with your Ethereum account', site: 'app.example', webContentsId: 12 };
+    let signInAsked;
+
+    // Each kind, for account `index`: a send and an x402 payment sign with
+    // the active account, a sign-in with the card's.
+    const KINDS = {
+      'wallet-send': (index) => {
+        getActiveWalletIndex.mockReturnValue(index);
+        return handlers['wallet:confirm-signing']({}, 'wallet-send', null, TX);
+      },
+      'x402-payment': (index) => {
+        getActiveWalletIndex.mockReturnValue(index);
+        return handlers['wallet:confirm-signing'](AUTO, 'x402-payment', null, X402_PAYMENT);
+      },
+      'sign-in': (index) => handlers['wallet:confirm-signing'](AUTO, 'sign-in', index, SIGN_IN),
+    };
+    const issued = () => mockApprovals.calls.filter((call) => call.method === 'approval.issue');
+
+    beforeEach(() => {
+      guest(42, 'https://api.example/article');
+      // The sign-in card's request, once main reads it: only after the
+      // core answered for its account.
+      signInAsked = jest.spyOn(intercept, 'signInApprovalRequest').mockReturnValue(SIGN_IN_REQUEST);
+    });
+
+    // The core's answers signing would refuse, and the ones it can't give
+    // now, at account `index`, and what the refusal says.
+    const UNREADABLE = "Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again.";
+    test.each([
+      [
+        'two records at the index',
+        3,
+        { meta: metaOf([vault(3), vault(3, { address: '0x' + '34'.repeat(20) })]) },
+        /Two accounts in your wallet have this account's number/,
+      ],
+      ['a device account gone', 1000002, { meta: metaOf([vault(0)]) }, /Device account no longer exists/],
+      ['a Safe', 3, { meta: metaOf([{ index: 3, type: 'safe', address: SENDER }]) }, /Safe accounts cannot sign directly/],
+      ['a path the vault refuses', 3, { meta: metaOf([vault(3, { path: "m/44'/60'/0'/0/x" })]) }, /derivation path can't be used to sign/],
+      ["accounts the core can't read (storage)", 3, { fail: 'storage' }, UNREADABLE],
+      ['accounts the core set aside', 3, { meta: SET_ASIDE }, UNREADABLE],
+    ])('%s: refused for each kind, nothing asked or minted', async (_case, index, core, reason) => {
+      Object.assign(mockAccounts, core);
+      for (const [kind, confirm] of Object.entries(KINDS)) {
+        mockAccounts.asked = [];
+        const result = await confirm(index);
+        expect({ kind, result }).toEqual({ kind, result: { success: false, error: expect.anything(), code: NOT_CONFIRMED } });
+        expect(result.error).toMatch(reason);
+        expect(result.error).toMatch(/nothing was asked/i);
+        // The core was asked for the account, by its index, and nothing else.
+        expect(mockAccounts.asked).toEqual([{ index }]);
+      }
+      expect(mockWalletApprovals.confirm).not.toHaveBeenCalled();
+      expect(issued()).toEqual([]);
+      expect(outstanding()).toBe(0);
+      // A sign-in's card isn't even read.
+      expect(signInAsked).not.toHaveBeenCalled();
+    });
+
+    test('a vault account the lock alone stops goes on to the panel, and its token binds that account', async () => {
+      mockAccounts.meta = metaOf([vault(3)]);
+      for (const [kind, confirm] of Object.entries(KINDS)) {
+        expect(await confirm(3)).toMatchObject({ success: true, token: expect.any(String) });
+        expect(mockWalletApprovals.confirm.mock.calls.at(-1)[0]).toMatchObject({ kind, index: 3 });
+        expect(issued().at(-1).params).toMatchObject({ kind, account: 3 });
+      }
+      expect(signInAsked).toHaveBeenCalledWith(CHROME, SIGN_IN, 3);
+    });
+
+    // A phone's send has no fee check (the phone picks its fee), and a
+    // Ledger's send can be cancelled from the send screen: both from the
+    // core's `kind`, whatever main's own list says (here nothing at 3, and
+    // a Ledger at 11).
+    test("a send's `phone` and `cancellable` come from the core's kind", async () => {
+      const send = async (index, record) => {
+        mockAccounts.meta = metaOf([record]);
+        const result = await KINDS['wallet-send'](index);
+        expect(result).toMatchObject({ success: true });
+        const [request] = mockWalletApprovals.confirm.mock.calls.at(-1);
+        return { cancellable: result.cancellable ?? false, feeChecked: request.feeChecked, phone: issued().at(-1).params.phone ?? false };
+      };
+      expect(await send(3, { index: 3, type: 'remote', address: SENDER })).toEqual({ cancellable: false, feeChecked: false, phone: true });
+      expect(await send(3, { index: 3, type: 'ledger', address: SENDER, path: "44'/60'/0'/0/0" })).toEqual({
+        cancellable: true,
+        feeChecked: true,
+        phone: false,
+      });
+      expect(await send(3, vault(3))).toEqual({ cancellable: false, feeChecked: true, phone: false });
+      expect(await send(11, vault(11))).toEqual({ cancellable: false, feeChecked: true, phone: false });
+    });
+
+    describe('an intent replacement', () => {
+      const REPLACE = {
+        intentId: 'intent-1',
+        chainId: 100,
+        sender: SENDER,
+        nonce: 4,
+        to: TX.to,
+        value: '0',
+        data: '0x',
+        gasLimit: '21000',
+        gasPrice: '2000000000',
+      };
+      // The journal's entry for the payment: its sender, and the index it
+      // recorded as sending it.
+      const held = (walletIndex) => ({ intentId: 'intent-1', state: 'held', chainId: 100, sender: SENDER, nonce: 4, context: { walletIndex } });
+      const replace = () => handlers['wallet:confirm-signing']({}, 'intent-replace', null, REPLACE);
+
+      test("one whose journal entry can't be read keeps the journal's error: the core isn't asked, nothing minted", async () => {
+        jest.spyOn(walletApprovals, 'readHeldIntent').mockRejectedValue(new Error('the journal is not ready'));
+        expect(await replace()).toEqual({
+          success: false,
+          error: "Freedom couldn't read this payment's record, so nothing was asked. Try again.",
+        });
+        expect(mockAccounts.asked).toEqual([]);
+        expect(mockWalletApprovals.confirm).not.toHaveBeenCalled();
+        expect(issued()).toEqual([]);
+      });
+
+      test('one with no account in the wallet is refused, nothing asked or minted', async () => {
+        jest.spyOn(walletApprovals, 'readHeldIntent').mockResolvedValue(held(3));
+        // Nobody holds the sender (its device account gone), or only a
+        // Safe, which has no key.
+        for (const meta of [metaOf([vault(0, { address: '0x' + 'aa'.repeat(20) })]), metaOf([{ index: 3, type: 'safe', address: SENDER }])]) {
+          mockAccounts.meta = meta;
+          mockAccounts.asked = [];
+          expect(await replace()).toEqual({
+            success: false,
+            error: "This payment's account isn't in your wallet: add it again to replace the payment.",
+            code: NOT_CONFIRMED,
+          });
+          expect(mockAccounts.asked).toEqual([{ address: SENDER, prefer_index: 3 }]);
+        }
+        expect(mockWalletApprovals.confirm).not.toHaveBeenCalled();
+        expect(issued()).toEqual([]);
+      });
+
+      test("the core is asked by the payment's sender, its recorded index preferred, and the token binds that account", async () => {
+        // Two accounts hold the sender: the recorded index decides.
+        mockAccounts.meta = metaOf([vault(3), vault(8)]);
+        for (const recorded of [3, 8]) {
+          jest.spyOn(walletApprovals, 'readHeldIntent').mockResolvedValue(held(recorded));
+          mockAccounts.asked = [];
+          expect(await replace()).toMatchObject({ success: true, token: expect.any(String) });
+          // By the sender first, then the account it names, as signing reads it.
+          expect(mockAccounts.asked).toEqual([{ address: SENDER, prefer_index: recorded }, { index: recorded }]);
+          expect(mockWalletApprovals.confirm.mock.calls.at(-1)[0]).toMatchObject({ kind: 'intent-replace', index: recorded });
+          expect(issued().at(-1).params).toMatchObject({ kind: 'intent-replace', account: recorded });
+        }
+      });
+
+      // As for the other kinds: refused as not confirmed, saying why and
+      // that nothing was asked.
+      test.each([
+        [
+          'two records at the index',
+          { meta: metaOf([vault(3), vault(3, { address: '0x' + '34'.repeat(20) })]) },
+          /More than one account in your wallet has this address/,
+        ],
+        ['a path the vault refuses', { meta: metaOf([vault(3, { path: "m/44'/60'/0'/0/x" })]) }, /derivation path can't be used to sign/],
+        ["accounts the core can't read (storage)", { fail: 'storage' }, /couldn't read the wallet's accounts right now/],
+        ['accounts the core set aside', { meta: SET_ASIDE }, /couldn't read the wallet's accounts right now/],
+      ])('%s: refused, nothing asked or minted', async (_case, core, reason) => {
+        jest.spyOn(walletApprovals, 'readHeldIntent').mockResolvedValue(held(3));
+        Object.assign(mockAccounts, core);
+        const result = await replace();
+        expect(result).toEqual({ success: false, error: expect.stringMatching(reason), code: NOT_CONFIRMED });
+        expect(result.error).toMatch(/nothing was asked/i);
+        expect(mockAccounts.asked).toEqual([{ address: SENDER, prefer_index: 3 }]);
+        expect(mockWalletApprovals.confirm).not.toHaveBeenCalled();
+        expect(issued()).toEqual([]);
+      });
     });
   });
 

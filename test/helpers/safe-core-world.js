@@ -11,7 +11,9 @@
  * what isn't main's to run here: Electron, the core process (`world`'s
  * client and relay), identity-manager.js's reads of the wallet list (from
  * the vault-meta.json the core reads and writes, as the app reads it
- * through `accounts.*`), the vault's auto-lock timer, a phone account's
+ * through `accounts.*`; which account signs is the world's core's own
+ * `accounts.resolve` answer over that file, freedom-browser #1566), the
+ * vault's auto-lock timer, a phone account's
  * own backend (a Safe's phone owner goes through main's bridge to
  * phonePanel instead), core/chain.js
  * (`world.driver`), and the approvals document's wallet prompts
@@ -136,9 +138,6 @@ function mockSafeCoreModules(world) {
       findWalletRecordByAddress: (address) =>
         readWallets(world).find((wallet) => wallet.address.toLowerCase() === String(address).toLowerCase()) ?? null,
       getLedgerRecordsToCheck: () => readWallets(world).filter((wallet) => wallet.type === WALLET_TYPES.LEDGER),
-      isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= HARDWARE_INDEX_BASE,
-      hasVaultKey: (index, record) =>
-        (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= HARDWARE_INDEX_BASE) || Boolean(record?.path)),
       isVaultUnlocked: async () => (await require(main('core/vault-backend.js')).vaultBackend.status()).unlocked === true,
       recordLedgerAddressCheck() {},
       recordRemoteAddressCheck: (index, matched) => world.addressChecks.push([index, matched]),

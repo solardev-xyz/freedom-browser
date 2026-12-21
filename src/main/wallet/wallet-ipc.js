@@ -118,10 +118,20 @@ async function authorizeSigning(authorization, kind, accountIndex, payload) {
   throw notAuthorized('no confirmation token');
 }
 
+// The kinds whose signing account main asks the core about before the
+// panel asks the user (`signingAccount`).
+const SIGNER_CHECKED_KINDS = new Set([
+  CONFIRM_KINDS.WALLET_SEND,
+  CONFIRM_KINDS.X402_PAYMENT,
+  CONFIRM_KINDS.SIGN_IN,
+  CONFIRM_KINDS.INTENT_REPLACE,
+]);
+
 // The confirmations whose transaction main signs with the fees the user saw:
 // the fee check at confirmation runs for them (design 0005, A). A phone
 // account's payment is not among them in effect: the phone picks its own
-// fees, signs and broadcasts, and main signs nothing (phoneSigner).
+// fees, signs and broadcasts, and main signs nothing (the core's `kind`
+// for the account, `signingAccount`).
 const FEE_CHECKED_KINDS = new Set([
   CONFIRM_KINDS.WALLET_SEND,
   CONFIRM_KINDS.DAPP_SEND,
@@ -152,21 +162,40 @@ async function confirmCoreSafeSend(sender, safeIndex, payload) {
   }
 }
 
-/** Whether `walletIndex` is a phone account, which signs and pays itself. */
-function phoneSigner(walletIndex) {
-  if (!Number.isInteger(walletIndex)) return false;
+/**
+ * The account a token for `index` signs with, as the core answers it
+ * (`accounts.resolve`, ./account-resolve.js; freedom-browser #1566), asked
+ * before anything is shown or minted: `{ account }`, or `{ refused }`, the
+ * answer to give. Accounts the core can't read now, two records at the
+ * index, a device account gone, or a record signing would refuse ask
+ * nothing; a vault account the lock alone stops goes on (the signature
+ * offers the unlock). A refusal of the core's own (before the metadata
+ * handoff) is thrown, as its signing refuses then too.
+ */
+async function signingAccount(index) {
+  const resolve = require('./account-resolve');
   try {
-    return typeof getSigner(walletIndex)?.sendTransaction === 'function';
-  } catch {
-    return false;
+    const { account } = await resolve.resolveIndex(index);
+    const refused = resolve.signingRefusal(account);
+    if (refused) throw refused;
+    return { account };
+  } catch (err) {
+    const refused = accountRefusal(err);
+    if (!refused) throw err;
+    return { refused };
   }
 }
 
-/**
- * The account that signs a held intent again: main's record of it, which
- * an intent-replace token binds (freedom-core design 0012, "Replacing an
- * intent"). Null when unknown: its replacement is refused when signed.
- */
+/** The answer for account-resolve.js's refusal `err` (nothing asked), or null for any other error. */
+function accountRefusal(err) {
+  const resolve = require('./account-resolve');
+  if (!resolve.isAccountRefusal(err)) return null;
+  const error = err.code === 'ACCOUNTS_UNAVAILABLE' ? ACCOUNTS_UNREADABLE : resolve.withSentence(err.message, 'Nothing was asked.');
+  return { success: false, error, code: NOT_CONFIRMED };
+}
+
+const ACCOUNTS_UNREADABLE = "Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again.";
+
 /**
  * A resend's binding as the journal holds the payment now (Codex round 5 on
  * #1563): replaced since the chrome's list was read, its current
@@ -191,15 +220,27 @@ async function currentResendBinding(payload) {
   return payload;
 }
 
+/**
+ * The account that signs a held intent again, which an intent-replace token
+ * binds (freedom-core design 0012, "Replacing an intent"): the core's
+ * answer for the payment's sender, its recorded index preferred
+ * (intent-ipc.js `replacementAccountOf`), the one `wallet:intent-replace`
+ * signs with. Null when the wallet has no such account; a journal that
+ * can't be read throws, and so does the core's refusal (account-resolve.js,
+ * said by `accountRefusal`; Codex's fourth and fifth looks at #1566): no
+ * token is minted for no account.
+ */
 async function intentAccount(intentId) {
+  let view;
   try {
-    const view = typeof intentId === 'string' ? await require('./intent-store').getIntentStore().get(intentId) : null;
-    // The account that sent it, found again by its address once removed and
-    // added again (intent-ipc.js `signerIndexOf`): the one `wallet:intent-replace` signs with.
-    return view ? require('./intent-ipc').signerIndexOf(view) : null;
+    view = typeof intentId === 'string' ? await require('../approvals/wallet-approvals').readHeldIntent(intentId) : null;
   } catch {
-    return null;
+    // The journal's error, as the resend says it.
+    throw Object.assign(new Error("Freedom couldn't read this payment's record, so nothing was asked. Try again."), {
+      code: 'INTENT_UNREADABLE',
+    });
   }
+  return view ? require('./intent-ipc').replacementAccountOf(view) : null;
 }
 
 // The wallet's own send. A dApp's is the identity core's prompt for a
@@ -225,20 +266,21 @@ async function handleSendTransaction(walletIndex, params, context = {}, authoriz
     const tx = { to, value, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas, gasPrice, chainId };
     const confirmation = await authorizeSigning(authorization, CONFIRM_KINDS.WALLET_SEND, walletIndex, tx);
     return await withConfirmation(confirmation.token, async () => {
+      const signer = await getSigner(
+        walletIndex,
+        cancel
+          ? { confirmation, signal: cancel.signal, aroundDevice: ledgerTurn(contents, cancel, sendSummary(tx)) }
+          : { confirmation }
+      );
       // Main never signs fees the user didn't see: a send that doesn't name
       // its own would be given today's after its confirmation
       // (resolveFeeParams). It goes back to its screen instead, with nothing
-      // signed. A phone picks its own fees.
-      if (!namesOwnFees(tx) && !phoneSigner(walletIndex)) throw feeNotShownError();
+      // signed. A phone picks its own fees (its signer sends itself).
+      if (!namesOwnFees(tx) && typeof signer.sendTransaction !== 'function') throw feeNotShownError();
       // The core spends the token as it signs exactly this send.
       const result = await signAndRecord(
         tx,
-        getSigner(
-          walletIndex,
-          cancel
-            ? { confirmation, signal: cancel.signal, aroundDevice: ledgerTurn(contents, cancel, sendSummary(tx)) }
-            : { confirmation }
-        ),
+        signer,
         buildTxRecordContext(PAYMENT_KINDS.WALLET_SEND, context),
         cancel ? { walletIndex, guardCommit: commitUnlessCancelled(cancel) } : { walletIndex }
       );
@@ -646,6 +688,10 @@ function registerWalletIpc() {
       // A sign-in (#1152): main's own message for the card's challenge and
       // account, only for the window hosting the tab that asked.
       if (kind === CONFIRM_KINDS.SIGN_IN) {
+        // The selected account, as the core answers it, before the sign-in
+        // is read or asked (Codex's sixth look at #1566).
+        const { refused } = await signingAccount(accountIndex);
+        if (refused) return refused;
         payload = require('../siwe-auth/intercept').signInApprovalRequest(event?.sender, payload, accountIndex);
       }
       if (kind === CONFIRM_KINDS.X402_PAYMENT && !guestHostedBy(event?.sender, payload?.webContentsId)) {
@@ -657,20 +703,43 @@ function registerWalletIpc() {
       if (kind === CONFIRM_KINDS.X402_CAP_UPDATE) {
         return { success: false, error: require('../x402/ipc').CAP_EDIT_REFUSED, code: NOT_CONFIRMED };
       }
-      const index =
-        kind === CONFIRM_KINDS.WALLET_SEND || kind === CONFIRM_KINDS.X402_PAYMENT
-          ? getActiveWalletIndex()
-          : kind === CONFIRM_KINDS.INTENT_REPLACE
-            ? await intentAccount(payload?.intentId)
-            : accountIndex;
+      let index;
+      if (kind === CONFIRM_KINDS.INTENT_REPLACE) {
+        // The core's refusal of the replacement's account is said as the
+        // other kinds' are: nothing asked.
+        try {
+          index = await intentAccount(payload?.intentId);
+        } catch (err) {
+          const refused = accountRefusal(err);
+          if (refused) return refused;
+          throw err;
+        }
+      } else {
+        index =
+          kind === CONFIRM_KINDS.WALLET_SEND || kind === CONFIRM_KINDS.X402_PAYMENT ? getActiveWalletIndex() : accountIndex;
+      }
+      // A replacement whose signer the wallet can't name mints nothing.
+      if (kind === CONFIRM_KINDS.INTENT_REPLACE && !Number.isSafeInteger(index)) {
+        return { success: false, error: "This payment's account isn't in your wallet: add it again to replace the payment.", code: NOT_CONFIRMED };
+      }
+      // The account that signs a send, a manual x402 payment, a sign-in or a
+      // replacement, as the core answers it, before anything is asked
+      // (Codex's fifth and sixth looks at #1566; option B).
+      let account = null;
+      if (SIGNER_CHECKED_KINDS.has(kind)) {
+        const checked = await signingAccount(index);
+        if (checked.refused) return checked.refused;
+        account = checked.account;
+      }
       // A phone account's send: the phone picks its fee, so the core's fee
       // check at minting skips it, as main's does.
-      const phone = kind === CONFIRM_KINDS.WALLET_SEND && phoneSigner(index);
+      const phoneSigns = account?.kind === 'phone';
+      const phone = kind === CONFIRM_KINDS.WALLET_SEND && phoneSigns;
       // A Ledger account's send: its device step can be cancelled from the
       // send screen (`cancellableSend`). Said with the token, from main's
       // account for this send: the window's own idea of the active account
       // can be out of date when another window switched it.
-      const sendCancels = kind === CONFIRM_KINDS.WALLET_SEND && getWalletRecord(index)?.type === WALLET_TYPES.LEDGER;
+      const sendCancels = kind === CONFIRM_KINDS.WALLET_SEND && account?.kind === 'ledger';
       const confirmed = (token, expiresAt) => ({ success: true, token, expiresAt, ...(sendCancels ? { cancellable: true } : {}) });
       // The wallet's own kinds are minted only on the user's approval in the
       // window's approvals document (design 0011, APS-3), which shows main's
@@ -696,7 +765,7 @@ function registerWalletIpc() {
           kind,
           index,
           payload,
-          feeChecked: FEE_CHECKED_KINDS.has(kind) && !phoneSigner(index),
+          feeChecked: FEE_CHECKED_KINDS.has(kind) && !phoneSigns,
         },
         ({ feeAcknowledged } = {}) => issueConfirmation(kind, index, payload, { feeAcknowledged, phone })
       );

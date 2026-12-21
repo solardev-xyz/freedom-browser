@@ -31,19 +31,31 @@ const mockFromWebContents = jest.fn(() => null);
 // `approval.revoke`.
 const mockCore = require('../../../test/helpers/simulated-approvals').simulatedApprovals();
 jest.mock('../core/vault-backend', () => ({ vaultBackend: { approval: mockCore.approval, x402: mockCore.x402 } }));
+// The vault's lock is one for the core's x402 signing and for its account
+// answers below, as the real core's is: a test sets it on the core.
+const mockVault = { locked: false };
+const setX402Locked = mockCore.setX402Locked;
+mockCore.setX402Locked = (locked) => {
+  mockVault.locked = locked === true;
+  setX402Locked(locked);
+};
 
 const mockGetActiveWalletIndex = jest.fn(() => 0);
 const mockGetActiveWalletAddress = jest.fn(async () => '0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => mockGetActiveWalletIndex(),
   getActiveWalletAddress: () => mockGetActiveWalletAddress(),
-  // Every account here is the vault's own (a device account's index is 100+).
   getWalletRecord: () => null,
-  isHardwareWalletIndex: (index) => index >= 100,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic' },
 }));
+// Which account pays, as the identity core answers it (`accounts.resolve`,
+// freedom-browser #1566): every account here is the vault's own, with no
+// record of its own.
+jest.mock('../wallet/account-resolve', () =>
+  require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex(() => null, {
+    unlocked: () => !mockVault.locked,
+  })
+);
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));
 
 // balance-service is dragged in via x402:get-details enrichment +
@@ -165,6 +177,7 @@ beforeEach(async () => {
   intercept.clearAllPendingUnlockResume();
   intercept.clearAllPendingUnlockWaits();
   mockCore.reset();
+  mockVault.locked = false;
   mockCore.x402.authorize = coreAuthorize;
   signed.length = 0;
   mockCore.setX402Signer(signPayment);

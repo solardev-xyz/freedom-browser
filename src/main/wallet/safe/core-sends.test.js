@@ -72,10 +72,15 @@ const mockRecords = {
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
   getDerivedWallets: async () => Object.values(mockRecords),
-  isHardwareWalletIndex: () => false,
-  hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// The wallet's accounts, as the identity core answers `accounts.resolve`
+// over these records (freedom-browser #1566): the executor that signs, the
+// panel's labels and a board's owners.
+jest.mock('../account-resolve', () => {
+  const core = require('../../../../test/helpers/accounts-resolve-core');
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+});
 // The executor's send goes through the real transaction service: its intent
 // journal simulated in a temp dir, and the chain's two calls scripted (the
 // executor's pending nonce, and the broadcast).
@@ -317,7 +322,6 @@ function panel(decisions = []) {
       return typeof next === 'function' ? next(spec) : next;
     }),
     chromeWindowOf: (contents) => (contents?.id === 501 ? 1 : null),
-    getDerivedWallets: async () => Object.values(mockRecords),
     chainName: () => 'Gnosis Chain',
     nativeSymbol: () => 'xDAI',
     checkFees: jest.fn(async () => null),
@@ -915,7 +919,8 @@ describe('the execution: safe.execute (PR 4b)', () => {
     ]);
     const { askAgain: _askAgain, ...shownVerdict } = VERDICT;
     expect(prompts[0].view).toEqual({
-      account: { index: 0, name: 'Main Wallet', address: OWNERS[0], type: 'mnemonic' },
+      // The executor as the identity core names it: its address checksummed.
+      account: { index: 0, name: 'Main Wallet', address: getAddress(OWNERS[0]), type: 'mnemonic' },
       chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       tx: { to: SAFE, value: '0', data: '0x' },
       fee: null,
@@ -1035,7 +1040,6 @@ describe('the execution: safe.execute (PR 4b)', () => {
         return { approve: true, choices: {} };
       },
       chromeWindowOf: () => 1,
-      getDerivedWallets: async () => Object.values(mockRecords),
       checkFees: jest.fn(),
       checkAtApproval: jest.fn(),
     });

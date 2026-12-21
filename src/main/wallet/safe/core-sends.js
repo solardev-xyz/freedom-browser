@@ -1197,7 +1197,7 @@ async function executeOnce(safeIndex, { state, record, named, chainId, intentKey
   }
 
   const { getSigner } = require('../signers');
-  const executor = getSigner(
+  const executor = await getSigner(
     executorIndex,
     token ? { confirmation: { token, kind: signing().KINDS.EXECUTOR_SEND, page: null } } : {}
   );

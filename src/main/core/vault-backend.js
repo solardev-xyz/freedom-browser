@@ -1098,6 +1098,16 @@ const vaultBackend = {
     async list(caller = null) {
       return (await accountsCall('accounts.list', {}, caller)).wallets;
     },
+    /**
+     * `accounts.resolve` (freedom-core design 0013; freedom-browser #1566):
+     * which account the core signs as, by `{ index }`, `{ address,
+     * prefer_index? }` or `{}` (every record). The core's answer as it
+     * gave it: `metadata`, `unlocked`, and `status` with `account`, or
+     * `accounts` with `active_index`. wallet/account-resolve.js reads it.
+     */
+    async resolve(query = {}, caller = null) {
+      return accountsCall('accounts.resolve', query, caller);
+    },
     /** The whole file (`identity:get-vault-meta`), or null without one. */
     async meta(caller = null) {
       return (await accountsCall('accounts.meta', {}, caller)).meta;
