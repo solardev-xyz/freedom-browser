@@ -195,6 +195,8 @@ const RETRY_EARLIER_LANDED_MESSAGE =
   'The top-up you are retrying has landed, so there is nothing to try again. The balance may take a moment to show it.';
 const RETRY_EARLIER_UNDONE_MESSAGE =
   "The earlier top-up you retried turned out to add nothing, and this retry wasn't sent either. Try again to top up.";
+const PENDING_AND_LANDED_MESSAGE =
+  "Your last top-up may still be on its way, and an earlier one landed that the balance doesn't show yet. Check the chequebook deposit: another top-up can start once the balance shows them, or within the hour if it doesn't.";
 const DEPOSIT_AMBIGUOUS_MESSAGE =
   "Freedom couldn't tell whether the top-up went through. Check the chequebook deposit before you top it up again.";
 const RESIZE_FAILED_AFTER_TOPUP_MESSAGE =
@@ -910,6 +912,8 @@ function createPublishSetupService({
   // A swap's receipt, raw, `{ receipt, verified }` (the app reads it through
   // the core's chain data); null: no lookups.
   getSwapReceipt = null,
+  // Tests only: the returned service carries `testHooks`. The app never sets it.
+  exposeTestHooks = false,
 } = {}) {
   let node = readNode();
   let runningSince = node.status === 'running' ? now() : null;
@@ -1637,22 +1641,33 @@ function createPublishSetupService({
   // record without a known book): one that may still be on its way, or else
   // a confirmed one being read again.
   function holdMessage(wallet = account?.walletAddress ?? null, book = account?.chequebook?.address ?? null) {
-    const records = (wallet && book ? recordsFor(wallet, book) : [...pendingDeposits.values()]).filter(isActive);
-    return records.some((record) => !record.landed) || records.length === 0 ? PENDING_DEPOSIT_MESSAGE : LANDED_DEPOSIT_MESSAGE;
+    return holdMessageFor(wallet && book ? recordsFor(wallet, book) : [...pendingDeposits.values()]);
+  }
+
+  // The refusal for records still holding: one that may still be on its way,
+  // a confirmed one being read again, or both (the confirmation then holds
+  // past the other's 15 minutes, so the 15 minutes aren't promised).
+  function holdMessageFor(records) {
+    const held = records.filter(isActive);
+    const pending = held.some((record) => !record.landed) || held.length === 0;
+    const landed = held.some((record) => record.landed);
+    if (pending && landed) return PENDING_AND_LANDED_MESSAGE;
+    return pending ? PENDING_DEPOSIT_MESSAGE : LANDED_DEPOSIT_MESSAGE;
   }
 
   // The record that speaks for the node's wallet and chequebook, from the
   // whole list: an attempt still unresolved within its hold first (its
-  // warning), then a confirmation within its hour, or one whose balance
-  // predates it, then the newest past its hold (an older confirmation never
-  // hides a newer caution).
+  // warning), then a confirmation within its hour, then the newest past its
+  // hold. An older confirmation never hides a newer caution, even when no
+  // read since it has answered: it is published beside it (`confirmed`,
+  // with `awaitingRead`).
   function currentPending() {
     const records = recordsFor(account?.walletAddress ?? null, account?.chequebook?.address ?? null);
     if (records.length === 0) return null;
     const newest = (list) => list.at(-1) ?? null;
     return (
       newest(records.filter((record) => !record.landed && isActive(record))) ??
-      newest(records.filter((record) => record.landed && (isActive(record) || snapshotBefore(account, record)))) ??
+      newest(records.filter((record) => record.landed && isActive(record))) ??
       newest(records)
     );
   }
@@ -1910,7 +1925,10 @@ function createPublishSetupService({
   // they stand is read without walking a chain of any length.
   function noteDeposit(op, requested) {
     const retryOf = linkTarget(requested);
-    const lineage = retryOf == null ? [] : [...new Set([retryOf, ...(deposits.get(retryOf)?.lineage ?? [])])];
+    // The attempt it repeats, and of the attempts that one repeats only those
+    // that can still matter: a long run of attempts that are known to have
+    // added nothing for good costs nothing per entry.
+    const lineage = retryOf == null ? [] : [...new Set([retryOf, ...(deposits.get(retryOf)?.lineage ?? []).filter(stillMatters)])];
     op.retryOf = retryOf;
     deposits.set(op.id, {
       id: op.id,
@@ -1942,6 +1960,16 @@ function createPublishSetupService({
   // Ended adding nothing, with no write of it at the node.
   function spentNothing(entry) {
     return entry.fate === 'none' && !entry.dispatched;
+  }
+
+  // An ancestor whose standing can still change, or say something: no
+  // longer known (it counts as unresolved), still open or unresolved,
+  // landed, or added nothing with a transfer whose receipt may still say
+  // otherwise. One that added nothing for good can go from a lineage.
+  function stillMatters(id) {
+    const entry = deposits.get(id);
+    if (!entry || entry.fate !== 'none') return true;
+    return [...transferAttempts.values()].some((attempt) => attempt.opId === id && attempt.status === 'pending');
   }
 
   // How attempts `ids` stand: 'landed' if any is confirmed landed, else
@@ -3862,8 +3890,7 @@ function createPublishSetupService({
       }
       const others = recordsFor(wallet, current.chequebook ?? null).filter((record) => (record.opId ?? null) !== current.id);
       if (others.some(isActive)) {
-        const message = others.filter(isActive).some((record) => !record.landed) ? PENDING_DEPOSIT_MESSAGE : LANDED_DEPOSIT_MESSAGE;
-        failOperation(current, withEarlierAttempt(current, message), { depositPending: false });
+        failOperation(current, withEarlierAttempt(current, holdMessageFor(others)), { depositPending: false });
         return true;
       }
     }
@@ -4373,6 +4400,11 @@ function createPublishSetupService({
   }
 
   return {
+    // Tests only, when asked for (`exposeTestHooks`): what no public path
+    // can reach, such as a retry's ancestor gone from the ledger.
+    ...(exposeTestHooks
+      ? { testHooks: { forgetDeposit: (id) => deposits.delete(id), lineageOf: (id) => [...(deposits.get(id)?.lineage ?? [])] } }
+      : {}),
     getState,
     outcomeOf,
     onOperationEnd,

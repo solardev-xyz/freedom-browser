@@ -201,7 +201,13 @@ export function describeBrowsingCredit(credit, setupState) {
   } else if (credit.swapEnable === false) {
     view.status = `Paying peers is off, so ${SWAP_OFF}.`;
   } else if (view.level === 'empty') {
-    view.status = `The credit is used up, so ${SWAP_OFF}.`;
+    // Beside a top-up Freedom confirmed landed that no balance read shows
+    // yet, never "used up": the credit may simply not show it yet.
+    const pending = setupState?.pendingDeposit;
+    view.status =
+      pending?.landed === true || Boolean(pending?.confirmed)
+        ? `Your last top-up landed, and the credit doesn't show it yet. Until it does, ${SWAP_OFF}.`
+        : `The credit is used up, so ${SWAP_OFF}.`;
   } else if (view.level === 'low') {
     view.status =
       'The credit is low. When it runs out, downloads and uploads go back to the free tier.';

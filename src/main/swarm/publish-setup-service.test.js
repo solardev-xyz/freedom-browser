@@ -164,6 +164,8 @@ function setup({
   pendingSwapStore = createMemoryPendingStore(),
   // A swap's raw receipt read, when a test looks one up.
   getSwapReceipt = undefined,
+  // The service's test hooks, for what no public path reaches.
+  exposeTestHooks = false,
 } = {}) {
   const node = { status, error, registryMode, startedAt };
   const published = [];
@@ -184,6 +186,7 @@ function setup({
     pendingStore,
     pendingSwapStore,
     ...(getSwapReceipt ? { getSwapReceipt } : {}),
+    exposeTestHooks,
   });
   // The kept records' chequebooks, whichever node is read now.
   const pendingBooks = () => (pendingStore.load() || []).map((entry) => entry.chequebook);
@@ -5090,6 +5093,143 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
     expect(opensFor(policy, id)).toEqual([]);
     expect(ctx.service.getState().operation).toMatchObject({ id, phase: 'failed', error: expect.stringMatching(/^A swap of xDAI for xBZZ your node started may still be on its way/) });
+  });
+
+  test("every balance read since A's confirmation fails, past both holds: B's caution speaks, with A beside it awaiting a read (round 26)", async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const pendingStore = createMemoryPendingStore();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
+    await lostTopUp(ctx, policy, HASH_A);
+    await jest.advanceTimersByTimeAsync(16 * 60_000);
+    await lostTopUp(ctx, policy, HASH_B);
+    const atB = pendingStore.load().find((entry) => entry.transferHash === HASH_B).at;
+    // From here every balance read times out.
+    ctx.api.getSettlementDeposit.mockResolvedValue(fail(504, 'timed out'));
+    await jest.advanceTimersByTimeAsync(60_000);
+    receipts[HASH_A] = VERIFIED(HASH_A);
+    await ctx.service.refresh({ withAccount: true });
+    await settle();
+    const landedAt = pendingStore.load().find((entry) => entry.transferHash === HASH_A).landedAt;
+    expect(landedAt).toBe(Date.now());
+    // Within the hour: B first while it holds, then A.
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: false });
+    // Minute 78, past both holds, the read failing again.
+    await jest.advanceTimersByTimeAsync(landedAt + 60 * 60_000 - Date.now() + 1);
+    await ctx.service.refresh({ withAccount: true, freshAccount: true });
+    expect(ctx.service.getState().pendingDeposit).toMatchObject({
+      since: atB,
+      landed: false,
+      expired: true,
+      holdUntil: null,
+      confirmed: { amountPlur: TENTH, confirmedAt: landedAt, awaitingRead: true },
+    });
+    expect(ctx.service.getState().account).toMatchObject({ stale: true });
+    // Nothing holds: a deliberate top-up may arm (its price read fails here, so nothing is asked).
+    ctx.askSpend.mockClear();
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    expect(ctx.askSpend).not.toHaveBeenCalled();
+    ctx.service.cancel();
+  });
+
+  test("a refusal while B may still be on its way and A's confirmation holds longer doesn't promise 15 minutes (round 26)", async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    await lostTopUp(ctx, policy, HASH_A);
+    await jest.advanceTimersByTimeAsync(16 * 60_000);
+    await lostTopUp(ctx, policy, HASH_B);
+    await jest.advanceTimersByTimeAsync(60_000);
+    receipts[HASH_A] = VERIFIED(HASH_A);
+    await ctx.service.refresh({ withAccount: true });
+    await settle();
+    const refused = ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    expect(refused).toMatchObject({ ok: false });
+    expect(refused.error).toBe(
+      "Your last top-up may still be on its way, and an earlier one landed that the balance doesn't show yet. Check the chequebook deposit: another top-up can start once the balance shows them, or within the hour if it doesn't."
+    );
+    expect(refused.error).not.toMatch(/15 minutes/);
+  });
+
+  test("after 32 retries that each priced, were approved, posted and failed for certain (HTTP 400), the next retry still names A as unconfirmed, and A's success withdraws it: no budget, no POST (round 26)", async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    let deferNext = false;
+    let answerLast = null;
+    const askSpend = jest.fn(async () => (deferNext ? new Promise((resolve) => (answerLast = resolve)) : { approved: true }));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend, exposeTestHooks: true });
+    const opA = await lostTopUp(ctx, policy, HASH_A);
+    await jest.advanceTimersByTimeAsync(16 * 60_000);
+    // Each retry prices, is approved and posts; Ant refuses each for certain,
+    // with no transfer. Each reached the node, so none is skipped as spending nothing.
+    ctx.api.topUpSettlementDeposit.mockClear();
+    ctx.api.topUpSettlementDeposit.mockResolvedValue(fail(400, 'invalid deposit amount'));
+    let shown = opA;
+    for (let i = 0; i < 32; i += 1) {
+      expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: shown }, { sender: CHROME })).toMatchObject({ ok: true });
+      await settle();
+      const op = ctx.service.getState().operation;
+      expect(op).toMatchObject({ phase: 'failed', uncertain: false, earlier: 'unconfirmed', retryOf: shown });
+      shown = op.id;
+    }
+    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(32);
+    // The 33rd: its panel names A, still unconfirmed.
+    deferNext = true;
+    ctx.api.topUpSettlementDeposit.mockClear();
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: shown }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    const opB = ctx.service.getState().operation.id;
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'approving', earlier: 'unconfirmed', retryOf: shown });
+    const asked = askSpend.mock.calls.at(-1)[0];
+    expect(asked).toMatchObject({ earlier: { state: 'unconfirmed', deposit: TENTH } });
+    // Its lineage keeps what can still matter: the attempt it repeats, and A.
+    // The 32 that added nothing for good don't pile up in every entry.
+    expect(ctx.service.testHooks.lineageOf(opB)).toEqual([shown, opA]);
+    // A verified, and the book shows its 0.1: the ask is withdrawn.
+    receipts[HASH_A] = VERIFIED(HASH_A);
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
+    await ctx.service.refresh({ withAccount: true });
+    await settle();
+    expect(asked.signal.aborted).toBe(true);
+    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'done', result: { deposit: true, earlierLanded: true, withdrawn: true } });
+    answerLast({ approved: true });
+    await settle();
+    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
+    expect(opensFor(policy, opB)).toEqual([]);
+    // The recorded retries that failed for certain are corrected too.
+    expect(ctx.service.outcomeOf(shown)).toMatchObject({ phase: 'done', result: { deposit: true, earlierLanded: true } });
+    // A fresh Top Up still goes.
+    deferNext = false;
+    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(ok(depositBody({ needsTopUp: false })));
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true }, retryOf: null });
+  });
+
+  test("an ancestor gone from the ledger counts as one that may still land, never as one that added nothing (round 26)", async () => {
+    const { policy, getSwapReceipt } = receiptWorld();
+    let answerLast = null;
+    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerLast = resolve)) : { approved: true }));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend, exposeTestHooks: true });
+    const opA = await lostTopUp(ctx, policy, HASH_A);
+    await jest.advanceTimersByTimeAsync(16 * 60_000);
+    // B retries A: approved, posted, refused for certain. It added nothing.
+    askSpend.mockImplementationOnce(async () => ({ approved: true }));
+    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(400, 'invalid deposit amount'));
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    const opB = ctx.service.getState().operation.id;
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', earlier: 'unconfirmed' });
+    // A's entry is lost. With nothing known of it, B's caution stays.
+    ctx.service.testHooks.forgetDeposit(opA);
+    await ctx.service.refresh();
+    expect(ctx.service.getState().operation).toMatchObject({ id: opB, earlier: 'unconfirmed' });
+    // C retries B: B added nothing, but A is unknown, so the panel cautions.
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opB }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'approving', earlier: 'unconfirmed', retryOf: opB });
+    expect(askSpend.mock.calls.at(-1)[0]).toMatchObject({ earlier: { state: 'unconfirmed' } });
+    expect(answerLast).not.toBeNull();
+    ctx.service.cancel();
   });
 
   test("a late receipt for top-up A never replaces a later top-up B's hold on the same chequebook (round 22)", async () => {

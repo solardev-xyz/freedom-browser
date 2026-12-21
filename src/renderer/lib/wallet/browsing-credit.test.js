@@ -196,6 +196,20 @@ describe('describeBrowsingCredit', () => {
     expect(view.showTopUp).toBe(true);
   });
 
+  test.each([
+    ['the confirmation speaks', { landed: true, expired: true, holdUntil: null, confirmed: null }],
+    ['beside a newer caution', { landed: false, expired: true, holdUntil: null, confirmed: { amountPlur: '1000000000000000', since: 1, confirmedAt: 2, awaitingRead: false } }],
+  ])('an empty credit beside a confirmed top-up no read shows yet (%s): never "used up" (round 15 on #1568)', (_label, pendingDeposit) => {
+    const view = mod.describeBrowsingCredit(withBalance(0), { ...setup(), pendingDeposit: { amountPlur: '1000000000000000', since: 3, until: 4, ...pendingDeposit } });
+    expect(view.level).toBe('empty');
+    expect(view.status).toBe(
+      "Your last top-up landed, and the credit doesn't show it yet. Until it does, downloads use the free tier and may be slow, and large uploads can stall."
+    );
+    expect(view.status).not.toMatch(/used up/);
+    // Nothing holds: the top-up goes through the deposit screen, which says what is known.
+    expect(view.showTopUp).toBe(true);
+  });
+
   describe('an Ant from before freedom-hq/ant#126 (top-up only to the target)', () => {
     const legacy = { paying: null, depositAmount: false, support: 'unsupported' };
 
