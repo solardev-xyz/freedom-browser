@@ -483,6 +483,25 @@ describe("main's Safe binding: a Ledger owner's SafeTx", () => {
     expect(made.relay.stats()).toEqual({ parents: 0, open: false });
   });
 
+  // freedom-core #702: a Ledger owner's signature names the Safe as
+  // `expect` (its address, kind `safe`), which covers its owners; sent once
+  // the core is pinned at freedom-cored 0.48.0.
+  test("the Ledger owner's safe.sign_owner passes the Safe on as `expect`, with the device", async () => {
+    await setup();
+    recordApproval();
+    world.lane = lane(txStream().apdus, { done: () => (world.board = board(true)) });
+    const signOwner = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'signOwner');
+    try {
+      await coreSends.signOwner(SAFE_INDEX, LEDGER_INDEX, { safeTxHash: SAFE_TX_HASH });
+      expect(signOwner).toHaveBeenCalledTimes(1);
+      const [params, options] = signOwner.mock.calls[0];
+      expect(params.expect).toEqual({ address: SAFE, kind: 'safe' });
+      expect(options.device).toMatchObject({ path: PATH, expectedHash: SAFE_TX_HASH });
+    } finally {
+      signOwner.mockRestore();
+    }
+  });
+
   const FIELD_CHANGES = [
     ['to', '0x' + '77'.repeat(20)],
     ['value', '1234567890123456790'],
@@ -824,6 +843,23 @@ describe("a SafeMessage bound to the page's request", () => {
     expect(devices.bytes()).toEqual(apdus);
     // The session's ID never left main.
     expect(JSON.stringify(signed)).not.toContain(SESSION_ID);
+  });
+
+  // freedom-core #702, as for its SafeTx above.
+  test("the Ledger owner's safe.message_sign passes the Safe on as `expect`, with the device", async () => {
+    await setup();
+    const state = await startSession();
+    world.lane = lane(messageStream().apdus, { done: () => ((world.messageCollected = 1), messageState()) });
+    const messageSign = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'messageSign');
+    try {
+      await coreMessages.sign(SAFE_INDEX, LEDGER_INDEX, state.token);
+      expect(messageSign).toHaveBeenCalledTimes(1);
+      const [params, options] = messageSign.mock.calls[0];
+      expect(params.expect).toEqual({ address: SAFE, kind: 'safe' });
+      expect(options.device).toMatchObject({ path: PATH, expectedHash: MESSAGE.hash });
+    } finally {
+      messageSign.mockRestore();
+    }
   });
 
   test("a session whose hash isn't main's SafeMessage for the page's request: refused, nothing sent", async () => {

@@ -440,6 +440,26 @@ describe("the board's calls, named by main's token", () => {
     for (const value of [one, two]) expect(JSON.stringify(value)).not.toContain(id);
   });
 
+  // freedom-core #702: a message's start and a vault owner's signature
+  // name the Safe as `expect` (its address, kind `safe`); sent once the
+  // core is pinned at freedom-cored 0.48.0.
+  test("the start and a vault owner's signature pass the Safe on as `expect`", async () => {
+    await setup({ unlocked: false });
+    const { vaultBackend } = require('../../core/vault-backend');
+    const spies = ['messageStart', 'messageSign'].map((method) => jest.spyOn(vaultBackend.safe, method));
+    try {
+      const { token } = await startByToken();
+      world.unlocked = true;
+      await messages.signSafeMessage(5, 1, token);
+      for (const spy of spies) {
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy.mock.calls[0][0].expect).toEqual({ address: SAFE, kind: 'safe' });
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
   test('the sweep names no owner; below the threshold the join is refused in the core', async () => {
     await setup({ unlocked: false });
     const { token } = await startByToken();

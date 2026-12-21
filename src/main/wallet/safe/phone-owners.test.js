@@ -435,6 +435,26 @@ describe("a phone owner's SafeTx", () => {
     expect(safeApprovals.stepRunning(SAFE_INDEX)).toBe(false);
   });
 
+  // freedom-core #702: a phone owner's signature names the Safe as `expect`
+  // (its address, kind `safe`), which covers its owners; sent once the core
+  // is pinned at freedom-cored 0.48.0.
+  test("the phone owner's safe.sign_owner passes the Safe on as `expect`, naming the chrome", async () => {
+    await setup();
+    recordApproval();
+    const signOwner = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'signOwner');
+    try {
+      const signed = coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH });
+      await phoneSigns();
+      await signed;
+      expect(signOwner).toHaveBeenCalledTimes(1);
+      const [params] = signOwner.mock.calls[0];
+      expect(params).toMatchObject({ owner: PHONE_INDEX, target: PANEL });
+      expect(params.expect).toEqual({ address: SAFE, kind: 'safe' });
+    } finally {
+      signOwner.mockRestore();
+    }
+  });
+
   test("main holds the Safe's step through the phone's wait: a discard is SAFE_BUSY until the job settles", async () => {
     await setup();
     recordApproval();
@@ -723,6 +743,25 @@ describe("a phone owner's SafeMessage", () => {
     expect(job.chain).toMatchObject({ chainId: '0x64' });
     expect(state).toMatchObject({ kind: 'message', collected: 2, complete: true, token: session.token });
     expect(mockChecks).toEqual([[PHONE_INDEX, true]]);
+  });
+
+  // freedom-core #702, as for its SafeTx above.
+  test("the phone owner's safe.message_sign passes the Safe on as `expect`, naming the chrome", async () => {
+    await setup();
+    const session = await startSession();
+    world.signing = 'message';
+    const messageSign = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'messageSign');
+    try {
+      const signed = coreMessages.sign(SAFE_INDEX, PHONE_INDEX, session.token);
+      await phoneSigns();
+      await signed;
+      expect(messageSign).toHaveBeenCalledTimes(1);
+      const [params] = messageSign.mock.calls[0];
+      expect(params).toMatchObject({ owner: PHONE_INDEX, target: PANEL });
+      expect(params.expect).toEqual({ address: SAFE, kind: 'safe' });
+    } finally {
+      messageSign.mockRestore();
+    }
   });
 
   test.each([

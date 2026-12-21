@@ -1013,6 +1013,29 @@ describe('the execution: safe.execute (PR 4b)', () => {
     expect(acked()).toBe(1);
   });
 
+  // freedom-core #702: the execution names the Safe as `expect` (its
+  // address, kind `safe`), on its first safe.execute and on the fee_ack's;
+  // sent once the core is pinned at freedom-cored 0.48.0.
+  test("each safe.execute, the fee_ack's too, passes the Safe on as `expect`", async () => {
+    await setup({
+      'safe.pending': { states: [READY] },
+      'safe.execute': (message) => (message.params.fee_ack === true ? prepared() : { fee_check: ONE_SOURCE }),
+    });
+    const spy = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'execute');
+    try {
+      const { offer } = await failure(execute);
+      const state = await boardExecute(offer.feeAskId);
+      expect(state.status).toBe('executed');
+      const expected = { address: SAFE, kind: 'safe' };
+      expect(spy.mock.calls.map(([params]) => params)).toEqual([
+        { safe: 5, safe_tx_hash: SAFE_TX_HASH, expect: expected },
+        { safe: 5, safe_tx_hash: SAFE_TX_HASH, fee_ack: true, expect: expected },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test('declined in the panel, nothing more is sent; a confirmation that is no ask main holds is refused unsent', async () => {
     await setup({ 'safe.pending': { states: [READY] }, 'safe.execute': () => ({ fee_check: VERDICT }) });
     const { offer } = await failure(execute);

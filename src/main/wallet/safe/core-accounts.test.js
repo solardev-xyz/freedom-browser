@@ -800,6 +800,25 @@ describe('activate, on the core', () => {
     expect(sent('approval.discard')).toEqual([{ context: SHELL, params: { token: TOKEN } }]);
   });
 
+  // freedom-core #702: the activation names the Safe as `expect` (its
+  // address, kind `safe`), on its first safe.deploy and on the fee_ack's;
+  // sent once the core is pinned at freedom-cored 0.48.0.
+  test("each safe.deploy, the fee_ack's too, passes the Safe on as `expect`", async () => {
+    answers['safe.deploy'] = inTurn({ fee_check: VERDICT }, SEND);
+    answers['safe.deployed'] = { deployed: true };
+    const deploy = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'deploy');
+    try {
+      await service.activateSafe(5, { sender: CHROME });
+      const expected = { address: SAFE_ADDRESS, kind: 'safe' };
+      expect(deploy.mock.calls.map(([params]) => params)).toEqual([
+        { safe: 5, expect: expected },
+        { safe: 5, fee_ack: true, expect: expected },
+      ]);
+    } finally {
+      deploy.mockRestore();
+    }
+  });
+
   test('a fee above the threshold is asked twice; a rejection sends no fee_ack and signs nothing', async () => {
     const above = {
       ...VERDICT,
