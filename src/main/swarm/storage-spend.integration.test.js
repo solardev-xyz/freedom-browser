@@ -444,8 +444,13 @@ test.each([
     // answered, and (a stop) its operation has ended; a quit's disposed
     // service records nothing more.
     await w.ant.topUpSettlementDeposit.mock.results[0].value;
-    if (how === 'stop') await until(() => first.getState().operation?.phase !== 'executing');
-    if (how === 'stop') w.setStatus('running');
+    if (how === 'stop') {
+      await until(() => first.getState().operation?.phase !== 'executing');
+      // The refresh its failure started while the node was stopped has
+      // answered too, so the reads below are the running node's.
+      await first.refresh();
+      w.setStatus('running');
+    }
     expect(w.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'none', requiredPlur: null, uncertain: true })]);
     // Another transfer credits the book by the same amount.
     w.setDeposit(100_000_000_000_000n);
