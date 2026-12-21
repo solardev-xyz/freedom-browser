@@ -436,6 +436,76 @@ describe('a confirmed top-up across the end of its hold (round 21)', () => {
     expect(screen.topUpOffered()).toBe(true);
   });
 
+  test('past both holds, a newer top-up Freedom couldn\'t confirm beside one it confirmed landed: both facts, no "used up", a deliberate top-up, also after a failed read (round 14 on #1568)', async () => {
+    const screen = await load({ depositAmount: true });
+    const opening = screen.mod.openChequebookDeposit();
+    const confirmedAt = new Date(2026, 11, 20, 13, 0).getTime();
+    const since = new Date(2026, 11, 20, 12, 59).getTime();
+    const both = state({
+      pendingDeposit: {
+        amountPlur: '1000000000000000',
+        since,
+        until: since + 15 * 60_000,
+        expired: true,
+        landed: false,
+        confirmedAt: null,
+        awaitingRead: false,
+        readAt: READ_AT,
+        holdUntil: null,
+        confirmed: {
+          amountPlur: '1000000000000000',
+          since: since - 16 * 60_000,
+          confirmedAt,
+          awaitingRead: false,
+        },
+      },
+    });
+    screen.answers[0](both);
+    await opening;
+    expect(screen.text()).toBe(
+      "Your top-up of 0.1 xBZZ landed at 13:00, but the balance read at 14:05 doesn't show it yet. Freedom also couldn't confirm whether your other top-up of 0.1 xBZZ from 12:59 arrived. A new top-up adds to both."
+    );
+    expect(screen.text()).not.toMatch(/used up|Top it up/);
+    expect(screen.topUpOffered()).toBe(true);
+    // The read after that zero fails: both facts still, and still a deliberate top-up.
+    screen.push({ ...both, accountError: true, account: account({ stale: true }) });
+    expect(screen.text()).toBe(
+      "Your top-up of 0.1 xBZZ landed at 13:00, but the balance read at 14:05 doesn't show it yet, and Freedom can't read it again right now. Freedom also couldn't confirm whether your other top-up of 0.1 xBZZ from 12:59 arrived. A new top-up adds to both."
+    );
+    expect(screen.topUpOffered()).toBe(true);
+  });
+
+  test("within the newer top-up's hold, beside a confirmation no read shows: both said, and Top Up comes back at the last hold's end, not after 15 minutes (round 14 on #1568)", async () => {
+    const screen = await load({ depositAmount: true });
+    const opening = screen.mod.openChequebookDeposit();
+    screen.answers[0](
+      state({
+        pendingDeposit: {
+          amountPlur: '1000000000000000',
+          since: Date.now() - 60_000,
+          until: Date.now() + 14 * 60_000,
+          expired: false,
+          landed: false,
+          confirmedAt: null,
+          awaitingRead: false,
+          readAt: READ_AT,
+          holdUntil: Date.now() + 45 * 60_000,
+          confirmed: {
+            amountPlur: '1000000000000000',
+            since: Date.now() - 17 * 60_000,
+            confirmedAt: Date.now() - 30_000,
+            awaitingRead: false,
+          },
+        },
+      })
+    );
+    await opening;
+    expect(screen.text()).toMatch(
+      /^Your top-up of 0\.1 xBZZ landed at \d\d:\d\d, but the balance read at 14:05 doesn't show it yet\. Your last top-up of 0\.1 xBZZ may still be on its way, so the balance shown \(read at 14:05\) may not include it yet\. Top Up comes back once the balance shows both, or at \d\d:\d\d\.$/
+    );
+    expect(screen.topUpOffered()).toBe(false);
+  });
+
   test("a read since the confirmation still lacks it, and the read after that fails: when it was read, and that it can't be read again now (round 13 on #1568)", async () => {
     const screen = await load({ depositAmount: true });
     const opening = screen.mod.openChequebookDeposit();

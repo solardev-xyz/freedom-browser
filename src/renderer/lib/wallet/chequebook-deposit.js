@@ -188,10 +188,14 @@ function render() {
   // Past main's cutoff it holds nothing back, but stays as a caution.
   const pendingDeposit = freshRead ? setupState?.pendingDeposit : null;
   const pending = topUpHeld(pendingDeposit) ? pendingDeposit : null;
-  // A confirmed top-up past its hour whose balance still doesn't show it,
-  // or can't be read: a deliberate new top-up may go (after a price read and
-  // the approval), with what is known said beside it, never "used up".
-  const landedLate = Boolean(pendingDeposit?.landed) && !pending;
+  // A top-up Freedom confirmed landed that no balance read since shows: the
+  // record that speaks, or one main publishes beside a newer caution.
+  const confirmation = pendingDeposit?.landed ? pendingDeposit : confirmationOf(pendingDeposit);
+  // Past every hold, beside such a confirmation (the balance still doesn't
+  // show it, or can't be read): a deliberate new top-up may go (after a
+  // price read and the approval), with what is known said beside it, never
+  // "used up".
+  const landedLate = Boolean(confirmation) && !pending;
   // A swap for the last purchase or top-up may still land (its warning not
   // dismissed): unchanged balances prove nothing yet.
   const swapPending = freshRead && swapHeld(setupState);
@@ -239,8 +243,8 @@ function render() {
     text = 'The deposit is funded. Your node tops it up by itself when you buy storage.';
   }
   // Beside a confirmation the balance conflicts with, no "used up" or "top it
-  // up": only what is known.
-  if (landedLate) text = lateTopUpText(pendingDeposit, account);
+  // up": only what is known (both facts, beside a newer caution).
+  if (landedLate) text = pendingDeposit.landed ? lateTopUpText(pendingDeposit, account) : bothText(confirmation, pendingDeposit, account);
   else if (pendingDeposit && !pending && chequebook) text = `${lateTopUpText(pendingDeposit, account)} ${text}`;
   if (depositText) depositText.textContent = text;
 
@@ -322,6 +326,14 @@ function holdBackText({ account, stale, failedNow, pending, swapPending }) {
   if (pending) {
     const amount = pending.amountPlur ? ` of ${formatXbzz(pending.amountPlur)} xBZZ` : '';
     const shown = account ? `, so the balance shown${at ? ` (read at ${at})` : ''} may not include it yet` : '';
+    // An earlier top-up confirmed and not yet shown holds longer: said, with
+    // when the last hold ends.
+    const confirmation = confirmationOf(pending);
+    const lastHold = Number.isFinite(pending.holdUntil) && pending.holdUntil > pending.until ? readTime(pending.holdUntil) : '';
+    if (confirmation || lastHold) {
+      const landed = confirmation ? `${landedFact(confirmation, account)} ` : '';
+      return `${unread}${landed}Your last top-up${amount} may still be on its way${shown}. Top Up comes back once the balance shows ${confirmation ? 'both' : 'it'}${lastHold ? `, or at ${lastHold}` : ''}.`;
+    }
     return `${unread}Your last top-up${amount} may still be on its way${shown}. Top Up comes back once Freedom confirms it, or after 15 minutes if it never arrives.`;
   }
   if (!account) return `${unread}This screen updates when the node answers again.`;
@@ -334,21 +346,38 @@ function holdBackText({ account, stale, failedNow, pending, swapPending }) {
  */
 function lateTopUpText(pendingDeposit, account) {
   const amount = pendingDeposit.amountPlur ? ` of ${formatXbzz(pendingDeposit.amountPlur)} xBZZ` : '';
-  if (pendingDeposit.landed) {
-    const at = readTime(pendingDeposit.confirmedAt);
-    // Confirmed, and no balance read since has answered (failing, or out).
-    if (pendingDeposit.awaitingRead) {
-      return `Your top-up${amount} landed${at ? ` at ${at}` : ''}. Freedom can't read the balance since then, so the one shown is older. A new top-up adds to it.`;
-    }
-    // Confirmed, and a balance read since still doesn't show it (and maybe
-    // the read after that failed): when that balance was read.
-    const readAt = readTime(pendingDeposit.readAt);
-    const unread = account?.stale === true;
-    return `Your top-up${amount} landed${at ? ` at ${at}` : ''}, but the balance${readAt ? ` read at ${readAt}` : ''} doesn't show it yet${unread ? ", and Freedom can't read it again right now" : ''}. A new top-up adds to it.`;
-  }
+  if (pendingDeposit.landed) return `${landedFact(pendingDeposit, account)} A new top-up adds to it.`;
   const since = readTime(pendingDeposit.since);
   const readAt = readTime(account?.readAt);
   return `Freedom couldn't confirm whether your top-up${amount}${since ? ` from ${since}` : ''} arrived. Check the balance${readAt ? ` (read at ${readAt})` : ''} before you top up again: if it still lands, a new top-up adds to it.`;
+}
+
+/** A confirmation main publishes beside a newer caution, read like one that speaks. */
+function confirmationOf(pendingDeposit) {
+  const confirmed = pendingDeposit?.confirmed;
+  return confirmed ? { ...confirmed, landed: true, readAt: pendingDeposit.readAt } : null;
+}
+
+/** What is known of a confirmed top-up the balance doesn't show yet. */
+function landedFact(confirmation, account) {
+  const amount = confirmation.amountPlur ? ` of ${formatXbzz(confirmation.amountPlur)} xBZZ` : '';
+  const at = readTime(confirmation.confirmedAt);
+  // Confirmed, and no balance read since has answered (failing, or out).
+  if (confirmation.awaitingRead) {
+    return `Your top-up${amount} landed${at ? ` at ${at}` : ''}. Freedom can't read the balance since then, so the one shown is older.`;
+  }
+  // Confirmed, and a balance read since still doesn't show it (and maybe
+  // the read after that failed): when that balance was read.
+  const readAt = readTime(confirmation.readAt);
+  const unread = account?.stale === true;
+  return `Your top-up${amount} landed${at ? ` at ${at}` : ''}, but the balance${readAt ? ` read at ${readAt}` : ''} doesn't show it yet${unread ? ", and Freedom can't read it again right now" : ''}.`;
+}
+
+/** A confirmed top-up the balance doesn't show, beside a newer one Freedom couldn't confirm. */
+function bothText(confirmation, caution, account) {
+  const amount = caution.amountPlur ? ` of ${formatXbzz(caution.amountPlur)} xBZZ` : '';
+  const since = readTime(caution.since);
+  return `${landedFact(confirmation, account)} Freedom also couldn't confirm whether your other top-up${amount}${since ? ` from ${since}` : ''} arrived. A new top-up adds to both.`;
 }
 
 /** The node wallet's xDAI in wei, 0n when unknown. */

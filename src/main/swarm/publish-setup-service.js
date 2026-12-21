@@ -1703,6 +1703,26 @@ function createPublishSetupService({
       awaitingRead: record.landed === true && snapshotBefore(account, record),
       // When the balance shown was last read (for a caution beside it).
       readAt: account?.at ?? null,
+      // Beside a newer caution that speaks: a top-up Freedom confirmed landed
+      // that no balance read since has shown yet. While it is listed, no
+      // screen calls the book used up, and a deliberate top-up names it.
+      confirmed: record.landed ? null : publicConfirmation(),
+    };
+  }
+
+  // The newest top-up into the node's chequebook confirmed landed and not yet
+  // shown by a read newer than its confirmation (a read that shows it drops
+  // its record), or null.
+  function publicConfirmation() {
+    const record = recordsFor(account?.walletAddress ?? null, account?.chequebook?.address ?? null)
+      .filter((entry) => entry.landed)
+      .at(-1);
+    if (!record) return null;
+    return {
+      amountPlur: record.amountPlur === null ? null : record.amountPlur.toString(),
+      since: record.at,
+      confirmedAt: record.landedAt ?? null,
+      awaitingRead: snapshotBefore(account, record),
     };
   }
 
@@ -1883,10 +1903,19 @@ function createPublishSetupService({
   // unresolved or confirmed. A top-up chosen afresh has no link.
   // ---------------------------------------------------------------------------
 
-  function noteDeposit(op, retryOf) {
+  // `retryOf` is the operation the retry repeats, past any that definitely
+  // spent nothing (it ended adding nothing, and no write of it reached the
+  // node: a price that failed, a rejection, a withdrawal): those add no link.
+  // `lineage` is every attempt it repeats, kept whole with the entry, so how
+  // they stand is read without walking a chain of any length.
+  function noteDeposit(op, requested) {
+    const retryOf = linkTarget(requested);
+    const lineage = retryOf == null ? [] : [...new Set([retryOf, ...(deposits.get(retryOf)?.lineage ?? [])])];
+    op.retryOf = retryOf;
     deposits.set(op.id, {
       id: op.id,
       retryOf,
+      lineage,
       amountPlur: op.params.amountPlur ?? null,
       fate: 'open',
       // What its own failure said, before any word about the earlier attempt.
@@ -1897,27 +1926,52 @@ function createPublishSetupService({
     });
   }
 
-  // How the attempts `id` repeats stand, from `id` back along the links:
-  // 'landed' if any is confirmed landed, else 'unresolved' if any may still
-  // land, else 'none'. Null when `id` is no linked retry.
-  function linkState(fromId) {
-    let state = null;
+  // The attempt a retry of `id` links to: `id`, or past it while it spent
+  // nothing for certain.
+  function linkTarget(id) {
     const seen = new Set();
-    for (let id = fromId; id != null && !seen.has(id) && seen.size < MAX_DEPOSIT_LEDGER; ) {
+    while (id != null && !seen.has(id)) {
       seen.add(id);
       const entry = deposits.get(id);
-      if (!entry) break;
-      if (entry.fate === 'landed') return 'landed';
-      state = entry.fate === 'unresolved' || entry.fate === 'open' || state === 'unresolved' ? 'unresolved' : 'none';
+      if (!entry || !spentNothing(entry) || entry.retryOf == null) return id;
       id = entry.retryOf;
     }
-    return state;
+    return id ?? null;
   }
 
-  // How the attempt that top-up `id` retries stands (linkState of its link).
+  // Ended adding nothing, with no write of it at the node.
+  function spentNothing(entry) {
+    return entry.fate === 'none' && !entry.dispatched;
+  }
+
+  // How attempts `ids` stand: 'landed' if any is confirmed landed, else
+  // 'unresolved' if any may still land or is no longer known (never 'none'
+  // on missing evidence), else 'none'. Null for none at all.
+  function lineageState(ids) {
+    if (!ids || ids.length === 0) return null;
+    let unresolved = false;
+    for (const id of ids) {
+      const entry = deposits.get(id);
+      if (!entry) {
+        unresolved = true;
+        continue;
+      }
+      if (entry.fate === 'landed') return 'landed';
+      if (entry.fate === 'unresolved' || entry.fate === 'open') unresolved = true;
+    }
+    return unresolved ? 'unresolved' : 'none';
+  }
+
+  // How the attempts a retry of `id` would repeat stand.
+  function linkState(id) {
+    const target = linkTarget(id);
+    if (target == null) return null;
+    return lineageState([target, ...(deposits.get(target)?.lineage ?? [])]);
+  }
+
+  // How the attempts top-up `id` repeats stand.
   function chainState(id) {
-    const entry = deposits.get(id);
-    return entry?.retryOf != null ? linkState(entry.retryOf) : null;
+    return lineageState(deposits.get(id)?.lineage);
   }
 
   // The screens' word for it: 'landed', 'unconfirmed' or 'nothing', or null.
@@ -2014,35 +2068,24 @@ function createPublishSetupService({
     finishOperation(op, { deposit: true, earlierLanded: true, withdrawn: true });
   }
 
-  // Attempt `changedId`'s result changed: it and every retry linked to it,
-  // on screen or recorded, are reconciled.
+  // Attempt `changedId`'s result changed: it and every retry that repeats
+  // it (its lineage), on screen or recorded, are reconciled.
   function reconcileRetries(changedId) {
     if (changedId == null) return;
     for (const entry of [...deposits.values()]) {
-      if (entry.id === changedId) {
-        applyLink(entry.id);
-        continue;
-      }
-      const seen = new Set();
-      for (let id = entry.retryOf; id != null && !seen.has(id) && seen.size < MAX_DEPOSIT_LEDGER; id = deposits.get(id)?.retryOf ?? null) {
-        seen.add(id);
-        if (id === changedId) {
-          applyLink(entry.id);
-          break;
-        }
-      }
+      if (entry.id === changedId || entry.lineage.includes(changedId)) applyLink(entry.id);
     }
   }
 
-  // The ledger keeps what a retry on screen or recorded can still reach,
-  // and otherwise only recent entries, within MAX_DEPOSIT_LEDGER.
+  // The ledger keeps what a retry on screen or recorded can still reach (it
+  // and its whole lineage), and otherwise only recent entries, within
+  // MAX_DEPOSIT_LEDGER.
   function pruneDeposits() {
     const reachable = new Set();
     const roots = [operation?.id, ...outcomes.keys()].filter((id) => id != null);
     for (const root of roots) {
-      for (let id = root; id != null && !reachable.has(id) && reachable.size < 4 * MAX_DEPOSIT_LEDGER; id = deposits.get(id)?.retryOf ?? null) {
-        reachable.add(id);
-      }
+      reachable.add(root);
+      for (const id of deposits.get(root)?.lineage ?? []) reachable.add(id);
     }
     for (const [id, entry] of deposits) {
       if (!reachable.has(id) && now() - entry.at > LATE_ANSWER_KEEP_MS) deposits.delete(id);
@@ -4037,6 +4080,9 @@ function createPublishSetupService({
     if (parsed.kind === 'deposit' && pendingHolds()) {
       return { ok: false, error: holdMessage() };
     }
+    // What no receipt or retry can still need goes (also without a receipt
+    // provider, or while a lookup is busy).
+    pruneAttempts();
     clearQuoteTimer();
     stopTxPoll();
     withdrawAsk(operation);

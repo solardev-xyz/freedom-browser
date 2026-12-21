@@ -2175,6 +2175,18 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568)", () =>
     expect(visible('stamp-deposit-topup')).toBe(false);
   });
 
+  test('past both holds, a newer caution that speaks beside a confirmation no read shows: no "used up" warning and no top-up (round 14 on #1568)', async () => {
+    const both = { amountPlur: '1000000000000000', since: 2, until: 3, expired: true, landed: false, awaitingRead: false, confirmedAt: null, holdUntil: null };
+    const confirmed = { amountPlur: '1000000000000000', since: 1, confirmedAt: 4, awaitingRead: false };
+    const { visible, emit } = await load({ state: dry({ pendingDeposit: { ...both, confirmed } }), stamps: [BATCH] });
+    expect(visible('stamp-deposit-warning')).toBe(false);
+    expect(visible('stamp-deposit-topup')).toBe(false);
+    // The caution alone (its confirmation shown by a read): the shortcut is back.
+    await emit(dry({ pendingDeposit: { ...both, confirmed: null } }));
+    expect(visible('stamp-deposit-warning')).toBe(true);
+    expect(visible('stamp-deposit-topup')).toBe(true);
+  });
+
   test('a confirmed top-up whose balance was read before it: no "used up" warning, no top-up, past its end (round 21)', async () => {
     const { visible } = await load({
       state: dry({
