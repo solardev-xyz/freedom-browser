@@ -365,6 +365,10 @@ describe("the swaps an operation let out, by hash (#1568)", () => {
       expect.objectContaining({ type: 'admitted', kind: 'swap', opId: 1, hash: swap.hash }),
       expect.objectContaining({ type: 'admitted', kind: 'transfer', opId: 1, hash: transfer.hash, chequebook: CHEQUEBOOK.toLowerCase(), bzzPlur: 10n ** 15n }),
     ]);
+    // The transfer's broadcast comes back uncertain: told at once.
+    transferAdmitted.markUncertain();
+    expect(events.at(-1)).toEqual(expect.objectContaining({ type: 'uncertain', kind: 'transfer', hash: transfer.hash }));
+    events.pop();
     swapAdmitted.release();
     transferAdmitted.release();
     expect(events.slice(2)).toEqual([

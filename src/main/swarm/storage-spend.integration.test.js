@@ -414,6 +414,36 @@ test("a transfer whose broadcast is uncertain is held even when the book then gr
   }
 });
 
+test.each([
+  ['the node stops', 'stop'],
+  ['Freedom quits and starts again', 'quit'],
+])("a transfer whose broadcast is uncertain stays without balance proof when %s before Ant answers, and an unrelated credit doesn't free it (round 20)", async (_label, how) => {
+  const w = await world({ uncertainTransfers: true, transfersPending: true });
+  try {
+    w.setWalletBzz(DEPOSIT * 10n);
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+      await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(args.amountPlur)]));
+      if (how === 'stop') w.setStatus('stopped');
+      else w.restartFreedom();
+      return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+    });
+    w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+    await until(() => w.pendingStore.load().length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    if (how === 'stop') w.setStatus('running');
+    expect(w.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'none', requiredPlur: null, uncertain: true })]);
+    // Another transfer credits the book by the same amount.
+    w.setDeposit(100_000_000_000_000n);
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+    const asked = w.asks.length;
+    expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: false });
+    expect(w.asks).toHaveLength(asked);
+  } finally {
+    await w.done();
+  }
+});
+
 test('a transfer whose broadcast is uncertain stays counted, and the top-up is reported unconfirmed, not added', async () => {
   const w = await world({ uncertainTransfers: true });
   try {
