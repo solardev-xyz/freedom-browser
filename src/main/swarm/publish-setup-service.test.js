@@ -5449,7 +5449,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
     ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
       const id = ctx.service.getState().operation.id;
-      policy.admitTransfer(id, HASH_A, TENTH);
+      // The book's shortfall, as the bridge's budget for a target top-up allows.
+      policy.admitTransfer(id, HASH_A, '10000000000000');
       receipts[HASH_A] = VERIFIED(HASH_A, '0x0');
       await ctx.service.refresh({ withAccount: true });
       policy.forget(id);
@@ -5460,9 +5461,139 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
   });
 
+  // Round 29 (Codex on #1571): B's transfer let out and given back before
+  // broadcast must not lose A's caution, and a fresh top-up names A.
+  test("Ant reports A reverted, unverified; at minute 66 B retries it and its transfer is given back: A's caution stays on Check Deposit, and a fresh Top Up's approval names A, also when its price shows A's credit (round 29)", async () => {
+    const policy = eventPolicy();
+    let answerAsk = null;
+    let deferFresh = false;
+    const askSpend = jest.fn(async () => (deferFresh ? new Promise((resolve) => (answerAsk = resolve)) : { approved: true }));
+    const pendingStore = createMemoryPendingStore();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), askSpend, pendingStore });
+    const opA = await reportedRevert(ctx, policy);
+    const atA = pendingStore.load()[0].at;
+    // Minute 66: Try Again; B is approved (warned about A), let out, then given back before broadcast.
+    await jest.advanceTimersByTimeAsync(66 * 60_000);
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      const id = ctx.service.getState().operation.id;
+      policy.admitTransfer(id, HASH_B, TENTH, { sent: false });
+      policy.releaseTransfer(id, HASH_B);
+      return fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent');
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME });
+    await settle();
+    expect(askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
+    const opB = ctx.service.getState().operation.id;
+    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', earlier: 'unconfirmed' });
+    // Check Deposit: B's result dismissed; A's record is still kept, and a fresh zero read shows its caution.
+    ctx.service.dismiss(opB);
+    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, at: atA })]);
+    await ctx.service.refresh({ withAccount: true, freshAccount: true });
+    expect(ctx.service.getState().pendingDeposit).toMatchObject({ since: atA, expired: true, landed: false, amountPlur: TENTH });
+    // A fresh Top Up (no link): its approval names A, unconfirmed, even with
+    // A's credit now in the price read.
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
+    ctx.api.topUpSettlementDeposit.mockClear();
+    deferFresh = true;
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'approving', retryOf: null });
+    expect(askSpend.mock.calls.at(-1)[0]).toMatchObject({ action: 'deposit', deposit: TENTH, earlier: { state: 'unconfirmed', deposit: TENTH } });
+    expect(answerAsk).not.toBeNull();
+    // A's unproven record doesn't settle on that credit, and the caution stays.
+    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A })]);
+    ctx.service.cancel();
+    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
+  });
+
+  test("with A's record gone from the pending list, the ledger still keeps its caution on Check Deposit and in a fresh top-up's approval (round 29)", async () => {
+    const policy = eventPolicy();
+    let answerAsk = null;
+    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerAsk = resolve)) : { approved: true }));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })), askSpend, exposeTestHooks: true });
+    await reportedRevert(ctx, policy);
+    const admittedAt = Date.now();
+    await jest.advanceTimersByTimeAsync(66 * 60_000);
+    // The pending list loses A's record.
+    ctx.service.testHooks.forgetPendingRecord(HASH_A);
+    await ctx.service.refresh({ withAccount: true, freshAccount: true });
+    expect(ctx.service.getState().pendingDeposit).toMatchObject({ since: admittedAt, expired: true, landed: false, amountPlur: TENTH, holdUntil: null });
+    // A fresh top-up still may go, and its approval names A.
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    expect(askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
+    expect(answerAsk).not.toBeNull();
+    ctx.service.cancel();
+  });
+
+  test("a withdrawn retry whose earlier history is still unresolved says only that it wasn't sent and an earlier top-up may still land (round 29)", async () => {
+    const policy = eventPolicy();
+    const receipts = {};
+    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
+    let answerAsk = null;
+    const askSpend = jest.fn(async (request) => (request.earlier ? new Promise((resolve) => (answerAsk = resolve)) : { approved: true }));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend });
+    // A: sent for certain, its answer lost, zero growth: unresolved, with growth proof.
+    const opA = await lostTopUp(ctx, policy, HASH_A);
+    // Minute 16: B retries A; only Ant's word that its transfer reverted.
+    await jest.advanceTimersByTimeAsync(16 * 60_000);
+    askSpend.mockImplementationOnce(async () => ({ approved: true }));
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      policy.admitTransfer(ctx.service.getState().operation.id, HASH_B, TENTH);
+      return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME });
+    await settle();
+    const opB = ctx.service.getState().operation.id;
+    expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', uncertain: true });
+    // Minute 32: C retries B, its approval open.
+    await jest.advanceTimersByTimeAsync(16 * 60_000);
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opB }, { sender: CHROME });
+    await settle();
+    const opC = ctx.service.getState().operation.id;
+    expect(answerAsk).not.toBeNull();
+    // A read of 0.1 settles A by growth: C is withdrawn.
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
+    await ctx.service.refresh({ withAccount: true, freshAccount: true });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ id: opC, phase: 'done', result: { deposit: true, earlierLanded: true, withdrawn: true } });
+    // Then A alone is verified reverted; B is still unresolved.
+    receipts[HASH_A] = VERIFIED(HASH_A, '0x0');
+    await ctx.service.refresh({ withAccount: true });
+    await settle();
+    const op = ctx.service.getState().operation;
+    expect(op).toMatchObject({
+      id: opC,
+      phase: 'failed',
+      uncertain: false,
+      earlier: 'unconfirmed',
+      error: "This retry wasn't sent. An earlier top-up it repeats may still land: check the chequebook deposit before you try again.",
+    });
+    expect(op.error).not.toMatch(/turned out to add nothing|Try again to top up/);
+  });
+
+  test('a chosen top-up whose sole transfer is verified reverted, then a closed budget and a lost answer: a failure, not unknown (round 29)', async () => {
+    const policy = eventPolicy();
+    const receipts = {};
+    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      const id = ctx.service.getState().operation.id;
+      policy.admitTransfer(id, HASH_A, TENTH);
+      receipts[HASH_A] = VERIFIED(HASH_A, '0x0');
+      await ctx.service.refresh({ withAccount: true });
+      policy.forget(id);
+      return LOST;
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing." });
+  });
+
   test('the service carries no test hooks unless asked for (round 27)', () => {
     expect(setup().service.testHooks).toBeUndefined();
-    expect(setup({ exposeTestHooks: true }).service.testHooks).toEqual({ forgetDeposit: expect.any(Function), lineageOf: expect.any(Function) });
+    expect(setup({ exposeTestHooks: true }).service.testHooks).toEqual({ forgetDeposit: expect.any(Function), lineageOf: expect.any(Function), forgetPendingRecord: expect.any(Function) });
   });
 
   test("a late receipt for top-up A never replaces a later top-up B's hold on the same chequebook (round 22)", async () => {

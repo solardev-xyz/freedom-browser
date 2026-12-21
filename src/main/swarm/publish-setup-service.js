@@ -193,6 +193,8 @@ const RETRY_EARLIER_LANDED_UNCERTAIN_MESSAGE =
   "The earlier top-up you retried has landed. Whether this retry went through too isn't known yet: check the chequebook deposit before you add more.";
 const RETRY_EARLIER_LANDED_MESSAGE =
   'The top-up you are retrying has landed, so there is nothing to try again. The balance may take a moment to show it.';
+const RETRY_NOT_SENT_EARLIER_PENDING_MESSAGE =
+  "This retry wasn't sent. An earlier top-up it repeats may still land: check the chequebook deposit before you try again.";
 const RETRY_EARLIER_UNDONE_MESSAGE =
   "The earlier top-up you retried turned out to add nothing, and this retry wasn't sent either. Try again to top up.";
 const TRANSFER_REPORTED_REVERTED_MESSAGE =
@@ -1184,7 +1186,9 @@ function createPublishSetupService({
     }
     for (const records of books.values()) {
       records.sort((a, b) => a.at - b.at);
-      const newestUnresolved = records.filter((record) => !record.landed).at(-1);
+      // A provisional record (its send's outcome not known yet) supersedes no
+      // caution: given back, it goes, and the older caution must still speak.
+      const newestUnresolved = records.filter((record) => !record.landed && !record.provisional).at(-1);
       const newestLanded = records.filter((record) => record.landed).at(-1);
       for (const record of records) {
         if (record === newestUnresolved || record === newestLanded || holdActive(record)) continue;
@@ -1431,7 +1435,13 @@ function createPublishSetupService({
         uncertain: false,
       });
       current.transferHashSeen = event.hash;
-      deposits.get(event.opId)?.admitted.add(event.hash);
+      const entry = deposits.get(event.opId);
+      if (entry) {
+        entry.admitted.add(event.hash);
+        entry.admittedAt ??= now();
+        entry.wallet ??= wallet;
+        entry.chequebook ??= current.chequebook ?? null;
+      }
       // Provisional until Ant answers: no balance settles it yet (another
       // transfer could explain growth before the send's outcome is known).
       notePendingDeposit(current, event.hash, { provisional: true });
@@ -1718,7 +1728,7 @@ function createPublishSetupService({
   // still lands.
   function publicPendingDeposit() {
     const record = currentPending();
-    if (!record) return null;
+    if (!record) return publicLedgerCaution();
     return {
       amountPlur: record.amountPlur === null ? null : record.amountPlur.toString(),
       since: record.at,
@@ -1739,6 +1749,29 @@ function createPublishSetupService({
       // that no balance read since has shown yet. While it is listed, no
       // screen calls the book used up, and a deliberate top-up names it.
       confirmed: record.landed ? null : publicConfirmation(),
+    };
+  }
+
+  // With no record left on the chequebook (pruned, or a later attempt's
+  // give-back), a top-up still unconfirmed in the ledger stays said, as an
+  // expired caution: it holds nothing back, and a new top-up adds to it.
+  function publicLedgerCaution() {
+    // Not the top-up still running (its own screen speaks for it).
+    const running = operation && !['done', 'failed'].includes(operation.phase) ? operation.id : null;
+    const entry = ledgerCaution(account?.walletAddress ?? null, account?.chequebook?.address ?? null, running);
+    if (!entry) return null;
+    const since = entry.admittedAt ?? entry.at;
+    return {
+      amountPlur: entry.amountPlur ?? null,
+      since,
+      until: since + PENDING_DEPOSIT_MS,
+      expired: true,
+      landed: false,
+      confirmedAt: null,
+      awaitingRead: false,
+      readAt: account?.at ?? null,
+      holdUntil: null,
+      confirmed: null,
     };
   }
 
@@ -1967,6 +2000,12 @@ function createPublishSetupService({
       // Whether it was written to the bundled node, whose transfers the
       // bridge sees: only there does no admission prove nothing went out.
       bundled: null,
+      // The wallet and chequebook it was priced for, and when the bridge
+      // first let a transfer of it out: what Check Deposit and a fresh
+      // top-up's approval say of it while it is unconfirmed.
+      wallet: null,
+      chequebook: null,
+      admittedAt: null,
       at: now(),
     });
   }
@@ -2007,6 +2046,24 @@ function createPublishSetupService({
   function unproven(entry) {
     for (const hash of entry.admitted) if (!entry.reverted.has(hash)) return true;
     return false;
+  }
+
+  // The newest top-up of this run into `wallet`'s `chequebook`, other than
+  // `except`, that the bridge let a transfer of out and that is still
+  // unconfirmed (unknown, or "nothing" without a verified revert), or null:
+  // kept in the ledger whatever the pending list holds.
+  function ledgerCaution(wallet, chequebook, except = null) {
+    if (!wallet || !chequebook) return null;
+    let found = null;
+    for (const entry of deposits.values()) {
+      if (entry.id === except || entry.admitted.size === 0) continue;
+      if (entry.wallet !== wallet.toLowerCase() || entry.chequebook !== chequebook.toLowerCase()) continue;
+      if (entry.fate !== 'unresolved' && !(entry.fate === 'none' && unproven(entry))) continue;
+      // As long as the pending list keeps an unsettled record at all.
+      if (now() - (entry.admittedAt ?? entry.at) > PENDING_RECORD_KEEP_MS) continue;
+      if (!found || (entry.admittedAt ?? entry.at) > (found.admittedAt ?? found.at)) found = entry;
+    }
+    return found;
   }
 
   // Added nothing for good: nothing went out, or every transfer let out was
@@ -2103,11 +2160,12 @@ function createPublishSetupService({
         check: null,
       };
     }
-    const base = entry.baseError ?? RETRY_EARLIER_UNDONE_MESSAGE;
+    // A retry never sent has no failure of its own to report.
+    const base = entry.baseError ?? (earlier === 'unresolved' ? null : RETRY_EARLIER_UNDONE_MESSAGE);
     return {
       phase: 'failed',
       result: null,
-      error: earlier === 'unresolved' ? `${base} ${RETRY_EARLIER_PENDING_NOTE}` : base,
+      error: earlier !== 'unresolved' ? base : base ? `${base} ${RETRY_EARLIER_PENDING_NOTE}` : RETRY_NOT_SENT_EARLIER_PENDING_MESSAGE,
       notice: null,
       uncertain: false,
       check: null,
@@ -3378,10 +3436,22 @@ function createPublishSetupService({
   // For the panel: the top-up a retry repeats, its amount and whether it may
   // still land ('unconfirmed') or added nothing ('nothing'); null otherwise.
   function earlierAsk(op) {
-    const view = op.kind === 'deposit' ? earlierView(op.id) : null;
-    if (view !== 'unconfirmed' && view !== 'nothing') return null;
-    const amount = deposits.get(deposits.get(op.id)?.retryOf)?.amountPlur ?? null;
-    return { state: view, deposit: amount };
+    if (op.kind !== 'deposit') return null;
+    const view = earlierView(op.id);
+    if (view === 'unconfirmed' || view === 'nothing') {
+      const amount = deposits.get(deposits.get(op.id)?.retryOf)?.amountPlur ?? null;
+      return { state: view, deposit: amount };
+    }
+    if (view !== null) return null;
+    // A top-up chosen afresh: an earlier one into the same chequebook still
+    // unconfirmed, in the ledger or the pending list, is named too.
+    const wallet = typeof op.quote?.walletAddress === 'string' ? op.quote.walletAddress.toLowerCase() : null;
+    const entry = ledgerCaution(wallet, op.chequebook ?? null, op.id);
+    if (entry) return { state: 'unconfirmed', deposit: entry.amountPlur ?? null };
+    const record = recordsFor(wallet, op.chequebook ?? null)
+      .filter((candidate) => !candidate.landed && (candidate.opId ?? null) !== op.id)
+      .at(-1);
+    return record ? { state: 'unconfirmed', deposit: record.amountPlur === null ? null : record.amountPlur.toString() } : null;
   }
 
   // Cancelled or replaced before anything of it was sent: recorded so, and a
@@ -3638,6 +3708,12 @@ function createPublishSetupService({
     }
 
     const label = actionLabel(current.kind);
+    // Every transfer of it the bridge let out was verified reverted: it added
+    // nothing, whatever the transport says (a lost answer, a closed budget).
+    if (current.kind === 'deposit' && attemptReverted(current) && !transferLetOut(current)) {
+      failOperation(current, TRANSFER_REVERTED_PLAIN_MESSAGE);
+      return;
+    }
     // A transfer that was admitted keeps its provisional record (no balance
     // settles it) until failOperation records what this failure shows.
     // The node as it was approved (its mode then), not as it may be now.
@@ -4102,6 +4178,11 @@ function createPublishSetupService({
       }
       // The deposit's destination, bound by the approval and the chain bridge.
       current.chequebook = isAddress(res.data.chequebook) ? res.data.chequebook.toLowerCase() : null;
+      const priced = deposits.get(current.id);
+      if (priced) {
+        priced.chequebook = current.chequebook;
+        priced.wallet = isAddress(res.data.walletAddress) ? res.data.walletAddress.toLowerCase() : priced.wallet;
+      }
       // What it held when priced: a top-up is confirmed by its growth (by the
       // shortfall, for a top-up to the target).
       current.depositBefore = toBigInt(res.data.depositPlur);
@@ -4505,7 +4586,15 @@ function createPublishSetupService({
     // Tests only, when asked for (`exposeTestHooks`): what no public path
     // can reach, such as a retry's ancestor gone from the ledger.
     ...(exposeTestHooks
-      ? { testHooks: { forgetDeposit: (id) => deposits.delete(id), lineageOf: (id) => [...(deposits.get(id)?.lineage ?? [])] } }
+      ? {
+          testHooks: {
+            forgetDeposit: (id) => deposits.delete(id),
+            lineageOf: (id) => [...(deposits.get(id)?.lineage ?? [])],
+            forgetPendingRecord: (hash) => {
+              for (const record of [...pendingDeposits.values()]) if (record.transferHash === hash) dropRecord(record);
+            },
+          },
+        }
       : {}),
     getState,
     outcomeOf,

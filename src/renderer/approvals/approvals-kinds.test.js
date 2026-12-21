@@ -1136,7 +1136,7 @@ describe('the wallet\'s own kinds', () => {
     expect(topUp.body.textContent).toContain('0.5 xBZZ');
     expect(topUp.body.textContent).not.toContain('Price');
     expect(topUp.body.textContent).toContain('Up to 0.42 xDAI');
-    expect(topUp.body.textContent).not.toContain('Retries');
+    expect(topUp.body.textContent).not.toContain('Before this');
 
     // A top-up's Try Again names the earlier top-up it repeats, and how that one stands.
     const retry = { ...deposit, deposit: '1000000000000000', earlier: { state: 'unconfirmed', deposit: '1000000000000000' } };
