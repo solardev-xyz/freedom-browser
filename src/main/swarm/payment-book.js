@@ -98,6 +98,8 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       chequebook: typeof entry.chequebook === 'string' && ADDRESS.test(entry.chequebook) ? entry.chequebook.toLowerCase() : null,
       amountPlur: amountOf(entry.amountPlur),
       amountWei: amountOf(entry.amountWei),
+      // The amount is the most it could be (an external node's write), not what went.
+      upTo: entry.upTo === true,
       at: entry.at,
       hash: hash ?? (legacyHash ? legacyHash.toLowerCase() : null),
       state: STATES.has(entry.state) ? entry.state : entry.landed === true ? 'landed' : 'open',
@@ -137,6 +139,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       chequebook: record.chequebook,
       amountPlur: record.amountPlur,
       amountWei: record.amountWei,
+      upTo: record.upTo,
       at: record.at,
       hash: record.hash,
       state: record.state,
@@ -166,6 +169,11 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
   /** Saves again what the store refused earlier; true when nothing is left unsaved. */
   function retrySave() {
     return dirty ? save() : true;
+  }
+
+  /** Drops what is past keeping, and saves if anything went. */
+  function pruneNow() {
+    if (prune()) save();
   }
 
   function isOpen(record) {
@@ -207,7 +215,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     return mine.filter((record) => record.hash === lower && isOpen(record)).sort((a, b) => b.at - a.at)[0] ?? null;
   }
 
-  function newRecord({ opId, admission, wallet, chequebook = null, hash = null, amountPlur = null, amountWei = null }) {
+  function newRecord({ opId, admission, wallet, chequebook = null, hash = null, amountPlur = null, amountWei = null, upTo = false }) {
     return {
       owner: ownerOf(opId),
       opId,
@@ -216,6 +224,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       chequebook: typeof chequebook === 'string' && ADDRESS.test(chequebook) ? chequebook.toLowerCase() : null,
       amountPlur: amountOf(amountPlur),
       amountWei: amountOf(amountWei),
+      upTo,
       at: now(),
       hash: hash ? hash.toLowerCase() : null,
       state: 'admitted',
@@ -227,13 +236,16 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     };
   }
 
-  // A new record, kept only if the store keeps it.
+  // A new record, kept only if the store keeps it for good. One it
+  // couldn't keep is dropped, and the list is written again without it (a
+  // write that replaced the file but couldn't flush it may have put it
+  // there); if that fails too, it is retried with whatever else is unsaved.
   function keepNew(record) {
     const id = idOf(record);
     records.set(id, record);
     if (save()) return { record, kept: true };
     records.delete(id);
-    dirty = false;
+    save();
     return { record: null, kept: false };
   }
 
@@ -275,10 +287,45 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
    * sent. One per operation.
    */
   function dispatch({ opId, wallet, chequebook = null, amountPlur = null, amountWei = null }) {
-    if (!ADDRESS.test(wallet ?? '')) return { record: null, kept: false };
+    const staged = stageDispatch({ opId, wallet, chequebook, amountPlur, amountWei });
+    if (!staged) return { record: null, kept: false };
+    if (!staged.fresh) return { record: staged.record, kept: true };
+    if (save()) return { record: staged.record, kept: true };
+    unstage(staged.record);
+    save();
+    return { record: null, kept: false };
+  }
+
+  /**
+   * A dispatch record added in memory only, for a write that saves it
+   * together with another book's (publish-setup-service.js saves both lists
+   * in one settings update): `{ record, fresh }`, or null. `unstage` takes
+   * a fresh one back when that write fails. Its amount is the most the
+   * write could pay (`upTo`).
+   */
+  function stageDispatch({ opId, wallet, chequebook = null, amountPlur = null, amountWei = null }) {
+    if (!ADDRESS.test(wallet ?? '')) return null;
     const existing = ownRecord(opId, DISPATCH);
-    if (existing && isOpen(existing)) return { record: existing, kept: true };
-    return keepNew(newRecord({ opId, admission: DISPATCH, wallet, chequebook, amountPlur, amountWei }));
+    if (existing && isOpen(existing)) return { record: existing, fresh: false };
+    const record = newRecord({ opId, admission: DISPATCH, wallet, chequebook, amountPlur, amountWei, upTo: true });
+    records.set(idOf(record), record);
+    return { record, fresh: true };
+  }
+
+  function unstage(record) {
+    records.delete(idOf(record));
+  }
+
+  /** The list as the store keeps it (pruned first). */
+  function entries() {
+    prune();
+    return [...records.values()].map(toStored);
+  }
+
+  /** A write of `entries()` made elsewhere: whether the store kept it. */
+  function saved(kept) {
+    dirty = !kept;
+    return kept;
   }
 
   /** Evidence that the write never sent it: its dispatch record goes. */
@@ -416,7 +463,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
   }
 
   function publicRecord(record) {
-    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, at: record.at, hash: record.hash };
+    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, upTo: record.upTo, at: record.at, hash: record.hash };
   }
 
   load();
@@ -428,6 +475,10 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     markSent,
     giveBack,
     dispatch,
+    stageDispatch,
+    unstage,
+    entries,
+    saved,
     retireDispatch,
     dispatchSent,
     settle,
@@ -447,6 +498,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     isOpen,
     save,
     retrySave,
+    pruneNow,
     unsaved: () => dirty,
     // For tests: what is kept.
     size: () => records.size,

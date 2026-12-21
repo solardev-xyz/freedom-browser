@@ -1147,13 +1147,21 @@ describe('the wallet\'s own kinds', () => {
     expect(listed).toContain('A top-up of 0.1 xBZZ sent at 14:05 (0x11111111…1111)');
     // A swap's amount is its xDAI.
     expect(listed).toContain('A swap of 0.432 xDAI for xBZZ sent at 14:05');
-    expect(listed).toContain('A swap for xBZZ sent at 14:05');
+    expect(listed).toContain('A swap of xDAI for xBZZ sent at 14:05');
     expect(listed).toContain('You said you checked these: if they still land, this is paid on top of them.');
-    // Every payment the user checked is listed: more than eight, up to main's 64.
-    const many = { ...beside, open: Array.from({ length: 64 }, (_, i) => ({ kind: 'deposit', amount: String(i + 1), at, hash: null })) };
+    // Every payment the user checked is listed, the 65th and newest too (round 10): main bounds the list at 1024.
+    const many = { ...beside, open: Array.from({ length: 65 }, (_, i) => ({ kind: 'deposit', amount: String(i + 1), at: at + i, hash: null })) };
     expect(checkMessage(message('wallet.swarm_storage', many)).valid).toBe(true);
-    expect(render('wallet.swarm_storage', many).body.textContent.match(/Waiting for confirmation/g)).toHaveLength(64);
-    expect(checkMessage(message('wallet.swarm_storage', { ...many, open: [...many.open, many.open[0]] })).valid).toBe(false);
+    expect(render('wallet.swarm_storage', many).body.textContent.match(/Waiting for confirmation/g)).toHaveLength(65);
+    const bound = { ...beside, open: Array.from({ length: 1025 }, () => ({ kind: 'deposit', amount: '1', at, hash: null })) };
+    expect(checkMessage(message('wallet.swarm_storage', bound)).valid).toBe(false);
+    // An external node's write: the most it could have paid, said as such.
+    const ceiling = { ...beside, open: [{ kind: 'deposit', amount: '1000000000000000', upTo: true, at, hash: null }, { kind: 'swap', amount: '432000000000000000', upTo: true, at, hash: null }] };
+    expect(checkMessage(message('wallet.swarm_storage', ceiling)).valid).toBe(true);
+    const possible = render('wallet.swarm_storage', ceiling).body.textContent;
+    expect(possible).toContain('A possible top-up of up to 0.1 xBZZ sent at 14:05');
+    expect(possible).toContain('A possible swap of up to 0.432 xDAI for xBZZ sent at 14:05');
+    expect(checkMessage(message('wallet.swarm_storage', { ...ceiling, open: [{ ...ceiling.open[0], upTo: 'yes' }] })).valid).toBe(false);
     for (const off of [
       { ...beside, open: [{ kind: 'refill', amount: null, at, hash: null }] },
       { ...beside, open: [{ kind: 'deposit', amount: '0.1', at, hash: null }] },

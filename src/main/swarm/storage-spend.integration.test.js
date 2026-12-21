@@ -1248,6 +1248,37 @@ describe('round 9 on #1571: recording a payment is a condition of sending it, an
       expect(w.broadcasts).toHaveLength(1);
       w.restartFreedom();
       expect(saved).toEqual([expect.objectContaining({ hash: w.broadcasts[0].hash })]);
+      // What the new service loaded, not only what was written: the landing its receipt proved.
+      expect(saved).toEqual([expect.objectContaining({ state: 'landed' })]);
+      expect(w.service.getState().payments.landed).toMatchObject({ amountPlur: '100000000000000' });
+    } finally {
+      await w.done();
+    }
+  });
+
+  test.each([
+    ['never sent', 'rejected', 0],
+    ['sent', 'sent', 1],
+  ])('Freedom quits while the bridge still holds a transfer, and the router then says %s: its record hears it, and a new start loads what holds', async (_label, outcome, left) => {
+    const w = await world({ holdTransfers: true });
+    try {
+      w.setWalletBzz(DEPOSIT * 10n);
+      let sending;
+      w.ant.topUpSettlementDeposit.mockImplementationOnce(({ amountPlur }) => {
+        sending = w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(amountPlur)])).catch(() => null);
+        return new Promise(() => {});
+      });
+      w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+      await until(() => w.heldTransfer());
+      // Freedom quits (dispose first, as main does), the node winds down, and the bridge answers then.
+      const before = w.service;
+      before.dispose();
+      w.endHeldTransfer(outcome);
+      await sending;
+      await until(() => w.pendingStore.load().length === left && (left === 0 || w.pendingStore.load()[0].state === 'open'));
+      // A new start loads what holds.
+      w.restartFreedom();
+      expect(w.service.getState().payments.open).toHaveLength(left);
     } finally {
       await w.done();
     }

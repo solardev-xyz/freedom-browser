@@ -844,7 +844,7 @@ function createWalletApprovals({
   // null for none; undefined if malformed.
   function openOf(open) {
     if (open === null || open === undefined) return null;
-    if (!Array.isArray(open) || open.length > 64) return undefined;
+    if (!Array.isArray(open) || open.length > 1024) return undefined;
     const list = [];
     for (const payment of open) {
       if (!payment || typeof payment !== 'object' || !['deposit', 'swap'].includes(payment.kind)) return undefined;
@@ -853,7 +853,8 @@ function createWalletApprovals({
       if (!Number.isSafeInteger(payment.at) || payment.at < 0) return undefined;
       const hash = payment.hash === null || payment.hash === undefined ? null : payment.hash;
       if (hash !== null && (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/.test(hash))) return undefined;
-      list.push({ kind: payment.kind, amount, at: payment.at, hash });
+      if (payment.upTo !== undefined && typeof payment.upTo !== 'boolean') return undefined;
+      list.push({ kind: payment.kind, amount, upTo: payment.upTo === true, at: payment.at, hash });
     }
     return list.length ? list : null;
   }

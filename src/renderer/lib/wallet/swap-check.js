@@ -8,6 +8,18 @@
  */
 import { formatXbzz } from './browsing-credit.js';
 
+/** xDAI from wei as a decimal, trailing zeros dropped. */
+function formatXdai(wei) {
+  try {
+    const value = BigInt(wei);
+    const whole = value / 10n ** 18n;
+    const fraction = (value % 10n ** 18n).toString().padStart(18, '0').replace(/0+$/, '');
+    return fraction ? `${whole}.${fraction}` : `${whole}`;
+  } catch {
+    return '?';
+  }
+}
+
 /** Open payments holding back another (`{ id, kind, amountPlur, at, hash }`). */
 export function openPayments(state) {
   return Array.isArray(state?.payments?.open) ? state.payments.open : [];
@@ -46,8 +58,14 @@ export function paymentTime(at, now = Date.now()) {
 
 /** One payment in words: what, how much, when, and its hash if known. */
 export function describePayment(payment, now = Date.now()) {
-  const amount = payment.amountPlur ? ` of ${formatXbzz(payment.amountPlur)} xBZZ` : '';
-  const what = payment.kind === 'swap' ? 'A swap of xDAI for xBZZ' : `A top-up${amount}`;
+  // An external node's write records the most it could pay (`upTo`): a
+  // possible payment of up to that, never what went. A swap's own amount is
+  // its xDAI.
+  const of = (amount) => (!amount ? '' : payment.upTo ? ` of up to ${amount}` : ` of ${amount}`);
+  const what =
+    payment.kind === 'swap'
+      ? `${payment.upTo ? 'A possible swap' : 'A swap'}${of(payment.amountWei ? `${formatXdai(payment.amountWei)} xDAI` : null) || ' of xDAI'} for xBZZ`
+      : `${payment.upTo ? 'A possible top-up' : 'A top-up'}${of(payment.amountPlur ? `${formatXbzz(payment.amountPlur)} xBZZ` : null)}`;
   const at = paymentTime(payment.at, now);
   const hash =
     typeof payment.hash === 'string'

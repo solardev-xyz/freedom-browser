@@ -58,6 +58,10 @@ test('each payment in words: what, how much, when and its hash if known; the lis
   );
   expect(describeOpenPayments([topUp, swap], NOW)).toContain('they went through');
   expect(describeOpenPayments([], NOW)).toBe('');
+  // A swap's own amount is its xDAI; an external node's write records ceilings: "up to" (round 10).
+  expect(describePayment({ ...swap, amountWei: '432000000000000000' }, NOW)).toBe('A swap of 0.432 xDAI for xBZZ sent at 14:05');
+  expect(describePayment({ ...topUp, upTo: true, hash: null }, NOW)).toBe('A possible top-up of up to 0.1 xBZZ sent at 14:05');
+  expect(describePayment({ ...swap, amountWei: '85000000000000000', upTo: true }, NOW)).toBe('A possible swap of up to 0.085 xDAI for xBZZ sent at 14:05');
   expect(describePaymentNotes([topUp], NOW)).toBe(
     'Never confirmed: A top-up of 0.1 xBZZ sent at 14:05 (0x77777777…7777). It no longer holds back a top-up.'
   );

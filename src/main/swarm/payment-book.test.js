@@ -123,8 +123,11 @@ describe('payment book (#1571): only proof settles a payment', () => {
     expect(book.admit({ opId: 1, admission: 1, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A })).toEqual({ record: null, kept: false });
     expect(book.dispatch({ opId: 2, wallet: WALLET })).toEqual({ record: null, kept: false });
     expect(book.size()).toBe(0);
-    expect(book.unsaved()).toBe(false);
+    // The list is written again without them, and while the store refuses that too it stays to retry.
+    expect(book.unsaved()).toBe(true);
     saving = true;
+    expect(book.retrySave()).toBe(true);
+    expect(saved).toEqual([]);
     expect(book.admit({ opId: 1, admission: 1, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A })).toMatchObject({ kept: true });
     // Told sent while the store refuses: kept in memory, saved again later.
     saving = false;
@@ -265,6 +268,7 @@ describe('payment book (#1571): only proof settles a payment', () => {
       kind: 'swap',
       amountPlur: null,
       amountWei: '432000000000000000',
+      upTo: false,
       at: expect.any(Number),
       hash: HASH_A,
     });

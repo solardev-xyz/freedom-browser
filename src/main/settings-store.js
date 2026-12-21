@@ -310,10 +310,13 @@ function writeSettingsFile(filePath, settings) {
     throw new Error(`${SETTINGS_FILE} is malformed and no copy of it could be kept: not replacing it`);
   }
   const { durable } = writeFileAtomicSync(filePath, JSON.stringify(settings, null, 2));
+  lastWriteDurable = durable;
   if (!durable) {
     log.warn(`[settings] ${SETTINGS_FILE} saved, but not flushed to disk (durable: false)`);
   }
 }
+// Whether the last settings write was flushed to disk (saveSettingsDurable).
+let lastWriteDurable = true;
 
 // Rewrites bee-era keys to their ant-named replacements in place. Returns true
 // when at least one key was migrated so the caller can persist the result.
@@ -702,6 +705,20 @@ function saveSettings(newSettings) {
   }
 }
 
+/**
+ * saveSettings, and whether what it wrote is on disk for good: `durable`
+ * false when the file was replaced but its flush failed (a power loss could
+ * bring back the old one). A save that changed nothing writes nothing and
+ * is durable. For records that must survive a restart before what they
+ * guard may happen (swarm/payment-book.js).
+ * @returns {{ saved: boolean, durable: boolean }}
+ */
+function saveSettingsDurable(newSettings) {
+  lastWriteDurable = true;
+  const saved = saveSettings(newSettings) !== false;
+  return { saved, durable: saved && lastWriteDurable };
+}
+
 function registerSettingsIpc() {
   ipcMain.handle(IPC.SETTINGS_GET, () => {
     return loadSettings();
@@ -738,6 +755,7 @@ module.exports = {
   loadSettings,
   peekSettings,
   saveSettings,
+  saveSettingsDurable,
   registerSettingsIpc,
   // Exported for the parity test against the renderer copy in search-utils.js.
   normalizeSearchUrlTemplate,

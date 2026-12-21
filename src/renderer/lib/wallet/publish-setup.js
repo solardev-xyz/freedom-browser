@@ -330,6 +330,10 @@ let failedPrimary = null;
 // The open payments a blocked result listed, as drawn: its "I checked,
 // continue anyway" acknowledges these ids.
 let blockedIds = [];
+// Payments a refused retry named (main's arm answer `open`), for the
+// operation on screen: listed beside the result's own, and acknowledged
+// with them on the next click.
+let refusedOpen = { opId: null, list: [] };
 
 // A failure to check before trying again: its own outcome is unknown, or an
 // open payment the user didn't say they checked stopped it (#1571).
@@ -473,7 +477,8 @@ function render() {
     const message = op.error || 'The purchase failed.';
     // Stopped by open payments: each listed, and "I checked, continue
     // anyway" acknowledges exactly these (main lets no other by).
-    const blockedBy = op.blocked === true && Array.isArray(op.open) ? op.open : [];
+    const extra = refusedOpen.opId === op.id ? refusedOpen.list : [];
+    const blockedBy = op.blocked === true ? mergePayments(Array.isArray(op.open) ? op.open : [], extra) : [];
     blockedIds = blockedBy.map((payment) => payment.id);
     const listed = describeOpenPayments(blockedBy);
     show(failedUncertain, uncertain);
@@ -797,8 +802,12 @@ async function armOperation(request) {
   const result = await window.publishSetup?.arm(request);
   if (result && !result.ok) {
     // Shown above whatever view is up: a refused Try Again leaves the
-    // failed view in place, where the plan list's own error is hidden.
+    // failed view in place, where the plan list's own error is hidden. The
+    // payments it was refused on join the list the next "I checked"
+    // acknowledges.
     startError = result.error || 'Could not start the purchase.';
+    const shown = visibleOperation(setupState);
+    refusedOpen = result.blocked === true && Array.isArray(result.open) && shown ? { opId: shown.id, list: result.open } : { opId: null, list: [] };
     render();
     return;
   }
@@ -821,6 +830,13 @@ async function dismissOperation() {
   dismissedOpId = id;
   const result = await window.publishSetup?.dismiss(id);
   if (result?.state) setupState = result.state;
+}
+
+/** Payments by id, each once, oldest first. */
+function mergePayments(...lists) {
+  const byId = new Map();
+  for (const payment of lists.flat()) if (payment && typeof payment.id === 'string') byId.set(payment.id, payment);
+  return [...byId.values()].sort((a, b) => a.at - b.at);
 }
 
 // Try Again repeats the operation on screen; `acknowledged`: the user says

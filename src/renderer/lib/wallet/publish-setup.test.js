@@ -328,6 +328,22 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(window.publishSetup.cancel).not.toHaveBeenCalled();
   });
 
+  test('a retry refused on payments the screen did not list: they join the list, and the next click acknowledges all of them (round 10)', async () => {
+    const OTHER = { ...STOPPING, id: `deposit|run:1|#2|0x${'8'.repeat(64)}`, hash: `0x${'8'.repeat(64)}`, at: STOPPING.at + 1 };
+    const ctx = await load({ state: failedTopUp({ id: 13, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] }) });
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [OTHER] });
+    await ctx.mod.openPublishSetup();
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id] });
+    // Both listed now; one click covers both.
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toContain('0x88888888…8888');
+    window.publishSetup.arm.mockResolvedValue({ ok: true });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id, OTHER.id] });
+  });
+
   test('Check Deposit there opens the deposit, which lists the open payments, and arms nothing', async () => {
     const ctx = await load({ state: failedTopUp({ id: 13, blocked: true, error: OPEN_PAYMENTS }) });
     await ctx.mod.openPublishSetup();
