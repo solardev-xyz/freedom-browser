@@ -8,6 +8,8 @@ const {
   fetchBytes,
   MAX_PROOF_BYTES,
   MAX_METADATA_BYTES,
+  SEEDED_CLIENT_STATE,
+  PROPOSAL_STAGGER_MS,
 } = require('./checkpoint-verifier-worker');
 const { CHECKPOINT_NETWORKS, MAX_AGE_MS } = require('./checkpoint-verifier');
 
@@ -646,6 +648,344 @@ describe('bounded HTTP bodies', () => {
   });
 });
 
+// A prover that sends no sync data at all (#1541: no ZK sync proof for this
+// client version) gets a second request seeded with the quorum's checkpoint.
+function seededFixture(chainId = 1) {
+  const f = fixture(chainId);
+  const proofs = [];
+  const seeded = {
+    sync_data: { bootstrap: { header: { beacon: { ...f.header } } }, update: [] },
+  };
+  f.runtime.decode_proof.mockImplementation(async () => (proofs.length === 1 ? { sync_data: null } : seeded));
+  const original = f.fetch.getMockImplementation();
+  f.fetch.mockImplementation(async (url, options) => {
+    if (url === f.config.prover) {
+      proofs.push(JSON.parse(options.body));
+      return new Response(Buffer.from('bounded test proof ' + proofs.length));
+    }
+    return original(url, options);
+  });
+  // The real verifier asks for nothing on this path (it checks the bootstrap
+  // against the trusted checkpoint itself).
+  f.runtime.Colibri.prototype.verifyProof = async function verifyProof(_method, _params, proof) {
+    f.verified = proof;
+    return { number: '0x1' };
+  };
+  return Object.assign(f, { proofs, seeded });
+}
+
+describe('seeded recovery when the prover sends no sync data', () => {
+  test.each([1, 100])('seeds Colibri with the quorum checkpoint on chain %i', async (chainId) => {
+    const f = seededFixture(chainId);
+    const root = headerRoot(f.header);
+    const result = await verifyCheckpoint(chainId, f.dependencies);
+    expect(result).toEqual({
+      schemaVersion: 2,
+      chainId,
+      network: f.config.network,
+      root,
+      slot: f.slot,
+      sources: f.config.sources.slice(0, f.config.participants),
+      verifiedAt: NOW,
+      finalizedEpoch: f.slot / f.config.slotsPerEpoch,
+    });
+    expect(f.proofs).toEqual([
+      { method: 'eth_getBlockByNumber', params: ['latest', false], version: 196608, zk_proof: true },
+      {
+        method: 'eth_getBlockByNumber',
+        params: ['latest', false],
+        version: 196608,
+        c4: SEEDED_CLIENT_STATE + root.slice(2),
+      },
+    ]);
+    expect(SEEDED_CLIENT_STATE).toBe('0x02');
+    // Only the seeded proof is verified, by a client that starts from the
+    // quorum's root and refuses ZK sync data.
+    expect(f.verified.toString()).toBe('bounded test proof 2');
+    expect(f.clientConfig).toMatchObject({
+      chainId,
+      trusted_checkpoint: root,
+      zk_proof: false,
+      checkpointz: [f.config.source],
+      beacon_apis: [],
+      prover: [],
+    });
+    expect(f.clientConfig.trusted_checkpoint).toMatch(/^0x[0-9a-f]{64}$/);
+    // No endpoint beyond the ones the ZK path's quorum reads: one finality
+    // read and one block root propose the slot, then each voter's block root
+    // and finality.
+    const gets = f.fetch.mock.calls.map(([url]) => url).filter((url) => url !== f.config.prover);
+    for (const url of gets) {
+      expect(new URL(url).pathname).toMatch(
+        /^\/eth\/v1\/beacon\/(?:blocks\/[0-9]+\/root|states\/head\/finality_checkpoints)$/
+      );
+    }
+    expect(gets).toHaveLength(2 + 2 * f.config.participants);
+    for (const [, options] of f.fetch.mock.calls) expect(options.redirect).toBe('error');
+  });
+
+  test('the seed is the quorum root in canonical form, whatever case a source answers in', async () => {
+    const f = seededFixture();
+    const root = headerRoot(f.header);
+    const original = f.fetch.getMockImplementation();
+    f.fetch.mockImplementation(async (url, options) => {
+      if (url.endsWith('/root')) {
+        return new Response(JSON.stringify({ data: { root: '0x' + root.slice(2).toUpperCase() } }));
+      }
+      return original(url, options);
+    });
+    await expect(verifyCheckpoint(1, f.dependencies)).resolves.toMatchObject({ root });
+    expect(f.clientConfig.trusted_checkpoint).toBe(root);
+    expect(f.proofs[1].c4).toBe('0x02' + root.slice(2));
+  });
+
+  test('a ZK proof that fails verification is never retried from a seed', async () => {
+    const f = fixture();
+    f.failVerification(new Error('unregistered zk program hash!'));
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_MISMATCH',
+    });
+    expect(f.fetch.mock.calls.filter(([url]) => url === f.config.prover)).toHaveLength(1);
+    expect(f.clientConfig).not.toHaveProperty('trusted_checkpoint');
+  });
+
+  test('sync data of any other shape stays on the ZK path and fails there', async () => {
+    const f = seededFixture();
+    f.runtime.decode_proof.mockImplementation(async () => f.seeded);
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_INCOMPATIBLE',
+    });
+    expect(f.proofs).toHaveLength(1);
+  });
+
+  test('a seed the quorum does not endorse requests no seeded proof', async () => {
+    const f = seededFixture();
+    const original = f.fetch.getMockImplementation();
+    f.fetch.mockImplementation(async (url, options) => {
+      if (url.endsWith('/root')) throw new Error('offline');
+      return original(url, options);
+    });
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_QUORUM_UNAVAILABLE',
+    });
+    expect(f.proofs).toHaveLength(1);
+    expect(f.verified).toBeUndefined();
+  });
+
+  test('the next source proposes when the first one cannot say what is finalized', async () => {
+    const f = seededFixture();
+    const original = f.fetch.getMockImplementation();
+    let proposals = 0;
+    f.fetch.mockImplementation(async (url, options) => {
+      if (url === f.config.sources[0] + '/eth/v1/beacon/states/head/finality_checkpoints' && proposals++ === 0) {
+        return new Response('<html>Maintenance</html>');
+      }
+      return original(url, options);
+    });
+    await expect(verifyCheckpoint(1, f.dependencies)).resolves.toMatchObject({ slot: f.slot });
+    expect(f.fetch.mock.calls.map(([url]) => url)).toContain(
+      f.config.sources[1] + '/eth/v1/beacon/states/head/finality_checkpoints'
+    );
+  });
+
+  test.each([1, 100])(
+    'an empty first slot of the finalized epoch seeds from the checkpoint block before it on chain %i',
+    async (chainId) => {
+      const f = seededFixture(chainId);
+      // Slot f.slot is empty: the finalized checkpoint is the last block before
+      // it, two slots earlier. Every source answers 404 for the empty slots.
+      const slot = f.slot - 2;
+      const header = { ...f.header, slot: '0x' + slot.toString(16) };
+      const root = headerRoot(header);
+      f.finality.data.finalized.root = root;
+      f.seeded.sync_data.bootstrap.header.beacon = { ...header };
+      const original = f.fetch.getMockImplementation();
+      f.fetch.mockImplementation(async (url, options) => {
+        if (/\/blocks\/[0-9]+\/root$/.test(url)) {
+          const asked = Number(url.split('/').at(-2));
+          // A beacon node answers 404 for a slot with no block, Checkpointz 500.
+          if (asked > slot) {
+            return f.config.beaconSources?.some((source) => url.startsWith(source))
+              ? new Response('{"message":"NOT_FOUND"}', { status: 404 })
+              : new Response('{"code":500,"message":"block not found"}', { status: 500 });
+          }
+          if (asked === slot) {
+            return new Response(JSON.stringify({ data: { root },
+              ...(f.config.beaconSources?.some((source) => url.startsWith(source))
+                ? { finalized: true, execution_optimistic: false } : {}),
+            }));
+          }
+        }
+        return original(url, options);
+      });
+      const result = await verifyCheckpoint(chainId, f.dependencies);
+      expect(result).toMatchObject({ root, slot, finalizedEpoch: f.slot / f.config.slotsPerEpoch });
+      expect(f.proofs[1].c4).toBe(SEEDED_CLIENT_STATE + root.slice(2));
+      expect(f.clientConfig.trusted_checkpoint).toBe(root);
+      // The quorum is asked about the checkpoint block's slot, never the empty one.
+      const voted = f.fetch.mock.calls.map(([url]) => url)
+        .filter((url) => url.endsWith('/root') && !url.startsWith(f.config.sources[0]));
+      expect(voted.every((url) => url.endsWith(`/blocks/${slot}/root`))).toBe(true);
+    }
+  );
+
+  test('a proposer whose block root is not its finalized root does not propose', async () => {
+    const f = seededFixture();
+    const original = f.fetch.getMockImplementation();
+    f.fetch.mockImplementation(async (url, options) => {
+      if (url === `${f.config.sources[0]}/eth/v1/beacon/blocks/${f.slot}/root`) {
+        return new Response(JSON.stringify({ data: { root: '0x' + '66'.repeat(32) } }));
+      }
+      return original(url, options);
+    });
+    // Source 1 proposes instead; source 0's own vote then dissents, and
+    // sources 1 and 2 still make the quorum.
+    await expect(verifyCheckpoint(1, f.dependencies)).resolves.toMatchObject({ slot: f.slot });
+    expect(f.fetch.mock.calls.map(([url]) => url)).toContain(
+      f.config.sources[1] + '/eth/v1/beacon/states/head/finality_checkpoints'
+    );
+  });
+
+  test('a source failing in any other way while walking back does not propose', async () => {
+    const f = seededFixture();
+    const original = f.fetch.getMockImplementation();
+    f.fetch.mockImplementation(async (url, options) => {
+      if (url.endsWith('/root')) return new Response('{}', { status: 503 });
+      return original(url, options);
+    });
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_QUORUM_UNAVAILABLE',
+    });
+    const perSource = f.fetch.mock.calls.filter(([url]) =>
+      url.startsWith(f.config.sources[0]) && url.endsWith('/root'));
+    expect(perSource).toHaveLength(1);
+  });
+
+  test.each([404, 500])('no block within an epoch of the finalized epoch start (HTTP %i) proposes nothing', async (status) => {
+    const f = seededFixture();
+    const original = f.fetch.getMockImplementation();
+    f.fetch.mockImplementation(async (url, options) => {
+      if (url.endsWith('/root')) return new Response('{}', { status });
+      return original(url, options);
+    });
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_QUORUM_UNAVAILABLE',
+    });
+    // Each source walks back at most one epoch's worth of slots.
+    const perSource = f.fetch.mock.calls.filter(([url]) =>
+      url.startsWith(f.config.sources[0]) && url.endsWith('/root'));
+    expect(perSource).toHaveLength(f.config.slotsPerEpoch);
+    expect(f.proofs).toHaveLength(1);
+  });
+
+  test('a proposer that hangs holds up the seed for the stagger, not a request timeout', async () => {
+    jest.useFakeTimers({ now: NOW });
+    try {
+      const f = seededFixture();
+      const original = f.fetch.getMockImplementation();
+      const hung = f.config.sources[0] + '/eth/v1/beacon/states/head/finality_checkpoints';
+      f.fetch.mockImplementation((url, options) => {
+        if (url === hung) {
+          return new Promise((_resolve, reject) => {
+            options.signal.addEventListener('abort', () => reject(new Error('aborted')));
+          });
+        }
+        return original(url, options);
+      });
+      const result = verifyCheckpoint(1, f.dependencies);
+      result.catch(() => {});
+      await jest.advanceTimersByTimeAsync(PROPOSAL_STAGGER_MS - 1);
+      expect(f.fetch.mock.calls.map(([url]) => url)).not.toContain(
+        f.config.sources[1] + '/eth/v1/beacon/states/head/finality_checkpoints'
+      );
+      await jest.advanceTimersByTimeAsync(1);
+      // The next source proposes once the stagger runs out; the quorum then
+      // starts at once instead of 20 s later.
+      expect(f.fetch.mock.calls.map(([url]) => url)).toContain(
+        f.config.sources[1] + '/eth/v1/beacon/states/head/finality_checkpoints'
+      );
+      await jest.advanceTimersByTimeAsync(1);
+      expect(f.fetch.mock.calls.some(([url]) =>
+        url === `${f.config.sources[2]}/eth/v1/beacon/blocks/${f.slot}/root`)).toBe(true);
+      // The hung source still occupies a quorum seat until its own timeout,
+      // as on the ZK path; the attempt then completes.
+      await jest.advanceTimersByTimeAsync(20_000);
+      await expect(result).resolves.toMatchObject({ slot: f.slot });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('no source able to propose a checkpoint is unavailable', async () => {
+    const f = seededFixture();
+    const original = f.fetch.getMockImplementation();
+    f.fetch.mockImplementation(async (url, options) => {
+      if (url.endsWith('finality_checkpoints')) return new Response('{"data":{"finalized":{"epoch":"bad"}}}');
+      return original(url, options);
+    });
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_QUORUM_UNAVAILABLE',
+    });
+    expect(f.proofs).toHaveLength(1);
+  });
+
+  test.each([
+    ['another block as bootstrap', (seeded) => { seeded.sync_data.bootstrap.header.beacon.bodyRoot = '0x' + '77'.repeat(32); }],
+    ['another slot as bootstrap', (seeded) => { seeded.sync_data.bootstrap.header.beacon.slot = '0x1'; }],
+    ['no bootstrap (ZK sync data instead)', (seeded) => { seeded.sync_data = { vk_hash: '0x' + '00'.repeat(32) }; }],
+    ['no sync data again', (seeded) => { seeded.sync_data = null; }],
+    ['no update list', (seeded) => { delete seeded.sync_data.update; }],
+  ])('a seeded proof with %s is rejected before Colibri sees it', async (_label, mutate) => {
+    const f = seededFixture();
+    mutate(f.seeded);
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_MISMATCH',
+    });
+    expect(f.verified).toBeUndefined();
+  });
+
+  test('a seeded proof Colibri rejects is a mismatch', async () => {
+    const f = seededFixture();
+    f.runtime.Colibri.prototype.verifyProof = async () => {
+      throw new Error('Bootstrap header blockhash does not match trusted checkpoint');
+    };
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_MISMATCH',
+    });
+  });
+
+  test('a stale seeded proof is stale', async () => {
+    const f = seededFixture();
+    f.runtime.Colibri.prototype.verifyProof = async () => {
+      throw new Error('proof for latest too old');
+    };
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_STALE',
+    });
+  });
+
+  test('the seeded client may still only ask for quorum-checked block roots', async () => {
+    const f = seededFixture();
+    f.runtime.Colibri.prototype.verifyProof = async function verifyProof() {
+      await f.clientConfig.fetch(
+        `${f.config.source}/eth/v1/beacon/light_client/bootstrap/${headerRoot(f.header)}`
+      );
+      return { number: '0x1' };
+    };
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_MISMATCH',
+    });
+  });
+
+  test('a seed older than an hour is stale even when every check passes', async () => {
+    const f = seededFixture();
+    f.dependencies.now = () => NOW + MAX_AGE_MS;
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_STALE',
+    });
+  });
+});
+
 // Use the actual pinned WASM in a fresh process; do not confuse mocked policy
 // checks above with cryptographic verification. Responses are public captures,
 // and the clock is restored to capture time so this test is deterministic/offline.
@@ -790,6 +1130,96 @@ describe('captured proofs with the real Colibri WASM', () => {
       expect(result.malformed).toEqual(Array(3).fill('CHECKPOINT_UNAVAILABLE'));
       // Wrong-network metadata may fail the quorum clock check before the proof check.
       expect(['CHECKPOINT_MISMATCH', 'CHECKPOINT_CLOCK']).toContain(result.wrongChain);
+    },
+    40_000
+  );
+  test.each(['mainnet', 'gnosis'])(
+    '%s recovers from a seed when the prover sends no sync data; tampering rejects',
+    (network) => {
+      const dir = path.resolve(
+        __dirname,
+        '../../../docs/audits/evidence/colibri-v3-2026-09/captures-seeded/' + network
+      );
+      const workerPath = path.join(__dirname, 'checkpoint-verifier-worker.js');
+      const script = `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const {verifyCheckpoint} = require(${JSON.stringify(workerPath)});
+      const dir = ${JSON.stringify(dir)};
+      const original = JSON.parse(fs.readFileSync(path.join(dir, 'verified-checkpoint.json')));
+      const noSync = fs.readFileSync(path.join(dir, 'no-sync-proof.ssz'));
+      const seeded = fs.readFileSync(path.join(dir, 'proof.ssz'));
+      const responses = JSON.parse(fs.readFileSync(path.join(dir, 'responses.json')));
+      const prover = require('./src/main/myotis/checkpoint-verifier').CHECKPOINT_NETWORKS[original.chainId].prover;
+      const replay = ({ seededProof = seeded, rootFor = (body) => body } = {}) => {
+        const bodies = [];
+        const fetch = async (url, options) => {
+          if (url === prover) {
+            const body = JSON.parse(options.body);
+            bodies.push(body);
+            return new Response(body.c4 ? seededProof : noSync);
+          }
+          const response = responses[url];
+          if (!response) throw new Error('Uncaptured request: ' + url);
+          return new Response(rootFor(response.body), {status: response.status});
+        };
+        return { fetch, bodies };
+      };
+      (async () => {
+        Date.now = () => original.verifiedAt;
+        const run = replay();
+        const good = await verifyCheckpoint(original.chainId, {fetch: run.fetch});
+        let otherSeed, missingBootstrap, stale;
+        // Flip a byte of the bootstrap's committee and of its branch. (Its
+        // execution header is not checked and not used: the seed binds the
+        // beacon header.)
+        const { decode_proof } = require('./src/main/ens/colibri-runtime');
+        const bootstrap = (await decode_proof(seeded)).sync_data.bootstrap;
+        const corrupt = [];
+        for (const hex of [bootstrap.currentSyncCommittee.pubkeys[7], bootstrap.currentSyncCommitteeBranch.at(-1)]) {
+          const at = seeded.indexOf(Buffer.from(hex.slice(2), 'hex'));
+          if (at < 0) throw new Error('bootstrap bytes not found');
+          const bad = Buffer.from(seeded); bad[at + 5] ^= 1;
+          try { await verifyCheckpoint(original.chainId, replay({ seededProof: bad })); corrupt.push('verified'); }
+          catch(e) { corrupt.push(e.code); }
+        }
+        // Every authority endorses another root for the slot, as block root
+        // and as finalized checkpoint: the seed moves, and the captured
+        // bootstrap no longer starts from it.
+        const other = '5a'.repeat(32);
+        try {
+          await verifyCheckpoint(original.chainId, replay({
+            rootFor: (body) => body.split(original.root.slice(2)).join(other),
+          }));
+        } catch(e) { otherSeed=e.code; }
+        try { await verifyCheckpoint(original.chainId, replay({ seededProof: noSync })); } catch(e) { missingBootstrap=e.code; }
+        Date.now = () => original.verifiedAt + 120000;
+        try { await verifyCheckpoint(original.chainId, replay()); } catch(e) { stale=e.code; }
+        console.log(JSON.stringify({good, bodies: run.bodies, corrupt, otherSeed, missingBootstrap, stale}));
+      })().catch(e => { console.error(e); process.exitCode=1; });
+    `;
+      const result = JSON.parse(
+        execFileSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 30_000 })
+          .trim()
+          .split('\n')
+          .at(-1)
+      );
+      const original = JSON.parse(fs.readFileSync(path.join(dir, 'verified-checkpoint.json')));
+      expect(result.good).toMatchObject({
+        network, root: original.root, slot: original.slot, sources: original.sources,
+      });
+      expect(result.bodies).toHaveLength(2);
+      expect(result.bodies[0]).toMatchObject({ zk_proof: true });
+      expect(result.bodies[1]).toEqual({
+        method: 'eth_getBlockByNumber',
+        params: ['latest', false],
+        version: 197125,
+        c4: '0x02' + original.root.slice(2),
+      });
+      expect(result.corrupt).toEqual(['CHECKPOINT_MISMATCH', 'CHECKPOINT_MISMATCH']);
+      expect(result.otherSeed).toBe('CHECKPOINT_MISMATCH');
+      expect(result.missingBootstrap).toBe('CHECKPOINT_MISMATCH');
+      expect(result.stale).toBe('CHECKPOINT_STALE');
     },
     40_000
   );

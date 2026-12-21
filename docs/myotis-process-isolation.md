@@ -85,6 +85,53 @@ computer's clock. Worker results are validated again before lifecycle or storage
 use. The whole verification attempt has a 90-second deadline; individual network
 requests have 20-second deadlines and bounded response sizes.
 
+That is the ZK path, taken whenever the prover sends sync data. The proof's
+sync data carries a ZK proof that derives the current sync committee from a
+root compiled into Colibri, plus a Merkle branch tying that committee to a
+checkpoint header, and Colibri accepts the committee only if the quorum
+endorses that header too. Both must vouch for the same committee.
+
+If the prover sends no sync data at all, the worker seeds recovery instead.
+This is what the hosted provers did for every Freedom before Colibri 3.2.5,
+once they had rotated their ZK program
+([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541)).
+
+1. A source proposes its latest finalized checkpoint block: the block at the
+   finalized epoch's first slot, or, when that slot is empty, the last block
+   before it (at most one epoch back), whose root must be the source's
+   finalized root. Sources are asked in the configured order, but one that
+   has not answered within 2 seconds, or fails, no longer holds up the next;
+   the first proposal to arrive is used.
+2. The quorum must endorse the root at that block's slot, exactly as above.
+3. A second proof request names that root as the client's trusted checkpoint
+   (Colibri's `trusted_checkpoint`, sent to the prover as the client state
+   `c4: 0x02<root>`).
+4. The prover answers with the light-client bootstrap for that root and any
+   later sync-committee updates.
+5. Colibri accepts the bootstrap only if its header hashes to the seed. It
+   then checks the committee's Merkle branch and each update's signatures,
+   and verifies the latest block with the committee that results.
+
+The worker checks the bootstrap header against the seed before Colibri sees
+it, and the seeded client refuses ZK sync data. Neither path asks a new beacon
+endpoint: the proposal reads the finality and block-root endpoints the votes already
+read, and
+Colibri may still only ask for quorum-checked block roots (it asks for none
+when seeded).
+
+On the seeded path the committee rests on the quorum's root alone. Even so:
+
+- An honest prover cannot serve a bootstrap for a root that is not on the
+  chain, so a lying quorum alone gains nothing.
+- A lying prover cannot match an honest quorum's root.
+- A ZK proof that arrives but fails verification is never retried from a seed.
+
+To accept a false committee, an attacker needs two quorum sources and the
+prover to lie. On the ZK path the ZK proof, or the root compiled into Colibri,
+must also be broken. The prover decides whether it sends sync data, so a
+dishonest prover can always choose the seeded path: its guarantee is the worst
+case for every recovery, not only for old clients.
+
 Ethereum requires 2 of at most 3 participating checkpoint authorities, drawn
 from seven configured candidates: Sigma Prime, EthStaker, ChainSafe, Attestant,
 beaconcha.in, PietjePuk, and Stakely. The worker starts with the first three and
@@ -128,7 +175,8 @@ This is an external checkpoint trust policy. Security depends on sufficiently
 many independent operators being honest; domain names alone do not establish
 independence. Public operator/upstream provenance and limits are documented in
 [the quorum review](audits/myotis-checkpoint-quorum-2026-09.md). Colibri adds its
-committee-history proof check, but does not independently establish canonical
+committee-history proof check (on the seeded path, only the light-client
+updates from the seed), but does not independently establish canonical
 finality or remove weak subjectivity.
 
 A successful attempt waits for verified exit of the old native generation,
