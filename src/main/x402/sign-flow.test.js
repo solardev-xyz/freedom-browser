@@ -1154,6 +1154,20 @@ describe("signAndQueueRetry — the account is the core's answer (#1566)", () =>
     expect(await consumePending(7, URL_)).toBeNull();
   });
 
+  // freedom-core #702: a manual payment's request names the account the
+  // user approved (`expect`), which the core takes once pinned at 0.48.0.
+  test('a manual payment passes the approved account on as `expect`', async () => {
+    const A = '0x' + '1a'.repeat(20);
+    mockAccounts.meta = metaOf([{ index: 0, name: 'Main Wallet' }, { index: SPARE, name: 'Spare', address: A }]);
+    lockVault();
+    const d = detectionFor(URL_, [baseAccept]);
+    const confirmation = await approved(d, { account: SPARE });
+    require('../wallet/approved-accounts').bind(confirmation.token, { index: SPARE, address: A, type: 'mnemonic' });
+    await signAndQueueRetry(7, { detection: d, confirmation, walletIndex: SPARE }).catch(() => null);
+    expect(corePayments()).toHaveLength(1);
+    expect(corePayments()[0].params.expect).toEqual({ address: require('ethers').getAddress(A), kind: 'vault' });
+  });
+
   // Codex's ninth look at #1566: a profile that last used account 2, its
   // vault-meta.json gone, the vault there: the core answers active 0, its
   // default. No active account is known, so a covered auto-pay pays from

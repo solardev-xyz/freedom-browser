@@ -51,3 +51,24 @@ test('a forgotten token keeps nothing', () => {
   approved.forget('t1');
   expect(approved.approvedFor('t1')).toBeNull();
 });
+
+// freedom-core #702's wire shape: exactly `{ address, kind }`, the address
+// 0x and 40 hex digits, the kind one of four; anything else the core
+// refuses. A Safe's own steps name the Safe.
+test("`expect` is exactly the core's shape, for every kind and for a Safe", () => {
+  const shapes = [
+    approved.expectOf({ address: A.slice(2), type: 'mnemonic' }),
+    approved.expectOf({ address: A, type: 'ledger' }),
+    approved.expectOf({ address: require('ethers').getIcapAddress(checksummed(A)), type: 'remote' }),
+    approved.expectSafe(B),
+  ];
+  expect(shapes.map((shape) => shape.kind)).toEqual(['vault', 'ledger', 'phone', 'safe']);
+  for (const shape of shapes) {
+    expect(Object.keys(shape).sort()).toEqual(['address', 'kind']);
+    expect(shape.address).toMatch(/^0x[0-9a-fA-F]{40}$/);
+  }
+  // Nothing the core couldn't read: no address, `0X`, or a kind it doesn't name.
+  expect(approved.expectOf({ address: `0X${A.slice(2)}`, type: 'mnemonic' })).toBeNull();
+  expect(approved.expectOf({ address: A, type: 'unknown' })).toBeNull();
+  expect(approved.expectSafe(null)).toBeNull();
+});

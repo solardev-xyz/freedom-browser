@@ -1683,3 +1683,37 @@ describe('getSigner: the account the core answers', () => {
     expect(mockCreateRemoteBackend).toHaveBeenCalledWith(expect.objectContaining({ index: 3, type: 'remote', address: PHONE }), expect.anything());
   });
 });
+
+// freedom-core #702: the account the user approved (`expect`) goes on with
+// every signature a signer asks of the core, a phone's job included; the
+// core takes it from freedom-cored 0.48.0 (core/vault-backend.js).
+describe('getSigner: the approved account goes on as `expect`', () => {
+  const approvedAccount = { address: testWallet.address, kind: 'vault' };
+
+  test("a vault's every signature", async () => {
+    const { vaultBackend } = require('../core/vault-backend');
+    const spies = ['transaction', 'message', 'typedData'].map((method) => jest.spyOn(vaultBackend.sign, method));
+    try {
+      const signer = await getSigner(0, { expect: approvedAccount });
+      await signer.signMessage('hello');
+      await signer.signTransaction({ chainId: 1, gasLimit: 21000, gasPrice: 1, type: 0, nonce: 0 });
+      const typed = { domain: { name: 'D', chainId: 1 }, types: { M: [{ name: 'v', type: 'uint8' }] }, primaryType: 'M', message: { v: 1 } };
+      await signer.signTypedData(typed, { expectedHash: TypedDataEncoder.hash(typed.domain, { M: typed.types.M }, typed.message) });
+      for (const spy of spies) {
+        expect(spy).toHaveBeenCalled();
+        expect(spy.mock.calls.at(-1).at(-1)).toMatchObject({ expect: approvedAccount });
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  test("a phone's job", async () => {
+    mockGetWalletRecord.mockReturnValue({ index: 4, name: 'My Phone', address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8', type: 'remote' });
+    mockRemoteBackend.signMessage.mockReset().mockResolvedValue('0xsig');
+    const phone = { address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8', kind: 'phone' };
+    const signer = await getSigner(4, { expect: phone });
+    await signer.signMessage('hello');
+    expect(mockRemoteBackend.signMessage.mock.calls.at(-1)[1]).toMatchObject({ expect: phone });
+  });
+});

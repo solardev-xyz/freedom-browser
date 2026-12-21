@@ -155,9 +155,25 @@ function createSafeAccounts({ resolveAll = () => resolve().resolveAll() } = {}) 
 
 const shared = createSafeAccounts();
 
+/**
+ * The core's `expect` for Safe `safeIndex`'s own steps: the Safe at the
+ * address main's record of it holds (wallet/approved-accounts.js
+ * `expectSafe`), or null for none.
+ */
+function expectFor(safeIndex) {
+  let named;
+  try {
+    named = fromRecord(safeIndex);
+  } catch {
+    return null;
+  }
+  return require('../approved-accounts').expectSafe(named.address);
+}
+
 module.exports = {
   ACCOUNT_UNKNOWN,
   createSafeAccounts,
+  expectFor,
   fromRecord,
   fromState,
   check: shared.check,

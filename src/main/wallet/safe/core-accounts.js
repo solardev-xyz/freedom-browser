@@ -346,7 +346,9 @@ async function activateHeld(index, record, { sender = null, speedUp = false } = 
   const held = await heldNow();
   if (held) return resendHeld(record, held, sender);
 
-  const deploy = (feeAck) => vault().safe.deploy(feeAck ? { safe: index, fee_ack: true } : { safe: index });
+  // `expect`: the Safe, as it is known (safe-accounts.js `expectFor`).
+  const deploy = (feeAck) =>
+    vault().safe.deploy({ safe: index, ...(feeAck ? { fee_ack: true } : {}), expect: require('./safe-accounts').expectFor(index) });
   const speeding = toSpeedUp !== null;
   // A locked vault is unlocked before anything is asked or minted, not
   // after the user approved the activation in the panel.

@@ -303,6 +303,7 @@ async function signPending(safeIndex, owner, safeTxHash) {
     owner,
     safe_tx_hash: safeTxHash,
     target: panel.contentsId,
+    expect: require('./safe-accounts').expectFor(safeIndex),
   });
   return relayed(answer, {
     panel,
@@ -340,6 +341,7 @@ async function signMessage(safeIndex, owner, entry) {
     session: entry.session,
     owner,
     target: panel.contentsId,
+    expect: require('./safe-accounts').expectFor(safeIndex),
   });
   return relayed(answer, {
     panel,

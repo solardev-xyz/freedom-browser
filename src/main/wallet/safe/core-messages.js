@@ -368,6 +368,7 @@ async function start({ safeIndex, request, display, requester, authorization, pa
         request: { method: request?.method, params: request?.params },
         display,
         authorization: presented,
+        expect: require('./safe-accounts').expectFor(safeIndex),
       },
       page
     );
@@ -432,7 +433,7 @@ async function sign(safeIndex, ownerIndex, token) {
   try {
     if (ledger) answer = await ledgerOwners.signMessage(safeIndex, owner, entry);
     else if (phone) answer = await phoneOwners.signMessage(safeIndex, owner, entry);
-    else answer = await vault().safe.messageSign({ safe: safeIndex, session: entry.session, owner });
+    else answer = await vault().safe.messageSign({ safe: safeIndex, session: entry.session, owner, expect: require('./safe-accounts').expectFor(safeIndex) });
   } finally {
     safeApprovals.endStep(safeIndex);
   }

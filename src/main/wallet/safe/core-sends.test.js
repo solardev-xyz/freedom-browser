@@ -656,6 +656,24 @@ describe("owners: safe.sign_owner", () => {
     expect(coreSends.cachedState(5)).toEqual(before);
   });
 
+  // freedom-core #702: a Safe's steps name the Safe as `expect` (its
+  // address, kind `safe`), which covers its owners in the core; sent once
+  // the core is pinned at freedom-cored 0.48.0.
+  test("a proposal and an owner's signature pass the Safe on as `expect`", async () => {
+    await setup();
+    const { vaultBackend } = require('../../core/vault-backend');
+    const spies = ['propose', 'signOwner'].map((method) => jest.spyOn(vaultBackend.safe, method));
+    try {
+      const { approvals } = panel();
+      const confirmed = await confirm(approvals);
+      await propose(confirmed.token);
+      await transactions.signSafePending(5, 1, { safeTxHash: SAFE_TX_HASH });
+      for (const spy of spies) expect(spy.mock.calls.at(-1)[0]).toMatchObject({ expect: { address: SAFE, kind: 'safe' } });
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
   test("one step at a time: another of the Safe's meanwhile is SAFE_BUSY, unsent", async () => {
     await setup({ 'safe.sign_owner': () => undefined });
     const first = transactions.signSafePending(5, undefined, { safeTxHash: SAFE_TX_HASH });

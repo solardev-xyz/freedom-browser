@@ -174,8 +174,30 @@ function contextOf(page) {
 function backendError(err) {
   if (err instanceof VaultBackendError) return err;
   const code = err.code || CORE_UNAVAILABLE;
-  return new VaultBackendError(code, keyStoreMessage(code, err.data) ?? err.message, err.data);
+  // A shared index is the duplicate account's refusal (wallet/account-resolve.js).
+  if (code === 'invalid_argument' && err.data?.code === 'ACCOUNT_INDEX_SHARED') {
+    return new VaultBackendError('ACCOUNT_AMBIGUOUS', expectMessage(code, err.data), err.data);
+  }
+  return new VaultBackendError(code, keyStoreMessage(code, err.data) ?? expectMessage(code, err.data) ?? err.message, err.data);
 }
+
+/**
+ * The core's refusals of a request's `expect` (freedom-core #702), in
+ * main's words: `signer_changed`, the account that would sign isn't the one
+ * approved (never retried: the user reviews it again); a shared index
+ * (`invalid_argument` with `data.code: ACCOUNT_INDEX_SHARED`), the
+ * duplicate account's refusal. Null for any other.
+ */
+function expectMessage(code, data) {
+  if (code === SIGNER_CHANGED) return SIGNER_CHANGED_TEXT;
+  if (code === 'invalid_argument' && data?.code === 'ACCOUNT_INDEX_SHARED') {
+    return "Two accounts in your wallet have this account's number, so Freedom can't tell which one this is.";
+  }
+  return null;
+}
+
+const SIGNER_CHANGED = 'signer_changed';
+const SIGNER_CHANGED_TEXT = 'The account changed while you were approving; nothing was signed. Please review it again.';
 
 /**
  * One core request under its watchdog: from main itself (caller `shell`), or
@@ -1311,8 +1333,8 @@ const vaultBackend = {
       return safeCall('safe.status', { safe }, caller, VAULT_META);
     },
     /** `{ safe, fee_ack? }` → `{ send }`, `{ fee_check }` or `{ deployed: true }`. */
-    deploy({ safe, fee_ack }, caller = null) {
-      return safeCall('safe.deploy', given({ safe, fee_ack }), caller, VAULT_META);
+    deploy({ safe, fee_ack, expect = null }, caller = null) {
+      return safeCall('safe.deploy', withExpect(given({ safe, fee_ack }), expect), caller, VAULT_META);
     },
     /** Main's own, after its receipt: `{ safe, hash }` → `{ deployed, verified? }`. */
     deployed({ safe, hash }) {
@@ -1350,21 +1372,21 @@ const vaultBackend = {
      * core that took the hello's `safe3`, `SITE_SAFE_PROPOSE`), the
      * wallet's as `shell`. The token is burnt however it ends.
      */
-    propose({ safe, safe_tx_hash, authorization, display }, page = null) {
+    propose({ safe, safe_tx_hash, authorization, display, expect = null }, page = null) {
       const { token, handle } = authorization ?? {};
       const site = page !== null && typeof page === 'object';
       return safeCall(
         'safe.propose',
-        given({ safe, safe_tx_hash, authorization: given({ token, handle }), display }),
+        withExpect(given({ safe, safe_tx_hash, authorization: given({ token, handle }), display }), expect),
         page,
         site ? SITE_SAFE_PROPOSE : SAFE_RECORD_AND_PENDING
       );
     },
     /** `{ safe, fee_ack?, safe_tx_hash? }` → `{ send }`, `{ fee_check }` or `{ superseded }`. */
-    execute({ safe, fee_ack, safe_tx_hash }, caller = null) {
+    execute({ safe, fee_ack, safe_tx_hash, expect = null }, caller = null) {
       return safeCall(
         'safe.execute',
-        given({ safe, fee_ack, safe_tx_hash }),
+        withExpect(given({ safe, fee_ack, safe_tx_hash }), expect),
         caller,
         SAFE_RECORD_AND_PENDING
       );
@@ -1378,19 +1400,22 @@ const vaultBackend = {
      * safe, request: { method, params }, display?, authorization: { token,
      * handle } | { standing: { paused? } } }` → `{ session, state }`.
      */
-    async messageStart({ safe, request, display, authorization }, page) {
+    async messageStart({ safe, request, display, authorization, expect = null }, page) {
       if (!page || page === 'chrome') {
         throw new VaultBackendError('invalid_argument', 'A Safe message is a page’s request');
       }
       const { method, params } = request ?? {};
       return safeCall(
         'safe.message_start',
-        given({
-          safe,
-          request: { method, params },
-          display,
-          authorization: messageAuthorization(authorization),
-        }),
+        withExpect(
+          given({
+            safe,
+            request: { method, params },
+            display,
+            authorization: messageAuthorization(authorization),
+          }),
+          expect
+        ),
         page,
         VAULT_META
       );
@@ -1402,8 +1427,8 @@ const vaultBackend = {
      * relays its job to; the answer is then `{ phone: { job, expires_in_ms,
      * request } }` (cored 0.35.0; wallet/safe/phone-owners.js).
      */
-    messageSign({ safe, session, owner, target }, { caller = null, onSent = null, signal = null, device = null } = {}) {
-      const params = given({ safe, session, owner, target });
+    messageSign({ safe, session, owner, target, expect = null }, { caller = null, onSent = null, signal = null, device = null } = {}) {
+      const params = withExpect(given({ safe, session, owner, target }), expect);
       if (device) return safeDeviceCall('safe.message_sign', params, caller, device, VAULT_META);
       return safeOwnerCall('safe.message_sign', params, caller, {
         onSent,
@@ -1431,8 +1456,8 @@ const vaultBackend = {
      * is then `{ phone: { job, expires_in_ms, request } }` (cored 0.35.0;
      * wallet/safe/phone-owners.js).
      */
-    signOwner({ safe, owner, safe_tx_hash, target }, { caller = null, onSent = null, signal = null, device = null } = {}) {
-      const params = given({ safe, owner, safe_tx_hash, target });
+    signOwner({ safe, owner, safe_tx_hash, target, expect = null }, { caller = null, onSent = null, signal = null, device = null } = {}) {
+      const params = withExpect(given({ safe, owner, safe_tx_hash, target }), expect);
       if (device) return safeDeviceCall('safe.sign_owner', params, caller, device, SAFE_RECORD_AND_PENDING);
       return safeOwnerCall('safe.sign_owner', params, caller, {
         onSent,

@@ -580,18 +580,64 @@ describe('vaultBackend', () => {
   // `requires: requiresStore('vault_meta')`, as the chrome or as main, the
   // reference's refusals with their codes.
   // Codex's ninth look at #1566: main passes the signer the user approved
-  // (`expect`) with every signing and spending request; the core takes it
-  // from freedom-cored 0.48.0. Until that is pinned, no request carries it.
-  test('`expect` goes with no request until the core takes it', async () => {
-    const core = new FakeCore(() => ({ raw: '0x', hash: '0x', signature: '0x', job: 'j' }));
+  // (`expect`, freedom-core #702) with each of the eleven requests that take
+  // it; the core takes it from freedom-cored 0.48.0. Until that is pinned,
+  // no request carries it. With the pin this becomes: every one carries the
+  // approved address and kind, exactly.
+  test('`expect` goes with none of the eleven requests until the core takes it', async () => {
+    const core = new FakeCore(() => ({ raw: '0x', hash: '0x', signature: '0x', job: 'j', state: {}, session: 's' }));
     const { vaultBackend } = load(core);
-    const expect_ = { address: '0x1111111111111111111111111111111111111111', kind: 'vault' };
-    await vaultBackend.sign.transaction({ kind: 'account', index: 0 }, { chain_id: '1' }, { expect: expect_ });
-    await vaultBackend.sign.message({ kind: 'account', index: 0 }, Buffer.from('hi'), { expect: expect_ });
-    await vaultBackend.x402.authorize({ account: 0, expect: expect_ });
-    await vaultBackend.phone.job({ account: 4, expect: expect_ });
-    expect(core.calls.map(({ method }) => method)).toEqual(['sign.transaction', 'sign.message', 'x402.authorize', 'phone.job']);
+    const account = { address: '0x1111111111111111111111111111111111111111', kind: 'vault' };
+    const safe = { address: '0x2222222222222222222222222222222222222222', kind: 'safe' };
+    const page = { origin: 'https://app.example', top_origin: 'https://app.example', frame: 1, navigation: 2, agent: false };
+    await vaultBackend.sign.transaction({ kind: 'account', index: 0 }, { chain_id: '1' }, { expect: account });
+    await vaultBackend.sign.message({ kind: 'account', index: 0 }, Buffer.from('hi'), { expect: account });
+    await vaultBackend.sign.typedData({ kind: 'account', index: 0 }, { domain: {}, types: {}, message: {} }, '0x' + '00'.repeat(32), { expect: account });
+    await vaultBackend.x402.authorize({ account: 0, expect: account });
+    await vaultBackend.phone.job({ account: 4, expect: account });
+    await vaultBackend.safe.deploy({ safe: 7, expect: safe });
+    await vaultBackend.safe.propose({ safe: 7, safe_tx_hash: '0x' + '11'.repeat(32), authorization: { token: 't' }, expect: safe });
+    await vaultBackend.safe.execute({ safe: 7, expect: safe });
+    await vaultBackend.safe.messageStart({ safe: 7, request: { method: 'personal_sign', params: [] }, authorization: { token: 't' }, expect: safe }, page);
+    await vaultBackend.safe.messageSign({ safe: 7, session: 's', expect: safe });
+    await vaultBackend.safe.signOwner({ safe: 7, expect: safe });
+    expect(core.calls.map(({ method }) => method)).toEqual([
+      'sign.transaction',
+      'sign.message',
+      'sign.typed_data',
+      'x402.authorize',
+      'phone.job',
+      'safe.deploy',
+      'safe.propose',
+      'safe.execute',
+      'safe.message_start',
+      'safe.message_sign',
+      'safe.sign_owner',
+    ]);
     for (const { params } of core.calls) expect(params).not.toHaveProperty('expect');
+  });
+
+  // freedom-core #702: the core's refusals of `expect`, in main's words. A
+  // signer that changed asks the user to review it again (nothing retried);
+  // a shared index is the duplicate account's refusal.
+  test("the core's `signer_changed` and a shared index, in main's words", async () => {
+    const core = new FakeCore((method) => {
+      if (method === 'sign.message') {
+        throw Object.assign(new Error("The account that would sign isn't the one approved"), { code: 'signer_changed', data: { index: 3 } });
+      }
+      throw Object.assign(new Error('shared'), { code: 'invalid_argument', data: { code: 'ACCOUNT_INDEX_SHARED' } });
+    });
+    const { vaultBackend } = load(core);
+    await expect(vaultBackend.sign.message({ kind: 'account', index: 3 }, Buffer.from('hi'))).rejects.toMatchObject({
+      code: 'signer_changed',
+      message: 'The account changed while you were approving; nothing was signed. Please review it again.',
+      data: { index: 3 },
+    });
+    expect(core.calls.filter(({ method }) => method === 'sign.message')).toHaveLength(1);
+    await expect(vaultBackend.x402.authorize({ account: 3 })).rejects.toMatchObject({
+      code: 'ACCOUNT_AMBIGUOUS',
+      message: expect.stringMatching(/^Two accounts in your wallet have this account's number/),
+    });
   });
 
   test('accounts.*: wire shapes, callers and requires', async () => {

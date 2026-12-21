@@ -88,10 +88,24 @@ function expectFor(token) {
   return expectOf(approved);
 }
 
-/** `expect` for an account shown as `{ address, type }` (a record type), or null. */
+/**
+ * `expect` for an account shown as `{ address, type }` (a record type), or
+ * null: exactly `{ address, kind }`, the address 0x and 40 hex digits
+ * (checksummed; the core compares bytes), the kind one of `vault`,
+ * `ledger`, `phone`, `safe` (freedom-core #702, freedom-cored 0.48.0).
+ */
 function expectOf(account) {
-  if (!account?.address || !KINDS[account.type]) return null;
-  return { address: canonicalAddress(account.address), kind: KINDS[account.type] };
+  const address = canonicalAddress(account?.address);
+  if (address === null || !KINDS[account.type]) return null;
+  return { address, kind: KINDS[account.type] };
 }
 
-module.exports = { bind, approvedFor, forget, signsAs, stillApproved, expectFor, expectOf };
+/**
+ * `expect` for a Safe's own step (`safe.deploy`, `safe.propose`,
+ * `safe.execute`, `safe.message_start`, `safe.message_sign`,
+ * `safe.sign_owner`): the Safe, at the address it is known by, which
+ * covers its owners in the core.
+ */
+const expectSafe = (address) => expectOf({ address, type: 'safe' });
+
+module.exports = { bind, approvedFor, forget, signsAs, stillApproved, expectFor, expectOf, expectSafe };

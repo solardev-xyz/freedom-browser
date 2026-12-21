@@ -546,6 +546,7 @@ async function propose({ safeIndex, tx, chainId, display, authorization }) {
       safe_tx_hash: safeTxHash,
       authorization: { token: confirmation.token },
       display,
+      expect: safeAccounts.expectFor(safeIndex),
     });
     // The core read the Safe and marked the entry it wrote.
     readUnchanged(safeIndex);
@@ -650,7 +651,7 @@ async function proposeForSite({ safeIndex, payload, token, handle, page, display
     // document checked again, as before it (Codex's ninth look at #1566).
     if ((await siteHolds()) !== true) throw notConfirmed('the site no longer holds this request');
     const answer = await vault().safe.propose(
-      { safe: safeIndex, safe_tx_hash: safeTxHash, authorization: { token, handle }, display },
+      { safe: safeIndex, safe_tx_hash: safeTxHash, authorization: { token, handle }, display, expect: safeAccounts.expectFor(safeIndex) },
       page
     );
     // A fresh site proposal is the site's, whatever an earlier one with the
@@ -733,7 +734,7 @@ async function signOwner(safeIndex, ownerIndex, { safeTxHash = null, approval = 
     let answer;
     if (ledger) answer = await ledgerOwners.signPending(safeIndex, owner, named);
     else if (phone) answer = await phoneOwners.signPending(safeIndex, owner, named);
-    else answer = await vault().safe.signOwner({ safe: safeIndex, owner, safe_tx_hash: named });
+    else answer = await vault().safe.signOwner({ safe: safeIndex, owner, safe_tx_hash: named, expect: require('./safe-accounts').expectFor(safeIndex) });
     return remember(safeIndex, answer, named);
   } catch (err) {
     throw learned(safeIndex, named, err);
@@ -1178,6 +1179,7 @@ async function executeOnce(safeIndex, { state, record, named, chainId, intentKey
       safe: safeIndex,
       safe_tx_hash: state.safeTxHash,
       ...(confirmed ? { fee_ack: true } : {}),
+      expect: require('./safe-accounts').expectFor(safeIndex),
     });
   } catch (err) {
     throw learned(safeIndex, state.safeTxHash, err);
