@@ -386,6 +386,7 @@ describe('a confirmed top-up across the end of its hold (round 21)', () => {
     amountPlur: '1000000000000000',
     since: READ_AT,
     confirmedAt: READ_AT,
+    readAt: READ_AT,
     landed: true,
     ...overrides,
   });
@@ -400,12 +401,18 @@ describe('a confirmed top-up across the end of its hold (round 21)', () => {
     });
     screen.answers[0](held);
     await opening;
+    // Within the hour, the read failed: said so, and when Top Up comes back.
     expect(screen.text()).toMatch(
-      /^Your top-up of 0\.1 xBZZ landed\. Freedom is reading the balance again/
+      /^Your top-up of 0\.1 xBZZ landed at 14:05\. Freedom can't read the balance right now; Top Up comes back once a balance read shows it, or at \d\d:\d\d\.$/
     );
     expect(screen.topUpOffered()).toBe(false);
-    // Past the hour (main marks it expired; reads still failing).
+    // Past the hour, before main's state says so: the screen's own timer.
     jest.advanceTimersByTime(1100);
+    expect(screen.text()).toBe(
+      "Your top-up of 0.1 xBZZ landed at 14:05. Freedom can't read the balance since then, so the one shown is older. A new top-up adds to it."
+    );
+    expect(screen.topUpOffered()).toBe(true);
+    // And once main marks it expired (reads still failing).
     screen.push({ ...held, pendingDeposit: { ...held.pendingDeposit, expired: true } });
     expect(screen.text()).toBe(
       "Your top-up of 0.1 xBZZ landed at 14:05. Freedom can't read the balance since then, so the one shown is older. A new top-up adds to it."
@@ -424,7 +431,7 @@ describe('a confirmed top-up across the end of its hold (round 21)', () => {
     );
     await opening;
     expect(screen.text()).toBe(
-      "Your top-up of 0.1 xBZZ landed at 14:05, but the balance doesn't show it yet. A new top-up adds to it."
+      "Your top-up of 0.1 xBZZ landed at 14:05, but the balance read at 14:05 doesn't show it yet. A new top-up adds to it."
     );
     expect(screen.topUpOffered()).toBe(true);
   });

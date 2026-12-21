@@ -2166,6 +2166,15 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568)", () =>
     expect(visible('stamp-deposit-topup')).toBe(false);
   });
 
+  test('a confirmed top-up a fresh read still lacks, past its hour, with no read failure: no "used up" warning and no top-up (round 23)', async () => {
+    const { visible } = await load({
+      state: dry({ pendingDeposit: { amountPlur: '1', since: 1, until: 1, expired: true, landed: true, awaitingRead: false, confirmedAt: 1 } }),
+      stamps: [BATCH],
+    });
+    expect(visible('stamp-deposit-warning')).toBe(false);
+    expect(visible('stamp-deposit-topup')).toBe(false);
+  });
+
   test('a confirmed top-up whose balance was read before it: no "used up" warning, no top-up, past its end (round 21)', async () => {
     const { visible } = await load({
       state: dry({

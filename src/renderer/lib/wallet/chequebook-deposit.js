@@ -311,6 +311,12 @@ function holdBackText({ account, stale, failedNow, pending, swapPending }) {
   }
   if (pending?.landed) {
     const amount = pending.amountPlur ? ` of ${formatXbzz(pending.amountPlur)} xBZZ` : '';
+    // Within its hour; the last read failed: say so, and when Top Up returns.
+    if (failedNow) {
+      const confirmed = readTime(pending.confirmedAt);
+      const until = readTime(pending.until);
+      return `Your top-up${amount} landed${confirmed ? ` at ${confirmed}` : ''}. Freedom can't read the balance right now; Top Up comes back once a balance read shows it${until ? `, or at ${until}` : ''}.`;
+    }
     return `Your top-up${amount} landed. Freedom is reading the balance again before it offers another.`;
   }
   if (pending) {
@@ -334,8 +340,11 @@ function lateTopUpText(pendingDeposit, account) {
     if (pendingDeposit.awaitingRead) {
       return `Your top-up${amount} landed${at ? ` at ${at}` : ''}. Freedom can't read the balance since then, so the one shown is older. A new top-up adds to it.`;
     }
-    // Confirmed, and a balance read since still doesn't show it.
-    return `Your top-up${amount} landed${at ? ` at ${at}` : ''}, but the balance doesn't show it yet. A new top-up adds to it.`;
+    // Confirmed, and a balance read since still doesn't show it (and maybe
+    // the read after that failed): when that balance was read.
+    const readAt = readTime(pendingDeposit.readAt);
+    const unread = account?.stale === true;
+    return `Your top-up${amount} landed${at ? ` at ${at}` : ''}, but the balance${readAt ? ` read at ${readAt}` : ''} doesn't show it yet${unread ? ", and Freedom can't read it again right now" : ''}. A new top-up adds to it.`;
   }
   const since = readTime(pendingDeposit.since);
   const readAt = readTime(account?.readAt);
