@@ -87,6 +87,7 @@ describe('colibri worker service', () => {
       privacy_mode: 'basic',
       proofStrategy: VerifiedOnly,
       max_latest_age_seconds: 60,
+      skip_fork_schedule: true,
     });
     expect(instances[0].request).toHaveBeenCalledWith({
       method: 'eth_getBalance', params: ['0xabc', 'latest'],

@@ -57,11 +57,11 @@ describe('colibri-runtime disables the native addon before the package loads', (
     delete process.env.C4_DISABLE_NATIVE;
     expect(loadWithEnvProbe()).toBe('1');
     expect(process.env.C4_DISABLE_NATIVE).toBe('1');
-    expect(require('./colibri-runtime').clientVersion).toBe(197124);
+    expect(require('./colibri-runtime').clientVersion).toBe(197125);
   });
 
   test('refuses to encode a client version outside the upstream three-byte shape', () => {
-    // 197124 above is the installed 3.2.4 build's own
+    // 197125 above is the installed 3.2.5 build's own
     // `_c4w_get_current_version_number()`; the encoding only reproduces it for
     // `<major>.<minor>.<patch>` with every part <= 255. Any other shape must
     // fail closed (the checkpoint worker rejects a non-integer clientVersion)

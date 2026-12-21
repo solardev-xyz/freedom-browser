@@ -445,7 +445,7 @@
   },
   "dependencies": {
     "@adraffy/ens-normalize": "^1.11.1",
-    "@corpus-core/colibri-stateless": "3.2.4",
+    "@corpus-core/colibri-stateless": "3.2.5",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@ensdomains/content-hash": "^3.0.0",
     "@ethersphere/bee-js": "^14.0.0",

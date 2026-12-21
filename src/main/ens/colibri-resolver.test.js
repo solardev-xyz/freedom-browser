@@ -77,7 +77,7 @@ beforeEach(() => {
   mockRequest.mockResolvedValue('0x2a');
 });
 
-// Colibri 3.2.4 runs an `eth_call` on contract code from a public RPC,
+// Colibri 3.2.5 runs an `eth_call` on contract code from a public RPC,
 // unchecked against the proven code hash, and proves nothing for a call
 // that reads no storage. So it serves no ENS, reverse or NameNFT lookup
 // (#1076): the module has no adapter for one.

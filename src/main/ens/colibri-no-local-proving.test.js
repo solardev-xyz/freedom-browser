@@ -1,7 +1,7 @@
 /**
  * A failed remote proof is a failure, never a local proof (#1059).
  *
- * Colibri 3.2.4 proves a read itself when the configured prover's request
+ * Colibri 3.2.5 proves a read itself when the configured prover's request
  * fails, asking the package's built-in public beacon API and RPC hosts for
  * the inputs. `colibri-runtime.js` stops that at the one transition into the
  * fallback (see the comment above `refuseLocalProving` there). The first block

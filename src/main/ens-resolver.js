@@ -1694,7 +1694,7 @@ async function resolveViaQuorum(normalizedName, callData, kind = 'content', opti
   };
 }
 
-// Colibri isn't a name-resolution method (#1076). Colibri 3.2.4 runs a
+// Colibri isn't a name-resolution method (#1076). Colibri 3.2.5 runs a
 // Universal Resolver or NameNFT `eth_call` on contract code it takes from
 // one of its public `eth_rpc` servers without checking it against the
 // proven code hash, and a call that reads no storage gets no proof at all.
