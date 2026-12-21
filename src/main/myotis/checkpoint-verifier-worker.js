@@ -11,6 +11,14 @@ const MAX_PROOF_BYTES = 4 * 1024 * 1024;
 const MAX_METADATA_BYTES = 64 * 1024;
 const REQUEST_MS = 20_000;
 const MAX_TRUST_REQUESTS = 8;
+const PROOF_METHOD = 'eth_getBlockByNumber';
+const PROOF_PARAMS = Object.freeze(['latest', false]);
+const FINALITY_PATH = '/eth/v1/beacon/states/head/finality_checkpoints';
+// The client state a proof request carries in its `c4` field: one status byte
+// and the state. Status 2 is Colibri's C4_STATE_SYNC_CHECKPOINT ("a trusted
+// checkpoint, nothing synced yet", sync_committee.h), followed by the root.
+// The prover then answers with the light-client bootstrap for that root.
+const SEEDED_CLIENT_STATE = '0x02';
 
 function requireEvidence(condition) {
   if (!condition) throw checkpointError('CHECKPOINT_MISMATCH');
@@ -265,6 +273,31 @@ async function checkpointQuorum(slot, config, fetchImpl, now, onDiagnostic = () 
   throw checkpointError('CHECKPOINT_QUORUM_UNAVAILABLE');
 }
 
+// The checkpoint the seeded path starts from: the latest finalized epoch's
+// first slot, as the first configured source (in stable order) that answers
+// reports it, then put to the same quorum as any other slot. The proposer is
+// trusted with nothing: a slot the quorum does not endorse as finalized fails
+// as usual, a stale or future one fails the age and clock checks, and only
+// the quorum's root is used. The proposal reads the finality endpoint the
+// votes already read; no other beacon endpoint is asked.
+async function seedCheckpoint(config, fetchImpl, now, onDiagnostic) {
+  for (const source of config.sources) {
+    let epoch;
+    try {
+      const finality = parseMetadata(await fetchBytes(
+        fetchImpl, source + FINALITY_PATH, { method: 'GET' }, MAX_METADATA_BYTES
+      ));
+      epoch = uint(finality.data?.finalized?.epoch);
+    } catch {
+      continue;
+    }
+    const slot = epoch * config.slotsPerEpoch;
+    if (!Number.isSafeInteger(slot) || slot <= 0) continue;
+    return { slot, quorum: checkpointQuorum(slot, config, fetchImpl, now, onDiagnostic) };
+  }
+  throw checkpointError('CHECKPOINT_QUORUM_UNAVAILABLE');
+}
+
 async function verifyCheckpoint(chainId, dependencies = {}) {
   const config = networkFor(chainId);
   const fetchImpl = dependencies.fetch || globalThis.fetch;
@@ -282,83 +315,77 @@ async function verifyCheckpoint(chainId, dependencies = {}) {
   let transportError = null;
   let requestCount = 0;
   let client;
-  try {
-    await Colibri.register_storage({
-      get: (key) => storage.get(key) || null,
-      set: (key, value) => storage.set(key, Buffer.from(value)),
-      del: (key) => storage.delete(key),
-    });
-    client = new Colibri({
-      chainId,
-      zk_proof: true,
-      proofStrategy: Strategy.VerifiedOnly,
-      privacy_mode: 'basic',
-      max_latest_age_seconds: 60,
-      checkpointz: [config.source],
-      beacon_apis: [],
-      prover: [],
-      fetch: async (input, options = {}) => {
-        try {
-          const url = new URL(input);
-          requireEvidence(
-            url.origin === config.source &&
-              !url.username &&
-              !url.password &&
-              !url.search &&
-              !url.hash &&
-              (options.method || 'GET') === 'GET' &&
-              /^\/eth\/v1\/beacon\/blocks\/[0-9]+\/root$/.test(url.pathname)
-          );
-          if (++requestCount > MAX_TRUST_REQUESTS) throw checkpointError('CHECKPOINT_UNAVAILABLE');
-          const slot = uint(url.pathname.split('/').at(-2));
-          if (!quorumRequests.has(slot)) {
-            quorumRequests.set(slot, checkpointQuorum(slot, config, fetchImpl, now, dependencies.onDiagnostic));
-          }
-          const observation = await quorumRequests.get(slot);
-          observations.push(observation);
-          // Colibri sees only the root endorsed by the fixed quorum. The origin
-          // here is an interception boundary, not a mandatory individual voter.
-          const bytes = JSON.stringify({ data: { root: observation.root } });
-          return new Response(bytes, {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          });
-        } catch (error) {
-          // Colibri wraps fetch failures in verifier errors. Retain the original
-          // category so a service outage is never presented as conflicting proof.
-          transportError ||= error?.code ? error : checkpointError('CHECKPOINT_UNAVAILABLE');
-          throw error;
-        }
-      },
-    });
-    const proof = await fetchBytes(
-      fetchImpl,
-      config.prover,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          method: 'eth_getBlockByNumber',
-          params: ['latest', false],
-          version: clientVersion,
-          zk_proof: true,
-        }),
-      },
-      MAX_PROOF_BYTES
-    );
-    // Decode once to distinguish an unavailable/malformed service body from a
-    // recognized proof that fails cryptographic verification. Decoding grants no
-    // trust: the exact same bounded bytes must still pass verifyProof below. The
-    // disposable worker's total deadline also bounds synchronous WASM decoding.
-    let decoded;
+  const quorumFor = (slot) => {
+    if (!quorumRequests.has(slot)) {
+      quorumRequests.set(slot, checkpointQuorum(slot, config, fetchImpl, now, dependencies.onDiagnostic));
+    }
+    return quorumRequests.get(slot);
+  };
+  const createClient = (options) => new Colibri({
+    chainId,
+    ...options,
+    proofStrategy: Strategy.VerifiedOnly,
+    privacy_mode: 'basic',
+    max_latest_age_seconds: 60,
+    checkpointz: [config.source],
+    beacon_apis: [],
+    prover: [],
+    fetch: async (input, fetchOptions = {}) => {
+      try {
+        const url = new URL(input);
+        requireEvidence(
+          url.origin === config.source &&
+            !url.username &&
+            !url.password &&
+            !url.search &&
+            !url.hash &&
+            (fetchOptions.method || 'GET') === 'GET' &&
+            /^\/eth\/v1\/beacon\/blocks\/[0-9]+\/root$/.test(url.pathname)
+        );
+        if (++requestCount > MAX_TRUST_REQUESTS) throw checkpointError('CHECKPOINT_UNAVAILABLE');
+        const observation = await quorumFor(uint(url.pathname.split('/').at(-2)));
+        observations.push(observation);
+        // Colibri sees only the root endorsed by the fixed quorum. The origin
+        // here is an interception boundary, not a mandatory individual voter.
+        const bytes = JSON.stringify({ data: { root: observation.root } });
+        return new Response(bytes, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      } catch (error) {
+        // Colibri wraps fetch failures in verifier errors. Retain the original
+        // category so a service outage is never presented as conflicting proof.
+        transportError ||= error?.code ? error : checkpointError('CHECKPOINT_UNAVAILABLE');
+        throw error;
+      }
+    },
+  });
+  const requestProof = (fields) => fetchBytes(
+    fetchImpl,
+    config.prover,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ method: PROOF_METHOD, params: PROOF_PARAMS, version: clientVersion, ...fields }),
+    },
+    MAX_PROOF_BYTES
+  );
+  // Decode once to distinguish an unavailable/malformed service body from a
+  // recognized proof that fails cryptographic verification. Decoding grants no
+  // trust: the exact same bounded bytes must still pass verifyProof below. The
+  // disposable worker's total deadline also bounds synchronous WASM decoding.
+  const decode = async (proof) => {
     try {
-      decoded = await decode_proof(proof);
+      const decoded = await decode_proof(proof);
       if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error();
+      return decoded;
     } catch {
       throw checkpointError('CHECKPOINT_UNAVAILABLE');
     }
+  };
+  const verify = async (proof) => {
     try {
-      await client.verifyProof('eth_getBlockByNumber', ['latest', false], proof);
+      await client.verifyProof(PROOF_METHOD, [...PROOF_PARAMS], proof);
     } catch (error) {
       if (transportError) throw transportError;
       if (/proof for latest too old/i.test(error?.message || '')) {
@@ -367,11 +394,67 @@ async function verifyCheckpoint(chainId, dependencies = {}) {
       throw checkpointError('CHECKPOINT_MISMATCH');
     }
     if (transportError) throw transportError;
+  };
+  try {
+    await Colibri.register_storage({
+      get: (key) => storage.get(key) || null,
+      set: (key, value) => storage.set(key, Buffer.from(value)),
+      del: (key) => storage.delete(key),
+    });
+    const proof = await requestProof({ zk_proof: true });
+    const decoded = await decode(proof);
+    // No sync data at all: the prover won't send this client a ZK sync proof
+    // (#1541: provers serve ZK sync only to clients pinning the current ZK
+    // guest). Recover from a checkpoint the quorum endorses instead. Any sync
+    // data present stays on the ZK path below, so a ZK proof that fails is
+    // never retried from the seed.
+    if (decoded.sync_data == null) {
+      const seed = await seedCheckpoint(config, fetchImpl, now, dependencies.onDiagnostic);
+      quorumRequests.set(seed.slot, seed.quorum);
+      const quorum = await seed.quorum;
+      const seededProof = await requestProof({ c4: SEEDED_CLIENT_STATE + quorum.root.slice(2) });
+      const seeded = await decode(seededProof);
+      // The proof must start from exactly the seed: a light-client bootstrap
+      // whose header is the quorum's block. Colibri checks the same before it
+      // trusts the bootstrap's committee; checking here too rejects a proof
+      // that would verify some other way (ZK sync data, or none) before
+      // Colibri sees it.
+      const bootstrap = seeded.sync_data?.bootstrap;
+      requireEvidence(
+        bootstrap &&
+          typeof bootstrap === 'object' &&
+          Array.isArray(seeded.sync_data.update) &&
+          uint(bootstrap.header?.beacon?.slot) === quorum.slot &&
+          headerRoot(bootstrap.header.beacon) === quorum.root
+      );
+      // A fresh client on still-empty storage: the first proof was never
+      // verified. zk_proof is off, so the verifier refuses ZK sync data, and
+      // the trusted checkpoint takes effect only on an empty state.
+      requireEvidence(storage.size === 0);
+      client = createClient({ zk_proof: false, trusted_checkpoint: quorum.root });
+      await verify(seededProof);
+      return validateCheckpoint(
+        {
+          schemaVersion: 2,
+          chainId,
+          network: config.network,
+          root: quorum.root,
+          slot: quorum.slot,
+          verifiedAt: now(),
+          sources: quorum.sources,
+          finalizedEpoch: quorum.finalizedEpoch,
+        },
+        chainId,
+        { now: now() }
+      );
+    }
+    client = createClient({ zk_proof: true });
+    await verify(proof);
     // A future Colibri API must not silently bypass the independently selected
     // authority. No observation after success is an unsupported runtime contract,
     // while observed evidence that disagrees with the proof remains a mismatch.
     if (!observations.length) throw checkpointError('CHECKPOINT_INCOMPATIBLE');
-    const sync = decoded?.sync_data;
+    const sync = decoded.sync_data;
     const checkpoint = sync?.checkpoint;
     requireEvidence(
       Array.isArray(sync?.pubkeys) &&
@@ -432,4 +515,7 @@ if (!isMainThread && parentPort) {
     .finally(() => parentPort.close());
 }
 
-module.exports = { checkpointQuorum, verifyCheckpoint, fetchBytes, headerRoot, MAX_PROOF_BYTES, MAX_METADATA_BYTES };
+module.exports = {
+  checkpointQuorum, verifyCheckpoint, fetchBytes, headerRoot, MAX_PROOF_BYTES, MAX_METADATA_BYTES,
+  SEEDED_CLIENT_STATE,
+};

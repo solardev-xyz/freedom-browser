@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "chainId": 1,
+  "network": "mainnet",
+  "root": "0xa4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2",
+  "slot": 15922528,
+  "verifiedAt": 1797895431355,
+  "sources": [
+    "https://mainnet.checkpoint.sigp.io",
+    "https://beaconstate.ethstaker.cc",
+    "https://beaconstate-mainnet.chainsafe.io"
+  ],
+  "finalizedEpoch": 497579,
+  "colibriVersion": "3.2.5",
+  "noSyncProofRequest": {
+    "method": "eth_getBlockByNumber",
+    "params": [
+      "latest",
+      false
+    ],
+    "version": 197124,
+    "zk_proof": true
+  },
+  "proofRequest": {
+    "method": "eth_getBlockByNumber",
+    "params": [
+      "latest",
+      false
+    ],
+    "version": 197125,
+    "c4": "0x02a4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2"
+  },
+  "proofSha256": "5b800c037d07248c01b3a5536d3ba4ff2bea82dd0d5922d1e5af08edfc32047f"
+}

@@ -1,0 +1,26 @@
+{
+  "https://mainnet.checkpoint.sigp.io/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"497579\",\"root\":\"0xa4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2\"},\"current_justified\":{\"epoch\":\"497580\",\"root\":\"0x4a13cec63ce28b1ecd18b92d0fb2b5f251868666ce5fe96425b2a85f82052bb3\"},\"previous_justified\":{\"epoch\":\"497579\",\"root\":\"0xa4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2\"}}}"
+  },
+  "https://beaconstate-mainnet.chainsafe.io/eth/v1/beacon/blocks/15922528/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"a4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2\"}}"
+  },
+  "https://beaconstate-mainnet.chainsafe.io/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"497579\",\"root\":\"0xa4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2\"},\"current_justified\":{\"epoch\":\"497580\",\"root\":\"0x4a13cec63ce28b1ecd18b92d0fb2b5f251868666ce5fe96425b2a85f82052bb3\"},\"previous_justified\":{\"epoch\":\"497579\",\"root\":\"0xa4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2\"}}}"
+  },
+  "https://beaconstate.ethstaker.cc/eth/v1/beacon/blocks/15922528/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"a4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2\"}}"
+  },
+  "https://beaconstate.ethstaker.cc/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"497579\",\"root\":\"0xa4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2\"},\"current_justified\":{\"epoch\":\"497580\",\"root\":\"0x4a13cec63ce28b1ecd18b92d0fb2b5f251868666ce5fe96425b2a85f82052bb3\"},\"previous_justified\":{\"epoch\":\"497579\",\"root\":\"0xa4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2\"}}}"
+  },
+  "https://mainnet.checkpoint.sigp.io/eth/v1/beacon/blocks/15922528/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"a4a818c51e380c4f037907d4f2bfd96c4e469f5e35b02bc8a5b40947b49d10f2\"}}"
+  }
+}
