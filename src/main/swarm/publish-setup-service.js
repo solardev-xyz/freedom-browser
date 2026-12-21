@@ -1200,8 +1200,11 @@ function createPublishSetupService({
     const book = typeof account?.chequebook?.address === 'string' ? account.chequebook.address.toLowerCase() : null;
     if (!wallet || !book) return false;
     const own = pendingKey(wallet, book);
+    // Confirmations per chequebook: a record that can still revert is no
+    // evidence for a confirmation, so only other confirmations count.
     const counts = new Map();
     for (const record of pendingDeposits.values()) {
+      if (!record.landed) continue;
       const key = pendingKey(record.wallet, record.chequebook);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
@@ -1631,26 +1634,47 @@ function createPublishSetupService({
         } finally {
           for (const attempt of group) lookingUp.delete(attempt);
         }
-        const open = group.filter((attempt) => attempt.status === 'pending');
+        // Every live attempt of this transaction, the ones the throttle left
+        // out of this pass included: one transaction, one answer.
+        const open = [...new Set([...group, ...transferAttempts.values()])].filter(
+          (attempt) => attempt.hash === hash && attempt.status === 'pending'
+        );
         if (open.length === 0 || !receiptEnds(answer, { hash, from: open[0].wallet, to: BZZ_TOKEN })) continue;
-        for (const attempt of open) endedHashes.set(attemptKey(attempt.opId, hash), now());
         const first = open[0];
         const records = first.chequebook ? transactionRecords(first.wallet, first.chequebook, hash) : [];
         if (answer.receipt.status === '0x0') {
           // Reverted: that transaction never will land. Its records go, for
           // every attempt that sent it; other transactions keep theirs.
-          for (const attempt of open) attempt.status = 'reverted';
+          for (const attempt of open) {
+            endedHashes.set(attemptKey(attempt.opId, hash), now());
+            attempt.status = 'reverted';
+          }
           for (const record of records) dropRecord(record);
           if (records.length > 0) savePendingDeposits();
           for (const attempt of open) operationReverted(attempt.opId, hash);
         } else {
-          // Mined: the deposit landed once, whatever has happened to its
-          // records or operations meanwhile. One confirmation (the oldest
-          // record) carries its one credit.
-          for (const attempt of open) attempt.status = 'landed';
-          for (const record of records.slice(1)) dropRecord(record);
-          transferLanded(first, records[0] ?? null);
-          for (const attempt of open.slice(1)) operationLanded(attempt.opId);
+          // Mined: the deposit landed once. It confirms the attempts that
+          // sent it (a restored one included), on their own records only: an
+          // attempt the bridge let out but never said was sent (one that may
+          // still be given back) keeps its own record and its own fate. One
+          // confirmation carries the one credit: an existing one, else the
+          // senders' oldest record, else a new one for the first sender.
+          const senders = open.filter((attempt) => attempt.sent !== false);
+          if (senders.length === 0) continue;
+          const owners = new Set(senders.map((attempt) => (attempt.opId != null ? ownerOf(attempt.opId) : null)));
+          const restoredSender = senders.some((attempt) => attempt.opId == null);
+          const theirs = records.filter(
+            (record) => record.landed || owners.has(record.owner) || (restoredSender && !String(record.owner ?? '').startsWith(`${runId}:`))
+          );
+          const keep = theirs.find((record) => record.landed) ?? theirs[0] ?? null;
+          for (const record of theirs) if (record !== keep) dropRecord(record);
+          for (const attempt of senders) {
+            endedHashes.set(attemptKey(attempt.opId, hash), now());
+            attempt.status = 'landed';
+          }
+          const sender = (keep && senders.find((attempt) => attempt.opId != null && ownerOf(attempt.opId) === keep.owner)) ?? senders[0];
+          transferLanded(sender, keep);
+          for (const attempt of senders) if (attempt !== sender) operationLanded(attempt.opId);
         }
         emit();
       }
@@ -1935,7 +1959,8 @@ function createPublishSetupService({
       };
       pendingDeposits.set(recordKey(confirmed), confirmed);
     }
-    if (confirmed) {
+    // A confirmation already made keeps its time (its hour isn't renewed).
+    if (confirmed && !confirmed.landed) {
       confirmed.landed = true;
       confirmed.landedAt = now();
       confirmed.afterSeq = accountSeq;
@@ -2462,7 +2487,9 @@ function createPublishSetupService({
     if (credit === null || cleared.beforePlur === null) return;
     const past = cleared.beforePlur + credit;
     const records = recordsFor(cleared.wallet, cleared.chequebook);
-    for (const record of records.slice(records.indexOf(cleared) + 1)) {
+    const index = records.indexOf(cleared);
+    if (index < 0) return;
+    for (const record of records.slice(index + 1)) {
       if (record.beforePlur !== null && record.beforePlur < past) record.beforePlur += credit;
     }
     const op = operation;
@@ -2490,6 +2517,8 @@ function createPublishSetupService({
     // Each record of the chequebook on its own evidence, oldest first; one
     // increase settles at most one of them (attributedBase).
     for (const record of recordsFor(data.walletAddress, data.chequebook)) {
+      // Settled already in this pass, with its transaction's other record.
+      if (pendingDeposits.get(recordKey(record)) !== record) continue;
       if (seq <= record.afterSeq) continue;
       const base = attributedBase(record);
       // Its verified receipt said it landed: held until a read started since
