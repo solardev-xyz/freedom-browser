@@ -192,8 +192,14 @@ async function intentFailure(err) {
   if (err?.reasonClass) fields.reasonClass = err.reasonClass;
   if (err?.intentId) {
     fields.intentId = err.intentId;
-    const view = await getIntentStore().get(err.intentId);
-    if (view) fields.intent = intentSummary(view);
+    // The summary is optional: a read that fails (a view too large for one
+    // frame, freedom-core #697; the core gone) leaves the failure as it is.
+    try {
+      const view = await getIntentStore().get(err.intentId);
+      if (view) fields.intent = intentSummary(view);
+    } catch (readErr) {
+      console.warn('[IntentIPC] a failed send\'s intent could not be read:', readErr?.code || readErr?.message);
+    }
   }
   return fields;
 }

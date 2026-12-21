@@ -74,8 +74,11 @@ let countBadge;
 let screen;
 let messageEl;
 let listEl;
-// The waiting payments, as last listed.
+// The waiting payments, as the sidebar last listed them.
 let waiting = [];
+// The waiting payments as any read last listed them (the sidebar's, or a
+// send review's gap check): what a list that can't be read stands for.
+let lastListed = [];
 // The one payment with a step open: { intentId, step: 'resend'|'replace'|
 // 'close', fees?, busy?, note?: { kind, text } }.
 let active = null;
@@ -110,19 +113,22 @@ export function initHeldPayments() {
 
 /**
  * The held payments no receipt has confirmed yet, by chain and account,
- * oldest nonce first: the order the network takes them in.
+ * oldest nonce first: the order the network takes them in. Null when the
+ * list can't be read (the identity core's answer too large for one frame,
+ * freedom-core #697, or the core gone), which is not an empty list.
  */
 export async function listWaitingPayments() {
   let result;
   try {
     result = await window.wallet.intentsList?.();
   } catch {
-    return [];
+    return null;
   }
-  if (!result?.success) return [];
-  return result.intents
+  if (!result?.success || !Array.isArray(result.intents)) return null;
+  lastListed = result.intents
     .filter((intent) => !intent.receipt)
     .sort((a, b) => a.chainId - b.chainId || a.sender.localeCompare(b.sender) || a.nonce - b.nonce);
+  return lastListed;
 }
 
 /**
@@ -133,7 +139,9 @@ export async function listWaitingPayments() {
  */
 export async function waitingPaymentBehind(chainId, sender) {
   const account = String(sender || '').toLowerCase();
-  const payments = await listWaitingPayments();
+  // A list that can't be read is the last one read, not none: its gap
+  // still stands.
+  const payments = (await listWaitingPayments()) ?? lastListed;
   return (
     payments.find(
       (payment) =>
@@ -146,8 +154,13 @@ export async function waitingPaymentBehind(chainId, sender) {
 }
 
 export async function refreshHeldPayments() {
-  waiting = await listWaitingPayments();
-  if (active && !waiting.some((payment) => payment.intentId === active.intentId)) active = null;
+  const listed = await listWaitingPayments();
+  // One that can't be read keeps the last list and its open step, and says so.
+  if (listed !== null) {
+    waiting = listed;
+    if (active && !waiting.some((payment) => payment.intentId === active.intentId)) active = null;
+  }
+  if (messageEl) messageEl.textContent = listed === null ? HELD.unreadable : HELD.message;
   row?.classList.toggle('hidden', waiting.length === 0);
   if (countBadge) countBadge.textContent = String(waiting.length);
   if (screen && !screen.classList.contains('hidden')) render();

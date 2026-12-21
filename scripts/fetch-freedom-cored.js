@@ -9,20 +9,21 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_CORE_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'cored-v0.46.0';
+const PINNED_RELEASE_TAG = 'cored-v0.47.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// cored-v0.46.0: published as an immutable release (run 50196595476, from
-// freedom-core 3c789584, its tag's commit); this digest matches the one its
+// cored-v0.47.0: published as an immutable release (run 50761244140, from
+// freedom-core a1585461, its tag's commit); this digest matches the one its
 // publish job printed, the release API's asset digest and the subject of its
-// provenance attestation (release.yml at refs/tags/cored-v0.46.0), and was
-// re-checked against the downloaded assets (every archive verified against
-// it). An ENS lookup counts an endpoint's refusal of a block-hash-pinned call
-// (JSON-RPC -32602, "hex string without 0x prefix", "block <hash> not
-// found") as that endpoint's failure, not a quorum vote (#693, #1543). Its
+// provenance attestation 84485611 (release.yml at refs/tags/cored-v0.47.0).
+// It wasn't re-checked here against downloaded assets: the fetch verifies
+// every archive against it, in CI and on every install. It carries
+// `accounts.resolve`, which answers which account the core signs as (#696),
+// and bounded replies: an oversized reply no longer ends the core, and a change
+// whose answer is too large comes back as `state: "unknown"` (#697). Its
 // archives also hold `LICENSE` (MPL-2.0), which this fetcher doesn't extract.
-const PINNED_SHA256SUMS_DIGEST = '1961f9da6ddaf88fc1b2d059bf3476977317cfd045cc6cefe8ae2d6ae67d8735';
+const PINNED_SHA256SUMS_DIGEST = '59f8b8891c7e702449dc9cc2c3fd16eaa17a947f5f50f0ce3ff53dc63375026a';
 
 // freedom-core tags the core's releases `cored-vX.Y.Z` from 0.6.0 on (its
 // service binaries get tags of their own, `ipfsd-v*`, `radicled-v*` and

@@ -207,35 +207,39 @@ describe('a new intent', () => {
   });
 
   // design 0013's coordinator call G9 (PRF-6(b2)): the core's answer to
-  // `intents.commit` is lost (it died or hung after writing the line). The
-  // commit is never sent again and nothing is broadcast; once the core
-  // answers, the held intent floors the next nonce, and its bytes go out
-  // only when the user sends it again.
-  test('a commit whose answer is lost sends nothing, and the next send goes above it', async () => {
-    const { tx, store } = start();
-    await store.ready;
-    const sim = require('../core/vault-backend').simulatedIntents;
-    const changes = [];
-    store.onChange((id) => changes.push(id));
-    sim.loseReply('intents.commit');
+  // `intents.commit` is lost (it died or hung after writing the line), or
+  // comes back too large for one frame, its state unknown (freedom-core
+  // #697). The commit is never sent again and nothing is broadcast; once
+  // the core answers, the held intent floors the next nonce, and its bytes
+  // go out only when the user sends it again.
+  test.each(['core_unavailable', 'state_unknown'])(
+    'a commit whose answer is lost (%s) sends nothing, and the next send goes above it',
+    async (code) => {
+      const { tx, store } = start();
+      await store.ready;
+      const sim = require('../core/vault-backend').simulatedIntents;
+      const changes = [];
+      store.onChange((id) => changes.push(id));
+      sim.loseReply('intents.commit', code);
 
-    await expect(tx.signAndSendTransaction(PARAMS, signer)).rejects.toMatchObject({
-      code: 'INTENT_COMMIT_UNKNOWN',
-      message: expect.stringContaining('sent nothing'),
-    });
-    expect(mockBroadcast).not.toHaveBeenCalled();
-    expect(sim.calls.filter(([method]) => method === 'intents.commit')).toHaveLength(1);
-    expect(sim.calls.some(([method]) => method === 'intents.handoff')).toBe(false);
-    // It landed: held, never handed off, and announced once the core answered.
-    const [held] = await store.held();
-    expect(held).toMatchObject({ nonce: 7, handoffCount: 0, possiblySent: false });
-    await until(() => changes.includes(held.intentId));
+      await expect(tx.signAndSendTransaction(PARAMS, signer)).rejects.toMatchObject({
+        code: 'INTENT_COMMIT_UNKNOWN',
+        message: expect.stringContaining('sent nothing'),
+      });
+      expect(mockBroadcast).not.toHaveBeenCalled();
+      expect(sim.calls.filter(([method]) => method === 'intents.commit')).toHaveLength(1);
+      expect(sim.calls.some(([method]) => method === 'intents.handoff')).toBe(false);
+      // It landed: held, never handed off, and announced once the core answered.
+      const [held] = await store.held();
+      expect(held).toMatchObject({ nonce: 7, handoffCount: 0, possiblySent: false });
+      await until(() => changes.includes(held.intentId));
 
-    const next = await tx.signAndSendTransaction(PARAMS, signer);
-    expect(next).toMatchObject({ nonce: 8, outcome: 'sent' });
-    expect(broadcastRaws().map((raw) => Transaction.from(raw).nonce)).toEqual([8]);
-    expect(sim.foreignRuns).toEqual([]);
-  });
+      const next = await tx.signAndSendTransaction(PARAMS, signer);
+      expect(next).toMatchObject({ nonce: 8, outcome: 'sent' });
+      expect(broadcastRaws().map((raw) => Transaction.from(raw).nonce)).toEqual([8]);
+      expect(sim.foreignRuns).toEqual([]);
+    }
+  );
 
   test('a commit the core never got sends nothing, and records nothing', async () => {
     const { tx, store } = start();
@@ -922,6 +926,29 @@ describe("a Safe deployment's speed-up (replaceIntentWith, SAFE-3's PR 7)", () =
     // No new nonce was read: the intent keeps its one.
     expect(pendingReads()).toHaveLength(1);
   });
+
+  // freedom-core #697: a replacement's commit answered too large for one
+  // frame (or lost) may be recorded. Nothing of this attempt is sent, the
+  // intent keeps its id, and the error says the replacement may be recorded.
+  test.each(['state_unknown', 'core_unavailable'])(
+    "a replacement whose commit answer is lost (%s): nothing sent, the intent's id kept",
+    async (code) => {
+      const { tx, store } = start();
+      const first = await held(tx);
+      const sim = require('../core/vault-backend').simulatedIntents;
+      const sends = broadcastRaws().length;
+      sim.loseReply('intents.commit', code);
+      await expect(tx.replaceIntentWith(first.intentId, quoted(), signer)).rejects.toMatchObject({
+        code: 'INTENT_REPLACEMENT_UNKNOWN',
+        intentId: first.intentId,
+        message: expect.stringContaining('sent nothing for it'),
+      });
+      expect(broadcastRaws()).toHaveLength(sends);
+      expect(sim.calls.filter(([method]) => method === 'intents.handoff')).toHaveLength(1);
+      // The commit landed: the replacement is recorded, never handed off.
+      expect((await store.get(first.intentId)).hashes).toHaveLength(2);
+    }
+  );
 
   test('a fee not 10% above the held one, another payment, another account: refused, nothing signed or sent', async () => {
     const { tx } = start();

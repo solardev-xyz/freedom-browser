@@ -41,6 +41,7 @@ jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => Str
 const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const { EventEmitter } = require('events');
 const { SigningKey } = require('ethers');
+const { STATE_UNKNOWN_MESSAGE } = require('../core/core-client');
 const { KIND_ABORT } = require('../core/frame');
 const { SwarmIoPool } = require('../core/swarm-io-pool');
 const { readTyped, writePageParams, writeTyped } = require('../core/swarm-typed');
@@ -892,6 +893,22 @@ describe("the core's answer as the page gets it", () => {
     const request = await env.swarmRequest();
     env.core().send({ type: 'response', id: request.id, error: { code: 'internal', message: 'boom' } });
     expect(await asked).toEqual({ error: { code: -32603, message: 'boom' } });
+  });
+
+  // freedom-core #697: a change the core answered too large for one frame
+  // may have been done. The site hears the outcome is unknown, never 4001.
+  test("a change whose answer says its state is unknown is -32603 with outcome 'unknown'", async () => {
+    const env = await setup();
+    const asked = env.tab().ask('swarm_publishData', { data: 'x' });
+    const request = await env.swarmRequest();
+    env.core().send({
+      type: 'response',
+      id: request.id,
+      result: { reply_too_large: true, state: 'unknown', reread: { site: KEY } },
+    });
+    expect(await asked).toEqual({
+      error: { code: -32603, message: STATE_UNKNOWN_MESSAGE, data: { outcome: 'unknown' } },
+    });
   });
 });
 

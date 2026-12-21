@@ -40,10 +40,15 @@ const {
   watchdogMs,
 } = require('./core-deadlines');
 const { keyStoreMessage } = require('./key-store-messages');
-const { requiresStore, requiresSafe3 } = require('./core-client');
+const { requiresStore, requiresSafe3, isStateUnknown } = require('./core-client');
 const { coreSafeCode } = require('../wallet/safe/errors');
 
 const CORE_UNAVAILABLE = 'core_unavailable';
+// A write whose answer didn't come back (`core_unavailable`: the core died
+// or hung with it written), or came back as a success whose state is
+// unknown (`state_unknown`, freedom-core #697: too large for one frame):
+// either way it may have committed, and it is reconciled, never sent again.
+const lostReply = (err) => err?.code === CORE_UNAVAILABLE || isStateUnknown(err);
 // The intent journal is the core's (design 0013, PRF-6(b)): its requests go
 // only to a core whose hello echoed `intents`.
 const INTENTS = Object.freeze({ requires: requiresStore('intents') });
@@ -813,9 +818,9 @@ function mutate(method, params, record, precheck) {
     try {
       return await call(method, request, null, { requires: requiresFor(record.op) });
     } catch (err) {
-      // Error replies always mean "not committed"; only a missing reply needs
-      // reconciliation.
-      if (err.code !== CORE_UNAVAILABLE) throw err;
+      // Error replies always mean "not committed"; only a missing reply, or
+      // a success whose state is unknown, needs reconciliation.
+      if (!lostReply(err)) throw err;
       let found;
       try {
         await client().whenReady();
@@ -1914,13 +1919,14 @@ const vaultBackend = {
    * `{ node: 'bee', data_dir, api_port, p2p_port, run }` or
    * `{ node: 'radicle', home, alias, custody: 'sealed', wipe? }` (no key
    * file; any is removed: freedom-core design 0008, "The switch" and
-   * "Identity changes"). A lost reply is resolved with `nodes.op_status`.
+   * "Identity changes"). A lost reply, or a success whose state is unknown
+   * (`lostReply`), is resolved with `nodes.op_status`.
    */
   async writeNodeIdentity(spec, opId) {
     try {
       return await call('nodes.write_identity', { op_id: opId, ...spec });
     } catch (err) {
-      if (err.code !== CORE_UNAVAILABLE) throw err;
+      if (!lostReply(err)) throw err;
       let status;
       try {
         await client().whenReady();

@@ -43,6 +43,7 @@
 const { ipcMain } = require('electron');
 const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
+const { isStateUnknown } = require('../core/core-client');
 
 const STORE = 'dapp';
 // The caller of a revoke from the chrome's settings (design 0012, API).
@@ -236,7 +237,9 @@ function standsUnsaved(err) {
 }
 
 function writeFailed(what, err) {
-  if (standsUnsaved(err)) {
+  if (isStateUnknown(err)) {
+    console.error(`[DAppPermissions] ${what}: the identity core's answer was too large to say whether it was done; reading the permissions again`);
+  } else if (standsUnsaved(err)) {
     console.error(`[DAppPermissions] ${what}, but it couldn't be saved: a restart before the next save brings it back`);
   } else {
     console.error(`[DAppPermissions] Failed to save permissions (${what}):`, err?.message || err);
@@ -268,6 +271,7 @@ async function revokePermission(origin) {
     if (reply?.revoked !== true) return false;
   } catch (err) {
     writeFailed(`revoking ${key}`, err);
+    if (isStateUnknown(err)) reread(key);
     if (!standsUnsaved(err)) return false;
   }
   applyEntry(key, null, at);
@@ -298,8 +302,9 @@ async function revokePermissionsForWalletIndex(walletIndex) {
     reply = await vault().approval.forgetAccount(walletIndex);
   } catch (err) {
     writeFailed(`revoking the permissions of deleted wallet ${walletIndex}`, err);
-    // Revoked in the core's memory: main's copy reads them again.
-    if (standsUnsaved(err)) await refreshPermissions().catch(() => {});
+    // Revoked in the core's memory, or maybe revoked (an answer too large
+    // to say which, freedom-core #697): main's copy reads them again.
+    if (standsUnsaved(err) || isStateUnknown(err)) await refreshPermissions().catch(() => {});
     return [];
   }
   notDurable(`Revoked the permissions of deleted wallet ${walletIndex}`, reply);
@@ -381,6 +386,7 @@ async function setSigningAutoApprove(origin, enabled) {
     reread(key);
   } catch (err) {
     writeFailed(`the signing rule of ${key}`, err);
+    if (isStateUnknown(err)) reread(key);
     if (!standsUnsaved(err)) return false;
     reread(key);
   }
@@ -409,6 +415,7 @@ async function removeTransactionAutoApprove(origin, to, selector, chainId) {
     if (reply?.revoked !== true) return false;
   } catch (err) {
     writeFailed(`a contract rule of ${key}`, err);
+    if (isStateUnknown(err)) reread(key);
     if (!standsUnsaved(err)) return false;
   }
   reread(key);

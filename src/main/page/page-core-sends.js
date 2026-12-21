@@ -83,6 +83,7 @@
 
 const { NOT_CONFIRMED } = require('../wallet/signing-confirmation');
 const { guestInCustody } = require('./page-custody');
+const { isStateUnknown } = require('../core/core-client');
 
 const INTERNAL_ERROR_CODE = -32603;
 const NO_ADDRESS = Object.freeze({ code: 4100, message: 'This page has no address to connect from yet' });
@@ -114,9 +115,11 @@ const RULE_REASONS = new Set(['no_rule', 'not_exposed', 'rate_limited', 'fee_che
 const SIGNATURE_SETTLED = new Set(['rate_limited', 'fee_check']);
 const VAULT_TYPES = new Set([undefined, null, 'mnemonic']);
 
-// A phone account's payment whose answer was lost may have been sent (D13):
-// never 4001, which says nothing happened, so the site doesn't pay twice.
-// The chrome's SITE_OUTCOME_UNKNOWN (intent-texts.js), word for word.
+// A phone account's payment whose answer was lost may have been sent (D13),
+// and so may one whose step the core answered too large for one frame, its
+// state unknown (freedom-core #697): never 4001, which says nothing
+// happened, so the site doesn't pay twice. The chrome's
+// SITE_OUTCOME_UNKNOWN (intent-texts.js), word for word.
 const OUTCOME_UNKNOWN = Object.freeze({
   code: INTERNAL_ERROR_CODE,
   message: "The payment's outcome is unknown: it may have been sent. Check the wallet before retrying.",
@@ -147,7 +150,7 @@ function redacted(message) {
 
 /** A send's failure, as the page hears it. */
 function failure(err, fallback = 'Transaction failed') {
-  if (err?.code === PHONE_OUTCOME_UNKNOWN) return error(OUTCOME_UNKNOWN);
+  if (err?.code === PHONE_OUTCOME_UNKNOWN || isStateUnknown(err)) return error(OUTCOME_UNKNOWN);
   if (DEVICE_REJECTIONS.has(err?.code)) return error(USER_REJECTED);
   const message = typeof err?.message === 'string' && err.message ? err.message : fallback;
   return { error: { code: INTERNAL_ERROR_CODE, message: redacted(message) } };

@@ -30,6 +30,7 @@ const { getActiveProfile } = require('./profile-resolver');
 const { VAULT_LOCKED_MESSAGE, isVaultLockedError } = require('./wallet/vault-errors');
 const { forSenderWindow, chromeWindowIdOf } = require('./windows/request-window');
 const { vaultBackend } = require('./core/vault-backend');
+const { isStateUnknown } = require('./core/core-client');
 const {
   blockNode,
   unblockNode,
@@ -912,7 +913,8 @@ const RADICLE_HOME_IN_USE =
  * alone wrote nothing, so main's record goes back to what it was, and the
  * node restarts as it was, as after a re-key that failed before its write.
  * Other error replies wrote nothing either; a lost reply
- * (`core_unavailable`) may have, and keeps the block.
+ * (`core_unavailable`), or a success whose state is unknown
+ * (`state_unknown`, freedom-core #697), may have, and keeps the block.
  */
 async function changeRadicleIdentityOnService(home, alias, beforeRekey = null) {
   const change = async () => {
@@ -942,7 +944,7 @@ async function changeRadicleIdentityOnService(home, alias, beforeRekey = null) {
           failure = Object.assign(new Error(RADICLE_HOME_IN_USE), { code: 'lock_held' });
           continue;
         }
-        if (err?.code === 'core_unavailable') unfinished = true;
+        if (err?.code === 'core_unavailable' || isStateUnknown(err)) unfinished = true;
         return giveUp(err);
       }
       const status = typeof written?.status === 'string' ? written.status : 'unknown';

@@ -133,6 +133,7 @@
  */
 
 const { ShellError, REQUIREMENT_UNMET } = require('../core/service-client');
+const { isStateUnknown } = require('../core/core-client');
 const { bindingOf, pageContextOf, createCoreRequests, getCoreRequests } = require('./page-core-requests');
 const { txOf, selectorOf } = require('./page-core-sends');
 const { feeCheckError, FEE_CHECK_ASK_AGAIN } = require('../wallet/fee-check');
@@ -882,6 +883,12 @@ function createEip1193Relay(deps = {}) {
 
   function failure(err) {
     const message = typeof err?.message === 'string' && err.message ? err.message : 'Internal error';
+    // A change whose answer was too large for one frame (freedom-core
+    // #697): it may have taken effect, so never 4001, and the site is told
+    // the outcome is unknown, as for a phone payment's lost answer.
+    if (isStateUnknown(err)) {
+      return { error: { code: INTERNAL_ERROR_CODE, message, data: { outcome: 'unknown' } } };
+    }
     return { error: { code: INTERNAL_ERROR_CODE, message } };
   }
 

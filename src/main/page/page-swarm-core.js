@@ -74,6 +74,7 @@ const defaultLog = require('../logger');
 const { readPlain, readTyped, writePageParams } = require('../core/swarm-typed');
 const { paramParts, rowFor } = require('../core/swarm-grammar');
 const { watchdogMs } = require('../core/core-deadlines');
+const { isStateUnknown } = require('../core/core-client');
 const { swarmIoPool } = require('../core/swarm-io-pool');
 const { methodRow } = require('./page-methods');
 const { bindingOf, getCoreRequests, pageContextOf } = require('./page-core-requests');
@@ -138,6 +139,11 @@ function isPlainObject(value) {
 function failure(err) {
   if (err?.code === 'busy') return error(BUSY);
   const message = typeof err?.message === 'string' && err.message ? err.message : 'Internal error';
+  // A change whose answer was too large for one frame (freedom-core #697):
+  // it may have taken effect, and the site is told the outcome is unknown.
+  if (isStateUnknown(err)) {
+    return { error: { code: INTERNAL_ERROR_CODE, message, data: { outcome: 'unknown' } } };
+  }
   return { error: { code: INTERNAL_ERROR_CODE, message } };
 }
 

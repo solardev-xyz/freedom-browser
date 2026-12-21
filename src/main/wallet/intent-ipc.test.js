@@ -602,6 +602,28 @@ describe('held payments over IPC (4b)', () => {
     });
   });
 
+  // freedom-core #697: the intent's view can be too large for one frame.
+  // A failed send's summary is optional: the failure, its code and the
+  // intent's id stand without it.
+  test("a failed send whose intent can't be read keeps its code and id, with no summary", async () => {
+    startIntents();
+    const store = require('./intent-store').getIntentStore();
+    jest
+      .spyOn(store, 'get')
+      .mockRejectedValueOnce(Object.assign(new Error('Too large'), { code: 'too_large' }));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const err = Object.assign(new Error('replacement unknown'), {
+      code: 'INTENT_REPLACEMENT_UNKNOWN',
+      intentId: 'intent-unread',
+    });
+    await expect(require('./intent-ipc').intentFailure(err)).resolves.toEqual({
+      code: 'INTENT_REPLACEMENT_UNKNOWN',
+      intentId: 'intent-unread',
+    });
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   test("a dApp's held payment is sent again under the same rule", async () => {
     const running = startIntents();
     mockBroadcast.mockImplementationOnce(async () => {
