@@ -95,6 +95,15 @@ describe('swarm_storage', () => {
       state: 'unknown',
       message: expect.stringContaining('before buying again'),
     });
+    // Each case names its own check: the list misses a resize's new depth and
+    // knows nothing of a deposit.
+    const { message } = await controllerWith(fakeSetup({ phases: [{ phase: 'executing' }, null] })).request({
+      action: 'buy',
+      planId: 'starter',
+    });
+    expect(message).toContain('GET /stamps for a new batch');
+    expect(message).toContain('GET /batches/{id} for a resize');
+    expect(message).toContain('GET /v0/settlement/deposit for a deposit');
   });
 
   test('a failure is reported as failed, with its error', async () => {

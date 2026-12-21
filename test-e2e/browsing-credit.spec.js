@@ -587,8 +587,11 @@ async function wireRealServices(electronApp) {
       await setup.ensureFresh(0);
       return setup.getState();
     });
-    replace('swarm:setup-watch', (_e, surface, on) => {
-      setup.watch(`fake:${surface}`, on === true);
+    // As main's handler: a fresh watch answers after the account was read again.
+    replace('swarm:setup-watch', async (_e, surface, on, opts) => {
+      const fresh = on === true && opts?.fresh === true;
+      const watched = setup.watch(`fake:${surface}`, on === true, { fresh });
+      if (fresh) await watched;
       return setup.getState();
     });
     // The window that chose it approves what it spends, in its approvals panel.
@@ -615,9 +618,9 @@ const fakeAnt = (electronApp) =>
 
 // The fake node with the real services behind the Nodes tab. Showing the
 // card starts the node's account read (wallet balances, deposit); opening the
-// deposit screen reuses that read and the next one is up to 15 s away. So the
-// node wallet is seeded before anything reads it, and the tab counts as loaded
-// once the card shows what the read found (#1346).
+// deposit screen reads the node again and waits for that read (#1568). The
+// node wallet is seeded before anything reads it, and the tab counts as
+// loaded once the card shows what the read found (#1346).
 async function openOnFakeAnt(electronApp, window, { walletXdaiWei = '0', xdai = '0' } = {}) {
   await startFakeAnt(electronApp);
   await electronApp.evaluate((_electron, wei) => {

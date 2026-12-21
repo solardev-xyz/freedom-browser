@@ -180,7 +180,8 @@ class SwarmStorageController {
         return {
           operationId: opId,
           state: 'unknown',
-          message: "Freedom no longer shows how this purchase ended. Check the node's batches (GET /stamps) before buying again.",
+          message:
+            'Freedom no longer shows how this purchase ended. Check before buying again: GET /stamps for a new batch, GET /batches/{id} for a resize (its depth), GET /v0/settlement/deposit for a deposit.',
         };
       }
       if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'awaiting-funds') {

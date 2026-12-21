@@ -2122,3 +2122,127 @@ describe('moving uploads to another batch (#1406)', () => {
     }
   });
 });
+
+describe("the storage screen's empty-deposit warning (round 13 on #1568)", () => {
+  const dry = (extra = {}) => ({
+    ...ready(),
+    accountError: false,
+    pendingDeposit: null,
+    account: {
+      walletAddress: '0x' + '22'.repeat(20),
+      stale: false,
+      chequebook: { address: '0x' + 'ab'.repeat(20), deposit: '0', needsTopUp: true, managed: true },
+    },
+    ...extra,
+  });
+
+  test('an empty deposit read now offers a top-up', async () => {
+    const { visible } = await load({ state: dry(), stamps: [BATCH] });
+    expect(visible('stamp-deposit-warning')).toBe(true);
+    expect(visible('stamp-deposit-topup')).toBe(true);
+  });
+
+  test('a top-up that may still land: no "used up" warning and no second top-up', async () => {
+    const { visible, emit } = await load({
+      state: dry({ pendingDeposit: { amountPlur: '1000000000000000', since: 1, expired: false } }),
+      stamps: [BATCH],
+    });
+    expect(visible('stamp-deposit-warning')).toBe(false);
+    expect(visible('stamp-deposit-topup')).toBe(false);
+    // Past the cutoff it no longer holds the top-up back.
+    await emit(dry({ pendingDeposit: { amountPlur: '1000000000000000', since: 1, expired: true } }));
+    expect(visible('stamp-deposit-topup')).toBe(true);
+  });
+
+  test.each([
+    ['the last read failed', { accountError: true }],
+    ['the snapshot is stale', { account: { stale: true } }],
+  ])('when %s: no "used up" claim and no top-up', async (_label, extra) => {
+    const state = dry();
+    if (extra.accountError) state.accountError = true;
+    if (extra.account) state.account = { ...state.account, ...extra.account };
+    const { visible } = await load({ state, stamps: [BATCH] });
+    expect(visible('stamp-deposit-warning')).toBe(false);
+    expect(visible('stamp-deposit-topup')).toBe(false);
+  });
+
+  test('a confirmed top-up a fresh read still lacks, past its hour, with no read failure: no "used up" warning and no top-up (round 23)', async () => {
+    const { visible } = await load({
+      state: dry({ pendingDeposit: { amountPlur: '1', since: 1, until: 1, expired: true, landed: true, awaitingRead: false, confirmedAt: 1 } }),
+      stamps: [BATCH],
+    });
+    expect(visible('stamp-deposit-warning')).toBe(false);
+    expect(visible('stamp-deposit-topup')).toBe(false);
+  });
+
+  test('past both holds, a newer caution that speaks beside a confirmation no read shows: no "used up" warning and no top-up (round 14 on #1568)', async () => {
+    const both = { amountPlur: '1000000000000000', since: 2, until: 3, expired: true, landed: false, awaitingRead: false, confirmedAt: null, holdUntil: null };
+    const confirmed = { amountPlur: '1000000000000000', since: 1, confirmedAt: 4, awaitingRead: false };
+    const { visible, emit } = await load({ state: dry({ pendingDeposit: { ...both, confirmed } }), stamps: [BATCH] });
+    expect(visible('stamp-deposit-warning')).toBe(false);
+    expect(visible('stamp-deposit-topup')).toBe(false);
+    // The caution alone (its confirmation shown by a read): the shortcut is back.
+    await emit(dry({ pendingDeposit: { ...both, confirmed: null } }));
+    expect(visible('stamp-deposit-warning')).toBe(true);
+    expect(visible('stamp-deposit-topup')).toBe(true);
+  });
+
+  test('a confirmed top-up whose balance was read before it: no "used up" warning, no top-up, past its end (round 21)', async () => {
+    const { visible } = await load({
+      state: dry({
+        account: { ...dry().account, stale: true },
+        pendingDeposit: { amountPlur: '1', since: 1, until: 1, expired: true, landed: true, awaitingRead: true, confirmedAt: 1 },
+      }),
+      stamps: [BATCH],
+    });
+    expect(visible('stamp-deposit-warning')).toBe(false);
+    expect(visible('stamp-deposit-topup')).toBe(false);
+  });
+
+  test('a swap that may still land holds back the top-up', async () => {
+    const { visible } = await load({
+      state: dry({ pendingSwap: { since: 1, until: Date.now() + 15 * 60_000 } }),
+      stamps: [BATCH],
+    });
+    expect(visible('stamp-deposit-topup')).toBe(false);
+  });
+
+  test('on a quiet node the top-up comes back when a swap or a top-up hold ends, with no new state (rounds 15–16)', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      for (const hold of [
+        () => ({ pendingSwap: { since: 1, until: Date.now() + 1000 } }),
+        () => ({ pendingDeposit: { amountPlur: '1', since: 1, until: Date.now() + 1000, expired: false } }),
+      ]) {
+        const { visible } = await load({ state: dry(hold()), stamps: [BATCH] });
+        expect(visible('stamp-deposit-topup')).toBe(false);
+        jest.advanceTimersByTime(900);
+        expect(visible('stamp-deposit-topup')).toBe(false);
+        jest.advanceTimersByTime(200);
+        expect(visible('stamp-deposit-topup')).toBe(true);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("past the cutoff, the top-up goes through the deposit screen, which says Freedom couldn't confirm the first", async () => {
+    const openChequebookDeposit = jest.fn();
+    jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit }));
+    try {
+      const { elements, visible } = await load({
+        state: dry({ pendingDeposit: { amountPlur: '1000000000000000', since: 1, expired: true } }),
+        stamps: [BATCH],
+      });
+      expect(visible('stamp-deposit-topup')).toBe(true);
+      window.publishSetup.arm = jest.fn();
+      for (const fn of elements['stamp-deposit-topup'].listeners.click) fn({ type: 'click' });
+      await flush();
+      await flush();
+      expect(openChequebookDeposit).toHaveBeenCalledTimes(1);
+      expect(window.publishSetup.arm).not.toHaveBeenCalled();
+    } finally {
+      jest.dontMock('./chequebook-deposit.js');
+    }
+  });
+});

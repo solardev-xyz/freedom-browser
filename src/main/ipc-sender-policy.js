@@ -436,16 +436,26 @@ const SETTINGS_KEY_WRITERS = new Map([
   ['blockThirdPartyCookies', new Set([SETTINGS_FILE])],
 ]);
 
+// Settings only main writes, from no renderer at all, the chrome included:
+// main's records of payments that may still land (publish-setup-service.js),
+// so no renderer can clear the hold on a second top-up or swap.
+const MAIN_ONLY_SETTINGS = Object.freeze(['antPendingTopUps', 'antPendingSwaps']);
+
 /**
  * @returns {string[]} the keys of `settings` that `event`'s sender may not
  *   write over `settings:save`; empty when the whole save is allowed.
  */
 function refusedSettingsKeys(event, settings) {
-  if (!settings || typeof settings !== 'object' || isChromeSender(event)) return [];
+  if (!settings || typeof settings !== 'object') return [];
+  const mainOnly = MAIN_ONLY_SETTINGS.filter((key) => Object.prototype.hasOwnProperty.call(settings, key));
+  if (isChromeSender(event)) return mainOnly;
   const file = internalPageFileOf(event);
-  return [...SETTINGS_KEY_WRITERS]
-    .filter(([key, files]) => Object.prototype.hasOwnProperty.call(settings, key) && !files.has(file))
-    .map(([key]) => key);
+  return [
+    ...mainOnly,
+    ...[...SETTINGS_KEY_WRITERS]
+      .filter(([key, files]) => Object.prototype.hasOwnProperty.call(settings, key) && !files.has(file))
+      .map(([key]) => key),
+  ];
 }
 
 function describeSender(event) {

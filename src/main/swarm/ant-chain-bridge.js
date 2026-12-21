@@ -357,7 +357,23 @@ async function startAntChainBridge({
         id,
         error: { code, message, ...(data === undefined ? {} : { data }) },
       });
+    // A broadcast handed to the router whose outcome hasn't come back yet:
+    // cut short (the bridge's own timeout, or its close), it may have gone
+    // out, so its admission is marked uncertain, never left as if sent.
+    let broadcasting = false;
+    // Once: the timer, the abort it causes and a late answer each report it.
+    let markedUncertain = false;
+    const markUncertain = () => {
+      if (markedUncertain) return;
+      markedUncertain = true;
+      try {
+        admitted?.markUncertain?.();
+      } catch {
+        // Unmarked, it's still counted; only its confirmation is affected.
+      }
+    };
     const timer = setTimeout(() => {
+      if (broadcasting) markUncertain();
       controller.abort();
       fail(
         -32002,
@@ -367,7 +383,14 @@ async function startAntChainBridge({
       );
       req.destroy();
     }, timeoutMs);
-    controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    controller.signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        if (broadcasting) markUncertain();
+      },
+      { once: true }
+    );
     res.on('close', () => controller.abort());
     try {
       const chunks = [];
@@ -451,10 +474,17 @@ async function startAntChainBridge({
       if (method === 'eth_sendRawTransaction') {
         try {
           controller.signal.throwIfAborted();
+          broadcasting = true;
           answer = await router.broadcastRawTransaction(CHAIN_ID, request.params[0], {
             signal: controller.signal,
           });
+          broadcasting = false;
+          // Its outcome is in: uncertain is marked before anything else can
+          // cut the request short; a definite send is told as such.
+          if (answer?.outcome === 'uncertain') markUncertain();
+          else if (answer?.result !== undefined && answer?.result !== null) admitted?.markSent?.();
         } catch (err) {
+          broadcasting = false;
           // Refused by the chain, or never sent: nothing of it went out.
           try {
             admitted?.release?.();
@@ -477,11 +507,6 @@ async function startAntChainBridge({
       // write as failed with this reply's text, which the setup service
       // takes as uncertain. A refusal or a broadcast that sent nothing throws below.
       if (method === 'eth_sendRawTransaction' && answer.outcome === 'uncertain') {
-        try {
-          admitted?.markUncertain?.();
-        } catch {
-          // Unmarked, it's still counted; only its confirmation is affected.
-        }
         fail(-32002, BROADCAST_UNCERTAIN);
         log.warn('[Ant chain] eth_sendRawTransaction outcome uncertain');
         return;

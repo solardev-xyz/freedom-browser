@@ -55,6 +55,10 @@ describe('Freedom built-in Agent skills', () => {
     expect(content.toString('utf8')).toContain('swarm_storage');
     expect(content.toString('utf8')).toContain('approvals panel');
     expect(content.toString('utf8')).toContain('`node_request` refuses those writes');
+    // An uncertain result is reconciled where its outcome shows.
+    expect(content.toString('utf8')).toContain('for a new batch, `GET /stamps`');
+    expect(content.toString('utf8')).toContain('for a resize, `GET /batches/<batchID>`');
+    expect(content.toString('utf8')).toContain('for a chequebook deposit, `GET /v0/settlement/deposit`');
   });
 
   test.each([

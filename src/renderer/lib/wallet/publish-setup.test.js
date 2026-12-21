@@ -115,7 +115,8 @@ async function load({ state, openSendResult = { opened: true } }) {
   const openChequebookDeposit = jest.fn();
   jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit }));
   jest.doMock('./receive.js', () => ({ generateThemedQr: jest.fn().mockResolvedValue(null) }));
-  jest.doMock('./stamp-manager.js', () => ({ openStampManager: jest.fn() }));
+  const openStampManager = jest.fn();
+  jest.doMock('./stamp-manager.js', () => ({ openStampManager }));
   jest.doMock('./funding-actions.js', () => ({
     GNOSIS_CHAIN_ID: 100,
     XDAI_TOKEN_KEY: '100:native',
@@ -127,7 +128,7 @@ async function load({ state, openSendResult = { opened: true } }) {
   mod.initPublishSetup();
   const visible = (id) => !elements[id].classList.contains('hidden');
   const emit = (type, detail) => (windowListeners[type] || []).forEach((fn) => fn({ detail }));
-  return { mod, elements, identityView, openSend, openChequebookDeposit, visible, emit };
+  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, visible, emit };
 }
 
 afterEach(() => {
@@ -278,6 +279,173 @@ describe('an unconfirmed top-up (round 6 on #1565)', () => {
     const unwatched = window.publishSetup.watch.mock.calls.findIndex(([surface, on]) => surface === 'publish-setup' && on === false);
     expect(unwatched).toBeGreaterThanOrEqual(0);
     expect(window.publishSetup.watch.mock.invocationCallOrder[unwatched]).toBeLessThan(ctx.openChequebookDeposit.mock.invocationCallOrder[0]);
+  });
+});
+
+describe("a top-up's Try Again is a linked retry (round 13 on #1568)", () => {
+  const failedTopUp = (overrides = {}) => {
+    const state = payState();
+    state.operation = {
+      id: 12,
+      phase: 'failed',
+      uncertain: false,
+      error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing.",
+      request: { kind: 'deposit', amountPlur: '1000000000000000' },
+      quote: null,
+      retryOf: null,
+      earlier: null,
+      ...overrides,
+    };
+    return state;
+  };
+
+  test('Try Again repeats the operation on screen, and names it', async () => {
+    const ctx = await load({ state: failedTopUp() });
+    window.publishSetup.arm.mockResolvedValue({ ok: true });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Try Again');
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: 12 });
+  });
+
+  test('a retry that added nothing while the top-up it repeats may still land: Check Deposit first, as a caution, and Try Again second, linked', async () => {
+    const error =
+      "The top-up's transfer reverted on Gnosis Chain, so it added nothing. The earlier top-up you retried may still land: check the chequebook deposit before you try again.";
+    const ctx = await load({ state: failedTopUp({ id: 13, retryOf: 12, earlier: 'unconfirmed', error }) });
+    window.publishSetup.arm.mockResolvedValue({ ok: true });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Try Again');
+    expect(ctx.visible('publish-failed-uncertain')).toBe(true);
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe(error);
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: 13 });
+    expect(window.publishSetup.cancel).not.toHaveBeenCalled();
+  });
+
+  test('Check Deposit there opens the deposit, and arms nothing', async () => {
+    const ctx = await load({ state: failedTopUp({ id: 13, retryOf: 12, earlier: 'unconfirmed' }) });
+    await ctx.mod.openPublishSetup();
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    await flush();
+    expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
+    expect(window.publishSetup.arm).not.toHaveBeenCalled();
+  });
+
+  test('with the earlier top-up known to have added nothing, Try Again is first again', async () => {
+    const ctx = await load({ state: failedTopUp({ id: 13, retryOf: 12, earlier: 'nothing' }) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Try Again');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Cancel');
+  });
+
+  test.each([
+    ['withdrawn before it was sent', { deposit: true, earlierLanded: true, withdrawn: true }, "Your earlier top-up of 0.1 xBZZ landed, so Freedom didn't send this retry."],
+    ['sent, and it added nothing', { deposit: true, earlierLanded: true }, 'Your earlier top-up of 0.1 xBZZ landed, so this one, which didn\'t go through, isn\'t needed.'],
+  ])('a retry done because the earlier top-up landed (%s): the done view says so, with no Try Again', async (_label, result, text) => {
+    const state = failedTopUp({ id: 13, retryOf: 12, earlier: 'landed', phase: 'done', result, error: null });
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.visible('publish-setup-done')).toBe(true);
+    expect(ctx.visible('publish-setup-failed')).toBe(false);
+    expect(ctx.elements['publish-done-text'].textContent).toContain(text);
+  });
+});
+
+describe('a swap that may still land (rounds 14–15 on #1568)', () => {
+  const swapFailed = (pendingSwap) => {
+    const state = payState();
+    state.pendingSwap = pendingSwap;
+    state.operation = {
+      id: 11,
+      phase: 'failed',
+      uncertain: true,
+      check: 'wallet',
+      error: "Topping up the deposit failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through.",
+      request: { kind: 'deposit', amountPlur: '1000000000000000' },
+      quote: null,
+    };
+    return state;
+  };
+
+  test('Check Node Wallet opens the Nodes card to the node wallet, and asks for nothing', async () => {
+    const revealSwarmWallet = jest.fn();
+    jest.doMock('./node-status.js', () => ({ revealSwarmWallet }));
+    try {
+      const ctx = await load({ state: swapFailed({ since: 1, until: Date.now() + 15 * 60_000 }) });
+      await ctx.mod.openPublishSetup();
+      expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+      ctx.elements['publish-failed-retry'].dispatch('click');
+      await flush();
+      await flush();
+      expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+      expect(revealSwarmWallet).toHaveBeenCalledTimes(1);
+      expect(ctx.openChequebookDeposit).not.toHaveBeenCalled();
+      expect(window.publishSetup.arm).not.toHaveBeenCalled();
+    } finally {
+      jest.dontMock('./node-status.js');
+    }
+  });
+
+  test('a screen left open across the hold end is drawn again: the label and the click change together (round 16)', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      for (const [kind, label] of [['deposit', 'Check Deposit'], ['buy', 'Check Storage']]) {
+        const state = swapFailed({ since: 1, until: Date.now() + 1000 });
+        state.operation.request = { kind };
+        const ctx = await load({ state });
+        // The hold's end from the clock as the test's load left it.
+        state.pendingSwap.until = Date.now() + 1000;
+        await ctx.mod.openPublishSetup();
+        expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+        jest.advanceTimersByTime(1100);
+        expect(ctx.elements['publish-failed-retry'].textContent).toBe(label);
+        ctx.elements['publish-failed-retry'].dispatch('click');
+        await flush();
+        await flush();
+        if (kind === 'deposit') expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
+        else expect(ctx.openStampManager).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('a click just past the end, before the screen is drawn again, does what the button still says (round 17)', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    const revealSwarmWallet = jest.fn();
+    jest.doMock('./node-status.js', () => ({ revealSwarmWallet }));
+    try {
+      const state = swapFailed({ since: 1, until: 0 });
+      const ctx = await load({ state });
+      state.pendingSwap.until = Date.now() + 1000;
+      await ctx.mod.openPublishSetup();
+      expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+      // One millisecond past the end; the redraw comes 50 ms later.
+      jest.advanceTimersByTime(1001);
+      expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+      ctx.elements['publish-failed-retry'].dispatch('click');
+      await flush();
+      await flush();
+      expect(revealSwarmWallet).toHaveBeenCalledTimes(1);
+      expect(ctx.openChequebookDeposit).not.toHaveBeenCalled();
+    } finally {
+      jest.dontMock('./node-status.js');
+      jest.useRealTimers();
+    }
+  });
+
+  test("past the swap's hold, the label and the click agree: Check Deposit opens the deposit screen", async () => {
+    const ctx = await load({ state: swapFailed(null) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    await flush();
+    expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
   });
 });
 

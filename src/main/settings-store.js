@@ -72,6 +72,14 @@ const DEFAULT_SETTINGS = {
   // cap's window (swarm/node-spend-policy.js): kept here so a relaunch, or
   // a profile move, doesn't start a fresh allowance.
   antRefillLog: [],
+  // Chequebook top-ups whose outcome Freedom couldn't confirm, by wallet and
+  // chequebook (swarm/publish-setup-service.js): kept here so a relaunch still
+  // holds back a second top-up while the first may land. No renderer may
+  // write it (ipc-sender-policy.js MAIN_ONLY_SETTINGS).
+  antPendingTopUps: [],
+  // Swaps of xDAI for xBZZ that may still land, by node wallet, the same way:
+  // a purchase or top-up that needs another swap waits meanwhile.
+  antPendingSwaps: [],
   // The Swarm node's disk cache size in bytes (#579), one of the sizes in
   // swarm/ant-cache.js. Null until chosen: the node's first start saves the
   // default, or 10 GB for a profile whose node already has a cache from

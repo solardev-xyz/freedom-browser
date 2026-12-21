@@ -22,6 +22,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
+import { swapHeld, topUpHeld, nextHoldEnd } from './swap-check.js';
 import { formatDays, formatStorageSize } from './swarm-readiness.js';
 import { createTab } from '../tabs.js';
 
@@ -159,7 +160,16 @@ export function initStampManager() {
     closeStampManager();
     openPublishSetup({ plans: true });
   });
-  depositTopUpBtn?.addEventListener('click', () => startOperation({ kind: 'deposit' }));
+  // A top-up Freedom couldn't confirm earlier: the deposit screen, which says
+  // so with the balance and its read time, before anything is asked.
+  depositTopUpBtn?.addEventListener('click', () => {
+    if (setupState?.pendingDeposit) {
+      closeStampManager();
+      void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
+      return;
+    }
+    startOperation({ kind: 'deposit' });
+  });
 
   window.publishSetup?.onState((state) => {
     const walletChanged = adoptState(state);
@@ -284,11 +294,27 @@ function stampsKey(state) {
   return `${state?.stamps?.usable}/${state?.stamps?.total}/${op?.id}:${op?.phase}`;
 }
 
+let holdTimer = null;
+
 function renderDepositWarning() {
   const chequebook = setupState?.account?.chequebook;
-  const dry = Boolean(chequebook?.needsTopUp) && chequebook.managed !== false;
+  // A top-up that may still land: the balance may not show it yet, so it
+  // isn't "used up", and another top-up could pay twice.
+  const pending = topUpHeld(setupState?.pendingDeposit);
+  // A swap that may still land (its warning not dismissed): no top-up yet.
+  const swapPending = swapHeld(setupState);
+  // On a quiet node no new state arrives when a hold ends: look again then.
+  clearTimeout(holdTimer);
+  const end = isOpen ? nextHoldEnd(setupState) : null;
+  holdTimer = end === null ? null : setTimeout(() => isOpen && renderDepositWarning(), end - Date.now() + 50);
+  // A balance whose last read failed is last known: it says nothing now.
+  const unread = setupState?.accountError === true || setupState?.account?.stale === true;
+  // Nor beside a confirmed top-up no balance read since shows yet, the one
+  // that speaks or one beside a newer caution: the deposit screen explains it.
+  const landed = setupState?.pendingDeposit?.landed === true || Boolean(setupState?.pendingDeposit?.confirmed);
+  const dry = Boolean(chequebook?.needsTopUp) && chequebook.managed !== false && !pending && !unread && !landed;
   depositWarning?.classList.toggle('hidden', !dry);
-  depositTopUpBtn?.classList.toggle('hidden', !dry || !setupState?.canBuy);
+  depositTopUpBtn?.classList.toggle('hidden', !dry || swapPending || !setupState?.canBuy);
 }
 
 // Ant's search for storage this wallet bought before (#510,

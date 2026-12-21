@@ -1136,6 +1136,22 @@ describe('the wallet\'s own kinds', () => {
     expect(topUp.body.textContent).toContain('0.5 xBZZ');
     expect(topUp.body.textContent).not.toContain('Price');
     expect(topUp.body.textContent).toContain('Up to 0.42 xDAI');
+    expect(topUp.body.textContent).not.toContain('Retries');
+
+    // A top-up's Try Again names the earlier top-up it repeats, and how that one stands.
+    const retry = { ...deposit, deposit: '1000000000000000', earlier: { state: 'unconfirmed', deposit: '1000000000000000' } };
+    expect(checkMessage(message('wallet.swarm_storage', retry)).valid).toBe(true);
+    const retried = render('wallet.swarm_storage', retry).body.textContent;
+    expect(retried).toContain('An earlier top-up of 0.1 xBZZ, not confirmed: it may still land');
+    expect(retried).toContain('If the earlier top-up still lands, the chequebook receives both.');
+    const afterNothing = { ...retry, earlier: { state: 'nothing', deposit: null } };
+    expect(checkMessage(message('wallet.swarm_storage', afterNothing)).valid).toBe(true);
+    const nothing = render('wallet.swarm_storage', afterNothing).body.textContent;
+    expect(nothing).toContain('An earlier top-up, which added nothing');
+    expect(nothing).not.toContain('receives both');
+    for (const off of [{ ...retry, earlier: { state: 'landed', deposit: null } }, { ...retry, earlier: { state: 'nothing' } }, { ...retry, earlier: 'unconfirmed' }]) {
+      expect(checkMessage(message('wallet.swarm_storage', off)).valid).toBe(false);
+    }
 
     // Off its schema: another action, a batch that isn't one, a field it doesn't have.
     for (const off of [

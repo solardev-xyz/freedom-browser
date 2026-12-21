@@ -317,12 +317,17 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     if (op.spent.gasWei + fee > op.gasWei) return refuse('The network fee is above what was approved');
     const remaining = (name) => op[name] - op.spent[name];
     const spend = { gasWei: fee };
+    // A swap let out: its hash, so the setup service can look up its receipt
+    // when Ant's answer doesn't say how it ended. A transfer likewise.
+    let swapHash = null;
+    let transferHash = null;
     const { batch } = op;
     switch (what.kind) {
       case 'swap':
         if (what.recipient !== op.wallet) return refuse('The swap pays someone else');
         if (what.xdaiWei > remaining('swapXdaiWei')) return refuse('The swap is above what was approved');
         spend.swapXdaiWei = what.xdaiWei;
+        swapHash = typeof tx.hash === 'string' ? tx.hash : null;
         break;
       case 'approve':
         if (what.spender !== CONTRACTS.POSTAGE) return refuse('An allowance to another contract');
@@ -365,6 +370,7 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
         // Retired while the factory was asked: nothing of it is approved now.
         if (op.retired || operations.get(op.opId) !== op) return refuse('No purchase was approved');
         spend.depositPlur = what.bzzPlur;
+        transferHash = typeof tx.hash === 'string' ? tx.hash : null;
         break;
       }
       case 'helper-deploy':
@@ -381,6 +387,16 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       return refuse('Only the purchase\'s settlement deposit is still approved');
     }
     for (const [name, amount] of Object.entries(spend)) op.spent[name] += amount;
+    if (swapHash) {
+      (op.swapHashes ||= []).push(swapHash);
+      // Told at once, before Ant's answer (which a quit or a node stop can
+      // lose): the setup service keeps the wallet's swap from here.
+      notifySwap({ type: 'admitted', kind: 'swap', opId: op.opId, wallet: op.wallet, hash: swapHash, xdaiWei: what.xdaiWei });
+    }
+    if (transferHash && !op.settlement) {
+      // A top-up's transfer, the same way: its chequebook is held from here.
+      notifySwap({ type: 'admitted', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash, chequebook: what.recipient, bzzPlur: what.bzzPlur });
+    }
     // Settled: its deposit is spent, so nothing more passes; the caller
     // retires it.
     // Given back if the broadcast is refused or sends nothing (the bridge
@@ -393,13 +409,30 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       // node stop or restart, shutdown) stays retired.
       if (op.retired || operations.get(op.opId) !== op) return;
       for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
+      if (swapHash) {
+        op.swapHashes = (op.swapHashes || []).filter((hash) => hash !== swapHash);
+        notifySwap({ type: 'released', kind: 'swap', opId: op.opId, wallet: op.wallet, hash: swapHash });
+      }
+      if (transferHash && !op.settlement) {
+        notifySwap({ type: 'released', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
+      }
     };
     // Sent, but its fate unknown (the bridge's uncertain reply): a balance
     // that grew can't confirm a deposit that went out like that.
     const markUncertain = () => {
-      if (what.kind === 'transfer') op.depositUncertain = true;
+      if (what.kind === 'transfer') {
+        op.depositUncertain = true;
+        // Told at once, so a record written at admission can't be settled
+        // by a balance before the write's answer is handled.
+        if (transferHash && !op.settlement) notifySwap({ type: 'uncertain', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
+      }
     };
-    return { ok: true, release, markUncertain };
+    // Sent, definitely (the chain took it): a top-up's transfer may now have
+    // its balance evidence counted. Until then it has none.
+    const markSent = () => {
+      if (transferHash && !op.settlement) notifySwap({ type: 'sent', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
+    };
+    return { ok: true, release, markUncertain, markSent };
   }
 
   /**
@@ -472,7 +505,29 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return op ? { ...op.spent } : null;
   }
 
-  return { open, pause, close, openSettlement, depositUncertain, screen, state, spent, refilledSince };
+  // Who hears of each swap let out (and given back): the setup service.
+  const swapListeners = new Set();
+  function notifySwap(event) {
+    for (const listener of swapListeners) {
+      try {
+        listener(event);
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
+  }
+  /** Hear of each swap let out, `{ type: 'admitted' | 'released', ... }`. */
+  function subscribeSwaps(listener) {
+    swapListeners.add(listener);
+    return () => swapListeners.delete(listener);
+  }
+
+  /** The hashes of the swaps operation `opId` let out (not refused or unsent). */
+  function swapHashes(opId) {
+    return [...(operations.get(opId)?.swapHashes ?? [])];
+  }
+
+  return { open, pause, close, openSettlement, depositUncertain, screen, state, spent, swapHashes, subscribeSwaps, refilledSince };
 }
 
 /**

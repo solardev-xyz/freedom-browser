@@ -15,7 +15,7 @@ jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn
 
 const { startAntChainBridge } = require('./ant-chain-bridge');
 const { createNodeSpendPolicy, CONTRACTS } = require('./node-spend-policy');
-const { createPublishSetupService } = require('./publish-setup-service');
+const { createPublishSetupService, createMemoryPendingStore } = require('./publish-setup-service');
 
 const erc20 = new Interface(['function approve(address,uint256)', 'function transfer(address,uint256)']);
 const postage = new Interface([
@@ -65,16 +65,26 @@ async function until(check, ms = 3_000) {
 }
 
 /** A world: the node wallet, the real policy and bridge, a fake Ant and the setup service. */
-async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false } = {}) {
+async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, deferTransfers = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
   const wallet = Wallet.createRandom();
   let nonce = 0;
   const broadcasts = [];
   const router = {
     request: jest.fn(async () => ({ result: '0x0', source: 'direct' })),
-    broadcastRawTransaction: jest.fn(async (_chain, raw) => {
+    broadcastRawTransaction: jest.fn(async (_chain, raw, opts = {}) => {
       const { Transaction } = require('ethers');
       const tx = Transaction.from(raw);
       const isTransfer = tx.to?.toLowerCase() === CONTRACTS.BZZ && tx.data.startsWith(erc20.getFunction('transfer').selector);
+      // deferTransfers: the transfer is handed to the chain and its outcome
+      // only comes when the request is cut short, as uncertain (the core's
+      // cancelled broadcast that may already have gone out).
+      if (deferTransfers && isTransfer) {
+        return new Promise((resolve) => {
+          const answer = () => resolve({ result: tx.hash, source: 'direct', outcome: 'uncertain' });
+          if (opts.signal?.aborted) answer();
+          else opts.signal?.addEventListener('abort', answer, { once: true });
+        });
+      }
       if (rejectTransfers && isTransfer) {
         throw Object.assign(new Error('nonce too low'), { code: -32000, outcome: 'rejected' });
       }
@@ -85,7 +95,8 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
       // The wallet's xBZZ moves as the chain would move it: a swap adds its
       // minimum, a batch payment and a transfer take theirs.
       const selector = tx.data.slice(0, 10);
-      if (selector === helper.getFunction('swapXdaiForBzz').selector) walletBzz += helper.decodeFunctionData('swapXdaiForBzz', tx.data)[1];
+      // swapsPending: a swap sent but not mined yet, so the mined balances stay.
+      if (selector === helper.getFunction('swapXdaiForBzz').selector && !swapsPending) walletBzz += helper.decodeFunctionData('swapXdaiForBzz', tx.data)[1];
       if (selector === erc20.getFunction('transfer').selector) walletBzz -= erc20.decodeFunctionData('transfer', tx.data)[1];
       if (selector === postage.getFunction('createBatch').selector) {
         const [, perChunk, depth] = postage.decodeFunctionData('createBatch', tx.data);
@@ -221,7 +232,22 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   };
   const api = new Proxy(ant, { get: (target, name) => target[name] ?? fallback });
   const asks = [];
-  const service = createPublishSetupService({
+  // Freedom's service; a restart of Freedom makes another over the same stores.
+  // The fake chain's receipts, verified: a broadcast it took is mined (a
+  // swap only when swaps aren't held pending); anything else has none yet.
+  // A receipt status the test sets (a transfer that reverted on chain).
+  const receiptStatus = new Map();
+  const getSwapReceipt = async (hash) => {
+    const tx = broadcasts.find((sent) => sent.hash === hash);
+    const isSwap = tx && tx.data.startsWith(helper.getFunction('swapXdaiForBzz').selector);
+    const isTransfer = tx && tx.data.startsWith(erc20.getFunction('transfer').selector);
+    if (!tx || (isSwap && swapsPending) || (isTransfer && transfersPending)) return { receipt: null, verified: false };
+    return { receipt: { transactionHash: tx.hash, blockNumber: '0x1', status: receiptStatus.get(hash) ?? '0x1', from: tx.from, to: tx.to }, verified: true };
+  };
+  const makeService = () => createPublishSetupService({
+    pendingSwapStore,
+    pendingStore,
+    getSwapReceipt,
     api,
     getNodeStatus: () => ({ status, error: null }),
     getNodeStartedAt: () => (status === 'stopped' ? null : spawn),
@@ -236,6 +262,14 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     },
     spendPolicy: policy,
   });
+  let service = makeService();
+  // Freedom quits (the service disposed, as main does before stopping Ant)
+  // and starts again: a new service over the same stores and node.
+  const restartFreedom = () => {
+    service.dispose();
+    service = makeService();
+    return service;
+  };
   const done = async () => {
     service.dispose();
     await bridge.close();
@@ -246,7 +280,12 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     service.handleNodeStatus();
   };
   return {
-    wallet, policy, bridge, router, broadcasts, service, ant, asks, send, steps, done, setStatus,
+    wallet, policy, bridge, router, broadcasts, ant, asks, send, steps, done, setStatus, restartFreedom, pendingSwapStore, pendingStore,
+    // The last broadcast reverted on chain: its receipt says 0x0.
+    revertLast: () => receiptStatus.set(broadcasts.at(-1).hash, '0x0'),
+    get service() {
+      return service;
+    },
     stamps: () => stamps, refillLog: () => refillLog, deposit: () => depositPlur,
     setDeposit: (plur) => (depositPlur = plur),
     setWalletBzz: (plur) => (walletBzz = plur),
@@ -356,6 +395,127 @@ test('a transfer the chain rejects is not counted, and the top-up is never repor
   }
 });
 
+test("a transfer whose broadcast is uncertain is held even when the book then grows by the amount from elsewhere, across a restart (round 19)", async () => {
+  const w = await world({ uncertainTransfers: true, transfersPending: true });
+  try {
+    w.setWalletBzz(DEPOSIT * 10n);
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+      const reply = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(args.amountPlur)]));
+      // Another transfer credits the book by the same amount meanwhile.
+      w.setDeposit(BigInt(args.amountPlur));
+      return fail(502, `deposit into chequebook: deposit transfer: ${reply.error.message}`);
+    });
+    w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'none', transferHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) })]);
+    expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+    const asked = w.asks.length;
+    expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: false });
+    expect(w.asks).toHaveLength(asked);
+    // Freedom starts again: still held.
+    w.restartFreedom();
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+    expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: false });
+  } finally {
+    await w.done();
+  }
+});
+
+test.each([
+  ['the node stops', 'stop'],
+  ['Freedom quits and starts again', 'quit'],
+])("a transfer whose broadcast is uncertain stays without balance proof when %s before Ant answers, and an unrelated credit doesn't free it (round 20)", async (_label, how) => {
+  const w = await world({ uncertainTransfers: true, transfersPending: true });
+  try {
+    w.setWalletBzz(DEPOSIT * 10n);
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+      await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(args.amountPlur)]));
+      if (how === 'stop') w.setStatus('stopped');
+      else w.restartFreedom();
+      return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+    });
+    const first = w.service;
+    first.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+    await until(() => w.pendingStore.load().length === 1);
+    // The first handler is through before the store is read: its write has
+    // answered, and (a stop) its operation has ended; a quit's disposed
+    // service records nothing more.
+    await w.ant.topUpSettlementDeposit.mock.results[0].value;
+    if (how === 'stop') {
+      await until(() => first.getState().operation?.phase !== 'executing');
+      // The refresh its failure started while the node was stopped has
+      // answered too, so the reads below are the running node's.
+      await first.refresh();
+      w.setStatus('running');
+    }
+    expect(w.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'none', requiredPlur: null, uncertain: true })]);
+    // Another transfer credits the book by the same amount.
+    w.setDeposit(100_000_000_000_000n);
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+    const asked = w.asks.length;
+    expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: false });
+    expect(w.asks).toHaveLength(asked);
+  } finally {
+    await w.done();
+  }
+});
+
+test('a transfer the chain took for certain, its answer lost and no receipt yet: the credit read settles it, and the top-up is done (round 22)', async () => {
+  const w = await world({ transfersPending: true });
+  try {
+    w.setWalletBzz(DEPOSIT * 10n);
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+      const reply = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(args.amountPlur)]));
+      expect(reply.error).toBeUndefined();
+      return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+    });
+    w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(w.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'growth', uncertain: false })]);
+    // The transfer lands: the next read shows it.
+    w.setDeposit(100_000_000_000_000n);
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.pendingStore.load()).toEqual([]);
+    expect(w.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true, confirmedLater: true } });
+  } finally {
+    await w.done();
+  }
+});
+
+test('a transfer whose broadcast the bridge cuts short (its close while the chain has it) has no balance proof: an unrelated credit frees nothing (round 21)', async () => {
+  const w = await world({ deferTransfers: true, transfersPending: true });
+  try {
+    w.setWalletBzz(DEPOSIT * 10n);
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+      const before = w.router.broadcastRawTransaction.mock.calls.length;
+      const sending = w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(args.amountPlur)])).catch(() => null);
+      await until(() => w.router.broadcastRawTransaction.mock.calls.length > before);
+      // Ant stops: main closes the bridge, aborting the broadcast in flight.
+      await w.bridge.close();
+      await sending;
+      return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+    });
+    w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(w.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'none', requiredPlur: null, uncertain: true })]);
+    // Another transfer credits the book by the same amount.
+    w.setDeposit(100_000_000_000_000n);
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed' });
+    const asked = w.asks.length;
+    expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: false });
+    expect(w.asks).toHaveLength(asked);
+  } finally {
+    await w.done();
+  }
+});
+
 test('a transfer whose broadcast is uncertain stays counted, and the top-up is reported unconfirmed, not added', async () => {
   const w = await world({ uncertainTransfers: true });
   try {
@@ -384,7 +544,8 @@ test('an equal 0.001 xBZZ refill admitted under the weekly limit before the top-
       const own = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(amountPlur)]));
       expect(own.error).toBeUndefined();
       // ...the refill lands, the manual transfer reverts on chain.
-      return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted after using 51000 gas');
+      w.revertLast();
+      return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
     });
     const refill = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
     expect(refill.error).toBeUndefined();
@@ -601,6 +762,17 @@ describe('round 7 on #1565', () => {
       expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
       expect(why(w)).toMatch(/chequebook deposit/);
       expect(why(w)).not.toMatch(/check your storage/);
+      // The send went out only uncertainly: another transfer could explain
+      // any growth, so neither a small unrelated credit nor the full
+      // shortfall settles the pending top-up; only its time limit ends the
+      // hold (round 14).
+      const book = (depositPlur) =>
+        ok({ chequebook: CHEQUEBOOK, managed: true, depositPlur, targetPlur: DEPOSIT.toString(), shortfallPlur: (DEPOSIT - BigInt(depositPlur)).toString(), needsTopUp: BigInt(depositPlur) < DEPOSIT, walletAddress: w.wallet.address, walletBzzPlur: DEPOSIT.toString(), walletXdaiWei: RESERVE.toString(), bzzToAcquirePlur: '0', swapInputWei: '0', gasReserveWei: RESERVE.toString(), xdaiRequiredWei: RESERVE.toString(), xdaiToSendWei: '0', sufficientFunds: true });
+      for (const credited of ['100', DEPOSIT.toString()]) {
+        w.ant.getSettlementDeposit.mockImplementation(async () => book(credited));
+        await w.service.refresh({ withAccount: true, freshAccount: true });
+        expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+      }
     } finally {
       await w.done();
     }
@@ -634,9 +806,10 @@ describe('round 7 on #1565', () => {
     try {
       r.ant.topUpSettlementDeposit.mockImplementationOnce(async ({ amountPlur }) => {
         await r.send(CONTRACTS.BZZ, transfer(BigInt(amountPlur)));
+        r.revertLast();
         // The book grows anyway (something else landed), but the transfer itself reverted.
         r.setDeposit(BigInt(amountPlur) * 2n);
-        return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted after using 51000 gas');
+        return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
       });
       r.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
       await until(() => ['done', 'failed'].includes(phase(r)));
@@ -733,6 +906,151 @@ describe('round 8 on #1565', () => {
     }
   });
 
+  test('an accepted swap whose receipt read fails is uncertain, with the wallet check; a refused swap, or the same error with no swap sent, is a definite failure (rounds 13–15)', async () => {
+    for (const accepted of [true, false, 'unsent']) {
+      const w = await world({ holdSettlement: true });
+      try {
+        if (accepted === false) {
+          const original = w.router.broadcastRawTransaction.getMockImplementation();
+          w.router.broadcastRawTransaction.mockImplementation(async (chain, raw) => {
+            const tx = require('ethers').Transaction.from(raw);
+            if (tx.data.startsWith(helper.getFunction('swapXdaiForBzz').selector)) throw Object.assign(new Error('nonce too low'), { code: -32000, outcome: 'rejected' });
+            return original(chain, raw);
+          });
+        }
+        w.ant.buyStorage.mockImplementationOnce(async ({ depth, amountPerChunk, maxXdaiWei }) => {
+          const cost = BigInt(amountPerChunk) * 2n ** BigInt(depth);
+          // 'unsent': the same error text, but no swap went through the bridge.
+          const refused =
+            accepted === 'unsent'
+              ? null
+              : await w.steps([
+                  ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost + DEPOSIT]), BigInt(maxXdaiWei)],
+                ]);
+          // Sent through the bridge, then its receipt lookups failed past
+          // the bridge's grace window (ant-chain-bridge.test.js, #614): Ant
+          // stops on the JSON-RPC error.
+          return refused || fail(502, 'swap xDAI for xBZZ: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}');
+        });
+        w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+        await until(() => ['done', 'failed'].includes(phase(w)));
+        if (accepted === true) {
+          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, check: 'wallet' });
+          expect(why(w)).toMatch(/couldn't tell whether the swap went through/);
+        } else {
+          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, check: null });
+        }
+        expect(w.ant.buyStorage).toHaveBeenCalledTimes(1);
+      } finally {
+        await w.done();
+      }
+    }
+  });
+
+  test("a swap the bridge let out, then Ant's answer lost, holds that wallet's next swap (round 15)", async () => {
+    const w = await world({ holdSettlement: true, swapsPending: true });
+    try {
+      w.ant.buyStorage.mockImplementationOnce(async ({ depth, amountPerChunk, maxXdaiWei }) => {
+        const cost = BigInt(amountPerChunk) * 2n ** BigInt(depth);
+        await w.steps([
+          ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost + DEPOSIT]), BigInt(maxXdaiWei)],
+        ]);
+        // The connection drops mid-answer (ant-storage-api.js): no step, no message.
+        return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+      });
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+      await until(() => w.service.getState().pendingSwap !== null);
+      // Mined balances unchanged: another buy that needs a swap is held, unasked.
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'failed' && /may still be on its way/.test(why(w) || ''));
+      expect(w.asks).toHaveLength(1);
+      expect(w.ant.buyStorage).toHaveBeenCalledTimes(1);
+    } finally {
+      await w.done();
+    }
+  });
+
+  test.each([
+    ['the node stops', 'stop'],
+    ['Freedom quits and starts again', 'quit'],
+  ])("a swap the bridge let out is kept from that moment: %s during the receipt wait, and the swap still holds (round 17)", async (_label, how) => {
+    const w = await world({ holdSettlement: true, swapsPending: true });
+    try {
+      let swapHash = null;
+      let atBefore = null;
+      w.ant.buyStorage.mockImplementationOnce(async ({ depth, amountPerChunk, maxXdaiWei }) => {
+        const cost = BigInt(amountPerChunk) * 2n ** BigInt(depth);
+        await w.steps([
+          ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost + DEPOSIT]), BigInt(maxXdaiWei)],
+        ]);
+        swapHash = w.broadcasts.at(-1).hash;
+        // Kept already, before anything is interrupted: its first time.
+        atBefore = w.pendingSwapStore.load()[0]?.at ?? null;
+        // Ant waits for the receipt; meanwhile the node stops, or Freedom quits.
+        if (how === 'stop') w.setStatus('stopped');
+        else w.restartFreedom();
+        return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+      });
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => swapHash !== null);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (how === 'stop') w.setStatus('running');
+      // The record has the swap's own hash and its first time.
+      expect(w.pendingSwapStore.load()).toEqual([expect.objectContaining({ swapHash, at: expect.any(Number) })]);
+      const at = w.pendingSwapStore.load()[0].at;
+      // Not started afresh by the interruption or the answer.
+      expect(at).toBe(atBefore);
+      // No budget left that could spend.
+      expect(w.policy.state().filter((budget) => budget.spent.swapXdaiWei > 0n)).toEqual([]);
+      // The same wallet, its balances unchanged: another buy needing a swap is held, unasked and unsent.
+      await w.service.refresh({ withAccount: true, freshAccount: true });
+      expect(w.service.getState().pendingSwap).toMatchObject({ since: at });
+      const asked = w.asks.length;
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'failed' && /may still be on its way/.test(why(w) || ''));
+      expect(w.asks).toHaveLength(asked);
+      expect(w.ant.buyStorage).toHaveBeenCalledTimes(1);
+    } finally {
+      await w.done();
+    }
+  });
+
+  test.each([
+    ['the node stops', 'stop'],
+    ['Freedom quits and starts again', 'quit'],
+  ])("a top-up's transfer the bridge let out is kept from that moment: %s before Ant answers, and its chequebook still holds (round 18)", async (_label, how) => {
+    const w = await world({ transfersPending: true });
+    try {
+      w.setWalletBzz(DEPOSIT * 10n);
+      let atBefore = null;
+      let transferHash = null;
+      w.ant.topUpSettlementDeposit.mockImplementationOnce(async ({ amountPlur }) => {
+        await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(amountPlur)]));
+        transferHash = w.broadcasts.at(-1).hash;
+        atBefore = w.pendingStore.load()[0]?.at ?? null;
+        if (how === 'stop') w.setStatus('stopped');
+        else w.restartFreedom();
+        return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+      });
+      w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+      await until(() => atBefore !== null);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (how === 'stop') w.setStatus('running');
+      expect(w.pendingStore.load()).toEqual([expect.objectContaining({ chequebook: CHEQUEBOOK.toLowerCase(), amountPlur: '100000000000000', at: atBefore, transferHash })]);
+      // A fresh read, the book unchanged: the same chequebook is held, unasked.
+      await w.service.refresh({ withAccount: true, freshAccount: true });
+      expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+      const asked = w.asks.length;
+      expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: false, error: expect.stringMatching(/may still be on its way/) });
+      expect(w.asks).toHaveLength(asked);
+      expect(w.ant.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    } finally {
+      await w.done();
+    }
+  });
+
   test('two settlements on one wallet before expiry: a spent first one blocks nothing, the second pays once, Off still refuses more', async () => {
     const w = await world({ holdSettlement: true });
     try {
@@ -779,7 +1097,7 @@ describe('round 9 on #1565', () => {
   test('Make Bigger: a paid top-up then a mined resize failure says the top-up stands and the size did not change; a reverted top-up is definite', async () => {
     const cases = [
       ['resize storage: transaction reverted: 0x0', { phase: 'failed', uncertain: true }, /top-up went through/],
-      ['resize storage: transaction ran out of gas: used 1000000 of 1000000', { phase: 'failed', uncertain: true }, /top-up went through/],
+      ['resize storage: transaction ran out of gas: used all of its 1000000 gas limit (receipt status 0x0)', { phase: 'failed', uncertain: true }, /top-up went through/],
       ['extend storage: transaction reverted: 0x0', { phase: 'failed', uncertain: false }, /./],
     ];
     for (const [message, expected, says] of cases) {
