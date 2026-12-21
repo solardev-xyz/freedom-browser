@@ -195,6 +195,8 @@ const RETRY_EARLIER_LANDED_MESSAGE =
   'The top-up you are retrying has landed, so there is nothing to try again. The balance may take a moment to show it.';
 const RETRY_EARLIER_UNDONE_MESSAGE =
   "The earlier top-up you retried turned out to add nothing, and this retry wasn't sent either. Try again to top up.";
+const TRANSFER_REPORTED_REVERTED_MESSAGE =
+  "Your Swarm node says the top-up's transfer reverted on Gnosis Chain, but Freedom couldn't verify that, so it may still have landed. Check the chequebook deposit before you top up again.";
 const PENDING_AND_LANDED_MESSAGE =
   "Your last top-up may still be on its way, and an earlier one landed that the balance doesn't show yet. Check the chequebook deposit: another top-up can start once the balance shows them, or within the hour if it doesn't.";
 const DEPOSIT_AMBIGUOUS_MESSAGE =
@@ -1564,6 +1566,10 @@ function createPublishSetupService({
     pruneAttempts();
     const transfers = [...transferAttempts.values()].filter((attempt) => attempt.status === 'pending');
     if (swaps.length === 0 && transfers.length === 0) return null;
+    // Every transfer this pass will ask about is kept, and counted as due,
+    // from now until its own answer is handled (one queued behind a slow
+    // swap lookup included).
+    for (const attempt of transfers) lookingUp.add(attempt);
     swapReceiptCheck = (async () => {
       const look = async (hash) => {
         try {
@@ -1580,8 +1586,6 @@ function createPublishSetupService({
         }
       }
       for (const attempt of transfers) {
-        // Kept (pruneAttempts) and counted as due (receiptDue) while asked.
-        lookingUp.add(attempt);
         let answer;
         try {
           answer = await look(attempt.hash);
@@ -1599,7 +1603,7 @@ function createPublishSetupService({
             dropRecord(record);
             savePendingDeposits();
           }
-          operationReverted(attempt.opId);
+          operationReverted(attempt.opId, attempt.hash);
         } else {
           // Mined: the deposit landed, whatever has happened to its record
           // or its operation meanwhile.
@@ -1610,6 +1614,7 @@ function createPublishSetupService({
       }
       pruneAttempts();
     })().finally(() => {
+      for (const attempt of transfers) lookingUp.delete(attempt);
       swapReceiptCheck = null;
       if (checkAgain) {
         checkAgain = false;
@@ -1955,6 +1960,10 @@ function createPublishSetupService({
       // The transfers the chain bridge let out for it and never gave back
       // (refused or unsent): evidence that it may have gone out.
       admitted: new Set(),
+      // Of those, the ones whose own verified receipt said they reverted:
+      // only these make "nothing" definite. Kept here, apart from the
+      // attempts and records that pruning removes.
+      reverted: new Set(),
       // Whether it was written to the bundled node, whose transfers the
       // bridge sees: only there does no admission prove nothing went out.
       bundled: null,
@@ -1992,6 +2001,21 @@ function createPublishSetupService({
     return !receiptDue(entry.id);
   }
 
+  // A transfer of it the bridge let out whose own verified receipt never
+  // said it reverted: its "nothing" (Ant's word, or no answer before the
+  // lookups stopped) stays unconfirmed for good.
+  function unproven(entry) {
+    for (const hash of entry.admitted) if (!entry.reverted.has(hash)) return true;
+    return false;
+  }
+
+  // Added nothing for good: nothing went out, or every transfer let out was
+  // verified reverted, and no receipt is due.
+  function definitelyNothing(entry) {
+    if (entry.fate !== 'none' || unproven(entry) || receiptDue(entry.id)) return false;
+    return entry.admitted.size > 0 || wentNowhere(entry);
+  }
+
   // A receipt of operation `id`'s transfer still to look up, or being looked up.
   function receiptDue(id) {
     for (const attempt of transferAttempts.values()) if (attempt.opId === id && attempt.status === 'pending') return true;
@@ -2005,8 +2029,7 @@ function createPublishSetupService({
   // positively never went out can go from a lineage.
   function stillMatters(id) {
     const entry = deposits.get(id);
-    if (!entry || entry.fate !== 'none') return true;
-    return !wentNowhere(entry);
+    return !entry || !definitelyNothing(entry);
   }
 
   // How attempts `ids` stand: 'landed' if any is confirmed landed, else
@@ -2024,9 +2047,9 @@ function createPublishSetupService({
       }
       if (entry.fate === 'landed') return 'landed';
       if (entry.fate === 'unresolved' || entry.fate === 'open') unresolved = true;
-      // "Nothing" on Ant's word while the transfer's own verified receipt is
-      // still due: it may yet say the transfer landed.
-      if (entry.fate === 'none' && receiptDue(entry.id)) unresolved = true;
+      // "Nothing" with a transfer let out that no verified receipt said
+      // reverted, or whose receipt is still due: it may yet have landed.
+      if (entry.fate === 'none' && (unproven(entry) || receiptDue(entry.id))) unresolved = true;
     }
     return unresolved ? 'unresolved' : 'none';
   }
@@ -2208,8 +2231,9 @@ function createPublishSetupService({
   // recorded, is told plainly. A linked retry is then reconciled with the
   // attempt it repeats: never Try Again while that one is unresolved or
   // confirmed.
-  function operationReverted(opId) {
+  function operationReverted(opId, hash = null) {
     const entry = deposits.get(opId);
+    if (entry && hash) entry.reverted.add(hash);
     const op = operation && operation.id === opId ? operation : null;
     if (op && op.kind === 'deposit') {
       op.landed = false;
@@ -2245,7 +2269,7 @@ function createPublishSetupService({
   // gave it back: kept apart from the budget, which a node stop closes (and
   // its counters with it) before Ant's answer may be handled.
   function transferLetOut(current) {
-    for (const attempt of transferAttempts.values()) if (attempt.opId === current?.id) return true;
+    for (const attempt of transferAttempts.values()) if (attempt.opId === current?.id && attempt.status !== 'reverted') return true;
     return false;
   }
 
@@ -3648,7 +3672,16 @@ function createPublishSetupService({
       // Mined and reverted (or out of gas): the transfer itself failed,
       // whatever the balance says now. Its gas stays counted.
       if (minedFailureAt(res.message || '', 'deposit transfer')) {
-        failOperation(current, antStorageApi.describeAntError(res, label));
+        // Its own verified receipt said so: it added nothing.
+        if (attemptReverted(current)) {
+          failOperation(current, TRANSFER_REVERTED_PLAIN_MESSAGE);
+          return;
+        }
+        // Ant's word only, from its own unverified receipt: unknown until the
+        // verified receipt says so, and no balance settles it meanwhile.
+        log.warn(`[PublishSetup] ${label}: the node reports its transfer reverted, unverified: ${res.message}`);
+        current.pendingProof = { kind: 'none' };
+        failOperation(current, TRANSFER_REPORTED_REVERTED_MESSAGE, { uncertain: true });
         return;
       }
       const amount = BigInt(current.params.amountPlur);
@@ -3790,7 +3823,19 @@ function createPublishSetupService({
     const minedFailed = sendingStep && MINED_FAILED.test(ownCause);
     const definite = minedFailed || (sendingStep && SEND_REFUSED.test(ownCause || message));
     const spentHere = spendPolicy.spent?.(current.id) ?? null;
-    const depositSent = current.kind === 'deposit' && ((spentHere?.depositPlur ?? 0n) > 0n || transferLetOut(current));
+    // A transfer still counted or still tracked, unless its own verified
+    // receipt said it reverted.
+    const depositSent =
+      current.kind === 'deposit' && (transferLetOut(current) || ((spentHere?.depositPlur ?? 0n) > 0n && !attemptReverted(current)));
+    // The top-up's transfer let out, that Ant says reverted on its own
+    // unverified receipt: unknown until the verified receipt says so (as for
+    // a swap), with no balance proof.
+    if (current.kind === 'deposit' && depositSent && minedFailureAt(message, 'deposit transfer')) {
+      log.warn(`[PublishSetup] ${label}: the node reports its transfer reverted, unverified: ${message}`);
+      current.pendingProof = { kind: 'none' };
+      failOperation(current, TRANSFER_REPORTED_REVERTED_MESSAGE, { uncertain: true });
+      return;
+    }
     // The bridge let the swap out: its receipt not read is no failure.
     const swapSent = (spentHere?.swapXdaiWei ?? 0n) > 0n;
     if (chainFailure === 'failed' && res.status === 502 && !early && !definite) {
