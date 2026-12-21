@@ -530,9 +530,18 @@ function invalidateCachedProvider() {
 // EIP-1474: resource not found, resource unavailable, limit exceeded; and
 // providers' rate limits in JSON-RPC bodies: QuickNode's per-second and
 // per-minute limits (-32007, -32008), Alchemy's 429 compute-units error.
-const NODE_FAILURE_CODES = new Set([-32001, -32002, -32005, -32007, -32008, 429]);
+// JSON-RPC's own invalid-params (-32602), a node that can't parse the
+// 0x-prefixed hex it was sent, and one that can't find the pinned block by
+// hash all refuse the request before any call runs. As observed on
+// 2026-12-17 (#1543), cloudflare-eth.com answers every block-hash-pinned
+// eth_call so: "invalid argument 0: hex string without 0x prefix" for the
+// hash tag ethers sends, "block <hash> not found" for the EIP-1898 object
+// (calls pinned by number work). Read as NO_CONTENTHASH,
+// that refusal conflicted with every real answer, so a wave of one answer,
+// Cloudflare and one rate-limited endpoint blocked the name.
+const NODE_FAILURE_CODES = new Set([-32001, -32002, -32005, -32007, -32008, -32602, 429]);
 const NODE_FAILURE_MESSAGE =
-  /header not found|missing trie node|unknown block|block not found|historical state|state (?:is )?not available|pruned|rate.?limit|limit exceeded|request limit reached|too many requests|request count exceeded|compute units/i;
+  /header not found|missing trie node|unknown block|block not found|block (?:0x)?[0-9a-f]+ not found|hex string without 0x prefix|historical state|state (?:is )?not available|pruned|rate.?limit|limit exceeded|request limit reached|too many requests|request count exceeded|compute units/i;
 // Execution outcomes by code, whatever the message: Geth's revert (3) and
 // the OpenEthereum/Nethermind "VM execution error" (-32015).
 const EXECUTION_CODES = new Set([3, -32015]);

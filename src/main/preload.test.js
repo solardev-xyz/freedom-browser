@@ -165,7 +165,7 @@ describe('preload', () => {
       [exposures.electronAPI, 'awaitSwarmProbe', ['probe-1'], IPC.BZZ_AWAIT_PROBE, [{ id: 'probe-1' }]],
       [exposures.electronAPI, 'cancelSwarmProbe', ['probe-1'], IPC.BZZ_CANCEL_PROBE, [{ id: 'probe-1' }]],
       [exposures.electronAPI, 'getPlatform', [], IPC.WINDOW_GET_PLATFORM, []],
-      [exposures.electronAPI, 'getSwipeNavigation', [], IPC.WINDOW_GET_SWIPE_NAVIGATION, []],
+      [exposures.electronAPI, 'getSwipeNavigation', [7], IPC.WINDOW_GET_SWIPE_NAVIGATION, [7]],
       [
         exposures.electronAPI,
         'awaitSwipeScrollEnd',

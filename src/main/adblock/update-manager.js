@@ -105,7 +105,7 @@ async function defaultReadFeed() {
 // Streams the list so each chunk counts as progress for the inactivity
 // timeout above. `bee` is injectable for tests.
 //
-// bee-js (13.x) downloads over fetch and returns the response body as a
+// bee-js (14.x) downloads over fetch and returns the response body as a
 // WHATWG ReadableStream. The abort signal handed to downloadReadable is what
 // stops the transfer: fetch aborts the request and errors the body, which
 // ends the for-await below with the abort reason. Don't drop it — the stream

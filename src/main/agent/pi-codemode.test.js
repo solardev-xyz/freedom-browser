@@ -1,6 +1,16 @@
 'use strict';
 
-const { serializeSessionTools } = require('./pi-codemode');
+const { createFreedomCodemode, serializeSessionTools } = require('./pi-codemode');
+
+test('the codemode host refuses Pi hooks it does not implement', () => {
+  const host = { sessionManager: {}, getAllTools: () => [], getActiveToolNames: () => [] };
+  const sdk = hook => ({ createCodemodeExtension: () => pi => {
+    pi.registerTool({ name: 'codemode', description: 'Run scripts', execute: async () => ({ content: [] }) });
+    pi.on(hook, () => {});
+  } });
+  expect(() => createFreedomCodemode(sdk('tool_call'), host)).toThrow('does not support Pi event tool_call');
+  expect(createFreedomCodemode(sdk('before_agent_start'), host).section()).toBeUndefined();
+});
 
 test('read batches overlap but writes and subsequent reads keep their order', async () => {
   const events = [];
@@ -186,6 +196,66 @@ test('native helper scripts retain scoped tools, approval, activity, follow-up b
     }
     owner.subagentAbortController.abort();
   }
+  process.stdout.write('passed');
+})().catch(error => { console.error(error); process.exit(1); });
+`;
+  expect(execFileSync(process.execPath, ['-e', script], {
+    cwd: require('node:path').resolve(__dirname, '../../..'), encoding: 'utf8', timeout: 20000,
+  })).toBe('passed');
+}, 25000);
+
+test('native Pi sessions give the model the codemode catalogue', () => {
+  const { execFileSync } = require('node:child_process');
+  const script = String.raw`
+(async () => {
+  const assert = require('node:assert/strict');
+  const { loadPiSdk } = require('./src/main/agent/pi-sdk');
+  const { createIsolatedPiSession } = require('./src/main/agent/pi-session-factory');
+  const sdk = await loadPiSdk();
+  const runtime = await sdk.ModelRuntime.create({ credentials: { read: async () => undefined, list: async () => [] },
+    modelsPath: null, modelsStorePath: null, refreshOnCreate: false, allowModelNetwork: false });
+  runtime.registerProvider('catalogue-test', { baseUrl: 'https://provider.invalid/v1', api: 'openai-completions',
+    models: [{ id: 'test', name: 'Test', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 1024,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, compat: { supportsDeveloperRole: false } }] });
+  await runtime.setRuntimeApiKey('catalogue-test', 'fixture-not-a-credential');
+  const model = runtime.getModel('catalogue-test', 'test');
+  let body;
+  globalThis.fetch = async (_url, init) => {
+    body = JSON.parse(init.body);
+    const chunk = { id: 'response', object: 'chat.completion.chunk', created: 1, model: 'test',
+      choices: [{ index: 0, delta: { content: 'Ready' }, finish_reason: 'stop' }] };
+    return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const execute = async () => ({ content: [{ type: 'text', text: 'unused' }], details: {} });
+  const parameters = { type: 'object', properties: { url: { type: 'string' } } };
+  const snapshot = { name: 'page_snapshot', label: 'Snapshot', description: 'Read the page.', parameters, execute,
+    outputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] } };
+  const notes = { name: 'page_notes', label: 'Notes', description: 'Read saved notes.', parameters, execute };
+  const prompt = async customTools => {
+    const created = await createIsolatedPiSession({ sdk, model, modelRuntime: runtime, customTools, enableCodemode: true });
+    await created.session.prompt('Hello');
+    created.session.dispose();
+    const tools = new Map(body.tools.map(tool => [tool.function.name, tool.function.description]));
+    return { tools, system: body.messages.find(message => message.role === 'system').content };
+  };
+
+  // Freedom's tools are declared to the model, so Pi lists none in a section.
+  // The codemode tool says how scripts call them, and a tool with an output
+  // type says what a script call resolves to.
+  const direct = await prompt([snapshot, notes]);
+  assert.deepEqual([...direct.tools.keys()].sort(), ['codemode', 'page_notes', 'page_snapshot']);
+  assert.match(direct.tools.get('codemode'), /^Run JavaScript in a sandbox/);
+  assert.doesNotMatch(direct.tools.get('codemode'), /codemode\.md|node_modules/);
+  assert.match(direct.tools.get('page_snapshot'), /^Read the page\.\n\nCodemode: \x60tools\.page_snapshot\(args\)\x60 resolves to \x60\{ title \}\x60\.$/);
+  assert.equal(direct.tools.get('page_notes'), 'Read saved notes.');
+  assert.match(direct.system, /Choose codemode yourself/);
+  assert.doesNotMatch(direct.system, /<codemode>/);
+
+  // Should a tool carry Pi's codemode exposure, Pi's codemode section lists it
+  // in the system prompt, as Pi's own before_agent_start hook would.
+  const scripted = await prompt([snapshot, { ...notes, exposure: 'codemode' }]);
+  assert.match(scripted.system, /\n\n<codemode>\n[\s\S]*### \x60page_notes\x60\nRead saved notes\.[\s\S]*page_notes\(args: \{[\s\S]*\}\): Promise<string>[\s\S]*\n<\/codemode>/);
+  assert.doesNotMatch(scripted.system.match(/<codemode>[\s\S]*<\/codemode>/)[0], /page_snapshot/);
   process.stdout.write('passed');
 })().catch(error => { console.error(error); process.exit(1); });
 `;

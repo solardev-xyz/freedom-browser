@@ -11,8 +11,10 @@ run-name: >-
 # Builds every distributable Freedom ships — macOS arm64 (signed + notarized),
 # Linux x64/arm64 (AppImage + deb + pacman) and Windows x64 (NSIS installer +
 # portable zip, unsigned) — on GitHub-hosted runners and attaches them all to
-# one GitHub Release for the pushed tag. Windows arm64 is deliberately not built
-# (never shipped on freedom.baby; no Myotis addon for it).
+# one GitHub Release for the pushed tag. (The macOS smoke test, which holds no
+# secret, runs on Blacksmith's macOS runner on attempt 1; see
+# `smoke-mac-arm64`.) Windows arm64 is deliberately not built (never shipped
+# on freedom.baby; no Myotis addon for it).
 #
 # Triggers:
 #   - push of a `v*` tag: all platforms build in parallel; once every job
@@ -233,6 +235,9 @@ jobs:
   mac-arm64:
     needs: [plan]
     if: needs.plan.outputs.skip != 'true'
+    # Stays on GitHub's runner, unlike ci.yml's macOS jobs (which run on
+    # Blacksmith on trusted events): this job holds the Apple signing and
+    # notarization secrets, and they stay on GitHub-hosted machines.
     runs-on: macos-15
     timeout-minutes: 120
     # The signing and notarization secrets live in the `release-signing`
@@ -938,10 +943,24 @@ jobs:
   # downloads for an in-place update. Both are shipped separately, both can be
   # broken separately, and only a copy taken out of the read-only mount proves
   # the app still runs once it leaves it.
+  #
+  # It runs on Blacksmith's macOS runner on attempt 1 of a run, GitHub's
+  # `macos-15` otherwise, unlike the `mac-arm64` build above: this job holds
+  # no secret and no environment (it only downloads the artifact the build
+  # uploaded), so it can run on a third-party runner, and it no longer waits
+  # for GitHub's macOS capacity. `blacksmith-6vcpu-macos-15` is the same macOS
+  # major version as GitHub's `macos-15`, so it still checks the OS the build
+  # targets. Same rules as ci.yml's macOS jobs ("Where the macOS jobs run"):
+  # only the listed events (every trigger this file has today, all trusted,
+  # listed so a trigger added later starts on GitHub), only attempt 1, and
+  # never with `MACOS_RUNNER` set to `github`. A failure or a cancel on
+  # Blacksmith is re-run once on GitHub by `auto-retry.yml`; a Blacksmith
+  # outage is turned into such a cancel by `blacksmith-watchdog` below.
+  # `scripts/ci/release-blacksmith.test.js` pins all of this.
   smoke-mac-arm64:
     needs: [plan, mac-arm64]
     if: needs.plan.outputs.skip != 'true'
-    runs-on: macos-15
+    runs-on: ${{ contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-15' || 'macos-15' }}
     timeout-minutes: 45
     env:
       # Must resolve to the same value as the build job's: it decides whether
@@ -1205,6 +1224,84 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
           overwrite: true
+
+  # Turns a Blacksmith outage into a retry of `smoke-mac-arm64` on GitHub. A
+  # Blacksmith label no machine answers leaves the job queued for up to 24
+  # hours instead of failing it; `scripts/ci/blacksmith-watchdog.js` (the same
+  # script as ci.yml's `blacksmith-watchdog`) polls this run's jobs and, once
+  # the smoke job has sat queued with no runner for 10 minutes, cancels the
+  # run, and `auto-retry.yml` re-runs the cancelled jobs as attempt 2, on
+  # `macos-15`. It starts with the smoke job (same `needs`, same condition as
+  # its Blacksmith routing) and exits as soon as that job has a runner.
+  #
+  # Unlike ci.yml's, it does not cancel while the rest of the run is still
+  # building: cancelling a run cancels every job in it, and these build and
+  # sign every platform. WAIT_FOR_JOBS names every job that does not wait on
+  # the smoke job (the release, nightly and nightly-failed jobs do, so they
+  # cannot finish first); a cancel waits until each has completed. So the
+  # wait can last as long as the slowest chain still running, windows-sandbox
+  # (60 min) then windows-x64 (90) then smoke-windows-x64 (45) after plan
+  # (10): MAX_WAIT_MINUTES (240) covers it, the script exits by itself just
+  # after (hard stop 243 min) and the step and job timeouts sit above that.
+  # If the deadline comes while the smoke job is still stuck (a GitHub queue
+  # held another job back that long), it cancels anyway: left queued, the
+  # smoke job would hold `release`/`nightly` for up to 24 hours, and
+  # auto-retry re-runs every job the cancel stopped.
+  #
+  # Nothing waits on it, so it cannot hold up `release` or `nightly`, and it
+  # must not turn the run red on a healthy run: the script never exits
+  # non-zero, and every step is `continue-on-error` with its own timeout.
+  # `scripts/ci/release-blacksmith.test.js` derives WAIT_FOR_JOBS from this
+  # file's job graph and pins the timings.
+  blacksmith-watchdog:
+    needs: [plan, mac-arm64]
+    if: needs.plan.outputs.skip != 'true' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github'
+    runs-on: ubuntu-latest
+    # Steps: 3 + 3 + 245 min, under the job's 255.
+    timeout-minutes: 255
+    permissions:
+      contents: read
+      # List this run's jobs and cancel the run.
+      actions: write
+    steps:
+      - name: Check out the watchdog script
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/blacksmith-watchdog.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Node.js
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Cancel the run if smoke-mac-arm64 gets no Blacksmith runner
+        continue-on-error: true
+        # The script exits by itself at its hard stop (MAX_WAIT_MINUTES plus
+        # 3 min), after its slowest path to a force-cancel.
+        timeout-minutes: 245
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MAX_WAIT_MINUTES: '240'
+          WATCH_JOBS: |
+            smoke-mac-arm64
+          WAIT_FOR_JOBS: |
+            plan
+            mac-arm64
+            linux
+            smoke-linux
+            windows-sandbox
+            windows-arti
+            windows-x64
+            smoke-windows-x64
+            e2e-full
+        run: node scripts/ci/blacksmith-watchdog.js
 
   # The Windows natives compile from pinned sources in two jobs of their own,
   # side by side, instead of one after another inside `windows-x64`: built there serially they made `windows-x64` the run's

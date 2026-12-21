@@ -5,8 +5,10 @@ const {
   WebContentsPageAdapter,
   wheelScroll,
   settleScroll,
+  awaitFirstPaint,
 } = require('./web-contents-page-adapter');
 const { ERROR_CODES } = require('../contract/errors');
+const { getSwipeNavigationState } = require('../../swipe-navigation');
 
 // Drives a fake page: `apply(at)` is what the page does with one wheel.
 function harness({ apply, before = { x: 0, y: 0 } }) {
@@ -62,6 +64,61 @@ describe('settleScroll', () => {
     const result = await run(settleScroll(async () => ({ x: 0, y: 0 }), { x: 0, y: 0 }));
     expect(result).toEqual({ after: { x: 0, y: 0 }, settled: false });
     expect(Date.now() - started).toBeGreaterThanOrEqual(2_500);
+  });
+});
+
+describe('awaitFirstPaint', () => {
+  // A document `age` ms old at the start, painted once `paintAt` ms have passed.
+  function page({ age = 0, paintAt = Infinity } = {}) {
+    const started = Date.now();
+    return jest.fn(async () => {
+      const elapsed = Date.now() - started;
+      return { ok: true, painted: elapsed >= paintAt, age: age + elapsed };
+    });
+  }
+
+  test('a document that has painted is not waited for', async () => {
+    const read = page({ paintAt: 0 });
+    await expect(run(awaitFirstPaint(read))).resolves.toMatchObject({ painted: true });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test('a young document that has not painted is waited for until it paints', async () => {
+    const read = page({ age: 40, paintAt: 300 });
+    const started = Date.now();
+    await expect(run(awaitFirstPaint(read))).resolves.toMatchObject({ painted: true });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+    expect(Date.now() - started).toBeLessThan(400);
+  });
+
+  test('a document that never paints is waited for only until it is 1.5 s old', async () => {
+    // A hidden window under Linux xvfb reports no paint entries at all.
+    const read = page({ age: 200 });
+    const started = Date.now();
+    await expect(run(awaitFirstPaint(read))).resolves.toMatchObject({ painted: false });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_300);
+    expect(Date.now() - started).toBeLessThan(1_400);
+  });
+
+  test('an old document without a paint entry is not waited for', async () => {
+    const read = page({ age: 5_000 });
+    await expect(run(awaitFirstPaint(read))).resolves.toMatchObject({ painted: false });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test('the wait ends at the deadline', async () => {
+    const read = page({ age: 0 });
+    const started = Date.now();
+    await run(awaitFirstPaint(read, Date.now() + 500));
+    expect(Date.now() - started).toBeLessThanOrEqual(500);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(450);
+  });
+
+  test('a failed read is not swallowed', async () => {
+    const read = jest.fn(async () => {
+      throw new Error('stale');
+    });
+    await expect(run(awaitFirstPaint(read))).rejects.toThrow('stale');
   });
 });
 
@@ -207,13 +264,22 @@ class FakeWebContents extends EventEmitter {
 }
 
 // Routes isolated-world calls by the function they invoke.
-function pageAdapter({ wheelReceived, childFrame = false }) {
+// `paintAt` is how long after the adapter was built the page paints.
+function pageAdapter({ wheelReceived, childFrame = false, paintAt = 0 }) {
   const webContents = new FakeWebContents();
+  const built = Date.now();
   let probeCount = 0;
+  const events = [];
   webContents.sendInputEvent.mockImplementation(() => {
+    events.push('wheel');
     if (wheelReceived) probeCount += 1;
   });
   webContents.executeJavaScriptInIsolatedWorld.mockImplementation(async (_world, [{ code }]) => {
+    if (code.includes('(function firstPaintState(')) {
+      const painted = Date.now() - built >= paintAt;
+      events.push(painted ? 'painted' : 'not painted');
+      return { ok: true, painted, age: Date.now() - built };
+    }
     if (code.includes('(function wheelProbe(')) {
       if (code.includes('"arm"')) probeCount = 0;
       return { ok: true, count: probeCount };
@@ -244,8 +310,61 @@ function pageAdapter({ wheelReceived, childFrame = false }) {
       elements: [],
     };
   });
-  return { webContents, adapter: new WebContentsPageAdapter(webContents) };
+  return { webContents, events, adapter: new WebContentsPageAdapter(webContents) };
 }
+
+describe('WebContentsPageAdapter.scroll first paint', () => {
+  test('the first wheel waits until the page has presented a frame', async () => {
+    const { webContents, events, adapter } = pageAdapter({ wheelReceived: true, paintAt: 200 });
+    await adapter.snapshot();
+    await run(adapter.scroll('ref_viewport', { direction: 'down' }));
+    expect(webContents.sendInputEvent).toHaveBeenCalledTimes(1);
+    const firstWheel = events.indexOf('wheel');
+    expect(events.lastIndexOf('painted', firstWheel)).toBeGreaterThan(-1);
+    expect(events.slice(0, firstWheel)).toContain('not painted');
+    expect(events.slice(0, firstWheel).at(-1)).not.toBe('not painted');
+  });
+
+  test('a stale reference while waiting sends nothing', async () => {
+    const { webContents, adapter } = pageAdapter({ wheelReceived: true, paintAt: 200 });
+    await adapter.snapshot();
+    webContents.executeJavaScriptInIsolatedWorld.mockImplementationOnce(async () => ({
+      ok: false,
+      reason: 'changed',
+    }));
+    await expect(run(adapter.scroll('ref_viewport', { direction: 'down' }))).rejects.toMatchObject({
+      code: ERROR_CODES.STALE_ELEMENT_REFERENCE,
+    });
+    expect(webContents.sendInputEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe('WebContentsPageAdapter.scroll and swipes between pages', () => {
+  // Whether a two-finger swipe in the tab may navigate, as the chrome asks.
+  const swipesIn = (tab) =>
+    getSwipeNavigationState({ platform: 'darwin', getUserDefault: () => '', tab });
+
+  test('the tab takes no swipe while its wheel is in flight, and does again after', async () => {
+    const { webContents, adapter } = pageAdapter({ wheelReceived: true });
+    const during = [];
+    webContents.sendInputEvent.mockImplementation(() => during.push(swipesIn(webContents)));
+    await adapter.snapshot();
+    await run(adapter.scroll('ref_viewport', { direction: 'down' }));
+    expect(during.length).toBeGreaterThan(0);
+    expect(during).toEqual(during.map(() => ({ twoFinger: false })));
+    expect(swipesIn(webContents)).toEqual({ twoFinger: true });
+  });
+
+  test('a scroll that fails still lets the tab take swipes again', async () => {
+    const { webContents, adapter } = pageAdapter({ wheelReceived: false });
+    await adapter.snapshot();
+    webContents.sendInputEvent.mockImplementationOnce(() => (webContents.zoom = 1.25));
+    await expect(run(adapter.scroll('ref_viewport', { direction: 'down' }))).rejects.toMatchObject({
+      code: ERROR_CODES.STALE_ELEMENT_REFERENCE,
+    });
+    expect(swipesIn(webContents)).toEqual({ twoFinger: true });
+  });
+});
 
 describe('WebContentsPageAdapter.scroll wheel resend', () => {
   test('a wheel the page consumed is not sent twice', async () => {
@@ -310,9 +429,11 @@ describe('WebContentsPageAdapter.scroll wheel resend', () => {
 // Drives frameAction's browser_scroll through a fake frame session.
 // `childFrameAt(reads)` decides whether the scroll read with a point (the
 // first read is 1) only found a point over a nested child frame.
-function frameAdapter({ wheelReceived = false, childFrameAt = () => false } = {}) {
+function frameAdapter({ wheelReceived = false, childFrameAt = () => false, paintAt = 0 } = {}) {
   const webContents = new FakeWebContents();
   const adapter = new WebContentsPageAdapter(webContents);
+  const built = Date.now();
+  const events = [];
   let probeCount = 0;
   let pointReads = 0;
   const session = {
@@ -320,11 +441,17 @@ function frameAdapter({ wheelReceived = false, childFrameAt = () => false } = {}
     reference: { scrollOnly: true },
     assertCurrent: jest.fn(async () => {}),
     checkedInputPoint: jest.fn(async (local) => ({ x: local.x + 100, y: local.y + 100 })),
-    mouse: jest.fn(async () => {
+    mouse: jest.fn(async (event) => {
+      if (event.type === 'mouseWheel') events.push('wheel');
       if (wheelReceived) probeCount += 1;
     }),
     evaluate: jest.fn(async (name, args = []) => {
       if (name === 'viewport') return { ok: true };
+      if (name === 'firstPaint') {
+        const painted = Date.now() - built >= paintAt;
+        events.push(painted ? 'painted' : 'not painted');
+        return { ok: true, painted, age: Date.now() - built };
+      }
       if (name === 'wheelProbe') {
         if (args[0] === 'arm') probeCount = 0;
         return { ok: true, count: probeCount };
@@ -359,10 +486,29 @@ function frameAdapter({ wheelReceived = false, childFrameAt = () => false } = {}
       )
     );
   const wheels = () => session.mouse.mock.calls.filter(([event]) => event.type === 'mouseWheel');
-  return { scroll, wheels };
+  return { scroll, wheels, events, session };
 }
 
 describe('WebContentsPageAdapter.frameAction browser_scroll wheel resend', () => {
+  test('a stale frame reference while waiting for first paint sends nothing', async () => {
+    const { scroll, wheels, session } = frameAdapter({ paintAt: 200 });
+    const evaluate = session.evaluate.getMockImplementation();
+    session.evaluate.mockImplementation(async (name, args) =>
+      name === 'firstPaint' ? { ok: false, reason: 'changed' } : evaluate(name, args)
+    );
+    await expect(scroll()).rejects.toMatchObject({ code: ERROR_CODES.STALE_ELEMENT_REFERENCE });
+    expect(wheels()).toHaveLength(0);
+  });
+
+  test('the first wheel waits until the frame document has presented a frame', async () => {
+    const { scroll, wheels, events } = frameAdapter({ wheelReceived: true, paintAt: 200 });
+    await expect(scroll()).resolves.toMatchObject({ attempts: 1, delivered: true });
+    expect(wheels()).toHaveLength(1);
+    const firstWheel = events.indexOf('wheel');
+    expect(events.slice(0, firstWheel)).toContain('not painted');
+    expect(events.slice(0, firstWheel).at(-1)).toBe('painted');
+  });
+
   test('a wheel that never reached the frame document is sent once more', async () => {
     const { scroll, wheels } = frameAdapter();
     await expect(scroll()).resolves.toMatchObject({ attempts: 2, delivered: false });

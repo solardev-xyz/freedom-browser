@@ -1,2 +1,0 @@
-- Updated bundled nodes:
-  - [Myotis](https://github.com/VesperBats/myotis) 0.1.18 to 0.1.25

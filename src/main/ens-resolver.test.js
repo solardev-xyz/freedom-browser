@@ -377,6 +377,27 @@ const actualEthers = jest.requireActual('ethers').ethers;
 const FAKE_RESOLVER = '0x0000000000000000000000000000000000001234';
 const FORGED_ADDRESS = '0x00000000000000000000000000000000000bad00';
 
+// The exact error ethers raises for a JSON-RPC error answer to eth_call.
+const rpcCallError = (rpcError, calldata = '0x9061b923') => {
+  const provider = new actualEthers.JsonRpcProvider('http://127.0.0.1:1', 1, { staticNetwork: true });
+  try {
+    return provider.getRpcError(
+      { method: 'eth_call', params: [{ to: '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe', data: calldata }, 'latest'], id: 1, jsonrpc: '2.0' },
+      { id: 1, jsonrpc: '2.0', error: rpcError }
+    );
+  } finally {
+    provider.destroy();
+  }
+};
+
+// cloudflare-eth.com's answers to a block-hash-pinned eth_call, captured on
+// 2026-12-17 (#1543): the hash tag ethers sends, and the EIP-1898 object.
+const CLOUDFLARE_HASH_TAG_REFUSAL = { code: -32000, message: 'invalid argument 0: hex string without 0x prefix' };
+const CLOUDFLARE_BLOCK_HASH_REFUSAL = {
+  code: -32000,
+  message: 'block 862109d350b0a15b1ada6420dc414a271e8af62e8ce00935e756ed30dafb77a1 not found',
+};
+
 // For contenthash-like (dynamic `bytes` return): wrap inner hex as ABI (bytes).
 function urReturnsBytes(innerHex) {
   const wrapped = actualEthers.AbiCoder.defaultAbiCoder().encode(['bytes'], [innerHex]);
@@ -634,19 +655,6 @@ describe('ens-resolver', () => {
       expect(result.trust.agreed.length).toBeGreaterThanOrEqual(2);
     });
 
-    // The exact error ethers raises for a JSON-RPC error answer to eth_call.
-    const rpcCallError = (rpcError, calldata = '0x9061b923') => {
-      const provider = new actualEthers.JsonRpcProvider('http://127.0.0.1:1', 1, { staticNetwork: true });
-      try {
-        return provider.getRpcError(
-          { method: 'eth_call', params: [{ to: '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe', data: calldata }, 'latest'], id: 1, jsonrpc: '2.0' },
-          { id: 1, jsonrpc: '2.0', error: rpcError }
-        );
-      } finally {
-        provider.destroy();
-      }
-    };
-
     test.each([
       // Every row has three values: a shorter one would hand jest's `done`
       // to the third parameter.
@@ -661,6 +669,10 @@ describe('ens-resolver', () => {
       [-32007, 'Per-second request limit reached', undefined],
       [-32008, 'Per-minute request limit reached', undefined],
       [429, 'Your app has exceeded its compute units per second capacity.', undefined],
+      // A node that refuses the block-hash pin before running the call.
+      [CLOUDFLARE_HASH_TAG_REFUSAL.code, CLOUDFLARE_HASH_TAG_REFUSAL.message, undefined],
+      [CLOUDFLARE_BLOCK_HASH_REFUSAL.code, CLOUDFLARE_BLOCK_HASH_REFUSAL.message, undefined],
+      [-32602, 'invalid params', undefined],
     ])('node failures (%i %s) never agree into a verified not-found', async (code, message, data) => {
       const goodBytes = urReturnsBytes(ipfsContenthashFor(IPFS_V0));
       const failure = () => rpcCallError(data === undefined ? { code, message } : { code, message, data });
@@ -3181,6 +3193,41 @@ describe('ens-resolver', () => {
         expect(result.type).toBe('ok');
         expect(result.trust.level).toBe('verified');
         // Trust metadata reflects the second wave that actually agreed.
+        expect(result.trust.queried).toEqual([
+          'test-d.example.com',
+          'test-e.example.com',
+        ]);
+      } finally {
+        restore();
+      }
+    });
+
+    // #1543: every failing e2e-live attempt had this first wave. One endpoint
+    // answered, Cloudflare refused the block-hash pin, and the third was
+    // rate-limited or forbade eth_call. The refusal used to count as a
+    // NO_CONTENTHASH vote, so the wave ended in a conflict and the name was
+    // blocked; as an endpoint failure the wave escalates instead.
+    test.each([
+      ['the hash tag', CLOUDFLARE_HASH_TAG_REFUSAL],
+      ['an EIP-1898 block hash', CLOUDFLARE_BLOCK_HASH_REFUSAL],
+    ])('1 data + a node refusing %s + 1 error → escalates to verified, no conflict', async (_label, refusal) => {
+      const { restore } = fivePoolWithDeterministicOrder();
+      try {
+        const forbidden = Object.assign(new Error('server response 403 Forbidden'), { code: 'SERVER_ERROR' });
+        const goodPayload = urReturnsBytes(ipfsContenthashFor(IPFS_HASH));
+        routeByProvider(new Map([
+          [TEST_PROVIDERS[0], { kind: 'data', payload: goodPayload }],
+          [TEST_PROVIDERS[1], { kind: 'reject', payload: rpcCallError(refusal) }],
+          [TEST_PROVIDERS[2], { kind: 'reject', payload: forbidden }],
+          ['https://test-d.example.com', { kind: 'data', payload: goodPayload }],
+          ['https://test-e.example.com', { kind: 'data', payload: goodPayload }],
+        ]));
+
+        const result = await resolveEnsContent(`refused-pin-${refusal.message.length}.eth`);
+
+        expect(result.type).toBe('ok');
+        expect(result.uri).toBe(`ipfs://${IPFS_HASH}`);
+        expect(result.trust.level).toBe('verified');
         expect(result.trust.queried).toEqual([
           'test-d.example.com',
           'test-e.example.com',
