@@ -97,6 +97,14 @@
  * point 3, the copy a Ledger owner's binding reads, ledger-owners.js). A
  * refusal of the core's keeps its code (wallet/safe/errors.js).
  *
+ * - **The Safe's accounts** (safe-accounts.js; Codex's eighth look at
+ *   #1566): `safe.propose` signs with the vault owners and saves the entry
+ *   by the first record at each index, so before a send's approval is
+ *   asked, and again right before `safe.propose` (the wallet's and a
+ *   site's), the Safe and each owner its record lists must be one account
+ *   the core reads; otherwise ACCOUNT_UNKNOWN, nothing asked, signed or
+ *   saved (a site's token burnt).
+ *
  * - **The approval records** (SAFE-3's PR 6, the plan's point 5;
  *   approval-records.js, in memory only): at the user's decision, before
  *   the token is minted, main records the SafeTx approved for the Safe,
@@ -126,6 +134,7 @@ const {
 const records = require('./approval-records');
 const ledgerOwners = require('./ledger-owners');
 const phoneOwners = require('./phone-owners');
+const safeAccounts = require('./safe-accounts');
 const safeApprovals = require('./safe-approvals');
 
 /**
@@ -440,6 +449,9 @@ async function prepare(safeIndex, request) {
  */
 async function confirmWalletSend({ sender, safeIndex, request, approvals }) {
   const payload = await prepare(safeIndex, request);
+  // The Safe and its owners each one account, as the core reads them,
+  // before the approval is asked (Codex's eighth look at #1566).
+  await safeAccounts.checkRecord(safeIndex);
   const outcome = await approvals.confirm(
     { sender, kind: signing().KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false },
     () => mint(safeIndex, payload)
@@ -525,6 +537,10 @@ async function propose({ safeIndex, tx, chainId, display, authorization }) {
   }
   const safeTxHash = facts.safeTxHash;
   try {
+    // Right before the core signs with the vault owners and saves the
+    // entry, after the approval's wait: the Safe and its owners still each
+    // one account (Codex's eighth look at #1566).
+    await safeAccounts.checkRecord(safeIndex);
     const answer = await vault().safe.propose({
       safe: safeIndex,
       safe_tx_hash: safeTxHash,
@@ -562,6 +578,8 @@ const SITE_PAYLOAD_KEYS = Object.freeze(['safe', 'chain_id', 'safe_tx', 'safe_tx
  *   address as main's record holds it, is the core's `safe_tx_hash`;
  * - the Safe's send reservation taken (safe-approvals.js), so its
  *   deletion waits;
+ * - the Safe and each owner its record lists one account the core reads
+ *   (safe-accounts.js; Codex's eighth look at #1566), or ACCOUNT_UNKNOWN;
  * - `safe.propose` under `page`, presenting `{ token, handle }` and naming
  *   `safe_tx_hash` (only to a core that took `safe3`): the core spends the
  *   token for that SafeTx, reads the Safe again, signs with the vault
@@ -620,6 +638,9 @@ async function proposeForSite({ safeIndex, payload, token, handle, page, display
     throw err;
   }
   try {
+    // Before the core signs with the vault owners and saves the entry: the
+    // Safe and its owners each one account (Codex's eighth look at #1566).
+    await safeAccounts.checkRecord(safeIndex);
     const answer = await vault().safe.propose(
       { safe: safeIndex, safe_tx_hash: safeTxHash, authorization: { token, handle }, display },
       page

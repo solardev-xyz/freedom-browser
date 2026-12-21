@@ -49,6 +49,16 @@
  *   start to cancel again; a session in a core process that has since
  *   ended went with it.
  *
+ * - **The Safe's accounts** (safe-accounts.js; Codex's eighth look at
+ *   #1566): the core signs with the vault owners at `safe.message_start`
+ *   by the first record at each index, and joins the signatures at
+ *   `.message_complete`. Before either, the Safe and each owner must be one
+ *   account the core reads: at the start the owners main's record of the
+ *   Safe lists, a site's standing rule's as a prompt's; at the completion
+ *   the owners the session's last state named, each at the address it
+ *   named. Otherwise ACCOUNT_UNKNOWN, nothing started or joined. The board
+ *   checks the same before each owner's signature (approvals/safe-boards.js).
+ *
  * Each start and each signature holds main's own step exclusion for the
  * Safe (safe-approvals.js), so a Safe's deletion waits for it; the core
  * holds the Safe through the same steps. A refusal of the core's keeps its
@@ -59,6 +69,7 @@ const { randomUUID } = require('crypto');
 const { codedError, SAFE_BUSY, SAFE_DISCARDED, SAFE_MESSAGE_EXISTS } = require('./errors');
 const ledgerOwners = require('./ledger-owners');
 const phoneOwners = require('./phone-owners');
+const safeAccounts = require('./safe-accounts');
 const safeApprovals = require('./safe-approvals');
 
 // Main's session entry for each Safe, by wallet index (one session per
@@ -214,6 +225,15 @@ function stateFor(entry, state) {
 }
 
 /**
+ * `state` (`stateFor`'s, or null), its owners kept with the session as the
+ * last ones the core named for it: what its completion checks.
+ */
+function seen(entry, state) {
+  if (state) entry.owners = state.owners;
+  return state;
+}
+
+/**
  * The session for the caller holding main's `token` for it, or the
  * refusal, before anything is sent: none open, another session's token, or
  * one main has ended. A session whose core process has ended went with it:
@@ -337,6 +357,10 @@ async function start({ safeIndex, request, display, requester, authorization, pa
     throw err;
   }
   try {
+    // Before the core signs with the vault owners, whatever authorized the
+    // start (a prompt's token, or a site's standing rule): the Safe and the
+    // owners its record lists each one account (Codex's eighth look at #1566).
+    await safeAccounts.checkRecord(safeIndex);
     if (watch.gone()) throw pageWentAway();
     const answer = await vault().safe.messageStart(
       {
@@ -364,10 +388,12 @@ async function start({ safeIndex, request, display, requester, authorization, pa
         : null,
       core: vault().coreProcess(),
       dead: false,
+      // The owners the core named last, for the completion's check (`seen`).
+      owners: [],
     };
     // Kept first, so that a session main won't use can still be cancelled.
     setSession(safeIndex, entry);
-    const state = entry.hash ? stateFor(entry, answer.state) : null;
+    const state = entry.hash ? seen(entry, stateFor(entry, answer.state)) : null;
     if (!state || watch.gone()) {
       // Not this request's, or its page went while it opened: cancelled
       // at once. One the core couldn't cancel stays, ended, for the next
@@ -412,7 +438,7 @@ async function sign(safeIndex, ownerIndex, token) {
   }
   // Cancelled or replaced meanwhile: nothing of it is shown as this one's.
   if (getSession(safeIndex) !== entry || entry.dead) throw discarded();
-  const state = stateFor(entry, answer);
+  const state = seen(entry, stateFor(entry, answer));
   if (!state) throw unanswered();
   return state;
 }
@@ -428,12 +454,15 @@ async function state(safeIndex, token) {
     discardSession(safeIndex);
     return null;
   }
-  return stateFor(entry, await vault().safe.messageState({ safe: safeIndex, session: entry.session }));
+  return seen(entry, stateFor(entry, await vault().safe.messageState({ safe: safeIndex, session: entry.session })));
 }
 
 /**
  * The threshold met: the owners' signatures joined (`safe.message_complete`),
- * for main alone to hand to the page that asked; the session dropped.
+ * for main alone to hand to the page that asked; the session dropped. Only
+ * while the Safe and the owners the session's last state named are each
+ * still one account, at the address it named (Codex's eighth look at
+ * #1566): otherwise ACCOUNT_UNKNOWN, nothing joined.
  */
 async function complete(safeIndex, token) {
   if (safeApprovals.stepRunning(safeIndex)) {
@@ -442,6 +471,7 @@ async function complete(safeIndex, token) {
   const entry = requireSession(safeIndex, token);
   safeApprovals.beginStep(safeIndex);
   try {
+    await safeAccounts.checkRecord(safeIndex, { owners: safeAccounts.fromState({ owners: entry.owners }).owners });
     const answer = await vault().safe.messageComplete({ safe: safeIndex, session: entry.session });
     // The core dropped its session with the answer.
     if (getSession(safeIndex) === entry) discardSession(safeIndex);

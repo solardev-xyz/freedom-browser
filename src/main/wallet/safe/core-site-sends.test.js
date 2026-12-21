@@ -61,10 +61,17 @@ jest.mock('../../identity-manager', () => ({
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 // Which account signs at an index (the executor's), as the identity core
-// answers `accounts.resolve` over these records (freedom-browser #1566).
+// answers `accounts.resolve` over these records (freedom-browser #1566). The
+// vault's key at the executor's index is the one the scripted core signs
+// with (EXECUTOR, below): the vault signer checks its signatures against it.
 jest.mock('../account-resolve', () => {
   const core = require('../../../../test/helpers/accounts-resolve-core');
-  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+  const { Wallet } = require('ethers');
+  const executor = new Wallet('0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80').address;
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), {
+    unlocked: true,
+    derive: (index, path) => (index === 0 ? executor : core.derivedAddress(index, path)),
+  });
 });
 let mockIntentStore = null;
 jest.mock('../intent-store', () => ({
@@ -538,6 +545,29 @@ describe('refused: nothing proposed or recorded, the token burnt', () => {
     expect(records.recordFor(5)).toBeNull();
     await arrived();
     expect(fake.sent('approval.discard').map((m) => m.params.token)).toContain(TOKEN);
+    safeApprovals.reserveSend(5).release();
+  });
+
+  // Codex's eighth look at #1566: the core proposes by the first record at
+  // each index, signing with the vault owners (unlocked here) and saving the
+  // entry. A second record at a vault owner's index, the right one first
+  // and the Safe's own index unique, is refused before safe.propose.
+  test("an owner's index two records name: no propose, no record, no board, the token burnt", async () => {
+    await setup();
+    mockRecords.another = { index: 1, name: 'Another', address: '0x' + '0e'.repeat(20), type: 'mnemonic' };
+    try {
+      const { context, sends, prompts } = pageRequest();
+      const answer = await sends.device(context, DEVICE, PAGE);
+      expect(answer).toEqual({ error: { code: -32603, message: expect.stringMatching(/^Two accounts in your wallet/) } });
+      expect(prompts).toEqual([]);
+    } finally {
+      delete mockRecords.another;
+    }
+    await arrived();
+    expect(fake.sent('safe.propose')).toEqual([]);
+    expect(records.recordFor(5)).toBeNull();
+    expect(coreSends.cachedState(5)).toBeNull();
+    expect(new Set(fake.sent('approval.discard').map((m) => m.params.token))).toEqual(new Set([TOKEN]));
     safeApprovals.reserveSend(5).release();
   });
 

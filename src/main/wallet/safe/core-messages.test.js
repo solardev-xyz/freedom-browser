@@ -34,7 +34,9 @@ jest.mock('../../core/core-process', () => ({
 }));
 
 const SAFE = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
-const OTHER_SAFE = '0x43aD4887971f90BB3fE4d83eCa65177281283261';
+// Checksummed, as the core reads a record's address (a mixed-case one
+// with another checksum names no address, so no Safe's).
+const OTHER_SAFE = '0x43ad4887971f90Bb3FE4D83eca65177281283261';
 const OWNERS = ['0x' + '0a'.repeat(20), '0x' + '0b'.repeat(20), '0x' + '0c'.repeat(20)];
 const mockRecords = {
   0: { index: 0, name: 'Main Wallet', address: OWNERS[0], type: 'mnemonic' },
@@ -788,5 +790,82 @@ describe("a page's request through page-devices.js", () => {
     });
     await arrived();
     expect(sent().map((m) => m.method)).toEqual(['safe.message_start', 'approval.discard']);
+  });
+
+  // Codex's eighth look at #1566: the core signs with the vault owners at
+  // the start by the first record at each index, and a 1-of-2 Safe's vault
+  // owner meets its threshold there, so the page would get the signature
+  // with no board. A second record at that owner's index (the right one
+  // first, the Safe's own index unique) refuses the start, whatever
+  // authorized it: no session, no signature, nothing joined.
+  describe("a deployed 1-of-2 Safe whose vault owner's index two records name", () => {
+    const SEVEN = { account: 7, payload: { safe: OTHER_SAFE, chain_id: '100', method: 'personal_sign', params: [MESSAGE, OTHER_SAFE] } };
+    const another = { index: 0, name: 'Another', address: '0x' + '0e'.repeat(20), type: 'mnemonic' };
+    afterEach(() => {
+      delete mockRecords.another;
+    });
+
+    test.each([
+      ["the page's prompt", {}, { rule: false }],
+      ["a site's standing rule", { token: undefined, standing: true }, { rule: true }],
+    ])('authorized by %s: no session started, nothing signed or joined, the page refused', async (_label, overrides, options) => {
+      await setup(options);
+      // Unique, it completes at its start: the core's vault owner signs.
+      const context = requestContext({ prompt: async () => ({ approve: false }) });
+      expect(await steps().sign(context, device({ ...SEVEN, ...overrides }), PAGE)).toMatchObject({ result: expect.any(String) });
+      await made.client.stop();
+      await setup(options);
+      mockRecords.another = another;
+      const answer = await steps().sign(context, device({ ...SEVEN, ...overrides, token: overrides.standing ? undefined : 'tok-2' }), PAGE);
+      expect(answer).toEqual({ error: { code: -32603, message: expect.stringMatching(/^Two accounts in your wallet/) } });
+      await arrived();
+      expect(methods().filter((method) => method.startsWith('safe.'))).toEqual([]);
+      expect(world.sessions.size).toBe(0);
+      if (!overrides.standing) expect(fake.sent('approval.discard').map((m) => m.params.token)).toEqual(['tok-2']);
+    });
+
+    test('named twice after the start, before the signature is joined: nothing joined, the session cancelled', async () => {
+      await setup();
+      const context = requestContext({ prompt: async () => ({ approve: false }) });
+      // The page's name checked again after the start, before the join.
+      context.nameHolds = async () => {
+        mockRecords.another = another;
+        return true;
+      };
+      const answer = await steps().sign(context, device(SEVEN), PAGE);
+      expect(answer).toEqual({ error: { code: -32603, message: expect.stringMatching(/^Two accounts in your wallet/) } });
+      await arrived();
+      expect(methods().filter((method) => method.startsWith('safe.'))).toEqual(['safe.message_start', 'safe.message_cancel']);
+      expect(world.sessions.size).toBe(0);
+    });
+
+    test("named twice while the board waits on the user: the chosen owner signs nothing, and nothing is joined", async () => {
+      // Locked at the start, so the board shows; the vault owner then chosen.
+      await setup({ unlocked: false });
+      const boards = createSafeBoards({
+        sends: {},
+        messages: {
+          state: (safeIndex, token) => messages.getSafeMessageState(safeIndex, token),
+          sign: (safeIndex, owner, token) => messages.signSafeMessage(safeIndex, owner, token),
+        },
+        walletPrompt: async () => ({}),
+        walletUnlock: async () => ({}),
+        confirmExecutorFee: async () => null,
+      });
+      const context = requestContext({
+        prompt: async () => {
+          world.unlocked = true;
+          mockRecords.another = another;
+          return { approve: true, choices: { action: 'sign', owner: 0 } };
+        },
+      });
+      const answer = await steps({ safeBoards: () => boards }).sign(context, device(SEVEN), PAGE);
+      expect(answer).toEqual({ error: { code: -32603, message: expect.stringMatching(/^Two accounts in your wallet/) } });
+      await arrived();
+      // The board's sweep at its opening alone (the vault locked then).
+      expect(sent('safe.message_sign').map((m) => m.params.owner)).toEqual([undefined]);
+      expect(methods()).not.toContain('safe.message_complete');
+      expect(world.sessions.size).toBe(0);
+    });
   });
 });

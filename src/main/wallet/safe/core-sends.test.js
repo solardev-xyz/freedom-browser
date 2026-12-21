@@ -76,10 +76,17 @@ jest.mock('../../identity-manager', () => ({
 }));
 // The wallet's accounts, as the identity core answers `accounts.resolve`
 // over these records (freedom-browser #1566): the executor that signs, the
-// panel's labels and a board's owners.
+// panel's labels and a board's owners. The vault's key at the executor's
+// index is the one the scripted core signs with (EXECUTOR, below): the
+// vault signer checks its signatures against that address.
 jest.mock('../account-resolve', () => {
   const core = require('../../../../test/helpers/accounts-resolve-core');
-  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+  const { Wallet } = require('ethers');
+  const executor = new Wallet('0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80').address;
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), {
+    unlocked: true,
+    derive: (index, path) => (index === 0 ? executor : core.derivedAddress(index, path)),
+  });
 });
 // The executor's send goes through the real transaction service: its intent
 // journal simulated in a temp dir, and the chain's two calls scripted (the
@@ -516,6 +523,48 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
     expect(fake.sent('approval.discard').map((m) => m.params)).toEqual([{ token }]);
   });
 
+  // Codex's eighth look at #1566: the core proposes by the first record at
+  // each index, signing with the vault owners (unlocked here) and saving
+  // the entry. A second record at a vault owner's index, the right one
+  // first and the Safe's own index unique, is refused before the approval
+  // is asked, and again right before safe.propose: nothing signed or saved.
+  describe("an owner's index two records name (safe-accounts.js)", () => {
+    const another = { index: 0, name: 'Another', address: '0x' + '0e'.repeat(20), type: 'mnemonic' };
+    afterEach(() => {
+      delete mockRecords.another;
+    });
+
+    test('before the approval: nothing asked, minted or proposed', async () => {
+      await setup();
+      mockRecords.another = another;
+      const { approvals, prompts } = panel();
+      await expect(confirm(approvals)).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: expect.stringMatching(/^Two accounts/) });
+      expect(prompts).toHaveLength(0);
+      expect(methods()).toEqual(['safe.prepare']);
+    });
+
+    test("named twice while the approval waited: safe.propose never sent, the token burnt, the record dropped, the reservation given up", async () => {
+      await setup();
+      const dropped = jest.spyOn(coreSends.approvalRecords, 'dropped');
+      const { approvals } = panel([
+        () => {
+          mockRecords.another = another;
+          return { approve: true, choices: {} };
+        },
+      ]);
+      const { token } = await confirm(approvals);
+      await expect(propose(token)).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
+      await arrived();
+      expect(methods()).toEqual(['safe.prepare', 'approval.issue', 'approval.discard']);
+      expect(fake.sent('approval.discard').map((m) => m.params)).toEqual([{ token }]);
+      expect(dropped).toHaveBeenCalledWith(5, SAFE_TX_HASH, 'propose_failed');
+      expect(records.recordFor(5)).toBeNull();
+      expect(coreSends.cachedState(5)).toBeNull();
+      safeApprovals.reserveSend(5).release();
+      dropped.mockRestore();
+    });
+  });
+
   test('nothing mints the legacy form, spends a token or writes the store', async () => {
     await setup();
     const { token } = await confirm(panel().approvals);
@@ -919,8 +968,8 @@ describe('the execution: safe.execute (PR 4b)', () => {
     ]);
     const { askAgain: _askAgain, ...shownVerdict } = VERDICT;
     expect(prompts[0].view).toEqual({
-      // The executor as the identity core names it: its address checksummed.
-      account: { index: 0, name: 'Main Wallet', address: getAddress(OWNERS[0]), type: 'mnemonic' },
+      // The executor as the identity core names it: the vault key's address, which pays.
+      account: { index: 0, name: 'Main Wallet', address: EXECUTOR.address, type: 'mnemonic' },
       chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       tx: { to: SAFE, value: '0', data: '0x' },
       fee: null,

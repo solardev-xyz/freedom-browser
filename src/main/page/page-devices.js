@@ -204,7 +204,16 @@ function createDeviceSigning(deps = {}) {
     });
     try {
       if (!state?.complete) {
-        const board = await safeBoards().runMessageBoard(context, { safeIndex, token: sessionToken });
+        let board;
+        try {
+          board = await safeBoards().runMessageBoard(context, { safeIndex, token: sessionToken });
+        } catch (err) {
+          // The board refused: the Safe or an owner no longer one account
+          // (wallet/safe/safe-accounts.js; Codex's eighth look at #1566), as
+          // the start and the completion refuse. The page's error, in its
+          // words; the session is cancelled below.
+          return failure(err);
+        }
         if (board.error) return { error: board.error };
         if (board.outcome !== 'complete') return error(USER_REJECTED);
       }

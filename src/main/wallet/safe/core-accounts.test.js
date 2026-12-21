@@ -80,10 +80,16 @@ jest.mock('../../identity-manager', () => ({
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 // Which account signs and how the panel names it, as the identity core
-// answers `accounts.resolve` over these records (freedom-browser #1566).
+// answers `accounts.resolve` over these records (freedom-browser #1566). The
+// vault's key at the executor's index is the one the scripted core signs
+// with (`ownerWallet(0)`): the vault signer checks its signatures against it.
 jest.mock('../account-resolve', () => {
   const core = require('../../../../test/helpers/accounts-resolve-core');
-  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+  const { ownerWallet } = require('./__tests__/helpers/test-owners');
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), {
+    unlocked: true,
+    derive: (index, path) => (index === 0 ? ownerWallet(0).address : core.derivedAddress(index, path)),
+  });
 });
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
 jest.mock('../remote/signer', () => ({ createRemoteBackend: () => ({}) }));
@@ -1017,6 +1023,54 @@ describe('activate, on the core', () => {
     expect(core.sent('sign.transaction')).toEqual([]);
     expect(core.sent('approval.discard')).toHaveLength(4);
     expect(mockSignAndRecord).not.toHaveBeenCalled();
+  });
+});
+
+// Codex's eighth look at #1566: the core deploys the first record at the
+// Safe's index, and the panel and the signer resolve only the executor. A
+// second record at the Safe's index (the Safe's first, its executor's
+// index unique) asks, deploys and sends nothing.
+describe("the Safe's index two records name (safe-accounts.js)", () => {
+  const twin = { index: 5, name: 'Other Safe', address: '0x' + '77'.repeat(20), type: 'safe', owners: [0], threshold: 1 };
+  afterEach(() => {
+    delete mockRecords.twin;
+  });
+
+  test.each([
+    ['an activation', {}, () => {}],
+    [
+      "a held activation's speed-up",
+      { speedUp: true },
+      () => journal.push({ key: INTENT_KEY, raw: '0x02', hash: '0x' + 'cd'.repeat(32), intentId: 'intent-held', nonce: 7, context: {} }),
+    ],
+  ])('%s: no deploy, no prompt, no send', async (_label, options, before) => {
+    before();
+    answers['safe.deploy'] = SEND;
+    mockRecords.twin = twin;
+    await expect(service.activateSafe(5, { sender: CHROME, ...options })).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^Two accounts in your wallet have this Safe's number/),
+    });
+    expect(events).toEqual([]);
+    expect(prompts).toEqual([]);
+    expect(core.sent('safe.deploy')).toEqual([]);
+    expect(core.sent('sign.transaction')).toEqual([]);
+    expect(mockSignAndRecord).not.toHaveBeenCalled();
+    expect(mockReplaceWithAndRecord).not.toHaveBeenCalled();
+    expect(mockBroadcast).not.toHaveBeenCalled();
+  });
+
+  test("named twice while the panel's prompt waited: nothing signed or sent, the core's token burnt", async () => {
+    answers['safe.deploy'] = SEND;
+    whilePrompted.run = async () => {
+      mockRecords.twin = twin;
+    };
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
+    await new Promise(setImmediate);
+    expect(events).toEqual(['safe.deploy', 'prompt']);
+    expect(core.sent('sign.transaction')).toEqual([]);
+    expect(mockSignAndRecord).not.toHaveBeenCalled();
+    expect(sent('approval.discard')).toEqual([{ context: SHELL, params: { token: TOKEN } }]);
   });
 });
 

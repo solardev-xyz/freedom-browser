@@ -1650,7 +1650,7 @@ describe('APS-3: the wallet\'s own approvals, through walletPrompt to the docume
   const TO = '0x2222222222222222222222222222222222222222';
   const WALLETS = [
     { index: 0, name: 'Main Wallet', address: ACCOUNT, type: 'mnemonic' },
-    { index: 1, name: 'Ledger', address: TO, type: 'ledger' },
+    { index: 1, name: 'Ledger', address: TO, type: 'ledger', path: "44'/60'/0'/0/0" },
   ];
   const SEND = { chainId: 100, to: TO, value: '1', data: '0x', gasLimit: '21000', gasPrice: '1000000000' };
   const BELOW = { maxCost: '21000000000000', comparable: true, ratio: '1.0', above: false, oneEndpoint: false, basis: 'header', autoApprove: true };

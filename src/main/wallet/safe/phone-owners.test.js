@@ -96,6 +96,7 @@ jest.mock('../rpc-manager', () => ({
 }));
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
 
+const { getIcapAddress } = require('ethers');
 const { SESSION_ID, phoneJob, startSafeCore } = require('../../../../test/helpers/fake-safe-core');
 const { ledgerVectors, ledgerVectorsRequired } = require('../../../../test/helpers/ledger-vectors');
 const { safeMessageDigest, safeMessageTypedData, safeTxTypedData } = require('../ledger/apdu-binding');
@@ -465,6 +466,30 @@ describe("a phone owner's SafeTx", () => {
       { safe: SAFE_INDEX, owner: VAULT_INDEX, safe_tx_hash: SAFE_TX_HASH },
     ]);
     expect(requestsToPanel()).toEqual([]);
+  });
+
+  // Codex's eighth look at #1566: the core takes a phone owner's address
+  // stored without `0x`, or as ICAP, and gives it in its board's state as
+  // stored. Main's own form of it is the checksummed one: the phone is
+  // asked under it, and the core's request binds it.
+  test.each([
+    ['without 0x', PHONE.slice(2)],
+    ['as ICAP', getIcapAddress(PHONE)],
+  ])("a phone owner's address stored %s: the job relayed under its checksummed form, the phone's signature kept", async (_label, stored) => {
+    const saved = mockRecords[PHONE_INDEX];
+    mockRecords[PHONE_INDEX] = { ...saved, address: stored };
+    try {
+      await setup();
+      recordApproval();
+      const signed = coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH });
+      const job = await phoneSigns();
+      expect(job).toMatchObject({ walletIndex: PHONE_INDEX, address: PHONE, params: world.txRequest.params });
+      const state = await signed;
+      expect(state.owners.find((o) => o.index === PHONE_INDEX)).toMatchObject({ address: stored, signed: true });
+      expect(mockChecks).toEqual([[PHONE_INDEX, true]]);
+    } finally {
+      mockRecords[PHONE_INDEX] = saved;
+    }
   });
 
   // The phone-owners plan's P1: each change of the core's request is

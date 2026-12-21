@@ -58,6 +58,14 @@
  *   refuse it). Then the receipt and `safe.deployed`, as above. With no
  *   held deployment there is nothing to speed up.
  *
+ * - **The Safe's own account** (safe-accounts.js; Codex's eighth look at
+ *   #1566): the core deploys the first record at the Safe's index, so an
+ *   activation, its speed-up or a held deployment's resend goes on only
+ *   while that index is one record, a Safe's at the address main's record
+ *   holds, as the core reads it: checked before anything is asked or
+ *   deployed, and again right before the executor signs. Otherwise
+ *   ACCOUNT_UNKNOWN, nothing asked, deployed or sent.
+ *
  * Main never mints `executor-send` here (the plan's point 2): the token is
  * the core's, from `safe.deploy`, used only on the panel's approval. A refusal of the core's keeps its code
  * (wallet/safe/errors.js). The
@@ -66,6 +74,7 @@
 
 const { getWalletRecord, WALLET_TYPES } = require('../../identity-manager');
 const { codedError, SAFE_UNVERIFIED } = require('./errors');
+const safeAccounts = require('./safe-accounts');
 
 /** v1: Safes deploy on Gnosis only (design 0016, Q24). */
 const DEPLOY_CHAIN_ID = 100;
@@ -303,6 +312,11 @@ async function activateSafe(index, options = {}) {
 }
 
 async function activateHeld(index, record, { sender = null, speedUp = false } = {}) {
+  // The Safe's own index one record, a Safe's at its address, as the core
+  // reads it (Codex's eighth look at #1566): before anything is asked or
+  // deployed, and again once the panel's wait is over.
+  const safeHolds = () => safeAccounts.check(index, { address: record.address });
+  await safeHolds();
   const intentKey = deployIntentKey(DEPLOY_CHAIN_ID, record.address);
   const transactions = require('../transaction-service');
   // The deployment to speed up: the one journaled under its key, read
@@ -354,6 +368,13 @@ async function activateHeld(index, record, { sender = null, speedUp = false } = 
       burn(send.token);
       throw err;
     }
+  }
+  // Right before the executor signs, after the panel's wait.
+  try {
+    await safeHolds();
+  } catch (err) {
+    burn(send.token);
+    throw err;
   }
   let sent;
   try {

@@ -73,10 +73,21 @@
  * says so and offers its discard, and its execution ("Send") only once it
  * has its threshold. A Safe whose setup changed outside Freedom
  * (`setupChanged`) offers only the discard.
+ *
+ * Each turn, and right before an owner signs or a send executes, the Safe,
+ * its owners and the executor must each be one account the core reads,
+ * each owner's record holding the address the state names
+ * (wallet/safe/safe-accounts.js). A message's board refuses otherwise
+ * (ACCOUNT_UNKNOWN). A send's offers only the discard, shown as a changed
+ * Safe's board is (Codex's eighth look at #1566): its entry can still be
+ * discarded, and nothing else is signed or executed for it. Accounts the
+ * core can't read now refuse either board.
  */
 
 const { withHashOnlyTarget } = require('../wallet/ledger/hash-only-warning');
 const { memoryExecutionHolds } = require('../wallet/safe/execution-holds');
+const { canonicalAddress } = require('../wallet/account-resolve');
+const { createSafeAccounts, fromState } = require('../wallet/safe/safe-accounts');
 
 const BOARD_KINDS = Object.freeze({
   MESSAGE: 'eth.safe_message',
@@ -259,60 +270,10 @@ function createSafeBoards({
     }
   };
 
-  const refusal = (message) => Object.assign(new Error(message), { code: 'ACCOUNT_UNKNOWN' });
-
-  /**
-   * The wallet's accounts as the core reads them (`accounts.resolve {}`,
-   * freedom-browser #1566), by index: the first record at each, as signing
-   * reads it, and `duplicates`, the indexes more than one record names.
-   * Accounts the core can't read now refuse: nothing is shown, signed or
-   * executed on a guess.
-   */
-  async function walletsByIndex() {
-    let accounts;
-    try {
-      ({ accounts } = await resolveAccounts());
-    } catch (err) {
-      if (err?.code && /^(ACCOUNTS_|ACCOUNT_)/.test(err.code)) {
-        throw refusal("Freedom couldn't read the wallet's accounts right now, so nothing was shown or signed. Try again.");
-      }
-      throw err;
-    }
-    const byIndex = new Map();
-    byIndex.duplicates = new Set();
-    for (const account of Array.isArray(accounts) ? accounts : []) {
-      if (!Number.isSafeInteger(account?.index)) continue;
-      if (account.duplicate === true) byIndex.duplicates.add(account.index);
-      if (!byIndex.has(account.index)) byIndex.set(account.index, account);
-    }
-    return byIndex;
-  }
-
-  /**
-   * Refused when the Safe, an owner or the executor isn't one account the
-   * core can name (Codex's fifth and sixth looks at #1566; design 0013,
-   * `accounts.resolve`: main checks a Safe's owners against
-   * `recorded_address` and `duplicate`): an index more than one record
-   * names, or an owner whose record no longer holds the address the Safe
-   * knows it by. Nothing is shown, signed or executed. `wallets`: a reading
-   * already made, else one made now.
-   */
-  async function refuseUnknownAccounts(safeIndex, state, wallets = null) {
-    const byIndex = wallets ?? (await walletsByIndex());
-    const owners = Array.isArray(state?.owners) ? state.owners : [];
-    const named = [safeIndex, state?.executorIndex, ...owners.map((owner) => owner?.index)];
-    if (named.some((index) => Number.isSafeInteger(index) && byIndex.duplicates.has(index))) {
-      throw refusal("Two accounts in your wallet have the same number, so Freedom can't show this transaction.");
-    }
-    for (const owner of owners) {
-      if (!Number.isSafeInteger(owner?.index) || typeof owner.address !== 'string') continue;
-      const recorded = byIndex.get(owner.index)?.recorded_address;
-      if (typeof recorded !== 'string' || recorded.toLowerCase() !== owner.address.toLowerCase()) {
-        throw refusal("An owner of this Safe isn't the account in your wallet at its number any more, so Freedom can't show this transaction.");
-      }
-    }
-    return byIndex;
-  }
+  // The Safe, its owners and the executor, each one account as the core
+  // reads them (wallet/safe/safe-accounts.js; Codex's fifth, sixth and
+  // eighth looks at #1566).
+  const safeAccounts = createSafeAccounts({ resolveAll: resolveAccounts });
 
   const nameOf = (wallets, index) => {
     const name = wallets.get(index)?.name;
@@ -356,17 +317,24 @@ function createSafeBoards({
     return { to: typeof source?.to === 'string' ? source.to : '', value: decimal(source?.value), data };
   }
 
-  /** Main's view of a board: no token, nothing the chrome said. */
-  async function viewOf(board, safeIndex, state, { step, notes, error }) {
-    const wallets = await refuseUnknownAccounts(safeIndex, state);
+  /**
+   * Main's view of a board: no token, nothing the chrome said. Each account
+   * as the core's reading `wallets` names it: its name, and its recorded
+   * address, checksummed (a state gives an owner's address as its record
+   * stores it). A refused board's (`wallets` null: its accounts aren't each
+   * one account, so it offers only the discard) names none of them, and
+   * shows each owner by the address its Safe knows it by.
+   */
+  function viewOf(board, safeIndex, state, { step, notes, error, wallets }) {
+    const account = (index) => (wallets ? accountOf(wallets, index) : { index, name: '', address: null });
     const view = {
-      safe: accountOf(wallets, safeIndex),
+      safe: account(safeIndex),
       threshold: state.threshold,
       collected: state.collected,
       owners: (Array.isArray(state.owners) ? state.owners : []).map((owner) => ({
         index: owner.index,
-        name: nameOf(wallets, owner.index),
-        address: addressOf(owner.address),
+        name: wallets ? nameOf(wallets, owner.index) : '',
+        address: wallets ? addressOf(wallets.get(owner.index)?.recorded_address) : canonicalAddress(owner.address),
         type: typeof owner.type === 'string' ? owner.type : 'mnemonic',
         signed: owner.signed === true,
       })),
@@ -389,7 +357,7 @@ function createSafeBoards({
     view.chain = chainOf(state.chainId);
     view.tx = tx;
     view.transfer = transfer;
-    view.executor = Number.isSafeInteger(state.executorIndex) ? accountOf(wallets, state.executorIndex) : null;
+    view.executor = wallets && Number.isSafeInteger(state.executorIndex) ? accountOf(wallets, state.executorIndex) : null;
     // A changed Safe's board names what changed, as the core said.
     if (step === STEPS.CHANGED) view.changed = setupChangedOf(state) ?? [];
     return view;
@@ -507,12 +475,37 @@ function createSafeBoards({
       }
     };
 
-    // `handle`: the board prompt's the decision was made on (`ask` names it).
-    async function signOwner(owner, handle) {
+    /**
+     * The wallet's accounts for `state`, as the core reads them now: the
+     * reading, by index, once the Safe, its owners (each at the address the
+     * state names) and the executor are each one account (safe-accounts.js).
+     * Otherwise a send's board gets null, and offers only its discard, so an
+     * entry already pending can still be discarded (Codex's eighth look at
+     * #1566); a message's board, and accounts the core can't read now,
+     * refuse (ACCOUNT_UNKNOWN). Nothing is signed or executed on either.
+     */
+    const accountsFor = async (state) => {
+      try {
+        return await safeAccounts.check(safeIndex, fromState(state));
+      } catch (err) {
+        if (board !== 'message' && err?.code === 'ACCOUNT_UNKNOWN' && err.reason !== 'unreadable') return null;
+        throw err;
+      }
+    };
+
+    // `handle`: the board prompt's the decision was made on (`ask` names it);
+    // `shown`, the state the board showed it on.
+    async function signOwner(owner, handle, shown) {
       notes.delete(owner);
       let confirmation = null;
       let confirmed = false;
       for (let attempt = 0; ; attempt += 1) {
+        // After the wait it follows (the board's decision, an unlock, the
+        // SafeTx confirmed again), right before the owner signs: the Safe
+        // and its owners still each one account, as the core reads them now
+        // (Codex's eighth look at #1566). A send's that aren't shows its
+        // board again, offering only the discard; a message's refuses.
+        if ((await accountsFor(shown)) === null || ended()) return;
         try {
           // A Ledger owner's hash-only warning shows in this board's
           // waiting state: for that very approval (the prompt's handle) and
@@ -559,8 +552,10 @@ function createSafeBoards({
     // A send's execution: its outcome, or null to show the board again.
     async function execute() {
       releasePrevious();
-      // Its executor and owners still each one account's, as the core reads them.
-      await refuseUnknownAccounts(safeIndex, (await readState()) ?? null);
+      // Its executor and owners still each one account, as the core reads
+      // them: otherwise the board shows again, offering only its discard.
+      const current = await readState();
+      if (current && (await accountsFor(current)) === null) return null;
       // The board's SafeTx, named in the same run as its execution.
       const end = ended();
       if (end) return end;
@@ -621,11 +616,12 @@ function createSafeBoards({
 
     try {
       let state = await readState();
-      // Before anything signs or executes on its own.
-      if (state) await refuseUnknownAccounts(safeIndex, state);
+      // Before anything signs or executes on its own: a send whose accounts
+      // aren't each one sweeps nothing.
+      const opened = state ? await accountsFor(state) : null;
       // The sweep when a board opens: the free vault signatures.
       if (
-        state &&
+        opened &&
         state.status !== 'superseded' &&
         !olderOf(state) &&
         !changedOf(state) &&
@@ -643,8 +639,11 @@ function createSafeBoards({
         if (signal?.aborted === true) return { outcome: 'closed', reason: 'closed' };
         state = await readState();
         if (!state) return { outcome: 'gone' };
+        const wallets = await accountsFor(state);
         const superseded = board !== 'message' && state.status === 'superseded';
-        const changed = !superseded && changedOf(state);
+        // A send whose accounts aren't each one offers only its discard, as
+        // a changed Safe's does.
+        const changed = !superseded && (wallets === null || changedOf(state));
         // An older entry executes only once its "Send" is chosen.
         const older = olderOf(state) && !sending;
         if (!superseded && !changed && !older && !confirming && !error && state.collected >= state.threshold) {
@@ -705,7 +704,7 @@ function createSafeBoards({
                 : olderOf(state)
                   ? STEPS.OLDER
                   : STEPS.COLLECT;
-        const view = await viewOf(board, safeIndex, state, { step, notes, error });
+        const view = viewOf(board, safeIndex, state, { step, notes, error, wallets });
         const stale = ended();
         if (stale) return stale;
         let releaseThis;
@@ -761,7 +760,7 @@ function createSafeBoards({
           sending = true;
           continue;
         }
-        if (choice.action === 'sign') await signOwner(choice.owner, decision.handle);
+        if (choice.action === 'sign') await signOwner(choice.owner, decision.handle, state);
       }
     } finally {
       releasePrevious();
