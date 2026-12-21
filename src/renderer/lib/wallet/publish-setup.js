@@ -256,7 +256,7 @@ export function initPublishSetup() {
     // Beside a check first, the second button tries again (as drawn); after
     // an open payment stopped it, with the user's word that they checked.
     const op = setupState?.operation;
-    if (op?.blocked === true) retryOperation({ acknowledged: blockedIds });
+    if (reviewing) retryOperation({ acknowledged: blockedIds });
     else if (checkFirst(op)) retryOperation();
     else cancelOperation();
   });
@@ -330,10 +330,14 @@ let failedPrimary = null;
 // The open payments a blocked result listed, as drawn: its "I checked,
 // continue anyway" acknowledges these ids.
 let blockedIds = [];
-// Payments a refused retry named (main's arm answer `open`), for the
-// operation on screen: listed beside the result's own, and acknowledged
-// with them on the next click.
-let refusedOpen = { opId: null, list: [] };
+// Payments a refused retry named (main's arm answer `open`), by id, for the
+// operation on screen: the result enters review with them, listed beside
+// its own (each as main's payments show it now, so one confirmed or past
+// its day since leaves), and acknowledged with them on the next click.
+let refusedOpen = { opId: null, ids: [] };
+// Whether the result on screen is in review (open payments listed, "I
+// checked, continue anyway"), as drawn: the click does what was drawn.
+let reviewing = false;
 
 // A failure to check before trying again: its own outcome is unknown, or an
 // open payment the user didn't say they checked stopped it (#1571).
@@ -473,13 +477,21 @@ function render() {
   show(executingCancelBtn, view === 'executing' && op?.phase === 'approving');
   if (view === 'done' && doneText) doneText.textContent = describeDone(op);
   if (view === 'failed') {
-    const uncertain = checkFirst(op);
-    const message = op.error || 'The purchase failed.';
-    // Stopped by open payments: each listed, and "I checked, continue
-    // anyway" acknowledges exactly these (main lets no other by).
-    const extra = refusedOpen.opId === op.id ? refusedOpen.list : [];
-    const blockedBy = op.blocked === true ? mergePayments(Array.isArray(op.open) ? op.open : [], extra) : [];
+    // In review: stopped by open payments (main's live list), or a Try Again
+    // main refused on some (those of them still open now). Each listed, and
+    // "I checked, continue anyway" acknowledges exactly the ids drawn.
+    const refused = refusedOpen.opId === op.id ? refusedNow(state) : [];
+    if (refusedOpen.opId === op.id && refusedOpen.ids.length > 0 && refused.length === 0) {
+      // Each one it was refused on is confirmed now, or past its day: so is the refusal.
+      refusedOpen = { opId: null, ids: [] };
+      startError = null;
+      show(errorNote, false);
+    }
+    const blockedBy = mergePayments(op.blocked === true && Array.isArray(op.open) ? op.open : [], refused);
+    reviewing = blockedBy.length > 0;
     blockedIds = blockedBy.map((payment) => payment.id);
+    const uncertain = checkFirst(op) || reviewing;
+    const message = op.error || 'The purchase failed.';
     const listed = describeOpenPayments(blockedBy);
     show(failedUncertain, uncertain);
     show(failedText, !uncertain);
@@ -497,7 +509,7 @@ function render() {
             : 'Check Storage';
     }
     if (failedCancelBtn) {
-      failedCancelBtn.textContent = op.blocked === true ? 'I checked, continue anyway' : uncertain ? 'Try Again' : 'Cancel';
+      failedCancelBtn.textContent = reviewing ? 'I checked, continue anyway' : uncertain ? 'Try Again' : 'Cancel';
     }
   }
 }
@@ -807,7 +819,10 @@ async function armOperation(request) {
     // acknowledges.
     startError = result.error || 'Could not start the purchase.';
     const shown = visibleOperation(setupState);
-    refusedOpen = result.blocked === true && Array.isArray(result.open) && shown ? { opId: shown.id, list: result.open } : { opId: null, list: [] };
+    refusedOpen =
+      result.blocked === true && Array.isArray(result.open) && shown
+        ? { opId: shown.id, ids: result.open.map((payment) => payment.id).filter((id) => typeof id === 'string') }
+        : { opId: null, ids: [] };
     render();
     return;
   }
@@ -830,6 +845,12 @@ async function dismissOperation() {
   dismissedOpId = id;
   const result = await window.publishSetup?.dismiss(id);
   if (result?.state) setupState = result.state;
+}
+
+/** The payments a refused Try Again named that main still lists as open. */
+function refusedNow(state) {
+  const ids = new Set(refusedOpen.ids);
+  return (Array.isArray(state?.payments?.open) ? state.payments.open : []).filter((payment) => ids.has(payment.id));
 }
 
 /** Payments by id, each once, oldest first. */

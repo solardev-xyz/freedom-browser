@@ -140,6 +140,14 @@ describe('swarm-readiness view helpers', () => {
       "Your node sent the top-up of 0.1 xBZZ, but Freedom hasn't confirmed it on Gnosis Chain yet. Check Deposit lists it while it waits for confirmation."
     );
     expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, pending: true } })).not.toMatch(/Added/);
+    // A 2xx with no transfer of its own, for a chosen amount or the target (round 11): never "Added".
+    for (const request of [{ kind: 'deposit', amountPlur: '1000000000000000' }, { kind: 'deposit' }]) {
+      const copy = mod.describeDone({ request, result: { deposit: true, nothingSent: true } });
+      expect(copy).toBe(
+        'Your node needed no transfer for this request: the chequebook deposit already had what it asked for. Any swap it made first is listed on Check Deposit until Freedom confirms it.'
+      );
+      expect(copy).not.toMatch(/Added|topped up/);
+    }
     expect(mod.describeDone({ request: { kind: 'deposit' }, result: { alreadyFull: true } })).toBe(
       'The chequebook deposit is already full.'
     );

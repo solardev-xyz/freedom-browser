@@ -128,7 +128,9 @@ async function load({ state, openSendResult = { opened: true } }) {
   mod.initPublishSetup();
   const visible = (id) => !elements[id].classList.contains('hidden');
   const emit = (type, detail) => (windowListeners[type] || []).forEach((fn) => fn({ detail }));
-  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, visible, emit };
+  // Main pushes a new state, as its onState subscription delivers it.
+  const emitState = (next) => window.publishSetup.onState.mock.calls[0][0](next);
+  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, visible, emit, emitState };
 }
 
 afterEach(() => {
@@ -330,7 +332,9 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
 
   test('a retry refused on payments the screen did not list: they join the list, and the next click acknowledges all of them (round 10)', async () => {
     const OTHER = { ...STOPPING, id: `deposit|run:1|#2|0x${'8'.repeat(64)}`, hash: `0x${'8'.repeat(64)}`, at: STOPPING.at + 1 };
-    const ctx = await load({ state: failedTopUp({ id: 13, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] }) });
+    const state = failedTopUp({ id: 13, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] });
+    state.payments = { open: [STOPPING, OTHER], notes: [], landed: null };
+    const ctx = await load({ state });
     window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [OTHER] });
     await ctx.mod.openPublishSetup();
     ctx.elements['publish-failed-cancel'].dispatch('click');
@@ -342,6 +346,61 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
     expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id, OTHER.id] });
+  });
+
+  test.each([
+    ['the panel approves', { phase: 'done', result: { deposit: true, pending: true } }],
+    ['the panel rejects', null],
+  ])('an uncertain result, then Try Again refused: it enters review with the list, and "I checked" acknowledges what is drawn; %s (round 11)', async (_label, after) => {
+    const state = failedTopUp({ id: 21, uncertain: true, error: "Freedom couldn't tell whether the top-up went through." });
+    state.payments = { open: [STOPPING], notes: [], landed: null };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Try Again');
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
+    // In review now, though the result wasn't blocked: the list, and the button that acknowledges it.
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toContain('0x77777777…7777');
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: true });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id] });
+    // Main then asks the panel; its answer is the next state.
+    const next = { ...state, operation: after ? { ...state.operation, id: 22, ...after, error: null, uncertain: false } : null };
+    ctx.emitState(next);
+    expect(window.publishSetup.arm).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([
+    ['confirmed', { open: [], notes: [], landed: null }],
+    ['past its day', { open: [], notes: [STOPPING], landed: null }],
+  ])('a payment the refusal named that is %s before the click: the review ends, and Try Again goes plain (round 11)', async (_label, payments) => {
+    const state = failedTopUp({ id: 23, uncertain: true, error: "Freedom couldn't tell whether the top-up went through." });
+    state.payments = { open: [STOPPING], notes: [], landed: null };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
+    ctx.emitState({ ...state, payments });
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Try Again');
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: true });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
+  });
+
+  test('a request the node answered with no transfer says so on the done view, never "Added" (round 11)', async () => {
+    const ctx = await load({ state: failedTopUp({ id: 24, phase: 'done', error: null, result: { deposit: true, nothingSent: true } }) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.visible('publish-setup-done')).toBe(true);
+    expect(ctx.elements['publish-done-text'].textContent).toMatch(/^Your node needed no transfer for this request/);
+    expect(ctx.elements['publish-done-text'].textContent).not.toMatch(/Added/);
   });
 
   test('Check Deposit there opens the deposit, which lists the open payments, and arms nothing', async () => {

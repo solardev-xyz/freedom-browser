@@ -155,6 +155,11 @@ export function describeDone(operation) {
   const kind = operation?.request?.kind;
   if (kind === 'deposit') {
     if (operation?.result?.alreadyFull) return 'The chequebook deposit is already full.';
+    // The node answered without a transfer of its own (#1571): nothing was
+    // added by this request, whatever amount it asked for.
+    if (operation?.result?.nothingSent) {
+      return 'Your node needed no transfer for this request: the chequebook deposit already had what it asked for. Any swap it made first is listed on Check Deposit until Freedom confirms it.';
+    }
     const amount = operation?.request?.amountPlur ? formatXbzz(operation.request.amountPlur) : null;
     // The node says it sent it, but no verified receipt says so yet (#1571):
     // never "added" before that proof.

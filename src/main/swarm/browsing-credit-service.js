@@ -304,7 +304,7 @@ function createBrowsingCreditService({
     require('../approvals/wallet-approvals')
       .getWalletApprovals()
       // The node wallet's open payments: the setup service knows the wallet.
-      .confirmCredit({ ...request, action: 'pay-peers', open: require('./publish-setup-service').openPaymentsForPanel(request.wallet ?? null) }),
+      .confirmCredit({ ...request, action: 'pay-peers', ...require('./publish-setup-service').openPaymentsForCredit(request.wallet ?? null) }),
   // The weekly cap on the node's own chequebook refills (refill-cap.js), or null.
   readRefillCap = () => require('./refill-cap').readRefillCap(),
 }) {

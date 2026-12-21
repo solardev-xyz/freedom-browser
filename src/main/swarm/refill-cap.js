@@ -46,7 +46,7 @@ async function setRefillCap(
     confirm = (request) =>
       require('../approvals/wallet-approvals')
         .getWalletApprovals()
-        .confirmCredit({ ...request, open: require('./publish-setup-service').openPaymentsForPanel(request.wallet ?? null) }),
+        .confirmCredit({ ...request, ...require('./publish-setup-service').openPaymentsForCredit(request.wallet ?? null) }),
     nodeWallet = () => null,
   } = {}
 ) {

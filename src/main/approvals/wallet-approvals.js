@@ -937,7 +937,7 @@ function createWalletApprovals({
    * (`pay-peers`, browsing-credit-service.js). `wallet` is the node wallet,
    * or null when main doesn't know it yet.
    */
-  async function confirmCredit({ sender, windowId: inWindow, action, capPlur = null, windowSeconds = null, wallet = null, open = null }) {
+  async function confirmCredit({ sender, windowId: inWindow, action, capPlur = null, windowSeconds = null, wallet = null, open = null, openOmitted = 0 }) {
     if (action !== 'refill-cap' && action !== 'pay-peers') throw new Error(`wallet-approvals: not a credit action: ${action}`);
     const cap = action === 'refill-cap' ? decimal(capPlur) : null;
     if (action === 'refill-cap' && (cap === null || cap === '0' || !Number.isSafeInteger(windowSeconds) || windowSeconds <= 0)) {
@@ -949,6 +949,8 @@ function createWalletApprovals({
     // The node's payments that may still land, listed beside it (#1571).
     const openList = openOf(open);
     if (openList === undefined) throw new Error('wallet-approvals: open payments are malformed');
+    // Older open payments past what the card lists: it says how many.
+    if (!Number.isSafeInteger(openOmitted) || openOmitted < 0) throw new Error('wallet-approvals: open payments are malformed');
     let windowId = Number.isInteger(inWindow) ? inWindow : null;
     if (windowId === null) {
       try {
@@ -960,7 +962,7 @@ function createWalletApprovals({
     if (!Number.isInteger(windowId)) return NO_WINDOW;
     const decision = await walletPrompt(windowId, {
       kind: CREDIT_PROMPT_KIND,
-      view: { action, capPlur: cap, windowSeconds: action === 'refill-cap' ? windowSeconds : null, wallet, open: openList },
+      view: { action, capPlur: cap, windowSeconds: action === 'refill-cap' ? windowSeconds : null, wallet, open: openList, ...(openOmitted > 0 ? { openOmitted } : {}) },
       choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
     });
     if (decision?.error) return LIMITED;

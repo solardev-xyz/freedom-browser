@@ -1175,6 +1175,11 @@ describe('the wallet\'s own kinds', () => {
     expect(checkMessage(message('wallet.swarm_credit', credit)).valid).toBe(true);
     // With its hash, as on the storage card.
     expect(render('wallet.swarm_credit', credit).body.textContent).toContain('A top-up of 0.1 xBZZ sent at 14:05 (0x11111111…1111)');
+    // Past the list's bound, the older ones left out are counted, never hidden (round 11).
+    const omitted = { ...credit, openOmitted: 6 };
+    expect(checkMessage(message('wallet.swarm_credit', omitted)).valid).toBe(true);
+    expect(render('wallet.swarm_credit', omitted).body.textContent).toContain('6 older payments are waiting for confirmation too, not listed here: Check Deposit lists them all.');
+    expect(checkMessage(message('wallet.swarm_credit', { ...credit, openOmitted: 0 })).valid).toBe(false);
 
     // Off its schema: another action, a batch that isn't one, a field it doesn't have.
     for (const off of [

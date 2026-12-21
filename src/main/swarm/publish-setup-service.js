@@ -183,6 +183,8 @@ const SWAP_MAY_HAVE_GONE_MESSAGE =
   'Your node may have swapped xDAI for xBZZ before that: check the node wallet, which lists the swap until Freedom confirms it, before you try again.';
 const PAYMENT_UNRECORDED_MESSAGE =
   "Freedom couldn't save a record of this payment in your profile, so it didn't send it.";
+const BLOCK_CLEARED_MESSAGE =
+  "The payments that stopped this are confirmed now, or past their day, so you can try again.";
 const TOO_MANY_OPEN_MESSAGE =
   'More than 1024 payments from your node are waiting for confirmation. Wait until some are confirmed, or until they turn into notes after a day, before you pay again.';
 const OPEN_PAYMENTS_MESSAGE =
@@ -489,6 +491,11 @@ function droppedBeforePaymentMessage(label) {
 // counts it.
 function droppedAfterSwapMessage(label) {
   return `${label} failed: the connection to Gnosis Chain dropped after your Swarm node swapped any xDAI it needed for xBZZ. That xBZZ is in your node wallet, and trying again only swaps what is still missing.`;
+}
+
+// The swap helper's one-time setup failed ("prepare swap"): no swap was made.
+function helperSetupMessage(label) {
+  return `${label} failed while your Swarm node was setting up its one-time swap helper. No xDAI was swapped and nothing was paid for; only that setup's network fee may have gone out. Try again in a few minutes.`;
 }
 
 // The swap failed on an external node in a way that doesn't say whether it
@@ -867,11 +874,6 @@ function parseCustomBuy(request) {
   };
 }
 
-/**
- * Top-ups the node sent, as the `antPendingTopUps` setting (payment-book.js):
- * in settings.json, which moves with the profile, so a restart of Freedom
- * still lists one that may still land, and looks up its receipt.
- */
 // A settings save for payment records: true only if it is on disk for good
 // (settings-store.js saveSettingsDurable). A write whose flush failed is no
 // record a payment can go out on. A test's plain `saveSettings` (true or
@@ -1064,6 +1066,10 @@ function createPublishSetupService({
   }
 
   function publicOperation(op) {
+    // Stopped by open payments: what still stops it, live. Once none does
+    // (each settled, or past its day), it is no longer blocked, and says so.
+    const stopping = op.blockedBy ? blockedList(op) : null;
+    const cleared = stopping !== null && stopping.length === 0;
     return {
       id: op.id,
       kind: op.kind,
@@ -1074,16 +1080,16 @@ function createPublishSetupService({
       check: op.check ?? null,
       quote: op.quote,
       notice: op.notice,
-      error: op.error,
+      error: cleared ? BLOCK_CLEARED_MESSAGE : op.error,
       uncertain: op.uncertain,
       result: op.result,
       fundingTx: op.fundingTx ? { ...op.fundingTx } : null,
       // Stopped by an open payment the user didn't say they checked
       // (OPEN_PAYMENTS_MESSAGE, SWAP_PENDING_MESSAGE): the screen offers to
       // check, then to go on anyway.
-      blocked: op.blocked === true,
-      // The open payments that stopped it, for the Setup screen to list.
-      open: op.blockedBy ? blockedList(op) : null,
+      blocked: op.blocked === true && !cleared,
+      // The open payments that stop it now, for the Setup screen to list.
+      open: stopping,
     };
   }
 
@@ -1135,13 +1141,21 @@ function createPublishSetupService({
       });
       if (!kept) {
         log.warn(`[PublishSetup] couldn't record a ${transfer ? 'transfer' : 'swap'} before it was sent: refused`);
+        // The list written back without it may not have been kept either
+        // (a rename that couldn't flush, then a failed rewrite): its retry
+        // starts now, whatever else is quiet.
+        armPaymentTimer();
         return false;
       }
       if (transfer) noteTransfer(event.opId, event.admission ?? event.hash, 'out');
     } else if (event.type === 'sent' || event.type === 'uncertain') {
       book.markSent(event.opId, event.admission ?? null, event.hash, { uncertain: event.type === 'uncertain' });
     } else if (event.type === 'released') {
-      if (book.giveBack(event.opId, event.admission ?? null, event.hash) && transfer) dropTransfer(event.opId, event.admission ?? event.hash);
+      if (book.giveBack(event.opId, event.admission ?? null, event.hash) && transfer) {
+        dropTransfer(event.opId, event.admission ?? event.hash);
+        // The last of its transfers may decide its result now.
+        operationReleased(event.opId);
+      }
     } else {
       return undefined;
     }
@@ -1411,8 +1425,8 @@ function createPublishSetupService({
       if (!saveTimer) {
         saveTimer = setTimeout(() => {
           saveTimer = null;
-          // The same path a restart's dispose takes: what is unsaved, saved.
-          const kept = deposits.retrySave() && swaps.retrySave();
+          // The same path dispose and the final flush take.
+          const kept = saveUnsaved();
           saveRetryAt = kept ? null : now() + SAVE_RETRY_MS;
           armPaymentTimer();
         }, Math.max(0, saveRetryAt - now()));
@@ -1480,6 +1494,31 @@ function createPublishSetupService({
     if (ended?.kind === 'deposit' && waiting(ended)) correctOutcome(opId, changes);
   }
 
+  // A transfer of top-up `opId` handed back unsent: if every other one was
+  // verified reverted, it added nothing; if none is left at all, nothing of
+  // it went out. A result waiting for proof, on screen or recorded (after
+  // its dismissal too), says so. One still writing is decided when its
+  // answer comes.
+  function operationReleased(opId) {
+    if (attemptReverted({ id: opId })) {
+      operationReverted(opId);
+      return;
+    }
+    if (transfersOf({ id: opId }).length > 0) return;
+    const waiting = (ended) => ended.phase === 'done' && ended.result?.pending === true;
+    const changes = { result: { deposit: true, nothingSent: true } };
+    const op = operation && operation.id === opId && operation.kind === 'deposit' ? operation : null;
+    if (op) {
+      if (waiting(op)) {
+        Object.assign(op, changes);
+        recordOutcome(op);
+      }
+      return;
+    }
+    const ended = outcomes.get(opId);
+    if (ended?.kind === 'deposit' && waiting(ended)) correctOutcome(opId, changes);
+  }
+
   // A recorded outcome corrected, and every end listener told.
   function correctOutcome(opId, changes) {
     const ended = outcomes.get(opId);
@@ -1524,14 +1563,20 @@ function createPublishSetupService({
   // every wallet's while none was), as an approval card lists them
   // (wallet-approvals.js), or null for none.
   function openPaymentsForPanel(wallet = null) {
+    return openPaymentsForCredit(wallet).open;
+  }
+
+  // The same for the credit cards, which ask without an acknowledgement:
+  // the newest MAX_ACKNOWLEDGED, and how many older ones don't fit
+  // (`openOmitted`), which the card says.
+  function openPaymentsForCredit(wallet = null) {
     wallet = wallet ?? paymentsWhere().wallet;
-    const list = [
+    const all = [
       ...deposits.blocking({ wallet }).map((record) => approvalEntry('deposit', record)),
       ...swaps.blocking({ wallet }).map((record) => approvalEntry('swap', record)),
-    ]
-      .sort((a, b) => a.at - b.at)
-      .slice(0, MAX_ACKNOWLEDGED);
-    return list.length ? list : null;
+    ].sort((a, b) => a.at - b.at);
+    const list = all.slice(-MAX_ACKNOWLEDGED);
+    return { open: list.length ? list : null, openOmitted: all.length - list.length };
   }
 
   /** Dismiss a payment note (an open payment past its day). */
@@ -2197,6 +2242,11 @@ function createPublishSetupService({
     const ended = { ...publicOperation(op), phase };
     outcomes.set(op.id, ended);
     while (outcomes.size > 16) outcomes.delete(outcomes.keys().next().value);
+    // A top-up's transfer evidence lives as long as something can still be
+    // corrected by it: the operation on screen, or a kept outcome.
+    for (const opId of opTransfers.keys()) {
+      if (opId !== operation?.id && !outcomes.has(opId)) opTransfers.delete(opId);
+    }
     for (const listener of endListeners) {
       try {
         listener({ ...ended });
@@ -2975,6 +3025,13 @@ function createPublishSetupService({
     // before the first is checked (Ant prices from the mined balance, so one
     // still pending would be paid again; its xBZZ would stay in the wallet).
     // No transfer came after it, so no top-up is pending.
+    // The swap helper's one-time deployment, not the swap: no exchange was
+    // made, only the setup's network fee may have gone out.
+    if ((chainFailure === 'swap' || chainFailure === 'swap-unclear') && failedAt === 'prepare swap') {
+      log.warn(`[PublishSetup] ${label}: the swap helper's setup failed: ${res.message}`);
+      failOperation(current, helperSetupMessage(label));
+      return;
+    }
     if (chainFailure === 'swap' || chainFailure === 'swap-unclear') {
       // What to check is the node wallet's balances (the Nodes card), not
       // the storage or the deposit. The swap's record (the bridge's, or an
@@ -3127,15 +3184,43 @@ function createPublishSetupService({
   // Both payment lists, written together when their store can (the
   // settings file holds both); true if kept for good.
   function savePaymentLists() {
-    const topUps = deposits.entries();
-    const swapEntries = swaps.entries();
-    const kept =
-      typeof pendingStore.savePair === 'function'
-        ? pendingStore.savePair(topUps, swapEntries) === true
-        : pendingStore.save(topUps) !== false && pendingSwapStore.save(swapEntries) !== false;
+    let kept;
+    try {
+      const topUps = deposits.entries();
+      const swapEntries = swaps.entries();
+      kept =
+        typeof pendingStore.savePair === 'function'
+          ? pendingStore.savePair(topUps, swapEntries) === true
+          : pendingStore.save(topUps) !== false && pendingSwapStore.save(swapEntries) !== false;
+    } catch (err) {
+      // A store that throws is a write that failed, never a stuck operation.
+      log.warn(`[PublishSetup] couldn't save the payment lists: ${err?.message || err}`);
+      kept = false;
+    }
     deposits.saved(kept);
     swaps.saved(kept);
+    // A paired write that failed is retried as one (saveUnsaved).
+    pairUnsaved = !kept;
     return kept;
+  }
+
+  // What is unsaved, saved: both lists in one update if a paired write is
+  // what failed, else each book that has changes, both tried whatever the
+  // first answers. True if nothing is left unsaved.
+  let pairUnsaved = false;
+  function saveUnsaved() {
+    if (pairUnsaved) return savePaymentLists();
+    const keptDeposits = deposits.retrySave();
+    const keptSwaps = swaps.retrySave();
+    return keptDeposits && keptSwaps;
+  }
+
+  /**
+   * After the node and its bridge have wound down at quit: a give-back
+   * heard during the wind-down whose save failed gets a last write.
+   */
+  function flushPayments() {
+    return saveUnsaved();
   }
 
   // What the answer proves was never sent goes: `unsent` says which.
@@ -3649,8 +3734,7 @@ function createPublishSetupService({
     // Still subscribed: a give-back the bridge says during the node's
     // wind-down reaches its record (handleSwapEvent), while no new payment
     // is this service's. Unsaved changes are written now.
-    deposits.retrySave();
-    swaps.retrySave();
+    saveUnsaved();
     clearTimeout(saveTimer);
     saveTimer = null;
     clearTimeout(pruneTimer);
@@ -3679,6 +3763,8 @@ function createPublishSetupService({
     outcomeOf,
     dismissPaymentNote,
     openPaymentsForPanel,
+    openPaymentsForCredit,
+    flushPayments,
     onOperationEnd,
     ensureFresh,
     refresh,
@@ -3765,9 +3851,27 @@ function disposePublishSetupService() {
   service?.dispose();
 }
 
+/** At quit, once the node and its bridge are down: unsaved payment records written. */
+function flushPublishSetupPayments() {
+  try {
+    return service?.flushPayments() ?? true;
+  } catch {
+    return false;
+  }
+}
+
 /** The swarm provider's pre-flight: `{ ok, reason, message }`. */
 function getPublishReadiness() {
   return getPublishSetupService().getPublishReadiness();
+}
+
+/** For a credit card: `{ open, openOmitted }` (see the service's openPaymentsForCredit). */
+function openPaymentsForCredit(wallet = null) {
+  try {
+    return getPublishSetupService().openPaymentsForCredit(wallet);
+  } catch {
+    return { open: null, openOmitted: 0 };
+  }
 }
 
 /** The node wallet's payments that may still land, for an approval card, or null. */
@@ -3849,7 +3953,9 @@ module.exports = {
   classifyChainFailure,
   getPublishSetupService,
   disposePublishSetupService,
+  flushPublishSetupPayments,
   openPaymentsForPanel,
+  openPaymentsForCredit,
   supportsCappedSpends,
   getPublishReadiness,
   registerPublishSetupIpc,

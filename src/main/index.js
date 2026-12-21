@@ -1480,6 +1480,14 @@ app.on('before-quit', async (event) => {
     // A manager that rejects must not strand the app in a half-quit state.
     log.error('[App] Wind-down failed:', err);
   } finally {
+    // The node and its chain bridge are down: a payment record changed
+    // during the wind-down (a give-back) that couldn't be saved then gets
+    // one last write.
+    try {
+      require('./swarm/publish-setup-service').flushPublishSetupPayments();
+    } catch (err) {
+      log.warn('[App] Could not save the Swarm payment records:', err?.message || err);
+    }
     // The log file is written asynchronously (#511): write everything still
     // pending, in order, and make the quit handlers' lines land at once.
     await drainLogFile(log.transports.file);

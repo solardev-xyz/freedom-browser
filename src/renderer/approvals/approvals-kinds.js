@@ -1578,7 +1578,9 @@
       windowSeconds: nullable(integer({ min: 1 })),
       wallet: nullable(text(42, { pattern: ADDRESS })),
       open: OPEN_PAYMENTS,
-    }, { optional: ['open'] }),
+      // Older open payments the list leaves out (past 1024): said, not hidden.
+      openOmitted: integer({ min: 1 }),
+    }, { optional: ['open', 'openOmitted'] }),
     heading: (view) => (view.action === 'refill-cap' ? 'Automatic Refills' : 'Pay Peers'),
     approve: (view) => (view.action === 'refill-cap' ? 'Allow' : 'Turn on'),
     render(view, ui, body) {
@@ -1592,6 +1594,9 @@
       }
       if (view.wallet !== null) body.append(ui.own('Paid from', `Your Swarm node's wallet  ${view.wallet}`));
       appendOpenPayments(view.open, ui, body, 'Your node may still be paying these: check the chequebook deposit before it adds more on its own.');
+      if (view.openOmitted) {
+        body.append(ui.note(`${view.openOmitted} older ${view.openOmitted === 1 ? 'payment is' : 'payments are'} waiting for confirmation too, not listed here: Check Deposit lists them all.`));
+      }
       return { choices: noChoices };
     },
   });
