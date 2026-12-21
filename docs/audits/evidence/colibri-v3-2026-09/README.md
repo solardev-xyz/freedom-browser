@@ -360,3 +360,38 @@ Checks:
 - Linux x64, Node 24.24.0. The native path (`C4_DISABLE_NATIVE` unset), the
   macOS native Myotis recovery campaigns and the Electron recovery harness
   were not re-run.
+
+## Seeded recovery — 22 December 2026
+
+When the prover sends no sync data at all, the checkpoint worker now seeds
+the Colibri client with a checkpoint the quorum endorses (`trusted_checkpoint`,
+corpus-core/colibri-stateless#496) instead of failing as in #1541. The trust
+model is in `docs/myotis-process-isolation.md`.
+
+`capture.cjs <chain> <dir> --no-zk-sync` makes the worker's first proof request
+advertise 3.2.4's client version (197124). The hosted provers then send no
+sync data, as they do for every client below 3.2.5, and the worker takes the
+seeded path. Nothing else changes. `captures-seeded/` holds both proofs
+(`no-sync-proof.ssz`, then the seeded `proof.ssz`), every authority response
+and the manifest with both requests.
+
+- Live, both chains passed seeded: Ethereum slot 15922528 (sigp, EthStaker,
+  ChainSafe) and Gnosis slot 31780384 (gnosischain, DAppNode, PublicNode).
+  The seeded request was `{"method":"eth_getBlockByNumber","params":["latest",false],"version":197125,"c4":"0x02<root>"}`,
+  and the bootstrap came back for exactly that root. The ZK path, run
+  seconds later on the same code, ended at the same slot and root on both
+  chains.
+- The worker asked only the endpoints it asked before: one
+  `finality_checkpoints` read to propose the slot, then each voter's
+  `blocks/<slot>/root` and `finality_checkpoints`. Colibri asked for nothing
+  on the seeded path.
+- With the real 3.2.5 WASM, the captured seeded proof verifies only from its
+  own root: seeded with another root, Colibri fails with `Bootstrap header
+  blockhash does not match trusted checkpoint`; unseeded, with `bootstrap data
+  found, but no checkpoint set!`. Neither attempt made a request.
+- `checkpoint-verifier-worker.test.js` replays both captures with the real
+  WASM. A flipped byte in a committee key or in the committee branch, a
+  quorum that endorses another root, a seeded answer without a bootstrap and
+  a two-minute-old replay are each rejected. The bootstrap's execution header
+  is neither checked by Colibri nor used by the worker; a flipped byte there
+  still verifies, and is not a control.
