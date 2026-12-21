@@ -487,7 +487,8 @@ describe('AgentWalletController', () => {
 
       expect(approval.mock.calls[0][0].wallet.account).toEqual(savings);
       expect(harness.dependencies.estimateGas).toHaveBeenCalledWith(expect.objectContaining({ from: savings.address }));
-      expect(harness.dependencies.getSigner).toHaveBeenCalledWith(2);
+      // With the account the user approved, as the core's `expect` names it.
+      expect(harness.dependencies.getSigner).toHaveBeenCalledWith(2, { expect: { address: savings.address, kind: 'vault' } });
       expect(harness.dependencies.identityManager.getActiveWalletIndex).not.toHaveBeenCalled();
     });
   });
