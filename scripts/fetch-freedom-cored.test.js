@@ -20,15 +20,15 @@ const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[ke
 const originalExitCode = process.exitCode;
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 const TEST_TAG = 'v0.1.0-test';
-const PINNED_TAG = 'cored-v0.46.0';
-// The SHA256SUMS cored-v0.46.0 published, byte for byte. Its sha256 is the
+const PINNED_TAG = 'cored-v0.47.0';
+// The SHA256SUMS cored-v0.47.0 published, byte for byte. Its sha256 is the
 // pinned digest, so a bump has to replace it along with the tag and digest.
 const PUBLISHED_SUMS = [
-  '7f8bac7820279ceda4b74bcf4c4feb016e8de716af3d26fdefcfc7b065d6f873  freedom-cored-v0.46.0-darwin-amd64.tar.gz',
-  'c80c4ac7958774248a628dda265b3d31d6577332252957fa52951db4d60b1491  freedom-cored-v0.46.0-darwin-arm64.tar.gz',
-  '61b0f2be0c336221e0f196ee3ca7721955de8278b7af6c2eab0e4d2c772755d9  freedom-cored-v0.46.0-linux-amd64.tar.gz',
-  '9f117a2b95d1d957dc823c345a20516b0d875e56c48e940fab58c549692d9819  freedom-cored-v0.46.0-linux-arm64.tar.gz',
-  'fd0fa1a9d3a5b318aeb34cc25ff464cc236dd25414cfac65a742e6d3cca2afd2 *freedom-cored-v0.46.0-windows-amd64.zip',
+  'e5385707b5e76e94a5028bb75d0715985ac2870b7c4303213c15ea3086f9ae5f  freedom-cored-v0.47.0-darwin-amd64.tar.gz',
+  '937b333b9f4e94c7d656c9adf6939071182c9889afb2b53c4bc3d2013fe6f782  freedom-cored-v0.47.0-darwin-arm64.tar.gz',
+  '063ee779cb6e8db298d55e5a6ee0d73ec50171d2eb7d3b51d8f08e1e5fbc599f  freedom-cored-v0.47.0-linux-amd64.tar.gz',
+  '252f4e8fd294f243bf7331f8e7370a03d5f5e0a8012efe7e2c64d487c8e03f38  freedom-cored-v0.47.0-linux-arm64.tar.gz',
+  'e344b8249831413c2824e1f531ab0ff0c63818970d5e57574472b8cb429e26e0 *freedom-cored-v0.47.0-windows-amd64.zip',
   '',
 ].join('\n');
 const noWait = { sleep: () => Promise.resolve(), log: () => {} };
@@ -350,7 +350,7 @@ describe('verified installation', () => {
       'Error:',
       expect.objectContaining({
         message: expect.stringMatching(
-          /^Checksum mismatch for freedom-cored-v0\.46\.0-darwin-arm64\.tar\.gz: expected c80c4ac7/
+          /^Checksum mismatch for freedom-cored-v0\.47\.0-darwin-arm64\.tar\.gz: expected 937b333b/
         ),
       })
     );
