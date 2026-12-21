@@ -4804,7 +4804,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, result: null, error: expect.stringMatching(/couldn't confirm/) });
   });
 
-  test('the list stays small while Freedom runs: past their hour superseded cautions go, and on day eight only what still holds is kept, in memory and saved (round 24)', async () => {
+  test('age alone never removes an unresolved record: six lost top-ups stay, in memory and saved, past day eight, until their credits settle them (round 30)', async () => {
     const policy = eventPolicy();
     const getSwapReceipt = jest.fn(async () => ({ receipt: null, verified: false }));
     const pendingStore = createMemoryPendingStore();
@@ -4815,39 +4815,59 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       await lostTopUp(ctx, policy, hash);
       await jest.advanceTimersByTimeAsync(16 * 60_000);
     }
-    // Saved with the last one, at minute 80: those from the last hour stay.
-    expect(pendingStore.load().map((entry) => entry.transferHash)).toEqual(hashes.slice(2));
-    // Day eight: a new top-up, and the old records are gone from the store.
+    expect(pendingStore.load().map((entry) => entry.transferHash)).toEqual(hashes);
+    // Day eight: still all kept; nothing holds, the newest speaks as an expired caution.
     await jest.advanceTimersByTimeAsync(8 * 24 * 60 * 60_000);
-    const fresh = `0x${'9'.repeat(64)}`;
-    await lostTopUp(ctx, policy, fresh);
-    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: fresh })]);
-    // And from memory: once its credit settles it, no older caution speaks.
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
     await ctx.service.refresh({ withAccount: true, freshAccount: true });
-    expect(ctx.service.getState().pendingDeposit).toBeNull();
+    expect(pendingStore.load().map((entry) => entry.transferHash)).toEqual(hashes);
+    expect(ctx.service.getState().pendingDeposit).toMatchObject({ expired: true, landed: false, holdUntil: null });
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+    ctx.service.cancel();
+    // Also across a restart.
+    ctx.service.dispose();
+    const again = setup({ spendPolicy: eventPolicy(), getSwapReceipt, pendingStore });
+    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    await again.service.refresh({ withAccount: true, freshAccount: true });
+    expect(pendingStore.load().map((entry) => entry.transferHash)).toEqual(hashes);
+    // The book shows all six credits: each settles on its own, oldest first.
+    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK('6000000000000000'));
+    await again.service.refresh({ withAccount: true, freshAccount: true });
+    expect(again.service.getState().pendingDeposit).toBeNull();
     expect(pendingStore.load()).toEqual([]);
   });
 
-  test('the list is capped: past their holds, only the newest sixteen records are kept (round 24)', async () => {
+  test('the cap evicts confirmations past their hold first, and keeps every unresolved record (round 30)', async () => {
     const at = Date.now() - 2 * 60 * 60_000;
-    const pendingStore = createMemoryPendingStore(
-      Array.from({ length: 30 }, (_, i) => ({
-        wallet: WALLET,
-        chequebook: `0x${(i + 1).toString(16).padStart(40, '0')}`,
-        amountPlur: TENTH,
-        beforePlur: '0',
-        requiredPlur: TENTH,
-        proof: 'growth',
-        at: at + i * 1000,
-        transferHash: null,
-      }))
-    );
+    const book = (i) => `0x${(i + 1).toString(16).padStart(40, '0')}`;
+    const unresolved = Array.from({ length: 20 }, (_, i) => ({
+      wallet: WALLET,
+      chequebook: book(i),
+      amountPlur: TENTH,
+      beforePlur: '0',
+      requiredPlur: TENTH,
+      proof: 'growth',
+      at: at + i * 1000,
+      transferHash: null,
+    }));
+    const confirmed = Array.from({ length: 5 }, (_, i) => ({
+      wallet: WALLET,
+      chequebook: book(100 + i),
+      amountPlur: TENTH,
+      beforePlur: '0',
+      requiredPlur: null,
+      proof: 'none',
+      at: at + i * 1000,
+      transferHash: `0x${(i + 1).toString(16).repeat(64)}`,
+      landed: true,
+      landedAt: at + i * 1000,
+    }));
+    const pendingStore = createMemoryPendingStore([...unresolved, ...confirmed]);
     const { service } = setup({ pendingStore });
     await service.refresh({ withAccount: true });
     const kept = pendingStore.load();
-    expect(kept).toHaveLength(16);
-    expect(kept.map((entry) => entry.at).sort((a, b) => a - b)[0]).toBe(at + 14 * 1000);
+    // Over the cap: the confirmations go; the unresolved ones, over the cap too, all stay.
+    expect(kept).toHaveLength(20);
+    expect(kept.every((entry) => entry.landed !== true)).toBe(true);
   });
 
   test('a record whose time is corrected for a clock set back is still the one a matching credit settles (round 24)', async () => {
@@ -5591,6 +5611,69 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing." });
   });
 
+  // Round 30 (Codex on #1571): the persisted list is the source of truth for
+  // an unresolved attempt. A's caution survives a later attempt's
+  // replacement, proof and give-back, and a restart, with no test hooks.
+  test.each([
+    ["B's amount check inconclusive, then B verified reverted", 'reverted'],
+    ["B re-sends A's very transaction, and the bridge gives it back", 'same-hash'],
+  ])("Ant reports A reverted, unverified; at minute 66 B retries it (%s); after B's dismissal and a restart, Check Deposit keeps A's caution and a fresh approval names A, also on a credited quote (round 30)", async (_label, how) => {
+    const policy = eventPolicy();
+    const receipts = {};
+    const getSwapReceipt = jest.fn(async (hash) => receipts[hash] ?? { receipt: null, verified: false });
+    const pendingStore = createMemoryPendingStore();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, pendingStore });
+    const opA = await reportedRevert(ctx, policy);
+    const atA = pendingStore.load()[0].at;
+    await jest.advanceTimersByTimeAsync(66 * 60_000);
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      const id = ctx.service.getState().operation.id;
+      if (how === 'reverted') {
+        policy.admitTransfer(id, HASH_B, TENTH);
+        return B_502();
+      }
+      policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
+      policy.releaseTransfer(id, HASH_A);
+      return fail(502, 'deposit into chequebook: deposit transfer: rpc: core unavailable, not sent');
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: opA }, { sender: CHROME });
+    await settle();
+    const opB = ctx.service.getState().operation.id;
+    if (how === 'reverted') {
+      // B ends unconfirmed (zero growth); its own verified revert comes later.
+      expect(ctx.service.getState().operation).toMatchObject({ id: opB, phase: 'failed', uncertain: true });
+      receipts[HASH_B] = VERIFIED(HASH_B, '0x0');
+      await ctx.service.refresh({ withAccount: true });
+      await settle();
+    }
+    // A's record is still in the list, with its own time.
+    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, at: atA })]);
+    ctx.service.dismiss(opB);
+    // Freedom restarts: the list alone carries A.
+    ctx.service.dispose();
+    let answerAsk = null;
+    const again = setup({
+      spendPolicy: eventPolicy(),
+      getSwapReceipt: jest.fn(async () => ({ receipt: null, verified: false })),
+      pendingStore,
+      askSpend: jest.fn(() => new Promise((resolve) => (answerAsk = resolve))),
+    });
+    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    await again.service.refresh({ withAccount: true, freshAccount: true });
+    expect(again.service.getState().pendingDeposit).toMatchObject({ since: atA, expired: true, holdUntil: null, landed: false, amountPlur: TENTH });
+    // A fresh top-up, its price showing A's 0.1: the approval names A, unconfirmed.
+    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK(TENTH));
+    again.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    expect(again.service.getState().operation).toMatchObject({ phase: 'approving', retryOf: null });
+    expect(again.askSpend.mock.calls.at(-1)[0].earlier).toEqual({ state: 'unconfirmed', deposit: TENTH });
+    expect(answerAsk).not.toBeNull();
+    // A's unproven record didn't settle on that credit.
+    expect(pendingStore.load()).toEqual([expect.objectContaining({ transferHash: HASH_A, at: atA })]);
+    again.service.cancel();
+    expect(again.api.topUpSettlementDeposit).not.toHaveBeenCalled();
+  });
+
   test('the service carries no test hooks unless asked for (round 27)', () => {
     expect(setup().service.testHooks).toBeUndefined();
     expect(setup({ exposeTestHooks: true }).service.testHooks).toEqual({ forgetDeposit: expect.any(Function), lineageOf: expect.any(Function), forgetPendingRecord: expect.any(Function) });
@@ -5819,7 +5902,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     again.service.cancel();
   });
 
-  test('an old unresolved transfer is no longer looked up on every pass (round 22)', async () => {
+  test('an old unresolved transfer is no longer looked up on every pass, but still once an hour while its record is kept (round 22, round 30)', async () => {
     const hash = `0x${'7'.repeat(64)}`;
     const pendingStore = createMemoryPendingStore([
       { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1', beforePlur: '0', requiredPlur: null, proof: 'none', at: Date.now(), transferHash: hash, uncertain: true },
@@ -5836,7 +5919,21 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       await service.refresh({ withAccount: true });
       await settle();
     }
-    expect(getSwapReceipt).not.toHaveBeenCalled();
+    // Past its first hour: once in the hour, not on every pass.
+    expect(getSwapReceipt).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(30 * 60_000);
+    for (let pass = 0; pass < 3; pass += 1) {
+      await service.refresh({ withAccount: true });
+      await settle();
+    }
+    expect(getSwapReceipt).toHaveBeenCalledTimes(1);
+    // An hour later, its verified receipt can still settle it.
+    getSwapReceipt.mockResolvedValue(VERIFIED(hash, '0x0'));
+    await jest.advanceTimersByTimeAsync(31 * 60_000);
+    await service.refresh({ withAccount: true });
+    await settle();
+    expect(getSwapReceipt).toHaveBeenCalledTimes(2);
+    expect(pendingStore.load()).toEqual([]);
   });
 
   test('a late answer never brings back a swap whose hold has run out, or one a verified receipt ended (round 18)', async () => {
@@ -6022,16 +6119,19 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(service.getState().pendingDeposit).toBeNull();
   });
 
-  test('an eight-day-old record shows no caution on its own chequebook (round 15)', async () => {
+  test('an eight-day-old unresolved record still shows its caution, expired, on its own chequebook, and holds nothing back (round 15, round 30)', async () => {
+    const at = Date.now() - 8 * 24 * 60 * 60_000;
     const pendingStore = createMemoryPendingStore([
-      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1', beforePlur: '0', requiredPlur: '1', proof: 'growth', at: Date.now() - 8 * 24 * 60 * 60_000 },
+      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1', beforePlur: '0', requiredPlur: '1', proof: 'growth', at },
     ]);
     const { service, api } = setup({ pendingStore });
     api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
     await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).toBeNull();
+    expect(service.getState().pendingDeposit).toMatchObject({ since: at, expired: true, holdUntil: null });
     await settle();
-    expect(pendingStore.load()).toEqual([]);
+    expect(pendingStore.load()).toEqual([expect.objectContaining({ at })]);
+    expect(service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME })).toMatchObject({ ok: true });
+    service.cancel();
   });
 
   test("a target top-up whose transfer the bridge let out is settled by its shortfall, not by less (round 15)", async () => {

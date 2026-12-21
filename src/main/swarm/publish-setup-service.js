@@ -974,6 +974,9 @@ function createPublishSetupService({
   const transferAttempts = new Map();
   // The attempts whose receipts a lookup is asking for right now.
   const lookingUp = new Set();
+  // When each transfer's receipt was last asked for, by hash: an old
+  // unresolved record's is asked again at most once per LANDED_HOLD_MS.
+  const lastLookup = new Map();
   // Top-ups reported done on a balance, not a receipt (a later verified
   // revert of their transfer undoes that), by operation, with when: kept
   // only while a receipt can still correct the result (pruneAttempts).
@@ -1085,12 +1088,13 @@ function createPublishSetupService({
   // The record of one attempt: by hash (and operation, when known), or an
   // external node's hashless one by its operation.
   function attemptRecord(wallet, chequebook, hash, opId) {
+    const records = recordsFor(wallet, chequebook);
+    if (!hash) return records.find((record) => !record.transferHash && record.opId === opId) ?? null;
+    // This attempt's own record first; else one restored with no operation.
     return (
-      recordsFor(wallet, chequebook).find((record) =>
-        hash
-          ? record.transferHash === hash && (opId == null || record.opId == null || record.opId === opId)
-          : !record.transferHash && record.opId === opId
-      ) ?? null
+      records.find((record) => record.transferHash === hash && opId != null && record.opId === opId) ??
+      records.find((record) => record.transferHash === hash && (opId == null || record.opId == null || record.opId === opId)) ??
+      null
     );
   }
 
@@ -1114,8 +1118,9 @@ function createPublishSetupService({
       // A time ahead of the clock (a clock set back, or a bad entry) counts
       // from now, kept so, so a restart can't renew the hold.
       if (record && clampFuture(record)) changed = true;
-      // Long past its hold and never settled: dropped, so the list stays small.
-      if (record && now() - record.at <= PENDING_RECORD_KEEP_MS) {
+      // A confirmation long past its hour goes; an unresolved record is kept
+      // until its proof or its credit, however old.
+      if (record && (!record.landed || now() - (record.landedAt ?? record.at) <= PENDING_RECORD_KEEP_MS)) {
         loaded.set(recordKey(record), record);
       } else {
         changed = true;
@@ -1164,43 +1169,25 @@ function createPublishSetupService({
     };
   }
 
-  // The list stays small while Freedom runs, not only at a restart: gone are
-  // records past PENDING_RECORD_KEEP_MS, and expired cautions superseded by a
-  // newer one of their kind on the same chequebook once their receipt is no
-  // longer looked up (LANDED_HOLD_MS), then the oldest past their hold beyond
-  // MAX_PENDING_RECORDS. A record still holding is never dropped. True if any
-  // went.
+  // The persisted list is the source of truth for attempts still
+  // unresolved: one is never pruned, by age or by a newer attempt. Only its
+  // own proof (a verified receipt, a give-back) or a balance read since it
+  // showing its full expected credit removes it; age ends only its hold. What
+  // pruning removes is resolved: a confirmation (its verified receipt said it
+  // landed) past PENDING_RECORD_KEEP_MS, then, beyond MAX_PENDING_RECORDS,
+  // the oldest confirmations past their hold. Unresolved records are all
+  // kept: each is a payment the user approved whose outcome is unknown, so
+  // they are few. True if any went.
   function prunePendingDeposits() {
     let changed = false;
-    const books = new Map();
     for (const record of [...pendingDeposits.values()]) {
-      const since = record.landed ? (record.landedAt ?? record.at) : record.at;
-      if (!holdActive(record) && now() - since > PENDING_RECORD_KEEP_MS) {
-        dropRecord(record);
-        changed = true;
-        continue;
-      }
-      const key = pendingKey(record.wallet, record.chequebook);
-      if (!books.has(key)) books.set(key, []);
-      books.get(key).push(record);
-    }
-    for (const records of books.values()) {
-      records.sort((a, b) => a.at - b.at);
-      // A provisional record (its send's outcome not known yet) supersedes no
-      // caution: given back, it goes, and the older caution must still speak.
-      const newestUnresolved = records.filter((record) => !record.landed && !record.provisional).at(-1);
-      const newestLanded = records.filter((record) => record.landed).at(-1);
-      for (const record of records) {
-        if (record === newestUnresolved || record === newestLanded || holdActive(record)) continue;
-        // A confirmation whose credit no read has shown still counts against
-        // the growth of a later top-up (attributedBase); an unresolved one's
-        // receipt is still looked up within the hour.
-        if (now() - record.at <= LANDED_HOLD_MS || record.landed) continue;
+      if (!record.landed || holdActive(record)) continue;
+      if (now() - (record.landedAt ?? record.at) > PENDING_RECORD_KEEP_MS) {
         dropRecord(record);
         changed = true;
       }
     }
-    const spare = [...pendingDeposits.values()].filter((record) => !holdActive(record)).sort((a, b) => a.at - b.at);
+    const spare = [...pendingDeposits.values()].filter((record) => record.landed && !holdActive(record)).sort((a, b) => a.at - b.at);
     while (pendingDeposits.size > MAX_PENDING_RECORDS && spare.length > 0) {
       dropRecord(spare.shift());
       changed = true;
@@ -1550,13 +1537,14 @@ function createPublishSetupService({
     const swaps = [...pendingSwaps.values()].filter((record) => record.swapHash);
     // Every transfer attempt still unresolved, and any restored record (from
     // a previous run) with a hash and no attempt in this one.
-    // Only while a lookup can still matter (within LANDED_HOLD_MS of its
-    // admission): an old caution's hash isn't looked up on every pass.
+    // Each is looked up on every pass within LANDED_HOLD_MS of its
+    // admission; after that, as the record is kept until its proof, at most
+    // once per LANDED_HOLD_MS (lookupDue): an old caution's hash isn't looked
+    // up on every pass, but its verified receipt can still settle it.
     for (const record of pendingDeposits.values()) {
       if (
         record.transferHash &&
         !record.landed &&
-        now() - record.at <= LANDED_HOLD_MS &&
         ![...transferAttempts.values()].some((attempt) => attempt.hash === record.transferHash && (attempt.opId ?? null) === (record.opId ?? null))
       ) {
         transferAttempts.set(attemptKey(record.opId, record.transferHash), {
@@ -1574,7 +1562,7 @@ function createPublishSetupService({
       }
     }
     pruneAttempts();
-    const transfers = [...transferAttempts.values()].filter((attempt) => attempt.status === 'pending');
+    const transfers = [...transferAttempts.values()].filter((attempt) => attempt.status === 'pending' && lookupDue(attempt));
     if (swaps.length === 0 && transfers.length === 0) return null;
     // Every transfer this pass will ask about is kept, and counted as due,
     // from now until its own answer is handled (one queued behind a slow
@@ -1598,6 +1586,7 @@ function createPublishSetupService({
       for (const attempt of transfers) {
         let answer;
         try {
+          lastLookup.set(attempt.hash, now());
           answer = await look(attempt.hash);
         } finally {
           lookingUp.delete(attempt);
@@ -1632,6 +1621,13 @@ function createPublishSetupService({
       }
     });
     return swapReceiptCheck;
+  }
+
+  // Whether a pending transfer's receipt is to be asked for on this pass.
+  function lookupDue(attempt) {
+    if (now() - (attempt.at ?? now()) <= LANDED_HOLD_MS) return true;
+    const last = lastLookup.get(attempt.hash);
+    return last === undefined || now() - last >= LANDED_HOLD_MS;
   }
 
   function publicPendingSwap() {
@@ -1842,6 +1838,12 @@ function createPublishSetupService({
     const base = amountPlur ?? (current.shortfallBefore > 0n ? current.shortfallBefore : 1n);
     const requiredPlur = proof.kind === 'none' ? null : base + (proof.refilledPlur ?? 0n);
     if (existing) dropRecord(existing);
+    // The same signed transaction again under another attempt (a re-send):
+    // the other attempt's record stays as it is, and this one is kept beside
+    // it, so this one's give-back never removes the other's.
+    const sharedKey = hash ? `${pendingKey(wallet, chequebook)}|${hash}` : null;
+    const occupant = sharedKey ? pendingDeposits.get(sharedKey) : null;
+    const ownKey = occupant && (occupant.opId ?? null) !== (current.id ?? null) ? `${sharedKey}|op:${current.id}` : null;
     const next = {
       wallet,
       chequebook,
@@ -1860,6 +1862,7 @@ function createPublishSetupService({
       landedAt: sameAttempt ? existing.landedAt ?? null : null,
       // Only a read started after this one was recorded can settle it.
       afterSeq: sameAttempt ? existing.afterSeq : accountSeq,
+      ...(ownKey ? { key: ownKey } : {}),
     };
     pendingDeposits.set(recordKey(next), next);
     savePendingDeposits();
@@ -2262,6 +2265,10 @@ function createPublishSetupService({
   // their admission. Resolved ones stay while their operation is current
   // (failOperation reads them).
   function pruneAttempts() {
+    // Last lookups only for transfers still tracked.
+    for (const hash of [...lastLookup.keys()]) {
+      if (![...transferAttempts.values()].some((attempt) => attempt.hash === hash)) lastLookup.delete(hash);
+    }
     // Admission times and ended keys only as long as a late answer can come.
     for (const [key, at] of admittedAt) if (now() - at > LATE_ANSWER_KEEP_MS) admittedAt.delete(key);
     for (const [key, at] of endedHashes) if (now() - at > LATE_ANSWER_KEEP_MS) endedHashes.delete(key);
@@ -2279,7 +2286,9 @@ function createPublishSetupService({
       const held = [...pendingDeposits.values()].some((record) => record.transferHash === attempt.hash && (record.opId ?? null) === (attempt.opId ?? null));
       const recorded = outcomes.has(attempt.opId);
       const old = now() - (attempt.at ?? now()) > LANDED_HOLD_MS;
-      if (attempt.status !== 'pending' ? !current : old || (!held && !current && !recorded)) transferAttempts.delete(key);
+      // A pending one stays while a record holds it (the record is kept until
+      // its proof); otherwise while it can still matter, within the hour.
+      if (attempt.status !== 'pending' ? !current : !held && (old || (!current && !recorded))) transferAttempts.delete(key);
     }
   }
 
