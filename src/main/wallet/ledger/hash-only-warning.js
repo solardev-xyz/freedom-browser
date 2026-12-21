@@ -38,19 +38,30 @@
  * parts whole in view and on top there, and main counts a report only from
  * that window's own document or chrome, for the warning it sent last,
  * while the window is visible, not minimized and **in front**: focused,
- * with no native dialog Freedom opened over it (windows/native-dialogs.js).
- * The page can see neither: a native window over it, Freedom's own (a
- * picker, Print's settings, a page's `confirm`, the About box) or another
- * application's, takes the focus from it, and the tracker counts the
- * dialogs main opens even where the platform leaves the focus alone. A
- * warning for a window that isn't in front waits to be put up until it is;
- * a report that comes while it isn't is turned down; and each time the
- * window comes back in front (focused again, or the last dialog over it
- * closed) main sends every warning there still waiting again, under a new
- * id, for a fresh report: the surface stops looking once it has reported,
- * so it would never send another, and a report measured before is no
- * longer the one that counts. All within the relay's wait: when that ends,
- * nothing is put up or counted.
+ * taking input (enabled), with no native dialog Freedom opened over it
+ * (windows/native-dialogs.js). The page can see none of this. A native
+ * window over Freedom's, its own (a picker, Print's settings, a page's
+ * `confirm`, the About box) or another application's, normally takes the
+ * focus; a platform modal may instead disable the window and leave it the
+ * focus; and the tracker counts the dialogs main opens wherever the
+ * platform leaves both alone. Focus is not stacking order, though: a
+ * window that stays over Freedom's without taking its focus or input is
+ * not seen.
+ *
+ * A warning for a window not in front waits to be put up until it is. While
+ * one is up and unreported, main watches its window: a blur, a dialog
+ * opening over it, or a look every `FRONT_POLL_MS` that finds it out of
+ * front marks it stale, and a stale warning's report is turned down, as is
+ * one that comes while the window is out of front. Each time the window is
+ * back in front (focused again, the last dialog over it closed, or a look
+ * finds it so) main sends every warning there still waiting again, under a
+ * new id, for a fresh report: the surface stops looking once it has
+ * reported, so it would never send another, and a report measured before
+ * no longer counts. A stale report from a window already back in front
+ * gets that fresh measurement asked for at once, not at the next look,
+ * which may come after the relay's deadline. A window that goes out of
+ * front and back between two looks with no event at all is the one return main can miss. All within
+ * the relay's wait: when that ends, nothing is put up or counted.
  *
  * **The target** is read where the request starts, as `request-window.js`
  * reads the window: each entry point runs its work inside
@@ -68,7 +79,10 @@
  * **Cancel** (point 19, a user decision still open; the recommended option
  * is built): the notice over a tab has a Cancel button, which cancels the
  * request (main's own cancel of the relay's parent: the core is told, and
- * the device let go). To drop it: `NOTICE_CANCEL` here, the button in the
+ * the device let go), once. A click naming an id the notice had before it
+ * was put up again (the click on its way as the new id went out) still
+ * cancels its operation while that is up; a report needs the current id.
+ * To drop it: `NOTICE_CANCEL` here, the button in the
  * chrome's notice, `cancel` in its preload, and the relay's `cancel`
  * argument to the hook.
  *
@@ -171,12 +185,23 @@ function defaultWindowFocused(windowId) {
   return Boolean(win && !win.isDestroyed() && win.isFocused());
 }
 
-function defaultOnWindowFocus(listener) {
-  const { app } = require('electron');
-  const handler = (_event, win) => listener(Number.isInteger(win?.id) ? win.id : null);
-  app.on('browser-window-focus', handler);
-  return () => app.off('browser-window-focus', handler);
+function defaultWindowEnabled(windowId) {
+  const { BrowserWindow } = require('electron');
+  const win = BrowserWindow.fromId(windowId);
+  return Boolean(win && !win.isDestroyed() && win.isEnabled());
 }
+
+// Electron's `browser-window-focus` / `-blur`, as `listener(windowId)`.
+function onWindowEvent(name) {
+  return (listener) => {
+    const { app } = require('electron');
+    const handler = (_event, win) => listener(Number.isInteger(win?.id) ? win.id : null);
+    app.on(name, handler);
+    return () => app.off(name, handler);
+  };
+}
+const defaultOnWindowFocus = onWindowEvent('browser-window-focus');
+const defaultOnWindowBlur = onWindowEvent('browser-window-blur');
 
 function defaultFocusedWindowId() {
   const { BrowserWindow } = require('electron');
@@ -194,10 +219,13 @@ function defaultFocusedWindowId() {
  * @param {(contents: object) => number|null} [deps.windowOfSender] a chrome sender's window
  * @param {() => string} [deps.randomId] a notice's id
  * @param {object} [deps.dialogs] the native dialogs Freedom has open
- *   (windows/native-dialogs.js: `covered`, `onUncovered`)
+ *   (windows/native-dialogs.js: `covered`, `onCovered`, `onUncovered`)
  * @param {(windowId: number) => boolean} [deps.windowFocused] the window has the focus
+ * @param {(windowId: number) => boolean} [deps.windowEnabled] the window takes input
  * @param {(listener: (windowId: number|null) => void) => Function} [deps.onWindowFocus]
  *   each time a window gets the focus
+ * @param {(listener: (windowId: number|null) => void) => Function} [deps.onWindowBlur]
+ *   each time a window loses it
  * @param {(fn: Function, ms: number) => object} [deps.every] a repeating timer
  * @param {(timer: object) => void} [deps.stopEvery]
  */
@@ -210,7 +238,9 @@ function createHashOnlyWarnings({
   randomId = () => crypto.randomBytes(16).toString('hex'),
   dialogs = require('../../windows/native-dialogs'),
   windowFocused = defaultWindowFocused,
+  windowEnabled = defaultWindowEnabled,
   onWindowFocus = defaultOnWindowFocus,
+  onWindowBlur = defaultOnWindowBlur,
   every = (fn, ms) => {
     const timer = setInterval(fn, ms);
     timer.unref?.();
@@ -222,23 +252,30 @@ function createHashOnlyWarnings({
   // The notices up, by id: one per operation (the core's device lane runs
   // one at a time).
   const notices = new Map();
+  // Every id a notice still up has had, for its Cancel only: put up again
+  // under a new id, a click on the old one may still be on its way.
+  const cancelIds = new Map();
   // Presentations waiting for their window to come in front.
   const waiters = new Set();
-  // Notices whose report main turned down, the window out of front.
-  const turnedDown = new Set();
-  // Not every way back in front says so: a sheet over a macOS window takes
-  // its focus and gives it back with no focus event. While anything waits
+  // Notices up while their window went out of front (seen by an event or
+  // a look, or a report turned down): whatever the chrome measured then is
+  // not the measurement that counts. Put up again, under a new id, once the
+  // window is back.
+  const stale = new Set();
+  const pending = () => [...notices.values()].filter((notice) => notice.settle);
+  // Not every way out of front or back says so: a sheet over a macOS window
+  // takes its focus and gives it back with no event. While anything waits
   // on its window, main also looks, every `FRONT_POLL_MS`.
   let poll = null;
-  function lookWhileWaiting() {
-    if (poll || (waiters.size === 0 && turnedDown.size === 0)) return;
+  function look() {
+    if (poll || (waiters.size === 0 && pending().length === 0)) return;
     poll = every(() => {
       for (const waiter of [...waiters]) waiter(null);
-      for (const notice of [...turnedDown]) {
-        if (!notice.settle) turnedDown.delete(notice);
-        else if (inFront(notice.windowId)) notice.again();
+      for (const notice of pending()) {
+        if (!inFront(notice.windowId)) stale.add(notice);
+        else if (stale.has(notice)) notice.again();
       }
-      if (waiters.size === 0 && turnedDown.size === 0) {
+      if (waiters.size === 0 && pending().length === 0) {
         stopEvery(poll);
         poll = null;
       }
@@ -246,11 +283,13 @@ function createHashOnlyWarnings({
   }
 
   // In front: the window shows (visible, not minimized), has the focus,
-  // and no native dialog Freedom opened covers it.
+  // takes input (a modal of the platform's may disable it and leave it the
+  // focus), and no native dialog Freedom opened covers it.
   const inFront = (windowId) =>
     safely(() => windowShows(windowId), false) === true &&
     !safely(() => dialogs.covered(windowId), true) &&
-    safely(() => windowFocused(windowId), false) === true;
+    safely(() => windowFocused(windowId), false) === true &&
+    safely(() => windowEnabled(windowId), false) === true;
 
   function send(contents, payload) {
     try {
@@ -284,21 +323,25 @@ function createHashOnlyWarnings({
         settle(true);
       };
       notice.again = () => {
-        turnedDown.delete(notice);
+        stale.delete(notice);
         notices.delete(notice.id);
         notice.id = randomId();
         notices.set(notice.id, notice);
+        cancelIds.set(notice.id, notice);
         send(contents, { id: notice.id, ...notice.message });
       };
       notices.set(notice.id, notice);
+      cancelIds.set(notice.id, notice);
       send(contents, { id: notice.id, ...notice.message });
+      look();
       // Up until the operation ends (the relay's signal: its parent's end,
       // or main giving up on the report).
       signal.addEventListener(
         'abort',
         () => {
           notices.delete(notice.id);
-          turnedDown.delete(notice);
+          for (const [id, held] of [...cancelIds]) if (held === notice) cancelIds.delete(id);
+          stale.delete(notice);
           send(contents, { id: notice.id, closed: true });
           settle(false);
         },
@@ -323,6 +366,16 @@ function createHashOnlyWarnings({
   safely(() => dialogs.onUncovered(backInFront));
   safely(() => onWindowFocus(backInFront));
 
+  // A window out of front (`windowId`, or null: any): it lost the focus, or
+  // a dialog opened over it. Each notice there still waiting is stale.
+  function outOfFront(windowId) {
+    for (const notice of pending()) {
+      if (windowId === null || notice.windowId === windowId) stale.add(notice);
+    }
+  }
+  safely(() => dialogs.onCovered(outOfFront));
+  safely(() => onWindowBlur(outOfFront));
+
   /** Resolves true once window `windowId` is in front; false if `signal` aborts first. */
   function whenInFront(windowId, signal) {
     if (inFront(windowId)) return Promise.resolve(true);
@@ -339,7 +392,7 @@ function createHashOnlyWarnings({
       const aborted = () => done(false);
       waiters.add(check);
       signal.addEventListener('abort', aborted, { once: true });
-      lookWhileWaiting();
+      look();
     });
   }
 
@@ -377,11 +430,13 @@ function createHashOnlyWarnings({
   }
 
   /** The notice a chrome's report names, if it is that window's own and still up. */
-  function noticeOf(event, payload) {
+  // `byId`: the current ids (a report), or every id a notice up has had
+  // (its Cancel).
+  function noticeOf(event, payload, byId = notices) {
     if (!isPlainObject(payload) || Object.keys(payload).length !== 1 || !NOTICE_ID.test(payload.id ?? '')) {
       return null;
     }
-    const notice = notices.get(payload.id);
+    const notice = byId.get(payload.id);
     if (!notice) return null;
     const sender = event?.sender;
     if (!sender || sender !== notice.contents) return null;
@@ -393,21 +448,36 @@ function createHashOnlyWarnings({
   function noticeShown(event, payload) {
     const notice = noticeOf(event, payload);
     if (!notice) return false;
+    // Out of front now: put up again, for a fresh report, once it is back.
     if (!inFront(notice.windowId)) {
-      // Put up again, for a fresh report, once the window is back in front.
-      turnedDown.add(notice);
-      lookWhileWaiting();
+      stale.add(notice);
+      look();
+      return false;
+    }
+    // In front now, but out of front since this was measured: the
+    // measurement doesn't count, and a fresh one is asked for at once (the
+    // relay's wait goes on; the next look may be too late).
+    if (stale.has(notice)) {
+      notice.again();
       return false;
     }
     notice.report();
     return true;
   }
 
-  /** `ledger:hash-only-notice-cancel { id }`: the user's Cancel (point 19). */
+  /**
+   * `ledger:hash-only-notice-cancel { id }`: the user's Cancel (point 19),
+   * by any id the notice has had while it is up (put up again under a new
+   * id, the click may name the old one), from its own chrome; the
+   * operation is cancelled once.
+   */
   function noticeCancel(event, payload) {
-    const notice = noticeOf(event, payload);
+    const notice = noticeOf(event, payload, cancelIds);
     if (!notice?.cancel) return false;
-    safely(() => notice.cancel());
+    if (!notice.cancelled) {
+      notice.cancelled = true;
+      safely(() => notice.cancel());
+    }
     return true;
   }
 

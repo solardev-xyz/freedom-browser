@@ -315,6 +315,7 @@ beforeEach(async () => {
     isVisible: () => true,
     isMinimized: () => false,
     isFocused: () => true,
+    isEnabled: () => true,
   };
   require('./intercept').clearAllHostSenders?.();
   capHolds._resetForTests();

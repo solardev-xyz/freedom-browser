@@ -298,12 +298,62 @@ test("its window without the focus (any native window over it, Freedom's own or 
   await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 - (Date.now() - started) }).toBe(true);
   expect(Date.now() - started).toBeLessThan(10_000);
   expect(await electronApp.evaluate(() => globalThis.__reports)).toHaveLength(1);
+  // The measurement taken as main heard the report lands a task later.
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__chromeAtReport)).not.toBeNull();
   const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
   expect(at.texts).toEqual([CAUTION, ...DEVICE_HASHES]);
   expect(at.hits).toEqual([true, true, true, true]);
   await window.locator('[data-test="ledger-hash-only-cancel"]').click();
   await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
   await expect(notice).toBeHidden();
+});
+
+test("visible but not taking input (as a platform modal may leave it, focused or not), no tracked dialog: nothing put up; enabled again, with no focus forced, one report within the relay's 10 s", async ({
+  electronApp,
+  window,
+}) => {
+  test.setTimeout(90_000);
+  await window.locator('#address-input').waitFor();
+  const windowId = await chromeWindowId(electronApp);
+  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).focus(), windowId);
+  await expect.poll(() => electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).isFocused(), windowId)).toBe(true);
+  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setEnabled(false), windowId);
+  const state = () =>
+    electronApp.evaluate(({ BrowserWindow }, id) => {
+      const win = BrowserWindow.fromId(id);
+      return {
+        focused: win.isFocused(),
+        visible: win.isVisible(),
+        enabled: win.isEnabled(),
+        covered: process.mainModule.require('./src/main/windows/native-dialogs').covered(id),
+      };
+    }, windowId);
+  try {
+    // Whether it keeps the focus is the platform's: macOS takes it away (the
+    // focus rule alone holds it there); Linux and Windows may leave it, and
+    // then only the input rule does. Either way: nothing until it's enabled.
+    const disabled = await state();
+    expect({ ...disabled, focused: undefined }).toEqual({ focused: undefined, visible: true, enabled: false, covered: false });
+    test.info().annotations.push({ type: 'focused while disabled', description: String(disabled.focused) });
+    await recordChromeAtReport(electronApp);
+    await countReports(electronApp);
+    const started = Date.now();
+    await present(electronApp, { focus: false });
+    await window.waitForTimeout(1500);
+    await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeHidden();
+    expect((await outcome(electronApp)).shown).toBeNull();
+    expect(await electronApp.evaluate(() => globalThis.__reports)).toEqual([]);
+    // Enabled again, nothing forcing the focus: a focus event, or main's look, finds it.
+    await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setEnabled(true), windowId);
+    await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 - (Date.now() - started) }).toBe(true);
+    expect(await electronApp.evaluate(() => globalThis.__reports)).toHaveLength(1);
+    await expect.poll(() => electronApp.evaluate(() => globalThis.__chromeAtReport)).not.toBeNull();
+    expect((await electronApp.evaluate(() => globalThis.__chromeAtReport)).hits).toEqual([true, true, true, true]);
+  } finally {
+    await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setEnabled(true), windowId);
+  }
+  await window.locator('[data-test="ledger-hash-only-cancel"]').click();
+  await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
 });
 
 test("the focus lost while it is up, before it reports: that report is turned down; the focus back, the notice goes up again and only its fresh report counts", async ({
@@ -584,6 +634,7 @@ test("at the smallest window with a prompt in the approvals panel: the notice ke
   await expect(doc.locator('#heading')).toHaveText('Sign Message');
   await expect.poll(() => window.evaluate(() => document.querySelector('.app-body').classList.contains('approvals-panel-shown'))).toBe(true);
   await recordChromeAtReport(electronApp);
+  const started = Date.now();
   await present(electronApp);
   await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeVisible();
   await window.waitForTimeout(2000);
@@ -605,6 +656,7 @@ test("at the smallest window with a prompt in the approvals panel: the notice ke
   const { shown } = await outcome(electronApp);
   if (placed.fits) {
     expect(shown).toBe(true);
+    await expect.poll(() => electronApp.evaluate(() => globalThis.__chromeAtReport)).not.toBeNull();
     const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
     expect(at.hits).toEqual([true, true, true, true]);
   } else {
@@ -613,7 +665,10 @@ test("at the smallest window with a prompt in the approvals panel: the notice ke
     // grows, still waiting: the same request is reported, all on top.
     expect(shown).toBeNull();
     await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setSize(820, 600), windowId);
-    await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 }).toBe(true);
+    // Within the relay's budget, counted from the warning, not the resize.
+    await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 - (Date.now() - started) }).toBe(true);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    await expect.poll(() => electronApp.evaluate(() => globalThis.__chromeAtReport)).not.toBeNull();
     const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
     expect(at.hits).toEqual([true, true, true, true]);
     expect(at.notice.right).toBeLessThanOrEqual(at.width - 320 + 0.5);

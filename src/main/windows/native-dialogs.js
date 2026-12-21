@@ -52,6 +52,7 @@ function idOf(parent) {
 function cover(windowId = ALL) {
   const key = Number.isInteger(windowId) ? windowId : ALL;
   open.set(key, (open.get(key) || 0) + 1);
+  events.emit('covered', key === ALL ? null : key);
   let released = false;
   return () => {
     if (released) return;
@@ -79,6 +80,15 @@ function covered(windowId) {
 function onUncovered(listener) {
   events.on('uncovered', listener);
   return () => events.off('uncovered', listener);
+}
+
+/**
+ * `listener(windowId)` each time a dialog opens over a window: its id, or
+ * null for one with no parent (over any). Returns the unsubscribe.
+ */
+function onCovered(listener) {
+  events.on('covered', listener);
+  return () => events.off('covered', listener);
 }
 
 /** Resolves true once no dialog covers window `windowId`; false if `signal` aborts first. */
@@ -136,6 +146,7 @@ module.exports = {
   ALL,
   cover,
   covered,
+  onCovered,
   onUncovered,
   whenUncovered,
   showOpenDialog,

@@ -249,7 +249,7 @@ describe('the notice over a tab', () => {
   });
 
   test("while main's panel shows at the right edge, a hash under its column is not reported", async () => {
-    const { els, api, paint, send, panel } = await load();
+    const { api, paint, send, panel } = await load();
     panel(true);
     send(NOTICE);
     paint();
@@ -270,7 +270,7 @@ describe('the notice over a tab', () => {
   });
 
   test('something over a hash or over Cancel, or a modal dialog that leaves the notice inert: no report until it goes', async () => {
-    const { els, api, paint, send, cover, docListeners } = await load();
+    const { api, paint, send, cover, docListeners } = await load();
     const dialog = element();
     // A dialog across the middle of the window, over the hashes.
     cover((x, y) => (y > 50 && y < 150 ? dialog : null));

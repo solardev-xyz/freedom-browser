@@ -156,10 +156,15 @@ class FakeWindow extends EventEmitter {
     this.shows = true;
     this.minimized = false;
     this.focused = true;
+    this.enabled = true;
   }
 
   isFocused() {
     return this.focused;
+  }
+
+  isEnabled() {
+    return this.enabled;
   }
 
   isDestroyed() {
@@ -217,8 +222,10 @@ function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'u
   // `focus(windowId)`: a window gets the focus, as Electron's
   // `browser-window-focus` says.
   const focusListeners = [];
+  const blurListeners = [];
   const docs = createApprovalsDocuments({
     onWindowFocus: (listener) => focusListeners.push(listener),
+    onWindowBlur: (listener) => blurListeners.push(listener),
     defer: (fn) => deferred.push(fn),
     WebContentsView: () =>
       class extends FakeView {
@@ -262,7 +269,10 @@ function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'u
   const focus = (windowId) => {
     for (const listener of focusListeners) listener(windowId);
   };
-  return { docs, ses, partitions, views, decide, decisions, trace, advance, themeListeners, ipc, runDeferred, timers, focus };
+  const blur = (windowId) => {
+    for (const listener of blurListeners) listener(windowId);
+  };
+  return { docs, ses, partitions, views, decide, decisions, trace, advance, themeListeners, ipc, runDeferred, timers, focus, blur };
 }
 
 /** An IPC event from `contents`' main frame, or the frame given. */
@@ -2130,9 +2140,11 @@ describe("the hash-only warning in a Ledger's waiting state (Q23, LDG-3's PR 11)
         ok: false,
         reason: 'covered',
       });
+      // Window 1 focused again silently: window 2's focus event changes
+      // nothing; window 1's, before any look, sends the warning again.
+      window.focused = true;
       env.focus(2);
       expect(warningsSent(contents)).toHaveLength(1);
-      window.focused = true;
       env.focus(1);
       const again = warningsSent(contents).at(-1);
       expect(again).toEqual({ handle: HANDLE, warning: first.warning + 1, domainSeparator: DOMAIN, structHash: STRUCT });
@@ -2144,39 +2156,157 @@ describe("the hash-only warning in a Ledger's waiting state (Q23, LDG-3's PR 11)
       await decided;
     });
 
-    test('a report turned down while the window is hidden (minimized in transit) or loses the focus with no event back: main looks every 250 ms and sends the warning again once the panel is in front', async () => {
-      const { env, window, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
-      const life = new AbortController();
-      const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
-      const [first] = warningsSent(contents);
-      window.shows = false;
-      expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toEqual({
-        ok: false,
-        reason: 'hidden',
-      });
-      const polls = () => env.timers.filter((timer) => timer.ms === 250 && !timer.cleared && !timer.fired);
-      const tick = () => {
-        const [timer] = polls();
+    describe("main's look every 250 ms while the warning waits", () => {
+      const looks = (env) => env.timers.filter((timer) => timer.ms === 250 && !timer.cleared && !timer.fired);
+      const look = (env) => {
+        const [timer] = looks(env);
         timer.fired = true;
         timer.fn();
       };
-      expect(polls()).toHaveLength(1);
-      // Shown again, but without the focus (a sheet over it): still waiting.
-      window.shows = true;
-      window.focused = false;
-      tick();
-      expect(warningsSent(contents)).toHaveLength(1);
-      // The focus back, with no event: the next look sends it again.
-      window.focused = true;
-      tick();
-      const again = warningsSent(contents).at(-1);
-      expect(again.warning).toBe(first.warning + 1);
-      expect(polls()).toHaveLength(0);
-      expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
-      expect(await shown).toBe(true);
-      life.abort();
-      answer({ ok: true });
-      await decided;
+
+      test('a report turned down while the window is hidden (minimized in transit), then the focus back with no event: the look sends the warning again', async () => {
+        const { env, window, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+        const life = new AbortController();
+        const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
+        const [first] = warningsSent(contents);
+        expect(looks(env)).toHaveLength(1);
+        window.shows = false;
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toEqual({
+          ok: false,
+          reason: 'hidden',
+        });
+        // Shown again, but without the focus (a sheet over it): still waiting.
+        window.shows = true;
+        window.focused = false;
+        look(env);
+        expect(warningsSent(contents)).toHaveLength(1);
+        // The focus back, with no event: the next look sends it again.
+        window.focused = true;
+        look(env);
+        const again = warningsSent(contents).at(-1);
+        expect(again.warning).toBe(first.warning + 1);
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
+        expect(await shown).toBe(true);
+        life.abort();
+        expect(looks(env)).toHaveLength(0);
+        answer({ ok: true });
+        await decided;
+      });
+
+      test("a report measured while the panel was out of front, which a look saw, arriving once it is back: turned down, and the warning sent again at once, so a return near the relay's deadline still makes it", async () => {
+        const { env, window, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+        const life = new AbortController();
+        const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
+        const [first] = warningsSent(contents);
+        // 9,750 ms: a look sees the window out of front.
+        window.focused = false;
+        look(env);
+        // The focus back with no event; the panel's report at 9,800 ms: turned
+        // down, and the warning sent again there and then, before the next look.
+        window.focused = true;
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toEqual({
+          ok: false,
+          reason: 'covered',
+        });
+        expect(warningsSent(contents)).toHaveLength(2);
+        const again = warningsSent(contents).at(-1);
+        expect(again.warning).toBe(first.warning + 1);
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
+        expect(await shown).toBe(true);
+        // The next look sends nothing again.
+        look(env);
+        expect(warningsSent(contents)).toHaveLength(2);
+        life.abort();
+        answer({ ok: true });
+        await decided;
+      });
+
+      test('a dialog opening over the window marks it stale by itself: open, disabled silently, closed while disabled, enabled silently, with no look, blur or report between: the old report turned down, the warning sent once again, and only that report counts', async () => {
+        const { env, window, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+        const life = new AbortController();
+        const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
+        const [first] = warningsSent(contents);
+        const release = nativeDialogs.cover(1);
+        window.enabled = false;
+        release();
+        expect(warningsSent(contents)).toHaveLength(1);
+        window.enabled = true;
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toMatchObject({ ok: false });
+        expect(warningsSent(contents)).toHaveLength(2);
+        const again = warningsSent(contents).at(-1);
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toMatchObject({ ok: false });
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
+        expect(await shown).toBe(true);
+        life.abort();
+        answer({ ok: true });
+        await decided;
+      });
+
+      test('the phone panel coming over it marks it stale by itself: over, the window disabled silently, gone while disabled, enabled silently: the old report turned down, the warning sent once again, and only that report counts', async () => {
+        const { env, window, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+        const life = new AbortController();
+        const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
+        const [first] = warningsSent(contents);
+        env.docs.rearm(1, true);
+        window.enabled = false;
+        env.docs.rearm(1, false);
+        expect(warningsSent(contents)).toHaveLength(1);
+        window.enabled = true;
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toMatchObject({ ok: false });
+        expect(warningsSent(contents)).toHaveLength(2);
+        const again = warningsSent(contents).at(-1);
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
+        expect(await shown).toBe(true);
+        life.abort();
+        answer({ ok: true });
+        await decided;
+      });
+
+      test("a blur, or the phone panel coming over it, marks it stale at once: the report after a silent return is turned down", async () => {
+        const { env, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+        const life = new AbortController();
+        const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
+        const [first] = warningsSent(contents);
+        env.blur(1);
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toMatchObject({ ok: false });
+        look(env);
+        const second = warningsSent(contents).at(-1);
+        expect(second.warning).toBe(first.warning + 1);
+        // The phone panel over it: turned down; once it goes, sent again.
+        env.docs.rearm(1, true);
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: second.warning })).toMatchObject({ ok: false });
+        env.docs.rearm(1, false);
+        const third = warningsSent(contents).at(-1);
+        expect(third.warning).toBe(second.warning + 1);
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: third.warning })).toEqual({ ok: true });
+        expect(await shown).toBe(true);
+        life.abort();
+        answer({ ok: true });
+        await decided;
+      });
+
+      test('focused but not taking input (a platform modal that disables it and leaves it the focus): turned down; enabled again with no event, the look sends it again', async () => {
+        const { env, window, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+        const life = new AbortController();
+        const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
+        const [first] = warningsSent(contents);
+        window.enabled = false;
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toEqual({
+          ok: false,
+          reason: 'covered',
+        });
+        look(env);
+        expect(warningsSent(contents)).toHaveLength(1);
+        window.enabled = true;
+        look(env);
+        const again = warningsSent(contents).at(-1);
+        expect(again.warning).toBe(first.warning + 1);
+        expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
+        expect(await shown).toBe(true);
+        life.abort();
+        answer({ ok: true });
+        await decided;
+      });
     });
 
     test('a report measured under a dialog, arriving after it closed, no longer counts: the warning went again', async () => {
