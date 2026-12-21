@@ -43,7 +43,9 @@ jest.mock('./account-resolve', () => {
     ...actual,
     ...actual.createAccountResolve((query, caller) => {
       mockAccounts.asked.push(query);
-      const meta = mockAccounts.meta !== undefined ? mockAccounts.meta : core.metaOf(Object.values(mockRecords));
+      // The core's active account is the suite's, unless a test gives a file.
+      const active = jest.requireMock('../identity-manager').getActiveWalletIndex();
+      const meta = mockAccounts.meta !== undefined ? mockAccounts.meta : core.metaOf(Object.values(mockRecords), { activeWalletIndex: active });
       return core.fakeAccountsCore(() => meta, { fail: mockAccounts.fail })(query, caller);
     }),
   };
@@ -333,6 +335,29 @@ describe('signing handlers require a main-side confirmation', () => {
       const result = await handlers['wallet:send-transaction']({}, TX, {}, { confirmation });
       expect(result).toMatchObject({ success: true });
       expect(getSigner.mock.calls.map(([index]) => index)).toEqual([4]);
+    });
+
+    // Codex's eighth look at #1566: the active account is the core's, never
+    // main's own reading of the file (a failed read used to be account 0):
+    // the token binds it and the send signs as it; a core that can't read
+    // its accounts sends nothing.
+    test("the core's active account binds and signs, never the one main reads", async () => {
+      const { metaOf, SET_ASIDE } = require('../../../test/helpers/accounts-resolve-core');
+      mockAccounts.meta = metaOf([{ index: 0, name: 'Main Wallet', type: 'mnemonic' }, { index: 2, name: 'Spare', type: 'mnemonic' }], { activeWalletIndex: 2 });
+      getActiveWalletIndex.mockReturnValue(0);
+      const confirmation = await mint('wallet-send', null, TX);
+      const issues = mockApprovals.calls.filter(({ method }) => method === 'approval.issue');
+      expect(issues.at(-1).params).toMatchObject({ kind: 'wallet-send', account: 2 });
+      await expect(handlers['wallet:send-transaction']({}, TX, {}, { confirmation })).resolves.toMatchObject({ success: true });
+      expect(getSigner.mock.calls.map(([index]) => index)).toEqual([2]);
+      const again = await mint('wallet-send', null, TX);
+      mockAccounts.meta = SET_ASIDE;
+      const sent = signAndRecord.mock.calls.length;
+      await expect(handlers['wallet:send-transaction']({}, TX, {}, { confirmation: again })).resolves.toMatchObject({
+        success: false,
+        error: expect.stringMatching(/^Freedom couldn't read the wallet's accounts right now/),
+      });
+      expect(signAndRecord).toHaveBeenCalledTimes(sent);
     });
 
     test('a wallet send has no auto-approve, whatever rule the site holds in the core', async () => {
@@ -926,14 +951,19 @@ describe('signing handlers require a main-side confirmation', () => {
     let signInAsked;
 
     // Each kind, for account `index`: a send and an x402 payment sign with
-    // the active account, a sign-in with the card's.
+    // the account the core has active (its file's `activeWalletIndex`), a
+    // sign-in with the card's.
+    const activeIs = (index) => {
+      if (mockAccounts.meta && typeof mockAccounts.meta === 'object') mockAccounts.meta = { ...mockAccounts.meta, activeWalletIndex: index };
+      else if (mockAccounts.meta === undefined) getActiveWalletIndex.mockReturnValue(index);
+    };
     const KINDS = {
       'wallet-send': (index) => {
-        getActiveWalletIndex.mockReturnValue(index);
+        activeIs(index);
         return handlers['wallet:confirm-signing']({}, 'wallet-send', null, TX);
       },
       'x402-payment': (index) => {
-        getActiveWalletIndex.mockReturnValue(index);
+        activeIs(index);
         return handlers['wallet:confirm-signing'](AUTO, 'x402-payment', null, X402_PAYMENT);
       },
       'sign-in': (index) => handlers['wallet:confirm-signing'](AUTO, 'sign-in', index, SIGN_IN),
@@ -970,8 +1000,12 @@ describe('signing handlers require a main-side confirmation', () => {
         expect({ kind, result }).toEqual({ kind, result: { success: false, error: expect.anything(), code: NOT_CONFIRMED } });
         expect(result.error).toMatch(reason);
         expect(result.error).toMatch(/nothing was asked/i);
-        // The core was asked for the account, by its index, and nothing else.
-        expect(mockAccounts.asked).toEqual([{ index }]);
+        // The core was asked for the account, by its index, and nothing
+        // else; a send and a payment first for the active account, which
+        // a core that can't read its accounts doesn't give.
+        const unreadable = reason === UNREADABLE;
+        const asked = kind === 'sign-in' ? [{ index }] : unreadable ? [{}] : [{}, { index }];
+        expect(mockAccounts.asked).toEqual(asked);
       }
       expect(mockWalletApprovals.confirm).not.toHaveBeenCalled();
       expect(issued()).toEqual([]);

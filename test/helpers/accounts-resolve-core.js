@@ -16,8 +16,8 @@
  *   doesn't read (`unreadableShape`, fc-wallet-state's `check_shape`) is
  *   set aside too. `options`:
  *   `unlocked` (false), `derive(index, path)` (the vault key's address,
- *   while unlocked: by default the record's own address, else one of the
- *   index's own, `derivedAddress`).
+ *   while unlocked: by default one of the index's and path's own,
+ *   `derivedAddress`, never the record's stored address).
  * - `fakeAccountsCore(source, options)`: `ask(query, caller)`, as
  *   core/vault-backend.js `accounts.resolve` answers, over `source()`'s
  *   meta, read at each request; `options.moved` false answers `not_moved`
@@ -25,12 +25,16 @@
  *   fails with (`storage`), `options.unlocked` a value or a function.
  *   `calls` records each query.
  * - `accountResolveFor(source, options)`: account-resolve.js over that
- *   fake (its `createAccountResolve`), for a suite's `jest.mock`.
+ *   fake (its `createAccountResolve`), for a suite's `jest.mock`;
+ *   `options.vault` (true): whether there is a vault, for no file beside
+ *   one.
  * - `accountResolveByIndex(recordAt, options)`: the same for a suite that
  *   says its accounts one index at a time (a `getWalletRecord(index)`
  *   mock): `{ index }` is answered over the one record `recordAt(index)`
  *   gives, at that index; `{}` and `{ address }` over `options.records()`,
- *   the whole list, where the suite gives one.
+ *   the whole list, where the suite gives one. Without one, `{}` answers
+ *   no records and `options.active()` as the active index (the core's
+ *   `active_index`), where the suite gives that.
  * - `metaOf(records, extra)`: a file of `records` (`derivedWallets`).
  */
 
@@ -89,8 +93,44 @@ function recordAt(meta, index) {
   return { ...record, address, type: typeOf(record) };
 }
 
-const VAULT_PATH = /^m\/44'\/60'\/(0|[1-9][0-9]{0,9})'\/(0|[1-9][0-9]{0,9})\/(0|[1-9][0-9]{0,9})$/;
-const LEDGER_PATHS = [/^44'\/60'\/(0|[1-9][0-9]{0,9})'\/0\/0$/, /^44'\/60'\/0'\/(0|[1-9][0-9]{0,9})$/];
+const MAX_CHILD = 0x7fffffff;
+// fc-keys `freedom.rs`: the Swarm node's wallet, and the coin types of
+// Freedom's node, publishing and encryption keys.
+const BEE_WALLET = "44'/60'/0'/0/1";
+const RESERVED_COIN_TYPES = [73404, 73405, 73406, 73407];
+
+/**
+ * fc-keys `wallet_path.rs`: whether a mnemonic record's `path` is one the
+ * vault signs at. A string, JS-trimmed, `m/` optional, at most 10 elements,
+ * each 1 to 10 digits with an optional `'`, at most 2^31 − 1; not the Swarm
+ * node's wallet, nor under `m/44'/{reserved}'`.
+ */
+function walletPathOk(path) {
+  if (typeof path !== 'string') return false;
+  const text = path.trim().replace(/^m\//, '');
+  const segments = text.split('/');
+  if (segments.length > 10) return false;
+  const children = [];
+  for (const segment of segments) {
+    const match = /^([0-9]{1,10})('?)$/.exec(segment);
+    if (!match || Number(match[1]) > MAX_CHILD) return false;
+    children.push({ index: Number(match[1]), hardened: match[2] === "'" });
+  }
+  const canonical = children.map((child) => `${child.index}${child.hardened ? "'" : ''}`).join('/');
+  if (canonical === BEE_WALLET) return false;
+  const [purpose, coin] = children;
+  return !(purpose?.hardened && purpose.index === 44 && coin?.hardened && RESERVED_COIN_TYPES.includes(coin.index));
+}
+
+/**
+ * fc-ledger `path.rs`: a Ledger record's path, exactly a scheme's text (no
+ * `m/`, no leading zeros), its index at most 2^31 − 1.
+ */
+function ledgerPathOk(path) {
+  if (typeof path !== 'string') return false;
+  const match = /^44'\/60'\/(0|[1-9][0-9]{0,9})'\/0\/0$/.exec(path) ?? /^44'\/60'\/0'\/(0|[1-9][0-9]{0,9})$/.exec(path);
+  return Boolean(match) && Number(match[1]) <= MAX_CHILD;
+}
 
 /** `vault_key`: whether the vault signs for `index` (null), or its refusal. */
 function vaultKeyRefusal(meta, index) {
@@ -101,16 +141,12 @@ function vaultKeyRefusal(meta, index) {
   if (record.type !== 'mnemonic') return ON_DEVICE;
   const path = record.path ?? null;
   if (hardware && path === null) return ON_DEVICE;
-  if (path !== null && !(typeof path === 'string' && VAULT_PATH.test(path))) return PATH;
+  if (path !== null && !walletPathOk(path)) return PATH;
   return null;
 }
 
 function ledgerSigns(record) {
-  return (
-    typeof record.path === 'string' &&
-    LEDGER_PATHS.some((form) => form.test(record.path)) &&
-    checksummed(record.address) !== null
-  );
+  return ledgerPathOk(record.path) && checksummed(record.address) !== null;
 }
 
 /** `resolve_index`: account `index` as signing finds it in `meta`. */
@@ -236,7 +272,9 @@ const maySign = (account) => account.can_sign || account.reason === LOCKED;
 function resolveAnswer(meta, query = {}, { unlocked = false, derive = null } = {}) {
   const options = {
     unlocked,
-    derive: derive ?? ((index, path, record) => checksummed(record?.address) ?? derivedAddress(index, path)),
+    // The vault's key, never the record's own address: a stale one must
+    // show as stale (Codex's eighth look at #1566).
+    derive: derive ?? ((index, path) => derivedAddress(index, path)),
   };
   const setAside = meta === SET_ASIDE || (meta !== undefined && meta !== null && unreadableShape(meta) !== null);
   const file = setAside || !isObject(meta) ? undefined : meta;
@@ -303,13 +341,17 @@ function fakeAccountsCore(source, { moved = true, fail = null, unlocked = false,
   return ask;
 }
 
-function accountResolveFor(source, options = {}) {
+// Whether there is a vault (`vault.status`): `vault`, a value or a
+// function; by default there is one.
+const vaultOf = (vault) => async () => (typeof vault === 'function' ? vault() : vault) === true;
+
+function accountResolveFor(source, { vault = true, ...options } = {}) {
   const actual = jest.requireActual('../../src/main/wallet/account-resolve');
   const ask = fakeAccountsCore(source, options);
-  return { ...actual, ...actual.createAccountResolve(ask), ask };
+  return { ...actual, ...actual.createAccountResolve(ask, { vaultExists: vaultOf(vault) }), ask };
 }
 
-function accountResolveByIndex(recordAt, { records = null, ...options } = {}) {
+function accountResolveByIndex(recordAt, { records = null, active = null, vault = true, ...options } = {}) {
   const actual = jest.requireActual('../../src/main/wallet/account-resolve');
   let asked = null;
   const ask = fakeAccountsCore(() => {
@@ -317,6 +359,7 @@ function accountResolveByIndex(recordAt, { records = null, ...options } = {}) {
       const record = recordAt(asked);
       return { derivedWallets: record ? [{ ...record, index: asked }] : [], activeWalletIndex: 0 };
     }
+    if (!records && active) return { derivedWallets: [], activeWalletIndex: active() };
     if (!records) throw new Error('accountResolveByIndex: this suite gives no list for `{}` or `{ address }`');
     return { derivedWallets: records(), activeWalletIndex: 0 };
   }, options);
@@ -328,7 +371,7 @@ function accountResolveByIndex(recordAt, { records = null, ...options } = {}) {
     return answer;
   };
   byIndex.calls = ask.calls;
-  return { ...actual, ...actual.createAccountResolve(byIndex), ask: byIndex };
+  return { ...actual, ...actual.createAccountResolve(byIndex, { vaultExists: vaultOf(vault) }), ask: byIndex };
 }
 
 const metaOf = (records, extra = {}) => ({ derivedWallets: records, activeWalletIndex: 0, ...extra });

@@ -20,7 +20,6 @@ const {
 } = require('./transaction-service');
 const { signAndRecord, KINDS: PAYMENT_KINDS } = require('./tx-recorder');
 const { intentFailure } = require('./intent-ipc');
-const { getActiveWalletIndex, getWalletRecord, WALLET_TYPES } = require('../identity-manager');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
 const { getSigner } = require('./signers');
@@ -315,18 +314,18 @@ async function handleSendTransaction(walletIndex, params, context = {}, authoriz
 const sendCancels = new Map(); // chrome webContents id -> its send's AbortController
 
 /**
- * A send's Cancel, for the chrome `event` came from, sending from wallet
- * `walletIndex`: `{ signal, signed, release, abort }`, or null (an account
- * other than a Ledger, which nothing here could stop). `signed()`
+ * A send's Cancel, for the chrome `event` came from: `{ signal, signed,
+ * release, abort }`, or null for no chrome. Taken before the account is
+ * known; a send whose account isn't a Ledger's has nothing here to stop,
+ * and goes without it (`wallet:send-transaction`). `signed()`
  * is the send's commit boundary: true, and from then on the Cancel reaches
  * nothing; false once the Cancel came, and nothing may be committed.
  * `release()` ends it with the send. `abort()` is main's own Cancel (the
  * chrome that owns the send has gone).
  */
-function cancellableSend(event, walletIndex) {
+function cancellableSend(event) {
   const id = event?.sender?.id;
   if (!Number.isInteger(id)) return null;
-  if (getWalletRecord(walletIndex)?.type !== WALLET_TYPES.LEDGER) return null;
   const controller = new AbortController();
   // One send per window at a time; an older one's Cancel no longer reaches.
   sendCancels.set(id, controller);
@@ -714,9 +713,18 @@ function registerWalletIpc() {
           if (refused) return refused;
           throw err;
         }
+      } else if (kind === CONFIRM_KINDS.WALLET_SEND || kind === CONFIRM_KINDS.X402_PAYMENT) {
+        // The active account as the core has it (Codex's eighth look at
+        // #1566), never main's own reading of the file.
+        try {
+          index = await require('./account-resolve').resolveActiveIndex();
+        } catch (err) {
+          const refused = accountRefusal(err);
+          if (refused) return refused;
+          throw err;
+        }
       } else {
-        index =
-          kind === CONFIRM_KINDS.WALLET_SEND || kind === CONFIRM_KINDS.X402_PAYMENT ? getActiveWalletIndex() : accountIndex;
+        index = accountIndex;
       }
       // A replacement whose signer the wallet can't name mints nothing.
       if (kind === CONFIRM_KINDS.INTENT_REPLACE && !Number.isSafeInteger(index)) {
@@ -780,13 +788,42 @@ function registerWalletIpc() {
   });
 
   handle('wallet:send-transaction', async (event, params, context, authorization) => {
-    const walletIndex = getActiveWalletIndex();
-    const cancel = cancellableSend(event, walletIndex);
-    // A Ledger's send: its signing holds the window's approvals panel
-    // (`ledgerTurn`), and a chrome that reloads or goes cancels it.
+    // The send's Cancel, taken in the turn the send arrives, before the
+    // core is asked anything: a Cancel pressed while it answers reaches the
+    // send (Codex's eighth look at #1566). A chrome that reloads or goes
+    // cancels it too.
+    const cancel = cancellableSend(event);
     const unwatch = cancel ? cancelWithChrome(event.sender, cancel) : () => {};
     try {
-      return await handleSendTransaction(walletIndex, params, context, authorization, cancel, event.sender);
+      // The active account as the core has it: the one the send's token
+      // binds, or the token is refused; and its kind, which says whether a
+      // device step is there to cancel (a Ledger's holds the window's
+      // approvals panel, `ledgerTurn`).
+      const resolve = require('./account-resolve');
+      let walletIndex;
+      let ledger;
+      try {
+        walletIndex = await resolve.resolveActiveIndex();
+        ledger = (await resolve.resolveIndex(walletIndex)).account.kind === 'ledger';
+      } catch (err) {
+        if (authorization?.confirmation) discardConfirmation(authorization.confirmation);
+        if (err?.code === 'ACCOUNTS_UNAVAILABLE') {
+          return { success: false, error: "Freedom couldn't read the wallet's accounts right now, so nothing was sent. Try again." };
+        }
+        return { success: false, error: resolve.isAccountRefusal(err) ? resolve.withSentence(err.message, 'Nothing was sent.') : err.message };
+      }
+      // Not a Ledger's: no device step to cancel, so no later Cancel
+      // reaches it. One pressed while the core answered stops it: nothing
+      // is signed or sent yet.
+      if (!ledger && cancel) {
+        const cancelled = cancel.signal.aborted;
+        cancel.release();
+        if (cancelled) {
+          if (authorization?.confirmation) discardConfirmation(authorization.confirmation);
+          return { success: false, error: 'Cancelled. Nothing was sent.', code: LEDGER_ERROR_CODES.CANCELLED };
+        }
+      }
+      return await handleSendTransaction(walletIndex, params, context, authorization, ledger ? cancel : null, event.sender);
     } finally {
       unwatch();
       cancel?.release();

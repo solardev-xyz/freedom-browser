@@ -41,6 +41,7 @@ mockCore.setX402Locked = (locked) => {
 };
 
 const mockGetActiveWalletIndex = jest.fn(() => 0);
+const mockCoreActive = { value: null };
 const mockGetActiveWalletAddress = jest.fn(async () => '0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => mockGetActiveWalletIndex(),
@@ -54,6 +55,8 @@ jest.mock('../identity-manager', () => ({
 jest.mock('../wallet/account-resolve', () =>
   require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex(() => null, {
     unlocked: () => !mockVault.locked,
+    // The core's active account: main's read's unless a test says another.
+    active: () => mockCoreActive.value ?? mockGetActiveWalletIndex(),
   })
 );
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));
@@ -547,6 +550,31 @@ describe('x402:approve', () => {
     requirements: v2Detected().requirements,
     resourceType: 'mainFrame',
     custodyVersion: userPageCustodyVersion(42),
+  });
+
+  // Codex's eighth look at #1566: the account that pays is the one the core
+  // has active, never main's own reading of the file: the card's token for
+  // it pays from it, and one minted for main's reading is refused.
+  test("pays from the core's active account, not main's reading", async () => {
+    mockCoreActive.value = 2;
+    mockGetActiveWalletIndex.mockReturnValue(0);
+    try {
+      seedDetection(42);
+      webContents.fromId.mockReturnValue(hostedTab({ loadURL: jest.fn().mockResolvedValue() }));
+      // A token minted for main's reading (0) binds no payment from 2: the
+      // core refuses it, and nothing is paid from 0.
+      const refused = await approveAsCard(42, { walletIndex: 0 });
+      expect(refused).toMatchObject({ success: false });
+      seedDetection(42);
+      const paid = await approveAsCard(42, { walletIndex: 2 });
+      expect(paid).toMatchObject({ success: true });
+      const accounts = mockCore.calls.filter((call) => call.method === 'x402.authorize').map((call) => call.params.account);
+      expect(accounts.length).toBeGreaterThan(0);
+      expect(accounts.every((account) => account === 2)).toBe(true);
+    } finally {
+      mockCoreActive.value = null;
+      mockGetActiveWalletIndex.mockReturnValue(0);
+    }
   });
 
   test('has the core sign it with the card\'s token, stashes a V2 pending payment, and re-navigates the webview', async () => {

@@ -24,6 +24,7 @@
 const { Transaction, getAddress, verifyMessage, recoverAddress } = require('ethers');
 
 const { withVaultAccount, isValidWalletIndex } = require('./vault-access');
+const { VAULT_LOCKED_MESSAGE } = require('./vault-errors');
 const {
   getWalletRecord,
   recordLedgerAddressCheck,
@@ -105,22 +106,18 @@ function refusal(err) {
 }
 
 function createVaultBackend(walletIndex, authorized = {}) {
-  // Public and immutable for the index; resolved through the core.
+  // Public and immutable for the index: the address the core answered for
+  // the account it signs as, from the vault gate's own lookup
+  // (withVaultAccount, `accounts.resolve`): the key's, at its index or its
+  // path, never what the file stores (Codex's eighth look at #1566).
+  // Locked, the vault refuses, as before.
   let address = null;
-  const ownAddress = async () => {
+  const ownAddress = async (account) => {
     if (address === null) {
-      if (getWalletRecord(walletIndex)?.path) {
-        // An account at a path of its own: the core's list derives it
-        // there, where `keys.addresses` knows the index's path alone.
-        const listed = (await vaultBackend.accounts.list()).find(
-          (wallet) => wallet.index === walletIndex
-        );
-        if (!listed?.address) throw new Error('This account has no address');
-        address = listed.address;
-      } else {
-        const derived = await vaultBackend.addresses({ accounts: [walletIndex] });
-        address = derived.user_wallets[0].address;
+      if (account?.can_sign !== true || typeof account.address !== 'string') {
+        throw Object.assign(new Error(VAULT_LOCKED_MESSAGE), { code: 'vault_locked' });
       }
+      address = account.address;
     }
     return address;
   };
@@ -141,13 +138,13 @@ function createVaultBackend(walletIndex, authorized = {}) {
   // again here, last.
   const lastCheck = authorized.beforeSign || null;
   return {
-    getAddress: () => withVaultAccount(walletIndex, () => ownAddress()),
+    getAddress: () => withVaultAccount(walletIndex, (_key, account) => ownAddress(account)),
     // The expected address is resolved before signing: a lock right after
     // the core signs must not turn a good signature into a failure.
     signTransaction: (request) =>
-      withVaultAccount(walletIndex, async (key) => {
+      withVaultAccount(walletIndex, async (key, account) => {
         const { tx, unsigned, from } = toCoreTransaction(request);
-        const expected = await ownAddress();
+        const expected = await ownAddress(account);
         // Wallet.signTransaction's check.
         if (from != null && getAddress(from) !== expected) {
           throw new Error('transaction from address mismatch');
@@ -171,11 +168,11 @@ function createVaultBackend(walletIndex, authorized = {}) {
         return raw;
       }),
     signMessage: (message) =>
-      withVaultAccount(walletIndex, async (key) => {
+      withVaultAccount(walletIndex, async (key, account) => {
         // Strings sign as UTF-8, as ethers' signMessage does.
         const bytes =
           typeof message === 'string' ? Buffer.from(message, 'utf8') : Buffer.from(message);
-        const expected = await ownAddress();
+        const expected = await ownAddress(account);
         if (lastCheck) await lastCheck();
         let signature;
         try {
@@ -187,9 +184,9 @@ function createVaultBackend(walletIndex, authorized = {}) {
         return signature;
       }),
     signTypedData: (typedData, { expectedHash } = {}) =>
-      withVaultAccount(walletIndex, async (key) => {
+      withVaultAccount(walletIndex, async (key, account) => {
         const data = toCoreTypedData(typedData);
-        const expected = await ownAddress();
+        const expected = await ownAddress(account);
         let digest;
         try {
           // The digest the core signs only if the data hashes to it

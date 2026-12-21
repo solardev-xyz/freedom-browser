@@ -1057,9 +1057,61 @@ describeIfCurrent('accounts.resolve on the pinned freedom-cored (freedom-browser
       ['a legacy row', { derivedWallets: [{ index: 0, name: 'Main Wallet', address: derived.get(0) }, { index: 2, name: 'Legacy' }] }],
       ['phones sharing an address', { derivedWallets: [{ index: HW, type: 'remote', address: SENDER }, { index: HW + 1, type: 'remote', address: SENDER }] }],
       ['a bare-hex phone', { derivedWallets: [{ index: HW, type: 'remote', address: SENDER.slice(2) }] }],
+      ['an ICAP phone', { derivedWallets: [{ index: HW, type: 'remote', address: require('ethers').getIcapAddress(SENDER) }] }],
+      ['a phone written with 0X', { derivedWallets: [{ index: HW, type: 'remote', address: `0X${SENDER.slice(2)}` }] }],
       ['a Safe and a device gone', { derivedWallets: [{ index: HW, type: 'safe', name: 'Safe', address: SAFE, owners: [0], threshold: 1 }] }],
+      // Codex's eighth look at #1566: paths the vault signs at and ones it
+      // refuses, Ledger paths at and past the element limit, and a vault
+      // record whose stored address is stale (its key is another).
+      [
+        'paths the vault takes and refuses',
+        {
+          derivedWallets: [
+            { index: 0, name: 'Main Wallet', address: derived.get(0) },
+            { index: 1, name: 'Short path', path: 'm/44/60' },
+            { index: 2, name: 'Not a path', path: 7 },
+            { index: HW, name: 'Swarm node', path: "m/44'/60'/0'/0/1" },
+            { index: HW + 1, name: 'Reserved', path: "m/44'/73404'/0'" },
+            { index: HW + 2, name: 'Past the limit', path: 'm/2147483648' },
+            { index: HW + 3, name: 'At a custom path', path: "m/44'/60'/7'/0/3" },
+          ],
+        },
+      ],
+      [
+        'Ledger paths at and past the limit',
+        {
+          derivedWallets: [
+            { index: HW, type: 'ledger', address: LEDGER, path: "44'/60'/2147483647'/0/0" },
+            { index: HW + 1, type: 'ledger', address: SENDER, path: "44'/60'/2147483648'/0/0" },
+            { index: HW + 2, type: 'ledger', address: BOB, path: "44'/60'/0'/2147483647" },
+          ],
+        },
+      ],
+      ['a stale stored address', { derivedWallets: [{ index: 0, name: 'Main Wallet', address: derived.get(0) }, { index: 1, name: 'Stale', address: BOB }] }],
     ];
-    const queries = [{}, { index: 0 }, { index: 1 }, { index: 2 }, { index: HW }, { index: HW + 1 }, { address: SENDER }, { address: SENDER, prefer_index: HW + 1 }, { address: derived.get(2) }, { address: BOB }];
+    // Each valid path's key, as the core derives it: the fake gets it
+    // independently of what the record stores.
+    const VALID_PATHS = ['m/44/60', "m/44'/60'/7'/0/3"];
+    const atPath = new Map();
+    seed([{ index: 0, name: 'Main Wallet', address: derived.get(0) }]);
+    for (const path of VALID_PATHS) atPath.set(path, (await vaultBackend.accounts.previewPath(path)).address);
+    const queries = [
+      {},
+      { index: 0 },
+      { index: 1 },
+      { index: 2 },
+      { index: HW },
+      { index: HW + 1 },
+      { index: HW + 2 },
+      { index: HW + 3 },
+      { address: SENDER },
+      { address: SENDER, prefer_index: HW + 1 },
+      { address: derived.get(1) },
+      { address: derived.get(2) },
+      { address: atPath.get('m/44/60') },
+      { address: BOB },
+      { address: LEDGER },
+    ];
     for (const unlocked of [true, false]) {
       if (!unlocked) await mod.lockVault();
       for (const [label, meta] of shapes) {
@@ -1068,7 +1120,7 @@ describeIfCurrent('accounts.resolve on the pinned freedom-cored (freedom-browser
           const real = await vaultBackend.accounts.resolve(query);
           const fake = resolveAnswer({ userKnowsPassword: false, ...meta }, query, {
             unlocked,
-            derive: (index) => derived.get(index) ?? null,
+            derive: (index, path) => (path ? atPath.get(path) : derived.get(index)) ?? null,
           });
           expect({ label, query, unlocked, answer: fake }).toEqual({ label, query, unlocked, answer: real });
         }

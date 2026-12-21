@@ -15,9 +15,14 @@ const TO = '0x2222222222222222222222222222222222222222';
 const HASH = `0x${'ab'.repeat(32)}`;
 const WALLETS = [
   { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
-  { index: 1, name: 'Ledger', address: TO, type: 'ledger' },
+  { index: 1, name: 'Ledger', address: TO, type: 'ledger', path: "44'/60'/0'/0/0" },
   { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' },
 ];
+// The vault's own keys, by index, as the core derives them while unlocked:
+// the main wallet's is the address its record holds. Any other index's is
+// one of its own (accounts-resolve-core.js `derivedAddress`), never what a
+// record stores, so a stale stored address shows as stale.
+const VAULT_KEYS = { 0: ACTIVE };
 // A device account's index with no record there: the core has no account
 // at it (a vault index with no record is the key the vault derives there).
 const GONE = 1000007;
@@ -88,6 +93,8 @@ function setup({
   meta = metaOf(WALLETS),
   unlocked = true,
   fail = null,
+  vault = true,
+  keys = VAULT_KEYS,
   now = () => 0,
   heldIntent = echoEntry,
 } = {}) {
@@ -104,7 +111,12 @@ function setup({
       return decisions.length ? decisions.shift() : { approve: true, choices: {} };
     }),
     chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
-    accounts: accountResolveFor(() => meta, { unlocked, fail }),
+    accounts: accountResolveFor(() => meta, {
+      unlocked,
+      fail,
+      vault,
+      derive: (index, path) => (path ? null : keys[index]) ?? require('../../../test/helpers/accounts-resolve-core').derivedAddress(index, path),
+    }),
     ...X402_DEPS,
     checkFees: jest.fn(async () => verdict),
     checkAtApproval,
@@ -118,6 +130,37 @@ const chrome = { id: 501 };
 const message = (kind, view) => ({ handle: 'c'.repeat(64), revision: 1, guest: null, kind, site: { key: 'freedom:wallet', label: 'Your wallet' }, view });
 
 describe('the wallet kinds ask in the window\'s panel', () => {
+  // Codex's eighth look at #1566: a send's token signs as its account, so
+  // the panel takes the core's latest answer for it, at its view and again
+  // right before the token is minted. An account that stopped being one the
+  // core signs as (here its record gains a path the vault refuses, its
+  // stored address still the right one) is refused, and nothing is minted.
+  test("an account the core no longer signs as: refused at the view, and again right before the mint", async () => {
+    const [, payload] = PAYLOADS['wallet-send'];
+    const refusedAtView = setup({ meta: metaOf([{ ...WALLETS[0], path: 7 }, ...WALLETS.slice(1)]) });
+    const onApproved = jest.fn(async () => ({ token: 't' }));
+    await expect(refusedAtView.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false }, onApproved)).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/derivation path can't be used to sign\. Nothing was asked\.$/),
+    });
+    expect(refusedAtView.prompts).toHaveLength(0);
+
+    const meta = metaOf(WALLETS.map((wallet) => ({ ...wallet })));
+    const env = setup({ meta });
+    // The record gains the path while the prompt is up.
+    const push = env.prompts.push.bind(env.prompts);
+    env.prompts.push = (prompt) => {
+      meta.derivedWallets[0].path = 7;
+      return push(prompt);
+    };
+    await expect(env.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false }, onApproved)).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/derivation path/),
+    });
+    expect(env.prompts).toHaveLength(1);
+    expect(onApproved).not.toHaveBeenCalled();
+  });
+
   test.each(Object.keys(PAYLOADS))('%s: main\'s view fits its template\'s schema, and an approval says yes', async (kind) => {
     const env = setup();
     const [index, payload] = PAYLOADS[kind];
@@ -305,7 +348,8 @@ describe('an index-bound kind whose account main can\'t show asks nothing', () =
         { index: 1, name: 'Bob', address: BOB },
       ],
     };
-    const env = setup({ meta });
+    // The vault's key at 1 is Alice's.
+    const env = setup({ meta, keys: { 1: ACTIVE } });
     const [, payload] = PAYLOADS['intent-resend'];
     await expect(
       env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: { ...payload, sender: BOB } }, () => ({}))
@@ -323,7 +367,8 @@ describe('an index-bound kind whose account main can\'t show asks nothing', () =
   // another index than that one asks nothing.
   test("Raise the fee's label is the account at the replacement's index; another index asks nothing", async () => {
     const [, payload] = PAYLOADS['intent-replace'];
-    const twice = setup({ meta: metaOf([WALLETS[0], { index: 3, name: 'Again', address: ACTIVE, type: 'mnemonic' }]) });
+    // The vault's keys at 0 and 3 both sign as the sender (3 at a path of its own, say).
+    const twice = setup({ meta: metaOf([WALLETS[0], { index: 3, name: 'Again', address: ACTIVE, type: 'mnemonic' }]), keys: { 0: ACTIVE, 3: ACTIVE } });
     for (const index of [3, 0]) {
       await twice.approvals.confirm({ sender: chrome, kind: 'intent-replace', index, payload, feeChecked: false }, () => ({}));
     }
@@ -369,7 +414,8 @@ describe('an index-bound kind whose account main can\'t show asks nothing', () =
   test.each(require('../../../test/helpers/malformed-vault-meta').malformedShapes(ACTIVE))(
     'the sender label over %s: the core\'s answer',
     async (_label, text, duplicate, setAside) => {
-      const env = setup({ meta: JSON.parse(text) });
+      // The vault's keys are none of the sender's.
+      const env = setup({ meta: JSON.parse(text), keys: {} });
       const [, payload] = PAYLOADS['intent-close'];
       const asked = env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
       if (setAside) {
@@ -420,6 +466,29 @@ describe('an index-bound kind whose account main can\'t show asks nothing', () =
     await badChecksum.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
     expect(badChecksum.prompts[0].view.account).toEqual({ index: null, name: '', address: PHONE.toLowerCase(), type: 'unknown' });
     expect(await badChecksum.approvals.confirmAccountRemoval(removal)).toEqual(NO_ACCOUNT);
+  });
+
+  // Codex's eighth look at #1566: the other forms the core reads an address
+  // in. An ICAP one is the address, shown checksummed and approvable, and a
+  // removal matches it; one written with `0X` holds no address.
+  test('an ICAP phone address is the address; one written with 0X holds none', async () => {
+    const PHONE = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
+    const ICAP = require('ethers').getIcapAddress(PHONE);
+    const phoneMeta = (address) => metaOf([{ index: 1000001, name: 'Phone', address, type: 'remote' }]);
+    const [, close] = PAYLOADS['intent-close'];
+    const payload = { ...close, sender: PHONE.toLowerCase() };
+    const removal = { sender: chrome, index: 1000001, account: { type: 'remote', address: PHONE, path: null }, held: { payments: 0, activation: false, executions: 0 } };
+
+    const icap = setup({ meta: phoneMeta(ICAP) });
+    await icap.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+    expect(icap.prompts[0].view.account).toEqual({ index: 1000001, name: 'Phone', address: PHONE, type: 'remote' });
+    expect(kinds.checkMessage(message('wallet.intent_close', icap.prompts[0].view)).valid).toBe(true);
+    expect(await icap.approvals.confirmAccountRemoval(removal)).toEqual({ approved: true });
+
+    const upper = setup({ meta: phoneMeta(`0X${PHONE.slice(2)}`) });
+    await upper.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+    expect(upper.prompts[0].view.account).toEqual({ index: null, name: '', address: PHONE.toLowerCase(), type: 'unknown' });
+    expect(await upper.approvals.confirmAccountRemoval(removal)).toEqual(NO_ACCOUNT);
   });
 
   // Codex's fifth look at #1566: a phone row and a row with no address at

@@ -70,7 +70,7 @@ const { withAccountLock } = require('./nonce-reservations');
 const { getTxExplorerUrl } = require('./chains');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
-const { findWalletRecordByAddress, getWalletRecord, WALLET_TYPES } = require('../identity-manager');
+const { findWalletRecordByAddress, WALLET_TYPES } = require('../identity-manager');
 const { beginStep, endStep, refuseWhileDeleting } = require('./safe/safe-approvals');
 const { codedError } = require('./safe/errors');
 
@@ -108,17 +108,28 @@ const FEE_REFUSALS = new Set([
 /**
  * What replacement a held intent is offered: `replace` after a refusal over
  * fees, `speed-up` for one that may be sitting unmined, else null. Only
- * with its signing account known.
+ * when the account that would sign it is one the core answers for: the
+ * same answer the replacement's token and the replacement itself take
+ * (`replacementAccountOf`; Codex's eighth look at #1566), so the button is
+ * never there for a replacement that would be refused, nor missing for one
+ * that would sign. A deployment's is its Safe's (its speed-up).
  */
-function replacementOffer(view, attention) {
-  // Its signer found by its sender's address (`signerIndexOf`), a Safe's
-  // execution with no recorded index included; a deployment by its Safe.
-  if (signerIndexOf(view) === null && safeActivationOf(view) === null) return null;
+async function replacementOffer(view, attention) {
+  let offer = null;
   if (attention === 'refused') {
     const reason = view.handoffs[view.handoffs.length - 1]?.outcome?.reasonClass;
-    return FEE_REFUSALS.has(reason) ? 'replace' : null;
+    offer = FEE_REFUSALS.has(reason) ? 'replace' : null;
+  } else if (['uncertain', 'pending', 'absent'].includes(attention)) {
+    offer = 'speed-up';
   }
-  return ['uncertain', 'pending', 'absent'].includes(attention) ? 'speed-up' : null;
+  if (offer === null) return null;
+  if (safeActivationOf(view) !== null) return offer;
+  try {
+    return (await replacementAccountOf(view)) === null ? null : offer;
+  } catch {
+    // No one account the core can name signs it now: nothing offered.
+    return null;
+  }
 }
 
 // A Safe deployment's intent key (safe/core-accounts.js's deployIntentKey).
@@ -140,7 +151,7 @@ function safeActivationOf(view) {
  * A held intent for the renderer: what it pays and where it stands, with
  * what the finality tracker last saw of it (`observation`), if anything.
  */
-function intentSummary(view, observation = null) {
+async function intentSummary(view, observation = null) {
   const last = view.handoffs[view.handoffs.length - 1];
   const attention = attentionOf(view, observation);
   return {
@@ -162,7 +173,7 @@ function intentSummary(view, observation = null) {
       ? { outcome: last.outcome.outcome, reasonClass: last.outcome.reasonClass }
       : null,
     attention,
-    replacement: replacementOffer(view, attention),
+    replacement: await replacementOffer(view, attention),
     safeActivation: safeActivationOf(view),
   };
 }
@@ -190,7 +201,7 @@ async function intentFailure(err) {
     // frame, freedom-core #697; the core gone) leaves the failure as it is.
     try {
       const view = await getIntentStore().get(err.intentId);
-      if (view) fields.intent = intentSummary(view);
+      if (view) fields.intent = await intentSummary(view);
     } catch (readErr) {
       console.warn('[IntentIPC] a failed send\'s intent could not be read:', readErr?.code || readErr?.message);
     }
@@ -229,7 +240,7 @@ async function currentIntent(intentId) {
   if (typeof intentId !== 'string') return {};
   try {
     const view = await getIntentStore().get(intentId);
-    return view ? { intentId: view.intentId, intent: intentSummary(view) } : {};
+    return view ? { intentId: view.intentId, intent: await intentSummary(view) } : {};
   } catch {
     // The records aren't loaded: no word either way.
     return {};
@@ -267,11 +278,11 @@ async function listHeldIntents() {
   await store.ready;
   const receipts = await receiptsByIntent();
   const tracker = getIntentTracker();
-  return (await store.held()).map((view) => {
+  return Promise.all((await store.held()).map(async (view) => {
     const observation = tracker.observation(view.intentId);
     const mined = observation?.observed === OBSERVED.INCLUDED ? 'mined' : null;
     const couldntConfirm = couldntConfirmOf(view, tracker);
-    const summary = intentSummary(view, observation);
+    const summary = await intentSummary(view, observation);
     return {
       ...summary,
       observed: observation?.observed ?? null,
@@ -280,7 +291,7 @@ async function listHeldIntents() {
       couldntConfirm,
       replacement: couldntConfirm?.closable ? null : summary.replacement,
     };
-  });
+  }));
 }
 
 /**
@@ -359,32 +370,6 @@ const ACCOUNTS_UNREADABLE = "Freedom couldn't read the wallet's accounts right n
 const SAFE_AMBIGUOUS = "Two accounts in your wallet have this Safe's number, so nothing was sent.";
 
 /**
- * Whether a held intent's replacement is offered: the account its journal
- * entry names (`context.walletIndex`) while that is still the account that
- * sent it, else the wallet's account with the intent's sender address, an
- * account removed and added again at another index included (Codex round 4
- * on #1563), as the list shows it. Never a Safe, which has no key. Null
- * when the list has none. Display only: the replacement itself, and its
- * token, sign as the core answers (`replacementSignerOf`).
- */
-function signerIndexOf(view) {
-  // A Safe's deployment is replaced only by its speed-up (core-accounts.js),
-  // never the journal's intent-replace.
-  if (/^safe-deploy:/.test(view?.context?.key ?? '')) return null;
-  const recorded = view?.context?.walletIndex;
-  const sender = typeof view?.sender === 'string' ? view.sender.toLowerCase() : null;
-  if (!sender) return null;
-  const signs = (record) => record && record.type !== WALLET_TYPES.SAFE && String(record.address ?? '').toLowerCase() === sender;
-  if (Number.isSafeInteger(recorded) && recorded >= 0 && signs(getWalletRecord(recorded))) return recorded;
-  const found = findWalletRecordByAddress(sender);
-  if (!signs(found)) return null;
-  // The index signs as the account at it: one another row shares (an
-  // inconsistent list) would sign as that one, so no replacement is offered
-  // (Codex on #1564).
-  return signs(getWalletRecord(found.index)) ? found.index : null;
-}
-
-/**
  * The account that signs a held intent again, as the core answers it
  * (`accounts.resolve { address: sender, prefer_index: recorded }`,
  * ./account-resolve.js; freedom-browser #1566, option B): the payment's
@@ -409,6 +394,14 @@ async function replacementAccountOf(view) {
   if (!account || account.kind === 'safe') return null;
   const refused = resolve.signingRefusal(account);
   if (refused) throw refused;
+  // A phone signs and sends its own payments: a replacement here is a raw
+  // signature, which a phone never gives (remote/signer.js). Refused before
+  // anything is asked (Codex's eighth look at #1566).
+  if (account.kind === 'phone') {
+    throw Object.assign(new Error("This payment's account is a phone, which sends its own payments, so Freedom can't replace it."), {
+      code: 'ACCOUNT_REFUSED',
+    });
+  }
   return account.index;
 }
 
@@ -570,7 +563,7 @@ async function closeHeldIntent(intentId, authorization) {
       `by finalized block ${evidence.block}`
   );
   await recordSettlement(view, { label: 'closed', hash: null, block: evidence.block });
-  return { intentId: closed.intentId, intent: intentSummary(closed) };
+  return { intentId: closed.intentId, intent: await intentSummary(closed) };
 }
 
 // A failed send's text can quote an RPC error; it reaches the renderer
@@ -668,7 +661,6 @@ function registerIntentIpc({
 
 module.exports = {
   attentionOf,
-  signerIndexOf,
   replacementAccountOf,
   replacementSignerOf,
   closeBinding,

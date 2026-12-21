@@ -61,9 +61,15 @@ const mockRecords = {
   102: { type: 'safe', address: '0x' + '5a'.repeat(20) },
 };
 const mockRecordAt = (index) => (mockRecords[index] ? { index, ...mockRecords[index] } : null);
+// Main's own read of its list, which a test may make miss (a read that
+// failed, or a list that isn't one): the core's answer is unaffected.
+const mockLocal = { miss: false };
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => mockActiveIndex.value,
-  getWalletRecord: (index) => mockRecordAt(index),
+  getWalletRecord: (index) => {
+    if (mockLocal.miss === 'throw') throw new TypeError('getWalletList(...).find is not a function');
+    return mockLocal.miss ? null : mockRecordAt(index);
+  },
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 // Which account pays, as the identity core answers it (`accounts.resolve`,
@@ -75,12 +81,23 @@ const mockAccounts = { meta: null, fail: null, locked: false };
 jest.mock('../wallet/account-resolve', () => {
   const core = require('../../../test/helpers/accounts-resolve-core');
   const unlocked = () => !mockAccounts.locked;
-  const byIndex = core.accountResolveByIndex((index) => mockRecordAt(index), { unlocked });
+  // The core's active account: the suite's, unless a test gives a file.
+  const byIndex = core.accountResolveByIndex((index) => mockRecordAt(index), { unlocked, active: () => mockActiveIndex.value });
   const overFile = byIndex.createAccountResolve((query, caller) =>
     core.fakeAccountsCore(() => mockAccounts.meta, { unlocked, fail: mockAccounts.fail })(query, caller)
   );
   const pick = () => (mockAccounts.meta || mockAccounts.fail ? overFile : byIndex);
-  return { ...byIndex, resolveIndex: (...args) => pick().resolveIndex(...args) };
+  return {
+    ...byIndex,
+    // `mockAccounts.beforeIndex(n)`, when a test sets it, runs before the
+    // core answers the n-th question by index (from 1).
+    resolveIndex: async (...args) => {
+      mockAccounts.asked = (mockAccounts.asked ?? 0) + 1;
+      if (mockAccounts.beforeIndex) await mockAccounts.beforeIndex(mockAccounts.asked);
+      return pick().resolveIndex(...args);
+    },
+    resolveActiveIndex: (...args) => pick().resolveActiveIndex(...args),
+  };
 });
 // A phone's signature (wallet/signers.js: the phone's through its core
 // job), faked by a key over the hash the core gave; the signer factory
@@ -179,7 +196,7 @@ beforeEach(async () => {
   intercept.clearAllDetectedPayments();
   intercept.clearAllAwaitingResponse();
   mockCore.reset();
-  Object.assign(mockAccounts, { meta: null, fail: null, locked: false });
+  Object.assign(mockAccounts, { meta: null, fail: null, locked: false, asked: 0, beforeIndex: null });
   _reset();
   mockTabs.clear();
   mockLoadURL.mockClear();
@@ -743,6 +760,39 @@ describe('signAndQueueRetry — device accounts', () => {
     }
   });
 
+  // Codex's eighth look at #1566: main's same-turn read of its list missing
+  // the phone (it failed, or the list isn't one) doesn't skip the wait, nor
+  // throw first: the core's answer names a device, and its auto-pay waits
+  // out the Ledger then.
+  test.each([
+    ['a missed read', true],
+    ['a list that throws', 'throw'],
+  ])("%s of main's list: a phone's auto-pay still waits out a wallet send's Ledger", async (_label, miss) => {
+    mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
+    await loadCaps();
+    let endHold;
+    const heldWindows = [];
+    mockLedgerHold.wait = (windowId) => {
+      heldWindows.push(windowId);
+      return new Promise((resolve) => (endHold = resolve));
+    };
+    mockDevice.sign = (_typedData, { expectedHash }) => mockDeviceKey.signingKey.sign(expectedHash).serialized;
+    mockLocal.miss = miss;
+    try {
+      const paying = signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap', walletIndex: 101 });
+      for (let i = 0; i < 10; i += 1) await new Promise(setImmediate);
+      expect(heldWindows).toEqual([5]);
+      expect(corePayments()).toEqual([]);
+      expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+      endHold();
+      await paying;
+      expect(corePayments()).toHaveLength(1);
+    } finally {
+      mockLocal.miss = false;
+      mockLedgerHold.wait = null;
+    }
+  });
+
   // The production caller (intercept.js) names no account: the active one
   // pays. Pinned as the payment waits; changed after, or the page left,
   // nothing is paid, charged or reloaded.
@@ -987,7 +1037,7 @@ describe("signAndQueueRetry — the account is the core's answer (#1566)", () =>
     [
       'a path the vault refuses',
       SPARE,
-      () => (mockAccounts.meta = metaOf([{ index: SPARE, path: 'm/44/60' }])),
+      () => (mockAccounts.meta = metaOf([{ index: SPARE, path: 7 }])),
       { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/derivation path/) },
     ],
     [
@@ -1019,6 +1069,45 @@ describe("signAndQueueRetry — the account is the core's answer (#1566)", () =>
     expect(mockDevice.asked).toEqual([]);
     expect(await consumePending(7, URL_)).toBeNull();
     expect(mockLoadURL).not.toHaveBeenCalled();
+  });
+
+  // Codex's eighth look at #1566: an auto-pay with no account named pays
+  // from the account the core has active, never from main's own reading of
+  // the file (a failed read used to be account 0).
+  test('the account the core has active pays, never the one main reads', async () => {
+    mockAccounts.meta = metaOf([{ index: 0, name: 'Main Wallet' }, { index: 2, name: 'Spare' }], { activeWalletIndex: 2 });
+    mockActiveIndex.value = 0;
+    await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' });
+    expect(corePayments().map((payment) => payment.params.account)).toEqual([2]);
+    // A core that can't read its accounts pays from none.
+    mockAccounts.meta = SET_ASIDE;
+    const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' }).catch((e) => e);
+    expect(err).toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
+    expect(corePayments()).toHaveLength(1);
+  });
+
+  // Codex's eighth look at #1566: the vault gate asks the core again before
+  // the payment is authorized. The tab changing hands while it answers is
+  // seen right before the core is asked: nothing is authorized or charged.
+  test('custody changed while the vault gate asks the core: nothing authorized', async () => {
+    mockAccounts.meta = metaOf([{ index: 0, name: 'Main Wallet' }, { index: SPARE, name: 'Spare' }]);
+    let answer;
+    mockAccounts.beforeIndex = (n) =>
+      n === 2
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : undefined;
+    const paying = signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap', walletIndex: SPARE }).catch((e) => e);
+    for (let i = 0; i < 10 && !answer; i += 1) await new Promise(setImmediate);
+    expect(answer).toEqual(expect.any(Function));
+    setAgentPageCustody(require('electron').webContents.fromId(7), true);
+    answer();
+    const err = await paying;
+    expect(err).toBeInstanceOf(Error);
+    expect(corePayments()).toEqual([]);
+    expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+    expect(await consumePending(7, URL_)).toBeNull();
   });
 
   test('a vault account only the lock stops goes on to withVaultAccount: the core is asked, and refuses it locked', async () => {

@@ -51,9 +51,21 @@ const coded = (message, code) => Object.assign(new Error(message), { code });
 /**
  * The resolver over `ask(query, caller)`, the core's raw answer to
  * `accounts.resolve` (core/vault-backend.js `accounts.resolve`; a test's
- * fake core, test/helpers/accounts-resolve-core.js).
+ * fake core, test/helpers/accounts-resolve-core.js), and `vaultExists()`,
+ * whether there is a vault (`vault.status`).
+ *
+ * No file (`metadata: none`) beside a vault isn't "no accounts": the
+ * metadata is missing, not the accounts removed (Codex rounds 6 and 7 on
+ * #1563, and the eighth look at #1566). So an answer that says an account
+ * isn't there (`absent`, or no records at all) is ACCOUNTS_UNAVAILABLE
+ * then, and nothing decides the account was removed.
  */
-function createAccountResolve(ask) {
+function createAccountResolve(ask, { vaultExists = async () => false } = {}) {
+  /** Whether `answer` is no file beside a vault: then no account found is no answer. */
+  async function missingBesideVault(answer) {
+    return answer.metadata === 'none' && (await vaultExists()) === true;
+  }
+
   /** The core's answer to `query`, its errors mapped (`storage`, `state_unknown`). */
   async function answerTo(query, caller) {
     let answer;
@@ -77,6 +89,7 @@ function createAccountResolve(ask) {
   async function resolveIndex(index, { caller = null } = {}) {
     const answer = await answerTo({ index }, caller);
     if (answer.status === 'ambiguous') throw coded(AMBIGUOUS, 'ACCOUNT_AMBIGUOUS');
+    if (answer.status === 'absent' && (await missingBesideVault(answer))) throw coded(UNREADABLE, 'ACCOUNTS_UNAVAILABLE');
     if (answer.status === 'absent') throw coded(ABSENT, 'ACCOUNT_ABSENT');
     if (answer.status !== 'ok' || !answer.account) throw coded(UNREADABLE, 'ACCOUNTS_UNAVAILABLE');
     return { account: answer.account, unlocked: answer.unlocked === true };
@@ -92,6 +105,7 @@ function createAccountResolve(ask) {
     const query = { address };
     if (Number.isSafeInteger(preferIndex) && preferIndex >= 0) query.prefer_index = preferIndex;
     const answer = await answerTo(query, caller);
+    if (answer.status === 'absent' && (await missingBesideVault(answer))) throw coded(UNREADABLE, 'ACCOUNTS_UNAVAILABLE');
     if (answer.status === 'absent') return null;
     if (answer.status === 'ambiguous') throw coded(AMBIGUOUS_ADDRESS, 'ACCOUNT_AMBIGUOUS');
     if (answer.status === 'unavailable') throw coded(LOCKED, 'ACCOUNTS_LOCKED');
@@ -103,10 +117,24 @@ function createAccountResolve(ask) {
   async function resolveAll({ caller = null } = {}) {
     const answer = await answerTo({}, caller);
     if (!Array.isArray(answer.accounts)) throw coded(UNREADABLE, 'ACCOUNTS_UNAVAILABLE');
+    if (await missingBesideVault(answer)) throw coded(UNREADABLE, 'ACCOUNTS_UNAVAILABLE');
     return { accounts: answer.accounts, activeIndex: answer.active_index ?? null, unlocked: answer.unlocked === true };
   }
 
-  return { resolveIndex, resolveAddress, resolveAll };
+  /**
+   * The active account's index, as the core reads it (`accounts.resolve
+   * {}`'s `active_index`): the account an x402 payment or the wallet's own
+   * send acts as (Codex's eighth look at #1566). A file the core set aside,
+   * or can't read now, is ACCOUNTS_UNAVAILABLE, never index 0.
+   */
+  async function resolveActiveIndex({ caller = null } = {}) {
+    const answer = await answerTo({}, caller);
+    const active = answer.active_index;
+    if (!Number.isSafeInteger(active) || active < 0) throw coded(UNREADABLE, 'ACCOUNTS_UNAVAILABLE');
+    return active;
+  }
+
+  return { resolveIndex, resolveAddress, resolveAll, resolveActiveIndex };
 }
 
 /** The refusal signing would answer for `account`, or null: it signs, or only the lock stops it. */
@@ -122,6 +150,22 @@ const TYPES = Object.freeze({ vault: 'mnemonic', ledger: 'ledger', phone: 'remot
 /** `account`'s record type (identity-manager.js WALLET_TYPES), or null for one the core doesn't know. */
 const typeOf = (account) => TYPES[account?.kind] ?? null;
 
+/**
+ * An address in any form a record may hold, as the core reads it (with or
+ * without `0x`, any valid case, ICAP; `0X` refused), checksummed: to
+ * compare a stored address the core hands back as it is stored (a Safe's
+ * owners) with the core's `recorded_address`. Null for anything else.
+ */
+function canonicalAddress(value) {
+  if (typeof value !== 'string' || value.startsWith('0X')) return null;
+  const { getAddress } = require('ethers');
+  try {
+    return getAddress(/^[0-9a-fA-F]{40}$/.test(value) ? `0x${value}` : value);
+  } catch {
+    return null;
+  }
+}
+
 /** `message` with `then` after it, as two sentences: "…the device. Nothing was asked." */
 const withSentence = (message, then) => `${/[.!?]$/.test(message) ? message : `${message}.`} ${then}`;
 
@@ -130,8 +174,9 @@ const isAccountRefusal = (error) =>
   ['ACCOUNTS_UNAVAILABLE', 'ACCOUNTS_LOCKED', 'ACCOUNT_AMBIGUOUS', 'ACCOUNT_ABSENT', 'ACCOUNT_REFUSED'].includes(error?.code);
 
 // The app's: the core's own answer (core/vault-backend.js).
-const resolver = createAccountResolve((query, caller) =>
-  require('../core/vault-backend').vaultBackend.accounts.resolve(query, caller)
+const resolver = createAccountResolve(
+  (query, caller) => require('../core/vault-backend').vaultBackend.accounts.resolve(query, caller),
+  { vaultExists: async () => (await require('../core/vault-backend').vaultBackend.status())?.exists === true }
 );
 
 module.exports = {
@@ -142,4 +187,5 @@ module.exports = {
   typeOf,
   isAccountRefusal,
   withSentence,
+  canonicalAddress,
 };

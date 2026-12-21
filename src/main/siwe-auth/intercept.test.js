@@ -34,9 +34,13 @@ const mockWallets = [
   { index: 0, name: 'Main Wallet', address: signer.address, type: 'mnemonic' },
   { index: 1, name: 'Team', address: '0x1111111111111111111111111111111111111111', type: 'safe' },
 ];
-jest.mock('../identity-manager', () => ({
-  getDerivedWallets: async () => mockWallets,
-}));
+// Which account signs in, as the identity core answers it over the
+// suite's wallets (test/helpers/accounts-resolve-core.js); `mockFile`, when
+// a test sets it, is the file the core reads instead.
+let mockFile = null;
+jest.mock('../wallet/account-resolve', () =>
+  require('../../../test/helpers/accounts-resolve-core').accountResolveFor(() => mockFile ?? { derivedWallets: mockWallets })
+);
 
 // The account's signer, as the core signs under the sign-in token: by
 // default the account's own signature over the message; a test may answer
@@ -250,6 +254,30 @@ describe('prepare and complete', () => {
       success: false,
       code: 'no_account',
     });
+  });
+
+  // Codex's eighth look at #1566: the message is prepared from the core's
+  // answer for the account, as the token for it is checked: two records at
+  // its index, or a path the vault refuses, prepare nothing.
+  test("prepares from the core's answer: two records or a refused path prepare nothing", async () => {
+    siwe.detectHandler(response());
+    const { id } = sentChallenge(tab);
+    try {
+      mockFile = { derivedWallets: [mockWallets[0], { ...mockWallets[0], name: 'Again' }] };
+      expect(await siwe.prepare({ id, walletIndex: 0 })).toMatchObject({
+        success: false,
+        code: 'no_account',
+        error: expect.stringMatching(/^Two accounts in your wallet/),
+      });
+      mockFile = { derivedWallets: [{ ...mockWallets[0], path: 7 }] };
+      expect(await siwe.prepare({ id, walletIndex: 0 })).toMatchObject({
+        success: false,
+        code: 'no_account',
+        error: expect.stringMatching(/derivation path/),
+      });
+    } finally {
+      mockFile = null;
+    }
   });
 
   test('a good signature reloads the page and the header goes on that request once', async () => {

@@ -39,7 +39,8 @@ describe('withVaultAccount', () => {
   test('passes the account key reference and returns the result', async () => {
     const operation = jest.fn(async (key) => `signed with ${key.kind} ${key.index}`);
     await expect(withVaultAccount(3, operation)).resolves.toBe('signed with account 3');
-    expect(operation).toHaveBeenCalledWith({ kind: 'account', index: 3 });
+    // With the core's answer for the account (its key's address while unlocked).
+    expect(operation).toHaveBeenCalledWith({ kind: 'account', index: 3 }, expect.objectContaining({ index: 3, kind: 'vault', can_sign: true }));
   });
 
   test('resets the auto-lock timer on success', async () => {
@@ -72,7 +73,7 @@ describe('withVaultAccount', () => {
     records({ index: 1000000, type: 'mnemonic', path: "m/44'/60'/0'/0/2" });
     const operation = jest.fn();
     await withVaultAccount(1000000, operation);
-    expect(operation).toHaveBeenCalledWith({ kind: 'account', index: 1000000 });
+    expect(operation).toHaveBeenCalledWith({ kind: 'account', index: 1000000 }, expect.objectContaining({ index: 1000000, kind: 'vault' }));
   });
 
   test('refuses a mnemonic record in the high range that names no path', async () => {
@@ -121,7 +122,7 @@ describe('withVaultAccount', () => {
   // operation itself, and the flow offers the unlock.
   test.each([
     ['two records at the index', () => records({ index: 3, name: 'One' }, { index: 3, name: 'Two' }), { code: 'ACCOUNT_AMBIGUOUS' }],
-    ['a path the vault refuses', () => records({ index: 3, path: 'm/44/60' }), { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/derivation path/) }],
+    ['a path the vault refuses', () => records({ index: 3, path: 7 }), { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/derivation path/) }],
     ["accounts the core can't read now", () => (mockWallet.fail = 'storage'), { code: 'ACCOUNTS_UNAVAILABLE' }],
     ['a reply too large to say', () => (mockWallet.fail = 'state_unknown'), { code: 'ACCOUNTS_UNAVAILABLE' }],
     ['a file the core set aside', () => (mockWallet.meta = SET_ASIDE), { code: 'ACCOUNTS_UNAVAILABLE' }],
@@ -131,6 +132,17 @@ describe('withVaultAccount', () => {
     const operation = jest.fn();
     await expect(withVaultAccount(3, operation)).rejects.toMatchObject(refusal);
     expect(operation).not.toHaveBeenCalled();
+  });
+
+  // A record the vault refuses at one index refuses that index only: the
+  // core signs at index 0 with the vault's key though no record names it
+  // (Codex's eighth look at #1566 asked this pinned).
+  test('a bad path at 2 refuses 2 only: an unrecorded 0 still runs', async () => {
+    records({ index: 2, path: 7 });
+    await expect(withVaultAccount(2, jest.fn())).rejects.toMatchObject({ code: 'ACCOUNT_REFUSED' });
+    const operation = jest.fn(async () => 'ran');
+    await expect(withVaultAccount(0, operation)).resolves.toBe('ran');
+    expect(operation).toHaveBeenCalledWith({ kind: 'account', index: 0 }, expect.objectContaining({ index: 0, kind: 'vault', recorded: false }));
   });
 
   test('a locked vault goes on to the core, which refuses the operation itself', async () => {

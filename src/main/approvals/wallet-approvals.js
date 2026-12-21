@@ -98,6 +98,11 @@ const NO_ACCOUNT = Object.freeze({
 // is asked. An intent's kinds bind its sender's address instead, which a
 // held payment may keep after its account has left the wallet.
 const INDEX_BOUND = new Set(['wallet-send', 'safe-send', 'x402-payment', 'sign-in']);
+// The kinds whose token signs directly as the account (not a Safe's flow):
+// the account must be one the core signs as, at the view and again right
+// before the token is minted (Codex's eighth look at #1566). Close, resend
+// and a removal only label an account, which may be one that never signs.
+const DIRECT_SIGNING = new Set(['wallet-send', 'x402-payment', 'sign-in', 'intent-replace']);
 
 // The core's refusal of a mint for its fee check (`signing-confirmation.js`),
 // as fee-check.js codes it: the fee is asked again.
@@ -310,20 +315,30 @@ function createWalletApprovals({
   // index shadows (signing reads the other), a locked vault that may hold
   // it, or accounts the core can't read now ask nothing (ACCOUNT_UNKNOWN,
   // the reason said).
-  async function accountOf({ index = null, address = null, preferIndex = null } = {}) {
+  async function accountOf({ index = null, address = null, preferIndex = null, signs = false } = {}) {
     const byIndex = index !== null;
     if (byIndex && !Number.isSafeInteger(index)) return null;
+    const rules = require('../wallet/account-resolve');
+    // `signs`: the account the token signs as directly, which must be one
+    // the core signs as (or would once unlocked).
+    const refuseUnlessSigns = (account) => {
+      const refused = signs ? rules.signingRefusal(account) : null;
+      if (refused) throw refused;
+    };
     try {
       if (byIndex) {
         const { account } = await accounts.resolveIndex(index);
-        return account.recorded === false ? null : labelOf(account);
+        if (account.recorded === false) return null;
+        refuseUnlessSigns(account);
+        return labelOf(account);
       }
       const found = typeof address === 'string' ? await accounts.resolveAddress(address, { preferIndex }) : null;
-      if (found?.reason === 'shadowed') throw require('../wallet/account-resolve').signingRefusal(found);
+      if (found?.reason === 'shadowed') throw rules.signingRefusal(found);
+      if (found) refuseUnlessSigns(found);
       return found ? labelOf(found) : { index: null, name: '', address: typeof address === 'string' ? address : null, type: 'unknown' };
     } catch (err) {
       if (err?.code === 'ACCOUNT_ABSENT') return null;
-      if (err?.code === 'ACCOUNT_AMBIGUOUS' || err?.code === 'ACCOUNTS_LOCKED') {
+      if (err?.code === 'ACCOUNT_AMBIGUOUS' || err?.code === 'ACCOUNTS_LOCKED' || err?.code === 'ACCOUNT_REFUSED') {
         throw Object.assign(new Error(require('../wallet/account-resolve').withSentence(err.message, 'Nothing was asked.')), { code: 'ACCOUNT_UNKNOWN' });
       }
       if (err?.code === 'ACCOUNTS_UNAVAILABLE') throw unreadable();
@@ -400,7 +415,7 @@ function createWalletApprovals({
     const feeCheck = verdict ? { ...verdict } : null;
     let account = null;
     if (INDEX_BOUND.has(kind)) {
-      account = Number.isSafeInteger(index) ? await accountOf({ index }) : null;
+      account = Number.isSafeInteger(index) ? await accountOf({ index, signs: DIRECT_SIGNING.has(kind) }) : null;
       if (!account) return null;
     }
     switch (kind) {
@@ -468,7 +483,7 @@ function createWalletApprovals({
         // payment's sender, the index main resolved for it preferred
         // (wallet-ipc.js `intentAccount`), so the label and any device
         // instructions are that account's (Codex's sixth look at #1566).
-        const account = await accountOf({ address: payload.sender, preferIndex: Number.isSafeInteger(index) ? index : null });
+        const account = await accountOf({ address: payload.sender, preferIndex: Number.isSafeInteger(index) ? index : null, signs: true });
         if (Number.isSafeInteger(index) && account?.index !== index) throw unreadable();
         return {
           account,
@@ -533,6 +548,15 @@ function createWalletApprovals({
    *   confirmed a fee above the threshold again; what it returns joins the
    *   answer.
    */
+  /** Throws unless the account a direct-signing token binds is still one the core signs as. */
+  async function signerStillSigns(kind, index, payload) {
+    const account =
+      kind === 'intent-replace'
+        ? await accountOf({ address: payload?.sender, preferIndex: Number.isSafeInteger(index) ? index : null, signs: true })
+        : await accountOf({ index, signs: true });
+    if (!account || account.index === null || (Number.isSafeInteger(index) && account.index !== index)) throw unreadable();
+  }
+
   async function confirm({ sender, windowId: inWindow, kind, index, payload, feeChecked }, onApproved = () => ({})) {
     const promptKind = PROMPT_KINDS[kind];
     if (!promptKind) throw new Error(`wallet-approvals: not a wallet kind: ${kind}`);
@@ -578,6 +602,11 @@ function createWalletApprovals({
             continue;
           }
         }
+        // The account the token signs as, asked of the core again right
+        // before it is minted: one that stopped being an account the core
+        // signs as while the prompt was up mints nothing (Codex's eighth
+        // look at #1566).
+        if (DIRECT_SIGNING.has(kind)) await signerStillSigns(kind, index, payload);
         let minted;
         try {
           // The core runs its own fee check as it mints (design 0012): a fee
@@ -777,9 +806,12 @@ function createWalletApprovals({
     if (!Number.isInteger(windowId)) return NO_WINDOW;
     const account = Number.isSafeInteger(index) ? await accountOf({ index }) : null;
     const address = isSafe ? safe.address : record?.address;
-    // The account the core answers at the index still holds the address the
-    // removal was decided for (its record's own, as the core reads it).
-    if (!account || (typeof address === 'string' && String(account.recorded ?? '').toLowerCase() !== address.toLowerCase())) return NO_ACCOUNT;
+    // The account the core answers at the index is still the one the
+    // removal was decided for: a Safe by its own address, any other by the
+    // address that signs as it, the one shown here and whose waiting
+    // payments were counted (Codex's eighth look at #1566).
+    const shown = isSafe ? account?.recorded : account?.address;
+    if (!account || (typeof address === 'string' && String(shown ?? '').toLowerCase() !== address.toLowerCase())) return NO_ACCOUNT;
     const recovery = isSafe
       ? 'safe'
       : record?.type === 'ledger'

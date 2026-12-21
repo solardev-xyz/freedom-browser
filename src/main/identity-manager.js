@@ -1334,10 +1334,12 @@ function getWalletList(meta) {
 /**
  * Look up a single wallet account record by index, normalized: `type`
  * always present, address falling back to the stored main-wallet address
- * for index 0. Returns null when the index is unknown.
+ * for index 0. Returns null when the index is unknown, or the list is no
+ * list.
  *
- * Used by the signer factory and the vault-access guard to decide which
- * signing backend an index resolves to — must stay synchronous and cheap.
+ * For display and a device's own details (a Ledger's path) only: which
+ * account signs is the core's answer (wallet/account-resolve.js). Must
+ * stay synchronous and cheap.
  *
  * @param {number} walletIndex
  * @param {Object} [meta] - Already-loaded vault-meta, to skip the disk read
@@ -1347,7 +1349,10 @@ function getWalletRecord(walletIndex, meta = getVaultMeta()) {
   if (!meta) {
     return null;
   }
-  const record = getWalletList(meta).find((wallet) => wallet?.index === walletIndex);
+  const list = getWalletList(meta);
+  // A list that isn't one (the core sets such a file aside) is no record
+  // here, never a throw before the core's own refusal can be said.
+  const record = Array.isArray(list) ? list.find((wallet) => wallet?.index === walletIndex) : null;
   return record ? normalizedRecord(record, meta) : null;
 }
 
@@ -1574,8 +1579,36 @@ function recordRemoteAddressCheck(index, matched) {
  * @returns {number}
  */
 function getActiveWalletIndex() {
-  const meta = getVaultMeta();
-  return meta?.activeWalletIndex ?? 0;
+  // A hint for main's synchronous reads (a page's world, whether an
+  // auto-pay waits for a Ledger): the account that acts is the core's
+  // (`resolveActiveWalletIndex`).
+  // No file is the default, 0; a file main can't read, or an index that
+  // isn't one, throws: a failed read is never account 0 (Codex's eighth
+  // look at #1566).
+  const metaPath = getVaultMetaPath();
+  let meta;
+  try {
+    meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+  } catch (err) {
+    if (err?.code === 'ENOENT') return 0;
+    throw Object.assign(new Error("Freedom couldn't read the active account right now. Try again."), { code: 'ACCOUNTS_UNAVAILABLE' });
+  }
+  const active = meta?.activeWalletIndex;
+  if (active === undefined || active === null) return 0;
+  if (!Number.isSafeInteger(active) || active < 0) {
+    throw Object.assign(new Error("Freedom couldn't read the active account right now. Try again."), { code: 'ACCOUNTS_UNAVAILABLE' });
+  }
+  return active;
+}
+
+/**
+ * The active account's index as the core has it (`accounts.resolve`,
+ * wallet/account-resolve.js `resolveActiveIndex`): the account the Agent's
+ * and the domain flows' sends act as. Accounts the core can't read now
+ * throw ACCOUNTS_UNAVAILABLE, never answer 0.
+ */
+function resolveActiveWalletIndex(caller = null) {
+  return require('./wallet/account-resolve').resolveActiveIndex({ caller });
 }
 
 /**
@@ -1696,6 +1729,8 @@ const PENDING_SAFE_UNKNOWN_TEXT =
 const REMOVAL_UNREADABLE_TEXT =
   "Freedom couldn't read this account's details, so nothing was removed. Try again.";
 const REMOVAL_UNKNOWN_TEXT = "This account isn't in your wallet.";
+const REMOVAL_LOCKED_TEXT =
+  "Unlock your wallet so Freedom can check this account's payments that haven't gone through, then try again.";
 const REMOVAL_DUPLICATE_TEXT =
   "Two accounts in your wallet have this account's number, so nothing was removed. Removing it would remove both.";
 const REMOVAL_HELD_UNKNOWN_TEXT =
@@ -1772,7 +1807,11 @@ async function removalAccountOf(index, caller) {
         index,
         type: resolve.typeOf(account) ?? account.kind,
         name: typeof account.name === 'string' ? account.name : listed.name,
-        address: account.recorded_address ?? account.address ?? null,
+        // The address that signs as the account, the one the panel shows and
+        // whose waiting payments it counts (Codex's eighth look at #1566);
+        // a Safe's is its own. An unlocked vault's key may differ from what
+        // its record stores.
+        address: (account.kind === 'safe' ? account.recorded_address : account.address ?? account.recorded_address) ?? null,
       },
     };
   } catch (err) {
@@ -1891,6 +1930,11 @@ async function deleteInTurn(index, caller, { sender = null } = {}) {
   }
   if (!found) return vaultBackend.accounts.remove(index, references, caller);
   const { record, wallets } = found;
+  // A vault account whose address only the locked vault can give: its
+  // waiting payments can't be counted, so it is unlocked first.
+  if (record.type === WALLET_TYPES.MNEMONIC && !record.address) {
+    throw Object.assign(new Error(REMOVAL_LOCKED_TEXT), { code: ACCOUNT_UNKNOWN });
+  }
   const isSafe = record.type === WALLET_TYPES.SAFE;
   // Lazy requires (the Safe modules are dependency-light) keep the Safe
   // stack out of ordinary wallet operations.
@@ -2361,6 +2405,7 @@ module.exports = {
   findWalletRecordByAddress,
   getDerivedWallets,
   getActiveWalletIndex,
+  resolveActiveWalletIndex,
   setActiveWalletIndex,
   createDerivedWallet,
   addWalletAtPath,

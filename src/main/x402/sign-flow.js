@@ -321,39 +321,61 @@ async function signAndStash(webContentsId, opts, held) {
  * authorized: the payment's deadline starts at its authorization, from
  * the seller's timeout, so it starts when the payment can be signed, and a
  * phone's code never covers the send's Cancel. The account it is for is
- * the one active as it waits, pinned: if another is active after, or the
- * tab left the page meanwhile (intercept.js `navigatedAwaySince`), nothing
- * is paid (STALE_AUTO_PAY), never from another account unasked. Returns the
- * options to go on with.
+ * the one the core has active as it waits, pinned: if the core has another
+ * active after, or the tab left the page meanwhile (intercept.js
+ * `navigatedAwaySince`), nothing is paid (STALE_AUTO_PAY), never from
+ * another account unasked. Returns the options to go on with.
  */
 function waitsForLedger(opts) {
   if ((opts.authorizedBy ?? AUTHORIZED_BY.MANUAL) !== AUTHORIZED_BY.CAP) return false;
   // Whether to wait at all is read from the list, in this same turn (the
   // core's answer would take a turn of its own): a device account's
   // auto-pay waits. Which account pays, and whether it can, is the core's
-  // answer afterwards (`authorizeAndStash`), as for every payment.
-  const type = getWalletRecord(opts.walletIndex ?? getActiveWalletIndex())?.type;
+  // answer afterwards (`authorizeAndStash`), as for every payment. A list
+  // main can't read waits for nothing.
+  let type;
+  try {
+    type = getWalletRecord(opts.walletIndex ?? getActiveWalletIndex())?.type;
+  } catch {
+    // The core's answer below decides, and waits then if it must.
+    return false;
+  }
   return type === 'ledger' || type === 'remote';
 }
 
+const staleAutoPay = (why) =>
+  Object.assign(new Error(`Not paid: ${why} while the payment waited for your Ledger`), { code: STALE_AUTO_PAY });
+
+/**
+ * The wait itself: until no wallet send's Ledger holds the tab's window,
+ * then refused (STALE_AUTO_PAY) if the tab left the page meanwhile or the
+ * core has another account active than `walletIndex` (unless the payment
+ * names its own, `pinned`).
+ */
+async function waitTheHold(webContentsId, detection, mark, walletIndex, pinned) {
+  await require('../approvals/approvals-document').whenLedgerHoldEnds(hostWindowIdOf(webContentsId));
+  if (navigatedAwaySince(webContentsId, detection, mark)) throw staleAutoPay('the tab left the page');
+  if ((pinned ?? (await accountResolve.resolveActiveIndex())) !== walletIndex) throw staleAutoPay('the active account changed');
+}
+
 async function waitOutLedgerSend(webContentsId, opts) {
-  const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
+  // The detection and its page, read in this turn; the account the core
+  // has active, before and after the wait.
   const detection = opts.detection ?? getDetectedPayment(webContentsId);
   const mark = Number.isInteger(detection?.navigationMark) ? detection.navigationMark : navigationMark(webContentsId);
-  await require('../approvals/approvals-document').whenLedgerHoldEnds(hostWindowIdOf(webContentsId));
-  const stale = (why) =>
-    Object.assign(new Error(`Not paid: ${why} while the payment waited for your Ledger`), { code: STALE_AUTO_PAY });
-  if (navigatedAwaySince(webContentsId, detection, mark)) throw stale('the tab left the page');
-  if ((opts.walletIndex ?? getActiveWalletIndex()) !== walletIndex) throw stale('the active account changed');
+  const walletIndex = opts.walletIndex ?? (await accountResolve.resolveActiveIndex());
+  await waitTheHold(webContentsId, detection, mark, walletIndex, opts.walletIndex);
   return { ...opts, walletIndex };
 }
 
 async function authorizeAndStash(webContentsId, given, held, presenting) {
   // Only a device's auto-pay yields here: anything else reads its detection
   // in this same turn, as ever (x402/ipc.js relies on it).
-  const opts = waitsForLedger(given) ? await waitOutLedgerSend(webContentsId, given) : given;
+  const waited = waitsForLedger(given);
+  const opts = waited ? await waitOutLedgerSend(webContentsId, given) : given;
   const detected = opts.detection ?? getDetectedPayment(webContentsId);
   if (!detected) throw new Error('No pending x402 payment for this tab');
+  const mark = Number.isInteger(detected.navigationMark) ? detected.navigationMark : navigationMark(webContentsId);
   // A slot for its history record, reserved in this turn, before the core
   // is asked: with none left, nothing is charged, signed or spent.
   held.historySlot = reserveHistorySlot();
@@ -372,7 +394,10 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   if (!origin) throw new Error('Refusing to pay: unnormalisable origin');
 
   const authorizedBy = opts.authorizedBy ?? AUTHORIZED_BY.MANUAL;
-  const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
+  // The account that pays: the one the payment names (a manual payment's,
+  // which its token binds), else the one the core has active (Codex's
+  // eighth look at #1566), never main's own reading of the file.
+  const walletIndex = opts.walletIndex ?? (await accountResolve.resolveActiveIndex());
   // The core's answer for the account (freedom-browser #1566): two records
   // at the index, a device account gone, or accounts it can't read now
   // refuse here, before anything is asked.
@@ -380,6 +405,12 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // A Ledger's or a phone's, or null for the vault's: an account that can't
   // pay (a Safe, a device account deleted) is refused here, unasked.
   const device = paymentDevice(account);
+  // The same-turn guess missed a device the core answers for (a failed
+  // read of main's list): its auto-pay waits out a wallet send's Ledger
+  // now, as it would have (Codex's eighth look at #1566).
+  if (device && authorizedBy === AUTHORIZED_BY.CAP && !waited) {
+    await waitTheHold(webContentsId, detected, mark, walletIndex, opts.walletIndex);
+  }
   // A Ledger (design 0016, D2 option A): main's own wall-clock reading in
   // whole seconds, taken once for this payment, which every time in the
   // authorization is built on, the record's address as the core answered
@@ -399,14 +430,17 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   };
   if (device) params.device = device;
   if (ledger) params.now_s = ledger.nowS;
-  if (authorizedBy === AUTHORIZED_BY.CAP) {
-    // An auto-pay is for a tab the user controls now, before the core is
-    // asked: one resumed after an unlock included. The core is told the
-    // same, and refuses a cap's payment for a tab in custody.
+  // An auto-pay is for a tab the user controls now, before the core is
+  // asked: one resumed after an unlock included. The core is told the
+  // same, and refuses a cap's payment for a tab in custody.
+  const capAuthorization = () => {
     refuseUnlessUserTab(webContentsId, detected.custodyVersion);
     const agent = isAgentPageId(webContentsId);
     const attributable = agent || userPageCustodyVersion(webContentsId) !== null;
-    params.authorization = { cap: { agent, attributable } };
+    return { cap: { agent, attributable } };
+  };
+  if (authorizedBy === AUTHORIZED_BY.CAP) {
+    params.authorization = capAuthorization();
   } else {
     const confirmation = opts.confirmation;
     if (!confirmation || typeof confirmation.token !== 'string') {
@@ -424,6 +458,11 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   }
 
   const ask = () => {
+    // A cap's custody, checked and said again in the very turn the core is
+    // asked: the vault's account check before it (withVaultAccount) waits
+    // on the core, and the tab may change hands meanwhile (Codex's eighth
+    // look at #1566).
+    if (authorizedBy === AUTHORIZED_BY.CAP) params.authorization = capAuthorization();
     // Only a token sent to the core is spent there: one the payment
     // doesn't present (a cap's) is burnt here, as one never asked.
     if (params.authorization.token) presenting();

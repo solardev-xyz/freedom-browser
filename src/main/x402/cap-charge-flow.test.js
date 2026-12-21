@@ -52,6 +52,7 @@ jest.mock('../identity-manager', () => ({
 jest.mock('../wallet/account-resolve', () =>
   require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex(() => null, {
     unlocked: () => !mockVault.locked,
+    active: () => 0,
   })
 );
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));

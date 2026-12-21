@@ -147,6 +147,29 @@ describe("accounts the core can't read now", () => {
   });
 });
 
+// Codex rounds 6 and 7 on #1563, and its eighth look at #1566: no file
+// beside a vault is metadata missing, not accounts removed. An answer that
+// says an account isn't there is no answer then; with no vault, it is.
+describe('no file', () => {
+  const resolverFor = (vault) => createAccountResolve(fakeAccountsCore(() => undefined), { vaultExists: async () => vault });
+
+  test('beside a vault: absent by index or address, or no records, is unavailable', async () => {
+    const resolver = resolverFor(true);
+    expect(await errorOf(resolver.resolveIndex(HW))).toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
+    expect(await errorOf(resolver.resolveAddress(PHONE))).toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
+    expect(await errorOf(resolver.resolveAll())).toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
+    // The vault's own key at a low index is still the core's answer.
+    await expect(resolver.resolveIndex(0)).resolves.toMatchObject({ account: { kind: 'vault' } });
+  });
+
+  test('with no vault: no account, and no records', async () => {
+    const resolver = resolverFor(false);
+    expect(await errorOf(resolver.resolveIndex(HW))).toMatchObject({ code: 'ACCOUNT_ABSENT' });
+    await expect(resolver.resolveAddress(PHONE)).resolves.toBeNull();
+    await expect(resolver.resolveAll()).resolves.toMatchObject({ accounts: [] });
+  });
+});
+
 describe('signingRefusal', () => {
   const account = (fields) => ({ index: 3, kind: 'vault', can_sign: false, ...fields });
 

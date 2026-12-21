@@ -97,6 +97,9 @@ let mockSafeLookupFails = false;
 // The vault-meta.json value the core reads in place of the suite's records
 // (a malformed shape), or null.
 let mockFileMeta = null;
+// No vault-meta.json at all, and whether a vault is there (`vault.status`).
+let mockNoFile = false;
+let mockVaultExists = true;
 // The code every request to the core fails with (`storage`, `not_moved`), or null.
 let mockCoreFail = null;
 // Whether the vault is unlocked, as the core reads it.
@@ -115,6 +118,7 @@ const mockFindByAddress = (address) => {
 // the Safe; set aside when the list is torn.
 function mockVaultMeta() {
   if (mockListUnreadable) return require('../../../test/helpers/accounts-resolve-core').SET_ASIDE;
+  if (mockNoFile) return undefined;
   if (mockFileMeta) return mockFileMeta;
   return {
     derivedWallets: [...Object.values(mockRecords), ...mockAddressRows, ...(mockSafeRecord ? [mockSafeRecord] : [])],
@@ -133,8 +137,11 @@ jest.mock('./account-resolve', () => {
     ...actual.createAccountResolve((query, caller) => {
       const everyRecord = !('index' in query) && !('address' in query);
       const fail = mockCoreFail ?? (mockSafeLookupFails && everyRecord ? 'storage' : null);
-      return core.fakeAccountsCore(mockVaultMeta, { unlocked: mockUnlocked, fail })(query, caller);
-    }),
+      // The vault's key at an index is the suite's signer there (`mockSigners`),
+      // else one of the index's own: never what a record stores.
+      const derive = (index, path) => (path ? null : mockSigners?.[index]?.address) ?? core.derivedAddress(index, path);
+      return core.fakeAccountsCore(mockVaultMeta, { unlocked: mockUnlocked, fail, derive })(query, caller);
+    }, { vaultExists: async () => mockVaultExists }),
   };
 });
 // Main's plain list, for display only: the replacement a held payment is
@@ -159,6 +166,7 @@ const SITE = 'https://approved.test';
 const CONTRACT = '0x' + '66'.repeat(20);
 
 const signerFor = (wallet) => ({
+  address: wallet.address,
   getAddress: jest.fn(async () => wallet.address),
   signTransaction: jest.fn((tx) => wallet.signTransaction(tx)),
 });
@@ -177,6 +185,8 @@ beforeEach(() => {
   mockListUnreadable = false;
   mockSafeLookupFails = false;
   mockFileMeta = null;
+  mockNoFile = false;
+  mockVaultExists = true;
   mockCoreFail = null;
   mockUnlocked = true;
   mockAddressRows = [];
@@ -1326,6 +1336,53 @@ describe('replacement fees (9)', () => {
     return running.replace(intent.intentId, fees, { confirmation: minted.token });
   }
 
+  // Codex's eighth look at #1566: the offer Payments waiting shows is the
+  // same answer the token and the replacement take. A legacy account with
+  // no stored address, which the core identifies by the key it derives, is
+  // offered one and replaced; two records sharing the sender's index are
+  // offered none; a phone, which never signs a replacement here, is
+  // offered none and its token refused before anything is asked.
+  describe('the offer is the replacement\'s own answer', () => {
+    const listed = async (intent) =>
+      (await require('./intent-ipc').waitingIntents()).find((held) => held.intentId === intent.intentId);
+
+    test('a legacy account with no stored address: offered, and replaced', async () => {
+      const running = startReplacing();
+      const intent = await underpriced(running, LEGACY);
+      // Alice's account, now a legacy row with no address at her index.
+      mockRecords = { 0: { index: 0, name: 'Legacy', type: 'mnemonic' } };
+      expect((await listed(intent)).replacement).toBe('replace');
+      const reply = await replaceConfirmed(running, intent, { gasPrice: '1100000000' });
+      expect(reply).toMatchObject({ success: true });
+    });
+
+    test('two records at the sender\'s index: neither offered, nothing minted or sent', async () => {
+      const running = startReplacing();
+      const intent = await underpriced(running, LEGACY);
+      mockAddressRows = [{ index: 0, name: 'Other', type: 'mnemonic', address: BOB.address }];
+      expect((await listed(intent)).replacement).toBeNull();
+      const sent = mockBroadcast.mock.calls.length;
+      const reply = await replaceConfirmed(running, intent, { gasPrice: '1100000000' });
+      expect(reply).toMatchObject({ success: false, error: expect.stringMatching(/^Two accounts in your wallet|^More than one account/) });
+      expect(mockBroadcast).toHaveBeenCalledTimes(sent);
+    });
+
+    test('a phone sender: not offered, and its token refused before anything is asked', async () => {
+      const running = startReplacing();
+      const intent = await underpriced(running, LEGACY);
+      // Alice's address, re-added as a phone only.
+      mockRecords = { 1000001: { index: 1000001, name: 'Phone', type: 'remote', address: ALICE.address } };
+      expect((await listed(intent)).replacement).toBeNull();
+      const { approvalsState } = require('./../approvals/wallet-approvals');
+      approvalsState.prompts.length = 0;
+      const sent = mockBroadcast.mock.calls.length;
+      const reply = await replaceConfirmed(running, intent, { gasPrice: '1100000000' });
+      expect(reply).toMatchObject({ success: false, code: 'SIGNING_NOT_CONFIRMED', error: expect.stringMatching(/^This payment's account is a phone.*Nothing was asked\.$/) });
+      expect(approvalsState.prompts).toEqual([]);
+      expect(mockBroadcast).toHaveBeenCalledTimes(sent);
+    });
+  });
+
   test("the offer is today's quote when that is higher than the 10% bump", async () => {
     const running = startReplacing();
     const intent = await underpriced(running, LEGACY);
@@ -1597,7 +1654,7 @@ describe('replacement fees (9)', () => {
       const refusal = setAside
         ? { code: 'ACCOUNT_UNKNOWN', error: expect.stringMatching(/^Freedom couldn't read the wallet's accounts right now/) }
         : duplicate
-          ? { code: 'ACCOUNT_UNKNOWN', error: expect.stringMatching(/^Two accounts in your wallet have this account's number/) }
+          ? { code: 'ACCOUNT_UNKNOWN', error: expect.stringMatching(/^(Two accounts in your wallet have this account's number|More than one account in your wallet has this address)/) }
           : { code: 'INTENT_SIGNER_UNKNOWN', error: "This payment's account isn't in your wallet: add it again to replace the payment." };
       await expect(running.replace(intent.intentId, fees, { confirmation: minted.token })).resolves.toMatchObject({
         success: false,
@@ -1672,13 +1729,14 @@ describe('replacement fees (9)', () => {
     const running = startReplacing();
     const intent = await underpriced(running, LEGACY);
     // The wallet at index 0 is now another account (a vault restored from
-    // another phrase, say).
+    // another phrase, say). The core derives Bob's key there, so no account
+    // signs as the payment's sender any more: nothing is minted or signed.
     mockSigners[0] = signerFor(BOB);
     await expect(
       replaceConfirmed(running, intent, { gasPrice: '1100000000' })
     ).resolves.toMatchObject({
       success: false,
-      code: 'INTENT_KEY_MISMATCH',
+      error: "This payment's account isn't in your wallet: add it again to replace the payment.",
     });
     expect((await running.store.get(intent.intentId)).hashes).toHaveLength(1);
     expect(broadcasts()).toHaveLength(1);
@@ -1748,11 +1806,17 @@ describe('the account a replacement signs with, as the core answers it (#1566)',
   });
 
   // Codex's fifth look: an older phone row's address without `0x` is the
-  // core's to read: the phone signs. One with a bad checksum holds no
-  // address, so the payment's account isn't in the wallet.
-  test('a phone address kept without 0x signs; one with a bad checksum holds none', async () => {
+  // core's to read: the core finds the phone. One with a bad checksum holds
+  // no address, so the payment's account isn't in the wallet. Codex's
+  // eighth look: a phone sends its own payments and never gives the raw
+  // signature a replacement is, so its replacement is refused.
+  test('a phone address kept without 0x is the phone, which replaces nothing; one with a bad checksum holds none', async () => {
     mockFileMeta = { derivedWallets: [MAIN, { index: 1000001, name: 'Phone', type: 'remote', address: PHONE.slice(2).toLowerCase() }] };
-    await expect(signerOf(paymentOf(PHONE, 1000001))).resolves.toBe(1000001);
+    await expect(require('./account-resolve').resolveAddress(PHONE)).resolves.toMatchObject({ index: 1000001, kind: 'phone', address: PHONE });
+    await expect(signerOf(paymentOf(PHONE, 1000001))).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^This payment's account is a phone/),
+    });
     mockFileMeta = { derivedWallets: [MAIN, { index: 1000001, name: 'Phone', type: 'remote', address: '8Ba1f109551bd432803012645ac136ddd64dba72' }] };
     await expect(signerOf(paymentOf(PHONE, 1000001))).resolves.toBeNull();
   });
@@ -2469,19 +2533,22 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
   // answer (Codex's fifth look at #1566, option B): two records claim index
   // 1, so neither payment's replacement has one account to sign with.
   test("a sender whose index another row holds: no replacement offered, and the core signs none", async () => {
-    const { signerIndexOf, replacementOffer, replacementSignerOf } = require('./intent-ipc');
+    const { replacementOffer, replacementSignerOf } = require('./intent-ipc');
     mockRecords = { 1: { index: 1, type: 'mnemonic', address: ALICE.address } };
     mockAddressRows = [{ index: 1, type: 'mnemonic', address: BOB.address }];
+    // The vault's key at 1 is Alice's.
+    mockSigners[1] = signerFor(ALICE);
     const view = {
       sender: BOB.address.toLowerCase(),
       context: { kind: 'wallet-send' },
       handoffs: [{ outcome: { outcome: 'rejected', reasonClass: 'transaction underpriced' } }],
     };
-    expect(signerIndexOf(view)).toBeNull();
-    expect(replacementOffer(view, 'refused')).toBeNull();
-    // Alice's own payment, at her index, is offered on the plain list (display only).
+    // Neither payment is offered one (Codex's eighth look: the offer is the
+    // replacement's own answer).
     const alices = { ...view, sender: ALICE.address.toLowerCase() };
-    expect(signerIndexOf(alices)).toBe(1);
+    for (const payment of [view, alices, { ...alices, context: { kind: 'wallet-send', walletIndex: 1 } }]) {
+      await expect(replacementOffer(payment, 'refused')).resolves.toBeNull();
+    }
     for (const payment of [view, alices, { ...alices, context: { kind: 'wallet-send', walletIndex: 1 } }]) {
       await expect(replacementSignerOf(payment)).rejects.toMatchObject({
         code: 'ACCOUNT_UNKNOWN',
@@ -2531,7 +2598,9 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
         action === 'resend'
           ? running.resend(view.intentId, { confirmation: token })
           : running.replace(view.intentId, FEES, { confirmation: token });
-      for (const fail of [() => (mockListUnreadable = true), () => (mockSafeLookupFails = true)]) {
+      // No file beside the vault (Codex's eighth look at #1566) is no
+      // answer either: never taken as the Safe removed.
+      for (const fail of [() => (mockListUnreadable = true), () => (mockSafeLookupFails = true), () => (mockNoFile = true)]) {
         const minted = await mint();
         expect(minted.success).toBe(true);
         fail();
@@ -2542,9 +2611,13 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
         });
         mockListUnreadable = false;
         mockSafeLookupFails = false;
+        mockNoFile = false;
       }
+      expect(mockBroadcast).toHaveBeenCalledTimes(before);
       // Set aside by the core while the prompt is up: the approved token
-      // sends nothing.
+      // sends nothing. A replacement's token, which signs as the account, is
+      // not even minted: the panel asks the core again right before it is
+      // (Codex's eighth look at #1566).
       const { approvalsState } = require('./../approvals/wallet-approvals');
       approvalsState.decide = async () => {
         mockListUnreadable = true;
@@ -2552,11 +2625,15 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
       };
       const during = await mint();
       approvalsState.decide = null;
-      expect(during.success).toBe(true);
-      await expect(act(during.token)).resolves.toMatchObject({
-        success: false,
-        error: expect.stringContaining("Freedom couldn't read the wallet's accounts right now"),
-      });
+      if (action === 'replace') {
+        expect(during).toMatchObject({ success: false, error: expect.stringContaining("Freedom couldn't read the wallet's accounts right now") });
+      } else {
+        expect(during.success).toBe(true);
+        await expect(act(during.token)).resolves.toMatchObject({
+          success: false,
+          error: expect.stringContaining("Freedom couldn't read the wallet's accounts right now"),
+        });
+      }
       mockListUnreadable = false;
       // Unavailable before the prompt: nothing is asked at all.
       approvalsState.prompts.length = 0;

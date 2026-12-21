@@ -72,7 +72,7 @@ const {
 const paymentHistory = require('../payment-history');
 const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError } = require('./sign-flow');
 const { tupleFromAccept, coverageForAccept } = require('./payment-utils');
-const { getActiveWalletAddress, getActiveWalletIndex } = require('../identity-manager');
+const { getActiveWalletAddress } = require('../identity-manager');
 const {
   KINDS: CONFIRM_KINDS,
   confirmationFor,
@@ -423,6 +423,19 @@ function registerX402Ipc() {
     const id = args.webContentsId;
     const { detectionId, grant, selectedAcceptIndex, confirmation } = args;
 
+    // The account that signs is the one the token was minted for: the
+    // active account as the core has it (Codex's eighth look at #1566),
+    // asked first, so the record's check and its claim below stay in one
+    // turn. Accounts the core can't read now pay nothing.
+    let walletIndex;
+    try {
+      walletIndex = await require('../wallet/account-resolve').resolveActiveIndex();
+    } catch (err) {
+      discardConfirmation(confirmation);
+      if (!require('../wallet/account-resolve').isAccountRefusal(err)) return { success: false, error: err.message, code: err.code };
+      return { success: false, error: "Freedom couldn't read the wallet's accounts right now, so nothing was paid. Try again." };
+    }
+
     // Which payment this approves, from main's record (`approvalRecord`):
     // the WP7.1 subresource path's awaiting detection, or the mainFrame
     // card's tab-keyed one, never a stale detection's successor.
@@ -454,11 +467,10 @@ function registerX402Ipc() {
       return { success: false, error: 'No such payment option for this payment' };
     }
 
-    // The account that signs is the one the token was minted for: the
-    // active account now, handed down so the signature can't use another.
-    // The token is read as the core binds it, from main's record; the core
-    // spends it at the payment's `x402.authorize`, against what it binds.
-    const walletIndex = getActiveWalletIndex();
+    // The active account read above, handed down so the signature can't
+    // use another. The token is read as the core binds it, from main's
+    // record; the core spends it at the payment's `x402.authorize`, against
+    // what it binds.
     let held;
     try {
       held = confirmationFor(confirmation, CONFIRM_KINDS.X402_PAYMENT, walletIndex, {

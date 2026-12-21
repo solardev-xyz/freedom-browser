@@ -662,6 +662,14 @@ describe('identity-manager and the core (freedom-browser#651 review)', () => {
     });
     await expect(mod.quickExportPrivateKeyForAccount(2)).resolves.toBe('0xkey');
     expect(backend.quickExportPrivateKey).toHaveBeenCalledWith(2);
+    // No metadata file beside the vault: whether a device account was there
+    // can't be said (Codex's eighth look at #1566), so nothing is exported.
+    await expect(mod.quickExportPrivateKeyForAccount(1_000_000)).rejects.toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
+    // With the file, a device account gone is no key here.
+    fs.writeFileSync(
+      path.join(process.env.FREEDOM_IDENTITY_DATA, 'vault-meta.json'),
+      JSON.stringify({ derivedWallets: [{ index: 0, name: 'Main Wallet' }] })
+    );
     await expect(mod.quickExportPrivateKeyForAccount(1_000_000)).rejects.toThrow(
       /no exportable private key/
     );
@@ -1010,7 +1018,8 @@ describe('identity-manager wallet deletion', () => {
       code: 'USER_REJECTED',
     });
     expect(deletionPanel.asked).toEqual([
-      { sender: 'chrome', index: 2, account: { type: 'mnemonic', address: '0x2222222222222222222222222222222222222222', path: null }, held: { payments: 0, activation: false, executions: 0 } },
+      // The address the vault's key at 2 signs as, not the one its record stores.
+      { sender: 'chrome', index: 2, account: { type: 'mnemonic', address: require('ethers').getAddress(derivedAddress(2)), path: null }, held: { payments: 0, activation: false, executions: 0 } },
     ]);
     deletionPanel.answer = { approved: true };
     await expect(ipcMain.handlers.get('wallet:delete-wallet')({}, 2)).resolves.toEqual({
@@ -1028,24 +1037,32 @@ describe('identity-manager wallet deletion', () => {
 
   // Codex round 4 on #1563: the payments an account signed that haven't
   // gone through are said in the panel; they don't block the removal.
-  test("an account's held payments are counted for the panel, by its address", async () => {
+  // Codex's eighth look at #1566: they are the payments of the address that
+  // signs as the account, the one the panel shows: here the key the vault
+  // derives at the record's path, not the stale address the record stores.
+  test("an account's held payments are counted for the panel, by the address that signs", async () => {
+    const STALE = '0xabc0000000000000000000000000000000000002';
+    const PATH = "m/44'/60'/0'/0/9";
+    const signer = require('ethers').getAddress(require('../../test/helpers/accounts-resolve-core').derivedAddress(2, PATH));
     writeVaultMeta({
       derivedWallets: [
         { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000000' },
-        { index: 2, name: 'Trading Wallet', address: '0xabc0000000000000000000000000000000000002', path: "m/44'/60'/0'/0/9" },
+        { index: 2, name: 'Trading Wallet', address: STALE, path: PATH },
       ],
     });
     // One mined (a receipt): no longer in Payments waiting, so not counted
-    // (Codex round 5 on #1563).
+    // (Codex round 5 on #1563); one from the stale stored address, which
+    // isn't this account's.
     deletionPanel.held = [
-      { intentId: 'a', sender: '0xabc0000000000000000000000000000000000002', context: { kind: 'wallet-send' } },
-      { intentId: 'b', sender: '0xabc0000000000000000000000000000000000002', context: { kind: 'dapp-send' } },
-      { intentId: 'c', sender: '0xabc0000000000000000000000000000000000002', context: { kind: 'wallet-send' }, receipt: 'mined' },
-      { intentId: 'd', sender: '0x0000000000000000000000000000000000000009', context: { kind: 'wallet-send' } },
+      { intentId: 'a', sender: signer.toLowerCase(), context: { kind: 'wallet-send' } },
+      { intentId: 'b', sender: signer.toLowerCase(), context: { kind: 'dapp-send' } },
+      { intentId: 'c', sender: signer.toLowerCase(), context: { kind: 'wallet-send' }, receipt: 'mined' },
+      { intentId: 'd', sender: STALE, context: { kind: 'wallet-send' } },
+      { intentId: 'e', sender: '0x0000000000000000000000000000000000000009', context: { kind: 'wallet-send' } },
     ];
     await identityManager.deleteDerivedWallet(2, 'chrome', { sender: 'chrome' });
     expect(deletionPanel.asked[0]).toMatchObject({
-      account: { type: 'mnemonic', path: "m/44'/60'/0'/0/9" },
+      account: { type: 'mnemonic', address: signer, path: PATH },
       held: { payments: 2, activation: false, executions: 0 },
     });
   });
@@ -1089,6 +1106,38 @@ describe('identity-manager wallet deletion', () => {
     backend.sim.moved = false;
     await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'requirement_unmet' });
     expect(deletionPanel.asked).toEqual([]);
+  });
+
+  // Codex rounds 6 and 7 on #1563, and its eighth look at #1566: no file
+  // beside the vault is metadata missing, never the account removed; with
+  // no vault and no file, there is no such account.
+  test('no file beside the vault: unreadable, nothing removed; no vault and no file: not in the wallet', async () => {
+    writeVaultMeta({ derivedWallets: [MAIN_ROW, { index: 2, name: 'Spare', address: SPARE }] });
+    fs.rmSync(path.join(tmpDir, 'vault-meta.json'));
+    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: UNREADABLE });
+    backend.status.mockResolvedValue({ exists: false, unlocked: false });
+    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: "This account isn't in your wallet.",
+    });
+    expect(removes()).toBe(0);
+    expect(deletionPanel.asked).toEqual([]);
+  });
+
+  // Codex's eighth look at #1566: main's own reading of the active index
+  // (a hint for its synchronous reads) never turns a failed read into
+  // account 0; the account that acts is the core's.
+  test('the active index main reads: none without a file, a throw for one it can\'t read, never 0 for it', async () => {
+    const metaPath = path.join(tmpDir, 'vault-meta.json');
+    expect(identityManager.getActiveWalletIndex()).toBe(0);
+    writeVaultMeta({ activeWalletIndex: 2, derivedWallets: [MAIN_ROW, { index: 2, name: 'Spare', address: SPARE }] });
+    expect(identityManager.getActiveWalletIndex()).toBe(2);
+    await expect(identityManager.resolveActiveWalletIndex()).resolves.toBe(2);
+    fs.writeFileSync(metaPath, '{ torn');
+    expect(() => identityManager.getActiveWalletIndex()).toThrow(expect.objectContaining({ code: 'ACCOUNTS_UNAVAILABLE' }));
+    await expect(identityManager.resolveActiveWalletIndex()).rejects.toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
+    fs.writeFileSync(metaPath, JSON.stringify({ activeWalletIndex: 'two' }));
+    expect(() => identityManager.getActiveWalletIndex()).toThrow(expect.objectContaining({ code: 'ACCOUNTS_UNAVAILABLE' }));
   });
 
   test("an account not in the wallet is refused, nothing removed", async () => {
@@ -1160,15 +1209,19 @@ describe('identity-manager wallet deletion', () => {
   // Codex's sixth look at #1566: a legacy mnemonic row, before addresses
   // were stored ({ index, name }), is a real account the core still reads.
   // It is removed by its index; its address is the one the core derives
-  // while unlocked, none while locked.
-  test('a legacy mnemonic row: removed by its index, its address the core derives', async () => {
+  // while unlocked. Locked, its payments can't be counted (Codex's eighth
+  // look at #1566): it is unlocked first, nothing asked.
+  test('a legacy mnemonic row: removed by its index, its address the core derives; locked, unlock first', async () => {
     writeVaultMeta({ derivedWallets: [MAIN_ROW, { index: 2, name: 'Third' }] });
     deletionPanel.answer = { approved: false, error: 'User rejected the request', code: 'USER_REJECTED' };
     await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'USER_REJECTED' });
     expect(deletionPanel.asked[0]).toMatchObject({ index: 2, account: { type: 'mnemonic', address: require('ethers').getAddress(derivedAddress(2)) } });
     await backend.lock();
-    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'USER_REJECTED' });
-    expect(deletionPanel.asked[1]).toMatchObject({ index: 2, account: { type: 'mnemonic', address: null } });
+    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^Unlock your wallet so Freedom can check this account's payments/),
+    });
+    expect(deletionPanel.asked).toHaveLength(1);
     expect(removes()).toBe(0);
   });
 
@@ -1180,7 +1233,7 @@ describe('identity-manager wallet deletion', () => {
       derivedWallets: [
         MAIN_ROW,
         { index: 2, name: 'Spare', address: SPARE },
-        { index: 3, name: 'Bad path', path: 'm/44/60', address: `0x${'3'.repeat(40)}` },
+        { index: 3, name: 'Bad path', path: 7, address: `0x${'3'.repeat(40)}` },
         { index: 4, name: 'One', address: `0x${'4'.repeat(40)}` },
         { index: 4, name: 'Two', address: `0x${'5'.repeat(40)}` },
         { index: 1000000, name: 'Phone', type: 'remote', address: `0x${'6'.repeat(40)}` },

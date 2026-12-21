@@ -125,7 +125,8 @@ jest.mock('../identity-manager', () => ({
 // core here answers no `accounts.resolve` of its own.
 jest.mock('../wallet/account-resolve', () =>
   require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex(
-    (index) => mockState.coreRecords.get(index) ?? mockState.records.get(index) ?? null
+    (index) => mockState.coreRecords.get(index) ?? mockState.records.get(index) ?? null,
+    { active: () => 100 }
   )
 );
 // The signer factory (a phone's path, #392's `{ signature }` form): never

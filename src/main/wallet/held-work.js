@@ -7,7 +7,7 @@
  * executions, recorded whether or not any was sent yet. None of
  * it blocks the removal, and none of it goes with it: Held payments still
  * sends each again by its bytes, and replaces a payment once its account is
- * added again (intent-ipc.js `signerIndexOf`, by its address). A journal
+ * added again (intent-ipc.js `replacementAccountOf`, by its address). A journal
  * that can't answer throws.
  */
 async function heldWorkOf(record) {

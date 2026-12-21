@@ -57,11 +57,14 @@ jest.mock('../identity-manager', () => ({
 const mockAccounts = { meta: null, fail: null };
 jest.mock('./account-resolve', () => {
   const core = require('../../../test/helpers/accounts-resolve-core');
+  // The vault's key, at any index or path, is the simulation's.
+  const derive = () => new (require('ethers').Wallet)(mockIdentity.exportPrivateKey()).address;
   const byIndex = core.accountResolveByIndex((index) => mockGetWalletRecord(index), {
     unlocked: () => mockIdentity.isUnlocked(),
+    derive,
   });
   const overFile = byIndex.createAccountResolve((query, caller) =>
-    core.fakeAccountsCore(() => mockAccounts.meta, { unlocked: () => mockIdentity.isUnlocked(), fail: mockAccounts.fail })(query, caller)
+    core.fakeAccountsCore(() => mockAccounts.meta, { unlocked: () => mockIdentity.isUnlocked(), fail: mockAccounts.fail, derive })(query, caller)
   );
   const pick = () => (mockAccounts.meta || mockAccounts.fail ? overFile : byIndex);
   return { ...byIndex, resolveIndex: (...args) => pick().resolveIndex(...args) };
@@ -134,7 +137,9 @@ describe('getSigner (vault-backed)', () => {
   test('getAddress resolves the address for the wallet index', async () => {
     const signer = await getSigner(0);
     await expect(signer.getAddress()).resolves.toBe(testWallet.address);
-    expect(coreCalls('keys.addresses')).toEqual([['keys.addresses', [0]]]);
+    // The core's answer for the account its key signs as (the vault gate's
+    // `accounts.resolve`, Codex's eighth look at #1566): no other lookup.
+    expect(coreCalls('keys.addresses')).toEqual([]);
   });
 
   test('signMessage matches ethers Wallet.signMessage for plain text', async () => {
@@ -180,11 +185,14 @@ describe('getSigner (vault-backed)', () => {
     expect(fromJson).toBe(signature);
   });
 
-  test('getAddress memoizes: repeated calls ask the core once', async () => {
+  test('getAddress memoizes: the first answer is the signer\'s address', async () => {
     const signer = await getSigner(0);
-    await signer.getAddress();
-    await signer.getAddress();
-    expect(coreCalls('keys.addresses')).toHaveLength(1);
+    await expect(signer.getAddress()).resolves.toBe(testWallet.address);
+    // The vault's key changes (a vault restored from another phrase, say):
+    // this signer keeps the address it was built for.
+    mockIdentity.exportPrivateKey.mockReturnValue('0x' + '11'.repeat(32));
+    await expect(signer.getAddress()).resolves.toBe(testWallet.address);
+    expect(coreCalls('keys.addresses')).toEqual([]);
   });
 
   test('the core gets a key reference and wire-form inputs, never a key', async () => {
@@ -536,27 +544,32 @@ describe('getSigner (vault-backed)', () => {
     mockGetWalletRecord.mockReturnValue(null);
     const signer = await getSigner(3);
     await expect(signer.getAddress()).resolves.toBe(testWallet.address);
-    expect(coreCalls('keys.addresses')).toEqual([['keys.addresses', [3]]]);
+    expect(coreCalls('keys.addresses')).toEqual([]);
   });
 
-  test("an account at an explicit path: its address is the core's list's, and its signature is checked against it", async () => {
+  // Codex's eighth look at #1566: the address a vault signature is checked
+  // against is the one the core answered for the account (its key at the
+  // record's path, from the vault gate), never the file's stored address
+  // nor the core's list, which an unrelated row can fail.
+  test("an account at an explicit path: its address is the core's answer for it, and its signature is checked against it", async () => {
     const path = "m/44'/60'/0'/0/2";
-    mockGetWalletRecord.mockReturnValue({ index: 1000000, type: 'mnemonic', path, address: '0xstale' });
+    mockGetWalletRecord.mockReturnValue({ index: 1000000, type: 'mnemonic', path, address: '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC' });
     const { vaultBackend } = require('../core/vault-backend');
-    const listed = { index: 1000000, type: 'mnemonic', path, address: testWallet.address };
-    vaultBackend.accounts = { list: jest.fn(async () => [{ index: 0, address: '0xmain' }, listed]) };
+    vaultBackend.accounts = { list: jest.fn(async () => Promise.reject(new Error('an unrelated row the list fails on'))) };
 
     const signer = await getSigner(1000000);
     await expect(signer.getAddress()).resolves.toBe(testWallet.address);
-    // The index's own address, at m/44'/60'/1000000'/0/0, is never asked for.
+    expect(vaultBackend.accounts.list).not.toHaveBeenCalled();
     expect(coreCalls('keys.addresses')).toEqual([]);
     expect(verifyMessage('hello freedom', await signer.signMessage('hello freedom'))).toBe(
       testWallet.address
     );
 
-    // A core that signed with another key than the path's is refused.
-    listed.address = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
-    await expect((await getSigner(1000000)).signMessage('hello freedom')).rejects.toThrow('does not match');
+    // A core that signs with another key than the one it answered for is refused.
+    const again = await getSigner(1000000);
+    await again.getAddress();
+    mockIdentity.exportPrivateKey.mockReturnValue('0x' + '11'.repeat(32));
+    await expect(again.signMessage('hello freedom')).rejects.toThrow('does not match');
   });
 });
 
@@ -1431,8 +1444,9 @@ describe("getSigner: the caller's last check, right before the signature", () =>
         });
         const minted = await mint(kind, 0, payload, options);
         await sign(await getSigner(0, { confirmation: { ...minted, page: AGENT }, beforeSign }), minted);
-        // The address resolved, the core not yet asked, when the check ran.
-        expect(order).toEqual([['check', 1, 0]]);
+        // The address resolved (with the vault gate's answer: no address
+        // lookup of its own), the core not yet asked, when the check ran.
+        expect(order).toEqual([['check', 0, 0]]);
         expect(coreCalls(method)).toHaveLength(1);
         expect(approvals().outstanding()).toBe(0);
         const refusal = new Error('Signing was not confirmed: the Agent no longer holds this tab');
@@ -1568,7 +1582,7 @@ describe("getSigner: the caller's last check, right before the signature", () =>
       TYPED,
       { expectedHash: HASH }
     );
-    expect(order).toEqual([['check', 1, 0]]);
+    expect(order).toEqual([['check', 0, 0]]);
     expect(coreCalls('sign.typed_data')).toHaveLength(1);
     // A refusal there: the core is never asked to sign.
     const refusal = new Error('custody');
@@ -1641,7 +1655,7 @@ describe('getSigner: the account the core answers', () => {
   test.each([
     ['two records at the index', () => (mockAccounts.meta = metaOf([{ index: 3, name: 'One' }, { index: 3, name: 'Phone', type: 'remote', address: PHONE }])), { code: 'ACCOUNT_AMBIGUOUS' }],
     ['a device account gone', () => (mockAccounts.meta = metaOf([{ index: 0, name: 'Main Wallet' }])), { code: 'ACCOUNT_ABSENT' }, 1000003],
-    ['a path the vault refuses', () => (mockAccounts.meta = metaOf([{ index: 3, path: 'm/44/60' }])), { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/derivation path/) }],
+    ['a path the vault refuses', () => (mockAccounts.meta = metaOf([{ index: 3, path: 7 }])), { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/derivation path/) }],
     ['a Ledger record no Ledger signs with', () => (mockAccounts.meta = metaOf([{ index: 3, type: 'ledger', address: LEDGER, path: 'nope' }])), { code: 'ACCOUNT_REFUSED', message: expect.stringMatching(/Ledger/) }],
     ['a phone record with no address', () => (mockAccounts.meta = metaOf([{ index: 3, type: 'remote', address: [PHONE] }])), { code: 'ACCOUNT_REFUSED' }],
     ['a type the core does not know', () => (mockAccounts.meta = metaOf([{ index: 3, type: 'hsm', address: PHONE }])), { code: 'ACCOUNT_REFUSED' }],
@@ -1652,7 +1666,6 @@ describe('getSigner: the account the core answers', () => {
     arrange();
     await expect(getSigner(index)).rejects.toMatchObject(refusal);
     expect(mockCreateRemoteBackend).not.toHaveBeenCalled();
-    expect(mockIdentity.exportPrivateKey).not.toHaveBeenCalled();
     expect(mockCore.calls.filter(([method]) => method.startsWith('sign.') || method === 'keys.addresses')).toEqual([]);
   });
 

@@ -33,7 +33,8 @@ function isValidWalletIndex(walletIndex) {
  * Run one operation on a vault (mnemonic) account.
  *
  * `operation` receives the account's key reference for the identity core,
- * `{ kind: 'account', index }`. Throws `Error('Invalid wallet index')` for
+ * `{ kind: 'account', index }`, and the core's answer for the account
+ * (`accounts.resolve`: its `address` the key's while unlocked). Throws `Error('Invalid wallet index')` for
  * an index that would not round-trip through vault derivation, and refuses
  * device accounts before anything reaches the core. A locked vault fails
  * inside the operation with VAULT_LOCKED_MESSAGE; check with
@@ -70,7 +71,9 @@ async function withVaultAccount(walletIndex, operation) {
   }
   const refused = resolve.signingRefusal(account);
   if (refused) throw refused;
-  const result = await operation({ kind: 'account', index: walletIndex });
+  // The operation gets the core's answer too: the address its key signs as
+  // while unlocked (Codex's eighth look at #1566).
+  const result = await operation({ kind: 'account', index: walletIndex }, account);
   resetVaultAutoLockTimer();
   return result;
 }

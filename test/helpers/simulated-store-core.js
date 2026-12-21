@@ -137,8 +137,9 @@ function simulatedAccounts({ moved = true, forget = null, pending = null } = {})
         try {
           return resolveAnswer(fileMeta(), query, {
             unlocked,
-            derive: (index, keyPath, record) =>
-              derived.get(index) ?? checksummed(record?.address) ?? derivedAddress(index, keyPath),
+            // The key's address: the suite's derivation by index, else one
+            // of the index's and path's own, never the record's stored one.
+            derive: (index, keyPath) => checksummed(derived.get(index)) ?? derivedAddress(index, keyPath),
           });
         } catch (err) {
           // The core's own refusal of the question.
