@@ -247,13 +247,15 @@ describe("a held intent's send whose intent can't be read again", () => {
     mockIntentGet.mockReset().mockRejectedValue(Object.assign(new Error('Too large'), { code: 'too_large' }));
   });
 
-  test.each([
+  const runs = [
     ['resendAndRecord', () => resendAndRecord('intent-1'), mockResendIntent],
     ['replaceAndRecord', () => replaceAndRecord('intent-1', {}, fakeSigner), mockReplaceIntent],
     ['replaceWithAndRecord', () => replaceWithAndRecord('intent-1', {}, fakeSigner), mockReplaceIntentWith],
-  ])('%s keeps the hash and outcome, recorded: false', async (_name, run, send) => {
-    send.mockReset().mockResolvedValue(sent);
-    await expect(run()).resolves.toEqual({ ...sent, recorded: false, recordError: 'Too large' });
+  ];
+  const cases = runs.flatMap((run) => ['sent', 'uncertain'].map((outcome) => [...run, outcome]));
+  test.each(cases)('%s keeps the hash and its %s outcome, recorded: false', async (_name, run, send, outcome) => {
+    send.mockReset().mockResolvedValue({ ...sent, outcome });
+    await expect(run()).resolves.toEqual({ ...sent, outcome, recorded: false, recordError: 'Too large' });
     expect(send).toHaveBeenCalledTimes(1);
     expect(mockAppend).not.toHaveBeenCalled();
   });

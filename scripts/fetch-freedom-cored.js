@@ -20,7 +20,7 @@ const PINNED_RELEASE_TAG = 'cored-v0.47.0';
 // It wasn't re-checked here against downloaded assets: the fetch verifies
 // every archive against it, in CI and on every install. It carries
 // `accounts.resolve`, which answers which account the core signs as (#696),
-// and bounded replies: no reply past one frame ends the core, and a change
+// and bounded replies: an oversized reply no longer ends the core, and a change
 // whose answer is too large comes back as `state: "unknown"` (#697). Its
 // archives also hold `LICENSE` (MPL-2.0), which this fetcher doesn't extract.
 const PINNED_SHA256SUMS_DIGEST = '59f8b8891c7e702449dc9cc2c3fd16eaa17a947f5f50f0ce3ff53dc63375026a';

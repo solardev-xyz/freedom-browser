@@ -124,8 +124,8 @@ describe('payments waiting: the row and the list', () => {
   });
 
   // freedom-core #697: the list can be too large for one frame while the
-  // core runs on. Unread is not empty: the row, the count and an open step
-  // stay as last read, and the screen says the list may be out of date.
+  // core runs on. Unread is not empty: the row and the count stay as last
+  // read, and the screen says the list may be out of date.
   test("a list that can't be read keeps the last one, and says so", async () => {
     const { mod, elements, listeners } = await load([held(), held({ intentId: 'b', nonce: 8 })]);
     expect(elements['held-payments-count'].textContent).toBe('2');
@@ -531,6 +531,20 @@ describe('payments waiting: what a new send waits behind (D11)', () => {
     await expect(mod.waitingPaymentBehind(100, ALICE)).resolves.toMatchObject({ intentId: 'refused' });
     window.wallet.intentsList.mockResolvedValue({ success: false, error: 'Too large' });
     await expect(mod.waitingPaymentBehind(100, ALICE)).resolves.toMatchObject({ intentId: 'refused' });
+    // The last read is the send review's own too, not only the sidebar's:
+    // a gap it saw stands when the next read fails, and one it saw closed
+    // stays closed.
+    window.wallet.intentsList.mockResolvedValue({
+      success: true,
+      intents: [held({ intentId: 'later', nonce: 9 })],
+    });
+    await expect(mod.waitingPaymentBehind(100, ALICE)).resolves.toMatchObject({ intentId: 'later' });
+    window.wallet.intentsList.mockResolvedValue({ success: false, error: 'Too large' });
+    await expect(mod.waitingPaymentBehind(100, ALICE)).resolves.toMatchObject({ intentId: 'later' });
+    window.wallet.intentsList.mockResolvedValue({ success: true, intents: [] });
+    await expect(mod.waitingPaymentBehind(100, ALICE)).resolves.toBeNull();
+    window.wallet.intentsList.mockRejectedValue(new Error('no main'));
+    await expect(mod.waitingPaymentBehind(100, ALICE)).resolves.toBeNull();
   });
 });
 

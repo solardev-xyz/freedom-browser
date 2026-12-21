@@ -74,8 +74,11 @@ let countBadge;
 let screen;
 let messageEl;
 let listEl;
-// The waiting payments, as last listed.
+// The waiting payments, as the sidebar last listed them.
 let waiting = [];
+// The waiting payments as any read last listed them (the sidebar's, or a
+// send review's gap check): what a list that can't be read stands for.
+let lastListed = [];
 // The one payment with a step open: { intentId, step: 'resend'|'replace'|
 // 'close', fees?, busy?, note?: { kind, text } }.
 let active = null;
@@ -122,9 +125,10 @@ export async function listWaitingPayments() {
     return null;
   }
   if (!result?.success || !Array.isArray(result.intents)) return null;
-  return result.intents
+  lastListed = result.intents
     .filter((intent) => !intent.receipt)
     .sort((a, b) => a.chainId - b.chainId || a.sender.localeCompare(b.sender) || a.nonce - b.nonce);
+  return lastListed;
 }
 
 /**
@@ -137,7 +141,7 @@ export async function waitingPaymentBehind(chainId, sender) {
   const account = String(sender || '').toLowerCase();
   // A list that can't be read is the last one read, not none: its gap
   // still stands.
-  const payments = (await listWaitingPayments()) ?? waiting;
+  const payments = (await listWaitingPayments()) ?? lastListed;
   return (
     payments.find(
       (payment) =>
