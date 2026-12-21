@@ -252,8 +252,8 @@ describe("a held intent's send whose intent can't be read again", () => {
     ['replaceAndRecord', () => replaceAndRecord('intent-1', {}, fakeSigner), mockReplaceIntent],
     ['replaceWithAndRecord', () => replaceWithAndRecord('intent-1', {}, fakeSigner), mockReplaceIntentWith],
   ];
-  const cases = runs.flatMap((run) => ['sent', 'uncertain'].map((outcome) => [...run, outcome]));
-  test.each(cases)('%s keeps the hash and its %s outcome, recorded: false', async (_name, run, send, outcome) => {
+  const cases = runs.flatMap(([name, run, send]) => ['sent', 'uncertain'].map((outcome) => [name, outcome, run, send]));
+  test.each(cases)('%s keeps the hash and its %s outcome, recorded: false', async (_name, outcome, run, send) => {
     send.mockReset().mockResolvedValue({ ...sent, outcome });
     await expect(run()).resolves.toEqual({ ...sent, outcome, recorded: false, recordError: 'Too large' });
     expect(send).toHaveBeenCalledTimes(1);
