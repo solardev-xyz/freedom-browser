@@ -9,6 +9,7 @@ const {
   MAX_PROOF_BYTES,
   MAX_METADATA_BYTES,
   SEEDED_CLIENT_STATE,
+  PROPOSAL_STAGGER_MS,
 } = require('./checkpoint-verifier-worker');
 const { CHECKPOINT_NETWORKS, MAX_AGE_MS } = require('./checkpoint-verifier');
 
@@ -711,14 +712,15 @@ describe('seeded recovery when the prover sends no sync data', () => {
     });
     expect(f.clientConfig.trusted_checkpoint).toMatch(/^0x[0-9a-f]{64}$/);
     // No endpoint beyond the ones the ZK path's quorum reads: one finality
-    // read proposes the slot, then each voter's block root and finality.
+    // read and one block root propose the slot, then each voter's block root
+    // and finality.
     const gets = f.fetch.mock.calls.map(([url]) => url).filter((url) => url !== f.config.prover);
     for (const url of gets) {
       expect(new URL(url).pathname).toMatch(
         /^\/eth\/v1\/beacon\/(?:blocks\/[0-9]+\/root|states\/head\/finality_checkpoints)$/
       );
     }
-    expect(gets).toHaveLength(1 + 2 * f.config.participants);
+    expect(gets).toHaveLength(2 + 2 * f.config.participants);
     for (const [, options] of f.fetch.mock.calls) expect(options.redirect).toBe('error');
   });
 
@@ -784,6 +786,134 @@ describe('seeded recovery when the prover sends no sync data', () => {
     expect(f.fetch.mock.calls.map(([url]) => url)).toContain(
       f.config.sources[1] + '/eth/v1/beacon/states/head/finality_checkpoints'
     );
+  });
+
+  test.each([1, 100])(
+    'an empty first slot of the finalized epoch seeds from the checkpoint block before it on chain %i',
+    async (chainId) => {
+      const f = seededFixture(chainId);
+      // Slot f.slot is empty: the finalized checkpoint is the last block before
+      // it, two slots earlier. Every source answers 404 for the empty slots.
+      const slot = f.slot - 2;
+      const header = { ...f.header, slot: '0x' + slot.toString(16) };
+      const root = headerRoot(header);
+      f.finality.data.finalized.root = root;
+      f.seeded.sync_data.bootstrap.header.beacon = { ...header };
+      const original = f.fetch.getMockImplementation();
+      f.fetch.mockImplementation(async (url, options) => {
+        if (/\/blocks\/[0-9]+\/root$/.test(url)) {
+          const asked = Number(url.split('/').at(-2));
+          // A beacon node answers 404 for a slot with no block, Checkpointz 500.
+          if (asked > slot) {
+            return f.config.beaconSources?.some((source) => url.startsWith(source))
+              ? new Response('{"message":"NOT_FOUND"}', { status: 404 })
+              : new Response('{"code":500,"message":"block not found"}', { status: 500 });
+          }
+          if (asked === slot) {
+            return new Response(JSON.stringify({ data: { root },
+              ...(f.config.beaconSources?.some((source) => url.startsWith(source))
+                ? { finalized: true, execution_optimistic: false } : {}),
+            }));
+          }
+        }
+        return original(url, options);
+      });
+      const result = await verifyCheckpoint(chainId, f.dependencies);
+      expect(result).toMatchObject({ root, slot, finalizedEpoch: f.slot / f.config.slotsPerEpoch });
+      expect(f.proofs[1].c4).toBe(SEEDED_CLIENT_STATE + root.slice(2));
+      expect(f.clientConfig.trusted_checkpoint).toBe(root);
+      // The quorum is asked about the checkpoint block's slot, never the empty one.
+      const voted = f.fetch.mock.calls.map(([url]) => url)
+        .filter((url) => url.endsWith('/root') && !url.startsWith(f.config.sources[0]));
+      expect(voted.every((url) => url.endsWith(`/blocks/${slot}/root`))).toBe(true);
+    }
+  );
+
+  test('a proposer whose block root is not its finalized root does not propose', async () => {
+    const f = seededFixture();
+    const original = f.fetch.getMockImplementation();
+    f.fetch.mockImplementation(async (url, options) => {
+      if (url === `${f.config.sources[0]}/eth/v1/beacon/blocks/${f.slot}/root`) {
+        return new Response(JSON.stringify({ data: { root: '0x' + '66'.repeat(32) } }));
+      }
+      return original(url, options);
+    });
+    // Source 1 proposes instead; source 0's own vote then dissents, and
+    // sources 1 and 2 still make the quorum.
+    await expect(verifyCheckpoint(1, f.dependencies)).resolves.toMatchObject({ slot: f.slot });
+    expect(f.fetch.mock.calls.map(([url]) => url)).toContain(
+      f.config.sources[1] + '/eth/v1/beacon/states/head/finality_checkpoints'
+    );
+  });
+
+  test('a source failing in any other way while walking back does not propose', async () => {
+    const f = seededFixture();
+    const original = f.fetch.getMockImplementation();
+    f.fetch.mockImplementation(async (url, options) => {
+      if (url.endsWith('/root')) return new Response('{}', { status: 503 });
+      return original(url, options);
+    });
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_QUORUM_UNAVAILABLE',
+    });
+    const perSource = f.fetch.mock.calls.filter(([url]) =>
+      url.startsWith(f.config.sources[0]) && url.endsWith('/root'));
+    expect(perSource).toHaveLength(1);
+  });
+
+  test.each([404, 500])('no block within an epoch of the finalized epoch start (HTTP %i) proposes nothing', async (status) => {
+    const f = seededFixture();
+    const original = f.fetch.getMockImplementation();
+    f.fetch.mockImplementation(async (url, options) => {
+      if (url.endsWith('/root')) return new Response('{}', { status });
+      return original(url, options);
+    });
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_QUORUM_UNAVAILABLE',
+    });
+    // Each source walks back at most one epoch's worth of slots.
+    const perSource = f.fetch.mock.calls.filter(([url]) =>
+      url.startsWith(f.config.sources[0]) && url.endsWith('/root'));
+    expect(perSource).toHaveLength(f.config.slotsPerEpoch);
+    expect(f.proofs).toHaveLength(1);
+  });
+
+  test('a proposer that hangs holds up the seed for the stagger, not a request timeout', async () => {
+    jest.useFakeTimers({ now: NOW });
+    try {
+      const f = seededFixture();
+      const original = f.fetch.getMockImplementation();
+      const hung = f.config.sources[0] + '/eth/v1/beacon/states/head/finality_checkpoints';
+      f.fetch.mockImplementation((url, options) => {
+        if (url === hung) {
+          return new Promise((_resolve, reject) => {
+            options.signal.addEventListener('abort', () => reject(new Error('aborted')));
+          });
+        }
+        return original(url, options);
+      });
+      const result = verifyCheckpoint(1, f.dependencies);
+      result.catch(() => {});
+      await jest.advanceTimersByTimeAsync(PROPOSAL_STAGGER_MS - 1);
+      expect(f.fetch.mock.calls.map(([url]) => url)).not.toContain(
+        f.config.sources[1] + '/eth/v1/beacon/states/head/finality_checkpoints'
+      );
+      await jest.advanceTimersByTimeAsync(1);
+      // The next source proposes once the stagger runs out; the quorum then
+      // starts at once instead of 20 s later.
+      expect(f.fetch.mock.calls.map(([url]) => url)).toContain(
+        f.config.sources[1] + '/eth/v1/beacon/states/head/finality_checkpoints'
+      );
+      await jest.advanceTimersByTimeAsync(1);
+      expect(f.fetch.mock.calls.some(([url]) =>
+        url === `${f.config.sources[2]}/eth/v1/beacon/blocks/${f.slot}/root`)).toBe(true);
+      // The hung source still occupies a quorum seat until its own timeout,
+      // as on the ZK path; the attempt then completes.
+      await jest.advanceTimersByTimeAsync(20_000);
+      await expect(result).resolves.toMatchObject({ slot: f.slot });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('no source able to propose a checkpoint is unavailable', async () => {

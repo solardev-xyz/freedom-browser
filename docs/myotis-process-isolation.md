@@ -96,9 +96,13 @@ This is what the hosted provers did for every Freedom before Colibri 3.2.5,
 once they had rotated their ZK program
 ([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541)).
 
-1. The first source that answers proposes its latest finalized epoch.
-2. The quorum must endorse the root at that epoch's first slot, exactly as
-   above.
+1. A source proposes its latest finalized checkpoint block: the block at the
+   finalized epoch's first slot, or, when that slot is empty, the last block
+   before it (at most one epoch back), whose root must be the source's
+   finalized root. Sources are asked in the configured order, but one that
+   has not answered within 2 seconds, or fails, no longer holds up the next;
+   the first proposal to arrive is used.
+2. The quorum must endorse the root at that block's slot, exactly as above.
 3. A second proof request names that root as the client's trusted checkpoint
    (Colibri's `trusted_checkpoint`, sent to the prover as the client state
    `c4: 0x02<root>`).
@@ -110,7 +114,8 @@ once they had rotated their ZK program
 
 The worker checks the bootstrap header against the seed before Colibri sees
 it, and the seeded client refuses ZK sync data. Neither path asks a new beacon
-endpoint: the proposal reads the finality endpoint the votes already read, and
+endpoint: the proposal reads the finality and block-root endpoints the votes already
+read, and
 Colibri may still only ask for quorum-checked block roots (it asks for none
 when seeded).
 

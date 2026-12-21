@@ -14,6 +14,11 @@ const MAX_TRUST_REQUESTS = 8;
 const PROOF_METHOD = 'eth_getBlockByNumber';
 const PROOF_PARAMS = Object.freeze(['latest', false]);
 const FINALITY_PATH = '/eth/v1/beacon/states/head/finality_checkpoints';
+// How long the seeded path waits on one source's proposal before also asking
+// the next source (seedCheckpoint).
+const PROPOSAL_STAGGER_MS = 2_000;
+// What a source answers for a slot it holds no block at (proposeSeed).
+const NO_BLOCK_STATUS = Object.freeze([404, 500]);
 // The client state a proof request carries in its `c4` field: one status byte
 // and the state. Status 2 is Colibri's C4_STATE_SYNC_CHECKPOINT ("a trusted
 // checkpoint, nothing synced yet", sync_committee.h), followed by the root.
@@ -273,29 +278,88 @@ async function checkpointQuorum(slot, config, fetchImpl, now, onDiagnostic = () 
   throw checkpointError('CHECKPOINT_QUORUM_UNAVAILABLE');
 }
 
-// The checkpoint the seeded path starts from: the latest finalized epoch's
-// first slot, as the first configured source (in stable order) that answers
-// reports it, then put to the same quorum as any other slot. The proposer is
-// trusted with nothing: a slot the quorum does not endorse as finalized fails
-// as usual, a stale or future one fails the age and clock checks, and only
-// the quorum's root is used. The proposal reads the finality endpoint the
-// votes already read; no other beacon endpoint is asked.
-async function seedCheckpoint(config, fetchImpl, now, onDiagnostic) {
-  for (const source of config.sources) {
-    let epoch;
+// One source's proposal for the seeded path: the block its finality endpoint
+// names as the latest finalized checkpoint, and that block's slot. The
+// checkpoint block is the latest block at or before the epoch's first slot, so
+// when that slot is empty it sits a few slots earlier; walk back, within the
+// epoch before, until the source's block root is the finalized root. A slot
+// with no block answers 404 on a beacon node and 500 "block not found" on
+// Checkpointz (probed 2026-12-22 on every configured source); any other
+// failure ends this source's proposal. The quorum's votes then accept that slot as finalized
+// (its root is the finalized checkpoint), and the prover's bootstrap for it
+// has that slot. Only the two endpoints every vote reads are asked.
+async function proposeSeed(source, config, fetchImpl) {
+  const finality = parseMetadata(await fetchBytes(
+    fetchImpl, source + FINALITY_PATH, { method: 'GET' }, MAX_METADATA_BYTES
+  ));
+  const epoch = metadataValue(uint, finality.data?.finalized?.epoch);
+  const finalizedRoot = metadataValue(rootHex, finality.data?.finalized?.root);
+  const first = epoch * config.slotsPerEpoch;
+  if (!Number.isSafeInteger(first) || first <= 0) throw checkpointError('CHECKPOINT_UNAVAILABLE');
+  for (let slot = first; slot > Math.max(0, first - config.slotsPerEpoch); slot -= 1) {
+    let block;
     try {
-      const finality = parseMetadata(await fetchBytes(
-        fetchImpl, source + FINALITY_PATH, { method: 'GET' }, MAX_METADATA_BYTES
+      block = parseMetadata(await fetchBytes(
+        fetchImpl,
+        `${source}/eth/v1/beacon/blocks/${slot}/root`,
+        { method: 'GET' },
+        MAX_METADATA_BYTES
       ));
-      epoch = uint(finality.data?.finalized?.epoch);
-    } catch {
-      continue;
+    } catch (error) {
+      if (NO_BLOCK_STATUS.includes(error?.httpStatus)) continue;
+      throw error;
     }
-    const slot = epoch * config.slotsPerEpoch;
-    if (!Number.isSafeInteger(slot) || slot <= 0) continue;
-    return { slot, quorum: checkpointQuorum(slot, config, fetchImpl, now, onDiagnostic) };
+    if (metadataValue(rootHex, block.data?.root) !== finalizedRoot) {
+      throw checkpointError('CHECKPOINT_UNAVAILABLE');
+    }
+    return slot;
   }
-  throw checkpointError('CHECKPOINT_QUORUM_UNAVAILABLE');
+  throw checkpointError('CHECKPOINT_UNAVAILABLE');
+}
+
+// The checkpoint the seeded path starts from, put to the same quorum as any
+// other slot. The proposer is trusted with nothing: a slot the quorum does not
+// endorse as finalized fails as usual, a stale or future one fails the age and
+// clock checks, and only the quorum's root is used. Sources are asked in stable
+// order, but a source that has not answered within PROPOSAL_STAGGER_MS no
+// longer holds up the next one (a failure starts the next at once), so a
+// source that hangs costs the attempt seconds, not a whole request timeout.
+// The first proposal to arrive wins; normally only the first source is asked.
+function seedCheckpoint(config, fetchImpl, now, onDiagnostic) {
+  return new Promise((resolve, reject) => {
+    let next = 0;
+    let pending = 0;
+    let settled = false;
+    let timer = null;
+    const launch = () => {
+      clearTimeout(timer);
+      timer = null;
+      if (settled) return;
+      if (next >= config.sources.length) {
+        if (pending === 0) {
+          settled = true;
+          reject(checkpointError('CHECKPOINT_QUORUM_UNAVAILABLE'));
+        }
+        return;
+      }
+      const source = config.sources[next++];
+      pending += 1;
+      proposeSeed(source, config, fetchImpl).then(
+        (slot) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve({ slot, quorum: checkpointQuorum(slot, config, fetchImpl, now, onDiagnostic) });
+        },
+        () => {
+          pending -= 1;
+          launch();
+        }
+      );
+      if (next < config.sources.length) timer = setTimeout(launch, PROPOSAL_STAGGER_MS);
+    };
+    launch();
+  });
 }
 
 async function verifyCheckpoint(chainId, dependencies = {}) {
@@ -517,5 +581,5 @@ if (!isMainThread && parentPort) {
 
 module.exports = {
   checkpointQuorum, verifyCheckpoint, fetchBytes, headerRoot, MAX_PROOF_BYTES, MAX_METADATA_BYTES,
-  SEEDED_CLIENT_STATE,
+  SEEDED_CLIENT_STATE, PROPOSAL_STAGGER_MS,
 };
