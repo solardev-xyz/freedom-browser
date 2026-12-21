@@ -16,6 +16,7 @@ const {
 } = require('../wallet/transaction-service');
 const { signAndRecord, KINDS } = require('../wallet/tx-recorder');
 const { getSigner } = require('../wallet/signers');
+const accountResolve = require('../wallet/account-resolve');
 const { feeCheckError, FEE_CHECK_ASK_AGAIN } = require('../wallet/fee-check');
 
 // A page's wallet request in a tab the Agent holds goes to the identity
@@ -178,6 +179,8 @@ class AgentWalletController {
     this.getGasPrices = options.getGasPrices || getGasPrices;
     this.signAndRecord = options.signAndRecord || signAndRecord;
     this.getSigner = options.getSigner || getSigner;
+    // Which account signs, as the identity core answers it (wallet/account-resolve.js, or a fake of it).
+    this.accounts = options.accounts || accountResolve;
     this.getTokens = options.getTokens || tokenRegistry.getTokens;
     this.getAllBalances = options.getAllBalances || getAllBalances;
     this.clearBalanceCache = options.clearBalanceCache || clearBalanceCache;
@@ -202,16 +205,7 @@ class AgentWalletController {
         `Chain ${token.chainId} is unavailable`
       );
     }
-    const wallets = (await this.identity.getDerivedWallets()).map(safeWallet).filter(Boolean);
-    const walletIndex = input.walletIndex ?? this.identity.getActiveWalletIndex();
-    const wallet = wallets.find((item) => item.index === walletIndex);
-    if (!wallet) {
-      throw new AutomationError(
-        ERROR_CODES.CAPABILITY_UNAVAILABLE,
-        'The selected wallet account is unavailable'
-      );
-    }
-    assertSupportedSigningWallet(wallet);
+    const wallet = await this.#signingWallet(input.walletIndex);
     const recipient = await this.#resolveTransferRecipient(input.recipient, token.chainId);
     let atomicAmount;
     try {
@@ -318,6 +312,55 @@ class AgentWalletController {
         asset: token.symbol,
       },
     };
+  }
+
+  // The account a transfer signs as, as the identity core answers it
+  // (`accounts.resolve`, freedom-browser #1566), asked before anything is
+  // shown (Codex's eighth look at #1566): two records at the index, a
+  // device account gone, a record signing would refuse, or accounts the
+  // core can't read now ask nothing. Only an account the wallet lists is
+  // offered; a vault account the lock alone stops goes on, and the
+  // approval offers the unlock.
+  async #signingWallet(index) {
+    const unavailable = () =>
+      new AutomationError(
+        ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        'The selected wallet account is unavailable'
+      );
+    let account;
+    try {
+      // The core's active account (Codex's eighth look at #1566).
+      const walletIndex = index ?? (await this.identity.resolveActiveWalletIndex());
+      if (!Number.isSafeInteger(walletIndex) || walletIndex < 0) throw unavailable();
+      ({ account } = await this.accounts.resolveIndex(walletIndex));
+    } catch (error) {
+      throw this.#refusal(error);
+    }
+    const wallet =
+      account.recorded === false
+        ? null
+        : safeWallet({
+            index: account.index,
+            name: account.name,
+            address: account.address,
+            type: this.accounts.typeOf(account) ?? 'unknown',
+          });
+    if (!wallet) throw unavailable();
+    assertSupportedSigningWallet(wallet);
+    const refused = this.accounts.signingRefusal(account);
+    if (refused) throw this.#refusal(refused);
+    return wallet;
+  }
+
+  // An account refusal (wallet/account-resolve.js) as the Agent's, its
+  // reason said: nothing was asked or sent. One the core can't read now may
+  // pass on a retry. Any other error stays as it is.
+  #refusal(error) {
+    if (!this.accounts.isAccountRefusal(error)) return error;
+    return new AutomationError(ERROR_CODES.CAPABILITY_UNAVAILABLE, error.message, {
+      cause: error,
+      retryable: error.code === 'ACCOUNTS_UNAVAILABLE',
+    });
   }
 
   #resolveTransferToken(asset, chainId) {

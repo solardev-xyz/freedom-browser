@@ -512,19 +512,45 @@ test('a wallet reply carrying an already-mined nonce is not confirmed', async ()
   expect(await f.service.execute(plan.operationId, f.context)).toMatchObject({ state: 'verification_needed' });
 });
 
+// The real wallet bridge (wallet/domain-transactions.js) over the identity
+// core's answer to which account signs (`accounts.resolve`, freedom-browser
+// #1566) for `state.meta`, the wallet's file; with `state.fail` set, every
+// request fails with that code. Its signer refuses as signers.js does, from
+// the same answer, and is `options.signer`.
+function coreWallet(records = [{ index: 0, address, type: 'mnemonic' }], options = {}) {
+  const { DomainTransactions } = require('../wallet/domain-transactions');
+  const { fakeAccountsCore, metaOf } = require('../../../test/helpers/accounts-resolve-core');
+  const resolve = require('../wallet/account-resolve');
+  const state = { meta: metaOf(records), fail: null };
+  const core = fakeAccountsCore(() => state.meta);
+  const accounts = { ...resolve, ...resolve.createAccountResolve(async (query, caller) => {
+    if (state.fail) throw Object.assign(new Error(`accounts.resolve failed: ${state.fail}`), { code: state.fail });
+    return core(query, caller);
+  }) };
+  const getSigner = jest.fn(async index => {
+    const { account } = await accounts.resolveIndex(index);
+    const refused = accounts.signingRefusal(account);
+    if (refused) throw refused;
+    return options.signer ?? {};
+  });
+  const signAndRecord = jest.fn(options.signAndRecord ?? (async () => ({ hash })));
+  const wallet = new DomainTransactions({
+    identityManager: { resolveActiveWalletIndex: async () => 0, getDerivedWallets: async () => state.meta.derivedWallets },
+    accounts, estimateGas: async () => ({ gasLimit: '50000' }), getGasPrices: async () => ({ type: 'legacy', gasPrice: '1' }),
+    balance: async () => 10n ** 18n, getSigner, signAndRecord,
+  });
+  return { wallet, state, getSigner, signAndRecord, metaOf };
+}
+
 test('a phone wallet rejection through the real wallet path is resumable, not an uncertain dispatch', async () => {
   const f = fixture();
-  const { DomainTransactions } = require('../wallet/domain-transactions');
   const { signAndSendTransaction } = require('../wallet/transaction-service');
   const { createRemoteError, REMOTE_ERROR_CODES } = require('../wallet/remote/errors');
   const phone = { getAddress: async () => address, sendTransaction: jest.fn(async () => {
     throw Object.assign(createRemoteError(REMOTE_ERROR_CODES.USER_REJECTED), { requestDelivered: true, otherAttemptDelivered: false });
   }) };
-  const wallet = new DomainTransactions({
-    identityManager: { getActiveWalletIndex: () => 0, getDerivedWallets: async () => [{ index: 0, address, type: 'remote' }] },
-    estimateGas: async () => ({ gasLimit: '50000' }), getGasPrices: async () => ({ type: 'legacy', gasPrice: '1' }),
-    balance: async () => 10n ** 18n, getSigner: () => phone,
-    signAndRecord: (tx, signer) => signAndSendTransaction(tx, signer),
+  const { wallet } = coreWallet([{ index: 0, address, type: 'remote' }], {
+    signer: phone, signAndRecord: (tx, signer) => signAndSendTransaction(tx, signer),
   });
   const service = new DomainService({ ...f.options, wallet });
   const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -545,6 +571,53 @@ test('a phone wallet rejection through the real wallet path is resumable, not an
     phone.sendTransaction.mockRejectedValueOnce(Object.assign(createRemoteError(REMOTE_ERROR_CODES.USER_REJECTED), { requestDelivered: true, otherAttemptDelivered: true }));
     expect(await service.execute(retried.operationId, f.context)).toMatchObject({ state: 'dispatch_unknown' });
   } finally { errorLog.mockRestore(); }
+});
+
+// Codex's eighth look at #1566: a domain step whose account the identity
+// core refuses asks nothing and records no dispatch marker, so it is never
+// left at dispatch_unknown with no transaction to reconcile: it stays ready,
+// and once the core answers one account again the same step asks.
+const other = '0x000000000000000000000000000000000000bEEF';
+test.each([
+  ['two records at the account\'s index', real => { real.state.meta = real.metaOf([{ index: 0, address, type: 'mnemonic' }, { index: 0, address: other, type: 'mnemonic' }]); }],
+  ['accounts the core can\'t read now', real => { real.state.fail = 'storage'; }],
+])('%s: no prompt, no dispatch marker, no send, and the step stays ready', async (_label, refuse) => {
+  const f = fixture();
+  const real = coreWallet();
+  const service = new DomainService({ ...f.options, wallet: real.wallet });
+  const plan = await service.prepare({ name: f.state.name, intent: 'set_text', key: 'description', value: 'after' }, f.context);
+  refuse(real);
+  await expect(service.execute(plan.operationId, f.context)).rejects.toMatchObject({ code: 'DOMAIN_UNAVAILABLE' });
+  expect(f.context.requestApproval).not.toHaveBeenCalled();
+  expect(real.getSigner).not.toHaveBeenCalled();
+  expect(real.signAndRecord).not.toHaveBeenCalled();
+  expect(f.store.get(plan.operationId)).toMatchObject({ state: 'ready' });
+  expect(f.store.get(plan.operationId).dispatchDigest).toBeUndefined();
+  real.state.meta = real.metaOf([{ index: 0, address, type: 'mnemonic' }]);
+  real.state.fail = null;
+  f.context.requestApproval.mockResolvedValueOnce('declined');
+  expect(await service.execute(plan.operationId, f.context)).toMatchObject({ state: 'declined' });
+  expect(f.context.requestApproval).toHaveBeenCalledTimes(1);
+  expect(real.signAndRecord).not.toHaveBeenCalled();
+});
+
+test('a second record at the index after approval is refused by signing before the dispatch marker', async () => {
+  const f = fixture();
+  const real = coreWallet();
+  const service = new DomainService({ ...f.options, wallet: real.wallet });
+  const plan = await service.prepare({ name: f.state.name, intent: 'set_text', key: 'description', value: 'after' }, f.context);
+  // The record appears after the wallet's own check, during the last balance check.
+  let balances = 0;
+  real.wallet.balance = async () => {
+    if (++balances === 2) real.state.meta = real.metaOf([{ index: 0, address, type: 'mnemonic' }, { index: 0, address: other, type: 'mnemonic' }]);
+    return 10n ** 18n;
+  };
+  await expect(service.execute(plan.operationId, f.context)).rejects.toMatchObject({ code: 'DOMAIN_UNAVAILABLE', message: expect.stringContaining('Two accounts') });
+  expect(f.context.requestApproval).toHaveBeenCalledTimes(1);
+  expect(real.getSigner).toHaveBeenCalledTimes(1);
+  expect(real.signAndRecord).not.toHaveBeenCalled();
+  expect(f.store.get(plan.operationId)).toMatchObject({ state: 'ready' });
+  expect(f.store.get(plan.operationId).dispatchDigest).toBeUndefined();
 });
 
 test('a reorg of a completed receipt requires reconciliation without a second send', async () => {
