@@ -178,6 +178,10 @@ function isAntPreWriteRefusal(res) {
 }
 const SWAP_PENDING_MESSAGE =
   "A swap of xDAI for xBZZ your node started may still be on its way, and unchanged balances can still mean it is pending. A purchase or top-up that needs another swap can start once Freedom confirms the first, or 15 minutes after it started.";
+const TRANSFER_REVERTED_MESSAGE =
+  'The top-up\'s transfer reverted on Gnosis Chain, so it added nothing; the balance that seemed to show it came from elsewhere.';
+const LANDED_DEPOSIT_MESSAGE =
+  "Your last top-up landed, and Freedom is reading the chequebook balance again to show it. Another top-up can start once the balance shows it, or within the hour if it doesn't.";
 const PENDING_DEPOSIT_MESSAGE =
   'Your last top-up may still be on its way. Check the chequebook deposit: another top-up is possible once Freedom confirms the first, or after 15 minutes.';
 const DEPOSIT_AMBIGUOUS_MESSAGE =
@@ -1033,9 +1037,16 @@ function createPublishSetupService({
 
   // A record's time ahead of the clock: from now instead. True if moved.
   function clampFuture(record) {
-    if (record.at <= now() + CLOCK_SLACK_MS) return false;
-    record.at = now();
-    return true;
+    let moved = false;
+    if (record.at > now() + CLOCK_SLACK_MS) {
+      record.at = now();
+      moved = true;
+    }
+    if (Number.isFinite(record.landedAt) && record.landedAt > now() + CLOCK_SLACK_MS) {
+      record.landedAt = now();
+      moved = true;
+    }
+    return moved;
   }
 
   function pendingFromStored(entry) {
@@ -1270,7 +1281,13 @@ function createPublishSetupService({
         hash: event.hash,
         wallet,
         chequebook: current.chequebook ?? null,
+        amountPlur: current.params.amountPlur ? BigInt(current.params.amountPlur) : null,
+        beforePlur: current.depositBefore ?? null,
+        at: now(),
         status: 'pending',
+        // Until the bridge says the chain took it, its send's outcome is
+        // unknown (a stop or a timeout can cut the broadcast short).
+        sent: false,
         uncertain: false,
       });
       current.transferHashSeen = event.hash;
@@ -1278,6 +1295,9 @@ function createPublishSetupService({
       // transfer could explain growth before the send's outcome is known).
       notePendingDeposit(current, event.hash, { provisional: true });
       emit();
+    } else if (event.type === 'sent') {
+      const attempt = transferAttempts.get(attemptKey(event.opId, event.hash));
+      if (attempt) attempt.sent = true;
     } else if (event.type === 'uncertain') {
       // The send's outcome is unknown: no balance can ever settle it. Kept
       // on the attempt and the record (persisted), so neither the budget
@@ -1419,6 +1439,7 @@ function createPublishSetupService({
             pendingDeposits.delete(key);
             savePendingDeposits();
           }
+          operationReverted(attempt.opId);
         } else {
           // Mined: the deposit landed, whatever has happened to its record
           // or its operation meanwhile.
@@ -1427,6 +1448,7 @@ function createPublishSetupService({
         }
         emit();
       }
+      pruneAttempts();
     })().finally(() => {
       swapReceiptCheck = null;
       if (checkAgain) {
@@ -1442,6 +1464,23 @@ function createPublishSetupService({
     if (!swapHolds(wallet)) return null;
     const record = pendingSwaps.get(wallet);
     return { since: record.at, until: record.at + PENDING_DEPOSIT_MS };
+  }
+
+  // Whether account snapshot `acc` was read before a top-up into its wallet's
+  // chequebook was confirmed landed.
+  function readBeforeConfirmation(acc) {
+    const wallet = acc?.walletAddress ?? null;
+    const book = acc?.chequebook?.address ?? null;
+    if (!wallet || !book) return false;
+    const record = pendingDeposits.get(pendingKey(wallet, book.toLowerCase()));
+    return Boolean(record?.landed) && Number.isFinite(record.landedAt) && (acc.at ?? 0) < record.landedAt;
+  }
+
+  // Why a top-up is held: a confirmed one being read again, or one that may
+  // still be on its way.
+  function holdMessage(wallet = account?.walletAddress ?? null, book = account?.chequebook?.address ?? null) {
+    const record = wallet && book ? pendingDeposits.get(pendingKey(wallet.toLowerCase(), book.toLowerCase())) : null;
+    return record?.landed ? LANDED_DEPOSIT_MESSAGE : PENDING_DEPOSIT_MESSAGE;
   }
 
   // The record for the node's wallet and chequebook as last read.
@@ -1466,6 +1505,9 @@ function createPublishSetupService({
       expired: !isActive(record),
       // Its verified receipt says it landed; the balance is being read again.
       landed: record.landed === true,
+      confirmedAt: record.landed ? (record.landedAt ?? null) : null,
+      // The balance shown was read before that confirmation: it can't show it.
+      awaitingRead: record.landed === true && readBeforeConfirmation(account),
     };
   }
 
@@ -1510,7 +1552,10 @@ function createPublishSetupService({
     }
     // An uncertain send, once known, is final for this attempt, whatever the
     // budget says now (a stop closes it) and across a restart.
-    const uncertainKnown = (sameAttempt && existing.uncertain === true) || attemptUncertain(current);
+    // A transfer the bridge let out but never said was sent (a broadcast cut
+    // short by a stop or a timeout) counts as uncertain too.
+    const unsent = [...transferAttempts.values()].some((attempt) => attempt.opId === current.id && attempt.hash === hash && !attempt.sent);
+    const uncertainKnown = (sameAttempt && existing.uncertain === true) || attemptUncertain(current) || (!provisional && unsent);
     const proof =
       provisional || uncertainKnown || (sameAttempt && existing.proof === 'none' && !existing.provisional)
         ? { kind: 'none' }
@@ -1544,12 +1589,31 @@ function createPublishSetupService({
   // stays until a read started after this (settlePendingDeposit), and none
   // started before counts; the result that offered Try Again is done.
   function transferLanded(attempt, record) {
-    if (record) {
-      // Held until a read started after this shows the credit (a balance
-      // source can lag the receipt's), within LANDED_HOLD_MS.
-      record.landed = true;
-      record.landedAt = now();
-      record.afterSeq = accountSeq;
+    // Kept as a confirmation even when a balance had already cleared the hold
+    // (a balance source can go back to an older answer): held until a read
+    // started after this shows the credit, within LANDED_HOLD_MS, and after
+    // that kept to say so beside any balance that still doesn't show it.
+    let confirmed = record;
+    if (!confirmed && attempt.chequebook && isAddress(attempt.wallet)) {
+      confirmed = {
+        wallet: attempt.wallet,
+        chequebook: attempt.chequebook,
+        opId: attempt.opId,
+        amountPlur: attempt.amountPlur ?? null,
+        beforePlur: attempt.beforePlur ?? null,
+        requiredPlur: null,
+        proof: 'none',
+        provisional: false,
+        uncertain: attempt.uncertain === true,
+        at: attempt.at ?? now(),
+        transferHash: attempt.hash,
+      };
+      pendingDeposits.set(pendingKey(attempt.wallet, attempt.chequebook), confirmed);
+    }
+    if (confirmed) {
+      confirmed.landed = true;
+      confirmed.landedAt = now();
+      confirmed.afterSeq = accountSeq;
       savePendingDeposits();
     }
     // No read started before this confirmation shows as current.
@@ -1562,11 +1626,13 @@ function createPublishSetupService({
   // accepted as proof): done, whatever its phase. One still running finishes
   // as done when its answer comes (failOperation reads `landed`); one no
   // longer on screen has its recorded outcome made done.
-  function operationLanded(opId) {
+  function operationLanded(opId, { byBalance = false } = {}) {
     if (opId == null) return;
     const op = operation && operation.id === opId ? operation : null;
     if (op && op.kind === 'deposit') {
       op.landed = true;
+      // Done on a balance, not its receipt: its own verified revert undoes it.
+      op.landedBy = byBalance ? 'balance' : 'receipt';
       if (op.phase === 'failed') {
         op.phase = 'done';
         op.result = { deposit: true, confirmedLater: true };
@@ -1601,6 +1667,35 @@ function createPublishSetupService({
     if (record?.transferHash === hash && !record.landed) {
       pendingDeposits.delete(key);
       savePendingDeposits();
+    }
+  }
+
+  // Attempts that can still matter: unresolved ones with a hold, an operation
+  // on screen or a recorded outcome to correct, within LANDED_HOLD_MS of
+  // their admission. Resolved ones stay while their operation is current
+  // (failOperation reads them).
+  function pruneAttempts() {
+    for (const [key, attempt] of transferAttempts) {
+      const current = operation?.id === attempt.opId;
+      const held = [...pendingDeposits.values()].some((record) => record.transferHash === attempt.hash);
+      const recorded = outcomes.has(attempt.opId);
+      const old = now() - (attempt.at ?? now()) > LANDED_HOLD_MS;
+      if (attempt.status !== 'pending' ? !current : old || (!held && !current && !recorded)) transferAttempts.delete(key);
+    }
+  }
+
+  // A top-up done on a balance whose transfer's verified receipt says it
+  // reverted: the balance came from elsewhere, so it is a failure after all.
+  function operationReverted(opId) {
+    const op = operation && operation.id === opId ? operation : null;
+    if (!op || op.kind !== 'deposit') return;
+    op.landed = false;
+    if (op.phase === 'done' && op.landedBy === 'balance') {
+      op.phase = 'failed';
+      op.result = null;
+      op.error = TRANSFER_REVERTED_MESSAGE;
+      op.uncertain = false;
+      recordOutcome(op);
     }
   }
 
@@ -1667,7 +1762,7 @@ function createPublishSetupService({
       savePendingDeposits();
       // A balance accepted as proof that it landed: its operation is done too
       // (no Try Again for a top-up the balance shows).
-      operationLanded(record.opId);
+      operationLanded(record.opId, { byBalance: true });
     }
   }
 
@@ -1694,7 +1789,9 @@ function createPublishSetupService({
       // When it was read, and whether a later read failed: the screens show
       // a stale snapshot as last known.
       readAt: acc.at ?? null,
-      stale: accountFailedAt !== null,
+      // Last known also when it was read before a top-up Freedom has since
+      // confirmed: it can't show that top-up.
+      stale: accountFailedAt !== null || readBeforeConfirmation(acc),
       storage: acc.storage,
       walletAddress: acc.walletAddress,
       xdai: formatUnits(acc.xdaiWei, 18),
@@ -2189,7 +2286,9 @@ function createPublishSetupService({
         // Chain-heavy reads (the deposit route reads balances and the
         // chequebook over RPC) only in the steady cadence, or once when the
         // chain first comes up.
-        await refresh({ withAccount: !isConverging() || !account });
+        // A top-up held (on its way, or confirmed and waiting for a balance
+        // that shows it) is read in any cadence.
+        await refresh({ withAccount: !isConverging() || !account || pendingDeposits.size > 0 });
         scheduleWatch();
       },
       isConverging() ? STARTUP_REFRESH_MS : WATCH_REFRESH_MS
@@ -2902,12 +3001,17 @@ function createPublishSetupService({
       const refilled = typeof spendPolicy.refilledSince === 'function' ? spendPolicy.refilledSince(current.armedAt - RECENT_REFILL_MS) : 0n;
       // A transfer that went out only uncertainly is never confirmed by a
       // balance: another transfer could explain it.
-      const uncertainSend = spendPolicy.depositUncertain?.(current.id) === true || attemptUncertain(current);
+      const uncertainSend =
+        spendPolicy.depositUncertain?.(current.id) === true ||
+        attemptUncertain(current) ||
+        [...transferAttempts.values()].some((attempt) => attempt.opId === current.id && !attempt.sent);
       const grown = nowPlur !== null && current.depositBefore != null ? nowPlur - current.depositBefore : null;
       if (!uncertainSend && grown !== null && grown >= amount && refilled === 0n && refilled !== null) {
         log.warn(`[PublishSetup] ${label}: the write failed, but the chequebook holds the chosen amount more: ${res.message}`);
         // The hold and the result agree: the record written at admission goes.
+        // Done on a balance: the transfer's verified revert would undo it.
         dropTransferRecord(current);
+        current.landedBy = 'balance';
         finishOperation(current, { deposit: true });
         return;
       }
@@ -3248,7 +3352,7 @@ function createPublishSetupService({
       // pending record waits, before anything is asked.
       const pricedWallet = isAddress(res.data.walletAddress) ? res.data.walletAddress : null;
       if (pricedWallet && current.chequebook && pendingHolds(pricedWallet, current.chequebook)) {
-        failOperation(current, PENDING_DEPOSIT_MESSAGE, { depositPending: false });
+        failOperation(current, holdMessage(pricedWallet, current.chequebook), { depositPending: false });
         return;
       }
       if (res.data.managed === false) {
@@ -3337,7 +3441,7 @@ function createPublishSetupService({
     // A top-up that may still land holds back another into the same
     // chequebook: Ant adds a chosen amount to whatever is there by then.
     if (parsed.kind === 'deposit' && pendingHolds()) {
-      return { ok: false, error: PENDING_DEPOSIT_MESSAGE };
+      return { ok: false, error: holdMessage() };
     }
     clearQuoteTimer();
     stopTxPoll();

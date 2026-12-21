@@ -376,3 +376,53 @@ test('a top-up whose verified receipt says it landed: no Top Up while the balanc
   expect(screen.balance()).toBe('0.1 xBZZ');
   expect(screen.text()).not.toMatch(/landed/);
 });
+
+describe('a confirmed top-up across the end of its hold (round 21)', () => {
+  beforeEach(() =>
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] })
+  );
+  afterEach(() => jest.useRealTimers());
+  const landed = (overrides) => ({
+    amountPlur: '1000000000000000',
+    since: READ_AT,
+    confirmedAt: READ_AT,
+    landed: true,
+    ...overrides,
+  });
+
+  test('the balance shown was read before the confirmation: past the end, with no new state, still "landed", no Top Up', async () => {
+    const screen = await load({ depositAmount: true });
+    const opening = screen.mod.openChequebookDeposit();
+    screen.answers[0](
+      state({
+        account: account({ stale: true }),
+        pendingDeposit: landed({ until: Date.now() + 1000, expired: false, awaitingRead: true }),
+      })
+    );
+    await opening;
+    expect(screen.text()).toMatch(
+      /^Your top-up of 0\.1 xBZZ landed\. Freedom is reading the balance again/
+    );
+    expect(screen.topUpOffered()).toBe(false);
+    jest.advanceTimersByTime(1100);
+    expect(screen.text()).toMatch(/landed\. Freedom is reading the balance again/);
+    expect(screen.text()).not.toMatch(/used up|couldn't confirm/);
+    expect(screen.topUpOffered()).toBe(false);
+    expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
+  });
+
+  test('a read since the confirmation still lacks it, past the end: the caution that it landed and a new top-up adds to it', async () => {
+    const screen = await load({ depositAmount: true });
+    const opening = screen.mod.openChequebookDeposit();
+    screen.answers[0](
+      state({
+        pendingDeposit: landed({ until: Date.now() - 1, expired: true, awaitingRead: false }),
+      })
+    );
+    await opening;
+    expect(screen.text()).toMatch(
+      /^Your top-up of 0\.1 xBZZ landed at 14:05, but the balance doesn't show it yet\. A new top-up adds to it\./
+    );
+    expect(screen.topUpOffered()).toBe(true);
+  });
+});

@@ -65,16 +65,26 @@ async function until(check, ms = 3_000) {
 }
 
 /** A world: the node wallet, the real policy and bridge, a fake Ant and the setup service. */
-async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
+async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, deferTransfers = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
   const wallet = Wallet.createRandom();
   let nonce = 0;
   const broadcasts = [];
   const router = {
     request: jest.fn(async () => ({ result: '0x0', source: 'direct' })),
-    broadcastRawTransaction: jest.fn(async (_chain, raw) => {
+    broadcastRawTransaction: jest.fn(async (_chain, raw, opts = {}) => {
       const { Transaction } = require('ethers');
       const tx = Transaction.from(raw);
       const isTransfer = tx.to?.toLowerCase() === CONTRACTS.BZZ && tx.data.startsWith(erc20.getFunction('transfer').selector);
+      // deferTransfers: the transfer is handed to the chain and its outcome
+      // only comes when the request is cut short, as uncertain (the core's
+      // cancelled broadcast that may already have gone out).
+      if (deferTransfers && isTransfer) {
+        return new Promise((resolve) => {
+          const answer = () => resolve({ result: tx.hash, source: 'direct', outcome: 'uncertain' });
+          if (opts.signal?.aborted) answer();
+          else opts.signal?.addEventListener('abort', answer, { once: true });
+        });
+      }
       if (rejectTransfers && isTransfer) {
         throw Object.assign(new Error('nonce too low'), { code: -32000, outcome: 'rejected' });
       }
@@ -436,6 +446,35 @@ test.each([
     w.setDeposit(100_000_000_000_000n);
     await w.service.refresh({ withAccount: true, freshAccount: true });
     expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+    const asked = w.asks.length;
+    expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: false });
+    expect(w.asks).toHaveLength(asked);
+  } finally {
+    await w.done();
+  }
+});
+
+test('a transfer whose broadcast the bridge cuts short (its close while the chain has it) has no balance proof: an unrelated credit frees nothing (round 21)', async () => {
+  const w = await world({ deferTransfers: true, transfersPending: true });
+  try {
+    w.setWalletBzz(DEPOSIT * 10n);
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+      const before = w.router.broadcastRawTransaction.mock.calls.length;
+      const sending = w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(args.amountPlur)])).catch(() => null);
+      await until(() => w.router.broadcastRawTransaction.mock.calls.length > before);
+      // Ant stops: main closes the bridge, aborting the broadcast in flight.
+      await w.bridge.close();
+      await sending;
+      return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+    });
+    w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(w.pendingStore.load()).toEqual([expect.objectContaining({ proof: 'none', requiredPlur: null, uncertain: true })]);
+    // Another transfer credits the book by the same amount.
+    w.setDeposit(100_000_000_000_000n);
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed' });
     const asked = w.asks.length;
     expect(w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } })).toMatchObject({ ok: false });
     expect(w.asks).toHaveLength(asked);

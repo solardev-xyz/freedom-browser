@@ -15,7 +15,11 @@ export function swapHeld(state, at = Date.now()) {
  * end time passed on a quiet node before the next state arrives.
  */
 export function topUpHeld(pendingDeposit, at = Date.now()) {
-  if (!pendingDeposit || pendingDeposit.expired) return false;
+  if (!pendingDeposit) return false;
+  // Confirmed landed, and the balance shown was read before that: it can't
+  // show it, so nothing is offered from it, past any deadline.
+  if (pendingDeposit.landed && pendingDeposit.awaitingRead) return true;
+  if (pendingDeposit.expired) return false;
   return !Number.isFinite(pendingDeposit.until) || at <= pendingDeposit.until;
 }
 

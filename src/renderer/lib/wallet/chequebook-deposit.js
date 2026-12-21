@@ -321,6 +321,11 @@ function holdBackText({ account, stale, failedNow, pending, swapPending }) {
  */
 function lateTopUpText(pendingDeposit, account) {
   const amount = pendingDeposit.amountPlur ? ` of ${formatXbzz(pendingDeposit.amountPlur)} xBZZ` : '';
+  if (pendingDeposit.landed) {
+    // Confirmed, and a balance read since still doesn't show it.
+    const at = readTime(pendingDeposit.confirmedAt);
+    return `Your top-up${amount} landed${at ? ` at ${at}` : ''}, but the balance doesn't show it yet. A new top-up adds to it.`;
+  }
   const since = readTime(pendingDeposit.since);
   const readAt = readTime(account?.readAt);
   return `Freedom couldn't confirm whether your top-up${amount}${since ? ` from ${since}` : ''} arrived. Check the balance${readAt ? ` (read at ${readAt})` : ''} before you top up again: if it still lands, a new top-up adds to it.`;

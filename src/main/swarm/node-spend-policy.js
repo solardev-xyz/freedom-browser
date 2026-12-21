@@ -427,7 +427,12 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
         if (transferHash && !op.settlement) notifySwap({ type: 'uncertain', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
       }
     };
-    return { ok: true, release, markUncertain };
+    // Sent, definitely (the chain took it): a top-up's transfer may now have
+    // its balance evidence counted. Until then it has none.
+    const markSent = () => {
+      if (transferHash && !op.settlement) notifySwap({ type: 'sent', kind: 'transfer', opId: op.opId, wallet: op.wallet, hash: transferHash });
+    };
+    return { ok: true, release, markUncertain, markSent };
   }
 
   /**

@@ -494,6 +494,38 @@ test('light mode only broadcasts signed Gnosis transactions, once', async () => 
   expect(JSON.stringify(log.info.mock.calls)).not.toContain(raw);
 });
 
+test("a broadcast cut short while the chain has it is marked uncertain; a definite one is told as sent (#1568)", async () => {
+  const wallet = Wallet.createRandom();
+  const raw = await wallet.signTransaction({ to: wallet.address, value: 0, nonce: 0, gasLimit: 21000, gasPrice: 1, chainId: 100 });
+  // Definite: the chain took it.
+  await bridge.close();
+  const sent = { ok: true, release: jest.fn(), markUncertain: jest.fn(), markSent: jest.fn() };
+  bridge = await startAntChainBridge({ router, log, allowBroadcast: true, screenBroadcast: async () => sent });
+  await post(bridge.url, rpc('eth_sendRawTransaction', [raw]));
+  expect(sent.markSent).toHaveBeenCalledTimes(1);
+  expect(sent.markUncertain).not.toHaveBeenCalled();
+  // Cut short by the bridge's close while the router has it: the router answers uncertain on abort.
+  await bridge.close();
+  const cut = { ok: true, release: jest.fn(), markUncertain: jest.fn(), markSent: jest.fn() };
+  let entered;
+  const began = new Promise((resolve) => (entered = resolve));
+  router.broadcastRawTransaction.mockImplementationOnce(
+    (_chain, _raw, { signal }) =>
+      new Promise((resolve) => {
+        entered();
+        signal.addEventListener('abort', () => resolve({ result: '0xhash', source: 'direct', outcome: 'uncertain' }), { once: true });
+      })
+  );
+  bridge = await startAntChainBridge({ router, log, allowBroadcast: true, screenBroadcast: async () => cut });
+  const reply = post(bridge.url, rpc('eth_sendRawTransaction', [raw])).catch(() => null);
+  await began;
+  await bridge.close();
+  await reply;
+  expect(cut.markUncertain).toHaveBeenCalled();
+  expect(cut.markSent).not.toHaveBeenCalled();
+  expect(cut.release).not.toHaveBeenCalled();
+});
+
 test('stop revokes the capability and aborts pending routing', async () => {
   let entered;
   const began = new Promise((resolve) => {
