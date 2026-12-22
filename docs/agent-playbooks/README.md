@@ -12,6 +12,7 @@ Use these files on demand:
 - `changelog-process.md`: changelog fragments day to day, and assembling them at release.
 - `merge-process.md`: landing one or a batch of approved pull requests on `main`, and opening and merging stacked pull requests.
 - `release-process.md`: release branch, version bump, tag, build, and publish steps.
+- `hands-on-rc-test.md`: testing a release candidate by hand in Linux and Windows VMs, changelog entry by entry, with a report and suggested issues.
 - `ui-consistency.md`: conventions and checks for renderer/UI changes, and how to attach screenshots to pull requests and issues; pairs with the `run-freedom` skill in `.claude/skills/`.
 - `settings-placement.md`: which Settings entry a new setting belongs in, and the routing, search and test steps for adding or moving one.
 - `security-checklist.md`: pre-commit and pre-PR security checks.
