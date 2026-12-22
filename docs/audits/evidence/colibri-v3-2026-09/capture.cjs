@@ -9,7 +9,7 @@ const crypto = require('node:crypto');
 const { verifyCheckpoint } = require('../../../../src/main/myotis/checkpoint-verifier-worker');
 const { networkFor } = require('../../../../src/main/myotis/checkpoint-verifier');
 const version = require('@corpus-core/colibri-stateless/package.json').version;
-assert.equal(version, '3.0.0');
+assert.equal(version, '3.2.5');
 const chainId = Number(process.argv[2]);
 const config = networkFor(chainId);
 const out = path.resolve(process.argv[3]);

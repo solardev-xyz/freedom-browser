@@ -64,6 +64,7 @@ All notable changes to Freedom will be documented in this file.
 
 - Signing in to Google no longer ends on "This browser or app may not be secure" ([#1326](https://github.com/solardev-xyz/freedom-browser/issues/1326))
 - ENS names no longer fail with "RPC servers disagreed" when one public RPC can't answer ([#1543](https://github.com/solardev-xyz/freedom-browser/issues/1543))
+- Myotis syncs again after its checkpoint goes stale ([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541))
 - Finding your existing Swarm storage takes seconds again, not most of an hour ([#596](https://github.com/solardev-xyz/freedom-browser/issues/596)):
   - The full history comes from one Gnosis Chain server, unverified
 - Buying or extending storage survives a dropped Gnosis Chain connection ([#992](https://github.com/solardev-xyz/freedom-browser/issues/992))
@@ -144,6 +145,7 @@ All notable changes to Freedom will be documented in this file.
   - [Myotis](https://github.com/VesperBats/myotis) 0.1.18 to 0.1.25
 - Updated runtime dependencies:
   - Electron 45.2.1 to 45.8.1 (Chromium 156.0.8078.75 to 156.0.8078.157, Node 24.22.1 to 24.24.0)
+  - `@corpus-core/colibri-stateless` 3.0.3 to 3.2.5
   - `@earendil-works/pi-coding-agent` 1.0.2 to 1.10.0
   - `@ensdomains/content-hash` 3.1.1 to 3.2.0
   - `@ethersphere/bee-js` 13.2.0 to 14.0.0
