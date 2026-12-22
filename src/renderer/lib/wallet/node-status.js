@@ -38,6 +38,9 @@ let swarmStatusBadge;
 let swarmCardContent;
 let swarmBalanceXdaiEl;
 let swarmTopUpXdaiEl;
+let swarmWalletIdEl;
+let swarmWalletCopyEl;
+let swarmWalletOtherEl;
 let swarmBalanceXbzzEl;
 let swarmWalletGroup;
 let swapPendingEl;
@@ -69,6 +72,9 @@ export function initNodeStatus() {
   swarmCardContent = document.getElementById('swarm-card-content');
   swarmBalanceXdaiEl = document.getElementById('swarm-balance-xdai');
   swarmTopUpXdaiEl = document.getElementById('swarm-topup-xdai');
+  swarmWalletIdEl = document.getElementById('sidebar-swarm-id');
+  swarmWalletCopyEl = document.getElementById('swarm-wallet-copy');
+  swarmWalletOtherEl = document.getElementById('swarm-wallet-other');
   swarmBalanceXbzzEl = document.getElementById('swarm-balance-xbzz');
   swarmWalletGroup = document.getElementById('swarm-wallet-group');
   swapPendingEl = document.getElementById('swarm-swap-pending');
@@ -449,6 +455,21 @@ function renderCredit() {
 
 function updateSwarmBalances() {
   const account = setupState?.account;
+  // The header's address (and its Copy) is the identity's Bee wallet; the
+  // balances below are the wallet the node reports. While those differ (a
+  // node on a temporary identity), the header's address goes, and the
+  // balances say whose they are (#1571).
+  const reported = typeof account?.walletAddress === 'string' ? account.walletAddress.toLowerCase() : null;
+  const own = typeof setupState?.ownWallet === 'string' ? setupState.ownWallet.toLowerCase() : null;
+  const otherWallet = reported !== null && reported !== own;
+  swarmWalletIdEl?.classList.toggle('hidden', otherWallet);
+  swarmWalletCopyEl?.classList.toggle('hidden', otherWallet);
+  if (swarmWalletOtherEl) {
+    swarmWalletOtherEl.textContent = otherWallet
+      ? `These are the balances of the wallet your node runs on now (${reported}), not yet your identity's. Freedom is still setting up this node's wallet.`
+      : '';
+    swarmWalletOtherEl.classList.toggle('hidden', !otherWallet);
+  }
   // Clickable only for the wallet of the node Freedom runs.
   const canTopUp = Boolean(ownNodeWallet(setupState));
   if (swarmTopUpXdaiEl) {

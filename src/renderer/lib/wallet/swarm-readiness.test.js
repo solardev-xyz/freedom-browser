@@ -231,7 +231,7 @@ describe('swarm-readiness view helpers', () => {
 
     test('shows the payment it is waiting for, and a purchase in flight', () => {
       const awaiting = stateWith({
-        operation: { phase: 'awaiting-funds', quote: { send: { display: '0.46' }, sufficientFunds: false, xdaiToSendWei: '455000000000000000' } },
+        operation: { phase: 'awaiting-funds', payable: true, quote: { send: { display: '0.46' }, sufficientFunds: false, xdaiToSendWei: '455000000000000000' } },
       });
       expect(mod.describePublishCta(awaiting)).toMatchObject({
         label: 'Waiting for Payment',
@@ -305,6 +305,15 @@ describe('swarm-readiness view helpers', () => {
         hint: 'Looking for your existing storage… 7% (retrying)',
       });
     });
+  });
+
+  test('round 16: no "Waiting for Payment" or amount for a figure main does not ask for; the reason instead', () => {
+    const quote = { send: { display: '0.46' }, sufficientFunds: false, xdaiToSendWei: '455000000000000000' };
+    const withheld = (extra) => mod.describePublishCta(stateWith({ operation: { phase: 'awaiting-funds', payable: false, quote, ...extra } }));
+    expect(withheld({})).not.toMatchObject({ label: 'Waiting for Payment' });
+    expect(withheld({ withheld: 'setting-up' })).toMatchObject({ label: 'Publishing Setup', hint: "Setting up this node's wallet" });
+    expect(withheld({ withheld: 'locked' })).toMatchObject({ label: 'Publishing Setup', hint: 'Unlock your wallet to go on' });
+    expect(JSON.stringify(withheld({ withheld: 'setting-up' }))).not.toContain('0.46');
   });
 
   test('on a Swarm node Freedom does not run, the button only opens its storage to look at, whatever an operation says (#1571)', () => {

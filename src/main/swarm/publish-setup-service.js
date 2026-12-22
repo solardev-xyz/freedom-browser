@@ -193,8 +193,25 @@ const MANAGED_OUTSIDE_MESSAGE = "Freedom doesn't run this Swarm node. Buy storag
 const OUTSIDE_MODES = new Set(['external', 'reused', 'disabled']);
 const NODE_UNDECIDED_NOTICE = 'Waiting for your Swarm node to run before getting a price…';
 const NODE_STOPPED_MESSAGE = 'Your Swarm node stopped before the purchase was sent, so nothing was sent. Try again once it runs.';
-// The node's wallet isn't (yet) the vault's own Bee wallet: no payment.
+// Why a payment isn't asked for (`withheld`): the node's wallet isn't (yet)
+// the vault's own Bee wallet, the vault is locked and keeps no public
+// address to compare with, or the address couldn't be read.
 const WALLET_SETUP_NOTICE = "Freedom is still setting up this node's wallet. The payment is asked for once it's ready.";
+const WITHHELD_NOTICES = Object.freeze({
+  'setting-up': WALLET_SETUP_NOTICE,
+  locked: 'Unlock your wallet so Freedom can check that this node pays into your own wallet. The payment is asked for then.',
+  unavailable: "Freedom couldn't read your wallet's Swarm address just now, so it can't ask for the payment yet. It tries again shortly.",
+});
+// What a quote says of payment: where to send and how much. Kept back
+// everywhere until main asks for that payment (payableNow), so a price
+// read shows a price and nothing to pay (#1571).
+const PAYMENT_FIELDS = Object.freeze(['walletAddress', 'walletXdai', 'xdaiToSendWei', 'send']);
+function pricingOnly(quote) {
+  if (!quote) return quote ?? null;
+  const priced = { ...quote };
+  for (const field of PAYMENT_FIELDS) delete priced[field];
+  return priced;
+}
 const BLOCK_CLEARED_MESSAGE =
   "The payments that stopped this are confirmed now, or past their day, so you can try again.";
 const TOO_MANY_OPEN_MESSAGE =
@@ -921,9 +938,9 @@ function createPublishSetupService({
   api = antStorageApi,
   getNodeStatus,
   getRegistryMode,
-  // The vault-derived Bee wallet's address (identity-manager.js
-  // getBeeWalletAddress), or null while the vault is locked: the only
-  // wallet Freedom asks the user to pay (#1571).
+  // The profile's own Bee wallet (identity-manager.js getPublicBeeWallet):
+  // `{ address, locked }`, or the address alone. The only wallet Freedom
+  // asks the user to pay (#1571).
   readOwnNodeWallet = async () => null,
   restartNode,
   // The node wallet's Gnosis Chain transaction count, or null if unknown.
@@ -986,19 +1003,41 @@ function createPublishSetupService({
   const runId = require('crypto').randomUUID();
   // The windows whose closing revokes the operation they armed (arm).
   const watchedSenders = new WeakSet();
-  // The vault-derived Bee wallet, as last read (refreshOwnWallet), lowercase,
-  // or null while unknown.
+  // The vault's own Bee wallet, as last read (refreshOwnWallet), lowercase,
+  // or null while unknown, and why it is unknown ('locked': a locked vault
+  // that keeps no public address; 'setting-up': no identity yet;
+  // 'unavailable': the read failed).
   let ownWallet = null;
+  let ownWalletReason = 'setting-up';
 
   async function refreshOwnWallet() {
-    let address;
+    let answer;
     try {
-      address = await readOwnNodeWallet();
+      answer = await readOwnNodeWallet();
     } catch {
-      address = null;
+      answer = { error: true };
     }
+    const address = typeof answer === 'string' ? answer : answer?.address;
+    const before = ownWallet;
     ownWallet = isAddress(address) ? address.toLowerCase() : null;
+    ownWalletReason = ownWallet ? null : answer?.error ? 'unavailable' : answer?.locked ? 'locked' : 'setting-up';
+    // Known now (an unlock, a read that failed before): a purchase held for
+    // it is priced and asked for at once, not at its next tick.
+    const held = operation && operation.withheld && QUOTING_PHASES.has(operation.phase) ? operation : null;
+    if (ownWallet && ownWallet !== before && held && quoteTimer) {
+      clearQuoteTimer();
+      void requote(held);
+    }
     return ownWallet;
+  }
+
+  // Why a short figure is not asked for now, or null (see WITHHELD_NOTICES).
+  function withheldReason(op) {
+    if (op.withheld) return op.withheld;
+    const quote = op.quote;
+    if (op.phase !== 'awaiting-funds' || !quote || quote.sufficientFunds !== false || !ownNodeUp()) return null;
+    if (walletIsOwn(quote.walletAddress)) return null;
+    return ownWallet === null ? ownWalletReason : 'setting-up';
   }
 
   // A node may run on a temporary identity before (or while) the vault's is
@@ -1008,12 +1047,15 @@ function createPublishSetupService({
     return ownWallet !== null && isAddress(address) && address.toLowerCase() === ownWallet;
   }
 
-  /** A shortfall to pay now: on Freedom's node, running, to the vault's own key. */
+  /**
+   * A shortfall to pay now: on Freedom's node, running, to the vault's own
+   * key, at the price approved.
+   */
   function payableNow(op) {
     const quote = op?.quote;
     if (op?.phase !== 'awaiting-funds' || !quote || quote.sufficientFunds !== false) return false;
     if ((toBigInt(quote.xdaiToSendWei) ?? 0n) <= 0n) return false;
-    return ownNodeUp() && walletIsOwn(quote.walletAddress);
+    return ownNodeUp() && walletIsOwn(quote.walletAddress) && covers(op.approval, spendRecord(op));
   }
   // Top-ups and swaps that may still land (payment-book.js), kept with the
   // profile.
@@ -1078,6 +1120,8 @@ function createPublishSetupService({
   }
 
   function publicOperation(op) {
+    const payable = payableNow(op);
+    const withheld = payable ? null : withheldReason(op);
     // Stopped by open payments: what still stops it, live. Once none does
     // (each settled, or past its day), it is no longer blocked, and says so.
     const stopping = op.blockedBy ? blockedList(op) : null;
@@ -1090,14 +1134,18 @@ function createPublishSetupService({
       // What an uncertain failure asks the user to check: 'wallet' (the node
       // wallet's balances, for a swap that may be pending), else null.
       check: op.check ?? null,
-      quote: op.quote,
-      notice: op.notice,
+      // Where and how much to send only while main asks for it; a price
+      // otherwise (pricingOnly).
+      quote: payable ? op.quote : pricingOnly(op.quote),
+      notice: withheld && !op.notice ? WITHHELD_NOTICES[withheld] : op.notice,
+      // Why a short figure is not asked for: a key in WITHHELD_NOTICES.
+      withheld,
       error: cleared ? BLOCK_CLEARED_MESSAGE : op.error,
       uncertain: op.uncertain,
       result: op.result,
       // Whether this is a figure to pay now (payableNow): every screen and
       // the Agent offer a payment only on it.
-      payable: payableNow(op),
+      payable,
       // Stopped by an open payment the user didn't say they checked
       // (OPEN_PAYMENTS_MESSAGE, SWAP_PENDING_MESSAGE): the screen offers to
       // check, then to go on anyway.
@@ -3409,28 +3457,38 @@ function createPublishSetupService({
     current.quote = quote;
     current.pricedBy = pricedBy;
     current.notice = null;
+    // A short price asks the user to send xDAI to the node's wallet: only to
+    // the vault's own Bee wallet, checked before the panel is asked about it
+    // or anything shows where to pay. A node on another identity (a
+    // temporary one, before the vault's is put in) gets no request.
+    const short = quote.sufficientFunds === false && (toBigInt(quote.xdaiToSendWei) ?? 0n) > 0n;
+    if (short) {
+      await refreshOwnWallet();
+      if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
+      if (current.readGen !== gen || !ownNodeUp()) {
+        if (!quoteTimer) scheduleQuote(current);
+        return;
+      }
+      // A top-up landed, another node answers, or another price came in
+      // while it read: this price is superseded (the landing's read prices).
+      if (readEpoch !== current.fundingEpoch || !sameNode(pricedBy) || current.quote !== quote) return;
+      if (!walletIsOwn(quote.walletAddress)) {
+        current.withheld = ownWallet === null ? ownWalletReason : 'setting-up';
+        current.phase = 'quoting';
+        current.notice = WITHHELD_NOTICES[current.withheld];
+        emit();
+        scheduleQuote(current);
+        return;
+      }
+    }
+    current.withheld = null;
     // Asked on the first price, and again on one above what was approved.
     if (!(await approvedNow(current, () => quoteAgain(current)))) return;
     if (quote.sufficientFunds) {
       await execute(current);
       return;
     }
-    // Short: what to send, said while this price stands, and only to the
-    // vault's own Bee wallet. A node on another identity (a temporary one,
-    // before the vault's is put in) gets no payment: the request waits.
-    await refreshOwnWallet();
-    if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
-    if (current.readGen !== gen || !ownNodeUp()) {
-      if (!quoteTimer) scheduleQuote(current);
-      return;
-    }
-    if (!walletIsOwn(quote.walletAddress)) {
-      current.phase = 'quoting';
-      current.notice = WALLET_SETUP_NOTICE;
-      emit();
-      scheduleQuote(current);
-      return;
-    }
+    // Short: what to send, said while this price stands.
     current.phase = 'awaiting-funds';
     emit();
     scheduleQuote(current);
@@ -3503,6 +3561,8 @@ function createPublishSetupService({
       // Bumped when Freedom's node stops running while it prices or asks:
       // a price or version read started before then answers for nothing.
       readGen: 0,
+      // Why a short price isn't asked for (withheldReason), while it isn't.
+      withheld: null,
       // An extension's batch depth now, from the node's own list (knowExtendedBatch).
       batchDepth: null,
       phase: 'quoting',
@@ -3637,7 +3697,8 @@ function createPublishSetupService({
     const quote = res.ok ? normalizeQuote(res.data, kind) : null;
     return {
       ...option,
-      quote,
+      // A picker shows a price, never where or how much to send.
+      quote: pricingOnly(quote),
       error: quote ? null : antStorageApi.describeAntError(res, 'Getting a price'),
     };
   }
@@ -3774,7 +3835,7 @@ function getPublishSetupService() {
     const { getRegistry } = require('../service-registry');
     service = createPublishSetupService({
       getNodeStatus: antManager.getStatus,
-      readOwnNodeWallet: () => require('../identity-manager').getBeeWalletAddress(),
+      readOwnNodeWallet: () => require('../identity-manager').getPublicBeeWallet(),
       getRegistryMode: () => getRegistry().ant?.mode,
       getNodeStartedAt: antManager.getSpawnedAt,
       // A restart, which the Swarm subscriptions on the bundled node wait

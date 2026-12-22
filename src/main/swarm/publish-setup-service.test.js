@@ -5779,12 +5779,13 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   // ---------------------------------------------------------------------------
   // Codex round 14.
   // ---------------------------------------------------------------------------
-  // What the Agent's status says to pay, from a pushed state (its own controller).
-  const agentSees = async (state) => {
+  // What the Agent's status says, from a pushed state (its own controller).
+  const controllerSays = async (state) => {
     const { SwarmStorageController } = require('../agent/swarm-storage-controller');
     const controller = new SwarmStorageController({ getSetupService: () => ({ getState: () => state }) });
-    return (await controller.request({ action: 'status' })).walletAddress ?? null;
+    return controller.request({ action: 'status' });
   };
+  const agentSees = async (state) => (await controllerSays(state)).walletAddress ?? null;
 
   test.each([['without a restart'], ['with a restart']])('round 14, finding 8: a reprice held across the stop, then answering with the same short price before the registry clears, puts no figure back (%s); nothing is asked or written', async (restart) => {
     const ctx = setup();
@@ -5892,20 +5893,31 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   const SETTING_UP = "Freedom is still setting up this node's wallet. The payment is asked for once it's ready.";
   const TEMPORARY = '0x' + '7e'.repeat(20);
 
+  const WITHHELD = {
+    'setting-up': SETTING_UP,
+    locked: 'Unlock your wallet so Freedom can check that this node pays into your own wallet. The payment is asked for then.',
+    unavailable: "Freedom couldn't read your wallet's Swarm address just now, so it can't ask for the payment yet. It tries again shortly.",
+  };
   test.each([
-    ['a node on a temporary identity (two keys: the vault\'s and the node\'s)', async () => WALLET.replace('12', '99')],
-    ['the vault key not read (locked, or the vault not made yet)', async () => null],
+    ['a node on a temporary identity (two keys: the vault\'s and the node\'s)', async () => WALLET.replace('12', '99'), 'setting-up'],
+    ['no identity yet (no vault)', async () => ({ address: null, locked: false }), 'setting-up'],
+    ['a locked vault that keeps no public address', async () => ({ address: null, locked: true }), 'locked'],
     ['the vault key unreadable', async () => {
       throw new Error('core unavailable');
-    }],
-  ])("round 15, finding 3: with %s, no payment is asked for: no figure, no Agent wallet, the reason said; once the keys agree it is", async (_label, readOwnNodeWallet) => {
+    }, 'unavailable'],
+  ])("round 15-16, finding 3: with %s, no payment is asked for: no approval, no figure, no Agent wallet, the reason said; once the keys agree it is", async (_label, readOwnNodeWallet, reason) => {
     let read = readOwnNodeWallet;
     const ctx = setup({ readOwnNodeWallet: (...args) => read(...args) });
     ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
     ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
     await settle();
     const state = ctx.service.getState();
-    expect(state.operation).toMatchObject({ phase: 'quoting', payable: false, notice: SETTING_UP });
+    expect(state.operation).toMatchObject({ phase: 'quoting', payable: false, withheld: reason, notice: WITHHELD[reason] });
+    // Nothing asked in the panel, and nothing of where or how much to send anywhere.
+    expect(ctx.askSpend).not.toHaveBeenCalled();
+    expect(ctx.published.every((pushed) => !pushed.operation?.quote?.walletAddress && !pushed.operation?.quote?.send)).toBe(true);
+    const agent = await controllerSays(state);
+    expect(agent).toMatchObject({ state: 'in_progress', withheld: reason, notice: WITHHELD[reason] });
     expect(ctx.published.some((pushed) => pushed.operation?.payable === true || asksToPay(pushed))).toBe(false);
     expect(await agentSees(state)).toBeNull();
     // The vault's key put in: the node reports it, and the request is made.
@@ -6000,5 +6012,124 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.api.extendStorage).not.toHaveBeenCalled();
     expect(policy.open).not.toHaveBeenCalled();
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringContaining('Your Swarm node stopped before the purchase was sent') });
+  });
+  // ---------------------------------------------------------------------------
+  // Codex round 16.
+  // ---------------------------------------------------------------------------
+  const noPaymentFields = (states) => states.every((pushed) => !pushed.operation?.quote?.walletAddress && !pushed.operation?.quote?.send && !pushed.operation?.quote?.xdaiToSendWei);
+
+  test.each([['another wallet (the vault key unchanged)', async () => WALLET], ['a locked vault with no public address', async () => ({ address: null, locked: true })]])("round 16, finding 1: a higher price from %s, while an approved figure was up, is never asked about, and no reader gets where or how much to send", async (_label, laterReader) => {
+    let reader = async () => WALLET;
+    const ctx = setup({ readOwnNodeWallet: (...args) => reader(...args) });
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation.payable).toBe(true);
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    const from = ctx.published.length;
+    reader = laterReader;
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody({ walletAddress: TEMPORARY, xdaiRequiredWei: '547000000000000000', xdaiToSendWei: '547000000000000000', swapInputWei: '532000000000000000' })));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    expect(noPaymentFields(ctx.published.slice(from))).toBe(true);
+    expect(noPaymentFields([ctx.service.getState()])).toBe(true);
+  });
+
+  test("round 16, finding 1: while the panel is asked about a figure to the vault's own key, the public state carries a price and no payment; the ask names the payer and what it needs", async () => {
+    const asked = deferredAnswer();
+    const askSpend = jest.fn(() => asked.promise);
+    const ctx = setup({ askSpend });
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation.phase).toBe('approving');
+    // The request itself: the payer, and the xDAI it needs, only for the vault's own key.
+    expect(askSpend.mock.calls[0][0]).toMatchObject({ wallet: WALLET, toSend: '447000000000000000' });
+    expect(noPaymentFields(ctx.published)).toBe(true);
+    expect(ctx.service.getState().operation.quote).toMatchObject({ price: expect.any(Object) });
+    asked.answer({ approved: true });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ payable: true, quote: { walletAddress: WALLET, send: expect.any(Object) } });
+  });
+
+  test("round 16, finding 1: the pickers' prices carry nothing of where or how much to send", async () => {
+    const ctx = setup();
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    const { plans } = await ctx.service.getPlans();
+    expect(plans.length).toBeGreaterThan(0);
+    for (const plan of plans) {
+      expect(plan.quote).toMatchObject({ price: expect.any(Object) });
+      expect(plan.quote).not.toHaveProperty('walletAddress');
+      expect(plan.quote).not.toHaveProperty('send');
+      expect(plan.quote).not.toHaveProperty('xdaiToSendWei');
+    }
+  });
+
+  test('round 16, finding 2: a returning profile whose vault is locked, its public Bee address kept, is asked to pay at once', async () => {
+    const ctx = setup({ readOwnNodeWallet: async () => ({ address: WALLET, locked: false }) });
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true, withheld: null });
+  });
+
+  test('round 16, finding 2: held for a locked vault, an unlock (the next wallet read) asks for it at once, without waiting for the next price tick', async () => {
+    let answer = { address: null, locked: true };
+    const ctx = setup({ readOwnNodeWallet: async () => answer });
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ withheld: 'locked' });
+    answer = { address: WALLET, locked: false };
+    await ctx.service.refresh({ withAccount: true });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true, withheld: null });
+  });
+
+  test("round 16, finding 4: a top-up landing while the wallet read for a short price is out wins: that price is never asked for, and the landing's own price decides", async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    let hold = null;
+    const askSpend = jest.fn(async () => ({ approved: true }));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend, readOwnNodeWallet: () => (hold ? hold.promise : Promise.resolve(WALLET)) });
+    await lostTopUp(ctx, policy, HASH_A);
+    askSpend.mockClear();
+    let answerNew;
+    ctx.api.getSettlementDeposit
+      .mockResolvedValueOnce(ok(depositBody()))
+      .mockImplementationOnce(() => new Promise((resolve) => (answerNew = resolve)));
+    hold = deferredAnswer();
+    expect(ctx.service.arm({ kind: 'deposit', acknowledged: openIds(ctx) }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    const from = ctx.published.length;
+    receipts[HASH_A] = VERIFIED(HASH_A);
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    // The old short price's wallet read answers now, the landing's price still out.
+    hold.answer(WALLET);
+    hold = null;
+    await settle();
+    expect(askSpend).not.toHaveBeenCalled();
+    expect(ctx.published.slice(from).some((pushed) => pushed.operation?.payable === true || asksToPay(pushed))).toBe(false);
+    for (const pushed of ctx.published.slice(from)) expect(await agentSees(pushed)).toBeNull();
+    answerNew(FUNDED_WALLET_BOOK(TENTH));
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done', result: { alreadyFull: true } });
+  });
+  test("round 16: while the wallet read for a higher price is out, the figure up is neither the old one nor the new unapproved one", async () => {
+    let hold = null;
+    const ctx = setup({ readOwnNodeWallet: () => (hold ? hold.promise : Promise.resolve(WALLET)) });
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation.payable).toBe(true);
+    hold = deferredAnswer();
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody({ xdaiRequiredWei: '547000000000000000', xdaiToSendWei: '547000000000000000', swapInputWei: '532000000000000000' })));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    // Held in the wallet read: the higher price is not approved, so nothing is payable.
+    expect(ctx.service.getState().operation).toMatchObject({ payable: false });
+    expect(await agentSees(ctx.service.getState())).toBeNull();
+    hold.answer(WALLET);
+    hold = null;
+    await settle();
+    expect(ctx.askSpend).toHaveBeenCalledTimes(2);
   });
 });

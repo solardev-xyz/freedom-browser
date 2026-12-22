@@ -2928,6 +2928,27 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
     expect(fs.existsSync(path.join(dataDirs.radicle, 'storage', 'repo'))).toBe(true);
   });
 
+  // #1571: the one wallet Freedom asks the user to pay, read without a node's report.
+  test("the profile's public Bee wallet: derived while unlocked, the vault metadata's while locked, and locked with none kept", async () => {
+    const backend = makeVaultBackendMock({ exists: false, unlocked: false });
+    const mgr = loadIdentityManager(dataDirs, null, backend);
+    // No vault yet: no address, and not a locked vault.
+    await expect(mgr.getPublicBeeWallet()).resolves.toEqual({ address: null, locked: false });
+    await mgr.createNewVault('password-123');
+    await expect(mgr.getPublicBeeWallet()).resolves.toEqual({ address: '0xbee', locked: false });
+    // Locked: the public address the core keeps, with no derivation.
+    backend.state.unlocked = false;
+    backend.addresses.mockClear();
+    await expect(mgr.getPublicBeeWallet()).resolves.toEqual({ address: '0xbee', locked: false });
+    expect(backend.addresses).not.toHaveBeenCalled();
+    // Locked, and the metadata keeps none: an unlock is needed.
+    const metaPath = path.join(dataDirs.identity, 'vault-meta.json');
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+    delete meta.addresses.beeWallet;
+    writeAsCore(metaPath, JSON.stringify(meta));
+    await expect(mgr.getPublicBeeWallet()).resolves.toEqual({ address: null, locked: true });
+  });
+
   test('status reports native IPFS ephemeral identity mode', async () => {
     seedIpfsIdentityMetadata();
 

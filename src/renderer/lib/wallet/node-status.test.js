@@ -240,4 +240,20 @@ describe('the xDAI row', () => {
     push({ ...stateOf('bundled'), ownWallet: OTHER, account: { walletAddress: OWN_KEY, xdai: '0', bzz: '0', stale: false, chequebook: null } });
     expect(row.classList.contains('node-balance-clickable')).toBe(false);
   });
+
+  test("round 16: the Node Wallet header's address and Copy go, and the balances say whose they are, while the node reports another wallet than the identity's", async () => {
+    const { elements, visible, push } = await load({ ...stateOf('bundled'), ownWallet: OWN_KEY });
+    // The node reports OTHER; the identity's key is OWN_KEY.
+    expect(visible('sidebar-swarm-id')).toBe(false);
+    expect(visible('swarm-wallet-copy')).toBe(false);
+    expect(visible('swarm-wallet-other')).toBe(true);
+    expect(elements['swarm-wallet-other'].textContent).toContain(OTHER);
+    expect(elements['swarm-topup-xdai'].classList.contains('node-balance-clickable')).toBe(false);
+    // The same wallet: the header's address and Copy, and the row's top-up.
+    push({ ...stateOf('bundled'), ownWallet: OTHER });
+    expect(visible('sidebar-swarm-id')).toBe(true);
+    expect(visible('swarm-wallet-copy')).toBe(true);
+    expect(visible('swarm-wallet-other')).toBe(false);
+    expect(elements['swarm-topup-xdai'].classList.contains('node-balance-clickable')).toBe(true);
+  });
 });

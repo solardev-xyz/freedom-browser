@@ -86,9 +86,12 @@ function summary(op, node = null) {
       sendXdai: payable ? (quote.send?.display ?? null) : null,
       sendWei: payable ? (quote.send?.wei ?? null) : null,
       notice: op.notice ?? null,
+      ...(op.withheld ? { withheld: op.withheld } : {}),
     };
   }
   if (op.phase === 'approving') return { ...base, state: 'awaiting_approval' };
+  // A payment held back: why, so the Agent can say it (an unlock, say).
+  if (op.withheld) return { ...base, state: 'in_progress', withheld: op.withheld, notice: op.notice ?? null };
   return { ...base, state: 'in_progress' };
 }
 

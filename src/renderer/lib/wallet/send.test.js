@@ -755,6 +755,90 @@ describe('send screen sidebar ownership', () => {
     expect(elements['send-back'].disabled).toBe(false);
   });
 
+  // Codex round 16 on #1571: an older Send's preparation, or an older
+  // opening, writes nothing into a newer form.
+  test('a name lookup from a Send the screen has moved on from lands nowhere: the new prefill keeps its recipient, and is what gets signed', async () => {
+    const { mod, elements, send } = await loadSendScreen();
+    let answer;
+    window.electronAPI.resolveEnsAddress = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: 'shop.eth', amount: '1' });
+    elements['send-continue-btn'].dispatch('click');
+    await flush();
+    expect(window.electronAPI.resolveEnsAddress).toHaveBeenCalled();
+    // The prefill takes the screen on the same chain while the lookup waits.
+    mod.closeSend();
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    answer({ success: true, address: '0x' + 'ab'.repeat(20), name: 'shop.eth' });
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(elements['send-recipient'].value).toBe(ADDRESS);
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+    expect(elements['send-recipient-error'].textContent || '').toBe('');
+    // Its own Continue and Confirm: the prefilled recipient is signed.
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(reviewRecipientText(elements)).not.toContain('shop.eth');
+    elements['send-confirm-btn'].dispatch('click');
+    await flush();
+    expect(window.wallet.sendTransaction.mock.calls[0][0].to).toBe(ADDRESS);
+    send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
+    await flush();
+  });
+
+  test('a name lookup that fails after the screen moved on paints no error on the new form', async () => {
+    const { mod, elements } = await loadSendScreen();
+    let answer;
+    window.electronAPI.resolveEnsAddress = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: 'shop.eth', amount: '1' });
+    elements['send-continue-btn'].dispatch('click');
+    await flush();
+    mod.closeSend();
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    answer({ success: false, reason: 'NO_ADDRESS' });
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(elements['send-recipient-error'].textContent || '').toBe('');
+    expect(elements['send-recipient'].value).toBe(ADDRESS);
+  });
+
+  test("a reverse name from a Send the screen has moved on from doesn't name the new recipient", async () => {
+    let answerReverse;
+    const reverseLookup = jest.fn(() => new Promise((resolve) => (answerReverse = resolve)));
+    const { mod, elements } = await loadSendScreen({ reverseLookup });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: '0x' + 'ab'.repeat(20), amount: '1' });
+    elements['send-continue-btn'].dispatch('click');
+    await flush();
+    mod.closeSend();
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    answerReverse({ success: true, name: 'old-friend.eth' });
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+    reverseLookup.mockResolvedValue({ success: false });
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(reviewRecipientText(elements)).not.toContain('old-friend.eth');
+  });
+
+  test.each([
+    ['with no transaction waiting (it would reset the form)', { success: true, state: null }],
+    ['with a transaction waiting (it would open its board)', { success: true, state: { safeTxHash: '0x' + '1'.repeat(64) } }],
+  ])("an older opening whose Safe state answers after a newer one opened does nothing, %s", async (_label, oldState) => {
+    const { mod, state, elements } = await loadSendScreen();
+    state.walletState.derivedWallets = [{ index: 7, type: 'safe', deployed: { 100: true } }];
+    state.walletState.activeWalletIndex = 7;
+    let answerOld;
+    window.wallet.safeState = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (answerOld = resolve)))
+      .mockResolvedValue({ success: true, state: null });
+    const older = mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: '0x' + 'ab'.repeat(20), amount: '1' });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    expect(elements['send-recipient'].value).toBe(ADDRESS);
+    answerOld(oldState);
+    await expect(older).resolves.toMatchObject({ opened: false });
+    expect(elements['send-recipient'].value).toBe(ADDRESS);
+    expect(elements['send-amount'].value).toBe('0.45');
+    expect(elements['sidebar-send'].classList.contains('hidden')).toBe(false);
+  });
+
   test('nothing may hide the send screen while its signature is in flight', async () => {
     const { mod, state, elements, send } = await loadSendScreen();
 

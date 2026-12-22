@@ -43,6 +43,10 @@ let originText;
 let errorNote;
 let payInstructions;
 let historyBtn;
+let unlockGroup;
+let unlockPassword;
+let unlockBtn;
+let unlockError;
 let nodeView;
 let nodeText;
 let nodeActionBtn;
@@ -144,6 +148,11 @@ export function initPublishSetup() {
   payInstructions = document.getElementById('publish-pay-instructions');
   historyBtn = document.getElementById('publish-pay-history');
   historyBtn?.addEventListener('click', () => openOrFocusInternalPage('payments'));
+  unlockGroup = document.getElementById('publish-pay-unlock');
+  unlockPassword = document.getElementById('publish-pay-unlock-password');
+  unlockBtn = document.getElementById('publish-pay-unlock-btn');
+  unlockError = document.getElementById('publish-pay-unlock-error');
+  unlockBtn?.addEventListener('click', () => void unlockForPayment());
   nodeView = document.getElementById('publish-setup-node');
   nodeText = document.getElementById('publish-setup-node-text');
   nodeActionBtn = document.getElementById('publish-setup-node-action');
@@ -481,6 +490,8 @@ function render() {
       : state.readiness.message;
   }
   if (view === 'pay') renderPay(state, op);
+  // Off the pay view: nothing of a payment request stays behind, hidden.
+  else clearPaymentRequest();
   if (view === 'executing') {
     const copy = describeExecuting(op);
     if (executingTitle) executingTitle.textContent = copy.title;
@@ -783,14 +794,14 @@ function renderPay(state, op) {
   const quote = payableQuote(op);
   if (payLabel) payLabel.textContent = describeOperationTarget(op, state);
   if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI` : 'Getting a price…';
-  // The node wallet's balance now, as the Nodes card reads it: a payment
-  // already sent shows there once it arrives.
-  if (payBalance) {
-    const xdai = state?.account?.xdai;
-    payBalance.textContent = typeof xdai === 'string' ? `Your node wallet holds ${xdai} xDAI now` : '';
-  }
+  // The node wallet's balance, as the Nodes card reads it, only for the
+  // wallet asked to be paid, and said as last known when that read is old:
+  // a payment already sent shows there once it arrives.
+  if (payBalance) payBalance.textContent = describeNodeBalance(state, quote);
   // The ways to pay go together: only while there is a figure to pay.
   show(payInstructions, Boolean(quote));
+  // Held back for a locked vault: unlock here, and it is asked for then.
+  show(unlockGroup, op?.withheld === 'locked');
 
   show(payDeposit, Boolean(quote?.depositXbzz) && op.request.kind !== 'deposit');
   if (payDepositText && quote?.depositXbzz) {
@@ -798,14 +809,14 @@ function renderPay(state, op) {
   }
 
   if (payWalletBtn) payWalletBtn.disabled = !quote;
-  if (payAddress) payAddress.textContent = quote?.walletAddress || '';
   if (payCopyBtn) payCopyBtn.disabled = !quote;
   if (fundLinkBtn) fundLinkBtn.disabled = !quote;
 
+  // The old request goes first; then the new one's address and QR.
   const uri = quote ? buildPaymentUri(quote.walletAddress, quote.send.wei) : null;
-  if (!uri) clearPaymentRequest();
-  else if (uri !== renderedQrUri) {
-    clearPaymentRequest();
+  if (uri !== renderedQrUri) clearPaymentRequest();
+  if (payAddress) payAddress.textContent = quote?.walletAddress || '';
+  if (uri && uri !== renderedQrUri) {
     renderedQrUri = uri;
     generateThemedQr(uri).then((dataUrl) => {
       // Still the request on screen (none cleared or replaced it meanwhile).
@@ -817,6 +828,50 @@ function renderPay(state, op) {
   }
 
   if (payStatus) payStatus.textContent = describePayStatus(op);
+}
+
+/** The node wallet's balance beside a figure to pay to it, or ''. */
+function describeNodeBalance(state, quote) {
+  const account = state?.account;
+  const xdai = account?.xdai;
+  if (!quote || typeof xdai !== 'string') return '';
+  if (String(account.walletAddress || '').toLowerCase() !== String(quote.walletAddress).toLowerCase()) return '';
+  const old = account.stale === true || state.accountError === true;
+  return old ? `Your node wallet held ${xdai} xDAI when last read` : `Your node wallet holds ${xdai} xDAI`;
+}
+
+/**
+ * Unlock the wallet for a payment main held back because the vault was
+ * locked and keeps no public address to check the node's against: Touch
+ * ID where it is set up, else the password. Main reads the address again
+ * then, and asks for the payment at once.
+ */
+async function unlockForPayment() {
+  show(unlockError, false);
+  let result;
+  try {
+    const quick = (await window.quickUnlock?.canUseTouchId()) && (await window.quickUnlock?.isEnabled());
+    if (quick) result = await window.quickUnlock.unlock();
+    else {
+      const password = unlockPassword?.value || '';
+      if (!password) {
+        if (unlockError) unlockError.textContent = 'Enter your wallet password.';
+        show(unlockError, true);
+        return;
+      }
+      result = await window.identity?.unlock(password);
+    }
+  } catch (err) {
+    result = { success: false, error: err?.message };
+  }
+  if (!result?.success) {
+    if (unlockError) unlockError.textContent = result?.error || "Couldn't unlock the wallet.";
+    show(unlockError, true);
+    return;
+  }
+  if (unlockPassword) unlockPassword.value = '';
+  // A fresh read: main checks the node's wallet against the unlocked one.
+  await window.publishSetup?.watch('publish-setup', true, { fresh: true });
 }
 
 function describePayStatus(op) {

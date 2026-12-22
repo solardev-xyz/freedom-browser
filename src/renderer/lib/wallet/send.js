@@ -101,6 +101,11 @@ let sendPaymentClosed = false;
 // Which opening of the screen this is: a retry's late result for an
 // earlier one is main's record now, never this screen's.
 let sendEpoch = 0;
+// The latest Continue's preparation (handleSendContinue): an older one, or
+// one whose screen another took, writes nothing once its awaits return.
+let sendPrep = null;
+// The latest openSend: an older one whose awaits return later opens nothing.
+let sendOpening = 0;
 
 // Local state
 let sendTxState = {
@@ -356,11 +361,19 @@ export async function openSend(options = {}) {
     return { opened: false, reason: blockedReason };
   }
 
+  // This opening, taken before its first await: a newer open, a close, or
+  // another screen taking the sidebar while it waits leaves it opening
+  // nothing (no form reset, no old board).
+  const opening = ++sendOpening;
+  const epoch = sendEpoch;
+  const superseded = () => opening !== sendOpening || epoch !== sendEpoch;
+
   // One pending SafeTx per Safe: while one is waiting for signatures,
   // Send routes to its board instead of starting a second one.
   const safe = activeSafeWallet();
   if (safe) {
     const pending = await window.wallet.safeState(safe.index);
+    if (superseded()) return { opened: false, reason: 'Another screen opened meanwhile.' };
     if (pending.success && pending.state) {
       openSafeSigningBoard(safe.index);
       return {
@@ -1214,6 +1227,12 @@ async function handleSendContinue() {
     sendContinueBtn.textContent = 'Loading…';
   }
 
+  // This preparation's screen: once another Continue starts or another Send
+  // (or screen) takes this one, what it read writes nothing, here or in the
+  // name, gas and unlock helpers, and its cleanup leaves the newer screen be.
+  const prep = { epoch: sendEpoch };
+  sendPrep = prep;
+  const stale = () => sendPrep !== prep || prep.epoch !== sendEpoch;
   const resolutionChainId = sendTxState.chainId;
   // A previous review's primary name belongs to its resolution chain.
   // Recompute it on every Continue, including after Edit + network change.
@@ -1222,7 +1241,8 @@ async function handleSendContinue() {
     let reverseLookup = Promise.resolve(null);
     if (recipientClass.type === 'ens') {
       if (sendContinueBtn) sendContinueBtn.textContent = 'Resolving name…';
-      const resolved = await resolveRecipientEns(recipientClass.value);
+      const resolved = await resolveRecipientEns(recipientClass.value, stale);
+      if (stale()) return;
       if (resolutionChainId !== sendTxState.chainId) {
         showSendError('recipient', 'Network changed. Resolve the recipient again.');
         return;
@@ -1248,13 +1268,15 @@ async function handleSendContinue() {
     if (sendContinueBtn) sendContinueBtn.textContent = 'Loading…';
     // Safe sends: the executor pays the (execTransaction) fee, quoted
     // after signatures exist — there is no meaningful estimate here.
-    const gasEstimate = activeSafeWallet() ? Promise.resolve() : estimateTransactionGas();
+    const gasEstimate = activeSafeWallet() ? Promise.resolve() : estimateTransactionGas(stale);
     const [, reverseResult] = await Promise.all([gasEstimate, reverseLookup]);
+    if (stale()) return;
     if (resolutionChainId !== sendTxState.chainId) {
       showSendError('general', 'Network changed. Prepare the transaction again.');
       return;
     }
-    const autoUnlock = await configureSendUnlockUI();
+    const autoUnlock = await configureSendUnlockUI(stale);
+    if (stale()) return;
     // The network selector remains editable throughout gas and unlock
     // preparation. Check again after the last await so a name's old-chain
     // address cannot reach review under the newly selected network.
@@ -1282,10 +1304,11 @@ async function handleSendContinue() {
       }, 100);
     }
   } catch (err) {
+    if (stale()) return;
     console.error('[WalletUI] Failed to prepare transaction:', err);
     showSendError('general', err.message || 'Failed to estimate gas');
   } finally {
-    if (sendContinueBtn) {
+    if (sendContinueBtn && !stale()) {
       sendContinueBtn.disabled = false;
       sendContinueBtn.textContent = 'Continue';
     }
@@ -1359,7 +1382,7 @@ function reverseRecordNote(record, chainId) {
   return REVERSE_RECORD_NOTES[record];
 }
 
-async function resolveRecipientEns(name) {
+async function resolveRecipientEns(name, isStale = () => false) {
   const api = window.electronAPI;
   if (!api?.resolveEnsAddress) {
     showSendError('recipient', 'Name resolution unavailable');
@@ -1371,9 +1394,12 @@ async function resolveRecipientEns(name) {
   try {
     result = await api.resolveEnsAddress(name, chainId);
   } catch (err) {
+    if (isStale()) return null;
     showSendError('recipient', err.message || 'Name resolution failed');
     return null;
   }
+  // Another screen's now: nothing of it is written.
+  if (isStale()) return null;
 
   // A conflict (the public RPCs answered differently) carries no `error` of
   // its own, so it says what happened here. Like every failure, it stops
@@ -1399,7 +1425,7 @@ async function resolveRecipientEns(name) {
 }
 
 
-async function estimateTransactionGas() {
+async function estimateTransactionGas(isStale = () => false) {
   const token = sendTxState.selectedToken;
   if (!token) throw new Error('No token selected');
 
@@ -1429,12 +1455,14 @@ async function estimateTransactionGas() {
   }
 
   const gasResult = await window.wallet.estimateGas(estimateParams);
+  if (isStale()) return;
   if (!gasResult.success) {
     throw new Error(gasResult.error || 'Gas estimation failed');
   }
   sendTxState.gasLimit = gasResult.gasLimit;
 
   const priceResult = await window.wallet.getGasPrice(chainId);
+  if (isStale()) return;
   if (!priceResult.success) {
     throw new Error(priceResult.error || 'Failed to get gas price');
   }
@@ -1663,7 +1691,7 @@ function buildRecipientVerifiedBadge(trust) {
   return badge;
 }
 
-async function configureSendUnlockUI() {
+async function configureSendUnlockUI(isStale = () => false) {
   try {
     if (bypassUnlockGateForDevice(walletState.activeWalletIndex, sendUnlockSection, sendConfirmBtn)) {
       setSendLocked(false);
@@ -1671,6 +1699,7 @@ async function configureSendUnlockUI() {
     }
 
     const status = await window.identity.getStatus();
+    if (isStale()) return false;
 
     if (status.isUnlocked) {
       sendUnlockSection?.classList.add('hidden');
@@ -1685,6 +1714,7 @@ async function configureSendUnlockUI() {
     const touchIdEnabled = await window.quickUnlock.isEnabled();
 
     const vaultMeta = await window.identity.getVaultMeta();
+    if (isStale()) return false;
     const userKnowsPassword = vaultMeta?.userKnowsPassword ?? true;
 
     const hasTouchId = canUseTouchId && touchIdEnabled;

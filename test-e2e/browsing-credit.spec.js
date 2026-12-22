@@ -587,7 +587,8 @@ async function wireRealServices(electronApp) {
       restartNode: async () => {},
       // The harness profile's node runs on the identity's own Bee wallet,
       // the fake node's: the only one a payment is asked for (#1571).
-      readOwnNodeWallet: async () => '0x' + 'cd'.repeat(20),
+      // A test may set another (`__ownBeeWallet`): a node on a temporary identity.
+      readOwnNodeWallet: async () => globalThis.__ownBeeWallet ?? '0x' + 'cd'.repeat(20),
       spendPolicy: {
         open: () => {},
         pause: () => {},
@@ -778,6 +779,35 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     const id = await chromeWindowId(electronApp);
     expect((await approvalsState(electronApp))[id]?.shown ?? null).toBeNull();
     await shoot(window, 'deposit-amount-done');
+  });
+
+  test("a node on another wallet than the identity's: the top-up is never asked for, in the panel or on screen, and nothing is deposited (#1571)", async ({
+    electronApp,
+    window,
+  }) => {
+    await openOnFakeAnt(electronApp, window);
+    await electronApp.evaluate(() => {
+      globalThis.__ownBeeWallet = '0x' + 'ee'.repeat(20);
+    });
+    try {
+      await window.click('#swarm-credit-topup');
+      await expect(window.locator('#chequebook-amount')).toBeVisible();
+      await window.fill('#chequebook-amount-input', '0.25');
+      await window.click('#chequebook-deposit-btn');
+      await expect(window.locator('#publish-pay-status')).toHaveText(
+        "Freedom is still setting up this node's wallet. The payment is asked for once it's ready.",
+        { timeout: 15_000 }
+      );
+      // No approval was asked, and nothing says where or how much to send.
+      await expect(window.locator('#publish-setup-executing')).toBeHidden();
+      await expect(window.locator('#publish-pay-instructions')).toBeHidden();
+      await expect(window.locator('#publish-pay-amount')).toHaveText('Getting a price…');
+      expect((await fakeAnt(electronApp)).deposits).toEqual([]);
+    } finally {
+      await electronApp.evaluate(() => {
+        delete globalThis.__ownBeeWallet;
+      });
+    }
   });
 
   test('rejected in the approvals panel: the node deposits nothing, and the top-up is dropped', async ({

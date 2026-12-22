@@ -950,7 +950,7 @@ describe('the pay step, round 15', () => {
     await ctx.mod.openPublishSetup();
     await flush();
     expect(ctx.visible('publish-pay-instructions')).toBe(true);
-    expect(ctx.elements['publish-pay-balance'].textContent).toBe('Your node wallet holds 0.12 xDAI now');
+    expect(ctx.elements['publish-pay-balance'].textContent).toBe('Your node wallet holds 0.12 xDAI');
     expect(ctx.elements['publish-pay-qr'].src).toBe('data:image/png;base64,QR');
     expect(ctx.elements['publish-pay-status'].textContent).toBe('Waiting for payment… The purchase goes on once your node sees it.');
     ctx.elements['publish-pay-history'].dispatch('click');
@@ -1011,5 +1011,68 @@ describe('the pay step, round 15', () => {
     drawn('data:image/png;base64,LATE');
     await flush();
     expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
+  });
+});
+
+// Codex round 16 on #1571.
+describe('the pay step, round 16', () => {
+  test('the address shows beside the QR on the first payable push, and again after the amount changes', async () => {
+    const pricing = { ...payState(), operation: { ...payState().operation, phase: 'quoting', payable: false, quote: { price: { display: '0.45' } } } };
+    const ctx = await load({ state: pricing });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe('');
+    ctx.emitState(payState());
+    await flush();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe(NODE_WALLET);
+    expect(ctx.elements['publish-pay-qr'].src).toBe('data:image/png;base64,QR');
+    const more = payState();
+    more.operation.quote = { ...more.operation.quote, xdaiToSendWei: '500000000000000000', send: { wei: '500000000000000000', display: '0.5' } };
+    ctx.emitState(more);
+    await flush();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe(NODE_WALLET);
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.5 xDAI');
+    // Off the pay view (asking the panel again): nothing of the request stays behind.
+    ctx.emitState({ ...payState(), operation: { ...payState().operation, phase: 'approving', payable: false } });
+    expect(ctx.elements['publish-pay-address'].textContent).toBe('');
+    expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
+  });
+
+  test.each([
+    ['the wallet asked to be paid, read fresh', { walletAddress: NODE_WALLET, xdai: '0.12' }, false, 'Your node wallet holds 0.12 xDAI'],
+    ['the wallet asked to be paid, the last read old', { walletAddress: NODE_WALLET, xdai: '0.12', stale: true }, false, 'Your node wallet held 0.12 xDAI when last read'],
+    ['the wallet asked to be paid, the last read failed', { walletAddress: NODE_WALLET, xdai: '0.12' }, true, 'Your node wallet held 0.12 xDAI when last read'],
+    ['another wallet', { walletAddress: '0x' + '44'.repeat(20), xdai: '0.12' }, false, ''],
+  ])('the balance beside the figure, for %s', async (_label, account, accountError, text) => {
+    const ctx = await load({ state: { ...payState(), account, accountError } });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.elements['publish-pay-balance'].textContent).toBe(text);
+  });
+
+  test('held for a locked vault: an unlock right there, with the password, then a fresh read for main to ask again; Touch ID where it is set up', async () => {
+    const locked = { ...payState(), operation: { ...payState().operation, phase: 'quoting', payable: false, withheld: 'locked', notice: 'Unlock your wallet so Freedom can check that this node pays into your own wallet. The payment is asked for then.', quote: { price: { display: '0.45' } } } };
+    const ctx = await load({ state: locked });
+    window.identity = { unlock: jest.fn().mockResolvedValue({ success: true }) };
+    window.quickUnlock = { canUseTouchId: jest.fn().mockResolvedValue(false), isEnabled: jest.fn().mockResolvedValue(false), unlock: jest.fn() };
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.visible('publish-pay-unlock')).toBe(true);
+    expect(ctx.visible('publish-pay-instructions')).toBe(false);
+    expect(ctx.elements['publish-pay-status'].textContent).toMatch(/^Unlock your wallet/);
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    expect(window.identity.unlock).toHaveBeenCalledWith('secret');
+    expect(window.publishSetup.watch).toHaveBeenLastCalledWith('publish-setup', true, { fresh: true });
+    // Touch ID set up: that instead.
+    window.quickUnlock.canUseTouchId.mockResolvedValue(true);
+    window.quickUnlock.isEnabled.mockResolvedValue(true);
+    window.quickUnlock.unlock.mockResolvedValue({ success: true });
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    expect(window.quickUnlock.unlock).toHaveBeenCalledTimes(1);
+    delete window.identity;
+    delete window.quickUnlock;
   });
 });

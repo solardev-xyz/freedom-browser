@@ -2912,6 +2912,7 @@
                         <button
                           type="button"
                           class="node-copy-btn-inline"
+                          id="swarm-wallet-copy"
                           data-copy="swarm"
                           title="Copy address"
                         >
@@ -2926,6 +2927,8 @@
                           </svg>
                         </button>
                       </div>
+                      <!-- The node reports another wallet than the identity's (node-status.js) -->
+                      <p class="swarm-credit-status hidden" id="swarm-wallet-other" data-level="warn"></p>
                       <!-- Clickable only for the node Freedom runs (node-status.js) -->
                       <div class="node-balance-row" id="swarm-topup-xdai" aria-disabled="true">
                         <span class="node-balance-symbol">xDAI</span>
@@ -4939,6 +4942,21 @@
                       fund.ethswarm.org</button
                     >.
                   </p>
+                  </div>
+
+                  <!-- A locked vault with no public address kept: unlock to go on -->
+                  <div class="hidden" id="publish-pay-unlock">
+                    <input
+                      type="password"
+                      class="send-input"
+                      id="publish-pay-unlock-password"
+                      placeholder="Wallet password"
+                      autocomplete="current-password"
+                    />
+                    <button type="button" class="stamp-purchase-btn" id="publish-pay-unlock-btn">
+                      Unlock Wallet
+                    </button>
+                    <div class="stamp-purchase-error hidden" id="publish-pay-unlock-error"></div>
                   </div>
 
                   <!-- A payment sent already: the wallet's History follows it -->
