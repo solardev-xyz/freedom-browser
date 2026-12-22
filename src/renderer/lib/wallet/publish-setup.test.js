@@ -66,10 +66,13 @@ function readiness(key) {
 
 function payState() {
   return {
+    // Freedom's own node, running: the only one a pay step pays (#1571).
+    node: { status: 'running', registryMode: 'bundled' },
     canBuy: true,
     readiness: readiness('needs-storage'),
     plans: [],
     operation: {
+      id: 30,
       phase: 'awaiting-funds',
       request: { kind: 'buy', planId: 'starter' },
       quote: {
@@ -236,6 +239,23 @@ describe('the pay step offers a payment only while the wallet is short now', () 
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
     expect(ctx.visible('publish-setup-pay')).toBe(true);
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-copy'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-fund-link'].disabled).toBe(true);
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.openSend).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["Freedom's node stopped", { status: 'stopped', registryMode: 'bundled' }],
+    ['its registry cleared', { status: 'stopped', registryMode: 'none' }],
+    ['a start deciding', { status: 'starting', registryMode: 'none' }],
+    ['a node Freedom does not run', { status: 'running', registryMode: 'external' }],
+  ])('round 13, finding 4: with %s, a figure the last state still holds offers no amount, QR or way to pay', async (_label, node) => {
+    const ctx = await load({ state: { ...payState(), node } });
+    await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
     expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
     expect(ctx.elements['publish-pay-copy'].disabled).toBe(true);
@@ -533,7 +553,16 @@ describe('paying from the Freedom wallet', () => {
       hash: '0x05',
       to: NODE_WALLET.toUpperCase().replace('0X', '0x'),
     });
-    expect(window.publishSetup.trackFundingTx).toHaveBeenCalledWith('0x05');
+    expect(window.publishSetup.trackFundingTx).toHaveBeenCalledWith('0x05', { opId: 30 });
+  });
+
+  test('round 13, finding 1: a payment the wallet returns after the purchase ended is still sent with that purchase, never another', async () => {
+    const { emit, emitState } = await openPay();
+    // Main ends the purchase while the wallet signs, then shows another.
+    emitState({ ...payState(), operation: { ...payState().operation, phase: 'failed', error: 'ended' } });
+    emitState({ ...payState(), operation: { ...payState().operation, id: 31 } });
+    emit('wallet:tx-success', { chainId: 100, asset: null, to: NODE_WALLET, value: '450000000000000000', hash: '0x06' });
+    expect(window.publishSetup.trackFundingTx).toHaveBeenCalledWith('0x06', { opId: 30 });
   });
 
   test('a transaction outside the pay step is not tracked', async () => {

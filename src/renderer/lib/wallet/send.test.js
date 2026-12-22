@@ -377,6 +377,8 @@ async function loadSendScreen({
   // switched the active account since.
   mainAccountType = accountType,
   cancelSend = async () => ({ success: true }),
+  // Tokens with a balance beyond the chain's native coin.
+  extraTokens = [],
 } = {}) {
   jest.resetModules();
   // The screen arms focus/balance-refresh timers we don't care about here;
@@ -430,7 +432,7 @@ async function loadSendScreen({
   const token = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null };
   jest.doMock('./balance-display.js', () => ({
     refreshBalances: jest.fn(),
-    getTokensWithBalance: jest.fn(() => [token]),
+    getTokensWithBalance: jest.fn(() => [token, ...extraTokens]),
     getChainsWithBalance: jest.fn(() => chains),
     sortTokens: jest.fn((tokens) => tokens),
   }));
@@ -646,6 +648,75 @@ describe('send screen sidebar ownership', () => {
     expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
     send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
     await flush();
+  });
+
+  // Codex round 13 on #1571: the guard covers only the payment it was opened
+  // for, the native coin on its chain, and a Safe flow the screen moved on
+  // from stops.
+  test("an opener's guard is not asked about another asset to the same recipient", async () => {
+    const xbzz = { key: 'gnosis-xbzz', symbol: 'xBZZ', decimals: 16, address: '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da' };
+    const { mod, elements, send } = await loadSendScreen({ extraTokens: [xbzz] });
+    window.wallet.buildErc20Data = jest.fn().mockResolvedValue({ success: true, data: '0xa9059cbb' });
+    const guard = jest.fn(async () => 'No longer needed.');
+    await confirmFromReview(mod, elements, { tokenKey: 'gnosis-xbzz', guard });
+    await flush();
+    expect(guard).not.toHaveBeenCalled();
+    expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(window.wallet.sendTransaction.mock.calls[0][0].to).toBe(xbzz.address);
+    send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
+    await flush();
+  });
+
+  test("an opener's guard is not asked about the same recipient on another network", async () => {
+    const { mod, elements, send } = await loadSendScreen({ chains: [{ chainId: 100, name: 'Gnosis' }, { chainId: 8453, name: 'Base' }] });
+    const guard = jest.fn(async () => 'No longer needed.');
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45', guard });
+    elements['send-chain-btn'].dispatch('click');
+    elements['send-chain-list'].children[1].dispatch('click');
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 4; i += 1) await flush();
+    elements['send-confirm-btn'].dispatch('click');
+    await flush();
+    expect(guard).not.toHaveBeenCalled();
+    expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(window.wallet.sendTransaction.mock.calls[0][0].chainId).toBe(8453);
+    send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
+    await flush();
+  });
+
+  test("a fresh ordinary Send to the same recipient carries no earlier opener's guard", async () => {
+    const { mod, elements, send } = await loadSendScreen();
+    const guard = jest.fn(async () => 'No longer needed.');
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45', guard });
+    mod.closeSend();
+    await confirmFromReview(mod, elements);
+    await flush();
+    expect(guard).not.toHaveBeenCalled();
+    expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
+    await flush();
+  });
+
+  test('a Safe send whose approval comes after the screen moved to another Send stops there: nothing of the other form is used or sent', async () => {
+    const { mod, state, elements } = await loadSendScreen();
+    state.walletState.derivedWallets = [{ index: 7, type: 'safe', deployed: { 100: true } }];
+    state.walletState.activeWalletIndex = 7;
+    window.wallet.safeState = jest.fn().mockResolvedValue({ success: true, state: null });
+    window.wallet.safeSend = jest.fn().mockResolvedValue({ success: true });
+    let approve;
+    window.wallet.confirmSigning = jest.fn((kind) => (kind === 'safe-send' ? new Promise((resolve) => (approve = resolve)) : Promise.resolve({ success: true, token: 't' })));
+    const guard = jest.fn(async () => null);
+    await confirmFromReview(mod, elements, { guard });
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(window.wallet.confirmSigning).toHaveBeenCalledWith('safe-send', 7, expect.anything());
+    // Another Send takes the screen while the first waits for its approval.
+    mod.closeSend();
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: '0x' + 'ab'.repeat(20), amount: '9' });
+    approve({ success: true, token: 'safe-token' });
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(window.wallet.safeSend).not.toHaveBeenCalled();
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(elements['send-error-view'].classList.contains('hidden')).toBe(true);
   });
 
   test('nothing may hide the send screen while its signature is in flight', async () => {

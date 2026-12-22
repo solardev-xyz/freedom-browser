@@ -559,7 +559,8 @@ describe('preload', () => {
       [exposures.publishSetup, 'arm', [{ kind: 'buy', planId: 'starter' }], IPC.SWARM_SETUP_ARM, [{ kind: 'buy', planId: 'starter' }]],
       [exposures.publishSetup, 'cancel', [7], IPC.SWARM_SETUP_CANCEL, [7]],
       [exposures.publishSetup, 'dismiss', [7], IPC.SWARM_SETUP_CANCEL, [7, { dismiss: true }]],
-      [exposures.publishSetup, 'trackFundingTx', ['0x' + '1'.repeat(64)], IPC.SWARM_SETUP_TRACK_FUNDING_TX, ['0x' + '1'.repeat(64)]],
+      // With the purchase it was sent for (#1571).
+      [exposures.publishSetup, 'trackFundingTx', ['0x' + '1'.repeat(64), { opId: 3 }], IPC.SWARM_SETUP_TRACK_FUNDING_TX, ['0x' + '1'.repeat(64), { opId: 3 }]],
       [exposures.publishSetup, 'restartNode', [], IPC.SWARM_SETUP_RESTART_NODE, []],
       [exposures.browsingCredit, 'getState', [], IPC.SWARM_CREDIT_GET_STATE, []],
       [exposures.browsingCredit, 'setSwapEnable', [false], IPC.SWARM_CREDIT_SET_SWAP_ENABLE, [false]],

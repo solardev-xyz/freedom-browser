@@ -68,8 +68,14 @@ const admissionOf = (value) => (Number.isSafeInteger(value) && value > 0 ? value
 // A record an earlier build kept before the write left (`admission:
 // 'dispatch'`), or with only a ceiling for its amount (`upTo`): what it
 // names is a quote or a cap, never what was sent, so its amount is unknown.
-// Only a bridge admission's amount is the transfer's own.
-const quotedOnly = (entry) => entry.admission === 'dispatch' || entry.upTo === true;
+// So is a hashless record with no bridge admission: a build in between
+// saved those markers away (`admission: null`, no flag), and an earlier one
+// kept a chosen amount before anything was sent. Only a bridge admission's
+// amount is the transfer's own; a legacy record with its hash keeps its
+// amount.
+const hashedEntry = (entry) => [entry.hash, entry.transferHash, entry.swapHash].some((value) => typeof value === 'string' && HASH.test(value));
+const quotedOnly = (entry) =>
+  entry.admission === 'dispatch' || entry.upTo === true || (admissionOf(entry.admission) === null && !hashedEntry(entry));
 
 /**
  * @param {object} options
@@ -130,7 +136,8 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       const record = fromStored(entry);
       if (record) records.set(idOf(record), record);
       else dropped = true;
-      if (record && quotedOnly(entry)) migrated = true;
+      // Saved again only if a figure actually went.
+      if (record && quotedOnly(entry) && (amountOf(entry.amountPlur) !== null || amountOf(entry.amountWei) !== null)) migrated = true;
     }
     // What is past keeping goes now, not at the next payment, and so does
     // an earlier build's quoted amount.

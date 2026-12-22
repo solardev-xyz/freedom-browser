@@ -277,7 +277,9 @@ export function initPublishSetup() {
   window.addEventListener('wallet:tx-success', (event) => {
     const hash = event.detail?.hash;
     if (hash && isNodePayment(event.detail, walletPayment)) {
-      void window.publishSetup?.trackFundingTx(hash);
+      // For the purchase it was sent for, even if that one ended while the
+      // wallet signed: main follows it there, never on another (#1571).
+      void window.publishSetup?.trackFundingTx(hash, { opId: walletPayment.opId });
     }
   });
 }
@@ -765,8 +767,16 @@ async function loadPlans() {
  * an approval), the last quote's figure may already be paid or stale, so no
  * payment is offered for it.
  */
-function payableQuote(op) {
+// Only while Freedom's own node runs (#1571): stopped, starting or another
+// node's, nothing on screen says to pay it, whatever the last pushed
+// operation still holds.
+function ownNodeUp(state) {
+  return state?.node?.registryMode === 'bundled' && (state.node.status === 'running' || state.node.status === 'error');
+}
+
+function payableQuote(op, state = setupState) {
   const quote = op?.quote;
+  if (!ownNodeUp(state)) return null;
   if (op?.phase !== 'awaiting-funds' || !quote || quote.sufficientFunds !== false) return null;
   try {
     return BigInt(quote.xdaiToSendWei) > 0n ? quote : null;
@@ -904,7 +914,7 @@ async function payFromWallet() {
 
   closePublishSetup();
   const opId = setupState.operation.id;
-  walletPayment = { to: quote.walletAddress, wei: quote.send.wei };
+  walletPayment = { opId, to: quote.walletAddress, wei: quote.send.wei };
   const result = await openSend({
     recipient: quote.walletAddress,
     chainId: GNOSIS_CHAIN_ID,
@@ -938,8 +948,8 @@ async function payFromWallet() {
 async function stillPayable(opId, wallet) {
   const state = await window.publishSetup?.getState();
   const op = state?.operation;
-  const quote = op?.id === opId ? payableQuote(op) : null;
-  if (state?.node?.registryMode === 'bundled' && quote && String(quote.walletAddress).toLowerCase() === String(wallet).toLowerCase()) {
+  const quote = op?.id === opId ? payableQuote(op, state) : null;
+  if (quote && String(quote.walletAddress).toLowerCase() === String(wallet).toLowerCase()) {
     return null;
   }
   return managedOutside(state)

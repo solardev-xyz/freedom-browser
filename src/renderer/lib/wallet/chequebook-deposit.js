@@ -243,7 +243,9 @@ function render() {
     text =
       'Your node does not have a chequebook yet. Your first storage purchase creates it and funds the deposit.';
   } else if (chequebook.managed === false) {
-    text = 'This node manages its chequebook deposit through its own configuration.';
+    // Its own configuration tops it up; what of Freedom's may still land is
+    // said all the same (#1571).
+    text = ['This node manages its chequebook deposit through its own configuration.', landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');
   } else if (managedOutside(setupState)) {
     // Freedom tops up only the node it runs: the figures, where to do it,
     // and what of Freedom's own may still land (or landed past this read),

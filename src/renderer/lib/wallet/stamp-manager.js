@@ -331,18 +331,22 @@ function renderDepositWarning() {
   // A balance whose last read failed is last known: it says nothing now.
   const unread = setupState?.accountError === true || setupState?.account?.stale === true;
   const managed = Boolean(chequebook) && chequebook.managed !== false;
-  const checkFirst = managed && (open.length > 0 || Boolean(landed));
-  const dry = managed && Boolean(chequebook.needsTopUp) && !checkFirst && !unread;
+  // What of Freedom's may still land is listed whoever tops the book up (a
+  // node's own configuration included); only a book Freedom tops up offers
+  // "I checked, top up anyway".
+  const evidence = open.length > 0 || Boolean(landed);
+  const checkFirst = managed && evidence;
+  const dry = managed && Boolean(chequebook.needsTopUp) && !evidence && !unread;
   depositWarning?.classList.toggle('hidden', !dry);
   if (openPaymentsText) {
-    openPaymentsText.textContent = checkFirst
+    openPaymentsText.textContent = evidence
       ? [landed ? `Your last top-up landed; Freedom is reading the balance again.` : '', describeOpenPayments(open)].filter(Boolean).join(' ')
       : '';
   }
-  openPaymentsText?.classList.toggle('hidden', !checkFirst);
+  openPaymentsText?.classList.toggle('hidden', !evidence);
   acknowledging = checkFirst ? open.map((payment) => payment.id) : null;
   // Payments never confirmed, past their day: noted, with Dismiss.
-  shownNotes = managed ? paymentNotes(setupState) : [];
+  shownNotes = paymentNotes(setupState);
   if (notesText) notesText.textContent = describePaymentNotes(shownNotes);
   notesText?.classList.toggle('hidden', shownNotes.length === 0);
   dismissNotesBtn?.classList.toggle('hidden', shownNotes.length === 0);

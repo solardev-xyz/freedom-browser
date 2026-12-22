@@ -92,7 +92,9 @@ function setup({
   const approvals = createWalletApprovals({
     walletPrompt: jest.fn(async (windowId, spec) => {
       prompts.push({ windowId, ...spec });
-      return decisions.length ? decisions.shift() : { approve: true, choices: {} };
+      const next = decisions.length ? decisions.shift() : { approve: true, choices: {} };
+      // A decision may be the prompt's own behaviour, given its spec.
+      return typeof next === 'function' ? next(spec) : next;
     }),
     chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
     getDerivedWallets: wallets,
@@ -932,13 +934,18 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
 });
 
 describe('a credit permission\'s prompt (#1571)', () => {
-  test('a signal given withdraws it, and none is passed without one', async () => {
+  test('a signal given withdraws it: the prompt, as the panel does, answers once it is aborted, and that is no approval', async () => {
     const env = setup();
     const controller = new AbortController();
-    expect(await env.approvals.confirmCredit({ sender: chrome, signal: controller.signal, action: 'pay-peers' })).toEqual({ approved: true });
+    // The panel's prompt: answers when the user does, or when withdrawn.
+    env.decisions.push((spec) => new Promise((resolve) => spec.signal.addEventListener('abort', () => resolve({ approve: false }), { once: true })));
+    const asking = env.approvals.confirmCredit({ sender: chrome, signal: controller.signal, action: 'pay-peers' });
+    await Promise.resolve();
     expect(env.prompts[0]).toMatchObject({ kind: 'wallet.swarm_credit', signal: controller.signal });
-    await env.approvals.confirmCredit({ sender: chrome, action: 'refill-cap', capPlur: '10000000000000', windowSeconds: 604800 });
+    controller.abort();
+    expect((await asking).approved).not.toBe(true);
+    // Without a signal, none is passed.
+    expect(await env.approvals.confirmCredit({ sender: chrome, action: 'refill-cap', capPlur: '10000000000000', windowSeconds: 604800 })).toEqual({ approved: true });
     expect(env.prompts[1]).not.toHaveProperty('signal');
   });
 });
-

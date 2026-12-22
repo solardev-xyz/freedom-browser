@@ -117,7 +117,7 @@ const NO_SETTLEMENT_MESSAGE =
 // The panel asks to pay more only for the node Freedom runs (#1571): not
 // while a start still decides which node runs, and an approval for one that
 // has gone since changes nothing.
-const OWN_NODE_UNDECIDED_MESSAGE = "Wait until your Swarm node has started, then try again.";
+const OWN_NODE_UNDECIDED_MESSAGE = 'Start your Swarm node, and once it runs, try again.';
 const NODE_CHANGED_MESSAGE = 'The Swarm node changed while you approved, so nothing was changed. Try again.';
 const REFILL_OWN_NODE_MESSAGE = 'Automatic refills apply only to the Swarm node Freedom runs.';
 
@@ -297,9 +297,9 @@ function createBrowsingCreditService({
   api = antStorageApi,
   getNodeStatus,
   isManaged = () => true,
-  // Whether this run has settled on spawning Freedom's own node
-  // (ant-manager.js isBundledAntNode): the panel asks to pay more only for
-  // that one, never while a start is still deciding (#1571).
+  // Whether Freedom's own node runs now, by the live registry
+  // (ownNodeRegistered): the panel asks to pay more only for that one,
+  // never before it registers or after it stops (#1571).
   isBundled = () => true,
   isSwapEnabled,
   setSwapEnabled,
@@ -549,12 +549,13 @@ function createBrowsingCreditService({
     } finally {
       asks.delete(entry);
     }
-    return { answer, same: !entry.controller.signal.aborted && isBundled() && nodeUrl() === entry.url };
+    // Decided now, on the registry as it is: the node asked for, still there.
+    return { answer, same: !entry.controller.signal.aborted && ownNodeAt(entry.url) };
   }
 
   /** The node Freedom runs now, at the URL it ran at: its asks still count. */
   function ownNodeAt(url) {
-    return isBundled() && nodeUrl() === url;
+    return url !== null && isBundled() && nodeUrl() === url;
   }
 
   // An ask for a node that no longer runs where it was asked is withdrawn.
@@ -575,7 +576,7 @@ function createBrowsingCreditService({
     // external one switched in meanwhile) gets neither the setting nor the
     // switch, and a start still deciding which node runs gets no ask.
     const askToPay = async () => {
-      if (!isBundled()) return { ok: false, error: OWN_NODE_UNDECIDED_MESSAGE };
+      if (!ownNodeAt(nodeUrl())) return { ok: false, error: OWN_NODE_UNDECIDED_MESSAGE };
       const { answer, same } = await askForOwnNode((signal) => confirmPayPeers({ sender, signal }), 'to pay peers again');
       if (!same) return { ok: false, error: NODE_CHANGED_MESSAGE };
       if (answer?.approved !== true) {
@@ -664,7 +665,7 @@ function createBrowsingCreditService({
     // The limit holds the node Freedom runs at the chain bridge; another
     // node's refills never pass it, so none is set while one runs, or while
     // a start still decides which runs.
-    if (!isBundled()) return { ok: false, error: REFILL_OWN_NODE_MESSAGE, cap: null };
+    if (!ownNodeAt(nodeUrl())) return { ok: false, error: REFILL_OWN_NODE_MESSAGE, cap: null };
     return setRefillCap(
       { sender, capPlur },
       {
@@ -714,15 +715,30 @@ function getBrowsingCreditService() {
     service = createBrowsingCreditService({
       getNodeStatus: antManager.getStatus,
       isManaged: antManager.isManagedAntNode,
-      isBundled: antManager.isBundledAntNode,
+      isBundled: () => ownNodeRegistered(),
       isSwapEnabled: () => loadSettings().antSwapEnable !== false,
       setSwapEnabled: (enabled) => saveSettings({ antSwapEnable: enabled }),
       store: createSpendStore(getFreedomDataPath(STORE_FILE)),
     });
     antManager.onStatusChange(() => service.handleNodeStatus());
+    // A stop clears the registry after its status notice: an ask for the
+    // node that stopped is withdrawn then.
+    require('../service-registry').onServiceChange((name) => {
+      if (name === 'ant') service.handleNodeStatus();
+    });
     service.handleNodeStatus();
   }
   return service;
+}
+
+/**
+ * Whether Freedom's own node runs now, by the live registry: registered as
+ * the bundled node, at a URL. False before it registers (ant-manager decides
+ * on spawning first) and once a stop clears it, unlike ant-manager's own
+ * mode, which stays bundled after an exit (#1571).
+ */
+function ownNodeRegistered(services = require('../service-registry')) {
+  return services.getRegistry().ant?.mode === 'bundled' && Boolean(services.getAntApiUrl());
 }
 
 // Chrome-only channels: no webview tier in ipc-sender-policy.js.
@@ -746,6 +762,7 @@ function registerBrowsingCreditIpc() {
 
 module.exports = {
   createBrowsingCreditService,
+  ownNodeRegistered,
   createSpendStore,
   recordSettlements,
   spendWithin,

@@ -190,11 +190,24 @@ const SWAP_PENDING_MESSAGE =
 // topped up, and nothing is sent toward it. Its transactions never pass
 // Freedom's chain bridge, so nothing would bound or record what it pays.
 const MANAGED_OUTSIDE_MESSAGE = "Freedom doesn't run this Swarm node. Buy storage for it where it runs.";
+// What became of the user's own xDAI payment toward a purchase that ended,
+// as far as a verified receipt says (the pay step's Send, #1571).
+function fundingSentence(tx) {
+  switch (tx?.status) {
+    case 'confirmed':
+      return 'Your xDAI payment reached the node wallet, and stays there.';
+    case 'failed':
+      return 'Your xDAI payment failed on Gnosis Chain, so no xDAI was sent.';
+    case 'unknown':
+      return "Freedom couldn't confirm your xDAI payment to the node wallet: check your wallet's history before you pay again.";
+    default:
+      return 'Your xDAI payment to the node wallet is still waiting for confirmation on Gnosis Chain.';
+  }
+}
 // The modes of a node Freedom doesn't run (a purchase not yet written ends),
 // as against none decided yet (it waits).
 const OUTSIDE_MODES = new Set(['external', 'reused', 'disabled']);
-const SENT_STAYS_MESSAGE = 'The xDAI you sent to its wallet stays there.';
-const NODE_UNDECIDED_NOTICE = 'Waiting for your Swarm node to start before getting a price…';
+const NODE_UNDECIDED_NOTICE = 'Waiting for your Swarm node to run before getting a price…';
 const BLOCK_CLEARED_MESSAGE =
   "The payments that stopped this are confirmed now, or past their day, so you can try again.";
 const TOO_MANY_OPEN_MESSAGE =
@@ -308,6 +321,11 @@ const MAX_TRANSIENT_RETRIES = 2;
 // is sent.
 const READ_DROPPED = /^http: \S/;
 const TX_DROPPED = /^rpc: http: \S/;
+// The deposit's chequebook check reads two contracts and names each read
+// before its cause (chequebook_store.rs verify_chequebook_with_factory and
+// read_chequebook_issuer, through verify_for_deposit): `factory.deployedContracts
+// eth_call: http: <reason>` or `chequebook.issuer eth_call: http: <reason>`.
+const CHEQUEBOOK_CHECK_DROPPED = /^(?:factory\.deployedContracts|chequebook\.issuer) eth_call: http: \S/;
 const STEPS_BEFORE_PAYMENT = Object.freeze({
   buy: Object.freeze({
     'read xBZZ balance': READ_DROPPED,
@@ -327,7 +345,7 @@ const STEPS_BEFORE_PAYMENT = Object.freeze({
   deposit: Object.freeze({
     'read xBZZ balance': READ_DROPPED,
     'read xDAI balance': READ_DROPPED,
-    'verify the chequebook before depositing into it': READ_DROPPED,
+    'verify the chequebook before depositing into it': CHEQUEBOOK_CHECK_DROPPED,
     'check the capped swap': READ_DROPPED,
   }),
 });
@@ -962,7 +980,14 @@ function createPublishSetupService({
   let dismissal = { opId: null, viewers: new Set() };
   let watchTimer = null;
   let quoteTimer = null;
-  let txTimer = null;
+  // The user's own xDAI payments from the Freedom wallet toward a purchase's
+  // node wallet, by operation: each followed to a verified receipt whatever
+  // becomes of the purchase (ended, dismissed, replaced), so what became of
+  // it is said on screen and in the kept outcome (#1571).
+  const fundingWatches = new Map(); // opId -> { tx, deadline, timer }
+  // An ended operation's own error, before what its payment came to is
+  // added (fundingSentence), by operation.
+  const fundingBase = new Map();
   let confirmTimer = null;
   let probeInflight = null;
   let accountInflight = null;
@@ -2055,9 +2080,9 @@ function createPublishSetupService({
   }
 
   async function ensureFresh(maxAgeMs) {
-    node = readNode();
+    // The same transition as a notice, published before any read.
+    syncNode();
     if (node.status !== 'running') {
-      probe = null;
       emit();
       return;
     }
@@ -2116,7 +2141,19 @@ function createPublishSetupService({
     scheduleWatch();
   }
 
-  function handleNodeStatus() {
+  // Freedom's own node runs now: registered bundled, and up (running, or a
+  // missed health check of the same process). Stopped, stopping, starting
+  // or none decided, it isn't.
+  function ownNodeUp() {
+    return node.registryMode === 'bundled' && (node.status === 'running' || node.status === 'error');
+  }
+
+  /**
+   * Read the node again and act on what changed: a status notice, the
+   * registry's (a stop clears it after its status notice, #1571), or a
+   * state read. Answers `{ previous, changed }`.
+   */
+  function syncNode() {
     const previous = node.status;
     const previousMode = node.registryMode;
     node = readNode();
@@ -2150,22 +2187,29 @@ function createPublishSetupService({
       account = null;
       accountFloor = accountSeq;
     }
-    // Freedom no longer runs the node (#1571): a purchase not yet written
-    // asks for nothing more. Its ask is withdrawn, and on a node Freedom
-    // doesn't run it ends; while the next node is undecided (a start in
-    // flight) it waits without a price, so nothing says to pay anyone.
-    if (operation && node.registryMode !== 'bundled' && TRACKING_PHASES.has(operation.phase)) {
+    // Freedom's own node no longer runs (#1571): a purchase not yet written
+    // asks for nothing more. Its ask is withdrawn; on a node Freedom doesn't
+    // run it ends, and while Freedom's is stopped or a start still decides
+    // which node runs, it waits without a price, so nothing says to pay
+    // anyone. A payment the user already sent is still followed
+    // (watchFunding).
+    if (operation && !ownNodeUp() && TRACKING_PHASES.has(operation.phase)) {
       const current = operation;
       withdrawAsk(current);
       if (OUTSIDE_MODES.has(node.registryMode)) {
-        failOperation(current, current.fundingTx ? `${MANAGED_OUTSIDE_MESSAGE} ${SENT_STAYS_MESSAGE}` : MANAGED_OUTSIDE_MESSAGE);
-      } else {
+        failOperation(current, MANAGED_OUTSIDE_MESSAGE);
+      } else if (current.phase !== 'quoting' || current.quote !== null || current.notice !== NODE_UNDECIDED_NOTICE) {
         current.quote = null;
         current.phase = 'quoting';
         current.notice = NODE_UNDECIDED_NOTICE;
         scheduleQuote(current);
       }
     }
+    return { previous, changed };
+  }
+
+  function handleNodeStatus() {
+    const { previous, changed } = syncNode();
     emit();
     if (node.status === 'running' && (previous !== 'running' || changed) && watchers.size > 0) {
       void refresh({ withAccount: true }).then(scheduleWatch);
@@ -2181,11 +2225,6 @@ function createPublishSetupService({
   function clearQuoteTimer() {
     clearTimeout(quoteTimer);
     quoteTimer = null;
-  }
-
-  function stopTxPoll() {
-    clearTimeout(txTimer);
-    txTimer = null;
   }
 
   function stopConfirmPoll() {
@@ -2252,6 +2291,12 @@ function createPublishSetupService({
     for (const opId of opTransfers.keys()) {
       if (opId !== operation?.id && !outcomes.has(opId)) opTransfers.delete(opId);
     }
+    for (const opId of [...fundingWatches.keys(), ...fundingBase.keys()]) {
+      if (opId !== operation?.id && !outcomes.has(opId)) {
+        stopWatch(opId);
+        fundingBase.delete(opId);
+      }
+    }
     for (const listener of endListeners) {
       try {
         listener({ ...ended });
@@ -2283,7 +2328,6 @@ function createPublishSetupService({
     if (current.kind === 'buy') toSettlement(current);
     else spendPolicy.close(current.id);
     clearQuoteTimer();
-    stopTxPoll();
     stopConfirmPoll();
     current.phase = 'done';
     current.result = result;
@@ -2381,9 +2425,14 @@ function createPublishSetupService({
     // so a give-back stays final.
     spendPolicy.close(current.id);
     clearQuoteTimer();
-    stopTxPoll();
     stopConfirmPoll();
     current.phase = 'failed';
+    // A payment the user sent toward it: what it came to, as far as proof
+    // goes, and followed on (watchFunding).
+    if (current.fundingTx) {
+      fundingBase.set(current.id, message);
+      message = `${message} ${fundingSentence(current.fundingTx)}`;
+    }
     current.error = message;
     current.notice = null;
     current.uncertain = uncertain;
@@ -2606,9 +2655,9 @@ function createPublishSetupService({
       return;
     }
     // The node switched to one Freedom doesn't run since this was armed:
-    // nothing is asked.
-    if (node.registryMode !== 'bundled') {
-      failOperation(current, MANAGED_OUTSIDE_MESSAGE);
+    // nothing is asked. Stopped or undecided, it waits (syncNode).
+    if (!ownNodeUp()) {
+      if (OUTSIDE_MODES.has(node.registryMode)) failOperation(current, MANAGED_OUTSIDE_MESSAGE);
       return;
     }
     if (current.revoked) return;
@@ -2681,9 +2730,13 @@ function createPublishSetupService({
   async function approvedNow(current, next) {
     const record = spendRecord(current);
     if (covers(current.approval, record)) return true;
-    // A price not approved is nothing to pay: the figure on screen goes
-    // while the panel is asked about it (the node's version read first).
-    if (current.phase === 'awaiting-funds') current.phase = 'quoting';
+    // A price not approved is nothing to pay: the figure on screen goes, and
+    // says so at once, while the panel is asked about it (the node's version
+    // read first, which can take a while).
+    if (current.phase === 'awaiting-funds') {
+      current.phase = 'quoting';
+      emit();
+    }
     if (!record) {
       current.notice = UNREADABLE_PRICE_MESSAGE;
       emit();
@@ -3234,9 +3287,9 @@ function createPublishSetupService({
       failOperation(current, ownerGoneMessage(current));
       return;
     }
-    // Priced only by the node Freedom runs; while none is decided yet
-    // (handleNodeStatus), it waits.
-    if (node.registryMode !== 'bundled') {
+    // Priced only by the node Freedom runs; while it is stopped or none is
+    // decided yet (syncNode), it waits.
+    if (!ownNodeUp()) {
       if (OUTSIDE_MODES.has(node.registryMode)) failOperation(current, MANAGED_OUTSIDE_MESSAGE);
       else scheduleQuote(current);
       return;
@@ -3384,7 +3437,6 @@ function createPublishSetupService({
       if (stopping.length > 0) return { ok: false, error: OPEN_PAYMENTS_MESSAGE, blocked: true, open: stopping.map((record) => deposits.publicRecord(record)) };
     }
     clearQuoteTimer();
-    stopTxPoll();
     withdrawAsk(operation);
     if (operation) spendPolicy.close(operation.id);
     // Replaced before it ended: nothing of it was sent.
@@ -3462,7 +3514,6 @@ function createPublishSetupService({
     if (!['done', 'failed'].includes(operation.phase)) cancelledUnsent(operation);
     operation = null;
     clearQuoteTimer();
-    stopTxPoll();
     stopConfirmPoll();
     emit();
     return { ok: true, state: getState() };
@@ -3511,62 +3562,129 @@ function createPublishSetupService({
     cancel(operation.id);
   }
 
-  async function pollFundingTx(current, tx, deadline) {
-    txTimer = null;
-    if (operation !== current || current.fundingTx !== tx || tx.status !== 'pending') return;
+  function stopWatch(opId) {
+    const watch = fundingWatches.get(opId);
+    if (!watch) return;
+    clearTimeout(watch.timer);
+    fundingWatches.delete(opId);
+  }
+
+  // Follow payment `tx` of operation `opId` until a verified receipt says
+  // whether it confirmed or failed, or its time runs out (unknown).
+  function watchFunding(opId, tx) {
+    stopWatch(opId);
+    const watch = { tx, deadline: now() + FUNDING_TX_TIMEOUT_MS, timer: null };
+    fundingWatches.set(opId, watch);
+    void pollFunding(opId, watch);
+  }
+
+  async function pollFunding(opId, watch) {
+    watch.timer = null;
+    if (disposed || fundingWatches.get(opId) !== watch) return;
     let status;
     try {
-      status = await getTransactionStatus(tx.hash, GNOSIS_CHAIN_ID);
+      status = await getTransactionStatus(watch.tx.hash, GNOSIS_CHAIN_ID);
     } catch {
       status = null;
     }
-    if (operation !== current || current.fundingTx !== tx) return;
-    if (status?.status === 'confirmed') {
-      tx.status = 'confirmed';
-      // The old figure is paid: withdraw it before anyone sees it again, and
-      // let no read started before this ask for it.
-      current.fundingEpoch += 1;
-      if (current.phase === 'awaiting-funds') current.phase = 'quoting';
-      emit();
-      if (QUOTING_PHASES.has(current.phase)) {
-        clearQuoteTimer();
-        void requote(current);
+    if (disposed || fundingWatches.get(opId) !== watch) return;
+    // Only a verified receipt is proof either way; an unverified one is
+    // looked up again.
+    if (status?.verified === true && (status.status === 'confirmed' || status.status === 'failed')) {
+      fundingWatches.delete(opId);
+      fundingSettled(opId, watch.tx, status.status);
+      return;
+    }
+    if (now() > watch.deadline) {
+      fundingWatches.delete(opId);
+      fundingSettled(opId, watch.tx, 'unknown');
+      return;
+    }
+    watch.timer = setTimeout(() => void pollFunding(opId, watch), FUNDING_TX_POLL_MS);
+    watch.timer.unref?.();
+  }
+
+  // What payment `tx` of operation `opId` came to: on a purchase still
+  // pricing, it prices again or asks to pay again; on one that ended, its
+  // result says it, on screen and in its kept outcome, and nothing else
+  // changes. Never another operation's.
+  function fundingSettled(opId, tx, status) {
+    tx.status = status;
+    const live = operation && operation.id === opId && operation.fundingTx === tx ? operation : null;
+    if (live && TRACKING_PHASES.has(live.phase)) {
+      if (status === 'confirmed') {
+        // The old figure is paid: withdraw it before anyone sees it again,
+        // and let no read started before this ask for it.
+        live.fundingEpoch += 1;
+        if (live.phase === 'awaiting-funds') live.phase = 'quoting';
+        emit();
+        if (QUOTING_PHASES.has(live.phase)) {
+          clearQuoteTimer();
+          void requote(live);
+        }
+        return;
       }
-      return;
-    }
-    if (status?.status === 'failed') {
-      tx.status = 'failed';
-      current.notice =
-        'Your payment failed on Gnosis Chain, so no xDAI was sent. Pay again to continue.';
+      if (status === 'failed') {
+        live.notice = 'Your payment failed on Gnosis Chain, so no xDAI was sent. Pay again to continue.';
+      }
       emit();
       return;
     }
-    if (now() > deadline) {
-      tx.status = 'unknown';
+    const base = fundingBase.get(opId);
+    if (live) {
+      if (live.phase === 'failed' && base) live.error = `${base} ${fundingSentence(tx)}`;
+      if (live.phase === 'failed' || live.phase === 'done') recordOutcome(live);
       emit();
       return;
     }
-    txTimer = setTimeout(() => void pollFundingTx(current, tx, deadline), FUNDING_TX_POLL_MS);
+    const ended = outcomes.get(opId);
+    if (!ended) return;
+    correctOutcome(opId, {
+      fundingTx: { ...tx },
+      ...(ended.phase === 'failed' && base ? { error: `${base} ${fundingSentence(tx)}` } : {}),
+    });
   }
 
   /**
    * Follow the user's own payment from the Freedom wallet: a mined but
    * reverted transaction sends nothing, and only its receipt says so.
+   * `opId` names the purchase it was sent for (the pay step's Send): one that
+   * ended meanwhile still gets it, to say what became of it, and another
+   * purchase never does. Without it, only a purchase still pricing does.
    */
-  function trackFundingTx(hash) {
-    if (!operation || !TRACKING_PHASES.has(operation.phase)) return { ok: false };
+  function trackFundingTx(hash, { opId = null } = {}) {
     if (typeof hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(hash)) {
       return { ok: false, error: 'Invalid transaction hash.' };
     }
-    stopTxPoll();
+    const id = opId ?? operation?.id ?? null;
+    if (id === null) return { ok: false };
     const tx = { hash: hash.toLowerCase(), status: 'pending' };
-    operation.fundingTx = tx;
-    operation.notice = null;
-    // A payment is on its way: the old figure is no longer one to pay.
-    // The next price says what, if anything, is still missing.
-    if (operation.phase === 'awaiting-funds') operation.phase = 'quoting';
-    emit();
-    void pollFundingTx(operation, tx, now() + FUNDING_TX_TIMEOUT_MS);
+    const live = operation && operation.id === id ? operation : null;
+    if (live) {
+      if (opId === null && !TRACKING_PHASES.has(live.phase)) return { ok: false };
+      live.fundingTx = tx;
+      if (TRACKING_PHASES.has(live.phase)) {
+        live.notice = null;
+        // A payment is on its way: the old figure is no longer one to pay.
+        // The next price says what, if anything, is still missing.
+        if (live.phase === 'awaiting-funds') live.phase = 'quoting';
+      } else if (live.phase === 'failed') {
+        const base = fundingBase.get(id) ?? live.error;
+        fundingBase.set(id, base);
+        live.error = `${base} ${fundingSentence(tx)}`;
+      }
+      if (live.phase === 'failed' || live.phase === 'done') recordOutcome(live);
+      emit();
+      watchFunding(id, tx);
+      return { ok: true };
+    }
+    // Ended and off the screen: its kept outcome says it.
+    const ended = opId === null ? null : outcomes.get(id);
+    if (!ended) return { ok: false };
+    const base = ended.phase === 'failed' ? (fundingBase.get(id) ?? ended.error) : null;
+    if (base !== null) fundingBase.set(id, base);
+    correctOutcome(id, { fundingTx: { ...tx }, ...(base !== null ? { error: `${base} ${fundingSentence(tx)}` } : {}) });
+    watchFunding(id, tx);
     return { ok: true };
   }
 
@@ -3676,8 +3794,8 @@ function createPublishSetupService({
     clearTimeout(lookupTimer);
     lookupTimer = null;
     clearQuoteTimer();
-    stopTxPoll();
     stopConfirmPoll();
+    for (const opId of [...fundingWatches.keys()]) stopWatch(opId);
     watchers.clear();
   }
 
@@ -3768,6 +3886,11 @@ function getPublishSetupService() {
       },
     });
     antManager.onStatusChange(() => service.handleNodeStatus());
+    // A stop clears the registry after its status notice: the same
+    // transition, so a purchase stops asking for xDAI then too (#1571).
+    require('../service-registry').onServiceChange((name) => {
+      if (name === 'ant') service.handleNodeStatus();
+    });
   }
   return service;
 }
@@ -3850,7 +3973,9 @@ function registerPublishSetupIpc() {
     }
     return svc.cancel(id);
   });
-  ipcMain.handle(IPC.SWARM_SETUP_TRACK_FUNDING_TX, (_event, hash) => svc.trackFundingTx(hash));
+  ipcMain.handle(IPC.SWARM_SETUP_TRACK_FUNDING_TX, (_event, hash, options) =>
+    svc.trackFundingTx(hash, { opId: Number.isSafeInteger(options?.opId) ? options.opId : null })
+  );
   ipcMain.handle(IPC.SWARM_SETUP_RESTART_NODE, () => svc.restartNode());
 
   log.info('[PublishSetup] IPC handlers registered');

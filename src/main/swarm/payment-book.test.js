@@ -244,6 +244,35 @@ describe('payment book (#1571): only proof settles a payment', () => {
     expect(reloaded.notes().map((record) => record.owner)).toEqual(['old:2', 'old:3']);
   });
 
+  test.each([['deposit'], ['swap']])("round 13, finding 6: a %s row a build in between saved without its marker, and an earlier hashless chosen amount, load with the amount unknown; a hashed legacy row and a bridge admission keep theirs", (kind) => {
+    const now = 1_800_000_000_000;
+    const amounts = { amountPlur: TENTH, amountWei: '432000000000000000' };
+    const store = createMemoryPendingStore([
+      // Saved by 49df6fdb5 as a dispatch, loaded and saved again by 50df7494b: marker and flag gone, the quote kept.
+      { owner: 'old:1', admission: null, wallet: WALLET, chequebook: CHEQUEBOOK, ...amounts, at: now - 4000, hash: null, state: 'open', uncertain: false, settledAt: null, dismissed: false, tries: 2, nextLookupAt: now + 1000 },
+      // An earlier build's chosen amount, kept before anything was sent: no admission, no hash.
+      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at: now - 3000, state: 'open' },
+      // Genuine legacy rows with their hash (#1568's transferHash): their figure stays.
+      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at: now - 2000, transferHash: HASH_A },
+      // The bridge's own admission, hashless (never sent yet): its figure is the transfer's.
+      { owner: 'old:3', admission: 9, wallet: WALLET, chequebook: CHEQUEBOOK, ...amounts, at: now - 1000, hash: null, state: 'open' },
+    ]);
+    const book = createPaymentBook({ kind, store, runId: 'run-1', now: () => now });
+    const shown = (b) => b.blocking().map((record) => [record.owner, record.amountPlur, record.hash, record.at]);
+    const expected = [
+      ['old:1', null, null, now - 4000],
+      [`restored:${now - 3000}`, null, null, now - 3000],
+      [`restored:${now - 2000}`, TENTH, HASH_A, now - 2000],
+      ['old:3', TENTH, null, now - 1000],
+    ];
+    expect(shown(book)).toEqual(expected);
+    // Saved so at once, and read the same on the next start, its lookup schedule kept.
+    expect(store.load().map((entry) => entry.amountPlur)).toEqual([null, null, TENTH, TENTH]);
+    const reloaded = createPaymentBook({ kind, store, runId: 'run-2', now: () => now });
+    expect(shown(reloaded)).toEqual(expected);
+    expect(reloaded.blocking()[0]).toMatchObject({ tries: 2, nextLookupAt: now + 1000 });
+  });
+
   test('settled records go a day after they settled, also from the store on the next start; open ones stay, past MAX_RECORDS too; dismissed notes go before them', () => {
     const { book, clock, store } = world();
     sent(book, 1, HASH_A);

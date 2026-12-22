@@ -2227,6 +2227,20 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     expect(visible('stamp-managed-outside')).toBe(false);
   });
 
+  test('round 13, finding 5: a book its node tops up by itself still lists the open payments and notes, with no top-up', async () => {
+    for (const registryMode of ['bundled', 'external']) {
+      const base = dry({ canBuy: registryMode === 'bundled', node: { status: 'running', registryMode } });
+      const selfManaged = { ...base, account: { ...base.account, chequebook: { ...base.account.chequebook, managed: false } } };
+      const note = { ...openTopUp, id: 'deposit|old:1|at:1', hash: null, at: SENT_AT - 2 * 86400_000 };
+      const { visible, elements } = await load({ state: { ...selfManaged, payments: payments({ open: [openTopUp], notes: [note] }) }, stamps: [BATCH] });
+      expect(visible('stamp-open-payments')).toBe(true);
+      expect(elements['stamp-open-payments'].textContent).toMatch(/^A top-up of 0\.1 xBZZ sent at/);
+      expect(visible('stamp-payment-notes')).toBe(true);
+      expect(visible('stamp-deposit-topup')).toBe(false);
+      expect(visible('stamp-deposit-warning')).toBe(false);
+    }
+  });
+
   test('a landing no balance read since shows: no "used up", no top-up; a read since then decides (the freshness rule)', async () => {
     const landed = { amountPlur: '1000000000000000', at: SENT_AT, fresh: false };
     const { visible, elements, emit } = await load({

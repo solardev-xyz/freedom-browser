@@ -383,3 +383,20 @@ test('round 12, finding 5: on a node Freedom does not run, its open payments and
     expect(screen.topUpOffered()).toBe(false);
   }
 });
+
+test('round 13, finding 5: a book its node tops up by itself still lists what of Freedom\'s may still land, with no form', async () => {
+  const SELF = 'This node manages its chequebook deposit through its own configuration.';
+  for (const registryMode of ['bundled', 'external']) {
+    const screen = await load({ depositAmount: true });
+    const opening = screen.mod.openChequebookDeposit();
+    const own = { canBuy: registryMode === 'bundled', node: { status: 'running', registryMode }, account: account({ chequebook: { ...book('0.1', false), managed: false } }) };
+    screen.answers[0](state({ ...own, payments: payments({ open: [openTopUp()] }) }));
+    await opening;
+    expect(screen.text()).toBe(`${SELF} ${OPEN_TEXT}`);
+    expect(screen.topUpOffered()).toBe(false);
+    expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
+    // A landing the balance shown was read before.
+    screen.push(state({ ...own, payments: payments({ landed: { amountPlur: '1000000000000000', at: SENT_AT, fresh: false } }) }));
+    expect(screen.text()).toBe(`${SELF} Your top-up of 0.1 xBZZ landed at 14:02. Freedom is reading the balance again; the one shown was read before it.`);
+  }
+});
