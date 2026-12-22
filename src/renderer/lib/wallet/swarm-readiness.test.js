@@ -306,4 +306,10 @@ describe('swarm-readiness view helpers', () => {
       });
     });
   });
+
+  test('the publishing button is hidden on a Swarm node Freedom does not run (#1571)', () => {
+    for (const registryMode of ['external', 'reused']) {
+      expect(mod.describePublishCta(stateWith({ node: { status: 'running', registryMode } }))).toMatchObject({ visible: false });
+    }
+  });
 });

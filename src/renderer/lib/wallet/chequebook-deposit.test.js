@@ -347,3 +347,16 @@ test('a payment open past its day is a note: listed with Dismiss, holding nothin
   expect(screen.elements['chequebook-payment-notes'].classList.contains('hidden')).toBe(true);
   expect(screen.elements['chequebook-dismiss-notes'].classList.contains('hidden')).toBe(true);
 });
+
+test('on a Swarm node Freedom does not run, the deposit is shown and where to top it up is said in place of the top-up (#1571)', async () => {
+  for (const registryMode of ['external', 'reused']) {
+    const screen = await load({ depositAmount: true });
+    const opening = screen.mod.openChequebookDeposit();
+    screen.answers[0](state({ canBuy: false, node: { status: 'running', registryMode } }));
+    await opening;
+    expect(screen.balance()).toBe('0 xBZZ');
+    expect(screen.text()).toBe("Freedom doesn't run this Swarm node. Top up its deposit where it runs.");
+    expect(screen.topUpOffered()).toBe(false);
+    expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
+  }
+});

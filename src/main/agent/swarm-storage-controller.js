@@ -152,6 +152,8 @@ class SwarmStorageController {
     this.#listen(svc);
     const armed = svc.arm(setupRequestFor(input), { sender });
     if (!armed?.ok) {
+      // A node Freedom doesn't run: nothing is bought through it (#1571).
+      if (armed?.managedOutside) throw new AutomationError(ERROR_CODES.CAPABILITY_UNAVAILABLE, armed.error);
       throw new AutomationError(ERROR_CODES.INVALID_ARGUMENT, armed?.error || 'Freedom could not start this purchase.');
     }
     const opId = armed.state.operation?.id;

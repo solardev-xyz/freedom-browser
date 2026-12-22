@@ -853,8 +853,7 @@ function createWalletApprovals({
       if (!Number.isSafeInteger(payment.at) || payment.at < 0) return undefined;
       const hash = payment.hash === null || payment.hash === undefined ? null : payment.hash;
       if (hash !== null && (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/.test(hash))) return undefined;
-      if (payment.upTo !== undefined && typeof payment.upTo !== 'boolean') return undefined;
-      list.push({ kind: payment.kind, amount, upTo: payment.upTo === true, at: payment.at, hash });
+      list.push({ kind: payment.kind, amount, at: payment.at, hash });
     }
     return list.length ? list : null;
   }

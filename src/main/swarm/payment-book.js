@@ -11,24 +11,24 @@
  *     never went out (the chain bridge handing it back unsent, or a refusal
  *     before anything was sent), which removes it.
  *   - A balance never settles, attributes or clears a payment.
- *   - An open payment (let out, or written to a node whose transactions
- *     Freedom doesn't see, and not settled) blocks another one of its kind
- *     until OPEN_BLOCK_MS after it was sent, unless the user says they
+ *   - An open payment (let out, and not settled) blocks another one of its
+ *     kind until OPEN_BLOCK_MS after it was sent, unless the user says they
  *     checked it; from then on it is a note the user can dismiss.
  *   - Its receipt is looked up until it settles, with a backoff kept in the
- *     record, so a restart keeps it. A payment with no hash can't get one:
- *     it stays open for OPEN_BLOCK_MS, then becomes a note.
+ *     record, so a restart keeps it. A record with no hash (one kept by an
+ *     earlier build) can't get one: it stays open for OPEN_BLOCK_MS, then
+ *     becomes a note.
  *   - Settled records go SETTLED_KEEP_MS after they settled; an open one is
  *     never pruned. Past MAX_RECORDS only settled, then dismissed records go.
  *
  * Each admission is a record of its own (`admission`, the bridge's number
  * for it): two admissions of one transaction by one operation need a
- * give-back each. A write to an external node gets one record at dispatch
- * (`admission: 'dispatch'`), before anything is sent.
+ * give-back each. Only the node Freedom runs pays, through its chain bridge,
+ * so every record comes from the bridge (#1571).
  *
- * Saving a new record is a condition of sending it: `admit` and `dispatch`
- * say whether it was kept, and drop it when it wasn't. A later change that
- * can't be saved stays in memory and is saved again (`retrySave`).
+ * Saving a new record is a condition of sending it: `admit` says whether it
+ * was kept, and drops it when it wasn't. A later change that can't be saved
+ * stays in memory and is saved again (`retrySave`).
  */
 
 const OPEN_BLOCK_MS = 24 * 60 * 60_000;
@@ -44,7 +44,6 @@ const HASH = /^0x[0-9a-f]{64}$/i;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const AMOUNT = /^\d{1,40}$/;
 const STATES = new Set(['admitted', 'open', 'landed', 'reverted']);
-const DISPATCH = 'dispatch';
 
 /** Pending payments kept only for this process (tests, and the default). */
 function createMemoryPendingStore(initial = []) {
@@ -63,8 +62,9 @@ function lookupDelay(tries) {
 }
 
 const amountOf = (value) => (value === null || value === undefined ? null : AMOUNT.test(String(value)) ? String(value) : null);
-const admissionOf = (value) =>
-  value === DISPATCH || (Number.isSafeInteger(value) && value > 0) ? value : null;
+// The bridge's number for an admission. A record kept by an earlier build
+// with another marker loads with none, and is settled the same way.
+const admissionOf = (value) => (Number.isSafeInteger(value) && value > 0 ? value : null);
 
 /**
  * @param {object} options
@@ -98,8 +98,6 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       chequebook: typeof entry.chequebook === 'string' && ADDRESS.test(entry.chequebook) ? entry.chequebook.toLowerCase() : null,
       amountPlur: amountOf(entry.amountPlur),
       amountWei: amountOf(entry.amountWei),
-      // The amount is the most it could be (an external node's write), not what went.
-      upTo: entry.upTo === true,
       at: entry.at,
       hash: hash ?? (legacyHash ? legacyHash.toLowerCase() : null),
       state: STATES.has(entry.state) ? entry.state : entry.landed === true ? 'landed' : 'open',
@@ -139,7 +137,6 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       chequebook: record.chequebook,
       amountPlur: record.amountPlur,
       amountWei: record.amountWei,
-      upTo: record.upTo,
       at: record.at,
       hash: record.hash,
       state: record.state,
@@ -215,7 +212,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     return mine.filter((record) => record.hash === lower && isOpen(record)).sort((a, b) => b.at - a.at)[0] ?? null;
   }
 
-  function newRecord({ opId, admission, wallet, chequebook = null, hash = null, amountPlur = null, amountWei = null, upTo = false }) {
+  function newRecord({ opId, admission, wallet, chequebook = null, hash = null, amountPlur = null, amountWei = null }) {
     return {
       owner: ownerOf(opId),
       opId,
@@ -224,7 +221,6 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       chequebook: typeof chequebook === 'string' && ADDRESS.test(chequebook) ? chequebook.toLowerCase() : null,
       amountPlur: amountOf(amountPlur),
       amountWei: amountOf(amountWei),
-      upTo,
       at: now(),
       hash: hash ? hash.toLowerCase() : null,
       state: 'admitted',
@@ -278,83 +274,6 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     records.delete(idOf(record));
     save();
     return true;
-  }
-
-  /**
-   * A write of operation `opId` to a node whose transactions the bridge
-   * doesn't see (an external node) may send this payment: recorded before
-   * the write goes. `kept` false: it couldn't be saved, so the write isn't
-   * sent. One per operation.
-   */
-  function dispatch({ opId, wallet, chequebook = null, amountPlur = null, amountWei = null }) {
-    const staged = stageDispatch({ opId, wallet, chequebook, amountPlur, amountWei });
-    if (!staged) return { record: null, kept: false };
-    if (!staged.fresh) return { record: staged.record, kept: true };
-    if (save()) return { record: staged.record, kept: true };
-    unstage(staged.record);
-    save();
-    return { record: null, kept: false };
-  }
-
-  /**
-   * A dispatch record added in memory only, for a write that saves it
-   * together with another book's (publish-setup-service.js saves both lists
-   * in one settings update): `{ record, fresh }`, or null. `unstage` takes
-   * a fresh one back when that write fails. Its amount is the most the
-   * write could pay (`upTo`).
-   */
-  function stageDispatch({ opId, wallet, chequebook = null, amountPlur = null, amountWei = null }) {
-    if (!ADDRESS.test(wallet ?? '')) return null;
-    const existing = ownRecord(opId, DISPATCH);
-    if (existing && isOpen(existing)) return { record: existing, fresh: false };
-    const record = newRecord({ opId, admission: DISPATCH, wallet, chequebook, amountPlur, amountWei, upTo: true });
-    records.set(idOf(record), record);
-    return { record, fresh: true };
-  }
-
-  function unstage(record) {
-    records.delete(idOf(record));
-  }
-
-  /** The list as the store keeps it (pruned first). */
-  function entries() {
-    prune();
-    return [...records.values()].map(toStored);
-  }
-
-  /** A write of `entries()` made elsewhere: whether the store kept it. */
-  function saved(kept) {
-    dirty = !kept;
-    return kept;
-  }
-
-  /** Evidence that the write never sent it: its dispatch record goes. */
-  function retireDispatch(opId) {
-    const record = ownRecord(opId, DISPATCH);
-    if (!record || record.state !== 'admitted') return false;
-    records.delete(idOf(record));
-    save();
-    return true;
-  }
-
-  /**
-   * The write may have sent it (an answer that doesn't prove otherwise, a
-   * success with no receipt): open, with its transaction's hash when the
-   * node named it in full, which its receipt can then settle.
-   */
-  function dispatchSent(opId, { hash = null } = {}) {
-    const record = ownRecord(opId, DISPATCH);
-    if (!record || !isOpen(record)) return null;
-    const id = idOf(record);
-    record.state = 'open';
-    record.uncertain = true;
-    if (!record.hash && typeof hash === 'string' && HASH.test(hash)) {
-      records.delete(id);
-      record.hash = hash.toLowerCase();
-      records.set(idOf(record), record);
-    }
-    save();
-    return record;
   }
 
   /**
@@ -463,7 +382,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
   }
 
   function publicRecord(record) {
-    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, upTo: record.upTo, at: record.at, hash: record.hash };
+    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, at: record.at, hash: record.hash };
   }
 
   load();
@@ -474,13 +393,6 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     admit,
     markSent,
     giveBack,
-    dispatch,
-    stageDispatch,
-    unstage,
-    entries,
-    saved,
-    retireDispatch,
-    dispatchSent,
     settle,
     due,
     asked,

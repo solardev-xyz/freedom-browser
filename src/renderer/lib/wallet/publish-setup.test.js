@@ -894,3 +894,19 @@ describe('custom size and duration (#1257)', () => {
     expect(el('-label').textContent).toBe('Custom');
   });
 });
+
+test('on a Swarm node Freedom does not run, Setup says where to buy storage, and offers no plan (#1571)', async () => {
+  for (const registryMode of ['external', 'reused']) {
+    const state = payState();
+    state.operation = null;
+    state.canBuy = false;
+    state.node = { ...(state.node || {}), status: 'running', registryMode };
+    // Whatever readiness says (here, storage it can publish with), the node view says where to buy.
+    state.readiness = { ok: true, key: 'ready', reason: null, message: 'Ready to publish.' };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-setup-node-text'].textContent).toBe("Freedom doesn't run this Swarm node. Buy storage for it where it runs.");
+    expect(ctx.visible('publish-setup-node')).toBe(true);
+    expect(ctx.visible('publish-setup-plans')).toBe(false);
+  }
+});

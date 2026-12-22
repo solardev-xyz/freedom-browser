@@ -225,6 +225,17 @@ describe('describeBrowsingCredit', () => {
     expect(mod.describeBrowsingCredit(withRead(0, 1), landed({ address: '0x' + 'cd'.repeat(20) })).status).toMatch(/^The credit is used up/);
   });
 
+  test('on a Swarm node Freedom does not run, the card offers no top-up and says where to do it (#1571)', () => {
+    for (const registryMode of ['external', 'reused']) {
+      const outside = { ...setup(), canBuy: false, node: { status: 'running', registryMode } };
+      const empty = mod.describeBrowsingCredit(withBalance(0), outside);
+      expect(empty.showTopUp).toBe(false);
+      expect(empty.status).toMatch(/Freedom doesn't run this Swarm node\. Top up its deposit where it runs\.$/);
+      const full = mod.describeBrowsingCredit(withBalance(2000), outside);
+      expect(full.showTopUp).toBe(false);
+    }
+  });
+
   describe('an Ant from before freedom-hq/ant#126 (top-up only to the target)', () => {
     const legacy = { paying: null, depositAmount: false, support: 'unsupported' };
 

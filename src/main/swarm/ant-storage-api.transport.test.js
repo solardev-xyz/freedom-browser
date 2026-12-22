@@ -764,7 +764,7 @@ describe('a write whose deadline passes before it was dialled', () => {
     const service = createPublishSetupService({
       api: setupApi,
       getNodeStatus: () => ({ status: 'running', error: null }),
-      getRegistryMode: () => 'external',
+      getRegistryMode: () => 'bundled',
       restartNode: jest.fn(),
       getTransactionStatus: jest.fn(),
       getNodeStartedAt: () => null,

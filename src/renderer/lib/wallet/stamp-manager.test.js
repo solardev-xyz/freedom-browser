@@ -2198,6 +2198,19 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     }
   });
 
+  test('on a Swarm node Freedom does not run: no buying or top-up, and where to buy said in their place (#1571)', async () => {
+    for (const registryMode of ['external', 'reused']) {
+      const { visible, elements } = await load({ state: dry({ canBuy: false, node: { status: 'running', registryMode } }), stamps: [BATCH] });
+      expect(visible('stamp-managed-outside')).toBe(true);
+      expect(elements['stamp-managed-outside'].textContent).toBe("Freedom doesn't run this Swarm node. Buy storage for it where it runs.");
+      expect(visible('stamp-deposit-topup')).toBe(false);
+      expect(visible('stamp-buy-another-btn')).toBe(false);
+    }
+    // The node Freedom runs: no such note.
+    const { visible } = await load({ state: dry(), stamps: [BATCH] });
+    expect(visible('stamp-managed-outside')).toBe(false);
+  });
+
   test('a landing no balance read since shows: no "used up", no top-up; a read since then decides (the freshness rule)', async () => {
     const landed = { amountPlur: '1000000000000000', at: SENT_AT, fresh: false };
     const { visible, elements, emit } = await load({

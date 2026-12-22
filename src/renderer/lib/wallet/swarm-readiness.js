@@ -204,8 +204,9 @@ export function describePublishCta(state, credit = null) {
   const hidden = { visible: false, disabled: true, label: '', hint: '', target: null };
   if (!state) return hidden;
   const mode = state.node?.registryMode;
-  // A node on port 1633 that Freedom found running is someone else's to fund.
-  if (mode === 'reused' || mode === 'disabled') return hidden;
+  // A node Freedom doesn't run (external, or found running on port 1633) is
+  // someone else's to fund (#1571).
+  if (mode === 'reused' || mode === 'external' || mode === 'disabled') return hidden;
   const status = state.node?.status;
   if (status !== 'running' && status !== 'error') return hidden;
 

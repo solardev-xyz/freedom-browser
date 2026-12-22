@@ -1480,19 +1480,17 @@
 
   // Payments of the node's wallet that may still land (publish-setup-service.js
   // `payments`, #1571): listed on the cards that would pay beside them. A
-  // top-up's amount is xBZZ in PLUR, a swap's xDAI in wei; `upTo` marks the
-  // most an external node's write could have paid, not what went. Each card
-  // lists all of them (main sends at most 1024).
+  // top-up's amount is xBZZ in PLUR, a swap's xDAI in wei, each as the chain
+  // bridge saw it. Each card lists all of them (main sends at most 1024).
   const OPEN_PAYMENTS = nullable(
     list(
       1024,
       record({
         kind: oneOf('deposit', 'swap'),
         amount: nullable(decimal()),
-        upTo: boolean(),
         at: integer({ min: 0 }),
         hash: nullable(text(66, { pattern: /^0x[0-9a-f]{64}$/ })),
-      }, { optional: ['upTo'] })
+      })
     )
   );
   const clock = (at) => {
@@ -1500,12 +1498,10 @@
     return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
   };
   const describeOpen = (payment) => {
-    // An external node's ceiling is a possible payment of up to it.
-    const of = (amount) => (amount === null ? '' : payment.upTo ? ` of up to ${amount}` : ` of ${amount}`);
     const what =
       payment.kind === 'swap'
-        ? `${payment.upTo ? 'A possible swap' : 'A swap'}${of(payment.amount === null ? null : xdai(payment.amount)) || ' of xDAI'} for xBZZ`
-        : `${payment.upTo ? 'A possible top-up' : 'A top-up'}${of(payment.amount === null ? null : xbzz(payment.amount))}`;
+        ? `A swap of ${payment.amount === null ? 'xDAI' : xdai(payment.amount)} for xBZZ`
+        : `A top-up${payment.amount === null ? '' : ` of ${xbzz(payment.amount)}`}`;
     const hash = payment.hash ? ` (${payment.hash.slice(0, 10)}…${payment.hash.slice(-4)})` : '';
     return `${what} sent at ${clock(payment.at)}${hash}`;
   };

@@ -1,0 +1,4 @@
+- Freedom buys storage, extends batches and tops up the chequebook deposit only through the Swarm node it runs ([#1571](https://github.com/solardev-xyz/freedom-browser/pull/1571))
+  - On an external node, or one that was already running when Freedom started, Storage, Check Deposit, the browsing credit card, the publishing setup and the agent's storage tool say "Freedom doesn't run this Swarm node" and where to buy or top up instead, and nothing is asked or sent. Such a node sends its transactions past Freedom, so nothing could hold it to what you approve
+  - Its storage, wallet and deposit are still shown, and publishing with the storage it already has still works
+  - A write that fails is tried again on its own only on the node's own answer from before it paid anything, never with a payment of it outstanding

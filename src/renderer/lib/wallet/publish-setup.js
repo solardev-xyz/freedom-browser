@@ -20,6 +20,7 @@ import { generateThemedQr } from './receive.js';
 import { openStampManager } from './stamp-manager.js';
 import { GNOSIS_CHAIN_ID, XDAI_TOKEN_KEY } from './funding-actions.js';
 import { swapHeld, describeOpenPayments } from './swap-check.js';
+import { managedOutside, MANAGED_OUTSIDE_STORAGE } from './managed-node.js';
 import {
   buildFundUrl,
   buildPaymentUri,
@@ -522,9 +523,8 @@ function renderNode(state) {
   }
   const readiness = state.readiness || {};
   let message = readiness.message || 'Checking the Swarm node…';
-  if (state.node?.registryMode === 'reused') {
-    message =
-      'This Swarm node was already running when Freedom started, so it is managed outside Freedom. Buy storage for it with the tools that run it.';
+  if (managedOutside(state)) {
+    message = MANAGED_OUTSIDE_STORAGE;
   } else if (state.account?.storage === 'missing' && readiness.key !== 'ready') {
     message = 'This Swarm node cannot buy storage with xDAI. It needs a newer version of Ant.';
   } else if (state.account?.storage === 'no-chain') {

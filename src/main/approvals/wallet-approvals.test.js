@@ -894,9 +894,9 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     await env.approvals.confirmStorage(
       request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', open })
     );
-    expect(env.prompts[3].view.open).toEqual(open.map((payment) => ({ ...payment, upTo: false })));
+    expect(env.prompts[3].view.open).toEqual(open);
     // All of them, past eight (round 10): 65, the newest included, and an external ceiling marked.
-    const many = Array.from({ length: 65 }, (_, i) => ({ kind: 'deposit', amount: String(i + 1), upTo: i === 64, at: 1797000000000 + i, hash: null }));
+    const many = Array.from({ length: 65 }, (_, i) => ({ kind: 'deposit', amount: String(i + 1), at: 1797000000000 + i, hash: null }));
     await env.approvals.confirmStorage(request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', open: many }));
     expect(env.prompts.at(-1).view.open).toEqual(many);
     expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);

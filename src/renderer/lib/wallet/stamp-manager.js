@@ -23,6 +23,7 @@ import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes } from './swap-check.js';
+import { managedOutside, MANAGED_OUTSIDE_STORAGE } from './managed-node.js';
 import { formatDays, formatStorageSize } from './swarm-readiness.js';
 import { createTab } from '../tabs.js';
 
@@ -68,6 +69,7 @@ let buyMoreBtn;
 let depositWarning;
 let depositTopUpBtn;
 let openPaymentsText;
+let managedOutsideText;
 // The open payments the top-up button acknowledges (their ids, as drawn),
 // or null; and the notes shown, which its Dismiss dismisses.
 let acknowledging = null;
@@ -157,6 +159,7 @@ export function initStampManager() {
   depositWarning = document.getElementById('stamp-deposit-warning');
   depositTopUpBtn = document.getElementById('stamp-deposit-topup');
   openPaymentsText = document.getElementById('stamp-open-payments');
+  managedOutsideText = document.getElementById('stamp-managed-outside');
   notesText = document.getElementById('stamp-payment-notes');
   dismissNotesBtn = document.getElementById('stamp-dismiss-notes');
   dismissNotesBtn?.addEventListener('click', () => {
@@ -305,6 +308,12 @@ function stampsKey(state) {
 }
 
 function renderDepositWarning() {
+  // A node Freedom doesn't run: no buying, extending or topping up here, and
+  // why, in their place (#1571). Its storage and deposit are still shown.
+  const outside = managedOutside(setupState);
+  if (managedOutsideText) managedOutsideText.textContent = outside ? MANAGED_OUTSIDE_STORAGE : '';
+  managedOutsideText?.classList.toggle('hidden', !outside);
+  if (outside) buyMoreBtn?.classList.add('hidden');
   const chequebook = setupState?.account?.chequebook;
   // Payments that may still land (#1571): the balance can't tell whether
   // they went through, so nothing says "used up" and no plain top-up is

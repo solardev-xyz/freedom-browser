@@ -1155,13 +1155,8 @@ describe('the wallet\'s own kinds', () => {
     expect(render('wallet.swarm_storage', many).body.textContent.match(/Waiting for confirmation/g)).toHaveLength(65);
     const bound = { ...beside, open: Array.from({ length: 1025 }, () => ({ kind: 'deposit', amount: '1', at, hash: null })) };
     expect(checkMessage(message('wallet.swarm_storage', bound)).valid).toBe(false);
-    // An external node's write: the most it could have paid, said as such.
-    const ceiling = { ...beside, open: [{ kind: 'deposit', amount: '1000000000000000', upTo: true, at, hash: null }, { kind: 'swap', amount: '432000000000000000', upTo: true, at, hash: null }] };
-    expect(checkMessage(message('wallet.swarm_storage', ceiling)).valid).toBe(true);
-    const possible = render('wallet.swarm_storage', ceiling).body.textContent;
-    expect(possible).toContain('A possible top-up of up to 0.1 xBZZ sent at 14:05');
-    expect(possible).toContain('A possible swap of up to 0.432 xDAI for xBZZ sent at 14:05');
-    expect(checkMessage(message('wallet.swarm_storage', { ...ceiling, open: [{ ...ceiling.open[0], upTo: 'yes' }] })).valid).toBe(false);
+    // No field beyond what the bridge saw (#1571): an "up to" flag is off the schema.
+    expect(checkMessage(message('wallet.swarm_storage', { ...beside, open: [{ ...beside.open[0], upTo: true }] })).valid).toBe(false);
     for (const off of [
       { ...beside, open: [{ kind: 'refill', amount: null, at, hash: null }] },
       { ...beside, open: [{ kind: 'deposit', amount: '0.1', at, hash: null }] },

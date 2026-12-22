@@ -2197,9 +2197,9 @@ const renderSwarmPublishingRow = (settings, setupState) => {
     swarmPublishingBtn.onclick = null;
   };
 
-  if (setupState?.node?.registryMode === 'reused') {
-    swarmPublishingHelp.textContent =
-      'Connected to a Swarm node managed outside Freedom. Set up publishing where that node runs.';
+  // Freedom spends only through the node it runs (#1571).
+  if (setupState?.node?.registryMode === 'reused' || setupState?.node?.registryMode === 'external') {
+    swarmPublishingHelp.textContent = "Freedom doesn't run this Swarm node. Buy storage for it where it runs.";
     hideAction();
     return;
   }

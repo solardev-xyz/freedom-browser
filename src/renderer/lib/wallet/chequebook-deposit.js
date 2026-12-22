@@ -19,6 +19,7 @@ import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes } from './swap-check.js';
+import { managedOutside, MANAGED_OUTSIDE_DEPOSIT } from './managed-node.js';
 import {
   DEPOSIT_PRESETS,
   DEFAULT_DEPOSIT_XBZZ,
@@ -243,6 +244,9 @@ function render() {
       'Your node does not have a chequebook yet. Your first storage purchase creates it and funds the deposit.';
   } else if (chequebook.managed === false) {
     text = 'This node manages its chequebook deposit through its own configuration.';
+  } else if (managedOutside(setupState)) {
+    // Freedom tops up only the node it runs: the figures, and where to do it.
+    text = MANAGED_OUTSIDE_DEPOSIT;
   } else if (checkFirst) {
     // What is known, never "used up".
     text = [landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');

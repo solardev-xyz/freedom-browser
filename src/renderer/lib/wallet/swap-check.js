@@ -58,14 +58,11 @@ export function paymentTime(at, now = Date.now()) {
 
 /** One payment in words: what, how much, when, and its hash if known. */
 export function describePayment(payment, now = Date.now()) {
-  // An external node's write records the most it could pay (`upTo`): a
-  // possible payment of up to that, never what went. A swap's own amount is
-  // its xDAI.
-  const of = (amount) => (!amount ? '' : payment.upTo ? ` of up to ${amount}` : ` of ${amount}`);
+  // As the chain bridge saw it: a top-up's xBZZ, a swap's xDAI.
   const what =
     payment.kind === 'swap'
-      ? `${payment.upTo ? 'A possible swap' : 'A swap'}${of(payment.amountWei ? `${formatXdai(payment.amountWei)} xDAI` : null) || ' of xDAI'} for xBZZ`
-      : `${payment.upTo ? 'A possible top-up' : 'A top-up'}${of(payment.amountPlur ? `${formatXbzz(payment.amountPlur)} xBZZ` : null)}`;
+      ? `A swap of ${payment.amountWei ? `${formatXdai(payment.amountWei)} xDAI` : 'xDAI'} for xBZZ`
+      : `A top-up${payment.amountPlur ? ` of ${formatXbzz(payment.amountPlur)} xBZZ` : ''}`;
   const at = paymentTime(payment.at, now);
   const hash =
     typeof payment.hash === 'string'

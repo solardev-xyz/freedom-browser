@@ -140,6 +140,14 @@ describe('swarm_storage', () => {
     });
   });
 
+  test('on a Swarm node Freedom does not run, a purchase is unavailable, and nothing is asked (#1571)', async () => {
+    const error = "Freedom doesn't run this Swarm node. Buy storage for it where it runs.";
+    const svc = fakeSetup({ armResult: { ok: false, error, managedOutside: true } });
+    for (const input of [{ action: 'buy', depth: 20, days: 30 }, { action: 'deposit' }]) {
+      await expect(controllerWith(svc).request(input)).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE', message: error });
+    }
+  });
+
   test('status reports the current purchase without arming anything', async () => {
     const svc = fakeSetup();
     svc.seed({ id: 4, kind: 'deposit', phase: 'executing' });
