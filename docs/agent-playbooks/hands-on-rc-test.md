@@ -118,8 +118,10 @@ storage that was paid for:**
 Opening the prompt and rejecting it doesn't cover these entries. Without funds,
 list them as "not tested" at the top of the report, not as passed.
 
-1. Work out what the tests cost from the prices the app shows. Ask the user for
-   that amount early, naming the network, the token and the address.
+1. Plan the smallest purchase that exercises each feature: the smallest custom
+   storage size for a day or two, not a plan, and the lowest top-up. Work out
+   the cost from the prices the app shows. Ask the user for that amount early,
+   naming the network, the token and the address.
 2. Keep the money in one dedicated test wallet, outside the VMs. Send each
    throwaway app wallet only what its next test needs. Never import the test
    wallet's key into a VM, print it or commit it.
