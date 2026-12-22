@@ -27,6 +27,7 @@ Before executing task-specific work, read the corresponding playbook:
 - Merging approved pull requests, and stacking dependent ones _(landing one, a batch or a stack on `main`; opening a pull request that builds on another open one)_: `docs/agent-playbooks/merge-process.md`
 - Changelog entries _(any user-visible change: add a `changelog.d/` fragment on the pull request that makes it, never a `CHANGELOG.md` edit; also version bumps and release prep)_: `docs/agent-playbooks/changelog-process.md`
 - Cutting a release _(release branch, version bump, tag, build, publish)_: `docs/agent-playbooks/release-process.md`
+- Hands-on RC test _(testing a release candidate by clicking through the changelog in Linux and Windows VMs, with a report and suggested issues)_: `docs/agent-playbooks/hands-on-rc-test.md`
 - Electron security release _(an open `security-release` issue, or the `electron-watch/electron-*` bump pull request)_: `docs/agent-playbooks/release-process.md` § Security release (Electron), plus `docs/agent-playbooks/dependency-updates.md` for the bump pull request's format
 - Dependency updates _(npm refreshes, Electron bumps, "update all dependencies"; scope, pitfalls and the pull request format)_: `docs/agent-playbooks/dependency-updates.md`
 - Bundled node binaries (Ant, freedom-ipfs, Radicle, Arti) _(bumping a pinned release, debugging a download/checksum failure, or anything a task calls "ant"/"antd")_: `docs/agent-playbooks/bundled-binaries.md`

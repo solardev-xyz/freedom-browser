@@ -275,6 +275,8 @@ CI now launches every artifact it packages (steps 1, 2, 3, 5 and 6 below), but o
 
 Test the **candidate** pre-releases in full; re-check the **final** draft in short form (launch + version on each platform), since it is the same tree plus the version and changelog commits.
 
+On Linux and Windows, the full test of a candidate is the hands-on RC test in `hands-on-rc-test.md`: every changelog entry, clicked through in a clean VM, with a report. The checklist below is the minimum for each platform.
+
 ### Getting the artifacts onto test machines
 
 Download straight from the GitHub Release page — no LAN server, no `scp`, no USB stick. Candidates are public:
