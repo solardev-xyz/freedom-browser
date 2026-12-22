@@ -585,7 +585,9 @@ async function wireRealServices(electronApp) {
       getNodeStatus: running,
       getRegistryMode: () => 'bundled',
       restartNode: async () => {},
-      getTransactionStatus: async () => ({ status: 'pending' }),
+      // The harness profile's node runs on the identity's own Bee wallet,
+      // the fake node's: the only one a payment is asked for (#1571).
+      readOwnNodeWallet: async () => '0x' + 'cd'.repeat(20),
       spendPolicy: {
         open: () => {},
         pause: () => {},
