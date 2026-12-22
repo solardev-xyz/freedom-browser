@@ -162,6 +162,8 @@ function setup({
   pendingSwapStore = createMemoryPendingStore(),
   // A swap's raw receipt read, when a test looks one up.
   getSwapReceipt = undefined,
+  // The vault-derived Bee wallet: the node's own (WALLET) unless a test says.
+  readOwnNodeWallet = async () => WALLET,
 } = {}) {
   const node = { status, error, registryMode, startedAt };
   const published = [];
@@ -180,6 +182,7 @@ function setup({
     pendingStore,
     pendingSwapStore,
     ...(getSwapReceipt ? { getSwapReceipt } : {}),
+    readOwnNodeWallet,
   });
   // The kept records' chequebooks, whichever node is read now.
   const pendingBooks = () => (pendingStore.load() || []).map((entry) => entry.chequebook);
@@ -5883,23 +5886,119 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(listeners).toHaveLength(2);
   });
 
-  test("round 14: each purchase carries a tag its pay step's Send records in History, unique to the purchase and to the app's run", async () => {
-    const one = setup();
-    one.api.getStorageQuote.mockResolvedValue(UNFUNDED());
-    one.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+  // ---------------------------------------------------------------------------
+  // Codex round 15.
+  // ---------------------------------------------------------------------------
+  const SETTING_UP = "Freedom is still setting up this node's wallet. The payment is asked for once it's ready.";
+  const TEMPORARY = '0x' + '7e'.repeat(20);
+
+  test.each([
+    ['a node on a temporary identity (two keys: the vault\'s and the node\'s)', async () => WALLET.replace('12', '99')],
+    ['the vault key not read (locked, or the vault not made yet)', async () => null],
+    ['the vault key unreadable', async () => {
+      throw new Error('core unavailable');
+    }],
+  ])("round 15, finding 3: with %s, no payment is asked for: no figure, no Agent wallet, the reason said; once the keys agree it is", async (_label, readOwnNodeWallet) => {
+    let read = readOwnNodeWallet;
+    const ctx = setup({ readOwnNodeWallet: (...args) => read(...args) });
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
     await settle();
-    const first = one.service.getState().operation;
-    one.service.cancel(first.id);
-    one.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    const state = ctx.service.getState();
+    expect(state.operation).toMatchObject({ phase: 'quoting', payable: false, notice: SETTING_UP });
+    expect(ctx.published.some((pushed) => pushed.operation?.payable === true || asksToPay(pushed))).toBe(false);
+    expect(await agentSees(state)).toBeNull();
+    // The vault's key put in: the node reports it, and the request is made.
+    read = async () => WALLET;
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true, notice: null });
+    expect(await agentSees(ctx.service.getState())).toBe(WALLET);
+  });
+
+  test("round 15, finding 3: once the vault key read no longer matches the figure's wallet (identity setup started), no reader is offered it, before any new price", async () => {
+    let own = WALLET;
+    const ctx = setup({ readOwnNodeWallet: async () => own });
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
     await settle();
-    const second = one.service.getState().operation;
-    const other = setup();
-    other.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    expect(ctx.service.getState().operation.payable).toBe(true);
+    const quotes = ctx.api.getStorageQuote.mock.calls.length;
+    // Another key now (a profile's vault put in over the node's): read with the account.
+    own = TEMPORARY;
+    await ctx.service.refresh({ withAccount: true });
+    expect(ctx.api.getStorageQuote.mock.calls.length).toBe(quotes);
+    const state = ctx.service.getState();
+    expect(state.operation).toMatchObject({ phase: 'awaiting-funds', payable: false });
+    expect(state.ownWallet).toBe(TEMPORARY.toLowerCase());
+    expect(await agentSees(state)).toBeNull();
+  });
+
+  test.each([['without a further restart'], ['with a further restart']])('round 15, finding 8: a second stop during the first read after a restart keeps a read due, and the next run prices and asks afresh (%s)', async (more) => {
+    const ctx = setup();
+    await awaitingFunds(ctx);
+    switchTo(ctx, 'bundled', 'stopping');
+    switchTo(ctx, 'none', 'stopped');
+    switchTo(ctx, 'bundled', 'running');
+    // The first read of the new run is held, and the node stops again during it.
+    const held = deferredAnswer();
+    ctx.api.getStorageQuote.mockImplementationOnce(() => held.promise);
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.api.getStorageQuote).toHaveBeenCalled();
+    switchTo(ctx, 'bundled', 'stopping');
+    held.answer(UNFUNDED());
     await settle();
-    const tags = [first.tag, second.tag, other.service.getState().operation.tag];
-    expect(tags.every((tag) => typeof tag === 'string' && tag.endsWith(':1') || tag.endsWith(':2'))).toBe(true);
-    expect(new Set(tags).size).toBe(3);
-    // The result says nothing of payments: its error is the purchase's own.
-    expect(one.service.getState().operation).not.toHaveProperty('fundingTx');
+    switchTo(ctx, 'none', 'stopped');
+    expect(asksToPay(ctx.service.getState())).toBe(false);
+    const asked = ctx.askSpend.mock.calls.length;
+    if (more === 'with a further restart') {
+      ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+      switchTo(ctx, 'bundled', 'running');
+      await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+      expect(ctx.askSpend.mock.calls.length).toBe(asked + 1);
+      expect(asksToPay(ctx.service.getState())).toBe(true);
+    } else {
+      // Stopped: a read stays due (the purchase isn't stranded), none goes out.
+      const reads = ctx.api.getStorageQuote.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(REQUOTE_MS * 3);
+      expect(ctx.api.getStorageQuote.mock.calls.length).toBe(reads);
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'quoting', quote: null });
+    }
+  });
+
+  test('round 15, finding 8: an extension\'s batch list held across a stop keeps a read due, and prices once the node runs again', async () => {
+    const ctx = setup();
+    ctx.api.getStorageQuote.mockResolvedValue(ok(resizeQuote()));
+    const held = deferredAnswer();
+    ctx.api.getStamps.mockImplementationOnce(() => held.promise);
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await settle();
+    switchTo(ctx, 'bundled', 'stopping');
+    held.answer(ok({ stamps: [{ batchID: BATCH_A, usable: true, depth: 20 }] }));
+    await settle();
+    switchTo(ctx, 'none', 'stopped');
+    ownBatch(ctx.api);
+    switchTo(ctx, 'bundled', 'running');
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    expect(ctx.api.extendStorage).toHaveBeenCalledTimes(1);
+  });
+
+  test("round 15: an extension whose last list read is out when the node starts stopping gets no write", async () => {
+    const policy = eventPolicy();
+    const ctx = setup({ spendPolicy: policy });
+    ctx.api.getStorageQuote.mockResolvedValue(ok(resizeQuote()));
+    const listed = deferredAnswer();
+    ctx.api.getStamps
+      .mockResolvedValueOnce(ok({ stamps: [{ batchID: BATCH_A, usable: true, depth: 20 }] }))
+      .mockImplementationOnce(() => listed.promise);
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation.phase).toBe('executing');
+    switchTo(ctx, 'bundled', 'stopping');
+    listed.answer(ok({ stamps: [{ batchID: BATCH_A, usable: true, depth: 20 }] }));
+    await settle();
+    expect(ctx.api.extendStorage).not.toHaveBeenCalled();
+    expect(policy.open).not.toHaveBeenCalled();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringContaining('Your Swarm node stopped before the purchase was sent') });
   });
 });

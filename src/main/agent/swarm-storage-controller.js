@@ -75,7 +75,9 @@ function summary(op, node = null) {
   if (op.phase === 'awaiting-funds') {
     // The approved quote's own payer and shortfall, not the sidebar's
     // separate balance read, which may be missing or another node's.
-    const quote = ownNodeUp(node) ? op.quote : null;
+    // Main's word that it is a figure to pay now (its own node, running, the
+    // vault's own key): else no wallet and no amount.
+    const quote = op.payable === true && ownNodeUp(node) ? op.quote : null;
     const payable = quote && quote.sufficientFunds === false && /^[1-9]\d*$/.test(String(quote.xdaiToSendWei ?? ''));
     return {
       ...base,

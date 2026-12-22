@@ -1220,14 +1220,7 @@ async function executeOnce(safeIndex, { state, record, named, chainId, intentKey
         asset: display.asset ?? null,
         amount: display.amount,
         ...(origin ? { origin } : {}),
-        metadata: {
-          safeAddress: record.address,
-          safeTxHash: state.safeTxHash,
-          executor: from,
-          // A Swarm purchase's pay step filled this payment in (send.js
-          // `purpose`): its tag, so the purchase lists it from History.
-          ...(typeof display.swarmPurchase === 'string' && display.swarmPurchase.length <= 128 ? { swarmPurchase: display.swarmPurchase } : {}),
-        },
+        metadata: { safeAddress: record.address, safeTxHash: state.safeTxHash, executor: from },
       },
       { intentKey, ...(guard ? { guardCommit: guard } : {}), ...(leave ? { onCommitted: leave } : {}) }
     );

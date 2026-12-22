@@ -276,8 +276,9 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     getNodeStartedAt: () => (status === 'stopped' ? null : spawn),
     getRegistryMode: () => 'bundled',
     restartNode: async () => {},
-    getTransactionStatus: async () => ({ status: 'pending' }),
     publish: () => {},
+    // The vault's own Bee wallet is the node's (#1571).
+    readOwnNodeWallet: async () => wallet.address,
     // The fake panel approves every ask, and keeps what it was shown.
     askSpend: async (request) => {
       asks.push(request);

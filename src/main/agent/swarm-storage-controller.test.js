@@ -62,7 +62,7 @@ describe('swarm_storage', () => {
     const quote = { walletAddress: QUOTED, sufficientFunds: false, xdaiToSendWei: '100000000000000000', send: { display: '0.1', wei: '100000000000000000' } };
     // No sidebar read yet, then a stale one naming another wallet: the quote's wallet either way.
     for (const account of [null, { walletAddress: '0x' + '1'.repeat(40) }]) {
-      const svc = fakeSetup({ account, phases: [{ phase: 'awaiting-funds', quote }] });
+      const svc = fakeSetup({ account, phases: [{ phase: 'awaiting-funds', payable: true, quote }] });
       await expect(controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 })).resolves.toMatchObject({
         state: 'awaiting_funds',
         walletAddress: QUOTED,
@@ -70,9 +70,15 @@ describe('swarm_storage', () => {
         sendWei: '100000000000000000',
       });
     }
-    const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', quote }] });
+    const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', payable: true, quote }] });
     await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
     expect(svc.armed[0].request).toEqual({ kind: 'buy', depth: 20, days: 30 });
+  });
+
+  test("where to send xDAI is said only for a figure main calls payable: never for a wallet that isn't the vault's own key (round 15)", async () => {
+    const quote = { walletAddress: '0x' + '2'.repeat(40), sufficientFunds: false, xdaiToSendWei: '100000000000000000', send: { display: '0.1', wei: '100000000000000000' } };
+    const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', payable: false, quote }] });
+    expect(await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 })).toMatchObject({ state: 'awaiting_funds', walletAddress: null, sendXdai: null, sendWei: null });
   });
 
   test('where to send xDAI is said only while Freedom runs the node: never for one it does not, in the answer or a status read (#1571)', async () => {
@@ -85,7 +91,7 @@ describe('swarm_storage', () => {
       { status: 'stopping', registryMode: 'bundled' },
       { status: 'stopped', registryMode: 'bundled' },
     ]) {
-      const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', quote }], node });
+      const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', payable: true, quote }], node });
       const answer = await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
       expect(answer).toMatchObject({ state: 'awaiting_funds', walletAddress: null, sendXdai: null, sendWei: null });
       const status = await controllerWith(svc).request({ action: 'status' });

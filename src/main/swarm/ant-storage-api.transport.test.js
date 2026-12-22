@@ -766,7 +766,6 @@ describe('a write whose deadline passes before it was dialled', () => {
       getNodeStatus: () => ({ status: 'running', error: null }),
       getRegistryMode: () => 'bundled',
       restartNode: jest.fn(),
-      getTransactionStatus: jest.fn(),
       getNodeStartedAt: () => null,
       // The approvals panel approved the purchase (publish-setup-service.js).
       askSpend: async () => ({ approved: true }),

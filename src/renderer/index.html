@@ -4800,14 +4800,6 @@
                 <!-- Why a purchase, extension or top-up could not start -->
                 <div class="stamp-purchase-error hidden" id="publish-setup-error"></div>
 
-                <!-- The payments sent for the purchase on screen, as History has them -->
-                <div class="swarm-connect-note hidden" id="publish-setup-sends">
-                  <span id="publish-setup-sends-text"></span>
-                  <button type="button" class="stamp-retry-btn" id="publish-setup-history">
-                    Open History
-                  </button>
-                </div>
-
                 <!-- The node cannot price or buy right now -->
                 <div class="hidden" id="publish-setup-node">
                   <p class="publish-setup-intro" id="publish-setup-node-text"></p>
@@ -4919,6 +4911,8 @@
                     <span id="publish-pay-deposit-text"></span>
                   </div>
 
+                  <!-- The ways to pay: shown only while a figure is to pay (publish-setup.js) -->
+                  <div class="hidden" id="publish-pay-instructions">
                   <button type="button" class="stamp-purchase-btn" id="publish-pay-wallet">
                     Pay from Your Freedom Wallet
                   </button>
@@ -4943,6 +4937,15 @@
                     use
                     <button type="button" class="publish-link-btn" id="publish-pay-fund-link">
                       fund.ethswarm.org</button
+                    >.
+                  </p>
+                  </div>
+
+                  <!-- A payment sent already: the wallet's History follows it -->
+                  <p class="receive-helper-text" id="publish-pay-history-note">
+                    Already sent xDAI? It can take a minute to arrive.
+                    <button type="button" class="publish-link-btn" id="publish-pay-history">
+                      Check History</button
                     >.
                   </p>
 

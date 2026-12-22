@@ -99,12 +99,12 @@ export function initNodeStatus() {
 
   setupNodeCards();
 
-  // Only the wallet of the node Freedom runs is topped up from here (#1571);
-  // another node's balances are there to read. The Send it opens asks again
-  // right before it signs.
+  // Only the vault's own Bee wallet, on the node Freedom runs, is topped up
+  // from here (#1571); another node's balances are there to read. The Send
+  // checks it is still the identity's own key right before it signs.
   swarmTopUpXdaiEl?.addEventListener('click', () => {
     if (!ownNodeWallet(setupState)) return;
-    topUpXdai(setupState, { stillOwnNode: stillOwnNodeWallet });
+    topUpXdai(setupState);
   });
 
   document.getElementById('swarm-topup-chequebook')?.addEventListener('click', () => {
@@ -445,17 +445,6 @@ function renderCredit() {
   if (creditEls.toggleHint) creditEls.toggleHint.textContent = view.toggle.hint;
   setLine(creditEls.note, view.costNote);
   renderRefillCap();
-}
-
-/**
- * Null while `wallet` is still the wallet of the node Freedom runs, as main
- * says now; else why a Send to it must not go out.
- */
-async function stillOwnNodeWallet(wallet) {
-  const fresh = (await window.publishSetup?.getState()) ?? null;
-  const own = ownNodeWallet(fresh);
-  if (own && own.toLowerCase() === String(wallet).toLowerCase()) return null;
-  return "Freedom doesn't run this Swarm node any more, so this top-up was not sent.";
 }
 
 function updateSwarmBalances() {

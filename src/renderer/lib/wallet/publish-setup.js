@@ -41,8 +41,7 @@ let backBtn;
 let originNote;
 let originText;
 let errorNote;
-let sendsNote;
-let sendsText;
+let payInstructions;
 let historyBtn;
 let nodeView;
 let nodeText;
@@ -132,8 +131,7 @@ let requestReason = null;
 // keeps it while another window still shows it, so this window hides it
 // itself rather than open on it again.
 let dismissedOpId = null;
-// The payment the Send screen we opened for the pay step was prefilled with
-// ({ to, wei }), while that screen is up.
+// The payment request the QR on screen was drawn for (or is being drawn for).
 let renderedQrUri = null;
 
 export function initPublishSetup() {
@@ -143,9 +141,8 @@ export function initPublishSetup() {
   originNote = document.getElementById('publish-setup-origin');
   originText = document.getElementById('publish-setup-origin-text');
   errorNote = document.getElementById('publish-setup-error');
-  sendsNote = document.getElementById('publish-setup-sends');
-  sendsText = document.getElementById('publish-setup-sends-text');
-  historyBtn = document.getElementById('publish-setup-history');
+  payInstructions = document.getElementById('publish-pay-instructions');
+  historyBtn = document.getElementById('publish-pay-history');
   historyBtn?.addEventListener('click', () => openOrFocusInternalPage('payments'));
   nodeView = document.getElementById('publish-setup-node');
   nodeText = document.getElementById('publish-setup-node-text');
@@ -274,86 +271,8 @@ export function initPublishSetup() {
 
   window.publishSetup?.onState((state) => {
     setupState = state;
-    if (isOpen) {
-      render();
-      void refreshSends();
-    }
+    if (isOpen) render();
   });
-
-  // A payment's row changed in History (a send, its receipt, a phone's
-  // check, a Send again, a Safe's execution): the purchase's list follows.
-  window.addEventListener('payments:tx-recorded', () => {
-    if (isOpen) void refreshSends();
-  });
-}
-
-// ============================================
-// The purchase's payments, from History
-// ============================================
-
-// The Sends the pay step filled in carry the purchase's tag into History
-// (send.js `purpose`), which follows each like any other payment: a phone's
-// check, a Send again, a Safe's execution. Setup follows none itself; it
-// lists what History says of them (#1571).
-let sends = { tag: null, list: [] };
-let sendsRead = 0;
-
-const SEND_STATUS_TEXT = {
-  pending: 'waiting for confirmation',
-  unverified: 'waiting for confirmation',
-  confirmed: 'confirmed',
-  settled: 'confirmed',
-  failed: 'failed on Gnosis Chain, so it sent nothing',
-  dropped: 'never sent: another transaction took its place',
-  'wrong-transaction': 'not this payment: your phone sent another transaction',
-};
-// Not settled either way: another payment could pay twice.
-const UNSETTLED_SENDS = new Set(['pending', 'unverified', 'unknown', 'unconfirmed', 'taken', 'no-receipt']);
-
-/** Read the purchase on screen's payments from History. */
-async function refreshSends() {
-  const tag = visibleOperation(setupState)?.tag ?? null;
-  const read = ++sendsRead;
-  if (!tag) {
-    sends = { tag: null, list: [] };
-    renderSends();
-    return;
-  }
-  let answer;
-  try {
-    answer = await window.payments?.getRecent({ chainId: GNOSIS_CHAIN_ID, limit: 200 });
-  } catch {
-    answer = null;
-  }
-  if (read !== sendsRead) return;
-  const rows = answer?.success && Array.isArray(answer.payments) ? answer.payments : [];
-  sends = {
-    tag,
-    list: rows
-      .filter((row) => row?.metadata?.swarmPurchase === tag && typeof row.txHash === 'string')
-      .map((row) => ({ hash: row.txHash, status: row.status }))
-      .reverse(),
-  };
-  renderSends();
-}
-
-/** What History says of the purchase on screen's payments, or ''. */
-export function describeSends(list, { short = false } = {}) {
-  if (!list.length) return '';
-  const each = list.map((send) => `${send.hash.slice(0, 10)}…${send.hash.slice(-4)}, ${SEND_STATUS_TEXT[send.status] || "couldn't be confirmed"}`);
-  const head = list.length === 1 ? 'The payment you sent for this purchase' : 'Payments you sent for this purchase';
-  const warn = short && list.some((send) => UNSETTLED_SENDS.has(send.status)) ? ' Check these in History before sending again.' : '';
-  return `${head}: ${each.join('; ')}.${warn}`;
-}
-
-function renderSends() {
-  const op = visibleOperation(setupState);
-  const list = op?.tag && sends.tag === op.tag ? sends.list : [];
-  // Asking for xDAI again: what was sent already, and to check it first.
-  const short = Boolean(payableQuote(op));
-  const text = describeSends(list, { short });
-  if (sendsText) sendsText.textContent = text;
-  show(sendsNote, Boolean(text) && isOpen);
 }
 
 /**
@@ -394,10 +313,7 @@ export async function openPublishSetup({
   } catch (err) {
     console.error('[PublishSetup] Failed to read setup state:', err);
   }
-  if (isOpen) {
-    render();
-    await refreshSends();
-  }
+  if (isOpen) render();
 }
 
 /**
@@ -452,6 +368,8 @@ export function closePublishSetup() {
   isOpen = false;
   requestOrigin = null;
   requestReason = null;
+  // Nothing of a payment request stays behind on the hidden screen.
+  clearPaymentRequest();
   screen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
 }
@@ -534,7 +452,6 @@ function render() {
   if ((view === 'done' || view === 'failed') && op?.id != null) shownFinishedOpId = op.id;
 
   show(originNote, Boolean(requestOrigin) && view !== 'done');
-  renderSends();
   show(errorNote, Boolean(startError));
   if (errorNote) errorNote.textContent = startError || '';
   if (originText && requestOrigin) {
@@ -852,7 +769,8 @@ function ownNodeUp(state) {
 
 function payableQuote(op, state = setupState) {
   const quote = op?.quote;
-  if (!ownNodeUp(state)) return null;
+  // Main's word first (`payable`: its own node, running, the vault's own key).
+  if (op?.payable !== true || !ownNodeUp(state)) return null;
   if (op?.phase !== 'awaiting-funds' || !quote || quote.sufficientFunds !== false) return null;
   try {
     return BigInt(quote.xdaiToSendWei) > 0n ? quote : null;
@@ -865,9 +783,14 @@ function renderPay(state, op) {
   const quote = payableQuote(op);
   if (payLabel) payLabel.textContent = describeOperationTarget(op, state);
   if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI` : 'Getting a price…';
+  // The node wallet's balance now, as the Nodes card reads it: a payment
+  // already sent shows there once it arrives.
   if (payBalance) {
-    payBalance.textContent = quote?.walletXdai ? `Your node holds ${quote.walletXdai} xDAI` : '';
+    const xdai = state?.account?.xdai;
+    payBalance.textContent = typeof xdai === 'string' ? `Your node wallet holds ${xdai} xDAI now` : '';
   }
+  // The ways to pay go together: only while there is a figure to pay.
+  show(payInstructions, Boolean(quote));
 
   show(payDeposit, Boolean(quote?.depositXbzz) && op.request.kind !== 'deposit');
   if (payDepositText && quote?.depositXbzz) {
@@ -880,17 +803,17 @@ function renderPay(state, op) {
   if (fundLinkBtn) fundLinkBtn.disabled = !quote;
 
   const uri = quote ? buildPaymentUri(quote.walletAddress, quote.send.wei) : null;
-  if (uri !== renderedQrUri) {
+  if (!uri) clearPaymentRequest();
+  else if (uri !== renderedQrUri) {
+    clearPaymentRequest();
     renderedQrUri = uri;
-    if (payQr) payQr.removeAttribute('src');
-    if (uri) {
-      generateThemedQr(uri).then((dataUrl) => {
-        if (dataUrl && payQr && renderedQrUri === uri) {
-          payQr.src = dataUrl;
-          payQr.alt = `Payment request: ${quote.send.display} xDAI to ${quote.walletAddress}`;
-        }
-      });
-    }
+    generateThemedQr(uri).then((dataUrl) => {
+      // Still the request on screen (none cleared or replaced it meanwhile).
+      if (dataUrl && payQr && renderedQrUri === uri) {
+        payQr.src = dataUrl;
+        payQr.alt = `Payment request: ${quote.send.display} xDAI to ${quote.walletAddress}`;
+      }
+    });
   }
 
   if (payStatus) payStatus.textContent = describePayStatus(op);
@@ -899,7 +822,20 @@ function renderPay(state, op) {
 function describePayStatus(op) {
   if (op.notice) return op.notice;
   if (!payableQuote(op)) return 'Getting a price from your Swarm node…';
-  return 'Waiting for payment… Your node starts as soon as it arrives.';
+  return 'Waiting for payment… The purchase goes on once your node sees it.';
+}
+
+/**
+ * Take the payment request off the screen: the QR image, its description,
+ * and any QR still being drawn (renderedQrUri no longer names it).
+ */
+function clearPaymentRequest() {
+  renderedQrUri = null;
+  if (payQr) {
+    payQr.removeAttribute('src');
+    payQr.alt = 'Payment QR code';
+  }
+  if (payAddress) payAddress.textContent = '';
 }
 
 // ============================================
@@ -992,8 +928,9 @@ async function payFromWallet() {
     tokenSymbol: 'xDAI',
     amount: quote.send.display,
     onClose: returnFromSend,
-    // Recorded with the payment in History, so this purchase lists it.
-    purpose: setupState.operation.tag,
+    // Right before it signs, Send checks this is still the identity's own
+    // node key.
+    ownKey: true,
   });
   if (!result?.opened) {
     // A Safe with a transaction already waiting opens its signing board

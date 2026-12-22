@@ -49,7 +49,9 @@ class FakeElement {
   appendChild(node) {
     this.children.push(node);
   }
-  removeAttribute() {}
+  removeAttribute(name) {
+    if (name === 'src') delete this.src;
+  }
   querySelector() {
     return null;
   }
@@ -72,7 +74,8 @@ function payState() {
     plans: [],
     operation: {
       id: 30,
-      tag: 'run-a:30',
+      // Main's word that this is a figure to pay now (its node, running, the vault's own key).
+      payable: true,
       phase: 'awaiting-funds',
       request: { kind: 'buy', planId: 'starter' },
       quote: {
@@ -97,8 +100,6 @@ async function load({ state, openSendResult = { opened: true } }) {
   const windowListeners = {};
   global.window = {
     addEventListener: (type, fn) => (windowListeners[type] ||= []).push(fn),
-    // The wallet's History (payments:get-recent): none unless a test says.
-    payments: { getRecent: jest.fn().mockResolvedValue({ success: true, payments: [] }) },
     publishSetup: {
       onState: jest.fn(),
       watch: jest.fn().mockResolvedValue(),
@@ -118,7 +119,9 @@ async function load({ state, openSendResult = { opened: true } }) {
   jest.doMock('./send.js', () => ({ openSend }));
   const openChequebookDeposit = jest.fn();
   jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit }));
-  jest.doMock('./receive.js', () => ({ generateThemedQr: jest.fn().mockResolvedValue(null) }));
+  // A drawn QR, as receive.js gives one; a test may hold it.
+  const generateThemedQr = jest.fn().mockResolvedValue('data:image/png;base64,QR');
+  jest.doMock('./receive.js', () => ({ generateThemedQr }));
   const openStampManager = jest.fn();
   jest.doMock('./stamp-manager.js', () => ({ openStampManager }));
   jest.doMock('./funding-actions.js', () => ({
@@ -135,7 +138,7 @@ async function load({ state, openSendResult = { opened: true } }) {
   const emit = (type, detail) => (windowListeners[type] || []).forEach((fn) => fn({ detail }));
   // Main pushes a new state, as its onState subscription delivers it.
   const emitState = (next) => window.publishSetup.onState.mock.calls[0][0](next);
-  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, openOrFocusInternalPage, visible, emit, emitState };
+  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, openOrFocusInternalPage, generateThemedQr, visible, emit, emitState };
 }
 
 afterEach(() => {
@@ -936,86 +939,77 @@ test('on a Swarm node Freedom does not run, Setup says where to buy storage, and
   expect(own.visible('publish-setup-view-storage')).toBe(false);
 });
 
-// Codex round 14 on #1571: the pay step's Send is an ordinary wallet send,
-// tagged with its purchase; History follows it, and Setup lists what History
-// says of the purchase's payments.
-describe("the purchase's payments, from History", () => {
-  const HASH = (digit) => `0x${digit.repeat(64)}`;
-  const row = (overrides) => ({ id: 1, kind: 'wallet-send', chainId: 100, txHash: HASH('1'), status: 'pending', metadata: { swarmPurchase: 'run-a:30' }, ...overrides });
-
-  test('every payment History tagged for the purchase shows with its status: a phone mismatch, a Send again, two hashes and a Safe execution; others are left out', async () => {
-    const ctx = await load({ state: payState() });
-    window.payments.getRecent.mockResolvedValue({
-      success: true,
-      payments: [
-        // Newest first, as History lists them.
-        row({ id: 5, kind: 'safe-send', txHash: HASH('5'), status: 'confirmed', metadata: { safeAddress: '0x' + '9'.repeat(40), swarmPurchase: 'run-a:30' } }),
-        row({ id: 4, txHash: HASH('4'), status: 'failed' }),
-        // A Send again: the intent's row, at its new hash.
-        row({ id: 3, txHash: HASH('3'), status: 'pending', metadata: { swarmPurchase: 'run-a:30', intentId: 'i-1', outcome: 'sent' } }),
-        // A phone's payment its check found was another transaction.
-        row({ id: 2, txHash: HASH('2'), status: 'wrong-transaction', metadata: { swarmPurchase: 'run-a:30', phoneCheck: { state: 'different' } } }),
-        // Another purchase's, and an untagged send to the same wallet.
-        row({ id: 1, txHash: HASH('6'), metadata: { swarmPurchase: 'run-a:29' } }),
-        row({ id: 0, txHash: HASH('7'), metadata: {} }),
-      ],
-    });
+// Codex round 15 on #1571: the pay step offers a payment only for a figure
+// main calls payable (its own node, running, the vault's own key), as one
+// group; it says where a payment already sent shows, and leaves no request
+// behind.
+describe('the pay step, round 15', () => {
+  test('the ways to pay show as one group for a payable figure, with the node wallet\'s balance and where to check a payment already sent', async () => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
     await flush();
-    expect(window.payments.getRecent).toHaveBeenCalledWith({ chainId: 100, limit: 200 });
-    expect(ctx.visible('publish-setup-sends')).toBe(true);
-    const text = ctx.elements['publish-setup-sends-text'].textContent;
-    expect(text).toBe(
-      `Payments you sent for this purchase: ${HASH('2').slice(0, 10)}…2222, not this payment: your phone sent another transaction; ` +
-        `${HASH('3').slice(0, 10)}…3333, waiting for confirmation; ${HASH('4').slice(0, 10)}…4444, failed on Gnosis Chain, so it sent nothing; ` +
-        `${HASH('5').slice(0, 10)}…5555, confirmed. Check these in History before sending again.`
-    );
-    // The pay instructions stay beside them.
-    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI');
-    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(false);
-    ctx.elements['publish-setup-history'].dispatch('click');
+    expect(ctx.visible('publish-pay-instructions')).toBe(true);
+    expect(ctx.elements['publish-pay-balance'].textContent).toBe('Your node wallet holds 0.12 xDAI now');
+    expect(ctx.elements['publish-pay-qr'].src).toBe('data:image/png;base64,QR');
+    expect(ctx.elements['publish-pay-status'].textContent).toBe('Waiting for payment… The purchase goes on once your node sees it.');
+    ctx.elements['publish-pay-history'].dispatch('click');
     expect(ctx.openOrFocusInternalPage).toHaveBeenCalledWith('payments');
   });
 
-  test('settled payments alone ask nothing to check; a payment that could not be confirmed does; a History change is read again', async () => {
-    const ctx = await load({ state: payState() });
-    window.payments.getRecent.mockResolvedValue({ success: true, payments: [row({ status: 'confirmed' })] });
+  test.each([
+    ['main not calling it payable (another identity, or none read)', (s) => ({ ...s, operation: { ...s.operation, payable: false, notice: "Freedom is still setting up this node's wallet. The payment is asked for once it's ready." } })],
+    ['waiting for a price', (s) => ({ ...s, operation: { ...s.operation, phase: 'quoting', payable: false, quote: null } })],
+  ])('with %s, none of the ways to pay shows, and the status says why', async (_label, change) => {
+    const ctx = await load({ state: change(payState()) });
     await ctx.mod.openPublishSetup();
     await flush();
-    expect(ctx.elements['publish-setup-sends-text'].textContent).toBe(`The payment you sent for this purchase: ${HASH('1').slice(0, 10)}…1111, confirmed.`);
-    window.payments.getRecent.mockResolvedValue({ success: true, payments: [row({ status: 'unknown' })] });
-    ctx.emit('payments:tx-recorded', {});
+    expect(ctx.visible('publish-pay-instructions')).toBe(false);
+    expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe('');
+    ctx.elements['publish-pay-wallet'].dispatch('click');
     await flush();
-    expect(ctx.elements['publish-setup-sends-text'].textContent).toBe(
-      `The payment you sent for this purchase: ${HASH('1').slice(0, 10)}…1111, couldn't be confirmed. Check these in History before sending again.`
-    );
+    expect(ctx.openSend).not.toHaveBeenCalled();
   });
 
-  test('a result shows its payments too, describing the purchase only and linking to History', async () => {
-    const failed = { ...payState(), operation: { ...payState().operation, phase: 'failed', error: 'The purchase failed.' } };
-    const ctx = await load({ state: failed });
-    window.payments.getRecent.mockResolvedValue({ success: true, payments: [row({ status: 'pending' })] });
-    await ctx.mod.openPublishSetup();
-    await flush();
-    expect(ctx.elements['publish-failed-text'].textContent).toBe('The purchase failed.');
-    // No figure to pay now: listed, with no "before sending again".
-    expect(ctx.elements['publish-setup-sends-text'].textContent).toBe(`The payment you sent for this purchase: ${HASH('1').slice(0, 10)}…1111, waiting for confirmation.`);
-  });
-
-  test("the pay step's Send carries the purchase's tag and nothing that can refuse it; after the purchase stops asking, the pay view offers nothing", async () => {
+  test("the pay step's Send goes to the payable figure's wallet and has Send check it is still the identity's own key before signing", async () => {
     const ctx = await load({ state: payState() });
     await ctx.mod.openPublishSetup();
     ctx.elements['publish-pay-wallet'].dispatch('click');
     await flush();
     const options = ctx.openSend.mock.calls[0][0];
-    expect(options).toMatchObject({ recipient: NODE_WALLET, chainId: 100, tokenKey: '100:native', tokenSymbol: 'xDAI', amount: '0.45', purpose: 'run-a:30' });
+    expect(options).toMatchObject({ recipient: NODE_WALLET, chainId: 100, tokenKey: '100:native', tokenSymbol: 'xDAI', amount: '0.45', ownKey: true });
+    expect(options).not.toHaveProperty('purpose');
     expect(options).not.toHaveProperty('guard');
-    // Main withdraws the figure while that Send is open (the node stopped).
+  });
+
+  test('a request withdrawn while Send is open leaves no QR, description or address when Setup comes back; a QR drawn late for it never lands', async () => {
+    const ctx = await load({ state: payState() });
     await ctx.mod.openPublishSetup();
-    ctx.emitState({ ...payState(), node: { status: 'stopping', registryMode: 'bundled' }, operation: { ...payState().operation, phase: 'quoting', quote: null } });
-    expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
-    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
-    expect(ctx.elements['publish-pay-copy'].disabled).toBe(true);
-    expect(ctx.elements['publish-pay-fund-link'].disabled).toBe(true);
+    await flush();
+    expect(ctx.elements['publish-pay-qr'].src).toBe('data:image/png;base64,QR');
+    expect(ctx.elements['publish-pay-qr'].alt).toMatch(/^Payment request: 0\.45 xDAI to /);
+    // Off to Send; the node stops meanwhile, and main withdraws the figure.
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    const withdrawn = { ...payState(), node: { status: 'stopping', registryMode: 'bundled' }, operation: { ...payState().operation, phase: 'quoting', payable: false, quote: null } };
+    ctx.emitState(withdrawn);
+    expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
+    expect(ctx.elements['publish-pay-qr'].alt).toBe('Payment QR code');
+    window.publishSetup.getState.mockResolvedValue(withdrawn);
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.visible('publish-setup-pay')).toBe(true);
+    expect(ctx.visible('publish-pay-instructions')).toBe(false);
+    expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe('');
+    // A QR still being drawn when the request goes: it never lands.
+    let drawn;
+    ctx.generateThemedQr.mockImplementationOnce(() => new Promise((resolve) => (drawn = resolve)));
+    ctx.emitState(payState());
+    ctx.emitState(withdrawn);
+    drawn('data:image/png;base64,LATE');
+    await flush();
+    expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
   });
 });

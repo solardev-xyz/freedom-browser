@@ -129,12 +129,12 @@ let sendFlight = null;
 // setup returns to its pay step). Kept apart from sendTxState, which
 // resetSendState clears mid-flow.
 let sendCloseCallback = null;
-// What the opener filled in this Send for (`purpose`, a Swarm purchase's
-// tag, #1571): `{ tag, recipient, chainId }`. Recorded with the payment in
-// History while the Send is still that payment (the native coin, on that
-// chain, to that recipient), so the purchase can list it there. Nothing
-// else: History follows the payment like any other.
-let sendPurpose = null;
+// An opener's payment to the user's own Swarm node key (`ownKey`, #1571):
+// `{ recipient, chainId }`. While the Send is still that payment (the
+// native coin, on that chain, to that recipient), it goes out only if the
+// recipient is still the identity's Bee wallet, read right before it signs.
+// Not a veto on anything else: that key is the user's own.
+let sendOwnKey = null;
 
 export function initSend() {
   sendScreen = document.getElementById('sidebar-send');
@@ -202,6 +202,9 @@ export function initSend() {
     // direct hider call.
     if (sendFlight) return;
     sendScreen?.classList.add('hidden');
+    // Another screen has the sidebar: a flow still awaiting (a Safe send's
+    // approval) is no longer this screen's.
+    sendEpoch += 1;
     // Another screen took the sidebar: this Send is over for whoever opened
     // it. Tell them so now, as handed off, rather than leaving the callback
     // armed for some later closeSend() to fire into a screen the user has
@@ -382,10 +385,12 @@ export async function openSend(options = {}) {
   resetSendState();
   applySendOpenOptions(options);
   sendCloseCallback = typeof options.onClose === 'function' ? options.onClose : null;
-  sendPurpose =
-    typeof options.purpose === 'string' && options.purpose && typeof options.recipient === 'string' && Number.isInteger(options.chainId)
-      ? { tag: options.purpose, recipient: options.recipient.toLowerCase(), chainId: options.chainId }
+  sendOwnKey =
+    options.ownKey === true && typeof options.recipient === 'string' && Number.isInteger(options.chainId)
+      ? { recipient: options.recipient.toLowerCase(), chainId: options.chainId }
       : null;
+  // A new screen: Back is its own, whatever an earlier flow left.
+  if (sendBackBtn) sendBackBtn.disabled = false;
 
   walletState.identityView?.classList.add('hidden');
   sendScreen?.classList.remove('hidden');
@@ -426,17 +431,30 @@ export function closeSend({ handedOff = false } = {}) {
   }
   const onClose = sendCloseCallback;
   sendCloseCallback = null;
-  sendPurpose = null;
+  sendOwnKey = null;
   onClose?.({ handedOff });
 }
 
-/** The opener's purpose tag, while this Send is still the payment it filled in. */
-function purposeOfSend() {
-  const purpose = sendPurpose;
-  const token = sendTxState.selectedToken;
-  if (!purpose || !token || (token.address !== null && token.address !== undefined)) return null;
-  if (String(sendTxState.recipient || '').toLowerCase() !== purpose.recipient || sendTxState.chainId !== purpose.chainId) return null;
-  return purpose.tag;
+/** The opener's own-key payment, if the reviewed transfer `form` is still it. */
+function ownKeyOf(form) {
+  const own = sendOwnKey;
+  const native = form.token?.address === null || form.token?.address === undefined;
+  if (!own || !native) return null;
+  return String(form.recipient || '').toLowerCase() === own.recipient && form.chainId === own.chainId ? own : null;
+}
+
+/** Refuses unless `own.recipient` is still the identity's Bee wallet (ownKeyOf). */
+async function checkOwnKey(own) {
+  if (!own) return;
+  let wallet;
+  try {
+    wallet = (await window.identity?.getStatus())?.addresses?.beeWallet ?? null;
+  } catch {
+    wallet = null;
+  }
+  if (typeof wallet !== 'string' || wallet.toLowerCase() !== own.recipient) {
+    throw new Error("This payment no longer goes to your own Swarm node wallet, so nothing was sent.");
+  }
 }
 
 function resetSendState() {
@@ -785,6 +803,9 @@ function applySendOpenOptions(options = {}) {
   if (preferredToken) {
     selectSendAsset(preferredToken);
   }
+  // An amount goes only on the asset named by its key: a symbol match (a
+  // custom token also called xDAI) is no such asset.
+  const amountAsset = options.tokenKey ? preferredToken?.key === options.tokenKey : Boolean(preferredToken);
 
   if (options.recipient && sendRecipientInput) {
     sendRecipientInput.value = options.recipient;
@@ -795,7 +816,7 @@ function applySendOpenOptions(options = {}) {
   // account (none of it here, #1571), none is filled in, and the screen says
   // why, rather than the figure going to another asset.
   if (options.amount && sendAmountInput) {
-    if (!assetNamed || preferredToken) {
+    if (!assetNamed || amountAsset) {
       sendAmountInput.value = options.amount;
       sendTxState.amount = options.amount;
     } else {
@@ -1759,31 +1780,53 @@ async function handleSendConfirm() {
   if (flight) beginSignatureFlight(flight);
   if (sendBackBtn) sendBackBtn.disabled = true;
 
-  try {
-    const token = sendTxState.selectedToken;
+  // The transfer as reviewed and this screen's generation, taken together
+  // now: a Safe send holds no flight lock, so another Send (or another
+  // screen) can take the screen while it awaits, and nothing after an await
+  // may read the form then on screen. A screen taken ends this flow there.
+  const epoch = sendEpoch;
+  const superseded = () => epoch !== sendEpoch;
+  const form = Object.freeze({
+    token: sendTxState.selectedToken,
+    amount: sendTxState.amount,
+    recipient: sendTxState.recipient,
+    recipientName: sendTxState.recipientResolution?.name || null,
+    chainId: sendTxState.chainId,
+    gasLimit: sendTxState.gasLimit,
+    maxFeePerGas: sendTxState.maxFeePerGas,
+    maxPriorityFeePerGas: sendTxState.maxPriorityFeePerGas,
+    gasPrice: sendTxState.gasPrice,
+  });
+  // An opener's payment to the user's own node key, as reviewed.
+  const own = ownKeyOf(form);
 
-    const amountResult = await window.wallet.parseAmount(sendTxState.amount, token.decimals);
+  try {
+    const token = form.token;
+
+    const amountResult = await window.wallet.parseAmount(form.amount, token.decimals);
+    if (superseded()) return;
     if (!amountResult.success) {
       throw new Error(amountResult.error || 'Failed to parse amount');
     }
 
     let txParams = {
-      chainId: sendTxState.chainId,
-      gasLimit: sendTxState.gasLimit,
+      chainId: form.chainId,
+      gasLimit: form.gasLimit,
     };
 
-    if (sendTxState.maxFeePerGas) {
-      txParams.maxFeePerGas = sendTxState.maxFeePerGas;
-      txParams.maxPriorityFeePerGas = sendTxState.maxPriorityFeePerGas;
+    if (form.maxFeePerGas) {
+      txParams.maxFeePerGas = form.maxFeePerGas;
+      txParams.maxPriorityFeePerGas = form.maxPriorityFeePerGas;
     } else {
-      txParams.gasPrice = sendTxState.gasPrice;
+      txParams.gasPrice = form.gasPrice;
     }
 
     if (token.address === null) {
-      txParams.to = sendTxState.recipient;
+      txParams.to = form.recipient;
       txParams.value = amountResult.value;
     } else {
-      const dataResult = await window.wallet.buildErc20Data(sendTxState.recipient, amountResult.value);
+      const dataResult = await window.wallet.buildErc20Data(form.recipient, amountResult.value);
+      if (superseded()) return;
       if (!dataResult.success) {
         throw new Error(dataResult.error || 'Failed to build transfer data');
       }
@@ -1795,11 +1838,9 @@ async function handleSendConfirm() {
     // History captures the *user-visible* counterparty + amount: the real
     // recipient (not the ERC-20 contract address) and the atomic amount
     // (not txParams.value which is 0 for token transfers).
-    // The opener's purpose, recorded with the payment in History.
-    const purpose = purposeOfSend();
     const display = {
       asset: token.address,
-      toAddress: sendTxState.recipient,
+      toAddress: form.recipient,
       amount: amountResult.value,
     };
 
@@ -1808,22 +1849,27 @@ async function handleSendConfirm() {
       // signatures) and hand over to the signing board — collecting the
       // remaining signatures is the user's task, at their pace.
       const safeTx = { to: txParams.to, value: txParams.value, data: txParams.data };
+      const signing = await confirmSigning('safe-send', safe.index, { tx: safeTx, chainId: form.chainId });
+      if (superseded()) return;
+      // A payment to the user's own node key: still that key.
+      await checkOwnKey(own);
+      if (superseded()) return;
       const created = await window.wallet.safeSend(
         safe.index,
         safeTx,
         {
           ...display,
-          ...(purpose ? { swarmPurchase: purpose } : {}),
-          recipientName: sendTxState.recipientResolution?.name || null,
+          recipientName: form.recipientName,
           symbol: token.symbol,
           decimals: token.decimals,
-          formattedAmount: sendTxState.amount,
+          formattedAmount: form.amount,
         },
         // The chain the user actually composed on — main refuses anything
         // the Safe does not live on rather than rebasing the calldata.
-        sendTxState.chainId,
-        await confirmSigning('safe-send', safe.index, { tx: safeTx, chainId: sendTxState.chainId })
+        form.chainId,
+        signing
       );
+      if (superseded()) return;
       if (!created.success) {
         throw new Error(created.error || 'Failed to create the transaction');
       }
@@ -1834,6 +1880,8 @@ async function handleSendConfirm() {
 
     // The user pressed Confirm on the review of exactly these fields.
     const { confirmation, cancellable } = await confirmSigning('wallet-send', null, txParams);
+    // A payment to the user's own node key: still that key, read last.
+    await checkOwnKey(own);
     // Approved: a Ledger's device step comes next, on this screen, with its
     // Cancel. Main says whether this send's account is a Ledger's, as it
     // signs with it, whatever this window last heard of the active account
@@ -1841,11 +1889,7 @@ async function handleSendConfirm() {
     // while the device waits (approvals-document.js `holdForDeviceWait`),
     // so no other prompt covers this screen meanwhile.
     showSendPendingCancel(cancellable === true);
-    const result = await window.wallet.sendTransaction(
-      txParams,
-      purpose ? { ...display, metadata: { swarmPurchase: purpose } } : display,
-      { confirmation }
-    );
+    const result = await window.wallet.sendTransaction(txParams, display, { confirmation });
 
     if (!result.success) {
       throw Object.assign(new Error(result.error || 'Transaction failed'), {
@@ -1864,15 +1908,17 @@ async function handleSendConfirm() {
       new CustomEvent('wallet:tx-success', {
         detail: {
           hash: result.hash,
-          chainId: sendTxState.chainId,
+          chainId: form.chainId,
           asset: token.address,
-          to: sendTxState.recipient,
+          to: form.recipient,
           value: amountResult.value,
         },
       })
     );
     setTimeout(() => refreshBalances(), 3000);
   } catch (err) {
+    // Another screen has it now: its views are not this flow's.
+    if (superseded()) return;
     // The fee is above the threshold at the press: nothing was signed, and
     // the review shows main's verdict for the next press.
     if (sendFeeCheck?.askAgain(err)) {
@@ -1890,7 +1936,8 @@ async function handleSendConfirm() {
     // cannot release a lock a later send holds.
     if (flight && sendFlight === flight) sendFlight = null;
     if (flight) endSignatureFlight(flight);
-    if (sendBackBtn) sendBackBtn.disabled = false;
+    // Back of a screen this flow still owns: a newer one set up its own.
+    if (sendBackBtn && !superseded()) sendBackBtn.disabled = false;
   }
 }
 

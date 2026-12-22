@@ -42,30 +42,32 @@ export function hasPositiveTokenBalance(balances, tokenKey) {
 }
 
 /**
- * The wallet of the Swarm node Freedom runs, from the publish setup state:
- * the node's own read of it, or before one, Freedom's node key, which that
- * node uses. Null for a node Freedom doesn't run (#1571): Freedom sends
- * nothing toward it.
+ * The wallet of the Swarm node Freedom runs, from the publish setup state,
+ * or null. Only while that node runs (not while it stops, is stopped or
+ * starts), and only when the wallet it reports is the vault's own Bee
+ * wallet, which main read (`ownWallet`): a node on a temporary identity,
+ * before the vault's is put in, gets nothing (#1571).
  */
 export function ownNodeWallet(setupState) {
-  // Running (or a missed health check of the same process): not while it
-  // stops, is stopped or starts, as Setup's pay step and the credit asks.
   const node = setupState?.node;
   if (node?.registryMode !== 'bundled' || (node.status !== 'running' && node.status !== 'error')) return null;
-  return setupState.account?.walletAddress || walletState.fullAddresses.swarm || null;
+  const own = typeof setupState.ownWallet === 'string' ? setupState.ownWallet.toLowerCase() : null;
+  const reported = setupState.account?.walletAddress;
+  if (!own || typeof reported !== 'string' || reported.toLowerCase() !== own) return null;
+  return reported;
 }
 
 /**
  * Top up the wallet of the Swarm node Freedom runs with xDAI.
- * - Main wallet has xDAI → open send flow pre-filled to the node wallet
+ * - Main wallet has xDAI → open send flow pre-filled to the node wallet,
+ *   which Send checks is still the identity's own key right before signing
  * - Main wallet empty → open receive screen (QR + address)
- * On a node Freedom doesn't run, nothing opens. `stillOwnNode(recipient)`
- * is asked again right before the Send signs (send.js `guard`).
+ * Otherwise (ownNodeWallet), nothing opens.
  */
-export function topUpXdai(setupState, { stillOwnNode = null } = {}) {
+export function topUpXdai(setupState) {
   const recipient = ownNodeWallet(setupState);
   if (!recipient) {
-    return { error: "Freedom only tops up the Swarm node it runs." };
+    return { error: "Freedom is still setting up this node's wallet." };
   }
 
   const hasMainXdai = hasPositiveTokenBalance(walletState.currentBalances, XDAI_TOKEN_KEY);
@@ -80,7 +82,7 @@ export function topUpXdai(setupState, { stillOwnNode = null } = {}) {
     chainId: GNOSIS_CHAIN_ID,
     tokenKey: XDAI_TOKEN_KEY,
     tokenSymbol: 'xDAI',
-    ...(stillOwnNode ? { guard: () => stillOwnNode(recipient) } : {}),
+    ownKey: true,
   });
   return { action: 'send' };
 }

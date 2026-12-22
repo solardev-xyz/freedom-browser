@@ -208,28 +208,36 @@ describe('the xDAI row', () => {
     expect(openSend).not.toHaveBeenCalled();
   });
 
-  test('on the node Freedom runs, the row opens Send to its wallet, or with none read yet to Freedom\'s node key', async () => {
-    const { elements } = await load(stateOf('bundled'));
+  test("on the node Freedom runs, the row opens Send to its wallet when that is the vault's own key, which Send checks again before signing", async () => {
+    const { elements } = await load({ ...stateOf('bundled'), ownWallet: OTHER });
     const row = elements['swarm-topup-xdai'];
     expect(row.classList.contains('node-balance-clickable')).toBe(true);
     expect(row.title).toBe('Click to top up');
     row.click();
-    expect(openSend).toHaveBeenCalledWith(expect.objectContaining({ recipient: OTHER, tokenSymbol: 'xDAI' }));
-    const noRead = await load(stateOf('bundled', { walletAddress: null, xdai: '0.9', bzz: '0', stale: false, chequebook: null }));
-    noRead.elements['swarm-topup-xdai'].click();
-    expect(openSend).toHaveBeenCalledWith(expect.objectContaining({ recipient: OWN_KEY }));
+    // (The chain id comes from wallet-utils.js, stubbed here.)
+    expect(openSend).toHaveBeenCalledWith(expect.objectContaining({ recipient: OTHER, tokenKey: '100:native', tokenSymbol: 'xDAI', ownKey: true }));
   });
 
-  test('a mode change turns the row off at once, and a Send it opened is refused before it signs', async () => {
-    let now = stateOf('bundled');
-    const { elements, push } = await load(now, { fresh: () => now });
+  test.each([
+    ['a wallet that is not the vault\'s own (a temporary identity)', { ownWallet: OWN_KEY }],
+    ['no vault key read (locked)', { ownWallet: null }],
+    ['no wallet read from the node', { ownWallet: OTHER, account: { walletAddress: null, xdai: '0.9', bzz: '0', stale: false, chequebook: null } }],
+    ['the node stopping', { ownWallet: OTHER, node: { status: 'stopping', registryMode: 'bundled' } }],
+  ])("on the node Freedom runs, with %s, the row reads but opens nothing (Freedom is still setting up this node's wallet)", async (_label, extra) => {
+    const { elements } = await load({ ...stateOf('bundled'), ...extra });
     const row = elements['swarm-topup-xdai'];
-    row.click();
-    const { guard } = openSend.mock.calls[0][0];
-    expect(await guard()).toBeNull();
-    now = stateOf('external');
-    push(now);
     expect(row.classList.contains('node-balance-clickable')).toBe(false);
-    expect(await guard()).toMatch(/Freedom doesn't run this Swarm node any more/);
+    row.click();
+    await flush();
+    expect(openSend).not.toHaveBeenCalled();
+    expect(openReceive).not.toHaveBeenCalled();
+  });
+
+  test('a change to a temporary identity turns the row off at once', async () => {
+    const { elements, push } = await load({ ...stateOf('bundled'), ownWallet: OTHER });
+    const row = elements['swarm-topup-xdai'];
+    expect(row.classList.contains('node-balance-clickable')).toBe(true);
+    push({ ...stateOf('bundled'), ownWallet: OTHER, account: { walletAddress: OWN_KEY, xdai: '0', bzz: '0', stale: false, chequebook: null } });
+    expect(row.classList.contains('node-balance-clickable')).toBe(false);
   });
 });
