@@ -22,8 +22,9 @@ It covers Linux and Windows. macOS stays a manual check on a Mac
   app. SSH is for setup, logs and file permissions.
 - **The published artifact only**, downloaded from the GitHub Release. Never a
   local build.
-- **Spend and publish nothing.** Use throwaway wallets with no funds. Open
-  purchase, payment, Radicle write and publish prompts, then reject them.
+- **Spend only what a required funded test needs** (§ Funded tests). In every
+  other test, use throwaway wallets with no funds: open purchase, payment,
+  Radicle write and publish prompts, then reject them.
 - **Never touch the golden images** or the `freedom-e2e-*` VMs. Work on overlays
   under your own names.
 - **Suggest issues, don't file them** until the user has picked which ones.
@@ -34,8 +35,9 @@ It covers Linux and Windows. macOS stays a manual check on a Mac
 
 1. Read the candidate's changelog at its tag
    (`git show v<version>-rc.N:CHANGELOG.md`) and list every entry. Mark each one
-   as testable by clicking, or say why not: needs money, a device, an account or
-   macOS, or can't be seen from outside.
+   as testable by clicking, or say why not: needs a device, an account or macOS,
+   or can't be seen from outside. Mark the entries that need funds: they make the
+   funded tests required.
 2. Check the result of the real-conditions E2E run for the tag. A failure there
    is the first thing to reproduce by hand.
 3. Download the `.deb`, the AppImage and the Windows installer. Check their
@@ -100,6 +102,34 @@ Work in this order, on both systems:
    to the candidate.
 
 An entry tested on one system isn't tested on the other. Record which.
+
+### Funded tests
+
+**Required when the changelog touches a feature that moves money or needs
+storage that was paid for:**
+
+- buying or extending Swarm storage, Keep Longer, credit top-ups, site-funded
+  storage
+- publishing, feeds and anything else that writes with a storage batch
+- sending from the wallet, dApp transactions, Safe transactions, swaps
+- x402 payments
+- `.eth` registration and renewal
+
+Opening the prompt and rejecting it doesn't cover these entries. Without funds,
+list them as "not tested" at the top of the report, not as passed.
+
+1. Work out what the tests cost from the prices the app shows. Ask the user for
+   that amount early, naming the network, the token and the address.
+2. Keep the money in one dedicated test wallet, outside the VMs. Send each
+   throwaway app wallet only what its next test needs. Never import the test
+   wallet's key into a VM, print it or commit it.
+3. Before confirming in the app, note the quoted price and the balance. Compare
+   both with what the chain shows afterwards.
+4. Test the refusals too: too little balance, a rejected prompt, a connection
+   lost during the purchase.
+5. Publish only harmless test content. It is public and can't be recalled.
+6. Send what is left back to the test wallet before deleting a VM. List the
+   transactions and the total spent in the report.
 
 ## 4. Confirm each finding
 
