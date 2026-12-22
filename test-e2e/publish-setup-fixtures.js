@@ -84,14 +84,15 @@ async function startFakeAnt(electronApp) {
 // The real service. `txCount` is the node wallet's transaction count on
 // Gnosis Chain, which only the fallback (no `walletScan`) reads.
 async function wireRealService(electronApp, { txCount = 7 } = {}) {
-  await electronApp.evaluate(({ ipcMain, BrowserWindow }, count) => {
+  await electronApp.evaluate(({ ipcMain, BrowserWindow }, { count, wallet }) => {
     const load = process.mainModule.require;
     const { createPublishSetupService } = load('./src/main/swarm/publish-setup-service');
     const setup = createPublishSetupService({
       getNodeStatus: () => ({ status: 'running', error: null }),
       getRegistryMode: () => 'bundled',
       restartNode: async () => {},
-      getTransactionStatus: async () => ({ status: 'pending' }),
+      // The fake node runs on the identity's own Bee wallet (#1571).
+      readOwnNodeWallet: async () => wallet,
       getWalletTxCount: async () => count,
       // advanceClock() moves this, for the stalled-scan bound.
       now: () => Date.now() + (globalThis.__clockOffset || 0),
@@ -124,7 +125,7 @@ async function wireRealService(electronApp, { txCount = 7 } = {}) {
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send('ant:statusUpdate', { status: 'running' });
     }
-  }, txCount);
+  }, { count: txCount, wallet: WALLET });
 }
 
 module.exports = { WALLET, startFakeAnt, wireRealService };
