@@ -26,6 +26,33 @@ async function openConversation(electronApp, window) {
   await expect(window.locator('#agent-sidebar')).toHaveAttribute('data-presentation', 'column');
 }
 
+test('response-limit recovery shows a clear continuation control in both themes', async ({ electronApp, window }, testInfo) => {
+  await openConversation(electronApp, window);
+  await electronApp.evaluate(({ BrowserWindow }, root) => {
+    const require = process.getBuiltinModule('module').createRequire(`${root}/package.json`);
+    const { buildAgentOutcome } = require(root + '/src/main/agent/agent-progress');
+    const win = BrowserWindow.getAllWindows().find(win => !win.isDestroyed());
+    const emit = event => win.webContents.send('agent:event', { runId: 'response-limit', conversationId: 'response-limit', ...event });
+    emit({ type: 'run_started', userText: 'Build a small website' });
+    emit({ type: 'assistant_text_delta', text: 'The first page is ready. Next I will finish the remaining sections.' });
+    const error = { code: 'MODEL_OUTPUT_LIMIT', message: 'The model reached its output limit' };
+    emit({ type: 'run_finished', status: 'failed', durationMs: 2000, actionCount: 0, error,
+      outcome: buildAgentOutcome([], 'failed', error) });
+  }, root);
+  const outcome = window.locator('.agent-turn-outcome').last();
+  await expect(outcome).toContainText('Your conversation is kept');
+  await expect(outcome).toContainText('do not need to restart');
+  await expect(outcome.getByRole('button', { name: 'Continue', exact: true })).toBeVisible();
+  await expect(outcome.getByRole('button', { name: 'Retry', exact: true })).toBeHidden();
+  await expect(window.locator('.agent-output').last()).toContainText('The first page is ready');
+  for (const theme of ['dark', 'light']) {
+    await window.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    await window.locator('.agent-sidebar-inner').screenshot({
+      animations: 'disabled', scale: 'css', path: testInfo.outputPath(`response-limit-${theme}.png`),
+    });
+  }
+});
+
 async function resize(electronApp, width, height = 800) {
   await electronApp.evaluate(({ BrowserWindow }, size) => {
     const win = BrowserWindow.getAllWindows().find(win => !win.isDestroyed());
