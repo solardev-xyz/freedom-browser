@@ -58,8 +58,13 @@ function setupRequestFor(input) {
 /**
  * What the Agent may know of an operation: no window, no panel internals.
  * `node` is the setup state's node: where to send xDAI is said only while
- * Freedom runs it (#1571).
+ * Freedom's own node runs (#1571), as Setup's pay step says it: not while
+ * it stops, is stopped or starts, and never for another node.
  */
+function ownNodeUp(node) {
+  return node?.registryMode === 'bundled' && (node.status === 'running' || node.status === 'error');
+}
+
 function summary(op, node = null) {
   if (!op) return { state: 'none' };
   const base = { operationId: op.id, kind: op.kind, phase: op.phase };
@@ -70,7 +75,7 @@ function summary(op, node = null) {
   if (op.phase === 'awaiting-funds') {
     // The approved quote's own payer and shortfall, not the sidebar's
     // separate balance read, which may be missing or another node's.
-    const quote = node?.registryMode === 'bundled' ? op.quote : null;
+    const quote = ownNodeUp(node) ? op.quote : null;
     const payable = quote && quote.sufficientFunds === false && /^[1-9]\d*$/.test(String(quote.xdaiToSendWei ?? ''));
     return {
       ...base,

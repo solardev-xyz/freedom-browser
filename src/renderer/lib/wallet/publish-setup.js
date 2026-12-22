@@ -31,7 +31,7 @@ import {
   describePlan,
   describeSize,
 } from './swarm-readiness.js';
-import { createTab } from '../tabs.js';
+import { createTab, openOrFocusInternalPage } from '../tabs.js';
 import { isVisible as isSidebarVisible } from '../sidebar.js';
 
 // DOM references
@@ -41,6 +41,9 @@ let backBtn;
 let originNote;
 let originText;
 let errorNote;
+let sendsNote;
+let sendsText;
+let historyBtn;
 let nodeView;
 let nodeText;
 let nodeActionBtn;
@@ -131,7 +134,6 @@ let requestReason = null;
 let dismissedOpId = null;
 // The payment the Send screen we opened for the pay step was prefilled with
 // ({ to, wei }), while that screen is up.
-let walletPayment = null;
 let renderedQrUri = null;
 
 export function initPublishSetup() {
@@ -141,6 +143,10 @@ export function initPublishSetup() {
   originNote = document.getElementById('publish-setup-origin');
   originText = document.getElementById('publish-setup-origin-text');
   errorNote = document.getElementById('publish-setup-error');
+  sendsNote = document.getElementById('publish-setup-sends');
+  sendsText = document.getElementById('publish-setup-sends-text');
+  historyBtn = document.getElementById('publish-setup-history');
+  historyBtn?.addEventListener('click', () => openOrFocusInternalPage('payments'));
   nodeView = document.getElementById('publish-setup-node');
   nodeText = document.getElementById('publish-setup-node-text');
   nodeActionBtn = document.getElementById('publish-setup-node-action');
@@ -268,20 +274,86 @@ export function initPublishSetup() {
 
   window.publishSetup?.onState((state) => {
     setupState = state;
-    if (isOpen) render();
-  });
-
-  // The pay step's own Send: follow the transaction to its receipt, since a
-  // mined but reverted payment sends nothing. Only a transaction that still
-  // pays the node is tracked: the user can edit the prefilled Send.
-  window.addEventListener('wallet:tx-success', (event) => {
-    const hash = event.detail?.hash;
-    if (hash && isNodePayment(event.detail, walletPayment)) {
-      // For the purchase it was sent for, even if that one ended while the
-      // wallet signed: main follows it there, never on another (#1571).
-      void window.publishSetup?.trackFundingTx(hash, { opId: walletPayment.opId });
+    if (isOpen) {
+      render();
+      void refreshSends();
     }
   });
+
+  // A payment's row changed in History (a send, its receipt, a phone's
+  // check, a Send again, a Safe's execution): the purchase's list follows.
+  window.addEventListener('payments:tx-recorded', () => {
+    if (isOpen) void refreshSends();
+  });
+}
+
+// ============================================
+// The purchase's payments, from History
+// ============================================
+
+// The Sends the pay step filled in carry the purchase's tag into History
+// (send.js `purpose`), which follows each like any other payment: a phone's
+// check, a Send again, a Safe's execution. Setup follows none itself; it
+// lists what History says of them (#1571).
+let sends = { tag: null, list: [] };
+let sendsRead = 0;
+
+const SEND_STATUS_TEXT = {
+  pending: 'waiting for confirmation',
+  unverified: 'waiting for confirmation',
+  confirmed: 'confirmed',
+  settled: 'confirmed',
+  failed: 'failed on Gnosis Chain, so it sent nothing',
+  dropped: 'never sent: another transaction took its place',
+  'wrong-transaction': 'not this payment: your phone sent another transaction',
+};
+// Not settled either way: another payment could pay twice.
+const UNSETTLED_SENDS = new Set(['pending', 'unverified', 'unknown', 'unconfirmed', 'taken', 'no-receipt']);
+
+/** Read the purchase on screen's payments from History. */
+async function refreshSends() {
+  const tag = visibleOperation(setupState)?.tag ?? null;
+  const read = ++sendsRead;
+  if (!tag) {
+    sends = { tag: null, list: [] };
+    renderSends();
+    return;
+  }
+  let answer;
+  try {
+    answer = await window.payments?.getRecent({ chainId: GNOSIS_CHAIN_ID, limit: 200 });
+  } catch {
+    answer = null;
+  }
+  if (read !== sendsRead) return;
+  const rows = answer?.success && Array.isArray(answer.payments) ? answer.payments : [];
+  sends = {
+    tag,
+    list: rows
+      .filter((row) => row?.metadata?.swarmPurchase === tag && typeof row.txHash === 'string')
+      .map((row) => ({ hash: row.txHash, status: row.status }))
+      .reverse(),
+  };
+  renderSends();
+}
+
+/** What History says of the purchase on screen's payments, or ''. */
+export function describeSends(list, { short = false } = {}) {
+  if (!list.length) return '';
+  const each = list.map((send) => `${send.hash.slice(0, 10)}…${send.hash.slice(-4)}, ${SEND_STATUS_TEXT[send.status] || "couldn't be confirmed"}`);
+  const head = list.length === 1 ? 'The payment you sent for this purchase' : 'Payments you sent for this purchase';
+  const warn = short && list.some((send) => UNSETTLED_SENDS.has(send.status)) ? ' Check these in History before sending again.' : '';
+  return `${head}: ${each.join('; ')}.${warn}`;
+}
+
+function renderSends() {
+  const op = visibleOperation(setupState);
+  const list = op?.tag && sends.tag === op.tag ? sends.list : [];
+  // Asking for xDAI again: what was sent already, and to check it first.
+  const short = Boolean(payableQuote(op));
+  const text = describeSends(list, { short });
+  if (sendsText) sendsText.textContent = text;
+  show(sendsNote, Boolean(text) && isOpen);
 }
 
 /**
@@ -322,7 +394,10 @@ export async function openPublishSetup({
   } catch (err) {
     console.error('[PublishSetup] Failed to read setup state:', err);
   }
-  if (isOpen) render();
+  if (isOpen) {
+    render();
+    await refreshSends();
+  }
 }
 
 /**
@@ -459,6 +534,7 @@ function render() {
   if ((view === 'done' || view === 'failed') && op?.id != null) shownFinishedOpId = op.id;
 
   show(originNote, Boolean(requestOrigin) && view !== 'done');
+  renderSends();
   show(errorNote, Boolean(startError));
   if (errorNote) errorNote.textContent = startError || '';
   if (originText && requestOrigin) {
@@ -821,11 +897,7 @@ function renderPay(state, op) {
 }
 
 function describePayStatus(op) {
-  const tx = op.fundingTx;
-  if (tx?.status === 'failed') return op.notice || 'Your payment failed on Gnosis Chain.';
   if (op.notice) return op.notice;
-  if (tx?.status === 'pending') return 'Payment sent. Waiting for Gnosis Chain to confirm it…';
-  if (tx?.status === 'confirmed') return 'Payment confirmed. Waiting for your node to see it…';
   if (!payableQuote(op)) return 'Getting a price from your Swarm node…';
   return 'Waiting for payment… Your node starts as soon as it arrives.';
 }
@@ -913,8 +985,6 @@ async function payFromWallet() {
   show(payWalletError, false);
 
   closePublishSetup();
-  const opId = setupState.operation.id;
-  walletPayment = { opId, to: quote.walletAddress, wei: quote.send.wei };
   const result = await openSend({
     recipient: quote.walletAddress,
     chainId: GNOSIS_CHAIN_ID,
@@ -922,12 +992,10 @@ async function payFromWallet() {
     tokenSymbol: 'xDAI',
     amount: quote.send.display,
     onClose: returnFromSend,
-    // Before it signs: still this purchase's payment, to the node Freedom
-    // runs (#1571).
-    guard: () => stillPayable(opId, quote.walletAddress),
+    // Recorded with the payment in History, so this purchase lists it.
+    purpose: setupState.operation.tag,
   });
   if (!result?.opened) {
-    walletPayment = null;
     // A Safe with a transaction already waiting opens its signing board
     // instead; that board explains itself and keeps the sidebar.
     if (!isWalletHomeShown()) return;
@@ -939,26 +1007,7 @@ async function payFromWallet() {
   }
 }
 
-/**
- * Null while operation `opId` still asks for xDAI to `wallet` from the node
- * Freedom runs, as main says now; else why the Send must not go out. Main
- * ends or withholds a purchase whose node Freedom no longer runs, so its
- * figure is no longer one to pay.
- */
-async function stillPayable(opId, wallet) {
-  const state = await window.publishSetup?.getState();
-  const op = state?.operation;
-  const quote = op?.id === opId ? payableQuote(op, state) : null;
-  if (quote && String(quote.walletAddress).toLowerCase() === String(wallet).toLowerCase()) {
-    return null;
-  }
-  return managedOutside(state)
-    ? "Freedom doesn't run this Swarm node any more, so this payment is no longer needed. Nothing was sent."
-    : 'This purchase no longer asks for this payment, so nothing was sent. Go back to Publishing Setup to see what it needs now.';
-}
-
 function returnFromSend({ handedOff = false } = {}) {
-  walletPayment = null;
   // A Safe send hands the sidebar to its signing board: stay away.
   if (handedOff) return;
   // A sidebar close also closes Send; only come back while the user is here
@@ -976,26 +1025,9 @@ function isWalletHomeShown() {
   return !walletState.identityView?.classList.contains('hidden');
 }
 
-/**
- * Whether a sent transaction (the `wallet:tx-success` detail) is the pay
- * step's payment: native xDAI on Gnosis to the node wallet, at least the
- * prefilled amount.
- */
-export function isNodePayment(detail, expected) {
-  if (!detail || !expected?.to || !expected.wei) return false;
-  if (Number(detail.chainId) !== GNOSIS_CHAIN_ID || detail.asset != null) return false;
-  if (typeof detail.to !== 'string' || detail.to.toLowerCase() !== expected.to.toLowerCase()) {
-    return false;
-  }
-  try {
-    return BigInt(detail.value) >= BigInt(expected.wei);
-  } catch {
-    return false;
-  }
-}
-
 async function copyPaymentAddress() {
-  const address = setupState?.operation?.quote?.walletAddress;
+  // Only a figure that is still to pay (payableQuote).
+  const address = payableQuote(setupState?.operation)?.walletAddress;
   if (!address) return;
   try {
     await window.electronAPI?.copyText?.(address);

@@ -873,6 +873,13 @@ describe('the execution: safe.execute (PR 4b)', () => {
     dropped.mockRestore();
   });
 
+  test("a Swarm purchase's tag in the Safe send's display goes into its execution's History record (#1571); nothing else of the display does", async () => {
+    await setup({ 'safe.pending': { states: [{ ...READY, display: { ...DISPLAY, swarmPurchase: 'run-a:30' } }] } });
+    mockChain.broadcastRawTransaction.mockImplementation(async (_chainId, raw) => ({ result: Transaction.from(raw).hash, source: 'direct' }));
+    await execute();
+    expect(mockRecorded.at(-1).context.metadata).toEqual({ safeAddress: SAFE, safeTxHash: SAFE_TX_HASH, executor: EXECUTOR.address, swarmPurchase: 'run-a:30' });
+  });
+
   // The board's execution (approvals/safe-boards.js `confirmExecutorFee`):
   // a fee ask confirmed in the board's window's panel (`panel`, approving
   // unless a test gives its own; window 1 unless a test names another), then

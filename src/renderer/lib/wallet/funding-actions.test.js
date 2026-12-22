@@ -85,6 +85,10 @@ describe('funding-actions', () => {
   test('a node Freedom does not run is never topped up: no Send or Receive, its own wallet read or not (#1571)', async () => {
     const walletState = createWalletState({ currentBalances: { [XDAI_TOKEN_KEY]: { formatted: '0.25' } } });
     const { mod, openSend, openReceive } = await loadFundingActions(walletState);
+    // Freedom's own node stopping, stopped or starting: not either (round 14).
+    for (const status of ['stopping', 'stopped', 'starting']) {
+      expect(mod.ownNodeWallet({ node: { status, registryMode: 'bundled' }, account: { walletAddress: NODE_WALLET } })).toBeNull();
+    }
     for (const registryMode of ['external', 'reused', 'disabled', 'none', undefined]) {
       for (const account of [{ walletAddress: NODE_WALLET }, null]) {
         const state = { node: { status: 'running', registryMode }, account };

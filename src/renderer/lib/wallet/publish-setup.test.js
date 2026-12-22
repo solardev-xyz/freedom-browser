@@ -4,7 +4,6 @@
  */
 
 const NODE_WALLET = '0x2222222222222222222222222222222222222222';
-const OTHER = '0x3333333333333333333333333333333333333333';
 
 class FakeClassList {
   constructor(classes = []) {
@@ -73,6 +72,7 @@ function payState() {
     plans: [],
     operation: {
       id: 30,
+      tag: 'run-a:30',
       phase: 'awaiting-funds',
       request: { kind: 'buy', planId: 'starter' },
       quote: {
@@ -97,12 +97,13 @@ async function load({ state, openSendResult = { opened: true } }) {
   const windowListeners = {};
   global.window = {
     addEventListener: (type, fn) => (windowListeners[type] ||= []).push(fn),
+    // The wallet's History (payments:get-recent): none unless a test says.
+    payments: { getRecent: jest.fn().mockResolvedValue({ success: true, payments: [] }) },
     publishSetup: {
       onState: jest.fn(),
       watch: jest.fn().mockResolvedValue(),
       getState: jest.fn().mockResolvedValue(state),
       getPlans: jest.fn().mockResolvedValue({ plans: [] }),
-      trackFundingTx: jest.fn().mockResolvedValue(),
       arm: jest.fn(),
       cancel: jest.fn(),
       dismiss: jest.fn(),
@@ -124,7 +125,8 @@ async function load({ state, openSendResult = { opened: true } }) {
     GNOSIS_CHAIN_ID: 100,
     XDAI_TOKEN_KEY: '100:native',
   }));
-  jest.doMock('../tabs.js', () => ({ createTab: jest.fn() }));
+  const openOrFocusInternalPage = jest.fn();
+  jest.doMock('../tabs.js', () => ({ createTab: jest.fn(), openOrFocusInternalPage }));
   jest.doMock('../sidebar.js', () => ({ isVisible: () => true }));
 
   const mod = await import('./publish-setup.js');
@@ -133,7 +135,7 @@ async function load({ state, openSendResult = { opened: true } }) {
   const emit = (type, detail) => (windowListeners[type] || []).forEach((fn) => fn({ detail }));
   // Main pushes a new state, as its onState subscription delivers it.
   const emitState = (next) => window.publishSetup.onState.mock.calls[0][0](next);
-  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, visible, emit, emitState };
+  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, openOrFocusInternalPage, visible, emit, emitState };
 }
 
 afterEach(() => {
@@ -538,45 +540,6 @@ describe('paying from the Freedom wallet', () => {
     return ctx;
   }
 
-  test('tracks only a transaction that pays the node', async () => {
-    const { emit } = await openPay();
-    const paid = { chainId: 100, asset: null, to: NODE_WALLET, value: '450000000000000000' };
-
-    emit('wallet:tx-success', { ...paid, hash: '0x01', to: OTHER });
-    emit('wallet:tx-success', { ...paid, hash: '0x02', value: '100' });
-    emit('wallet:tx-success', { ...paid, hash: '0x03', chainId: 1 });
-    emit('wallet:tx-success', { ...paid, hash: '0x04', asset: '0xtoken' });
-    expect(window.publishSetup.trackFundingTx).not.toHaveBeenCalled();
-
-    emit('wallet:tx-success', {
-      ...paid,
-      hash: '0x05',
-      to: NODE_WALLET.toUpperCase().replace('0X', '0x'),
-    });
-    expect(window.publishSetup.trackFundingTx).toHaveBeenCalledWith('0x05', { opId: 30 });
-  });
-
-  test('round 13, finding 1: a payment the wallet returns after the purchase ended is still sent with that purchase, never another', async () => {
-    const { emit, emitState } = await openPay();
-    // Main ends the purchase while the wallet signs, then shows another.
-    emitState({ ...payState(), operation: { ...payState().operation, phase: 'failed', error: 'ended' } });
-    emitState({ ...payState(), operation: { ...payState().operation, id: 31 } });
-    emit('wallet:tx-success', { chainId: 100, asset: null, to: NODE_WALLET, value: '450000000000000000', hash: '0x06' });
-    expect(window.publishSetup.trackFundingTx).toHaveBeenCalledWith('0x06', { opId: 30 });
-  });
-
-  test('a transaction outside the pay step is not tracked', async () => {
-    const { emit } = await load({ state: payState() });
-    emit('wallet:tx-success', {
-      hash: '0x01',
-      chainId: 100,
-      asset: null,
-      to: NODE_WALLET,
-      value: '450000000000000000',
-    });
-    expect(window.publishSetup.trackFundingTx).not.toHaveBeenCalled();
-  });
-
   test('comes back after Send closes', async () => {
     const { openSend, visible } = await openPay();
     expect(visible('sidebar-publish-setup')).toBe(false);
@@ -973,28 +936,86 @@ test('on a Swarm node Freedom does not run, Setup says where to buy storage, and
   expect(own.visible('publish-setup-view-storage')).toBe(false);
 });
 
-// Codex round 12, finding 2: a Send opened from the pay step goes out only
-// while main still asks for that payment from the node Freedom runs.
-describe('the pay step\'s Send, before it signs', () => {
-  const bundledPay = () => ({ ...payState(), node: { status: 'running', registryMode: 'bundled' }, operation: { ...payState().operation, id: 31 } });
+// Codex round 14 on #1571: the pay step's Send is an ordinary wallet send,
+// tagged with its purchase; History follows it, and Setup lists what History
+// says of the purchase's payments.
+describe("the purchase's payments, from History", () => {
+  const HASH = (digit) => `0x${digit.repeat(64)}`;
+  const row = (overrides) => ({ id: 1, kind: 'wallet-send', chainId: 100, txHash: HASH('1'), status: 'pending', metadata: { swarmPurchase: 'run-a:30' }, ...overrides });
 
-  test.each([
-    ['still asked for', (s) => s, null],
-    ['on a node Freedom no longer runs', (s) => ({ ...s, canBuy: false, node: { status: 'running', registryMode: 'external' }, operation: { ...s.operation, phase: 'failed', error: 'x' } }), /no longer needed/],
-    ['on a node Freedom does not run, even with its figure still up', (s) => ({ ...s, node: { status: 'running', registryMode: 'reused' } }), /no longer needed/],
-    ['while the next node is undecided', (s) => ({ ...s, node: { status: 'starting', registryMode: 'none' }, operation: { ...s.operation, phase: 'quoting', quote: null } }), /no longer asks for this payment/],
-    ['once another purchase is on screen', (s) => ({ ...s, operation: { ...s.operation, id: 32 } }), /no longer asks for this payment/],
-    ['once the price names another wallet', (s) => ({ ...s, operation: { ...s.operation, quote: { ...s.operation.quote, walletAddress: OTHER } } }), /no longer asks for this payment/],
-  ])('%s', async (_label, change, refusal) => {
-    const ctx = await load({ state: bundledPay() });
+  test('every payment History tagged for the purchase shows with its status: a phone mismatch, a Send again, two hashes and a Safe execution; others are left out', async () => {
+    const ctx = await load({ state: payState() });
+    window.payments.getRecent.mockResolvedValue({
+      success: true,
+      payments: [
+        // Newest first, as History lists them.
+        row({ id: 5, kind: 'safe-send', txHash: HASH('5'), status: 'confirmed', metadata: { safeAddress: '0x' + '9'.repeat(40), swarmPurchase: 'run-a:30' } }),
+        row({ id: 4, txHash: HASH('4'), status: 'failed' }),
+        // A Send again: the intent's row, at its new hash.
+        row({ id: 3, txHash: HASH('3'), status: 'pending', metadata: { swarmPurchase: 'run-a:30', intentId: 'i-1', outcome: 'sent' } }),
+        // A phone's payment its check found was another transaction.
+        row({ id: 2, txHash: HASH('2'), status: 'wrong-transaction', metadata: { swarmPurchase: 'run-a:30', phoneCheck: { state: 'different' } } }),
+        // Another purchase's, and an untagged send to the same wallet.
+        row({ id: 1, txHash: HASH('6'), metadata: { swarmPurchase: 'run-a:29' } }),
+        row({ id: 0, txHash: HASH('7'), metadata: {} }),
+      ],
+    });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(window.payments.getRecent).toHaveBeenCalledWith({ chainId: 100, limit: 200 });
+    expect(ctx.visible('publish-setup-sends')).toBe(true);
+    const text = ctx.elements['publish-setup-sends-text'].textContent;
+    expect(text).toBe(
+      `Payments you sent for this purchase: ${HASH('2').slice(0, 10)}…2222, not this payment: your phone sent another transaction; ` +
+        `${HASH('3').slice(0, 10)}…3333, waiting for confirmation; ${HASH('4').slice(0, 10)}…4444, failed on Gnosis Chain, so it sent nothing; ` +
+        `${HASH('5').slice(0, 10)}…5555, confirmed. Check these in History before sending again.`
+    );
+    // The pay instructions stay beside them.
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI');
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(false);
+    ctx.elements['publish-setup-history'].dispatch('click');
+    expect(ctx.openOrFocusInternalPage).toHaveBeenCalledWith('payments');
+  });
+
+  test('settled payments alone ask nothing to check; a payment that could not be confirmed does; a History change is read again', async () => {
+    const ctx = await load({ state: payState() });
+    window.payments.getRecent.mockResolvedValue({ success: true, payments: [row({ status: 'confirmed' })] });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.elements['publish-setup-sends-text'].textContent).toBe(`The payment you sent for this purchase: ${HASH('1').slice(0, 10)}…1111, confirmed.`);
+    window.payments.getRecent.mockResolvedValue({ success: true, payments: [row({ status: 'unknown' })] });
+    ctx.emit('payments:tx-recorded', {});
+    await flush();
+    expect(ctx.elements['publish-setup-sends-text'].textContent).toBe(
+      `The payment you sent for this purchase: ${HASH('1').slice(0, 10)}…1111, couldn't be confirmed. Check these in History before sending again.`
+    );
+  });
+
+  test('a result shows its payments too, describing the purchase only and linking to History', async () => {
+    const failed = { ...payState(), operation: { ...payState().operation, phase: 'failed', error: 'The purchase failed.' } };
+    const ctx = await load({ state: failed });
+    window.payments.getRecent.mockResolvedValue({ success: true, payments: [row({ status: 'pending' })] });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.elements['publish-failed-text'].textContent).toBe('The purchase failed.');
+    // No figure to pay now: listed, with no "before sending again".
+    expect(ctx.elements['publish-setup-sends-text'].textContent).toBe(`The payment you sent for this purchase: ${HASH('1').slice(0, 10)}…1111, waiting for confirmation.`);
+  });
+
+  test("the pay step's Send carries the purchase's tag and nothing that can refuse it; after the purchase stops asking, the pay view offers nothing", async () => {
+    const ctx = await load({ state: payState() });
     await ctx.mod.openPublishSetup();
     ctx.elements['publish-pay-wallet'].dispatch('click');
     await flush();
-    const { guard, recipient } = ctx.openSend.mock.calls[0][0];
-    expect(recipient).toBe(NODE_WALLET);
-    window.publishSetup.getState.mockResolvedValue(change(bundledPay()));
-    const answer = await guard();
-    if (refusal) expect(answer).toMatch(refusal);
-    else expect(answer).toBeNull();
+    const options = ctx.openSend.mock.calls[0][0];
+    expect(options).toMatchObject({ recipient: NODE_WALLET, chainId: 100, tokenKey: '100:native', tokenSymbol: 'xDAI', amount: '0.45', purpose: 'run-a:30' });
+    expect(options).not.toHaveProperty('guard');
+    // Main withdraws the figure while that Send is open (the node stopped).
+    await ctx.mod.openPublishSetup();
+    ctx.emitState({ ...payState(), node: { status: 'stopping', registryMode: 'bundled' }, operation: { ...payState().operation, phase: 'quoting', quote: null } });
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-copy'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-fund-link'].disabled).toBe(true);
   });
 });

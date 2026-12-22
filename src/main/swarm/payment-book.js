@@ -65,17 +65,22 @@ const amountOf = (value) => (value === null || value === undefined ? null : AMOU
 // The bridge's number for an admission. A record kept by an earlier build
 // with another marker loads with none, and is settled the same way.
 const admissionOf = (value) => (Number.isSafeInteger(value) && value > 0 ? value : null);
-// A record an earlier build kept before the write left (`admission:
-// 'dispatch'`), or with only a ceiling for its amount (`upTo`): what it
-// names is a quote or a cap, never what was sent, so its amount is unknown.
-// So is a hashless record with no bridge admission: a build in between
-// saved those markers away (`admission: null`, no flag), and an earlier one
-// kept a chosen amount before anything was sent. Only a bridge admission's
-// amount is the transfer's own; a legacy record with its hash keeps its
-// amount.
-const hashedEntry = (entry) => [entry.hash, entry.transferHash, entry.swapHash].some((value) => typeof value === 'string' && HASH.test(value));
-const quotedOnly = (entry) =>
-  entry.admission === 'dispatch' || entry.upTo === true || (admissionOf(entry.admission) === null && !hashedEntry(entry));
+// What a kept record's amount can be trusted for. Only some records name
+// what was sent: a bridge admission (a numeric `admission`), a list written
+// before #1571 (no `admission` field, its transaction named `transferHash`
+// or `swapHash`), and one this build saved with `amountKnown` (from either).
+// Anything else lost its provenance: an earlier build kept a record before
+// the write left (`admission: 'dispatch'`) or with only a ceiling (`upTo`),
+// and a build in between saved those markers away (`admission: null`, no
+// flag, a hash it may have taken from an error, and the quote or cap). Its
+// amounts are unknown; its hash, owner, time, blocking and lookup schedule
+// stay.
+const legacyHashed = (entry) =>
+  !Object.hasOwn(entry, 'admission') &&
+  [entry.transferHash, entry.swapHash].some((value) => typeof value === 'string' && HASH.test(value));
+const amountTrusted = (entry) =>
+  entry.upTo !== true && (admissionOf(entry.admission) !== null || entry.amountKnown === true || legacyHashed(entry));
+const quotedOnly = (entry) => !amountTrusted(entry);
 
 /**
  * @param {object} options
@@ -109,6 +114,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       chequebook: typeof entry.chequebook === 'string' && ADDRESS.test(entry.chequebook) ? entry.chequebook.toLowerCase() : null,
       amountPlur: quotedOnly(entry) ? null : amountOf(entry.amountPlur),
       amountWei: quotedOnly(entry) ? null : amountOf(entry.amountWei),
+      amountKnown: amountTrusted(entry),
       at: entry.at,
       hash: hash ?? (legacyHash ? legacyHash.toLowerCase() : null),
       state: STATES.has(entry.state) ? entry.state : entry.landed === true ? 'landed' : 'open',
@@ -152,6 +158,8 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       chequebook: record.chequebook,
       amountPlur: record.amountPlur,
       amountWei: record.amountWei,
+      // Its amounts are what was sent (amountTrusted), for the next load.
+      amountKnown: record.admission !== null || record.amountKnown === true,
       at: record.at,
       hash: record.hash,
       state: record.state,

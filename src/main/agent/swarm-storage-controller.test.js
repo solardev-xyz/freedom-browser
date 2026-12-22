@@ -77,8 +77,15 @@ describe('swarm_storage', () => {
 
   test('where to send xDAI is said only while Freedom runs the node: never for one it does not, in the answer or a status read (#1571)', async () => {
     const quote = { walletAddress: '0x' + '2'.repeat(40), sufficientFunds: false, xdaiToSendWei: '100000000000000000', send: { display: '0.1', wei: '100000000000000000' } };
-    for (const registryMode of ['external', 'reused', 'none']) {
-      const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', quote }], node: { status: 'running', registryMode } });
+    for (const node of [
+      { status: 'running', registryMode: 'external' },
+      { status: 'running', registryMode: 'reused' },
+      { status: 'running', registryMode: 'none' },
+      // Freedom's own node stopping, before its registry clears (round 14).
+      { status: 'stopping', registryMode: 'bundled' },
+      { status: 'stopped', registryMode: 'bundled' },
+    ]) {
+      const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', quote }], node });
       const answer = await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
       expect(answer).toMatchObject({ state: 'awaiting_funds', walletAddress: null, sendXdai: null, sendWei: null });
       const status = await controllerWith(svc).request({ action: 'status' });

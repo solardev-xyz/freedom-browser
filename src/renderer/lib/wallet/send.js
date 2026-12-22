@@ -129,14 +129,12 @@ let sendFlight = null;
 // setup returns to its pay step). Kept apart from sendTxState, which
 // resetSendState clears mid-flow.
 let sendCloseCallback = null;
-// The opener's `guard` for the payment it filled in: `{ recipient, chainId,
-// check }`, `check()` resolving null while the payment is still wanted, else
-// why not (a Swarm node Freedom no longer runs, #1571). It covers only that
-// payment: the chain's native coin, on the chain it named, to the recipient
-// it named. Asked right before the send signs, and again once its review is
-// approved. Any other transfer the user composes on the screen is their own,
-// which it leaves alone.
-let sendGuard = null;
+// What the opener filled in this Send for (`purpose`, a Swarm purchase's
+// tag, #1571): `{ tag, recipient, chainId }`. Recorded with the payment in
+// History while the Send is still that payment (the native coin, on that
+// chain, to that recipient), so the purchase can list it there. Nothing
+// else: History follows the payment like any other.
+let sendPurpose = null;
 
 export function initSend() {
   sendScreen = document.getElementById('sidebar-send');
@@ -338,10 +336,9 @@ export function updateSendAvailability() {
 /**
  * Open the Send screen, pre-filled from `options` (recipient, chainId,
  * tokenKey/tokenSymbol, amount). `options.onClose` runs once when the screen
- * closes again. `options.guard`, with a recipient, is asked before a send
- * to that recipient signs (sendGuard). Resolves `{ opened: true }`, or
- * `{ opened: false, reason }` when Send is not available, so a programmatic
- * opener can say why instead of the click doing nothing.
+ * closes again. Resolves `{ opened: true }`, or `{ opened: false, reason }`
+ * when Send is not available, so a programmatic opener can say why instead
+ * of the click doing nothing.
  */
 export async function openSend(options = {}) {
   if (!walletState.fullAddresses.wallet) {
@@ -385,12 +382,9 @@ export async function openSend(options = {}) {
   resetSendState();
   applySendOpenOptions(options);
   sendCloseCallback = typeof options.onClose === 'function' ? options.onClose : null;
-  sendGuard =
-    typeof options.guard === 'function' &&
-    typeof options.recipient === 'string' &&
-    options.recipient &&
-    Number.isInteger(options.chainId)
-      ? { recipient: options.recipient.toLowerCase(), chainId: options.chainId, check: options.guard }
+  sendPurpose =
+    typeof options.purpose === 'string' && options.purpose && typeof options.recipient === 'string' && Number.isInteger(options.chainId)
+      ? { tag: options.purpose, recipient: options.recipient.toLowerCase(), chainId: options.chainId }
       : null;
 
   walletState.identityView?.classList.add('hidden');
@@ -432,35 +426,17 @@ export function closeSend({ handedOff = false } = {}) {
   }
   const onClose = sendCloseCallback;
   sendCloseCallback = null;
-  sendGuard = null;
+  sendPurpose = null;
   onClose?.({ handedOff });
 }
 
-/**
- * The opener's guard, if the reviewed transfer `form` is the payment it
- * filled in: the native coin, on its chain, to its recipient. Else null.
- */
-function guardFor(form) {
-  const guard = sendGuard;
-  if (!guard) return null;
-  const native = form.token?.address === null || form.token?.address === undefined;
-  const same = String(form.recipient || '').toLowerCase() === guard.recipient && form.chainId === guard.chainId;
-  return native && same ? guard : null;
-}
-
-/**
- * Ask `guard` (guardFor, taken with the reviewed transfer): throws with its
- * reason once that payment is no longer wanted, before anything signs.
- */
-async function checkSendGuard(guard) {
-  if (!guard) return;
-  let reason;
-  try {
-    reason = await guard.check();
-  } catch {
-    reason = "Freedom couldn't check that this payment is still needed, so nothing was sent.";
-  }
-  if (reason) throw new Error(reason);
+/** The opener's purpose tag, while this Send is still the payment it filled in. */
+function purposeOfSend() {
+  const purpose = sendPurpose;
+  const token = sendTxState.selectedToken;
+  if (!purpose || !token || (token.address !== null && token.address !== undefined)) return null;
+  if (String(sendTxState.recipient || '').toLowerCase() !== purpose.recipient || sendTxState.chainId !== purpose.chainId) return null;
+  return purpose.tag;
 }
 
 function resetSendState() {
@@ -804,11 +780,10 @@ function applySendOpenOptions(options = {}) {
     populateSendChainSelector();
   }
 
-  if (options.tokenKey || options.tokenSymbol) {
-    const preferredToken = resolvePreferredSendToken(options);
-    if (preferredToken) {
-      selectSendAsset(preferredToken);
-    }
+  const assetNamed = Boolean(options.tokenKey || options.tokenSymbol);
+  const preferredToken = assetNamed ? resolvePreferredSendToken(options) : null;
+  if (preferredToken) {
+    selectSendAsset(preferredToken);
   }
 
   if (options.recipient && sendRecipientInput) {
@@ -816,9 +791,17 @@ function applySendOpenOptions(options = {}) {
     sendTxState.recipient = options.recipient;
   }
 
+  // An amount is in the asset it was named in. With that asset not on this
+  // account (none of it here, #1571), none is filled in, and the screen says
+  // why, rather than the figure going to another asset.
   if (options.amount && sendAmountInput) {
-    sendAmountInput.value = options.amount;
-    sendTxState.amount = options.amount;
+    if (!assetNamed || preferredToken) {
+      sendAmountInput.value = options.amount;
+      sendTxState.amount = options.amount;
+    } else {
+      const named = options.tokenSymbol || 'The asset asked for';
+      showSendError('amount', `${named} isn't available on this account, so no amount was filled in.`);
+    }
   }
 }
 
@@ -1776,54 +1759,31 @@ async function handleSendConfirm() {
   if (flight) beginSignatureFlight(flight);
   if (sendBackBtn) sendBackBtn.disabled = true;
 
-  // The transfer as reviewed, the opener's guard for it and this screen's
-  // generation, taken together now: a Safe send holds no flight lock, so
-  // another Send can replace the form while it awaits, and nothing after an
-  // await may read that form. A replaced screen ends this flow.
-  const epoch = sendEpoch;
-  const superseded = () => epoch !== sendEpoch;
-  const form = {
-    token: sendTxState.selectedToken,
-    amount: sendTxState.amount,
-    recipient: sendTxState.recipient,
-    recipientName: sendTxState.recipientResolution?.name || null,
-    chainId: sendTxState.chainId,
-    gasLimit: sendTxState.gasLimit,
-    maxFeePerGas: sendTxState.maxFeePerGas,
-    maxPriorityFeePerGas: sendTxState.maxPriorityFeePerGas,
-    gasPrice: sendTxState.gasPrice,
-  };
-  const guard = guardFor(form);
-
   try {
-    const token = form.token;
-    await checkSendGuard(guard);
-    if (superseded()) return;
+    const token = sendTxState.selectedToken;
 
-    const amountResult = await window.wallet.parseAmount(form.amount, token.decimals);
-    if (superseded()) return;
+    const amountResult = await window.wallet.parseAmount(sendTxState.amount, token.decimals);
     if (!amountResult.success) {
       throw new Error(amountResult.error || 'Failed to parse amount');
     }
 
     let txParams = {
-      chainId: form.chainId,
-      gasLimit: form.gasLimit,
+      chainId: sendTxState.chainId,
+      gasLimit: sendTxState.gasLimit,
     };
 
-    if (form.maxFeePerGas) {
-      txParams.maxFeePerGas = form.maxFeePerGas;
-      txParams.maxPriorityFeePerGas = form.maxPriorityFeePerGas;
+    if (sendTxState.maxFeePerGas) {
+      txParams.maxFeePerGas = sendTxState.maxFeePerGas;
+      txParams.maxPriorityFeePerGas = sendTxState.maxPriorityFeePerGas;
     } else {
-      txParams.gasPrice = form.gasPrice;
+      txParams.gasPrice = sendTxState.gasPrice;
     }
 
     if (token.address === null) {
-      txParams.to = form.recipient;
+      txParams.to = sendTxState.recipient;
       txParams.value = amountResult.value;
     } else {
-      const dataResult = await window.wallet.buildErc20Data(form.recipient, amountResult.value);
-      if (superseded()) return;
+      const dataResult = await window.wallet.buildErc20Data(sendTxState.recipient, amountResult.value);
       if (!dataResult.success) {
         throw new Error(dataResult.error || 'Failed to build transfer data');
       }
@@ -1835,9 +1795,11 @@ async function handleSendConfirm() {
     // History captures the *user-visible* counterparty + amount: the real
     // recipient (not the ERC-20 contract address) and the atomic amount
     // (not txParams.value which is 0 for token transfers).
+    // The opener's purpose, recorded with the payment in History.
+    const purpose = purposeOfSend();
     const display = {
       asset: token.address,
-      toAddress: form.recipient,
+      toAddress: sendTxState.recipient,
       amount: amountResult.value,
     };
 
@@ -1846,26 +1808,22 @@ async function handleSendConfirm() {
       // signatures) and hand over to the signing board — collecting the
       // remaining signatures is the user's task, at their pace.
       const safeTx = { to: txParams.to, value: txParams.value, data: txParams.data };
-      const signing = await confirmSigning('safe-send', safe.index, { tx: safeTx, chainId: form.chainId });
-      if (superseded()) return;
-      await checkSendGuard(guard);
-      if (superseded()) return;
       const created = await window.wallet.safeSend(
         safe.index,
         safeTx,
         {
           ...display,
-          recipientName: form.recipientName,
+          ...(purpose ? { swarmPurchase: purpose } : {}),
+          recipientName: sendTxState.recipientResolution?.name || null,
           symbol: token.symbol,
           decimals: token.decimals,
-          formattedAmount: form.amount,
+          formattedAmount: sendTxState.amount,
         },
         // The chain the user actually composed on — main refuses anything
         // the Safe does not live on rather than rebasing the calldata.
-        form.chainId,
-        signing
+        sendTxState.chainId,
+        await confirmSigning('safe-send', safe.index, { tx: safeTx, chainId: sendTxState.chainId })
       );
-      if (superseded()) return;
       if (!created.success) {
         throw new Error(created.error || 'Failed to create the transaction');
       }
@@ -1876,9 +1834,6 @@ async function handleSendConfirm() {
 
     // The user pressed Confirm on the review of exactly these fields.
     const { confirmation, cancellable } = await confirmSigning('wallet-send', null, txParams);
-    // Still wanted after the review (the payment's purpose may have ended
-    // while it was read): asked last, before anything signs.
-    await checkSendGuard(guard);
     // Approved: a Ledger's device step comes next, on this screen, with its
     // Cancel. Main says whether this send's account is a Ledger's, as it
     // signs with it, whatever this window last heard of the active account
@@ -1886,7 +1841,11 @@ async function handleSendConfirm() {
     // while the device waits (approvals-document.js `holdForDeviceWait`),
     // so no other prompt covers this screen meanwhile.
     showSendPendingCancel(cancellable === true);
-    const result = await window.wallet.sendTransaction(txParams, display, { confirmation });
+    const result = await window.wallet.sendTransaction(
+      txParams,
+      purpose ? { ...display, metadata: { swarmPurchase: purpose } } : display,
+      { confirmation }
+    );
 
     if (!result.success) {
       throw Object.assign(new Error(result.error || 'Transaction failed'), {
@@ -1905,17 +1864,15 @@ async function handleSendConfirm() {
       new CustomEvent('wallet:tx-success', {
         detail: {
           hash: result.hash,
-          chainId: form.chainId,
+          chainId: sendTxState.chainId,
           asset: token.address,
-          to: form.recipient,
+          to: sendTxState.recipient,
           value: amountResult.value,
         },
       })
     );
     setTimeout(() => refreshBalances(), 3000);
   } catch (err) {
-    // Another Send owns the screen now: its views are not this flow's.
-    if (superseded()) return;
     // The fee is above the threshold at the press: nothing was signed, and
     // the review shows main's verdict for the next press.
     if (sendFeeCheck?.askAgain(err)) {
@@ -1933,7 +1890,7 @@ async function handleSendConfirm() {
     // cannot release a lock a later send holds.
     if (flight && sendFlight === flight) sendFlight = null;
     if (flight) endSignatureFlight(flight);
-    if (sendBackBtn && !superseded()) sendBackBtn.disabled = false;
+    if (sendBackBtn) sendBackBtn.disabled = false;
   }
 }
 

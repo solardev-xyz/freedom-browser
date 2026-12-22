@@ -713,7 +713,7 @@ describe('asks for the node Freedom runs', () => {
       return asked.promise;
     });
     register();
-    const w = world({ confirmPayPeers, status: 'stopped' });
+    const w = world({ confirmPayPeers });
     const pending = w.svc.setSwapEnable(true, { sender: { id: 1 } });
     await new Promise((resolve) => setImmediate(resolve));
     expect(confirmPayPeers).toHaveBeenCalledTimes(1);
@@ -747,6 +747,27 @@ describe('asks for the node Freedom runs', () => {
     confirm.mockImplementation(async () => ({ approved: true }));
     expect(await w.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } })).toMatchObject({ ok: true });
     expect(w.settings.antRefillCap).toEqual({ capPlur: CAP_CHOICES[1], windowSeconds: 7 * 24 * 60 * 60 });
+  });
+
+  test('an ask is withdrawn once the node starts stopping, before its registry clears, and none is asked then (round 14)', async () => {
+    const asked = deferredAnswer();
+    let signal;
+    const confirm = jest.fn((request) => {
+      signal = request.signal;
+      return asked.promise;
+    });
+    register();
+    const w = world({ confirm });
+    const pending = w.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } });
+    await new Promise((resolve) => setImmediate(resolve));
+    w.setStatus('stopping');
+    w.svc.handleNodeStatus();
+    expect(signal.aborted).toBe(true);
+    asked.answer({ approved: true });
+    expect(await pending).toMatchObject({ ok: false, error: CHANGED });
+    expect(await w.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } })).toEqual({ ok: false, error: REFILL_OUTSIDE, cap: null });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(w.settings).toEqual({});
   });
 
   test('decided on the registry as it is when the answer comes, even if no notice reached the service', async () => {

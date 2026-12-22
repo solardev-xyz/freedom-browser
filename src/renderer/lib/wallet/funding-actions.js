@@ -48,7 +48,10 @@ export function hasPositiveTokenBalance(balances, tokenKey) {
  * nothing toward it.
  */
 export function ownNodeWallet(setupState) {
-  if (setupState?.node?.registryMode !== 'bundled') return null;
+  // Running (or a missed health check of the same process): not while it
+  // stops, is stopped or starts, as Setup's pay step and the credit asks.
+  const node = setupState?.node;
+  if (node?.registryMode !== 'bundled' || (node.status !== 'running' && node.status !== 'error')) return null;
   return setupState.account?.walletAddress || walletState.fullAddresses.swarm || null;
 }
 

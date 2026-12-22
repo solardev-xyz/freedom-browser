@@ -553,9 +553,14 @@ function createBrowsingCreditService({
     return { answer, same: !entry.controller.signal.aborted && ownNodeAt(entry.url) };
   }
 
-  /** The node Freedom runs now, at the URL it ran at: its asks still count. */
+  /**
+   * The node Freedom runs now, at the URL it ran at: its asks still count.
+   * Not once it starts stopping (its registry clears only when it has
+   * exited), as Setup's pay step and the Nodes card's top-up.
+   */
   function ownNodeAt(url) {
-    return url !== null && isBundled() && nodeUrl() === url;
+    const status = nodeStatus();
+    return url !== null && isBundled() && nodeUrl() === url && (status === 'running' || status === 'error');
   }
 
   // An ask for a node that no longer runs where it was asked is withdrawn.

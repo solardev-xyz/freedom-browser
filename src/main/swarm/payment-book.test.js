@@ -273,6 +273,36 @@ describe('payment book (#1571): only proof settles a payment', () => {
     expect(reloaded.blocking()[0]).toMatchObject({ tries: 2, nextLookupAt: now + 1000 });
   });
 
+  test.each([['deposit'], ['swap']])("round 14, finding 9: a %s ceiling a build in between saved with its hash and without its markers loads with its amounts unknown, through a save, a reload and a verified receipt; this build's own known amounts keep", (kind) => {
+    const now = 1_800_000_000_000;
+    const store = createMemoryPendingStore([
+      // 49df6fdb5's dispatch with the hash taken from an error, saved again by 50df7494b (or this PR's round 12-13 builds).
+      { owner: 'old:1', admission: null, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, amountWei: '432000000000000000', at: now - 2000, hash: HASH_A, state: 'open', uncertain: true, tries: 3, nextLookupAt: now + 5000 },
+      // A bridge admission: its figures are the transfer's.
+      { owner: 'old:2', admission: 7, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, amountWei: '432000000000000000', at: now - 1000, hash: HASH_B, state: 'open' },
+    ]);
+    const book = createPaymentBook({ kind, store, runId: 'run-1', now: () => now });
+    const shown = (b) => b.blocking().map((record) => [record.owner, record.amountPlur, record.amountWei, record.hash, record.uncertain, record.tries, record.nextLookupAt]);
+    const expected = [
+      ['old:1', null, null, HASH_A, true, 3, now + 5000],
+      ['old:2', TENTH, '432000000000000000', HASH_B, false, 0, null],
+    ];
+    expect(shown(book)).toEqual(expected);
+    // Saved so, and this build's save says which amounts are known.
+    expect(store.load().map((entry) => [entry.amountPlur, entry.amountKnown])).toEqual([[null, false], [TENTH, true]]);
+    const reloaded = createPaymentBook({ kind, store, runId: 'run-2', now: () => now });
+    expect(shown(reloaded)).toEqual(expected);
+    // Its verified receipt lands it, with no amount to say.
+    reloaded.settle(HASH_A, 'landed');
+    expect(reloaded.landed()).toEqual([expect.objectContaining({ hash: HASH_A, amountPlur: null, amountWei: null })]);
+    // A genuine pre-#1571 row keeps its amount across this build's saves.
+    const legacy = createMemoryPendingStore([{ wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at: now - 500, transferHash: HASH_A }]);
+    // A new payment makes this build save the whole list, the legacy row in its own shape.
+    sent(createPaymentBook({ kind, store: legacy, runId: 'run-1', now: () => now }), 1, HASH_B);
+    expect(legacy.load()[0]).toMatchObject({ admission: null, hash: HASH_A, amountPlur: TENTH, amountKnown: true });
+    expect(createPaymentBook({ kind, store: legacy, runId: 'run-4', now: () => now }).blocking().find((record) => record.hash === HASH_A).amountPlur).toBe(TENTH);
+  });
+
   test('settled records go a day after they settled, also from the store on the next start; open ones stay, past MAX_RECORDS too; dismissed notes go before them', () => {
     const { book, clock, store } = world();
     sent(book, 1, HASH_A);
