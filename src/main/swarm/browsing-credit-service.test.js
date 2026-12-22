@@ -264,6 +264,8 @@ function makeService(overrides = {}) {
     api,
     getNodeStatus: () => ({ status }),
     isManaged: () => support !== 'unmanaged',
+    isBundled: overrides.isBundled ?? (() => support !== 'unmanaged'),
+    ...(overrides.setRefillCap ? { setRefillCap: overrides.setRefillCap } : {}),
     isSwapEnabled: () => swap,
     setSwapEnabled: jest.fn((v) => {
       swap = v;
@@ -539,7 +541,7 @@ describe('createBrowsingCreditService', () => {
       ctx.api.setSwapEnabled.mockClear();
       const sender = { id: 501 };
       expect(await ctx.svc.setSwapEnable(true, { sender })).toEqual({ ok: false, error: null });
-      expect(confirmPayPeers).toHaveBeenCalledWith({ sender });
+      expect(confirmPayPeers).toHaveBeenCalledWith({ sender, signal: expect.any(AbortSignal) });
       expect(ctx.api.setSwapEnabled).not.toHaveBeenCalled();
       expect(ctx.swap()).toBe(false);
       confirmPayPeers.mockResolvedValue({ approved: true });
@@ -632,3 +634,103 @@ describe('createBrowsingCreditService', () => {
     });
   });
 });
+
+// Codex round 12 on #1571: the panel asks to pay more (peers again, a higher
+// refill cap) only for the node Freedom runs, and a switch withdraws the ask.
+describe('asks for the node Freedom runs', () => {
+  const { setRefillCap: realSetRefillCap, CAP_CHOICES } = require('./refill-cap');
+  const deferredAnswer = () => {
+    let answer;
+    const promise = new Promise((resolve) => (answer = resolve));
+    return { promise, answer: (value) => answer(value) };
+  };
+  // The refill cap's own module, with its settings and panel faked.
+  function refillWorld(confirm) {
+    const settings = {};
+    const setRefillCap = (request, deps) =>
+      realSetRefillCap(request, {
+        ...deps,
+        loadSettings: () => settings,
+        saveSettings: (patch) => {
+          Object.assign(settings, patch);
+          return true;
+        },
+        confirm,
+      });
+    return { settings, setRefillCap };
+  }
+
+  test('while a start still decides which node runs, nothing is asked: not paying peers again, not a higher refill cap', async () => {
+    const confirmPayPeers = jest.fn(async () => ({ approved: true }));
+    const confirm = jest.fn(async () => ({ approved: true }));
+    const refill = refillWorld(confirm);
+    const ctx = makeService({ swapEnable: false, status: 'stopped', confirmPayPeers, isBundled: () => false, setRefillCap: refill.setRefillCap });
+    expect(await ctx.svc.setSwapEnable(true, { sender: { id: 1 } })).toEqual({ ok: false, error: 'Wait until your Swarm node has started, then try again.' });
+    expect(confirmPayPeers).not.toHaveBeenCalled();
+    expect(ctx.swap()).toBe(false);
+    expect(await ctx.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } })).toEqual({ ok: false, error: 'Automatic refills apply only to the Swarm node Freedom runs.', cap: null });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(refill.settings).toEqual({});
+  });
+
+  test('a switch while the panel asks to pay peers again withdraws the ask, and its approval then changes nothing', async () => {
+    const asked = deferredAnswer();
+    let signal;
+    const confirmPayPeers = jest.fn((request) => {
+      signal = request.signal;
+      return asked.promise;
+    });
+    let bundled = true;
+    const ctx = makeService({ swapEnable: false, status: 'stopped', confirmPayPeers, isBundled: () => bundled });
+    const pending = ctx.svc.setSwapEnable(true, { sender: { id: 1 } });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(confirmPayPeers).toHaveBeenCalledTimes(1);
+    // The next start finds another node running, and Freedom no longer runs its own.
+    bundled = false;
+    ctx.svc.handleNodeStatus();
+    expect(signal.aborted).toBe(true);
+    asked.answer({ approved: true });
+    expect(await pending).toEqual({ ok: false, error: 'The Swarm node changed while you approved, so nothing was changed. Try again.' });
+    expect(ctx.deps.setSwapEnabled).not.toHaveBeenCalled();
+    expect(ctx.swap()).toBe(false);
+  });
+
+  test('a switch while the panel asks for a higher refill cap withdraws the ask, and its approval saves nothing; with no switch it saves', async () => {
+    const asked = deferredAnswer();
+    let signal;
+    const confirm = jest.fn((request) => {
+      signal = request.signal;
+      return asked.promise;
+    });
+    const refill = refillWorld(confirm);
+    let url = 'http://127.0.0.1:1633';
+    const ctx = makeService({ setRefillCap: refill.setRefillCap });
+    ctx.api.currentNodeUrl = () => url;
+    const pending = ctx.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    url = 'http://external.example:1633';
+    ctx.svc.handleNodeStatus();
+    expect(signal.aborted).toBe(true);
+    asked.answer({ approved: true });
+    expect(await pending).toMatchObject({ ok: false, error: 'The Swarm node changed while you approved, so nothing was changed. Try again.' });
+    expect(refill.settings).toEqual({});
+    // Asked again on the node there is, and approved: saved.
+    confirm.mockImplementation(async () => ({ approved: true }));
+    expect(await ctx.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } })).toMatchObject({ ok: true });
+    expect(refill.settings.antRefillCap).toEqual({ capPlur: CAP_CHOICES[1], windowSeconds: 7 * 24 * 60 * 60 });
+  });
+
+  test('a mode change during the ask that no status notice reported still saves nothing (rechecked after the answer)', async () => {
+    let bundled = true;
+    const confirm = jest.fn(async () => {
+      bundled = false;
+      return { approved: true };
+    });
+    const refill = refillWorld(confirm);
+    const ctx = makeService({ setRefillCap: refill.setRefillCap, isBundled: () => bundled });
+    expect(await ctx.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } })).toMatchObject({ ok: false, error: expect.stringContaining('changed while you approved') });
+    expect(refill.settings).toEqual({});
+  });
+});
+

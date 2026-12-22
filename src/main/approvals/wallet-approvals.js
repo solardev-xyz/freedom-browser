@@ -934,9 +934,10 @@ function createWalletApprovals({
    * Ant's own refills of its chequebook (`refill-cap`, `capPlur` PLUR per
    * `windowSeconds`, swarm/refill-cap.js), or paying peers from it again
    * (`pay-peers`, browsing-credit-service.js). `wallet` is the node wallet,
-   * or null when main doesn't know it yet.
+   * or null when main doesn't know it yet. `signal` withdraws the prompt,
+   * which then answers `REJECTED`.
    */
-  async function confirmCredit({ sender, windowId: inWindow, action, capPlur = null, windowSeconds = null, wallet = null, open = null, openOmitted = 0 }) {
+  async function confirmCredit({ sender, windowId: inWindow, signal = null, action, capPlur = null, windowSeconds = null, wallet = null, open = null, openOmitted = 0 }) {
     if (action !== 'refill-cap' && action !== 'pay-peers') throw new Error(`wallet-approvals: not a credit action: ${action}`);
     const cap = action === 'refill-cap' ? decimal(capPlur) : null;
     if (action === 'refill-cap' && (cap === null || cap === '0' || !Number.isSafeInteger(windowSeconds) || windowSeconds <= 0)) {
@@ -963,6 +964,8 @@ function createWalletApprovals({
       kind: CREDIT_PROMPT_KIND,
       view: { action, capPlur: cap, windowSeconds: action === 'refill-cap' ? windowSeconds : null, wallet, open: openList, ...(openOmitted > 0 ? { openOmitted } : {}) },
       choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
+      // Withdraws the prompt: the node it asks for no longer runs.
+      ...(signal ? { signal } : {}),
     });
     if (decision?.error) return LIMITED;
     if (decision?.approve !== true) return REJECTED;

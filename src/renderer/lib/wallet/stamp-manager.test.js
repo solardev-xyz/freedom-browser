@@ -1191,6 +1191,22 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     ]);
   });
 
+  test('round 12: whether Freedom can buy through the node redraws the cards when only that changes, both ways (#1571)', async () => {
+    const own = () => ({ ...withWallet(ready()), sizes: [{ depth: 21, usableBytes: 4e9 }, { depth: 23, usableBytes: 2e10 }] });
+    const batch = { ...BATCH, fundedBy: null, depth: 21, ttlSeconds: 30 * 86400 };
+    const loaded = await load({ state: own(), stamps: [batch] });
+    await loaded.emit({ ...own(), operation: { id: 'op-0', phase: 'done' } });
+    const actions = () => buttons(cards(loaded.elements)[0], '.stamp-batch-action-btn').map((btn) => btn.textContent);
+    expect(actions()).toEqual(['Keep Longer', 'Make Bigger']);
+    // The node becomes one Freedom doesn't run: nothing else changes.
+    const outside = () => ({ ...own(), canBuy: false, node: { status: 'running', registryMode: 'external' }, operation: { id: 'op-0', phase: 'done' } });
+    await loaded.emit(outside());
+    expect(actions()).toEqual([]);
+    // And back to the node Freedom runs.
+    await loaded.emit({ ...own(), operation: { id: 'op-0', phase: 'done' } });
+    expect(actions()).toEqual(['Keep Longer', 'Make Bigger']);
+  });
+
   test('an origin that is no web URL is named as it is', async () => {
     const { elements, createTab } = await load({
       state: withWallet(ready()),

@@ -44,6 +44,7 @@ let errorNote;
 let nodeView;
 let nodeText;
 let nodeActionBtn;
+let viewStorageBtn;
 let plansView;
 let plansWarning;
 let plansWarningText;
@@ -143,6 +144,7 @@ export function initPublishSetup() {
   nodeView = document.getElementById('publish-setup-node');
   nodeText = document.getElementById('publish-setup-node-text');
   nodeActionBtn = document.getElementById('publish-setup-node-action');
+  viewStorageBtn = document.getElementById('publish-setup-view-storage');
   plansView = document.getElementById('publish-setup-plans');
   plansWarning = document.getElementById('publish-setup-plans-warning');
   plansWarningText = document.getElementById('publish-setup-plans-warning-text');
@@ -193,6 +195,7 @@ export function initPublishSetup() {
 
   backBtn?.addEventListener('click', () => closePublishSetup());
   manageBtn?.addEventListener('click', () => openStorage());
+  viewStorageBtn?.addEventListener('click', () => openStorage());
   buyMoreBtn?.addEventListener('click', () => {
     showPlans = true;
     startError = null;
@@ -426,9 +429,25 @@ function currentView(state) {
   return 'node';
 }
 
+/**
+ * A refused Try Again is over once what it was refused on is: the failed
+ * result it was refused for is gone or changed (verified done since, say),
+ * or each payment it named is confirmed or past its day. The refusal goes
+ * before any view is drawn, so it never stands above a result it no longer
+ * speaks for.
+ */
+function clearSpentRefusal(state, op) {
+  if (refusedOpen.opId === null) return;
+  const sameResult = op?.id === refusedOpen.opId && op.phase === 'failed';
+  if (sameResult && (refusedOpen.ids.length === 0 || refusedNow(state).length > 0)) return;
+  refusedOpen = { opId: null, ids: [] };
+  startError = null;
+}
+
 function render() {
   if (!isOpen) return;
   const state = setupState;
+  clearSpentRefusal(state, visibleOperation(state));
   const view = currentView(state);
   const op = visibleOperation(state);
   const roomShortfall = isRoomShortfall(state);
@@ -482,12 +501,6 @@ function render() {
     // main refused on some (those of them still open now). Each listed, and
     // "I checked, continue anyway" acknowledges exactly the ids drawn.
     const refused = refusedOpen.opId === op.id ? refusedNow(state) : [];
-    if (refusedOpen.opId === op.id && refusedOpen.ids.length > 0 && refused.length === 0) {
-      // Each one it was refused on is confirmed now, or past its day: so is the refusal.
-      refusedOpen = { opId: null, ids: [] };
-      startError = null;
-      show(errorNote, false);
-    }
     const blockedBy = mergePayments(op.blocked === true && Array.isArray(op.open) ? op.open : [], refused);
     reviewing = blockedBy.length > 0;
     blockedIds = blockedBy.map((payment) => payment.id);
@@ -519,10 +532,13 @@ function renderNode(state) {
   if (!state) {
     if (nodeText) nodeText.textContent = 'Checking the Swarm node…';
     show(nodeActionBtn, false);
+    show(viewStorageBtn, false);
     return;
   }
   const readiness = state.readiness || {};
   let message = readiness.message || 'Checking the Swarm node…';
+  // Its storage stays one click away, to look at: nothing is bought there.
+  show(viewStorageBtn, managedOutside(state) && state.node?.status === 'running');
   if (managedOutside(state)) {
     message = MANAGED_OUTSIDE_STORAGE;
   } else if (state.account?.storage === 'missing' && readiness.key !== 'ready') {
@@ -887,6 +903,7 @@ async function payFromWallet() {
   show(payWalletError, false);
 
   closePublishSetup();
+  const opId = setupState.operation.id;
   walletPayment = { to: quote.walletAddress, wei: quote.send.wei };
   const result = await openSend({
     recipient: quote.walletAddress,
@@ -895,6 +912,9 @@ async function payFromWallet() {
     tokenSymbol: 'xDAI',
     amount: quote.send.display,
     onClose: returnFromSend,
+    // Before it signs: still this purchase's payment, to the node Freedom
+    // runs (#1571).
+    guard: () => stillPayable(opId, quote.walletAddress),
   });
   if (!result?.opened) {
     walletPayment = null;
@@ -907,6 +927,24 @@ async function payFromWallet() {
       show(payWalletError, true);
     }
   }
+}
+
+/**
+ * Null while operation `opId` still asks for xDAI to `wallet` from the node
+ * Freedom runs, as main says now; else why the Send must not go out. Main
+ * ends or withholds a purchase whose node Freedom no longer runs, so its
+ * figure is no longer one to pay.
+ */
+async function stillPayable(opId, wallet) {
+  const state = await window.publishSetup?.getState();
+  const op = state?.operation;
+  const quote = op?.id === opId ? payableQuote(op) : null;
+  if (state?.node?.registryMode === 'bundled' && quote && String(quote.walletAddress).toLowerCase() === String(wallet).toLowerCase()) {
+    return null;
+  }
+  return managedOutside(state)
+    ? "Freedom doesn't run this Swarm node any more, so this payment is no longer needed. Nothing was sent."
+    : 'This purchase no longer asks for this payment, so nothing was sent. Go back to Publishing Setup to see what it needs now.';
 }
 
 function returnFromSend({ handedOff = false } = {}) {

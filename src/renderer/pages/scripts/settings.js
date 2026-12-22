@@ -2197,20 +2197,25 @@ const renderSwarmPublishingRow = (settings, setupState) => {
     swarmPublishingBtn.onclick = null;
   };
 
-  // Freedom spends only through the node it runs (#1571).
-  if (setupState?.node?.registryMode === 'reused' || setupState?.node?.registryMode === 'external') {
-    swarmPublishingHelp.textContent = "Freedom doesn't run this Swarm node. Buy storage for it where it runs.";
-    hideAction();
-    return;
-  }
+  const outside = setupState?.node?.registryMode === 'reused' || setupState?.node?.registryMode === 'external';
 
   // The publish setup lives inside the wallet sidebar, which is gated by the
   // Identity & Wallet feature flag. If that's off, offering a button would
   // deep-link into a sidebar the user can't open.
   if (settings?.enableIdentityWallet !== true) {
-    swarmPublishingHelp.textContent =
-      'Enable Identity & Wallet under Advanced to publish on Swarm.';
+    swarmPublishingHelp.textContent = outside
+      ? "Freedom doesn't run this Swarm node. Buy storage for it where it runs."
+      : 'Enable Identity & Wallet under Advanced to publish on Swarm.';
     hideAction();
+    return;
+  }
+
+  // Freedom spends only through the node it runs (#1571): another node's
+  // storage is there to look at only.
+  if (outside) {
+    swarmPublishingHelp.textContent = "Freedom doesn't run this Swarm node. Buy storage for it where it runs.";
+    if (setupState.node.status === 'running') showAction('View storage', 'storage');
+    else hideAction();
     return;
   }
 

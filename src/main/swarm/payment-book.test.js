@@ -212,6 +212,38 @@ describe('payment book (#1571): only proof settles a payment', () => {
     expect(store.load()).toHaveLength(4);
   });
 
+  test.each([['deposit'], ['swap']])("round 12, finding 4: an earlier build's quoted %s row loads with its amount unknown, saved so at once; its hash, time, identity, blocking, receipt and note stay, and a bridge admission keeps its amount", (kind) => {
+    const now = 1_800_000_000_000;
+    const amounts = { amountPlur: TENTH, amountWei: '432000000000000000' };
+    const store = createMemoryPendingStore([
+      // Kept before its write left, with a ceiling for an amount.
+      { owner: 'old:1', admission: 'dispatch', upTo: true, wallet: WALLET, chequebook: CHEQUEBOOK, ...amounts, at: now - 3000, hash: HASH_A, state: 'open' },
+      // Kept before its write left, without the flag.
+      { owner: 'old:2', admission: 'dispatch', wallet: WALLET, chequebook: CHEQUEBOOK, ...amounts, at: now - 2000, hash: null, state: 'open' },
+      // The bridge's own admission: its amount is the transfer's.
+      { owner: 'old:3', admission: 4, wallet: WALLET, chequebook: CHEQUEBOOK, ...amounts, at: now - 1000, hash: HASH_B, state: 'open' },
+    ]);
+    const clock = { now };
+    const book = createPaymentBook({ kind, store, runId: 'run-1', now: () => clock.now });
+    const shown = () => book.blocking().map((record) => book.publicRecord(record));
+    const expected = [
+      { id: `${kind}|old:1|${HASH_A}`, kind, amountPlur: null, amountWei: null, at: now - 3000, hash: HASH_A },
+      { id: `${kind}|old:2|at:${now - 2000}`, kind, amountPlur: null, amountWei: null, at: now - 2000, hash: null },
+      { id: `${kind}|old:3|#4|${HASH_B}`, kind, ...amounts, at: now - 1000, hash: HASH_B },
+    ];
+    expect(shown()).toEqual(expected);
+    // Saved so at once: the next start reads the same, quoted figures gone for good.
+    expect(store.load().map((entry) => [entry.amountPlur, entry.amountWei])).toEqual([[null, null], [null, null], [TENTH, '432000000000000000']]);
+    const reloaded = createPaymentBook({ kind, store, runId: 'run-2', now: () => clock.now });
+    expect(reloaded.blocking().map((record) => reloaded.publicRecord(record))).toEqual(expected);
+    // Its receipt still settles it, with no amount to say.
+    reloaded.settle(HASH_A, 'landed');
+    expect(reloaded.landed()).toEqual([expect.objectContaining({ hash: HASH_A, amountPlur: null, amountWei: null })]);
+    // The hashless one turns into a note past its day, as before.
+    clock.now += OPEN_BLOCK_MS;
+    expect(reloaded.notes().map((record) => record.owner)).toEqual(['old:2', 'old:3']);
+  });
+
   test('settled records go a day after they settled, also from the store on the next start; open ones stay, past MAX_RECORDS too; dismissed notes go before them', () => {
     const { book, clock, store } = world();
     sent(book, 1, HASH_A);

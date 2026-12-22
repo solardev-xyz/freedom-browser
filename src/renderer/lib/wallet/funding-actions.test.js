@@ -42,7 +42,10 @@ describe('funding-actions', () => {
     expect(mod.normalizeTokenKey(XDAI_TOKEN_KEY)).toBe(XDAI_TOKEN_KEY);
   });
 
-  test('opens xDAI send flow when the main wallet has xDAI', async () => {
+  const NODE_WALLET = '0x' + '2'.repeat(40);
+  const bundled = (account = { walletAddress: NODE_WALLET }) => ({ node: { status: 'running', registryMode: 'bundled' }, account });
+
+  test('opens xDAI send flow to the wallet of the node Freedom runs when the main wallet has xDAI', async () => {
     const walletState = createWalletState({
       currentBalances: {
         [XDAI_TOKEN_KEY]: { formatted: '0.25' },
@@ -50,23 +53,48 @@ describe('funding-actions', () => {
     });
     const { mod, openSend, openReceive } = await loadFundingActions(walletState);
 
-    expect(mod.topUpXdai()).toEqual({ action: 'send' });
+    expect(mod.topUpXdai(bundled())).toEqual({ action: 'send' });
     expect(openSend).toHaveBeenCalledWith({
-      recipient: walletState.fullAddresses.swarm,
+      recipient: NODE_WALLET,
       chainId: 100,
       tokenKey: XDAI_TOKEN_KEY,
       tokenSymbol: 'xDAI',
     });
     expect(openReceive).not.toHaveBeenCalled();
+    // With no read of the node's wallet yet: Freedom's node key, which that node uses.
+    openSend.mockClear();
+    expect(mod.topUpXdai(bundled(null))).toEqual({ action: 'send' });
+    expect(openSend).toHaveBeenCalledWith(expect.objectContaining({ recipient: walletState.fullAddresses.swarm }));
+    // A guard given goes to the Send, for the recipient it filled in.
+    openSend.mockClear();
+    const stillOwnNode = jest.fn(async () => null);
+    mod.topUpXdai(bundled(), { stillOwnNode });
+    await openSend.mock.calls[0][0].guard();
+    expect(stillOwnNode).toHaveBeenCalledWith(NODE_WALLET);
   });
 
   test('opens receive flow for xDAI top-up when the main wallet has no xDAI', async () => {
     const walletState = createWalletState({ currentBalances: {} });
     const { mod, openReceive, openSend } = await loadFundingActions(walletState);
 
-    expect(mod.topUpXdai()).toEqual({ action: 'receive' });
+    expect(mod.topUpXdai(bundled())).toEqual({ action: 'receive' });
     expect(openReceive).toHaveBeenCalledTimes(1);
     expect(openSend).not.toHaveBeenCalled();
+  });
+
+  test('a node Freedom does not run is never topped up: no Send or Receive, its own wallet read or not (#1571)', async () => {
+    const walletState = createWalletState({ currentBalances: { [XDAI_TOKEN_KEY]: { formatted: '0.25' } } });
+    const { mod, openSend, openReceive } = await loadFundingActions(walletState);
+    for (const registryMode of ['external', 'reused', 'disabled', 'none', undefined]) {
+      for (const account of [{ walletAddress: NODE_WALLET }, null]) {
+        const state = { node: { status: 'running', registryMode }, account };
+        expect(mod.ownNodeWallet(state)).toBeNull();
+        expect(mod.topUpXdai(state)).toEqual({ error: expect.any(String) });
+      }
+    }
+    expect(mod.topUpXdai(null)).toEqual({ error: expect.any(String) });
+    expect(openSend).not.toHaveBeenCalled();
+    expect(openReceive).not.toHaveBeenCalled();
   });
 
   test('looks a token up by its normalized key, then as given, and scans for nothing else (#104)', async () => {

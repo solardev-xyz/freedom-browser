@@ -20,7 +20,7 @@ import { truncateAddress } from './wallet-utils.js';
 import { describePublishCta, formatSwarmMode } from './swarm-readiness.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openStampManager } from './stamp-manager.js';
-import { topUpXdai } from './funding-actions.js';
+import { topUpXdai, ownNodeWallet } from './funding-actions.js';
 import { openChequebookDeposit } from './chequebook-deposit.js';
 import { openPublisherIdentities } from './publisher-identities.js';
 import { describeBrowsingCredit } from './browsing-credit.js';
@@ -37,6 +37,7 @@ let swarmModeBadge;
 let swarmStatusBadge;
 let swarmCardContent;
 let swarmBalanceXdaiEl;
+let swarmTopUpXdaiEl;
 let swarmBalanceXbzzEl;
 let swarmWalletGroup;
 let swapPendingEl;
@@ -67,6 +68,7 @@ export function initNodeStatus() {
   swarmStatusBadge = document.getElementById('swarm-status-badge');
   swarmCardContent = document.getElementById('swarm-card-content');
   swarmBalanceXdaiEl = document.getElementById('swarm-balance-xdai');
+  swarmTopUpXdaiEl = document.getElementById('swarm-topup-xdai');
   swarmBalanceXbzzEl = document.getElementById('swarm-balance-xbzz');
   swarmWalletGroup = document.getElementById('swarm-wallet-group');
   swapPendingEl = document.getElementById('swarm-swap-pending');
@@ -97,8 +99,12 @@ export function initNodeStatus() {
 
   setupNodeCards();
 
-  document.getElementById('swarm-topup-xdai')?.addEventListener('click', () => {
-    topUpXdai(setupState?.account?.walletAddress);
+  // Only the wallet of the node Freedom runs is topped up from here (#1571);
+  // another node's balances are there to read. The Send it opens asks again
+  // right before it signs.
+  swarmTopUpXdaiEl?.addEventListener('click', () => {
+    if (!ownNodeWallet(setupState)) return;
+    topUpXdai(setupState, { stillOwnNode: stillOwnNodeWallet });
   });
 
   document.getElementById('swarm-topup-chequebook')?.addEventListener('click', () => {
@@ -441,8 +447,26 @@ function renderCredit() {
   renderRefillCap();
 }
 
+/**
+ * Null while `wallet` is still the wallet of the node Freedom runs, as main
+ * says now; else why a Send to it must not go out.
+ */
+async function stillOwnNodeWallet(wallet) {
+  const fresh = (await window.publishSetup?.getState()) ?? null;
+  const own = ownNodeWallet(fresh);
+  if (own && own.toLowerCase() === String(wallet).toLowerCase()) return null;
+  return "Freedom doesn't run this Swarm node any more, so this top-up was not sent.";
+}
+
 function updateSwarmBalances() {
   const account = setupState?.account;
+  // Clickable only for the wallet of the node Freedom runs.
+  const canTopUp = Boolean(ownNodeWallet(setupState));
+  if (swarmTopUpXdaiEl) {
+    swarmTopUpXdaiEl.classList.toggle('node-balance-clickable', canTopUp);
+    swarmTopUpXdaiEl.title = canTopUp ? 'Click to top up' : '';
+    swarmTopUpXdaiEl.setAttribute('aria-disabled', canTopUp ? 'false' : 'true');
+  }
   const hasWallet = Boolean(account && (account.xdai !== null || account.bzz !== null));
   // A swap that may still land: these balances may not show it yet, and a
   // balance whose last read failed is last known. The group stays while

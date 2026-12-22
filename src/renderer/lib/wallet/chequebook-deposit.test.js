@@ -360,3 +360,26 @@ test('on a Swarm node Freedom does not run, the deposit is shown and where to to
     expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
   }
 });
+
+test('round 12, finding 5: on a node Freedom does not run, its open payments and a landing its balance doesn\'t show yet are said beside where to top up, with no form', async () => {
+  const OUTSIDE = "Freedom doesn't run this Swarm node. Top up its deposit where it runs.";
+  const swap = { id: 'swap|run:2|at:1', kind: 'swap', amountPlur: null, at: SENT_AT, hash: null };
+  for (const registryMode of ['external', 'reused']) {
+    const screen = await load({ depositAmount: true });
+    const opening = screen.mod.openChequebookDeposit();
+    const outside = { canBuy: false, node: { status: 'running', registryMode } };
+    screen.answers[0](state({ ...outside, payments: payments({ open: [openTopUp()] }) }));
+    await opening;
+    expect(screen.text()).toBe(`${OUTSIDE} ${OPEN_TEXT}`);
+    expect(screen.topUpOffered()).toBe(false);
+    expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
+    // A swap too.
+    screen.push(state({ ...outside, payments: payments({ open: [openTopUp(), swap] }) }));
+    expect(screen.text()).toMatch(new RegExp(`^${OUTSIDE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} A top-up of 0\\.1 xBZZ .* A swap of xDAI for xBZZ sent at 14:02, waiting for confirmation\\.`));
+    expect(screen.topUpOffered()).toBe(false);
+    // Verified landed, the balance read since still on its way.
+    screen.push(state({ ...outside, payments: payments({ landed: { amountPlur: '1000000000000000', at: SENT_AT, fresh: false } }) }));
+    expect(screen.text()).toBe(`${OUTSIDE} Your top-up of 0.1 xBZZ landed at 14:02. Freedom is reading the balance again; the one shown was read before it.`);
+    expect(screen.topUpOffered()).toBe(false);
+  }
+});

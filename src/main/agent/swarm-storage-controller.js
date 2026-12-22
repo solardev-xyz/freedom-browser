@@ -55,8 +55,12 @@ function setupRequestFor(input) {
   return { kind: 'deposit', amountPlur: input.amountPlur };
 }
 
-/** What the Agent may know of an operation: no window, no panel internals. */
-function summary(op) {
+/**
+ * What the Agent may know of an operation: no window, no panel internals.
+ * `node` is the setup state's node: where to send xDAI is said only while
+ * Freedom runs it (#1571).
+ */
+function summary(op, node = null) {
   if (!op) return { state: 'none' };
   const base = { operationId: op.id, kind: op.kind, phase: op.phase };
   if (op.phase === 'done') return { ...base, state: 'done', result: op.result ?? null };
@@ -66,7 +70,7 @@ function summary(op) {
   if (op.phase === 'awaiting-funds') {
     // The approved quote's own payer and shortfall, not the sidebar's
     // separate balance read, which may be missing or another node's.
-    const quote = op.quote;
+    const quote = node?.registryMode === 'bundled' ? op.quote : null;
     const payable = quote && quote.sufficientFunds === false && /^[1-9]\d*$/.test(String(quote.xdaiToSendWei ?? ''));
     return {
       ...base,
@@ -132,7 +136,7 @@ class SwarmStorageController {
     const svc = this.getSetupService();
     if (input.action === 'status') {
       const state = svc.getState();
-      return summary(state.operation);
+      return summary(state.operation, state.node);
     }
     const before = svc.getState();
     if (before.operation && BUSY_PHASES.has(before.operation.phase)) {
@@ -165,7 +169,8 @@ class SwarmStorageController {
     for (;;) {
       if (signal?.aborted) {
         // Stopping the Agent stops waiting; the user still decides in the panel.
-        return summary(svc.getState().operation);
+        const now = svc.getState();
+        return summary(now.operation, now.node);
       }
       const state = svc.getState();
       const op = state.operation;
@@ -187,9 +192,9 @@ class SwarmStorageController {
         };
       }
       if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'awaiting-funds') {
-        return summary(op);
+        return summary(op, state.node);
       }
-      if (Date.now() >= deadline) return summary(op);
+      if (Date.now() >= deadline) return summary(op, state.node);
       await new Promise((resolve) => {
         const timer = setTimeout(resolve, this.pollMs);
         timer.unref?.();

@@ -48,6 +48,12 @@ async function setRefillCap(
         .getWalletApprovals()
         .confirmCredit({ ...request, ...require('./publish-setup-service').openPaymentsForCredit(request.wallet ?? null) }),
     nodeWallet = () => null,
+    // How the panel is asked: `ask(confirmWith)` calls `confirmWith(signal)`
+    // and answers `{ answer, same }`, `same` false once the node it asked for
+    // no longer runs (browsing-credit-service.js asks only for the node
+    // Freedom runs, and withdraws the ask on a switch).
+    ask = async (confirmWith) => ({ answer: await confirmWith(null), same: true }),
+    nodeChangedMessage = 'The Swarm node changed while you approved, so nothing was changed. Try again.',
   } = {}
 ) {
   const current = readRefillCap({ loadSettings });
@@ -61,7 +67,11 @@ async function setRefillCap(
   if (typeof capPlur !== 'string' || !CAP_CHOICES.includes(capPlur)) return { ok: false, error: 'Choose one of the limits offered.' };
   const next = { capPlur, windowSeconds: WEEK_SECONDS };
   if (!current || BigInt(capPlur) > current.capPlur) {
-    const answer = await confirm({ sender, action: 'refill-cap', capPlur, windowSeconds: WEEK_SECONDS, wallet: nodeWallet() });
+    const { answer, same } = await ask((signal) =>
+      confirm({ sender, signal, action: 'refill-cap', capPlur, windowSeconds: WEEK_SECONDS, wallet: nodeWallet() })
+    );
+    // Approved for a node that no longer runs: nothing is saved.
+    if (!same) return { ok: false, error: nodeChangedMessage, cap: current };
     if (answer?.approved !== true) return { ok: false, error: answer?.code === 'USER_REJECTED' ? null : answer?.error || 'Not approved.' };
   }
   if (!saved({ antRefillCap: next })) return NOT_SAVED;

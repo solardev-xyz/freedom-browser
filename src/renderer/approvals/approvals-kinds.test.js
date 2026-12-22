@@ -1173,7 +1173,7 @@ describe('the wallet\'s own kinds', () => {
     // Past the list's bound, the older ones left out are counted, never hidden (round 11).
     const omitted = { ...credit, openOmitted: 6 };
     expect(checkMessage(message('wallet.swarm_credit', omitted)).valid).toBe(true);
-    expect(render('wallet.swarm_credit', omitted).body.textContent).toContain('6 older payments are waiting for confirmation too, not listed here: Check Deposit lists them all.');
+    expect(render('wallet.swarm_credit', omitted).body.textContent).toContain('6 older payments are waiting for confirmation too, not listed here.');
     expect(checkMessage(message('wallet.swarm_credit', { ...credit, openOmitted: 0 })).valid).toBe(false);
 
     // Off its schema: another action, a batch that isn't one, a field it doesn't have.

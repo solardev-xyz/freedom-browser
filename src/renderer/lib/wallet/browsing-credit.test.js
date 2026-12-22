@@ -233,6 +233,9 @@ describe('describeBrowsingCredit', () => {
       expect(empty.status).toMatch(/Freedom doesn't run this Swarm node\. Top up its deposit where it runs\.$/);
       const full = mod.describeBrowsingCredit(withBalance(2000), outside);
       expect(full.showTopUp).toBe(false);
+      // At full credit too (round 12): where to top up, said all the same.
+      expect(full.level).toBe('ok');
+      expect(full.status).toBe("Freedom doesn't run this Swarm node. Top up its deposit where it runs.");
     }
   });
 

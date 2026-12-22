@@ -3,7 +3,7 @@
 const { SwarmStorageController, setupRequestFor } = require('./swarm-storage-controller');
 const { validateOperationInput, OPERATIONS } = require('../automation/contract/operations');
 
-function fakeSetup({ phases = [], armResult, account = { walletAddress: '0x' + '1'.repeat(40) }, outcomes = {} } = {}) {
+function fakeSetup({ phases = [], armResult, account = { walletAddress: '0x' + '1'.repeat(40) }, outcomes = {}, node = { status: 'running', registryMode: 'bundled' } } = {}) {
   let operation = null;
   let step = 0;
   const svc = {
@@ -14,7 +14,7 @@ function fakeSetup({ phases = [], armResult, account = { walletAddress: '0x' + '
         const next = phases[step++];
         operation = next === null ? null : { ...operation, ...next };
       }
-      return { operation, account };
+      return { operation, account, node: typeof node === 'function' ? node() : node };
     }),
     arm: jest.fn((request, { sender }) => {
       svc.armed.push({ request, sender });
@@ -73,6 +73,17 @@ describe('swarm_storage', () => {
     const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', quote }] });
     await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
     expect(svc.armed[0].request).toEqual({ kind: 'buy', depth: 20, days: 30 });
+  });
+
+  test('where to send xDAI is said only while Freedom runs the node: never for one it does not, in the answer or a status read (#1571)', async () => {
+    const quote = { walletAddress: '0x' + '2'.repeat(40), sufficientFunds: false, xdaiToSendWei: '100000000000000000', send: { display: '0.1', wei: '100000000000000000' } };
+    for (const registryMode of ['external', 'reused', 'none']) {
+      const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', quote }], node: { status: 'running', registryMode } });
+      const answer = await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
+      expect(answer).toMatchObject({ state: 'awaiting_funds', walletAddress: null, sendXdai: null, sendWei: null });
+      const status = await controllerWith(svc).request({ action: 'status' });
+      expect(status).toMatchObject({ walletAddress: null, sendXdai: null, sendWei: null });
+    }
   });
 
   test('a rejection in the panel, which drops the operation, is a cancellation: nothing was spent', async () => {

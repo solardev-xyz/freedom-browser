@@ -930,3 +930,15 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     expect(env.prompts).toEqual([]);
   });
 });
+
+describe('a credit permission\'s prompt (#1571)', () => {
+  test('a signal given withdraws it, and none is passed without one', async () => {
+    const env = setup();
+    const controller = new AbortController();
+    expect(await env.approvals.confirmCredit({ sender: chrome, signal: controller.signal, action: 'pay-peers' })).toEqual({ approved: true });
+    expect(env.prompts[0]).toMatchObject({ kind: 'wallet.swarm_credit', signal: controller.signal });
+    await env.approvals.confirmCredit({ sender: chrome, action: 'refill-cap', capPlur: '10000000000000', windowSeconds: 604800 });
+    expect(env.prompts[1]).not.toHaveProperty('signal');
+  });
+});
+

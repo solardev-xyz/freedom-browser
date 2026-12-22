@@ -1,4 +1,7 @@
 - Freedom buys storage, extends batches and tops up the chequebook deposit only through the Swarm node it runs ([#1571](https://github.com/solardev-xyz/freedom-browser/pull/1571))
   - On an external node, or one that was already running when Freedom started, Storage, Check Deposit, the browsing credit card, the publishing setup and the agent's storage tool say "Freedom doesn't run this Swarm node" and where to buy or top up instead, and nothing is asked or sent. Such a node sends its transactions past Freedom, so nothing could hold it to what you approve
-  - Its storage, wallet and deposit are still shown, and publishing with the storage it already has still works
+  - Its storage, wallet and deposit are still shown, and publishing with the storage it already has still works. The Nodes card, Settings and the publishing setup offer **View Storage** to look at its batches, and Check Deposit still lists Freedom's own payments that may still land
+  - The Nodes card's xDAI balance tops up only the wallet of the node Freedom runs; on another node it is there to read
+  - A purchase waiting for xDAI ends when Freedom stops running its node, so nothing asks you to pay toward a node it doesn't run, and a Send opened to pay it is refused before it signs. While a start is still deciding which node runs, the purchase waits without a price
+  - Raising the automatic refill limit and paying peers again are asked only once Freedom's own node has started, and an approval for a node that has gone since changes nothing
   - A write that fails is tried again on its own only on the node's own answer from before it paid anything, never with a payment of it outstanding

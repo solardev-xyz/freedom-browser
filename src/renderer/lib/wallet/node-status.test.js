@@ -30,7 +30,9 @@ class FakeElement {
     this.classList = new FakeClassList(classes);
     this.listeners = {};
     this.dataset = {};
+    this.attributes = {};
     this.textContent = '';
+    this.title = '';
     this.disabled = false;
     this.checked = false;
     this.value = '';
@@ -39,7 +41,12 @@ class FakeElement {
   addEventListener(type, fn) {
     (this.listeners[type] ||= []).push(fn);
   }
-  setAttribute() {}
+  click() {
+    for (const fn of this.listeners.click || []) fn();
+  }
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+  }
   append() {}
   appendChild() {}
   scrollIntoView() {
@@ -49,8 +56,15 @@ class FakeElement {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-async function load(initialState) {
+// The Freedom wallet, with xDAI to send, and Freedom's own node key.
+const OWN_KEY = '0x' + '34'.repeat(20);
+let openSend;
+let openReceive;
+
+async function load(initialState, { fresh = initialState } = {}) {
   jest.resetModules();
+  openSend = jest.fn();
+  openReceive = jest.fn();
   const elements = {};
   // A collapsed card: its content hidden, the wallet group hidden until drawn.
   const startHidden = new Set(['swarm-card-content', 'swarm-wallet-group', 'swarm-swap-pending']);
@@ -66,7 +80,7 @@ async function load(initialState) {
       onState: (fn) => {
         push = fn;
       },
-      getState: jest.fn().mockResolvedValue(initialState),
+      getState: jest.fn().mockResolvedValueOnce(initialState).mockImplementation(async () => (typeof fresh === 'function' ? fresh() : fresh)),
       watch: jest.fn().mockResolvedValue(),
     },
     browsingCredit: { getState: jest.fn().mockResolvedValue(null), onState: jest.fn() },
@@ -79,7 +93,12 @@ async function load(initialState) {
   }));
   jest.doMock('./publish-setup.js', () => ({ openPublishSetup: jest.fn() }));
   jest.doMock('./stamp-manager.js', () => ({ openStampManager: jest.fn() }));
-  jest.doMock('./funding-actions.js', () => ({ topUpXdai: jest.fn() }));
+  // The real top-up (funding-actions.js), with the screens it opens stubbed.
+  jest.doMock('./send.js', () => ({ openSend }));
+  jest.doMock('./receive.js', () => ({ openReceive }));
+  jest.doMock('./wallet-state.js', () => ({
+    walletState: { fullAddresses: { swarm: OWN_KEY }, currentBalances: { '100:native': { formatted: '0.5' } } },
+  }));
   jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit: jest.fn() }));
   jest.doMock('./publisher-identities.js', () => ({ openPublisherIdentities: jest.fn() }));
   const mod = await import('./node-status.js');
@@ -96,7 +115,9 @@ afterEach(() => {
     './swarm-readiness.js',
     './publish-setup.js',
     './stamp-manager.js',
-    './funding-actions.js',
+    './send.js',
+    './receive.js',
+    './wallet-state.js',
     './chequebook-deposit.js',
     './publisher-identities.js',
   ]) {
@@ -152,4 +173,63 @@ test('with no swap open, no balances hide the group, and no note shows', async (
   expect(visible('swarm-wallet-group')).toBe(false);
   push(held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: true, chequebook: null }));
   expect(visible('swarm-swap-pending')).toBe(true);
+});
+
+// Codex round 12, finding 1: the xDAI row tops up only the wallet of the node
+// Freedom runs; another node's balances are there to read (#1571).
+describe('the xDAI row', () => {
+  const OTHER = '0x' + '56'.repeat(20);
+  const stateOf = (registryMode, account = { walletAddress: OTHER, xdai: '0.9', bzz: '0', stale: false, chequebook: null }) => ({
+    node: { status: 'running', registryMode },
+    canBuy: registryMode === 'bundled',
+    accountError: false,
+    account,
+    payments: { open: [], notes: [], landed: null },
+  });
+
+  test.each([['external'], ['reused']])('on a node Freedom does not run (%s), a funded node wallet reads but opens nothing', async (registryMode) => {
+    const { elements, visible } = await load(stateOf(registryMode));
+    const row = elements['swarm-topup-xdai'];
+    expect(visible('swarm-wallet-group')).toBe(true);
+    expect(elements['swarm-balance-xdai'].textContent).toBe('0.9');
+    expect(row.classList.contains('node-balance-clickable')).toBe(false);
+    expect(row.title).toBe('');
+    expect(row.attributes['aria-disabled']).toBe('true');
+    row.click();
+    await flush();
+    expect(openSend).not.toHaveBeenCalled();
+    expect(openReceive).not.toHaveBeenCalled();
+  });
+
+  test('on a node Freedom does not run, a missing node address does not fall back to Freedom\'s own key', async () => {
+    const { elements } = await load(stateOf('external', { walletAddress: null, xdai: '0.9', bzz: '0', stale: false, chequebook: null }));
+    elements['swarm-topup-xdai'].click();
+    await flush();
+    expect(openSend).not.toHaveBeenCalled();
+  });
+
+  test('on the node Freedom runs, the row opens Send to its wallet, or with none read yet to Freedom\'s node key', async () => {
+    const { elements } = await load(stateOf('bundled'));
+    const row = elements['swarm-topup-xdai'];
+    expect(row.classList.contains('node-balance-clickable')).toBe(true);
+    expect(row.title).toBe('Click to top up');
+    row.click();
+    expect(openSend).toHaveBeenCalledWith(expect.objectContaining({ recipient: OTHER, tokenSymbol: 'xDAI' }));
+    const noRead = await load(stateOf('bundled', { walletAddress: null, xdai: '0.9', bzz: '0', stale: false, chequebook: null }));
+    noRead.elements['swarm-topup-xdai'].click();
+    expect(openSend).toHaveBeenCalledWith(expect.objectContaining({ recipient: OWN_KEY }));
+  });
+
+  test('a mode change turns the row off at once, and a Send it opened is refused before it signs', async () => {
+    let now = stateOf('bundled');
+    const { elements, push } = await load(now, { fresh: () => now });
+    const row = elements['swarm-topup-xdai'];
+    row.click();
+    const { guard } = openSend.mock.calls[0][0];
+    expect(await guard()).toBeNull();
+    now = stateOf('external');
+    push(now);
+    expect(row.classList.contains('node-balance-clickable')).toBe(false);
+    expect(await guard()).toMatch(/Freedom doesn't run this Swarm node any more/);
+  });
 });

@@ -248,10 +248,11 @@ export function describeBrowsingCredit(credit, setupState) {
       view.status = `${view.status ? `${view.status} ` : ''}The deposit still reads full on chain until peers cash the cheques the node wrote, so there is nothing to top up yet.`;
     }
   }
-  // Freedom tops up only the node it runs: in place of the top-up, where to do it (#1571).
+  // Freedom tops up only the node it runs: in place of the top-up, where to
+  // do it, at any level, full credit included (#1571).
   if (managedOutside(setupState)) {
     view.showTopUp = false;
-    if (view.level !== 'ok') view.status = `${view.status ? `${view.status} ` : ''}${MANAGED_OUTSIDE_DEPOSIT}`;
+    view.status = `${view.status ? `${view.status} ` : ''}${MANAGED_OUTSIDE_DEPOSIT}`;
   }
   // A swap or a top-up that may still land: the card's Top Up opens the
   // deposit screen, which lists them and asks the user to say they checked

@@ -114,6 +114,12 @@ function normalizeSettlement(raw) {
 
 const NO_SETTLEMENT_MESSAGE =
   'This node cannot pay peers in the mode it runs in (ultra-light), so the switch changes nothing.';
+// The panel asks to pay more only for the node Freedom runs (#1571): not
+// while a start still decides which node runs, and an approval for one that
+// has gone since changes nothing.
+const OWN_NODE_UNDECIDED_MESSAGE = "Wait until your Swarm node has started, then try again.";
+const NODE_CHANGED_MESSAGE = 'The Swarm node changed while you approved, so nothing was changed. Try again.';
+const REFILL_OWN_NODE_MESSAGE = 'Automatic refills apply only to the Swarm node Freedom runs.';
 
 /** A sentence for a failed `PUT /v0/settlement/swap`. */
 function describeSwitchError(res) {
@@ -291,6 +297,10 @@ function createBrowsingCreditService({
   api = antStorageApi,
   getNodeStatus,
   isManaged = () => true,
+  // Whether this run has settled on spawning Freedom's own node
+  // (ant-manager.js isBundledAntNode): the panel asks to pay more only for
+  // that one, never while a start is still deciding (#1571).
+  isBundled = () => true,
   isSwapEnabled,
   setSwapEnabled,
   store,
@@ -307,8 +317,14 @@ function createBrowsingCreditService({
       .confirmCredit({ ...request, action: 'pay-peers', ...require('./publish-setup-service').openPaymentsForCredit(request.wallet ?? null) }),
   // The weekly cap on the node's own chequebook refills (refill-cap.js), or null.
   readRefillCap = () => require('./refill-cap').readRefillCap(),
+  // Sets that cap (refill-cap.js setRefillCap).
+  setRefillCap = (request, deps) => require('./refill-cap').setRefillCap(request, deps),
 }) {
   let chequebook = null; // { at, address, totalPlur, availablePlur, availableExact } | { at, address: null }
+  // Asks in the approvals panel to pay more through the node Freedom runs
+  // (paying peers again, a higher refill cap), each with the node's URL as
+  // it asked: withdrawn once that node no longer runs there (#1571).
+  const asks = new Set();
   let settlementsAt = 0;
   let addressCache = null; // { at, address }
   let toggle = { inProgress: false, error: null };
@@ -514,6 +530,38 @@ function createBrowsingCreditService({
    * node stopped only the setting changes. Turning it on from off asks the
    * approvals panel of chrome `sender`'s window first.
    */
+  const nodeUrl = () => (typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : null);
+
+  /**
+   * Ask the panel (`ask(signal)`) for the node Freedom runs now. The answer
+   * counts only while that node still runs at the URL it was asked for:
+   * `{ answer, same }`. A switch meanwhile withdraws the ask
+   * (handleNodeStatus).
+   */
+  async function askForOwnNode(ask, label) {
+    const entry = { url: nodeUrl(), controller: new AbortController() };
+    asks.add(entry);
+    let answer = null;
+    try {
+      answer = await ask(entry.controller.signal);
+    } catch (err) {
+      log.warn(`[BrowsingCredit] could not ask ${label}: ${err?.message || err}`);
+    } finally {
+      asks.delete(entry);
+    }
+    return { answer, same: !entry.controller.signal.aborted && isBundled() && nodeUrl() === entry.url };
+  }
+
+  /** The node Freedom runs now, at the URL it ran at: its asks still count. */
+  function ownNodeAt(url) {
+    return isBundled() && nodeUrl() === url;
+  }
+
+  // An ask for a node that no longer runs where it was asked is withdrawn.
+  function withdrawStaleAsks() {
+    for (const entry of asks) if (!ownNodeAt(entry.url)) entry.controller.abort();
+  }
+
   async function setSwapEnable(enabled, { sender = null } = {}) {
     if (typeof enabled !== 'boolean') return { ok: false, error: 'Invalid setting.' };
     if (toggle.inProgress) return { ok: false, error: 'The switch is already changing.' };
@@ -525,21 +573,13 @@ function createBrowsingCreditService({
     // The approval is for the node asked about: the one Freedom runs, at the
     // URL it answered from. Another node answering by the approval (an
     // external one switched in meanwhile) gets neither the setting nor the
-    // switch.
-    const nodeUrl = () => (typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : null);
-    const askedUrl = nodeUrl();
+    // switch, and a start still deciding which node runs gets no ask.
     const askToPay = async () => {
-      let answer = null;
-      try {
-        answer = await confirmPayPeers({ sender });
-      } catch (err) {
-        log.warn(`[BrowsingCredit] could not ask to pay peers again: ${err?.message || err}`);
-      }
+      if (!isBundled()) return { ok: false, error: OWN_NODE_UNDECIDED_MESSAGE };
+      const { answer, same } = await askForOwnNode((signal) => confirmPayPeers({ sender, signal }), 'to pay peers again');
+      if (!same) return { ok: false, error: NODE_CHANGED_MESSAGE };
       if (answer?.approved !== true) {
         return { ok: false, error: answer?.code === 'USER_REJECTED' ? null : 'Approve it in the approvals panel to pay peers again.' };
-      }
-      if (!isManaged() || nodeUrl() !== askedUrl) {
-        return { ok: false, error: 'The Swarm node changed while you approved, so nothing was changed. Try again.' };
       }
       return null;
     };
@@ -615,7 +655,28 @@ function createBrowsingCreditService({
     return { ok: !error, error, state: await getState() };
   }
 
+  /**
+   * Set the weekly cap on the node's own refills (refill-cap.js) from chrome
+   * `sender`: only for the node Freedom runs. A higher cap's approval counts
+   * only for the node it was asked for, and a switch meanwhile withdraws it.
+   */
+  async function setRefillCapForOwnNode(capPlur, { sender = null, nodeWallet = () => null } = {}) {
+    // The limit holds the node Freedom runs at the chain bridge; another
+    // node's refills never pass it, so none is set while one runs, or while
+    // a start still decides which runs.
+    if (!isBundled()) return { ok: false, error: REFILL_OWN_NODE_MESSAGE, cap: null };
+    return setRefillCap(
+      { sender, capPlur },
+      {
+        nodeWallet,
+        ask: (confirmWith) => askForOwnNode(confirmWith, 'to raise the refill limit'),
+        nodeChangedMessage: NODE_CHANGED_MESSAGE,
+      }
+    );
+  }
+
   function handleNodeStatus() {
+    withdrawStaleAsks();
     const running = nodeStatus() === 'running';
     if (running && !sampler) {
       void sampleOnce();
@@ -637,7 +698,7 @@ function createBrowsingCreditService({
     sampler = null;
   }
 
-  return { getState, setSwapEnable, handleNodeStatus, dispose };
+  return { getState, setSwapEnable, setRefillCap: setRefillCapForOwnNode, handleNodeStatus, dispose };
 }
 
 // -----------------------------------------------------------------------------
@@ -653,6 +714,7 @@ function getBrowsingCreditService() {
     service = createBrowsingCreditService({
       getNodeStatus: antManager.getStatus,
       isManaged: antManager.isManagedAntNode,
+      isBundled: antManager.isBundledAntNode,
       isSwapEnabled: () => loadSettings().antSwapEnable !== false,
       setSwapEnabled: (enabled) => saveSettings({ antSwapEnable: enabled }),
       store: createSpendStore(getFreedomDataPath(STORE_FILE)),
@@ -670,20 +732,13 @@ function registerBrowsingCreditIpc() {
   ipcMain.handle(IPC.SWARM_CREDIT_SET_SWAP_ENABLE, (event, enabled) => svc.setSwapEnable(enabled, { sender: event.sender }));
   // The cap on the node's own chequebook refills: raising it asks the panel.
   ipcMain.handle(IPC.SWARM_CREDIT_SET_REFILL_CAP, async (event, capPlur) => {
-    // The limit holds the bundled node at the chain bridge; an external or
-    // reused node's refills never pass it, so none is set while one runs.
-    if (!require('../ant-manager').isManagedAntNode()) {
-      return { ok: false, error: 'Automatic refills apply only to the Swarm node Freedom runs.', cap: null };
-    }
-    const result = await require('./refill-cap').setRefillCap(
-      { sender: event.sender, capPlur: capPlur ?? null },
-      {
-        nodeWallet: () => {
-          const address = require('./publish-setup-service').getPublishSetupService().getState()?.account?.walletAddress;
-          return typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? address : null;
-        },
-      }
-    );
+    const result = await svc.setRefillCap(capPlur ?? null, {
+      sender: event.sender,
+      nodeWallet: () => {
+        const address = require('./publish-setup-service').getPublishSetupService().getState()?.account?.walletAddress;
+        return typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? address : null;
+      },
+    });
     return { ...result, cap: result.cap ? { capPlur: String(result.cap.capPlur), windowSeconds: result.cap.windowSeconds } : null };
   });
   log.info('[BrowsingCredit] IPC handlers registered');

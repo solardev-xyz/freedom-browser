@@ -593,6 +593,61 @@ describe('send screen sidebar ownership', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  // Codex round 12 on #1571: a Send opened to pay a Swarm node goes out only
+  // while its opener still wants that payment; asked right before it signs.
+  test("an opener's guard refusing before the review is approved: nothing confirmed or sent, and its reason shown", async () => {
+    const { mod, elements } = await loadSendScreen();
+    const guard = jest.fn(async () => "Freedom doesn't run this Swarm node any more.");
+    await confirmFromReview(mod, elements, { guard });
+    await flush();
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
+    expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(elements['send-error-text'].textContent).toBe("Freedom doesn't run this Swarm node any more.");
+  });
+
+  test("an opener's guard refusing once the review is approved: confirmed, never sent", async () => {
+    const { mod, elements } = await loadSendScreen();
+    const guard = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce('No longer needed.');
+    await confirmFromReview(mod, elements, { guard });
+    await flush();
+    expect(guard).toHaveBeenCalledTimes(2);
+    expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(1);
+    expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(elements['send-error-text'].textContent).toBe('No longer needed.');
+  });
+
+  test("an opener's guard that still wants it: asked before and after the review, then sent; a guard that fails refuses", async () => {
+    const wanted = await loadSendScreen();
+    const guard = jest.fn(async () => null);
+    await confirmFromReview(wanted.mod, wanted.elements, { guard });
+    await flush();
+    expect(guard).toHaveBeenCalledTimes(2);
+    expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    wanted.send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
+    await flush();
+    const broken = await loadSendScreen();
+    await confirmFromReview(broken.mod, broken.elements, { guard: async () => { throw new Error('ipc'); } });
+    await flush();
+    expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  test("a recipient the user changed is their own send: the opener's guard is not asked", async () => {
+    const { mod, elements, send } = await loadSendScreen();
+    const guard = jest.fn(async () => 'No longer needed.');
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45', guard });
+    elements['send-recipient'].value = '0x' + 'ab'.repeat(20);
+    elements['send-recipient'].dispatch('input');
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 4; i += 1) await flush();
+    elements['send-confirm-btn'].dispatch('click');
+    await flush();
+    expect(guard).not.toHaveBeenCalled();
+    expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
+    await flush();
+  });
+
   test('nothing may hide the send screen while its signature is in flight', async () => {
     const { mod, state, elements, send } = await loadSendScreen();
 

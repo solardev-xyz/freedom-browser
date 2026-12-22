@@ -129,6 +129,12 @@ let sendFlight = null;
 // setup returns to its pay step). Kept apart from sendTxState, which
 // resetSendState clears mid-flow.
 let sendCloseCallback = null;
+// The opener's `guard` for the recipient it filled in: `{ recipient, check }`,
+// `check()` resolving null while the payment is still wanted, else why not
+// (a Swarm node Freedom no longer runs, #1571). Asked right before the send
+// signs, and again once its review is approved; a recipient the user changed
+// is their own send, which it leaves alone.
+let sendGuard = null;
 
 export function initSend() {
   sendScreen = document.getElementById('sidebar-send');
@@ -330,9 +336,10 @@ export function updateSendAvailability() {
 /**
  * Open the Send screen, pre-filled from `options` (recipient, chainId,
  * tokenKey/tokenSymbol, amount). `options.onClose` runs once when the screen
- * closes again. Resolves `{ opened: true }`, or `{ opened: false, reason }`
- * when Send is not available, so a programmatic opener can say why instead
- * of the click doing nothing.
+ * closes again. `options.guard`, with a recipient, is asked before a send
+ * to that recipient signs (sendGuard). Resolves `{ opened: true }`, or
+ * `{ opened: false, reason }` when Send is not available, so a programmatic
+ * opener can say why instead of the click doing nothing.
  */
 export async function openSend(options = {}) {
   if (!walletState.fullAddresses.wallet) {
@@ -376,6 +383,10 @@ export async function openSend(options = {}) {
   resetSendState();
   applySendOpenOptions(options);
   sendCloseCallback = typeof options.onClose === 'function' ? options.onClose : null;
+  sendGuard =
+    typeof options.guard === 'function' && typeof options.recipient === 'string' && options.recipient
+      ? { recipient: options.recipient.toLowerCase(), check: options.guard }
+      : null;
 
   walletState.identityView?.classList.add('hidden');
   sendScreen?.classList.remove('hidden');
@@ -416,7 +427,24 @@ export function closeSend({ handedOff = false } = {}) {
   }
   const onClose = sendCloseCallback;
   sendCloseCallback = null;
+  sendGuard = null;
   onClose?.({ handedOff });
+}
+
+/**
+ * The opener's guard on a send to the recipient it filled in: throws with
+ * its reason once that payment is no longer wanted, before anything signs.
+ */
+async function checkSendGuard() {
+  const guard = sendGuard;
+  if (!guard || String(sendTxState.recipient || '').toLowerCase() !== guard.recipient) return;
+  let reason;
+  try {
+    reason = await guard.check();
+  } catch {
+    reason = "Freedom couldn't check that this payment is still needed, so nothing was sent.";
+  }
+  if (reason) throw new Error(reason);
 }
 
 function resetSendState() {
@@ -1734,6 +1762,7 @@ async function handleSendConfirm() {
 
   try {
     const token = sendTxState.selectedToken;
+    await checkSendGuard();
 
     const amountResult = await window.wallet.parseAmount(sendTxState.amount, token.decimals);
     if (!amountResult.success) {
@@ -1779,6 +1808,8 @@ async function handleSendConfirm() {
       // signatures) and hand over to the signing board — collecting the
       // remaining signatures is the user's task, at their pace.
       const safeTx = { to: txParams.to, value: txParams.value, data: txParams.data };
+      const signing = await confirmSigning('safe-send', safe.index, { tx: safeTx, chainId: sendTxState.chainId });
+      await checkSendGuard();
       const created = await window.wallet.safeSend(
         safe.index,
         safeTx,
@@ -1792,7 +1823,7 @@ async function handleSendConfirm() {
         // The chain the user actually composed on — main refuses anything
         // the Safe does not live on rather than rebasing the calldata.
         sendTxState.chainId,
-        await confirmSigning('safe-send', safe.index, { tx: safeTx, chainId: sendTxState.chainId })
+        signing
       );
       if (!created.success) {
         throw new Error(created.error || 'Failed to create the transaction');
@@ -1804,6 +1835,9 @@ async function handleSendConfirm() {
 
     // The user pressed Confirm on the review of exactly these fields.
     const { confirmation, cancellable } = await confirmSigning('wallet-send', null, txParams);
+    // Still wanted after the review (the payment's purpose may have ended
+    // while it was read): asked last, before anything signs.
+    await checkSendGuard();
     // Approved: a Ledger's device step comes next, on this screen, with its
     // Cancel. Main says whether this send's account is a Ledger's, as it
     // signs with it, whatever this window last heard of the active account

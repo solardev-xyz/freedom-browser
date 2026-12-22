@@ -2926,11 +2926,8 @@
                           </svg>
                         </button>
                       </div>
-                      <div
-                        class="node-balance-row node-balance-clickable"
-                        id="swarm-topup-xdai"
-                        title="Click to top up"
-                      >
+                      <!-- Clickable only for the node Freedom runs (node-status.js) -->
+                      <div class="node-balance-row" id="swarm-topup-xdai" aria-disabled="true">
                         <span class="node-balance-symbol">xDAI</span>
                         <span class="node-balance-value" id="swarm-balance-xdai">--</span>
                       </div>
@@ -4806,6 +4803,14 @@
                 <!-- The node cannot price or buy right now -->
                 <div class="hidden" id="publish-setup-node">
                   <p class="publish-setup-intro" id="publish-setup-node-text"></p>
+                  <!-- A node Freedom doesn't run: its storage, to look at only -->
+                  <button
+                    type="button"
+                    class="stamp-purchase-btn hidden"
+                    id="publish-setup-view-storage"
+                  >
+                    View Storage
+                  </button>
                   <button
                     type="button"
                     class="stamp-retry-btn hidden"

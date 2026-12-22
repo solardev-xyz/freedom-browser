@@ -65,6 +65,11 @@ const amountOf = (value) => (value === null || value === undefined ? null : AMOU
 // The bridge's number for an admission. A record kept by an earlier build
 // with another marker loads with none, and is settled the same way.
 const admissionOf = (value) => (Number.isSafeInteger(value) && value > 0 ? value : null);
+// A record an earlier build kept before the write left (`admission:
+// 'dispatch'`), or with only a ceiling for its amount (`upTo`): what it
+// names is a quote or a cap, never what was sent, so its amount is unknown.
+// Only a bridge admission's amount is the transfer's own.
+const quotedOnly = (entry) => entry.admission === 'dispatch' || entry.upTo === true;
 
 /**
  * @param {object} options
@@ -96,8 +101,8 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       admission: admissionOf(entry.admission),
       wallet: entry.wallet.toLowerCase(),
       chequebook: typeof entry.chequebook === 'string' && ADDRESS.test(entry.chequebook) ? entry.chequebook.toLowerCase() : null,
-      amountPlur: amountOf(entry.amountPlur),
-      amountWei: amountOf(entry.amountWei),
+      amountPlur: quotedOnly(entry) ? null : amountOf(entry.amountPlur),
+      amountWei: quotedOnly(entry) ? null : amountOf(entry.amountWei),
       at: entry.at,
       hash: hash ?? (legacyHash ? legacyHash.toLowerCase() : null),
       state: STATES.has(entry.state) ? entry.state : entry.landed === true ? 'landed' : 'open',
@@ -120,13 +125,16 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       entries = null;
     }
     let dropped = false;
+    let migrated = false;
     for (const entry of Array.isArray(entries) ? entries : []) {
       const record = fromStored(entry);
       if (record) records.set(idOf(record), record);
       else dropped = true;
+      if (record && quotedOnly(entry)) migrated = true;
     }
-    // What is past keeping goes now, not at the next payment.
-    if (prune() || dropped) save();
+    // What is past keeping goes now, not at the next payment, and so does
+    // an earlier build's quoted amount.
+    if (prune() || dropped || migrated) save();
   }
 
   function toStored(record) {

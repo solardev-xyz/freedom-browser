@@ -186,14 +186,14 @@ describe('swarm-readiness view helpers', () => {
   });
 
   describe('describePublishCta', () => {
-    test('is hidden without state, for a stopped node and for nodes Freedom does not fund', () => {
+    test('is hidden without state, for a stopped node and with Swarm off', () => {
       expect(mod.describePublishCta(null).visible).toBe(false);
       expect(
         mod.describePublishCta(stateWith({ node: { status: 'stopped', registryMode: 'none' } }))
           .visible
       ).toBe(false);
       expect(
-        mod.describePublishCta(stateWith({ node: { status: 'running', registryMode: 'reused' } }))
+        mod.describePublishCta(stateWith({ node: { status: 'running', registryMode: 'disabled' } }))
           .visible
       ).toBe(false);
     });
@@ -307,9 +307,19 @@ describe('swarm-readiness view helpers', () => {
     });
   });
 
-  test('the publishing button is hidden on a Swarm node Freedom does not run (#1571)', () => {
+  test('on a Swarm node Freedom does not run, the button only opens its storage to look at, whatever an operation says (#1571)', () => {
+    const payable = { id: 3, phase: 'awaiting-funds', quote: { sufficientFunds: false, xdaiToSendWei: '1000', send: { display: '0.01' } } };
     for (const registryMode of ['external', 'reused']) {
-      expect(mod.describePublishCta(stateWith({ node: { status: 'running', registryMode } }))).toMatchObject({ visible: false });
+      for (const extra of [{}, { operation: payable }, { readiness: { key: 'ready', ok: true, message: 'Ready.' } }]) {
+        expect(mod.describePublishCta(stateWith({ node: { status: 'running', registryMode }, ...extra }))).toMatchObject({
+          visible: true,
+          disabled: false,
+          label: 'View Storage',
+          target: 'storage',
+        });
+      }
+      // Not while it doesn't run.
+      expect(mod.describePublishCta(stateWith({ node: { status: 'error', registryMode } })).visible).toBe(false);
     }
   });
 });

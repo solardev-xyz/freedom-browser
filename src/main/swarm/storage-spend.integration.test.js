@@ -1306,8 +1306,17 @@ describe('round 9 on #1571: recording a payment is a condition of sending it, an
         // Admitted and not told otherwise: open, its budget closed with the result.
         expect(w.service.getState().payments.open).toHaveLength(1);
         expect(w.policy.state()).toEqual([]);
+        const opId = w.service.getState().operation.id;
+        expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
         w.endHeldTransfer('rejected');
         await until(() => w.service.getState().payments.open.length === 0);
+        // Nothing of it went out: said plainly, on screen and in its outcome,
+        // also once dismissed (round 12, finding 6).
+        const plain = { phase: 'failed', uncertain: false, check: null, error: "The top-up's transfer was never sent, so it added nothing to the deposit." };
+        expect(w.service.getState().operation).toMatchObject(plain);
+        expect(w.service.outcomeOf(opId)).toMatchObject(plain);
+        w.service.dismiss(opId);
+        expect(w.service.outcomeOf(opId)).toMatchObject(plain);
       }
       expect(w.service.getState().payments.open).toEqual([]);
       expect(w.pendingStore.load()).toEqual([]);

@@ -245,8 +245,10 @@ function render() {
   } else if (chequebook.managed === false) {
     text = 'This node manages its chequebook deposit through its own configuration.';
   } else if (managedOutside(setupState)) {
-    // Freedom tops up only the node it runs: the figures, and where to do it.
-    text = MANAGED_OUTSIDE_DEPOSIT;
+    // Freedom tops up only the node it runs: the figures, where to do it,
+    // and what of Freedom's own may still land (or landed past this read),
+    // so the user can tell before paying there.
+    text = [MANAGED_OUTSIDE_DEPOSIT, landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');
   } else if (checkFirst) {
     // What is known, never "used up".
     text = [landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');

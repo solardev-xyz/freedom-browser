@@ -204,9 +204,7 @@ export function describePublishCta(state, credit = null) {
   const hidden = { visible: false, disabled: true, label: '', hint: '', target: null };
   if (!state) return hidden;
   const mode = state.node?.registryMode;
-  // A node Freedom doesn't run (external, or found running on port 1633) is
-  // someone else's to fund (#1571).
-  if (mode === 'reused' || mode === 'external' || mode === 'disabled') return hidden;
+  if (mode === 'disabled') return hidden;
   const status = state.node?.status;
   if (status !== 'running' && status !== 'error') return hidden;
 
@@ -217,6 +215,11 @@ export function describePublishCta(state, credit = null) {
     hint,
     target,
   });
+  // A node Freedom doesn't run (external, or found running on port 1633) is
+  // someone else's to fund (#1571): its storage is there to look at only.
+  if (mode === 'reused' || mode === 'external') {
+    return status === 'running' ? cta('View Storage', "Freedom doesn't run this node: buy storage where it runs", 'storage') : hidden;
+  }
   const op = state.operation;
   if (op?.phase === 'approving')
     return cta('Approve the Purchase', 'Waiting for you in the approvals panel');

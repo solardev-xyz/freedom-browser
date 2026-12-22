@@ -27,7 +27,7 @@ test('setting or raising it asks the panel and saves only on its approval; lower
   const sender = { id: 501 };
   expect(await setRefillCap({ sender, capPlur: CAP_CHOICES[1] }, { ...s, confirm })).toEqual({ ok: false, error: null });
   expect(s.read()).toBeNull();
-  expect(confirm).toHaveBeenCalledWith({ sender, action: 'refill-cap', capPlur: CAP_CHOICES[1], windowSeconds: WEEK_SECONDS, wallet: null });
+  expect(confirm).toHaveBeenCalledWith({ sender, signal: null, action: 'refill-cap', capPlur: CAP_CHOICES[1], windowSeconds: WEEK_SECONDS, wallet: null });
 
   confirm.mockResolvedValue({ approved: true });
   expect(await setRefillCap({ sender, capPlur: CAP_CHOICES[1] }, { ...s, confirm })).toMatchObject({ ok: true });

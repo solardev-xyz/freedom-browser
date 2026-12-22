@@ -185,12 +185,19 @@ export function initStampManager() {
   });
 
   window.publishSetup?.onState((state) => {
+    const buyingBefore = setupState?.canBuy;
     const walletChanged = adoptState(state);
     if (!isOpen) return;
     walletConfirmed = true;
     // Another wallet's cards must not stay up while its own list loads.
     if (walletChanged) clearBatchList();
     else showCachedList();
+    // Whether Freedom can buy through this node (#1571) decides the cards'
+    // Keep Longer and Make Bigger: a change redraws the cards drawn, the
+    // list itself unchanged.
+    if (!walletChanged && renderedSignature !== null && state?.canBuy !== buyingBefore) {
+      renderBatchList(shownBatches, { stale: !listFresh });
+    }
     renderDepositWarning();
     renderScanStatus();
     if (walletChanged || stampsKey(state) !== loadedKey) loadBatchList();

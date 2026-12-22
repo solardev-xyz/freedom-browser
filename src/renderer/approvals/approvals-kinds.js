@@ -1591,7 +1591,7 @@
       if (view.wallet !== null) body.append(ui.own('Paid from', `Your Swarm node's wallet  ${view.wallet}`));
       appendOpenPayments(view.open, ui, body, 'Your node may still be paying these: check the chequebook deposit before it adds more on its own.');
       if (view.openOmitted) {
-        body.append(ui.note(`${view.openOmitted} older ${view.openOmitted === 1 ? 'payment is' : 'payments are'} waiting for confirmation too, not listed here: Check Deposit lists them all.`));
+        body.append(ui.note(`${view.openOmitted} older ${view.openOmitted === 1 ? 'payment is' : 'payments are'} waiting for confirmation too, not listed here.`));
       }
       return { choices: noChoices };
     },
