@@ -1734,6 +1734,92 @@ describe('injected provider request timeouts', () => {
   });
 });
 
+// docs/swarm-provider-api.md promises that every method has a convenience
+// wrapper named after it minus the `swarm_` prefix. Four storage methods
+// shipped without one (#1583), so compare the wrappers against both the
+// methods main answers and the methods the doc lists.
+describe('window.swarm convenience wrappers', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const repoRoot = path.join(__dirname, '..', '..');
+  const preloadSource = fs.readFileSync(require.resolve('./webview-preload'), 'utf8');
+  const NON_WRAPPERS = new Set([
+    'request',
+    'on',
+    'addListener',
+    'removeListener',
+    'removeAllListeners',
+  ]);
+
+  function loadSwarm() {
+    const start = preloadSource.indexOf('const SWARM_INJECT_SOURCE = `');
+    expect(start).toBeGreaterThan(0);
+    const bodyStart = preloadSource.indexOf('`', start) + 1;
+    const bodyEnd = preloadSource.indexOf('\n`;', bodyStart);
+    const posted = [];
+    const sandboxWindow = {
+      postMessage: (msg) => posted.push(msg),
+      addEventListener: () => {},
+      location: { origin: 'https://dapp.example' },
+    };
+    new Function('window', 'setTimeout', 'Map', preloadSource.slice(bodyStart, bodyEnd))(
+      sandboxWindow,
+      () => {},
+      Map
+    );
+    return { swarm: sandboxWindow.swarm, posted };
+  }
+
+  function supportedMethods() {
+    const source = fs.readFileSync(require.resolve('./swarm/swarm-provider-ipc'), 'utf8');
+    const match = source.match(/const KNOWN_METHODS = \[([\s\S]*?)\];/);
+    expect(match).toBeTruthy();
+    return [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  }
+
+  function documentedMethods() {
+    const doc = fs.readFileSync(path.join(repoRoot, 'docs/swarm-provider-api.md'), 'utf8');
+    return [...new Set([...doc.matchAll(/^#### `(swarm_\w+)/gm)].map((m) => m[1]))];
+  }
+
+  const wrapperName = (method) => method.replace(/^swarm_/, '');
+
+  test('the doc and main list the same methods', () => {
+    expect(documentedMethods().sort()).toEqual(supportedMethods().sort());
+  });
+
+  test.each([...new Set([...supportedMethods(), ...documentedMethods()])])(
+    '%s has a wrapper that sends that method',
+    (method) => {
+      const { swarm, posted } = loadSwarm();
+      const name = wrapperName(method);
+      expect(typeof swarm[name]).toBe('function');
+      const params = { probe: 1 };
+      swarm[name](params).catch(() => {});
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).toMatchObject({ type: 'FREEDOM_SWARM_REQUEST', method });
+    }
+  );
+
+  test('every wrapper names a supported method', () => {
+    const { swarm } = loadSwarm();
+    const supported = new Set(supportedMethods().map(wrapperName));
+    const wrappers = Object.keys(swarm).filter(
+      (key) => typeof swarm[key] === 'function' && !NON_WRAPPERS.has(key)
+    );
+    expect(wrappers.filter((name) => !supported.has(name))).toEqual([]);
+  });
+
+  test.each([
+    ['addBatch', 'swarm_addBatch', { batchId: 'ab'.repeat(32) }],
+    ['signIn', 'swarm_signIn', { nonce: 'n0nce' }],
+  ])('%s forwards its params', (name, method, params) => {
+    const { swarm, posted } = loadSwarm();
+    swarm[name](params).catch(() => {});
+    expect(posted[0]).toMatchObject({ method, params });
+  });
+});
+
 // PRIVATE MODE GUARD coverage (providers): in private windows none of
 // window.ethereum / window.swarm / window.radicle is injected and none of the
 // provider bridges are installed — a dApp probing for a wallet sees nothing.

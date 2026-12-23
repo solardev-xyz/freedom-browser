@@ -2454,6 +2454,10 @@ const SWARM_INJECT_SOURCE = `
       sendPss(params) { return this.request({ method: 'swarm_sendPss', params: params }); },
       sendGsoc(params) { return this.request({ method: 'swarm_sendGsoc', params: params }); },
       openAct(params) { return this.request({ method: 'swarm_openAct', params: params }); },
+      getStorageOwner() { return this.request({ method: 'swarm_getStorageOwner' }); },
+      addBatch(params) { return this.request({ method: 'swarm_addBatch', params: params }); },
+      getStorageStatus() { return this.request({ method: 'swarm_getStorageStatus' }); },
+      signIn(params) { return this.request({ method: 'swarm_signIn', params: params }); },
 
       on(event, handler) { if (eventListeners[event]) eventListeners[event].push(handler); return this; },
       removeListener(event, handler) {
