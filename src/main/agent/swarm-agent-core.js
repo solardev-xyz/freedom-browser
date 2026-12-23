@@ -64,6 +64,7 @@
 
 const { keccak256, toUtf8Bytes, getAddress } = require('ethers');
 const { createSwarmOwnCalls, swarmOwnCalls } = require('../core/swarm-own-calls');
+const { hasUnconfirmedTtl } = require('../swarm/swarm-service');
 
 // The bound on a stamp read and a tag read.
 const READ_TIMEOUT_MS = 10_000;
@@ -130,7 +131,9 @@ function bytesOf(data) {
 function chooseBatch(batches, estimatedSizeBytes, { requireCapacity = false } = {}, log = null) {
   const requiredBytes = estimatedSizeBytes * SIZE_SAFETY_MARGIN;
   const remainingOf = (batch) => (finite(batch?.remainingSize) ? batch.remainingSize : 0);
-  const ttlOf = (batch) => (finite(batch?.duration) ? batch.duration : 0);
+  // No confirmed countdown (a placeholder or a failed price read) ranks as
+  // none (swarm-service.js hasUnconfirmedTtl, Codex round 31).
+  const ttlOf = (batch) => (!hasUnconfirmedTtl(batch) && finite(batch?.duration) ? batch.duration : 0);
   const usable = (batch) => batch?.usable === true;
   let best = null;
   let bestTtl = -1;

@@ -278,6 +278,36 @@ describe('views', () => {
     }
   );
 
+  // Round 31, blocker 1: only a full batch listed, the search done. The
+  // check view says a site's storage can still appear, the plans carry it,
+  // and once a batch with room appears (a site's, found meanwhile) the plans
+  // give way to the ready view rather than stay up as advice for an
+  // inventory that changed. Plans chosen while room was listed stay.
+  test('a full inventory: the caveat before and on the plans, which give way once room appears', async () => {
+    const SITE = 'Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
+    const full = { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'storage', message: `Your storage is full. ${SITE} Storage shows your batches and ways to get more.`, siteStorageCaveat: SITE, roomListed: false }, plans: [] };
+    const { mod, elements, visible, emitState } = await load({ state: full });
+    await mod.openPublishSetup();
+    expect(visible('publish-setup-ready')).toBe(true);
+    expect(elements['publish-setup-ready-text'].textContent).toContain(SITE);
+    expect(elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans');
+    elements['publish-setup-buy-more'].dispatch('click');
+    expect(visible('publish-setup-plans')).toBe(true);
+    expect(visible('publish-setup-plans-warning')).toBe(true);
+    expect(elements['publish-setup-plans-warning-text'].textContent).toBe(SITE);
+    // B appears: room listed, the plans give way.
+    emitState({ canBuy: true, readiness: { ...readiness('ready'), roomListed: true }, plans: [] });
+    expect(visible('publish-setup-plans')).toBe(false);
+    expect(visible('publish-setup-ready')).toBe(true);
+    expect(elements['publish-setup-buy-more'].textContent).toBe('Buy More Storage');
+    // Chosen with room listed, they stay through a later push.
+    elements['publish-setup-buy-more'].dispatch('click');
+    expect(visible('publish-setup-plans')).toBe(true);
+    expect(visible('publish-setup-plans-warning')).toBe(false);
+    emitState({ canBuy: true, readiness: { ...readiness('ready'), roomListed: true }, plans: [] });
+    expect(visible('publish-setup-plans')).toBe(true);
+  });
+
   test.each(['ready', 'storage-pending'])(
     "the storage screen's Buy button opens on the plan list from %s",
     async (key) => {

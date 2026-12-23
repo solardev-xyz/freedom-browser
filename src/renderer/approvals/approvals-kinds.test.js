@@ -1124,7 +1124,14 @@ describe('the wallet\'s own kinds', () => {
     // Beside an earlier buy that may have paid (round 30): said first.
     const warned = { ...WALLET['wallet.swarm_storage'], unresolved: true };
     expect(checkMessage(message('wallet.swarm_storage', warned)).valid).toBe(true);
-    expect(render('wallet.swarm_storage', warned).body.textContent).toContain("An earlier storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. Storage shows what your node lists. Approving buys more storage on top of it; rejecting keeps this warning.");
+    expect(render('wallet.swarm_storage', warned).body.textContent).toContain("An earlier storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. Storage shows what your node lists. Approving authorizes another purchase; rejecting keeps this warning.");
+    // No batch listed with room (round 31): a site's storage can still
+    // appear, said first.
+    expect(text).not.toContain('No storage your node lists has room');
+    const noRoom = { ...WALLET['wallet.swarm_storage'], noRoomListed: true };
+    expect(checkMessage(message('wallet.swarm_storage', noRoom)).valid).toBe(true);
+    const noRoomText = render('wallet.swarm_storage', noRoom).body.textContent;
+    expect(noRoomText.startsWith('No storage your node lists has room for new uploads now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.')).toBe(true);
 
     const BATCH = 'cd'.repeat(32);
     const extend = { ...WALLET['wallet.swarm_storage'], action: 'extend', batch: BATCH, size: 2_600_000_000, days: 1, immutable: null, deposit: null, toSend: null };

@@ -5556,6 +5556,15 @@ describe('Agent UI', () => {
 
     ctx.elements['agent-approval-decline'].dispatch('click');
     await flush();
+    // A countdown the node doesn't confirm (round 31): "Not known yet", and
+    // no expiry warning.
+    ask('approval_unknown', { postage: { status: 'ready', batchId: 'c'.repeat(64), usable: true, ttlSeconds: 0, expiry: 'unknown' } });
+    summary = ctx.elements['agent-publication-summary'].children.map(child => child.textContent).join('\n');
+    expect(summary).toContain('Not known yet');
+    expect(summary).not.toContain('Expired');
+    expect(ctx.elements['agent-publication-postage-warning'].hidden).toBe(true);
+    ctx.elements['agent-approval-decline'].dispatch('click');
+    await flush();
     ask('approval_none', { postage: { status: 'none' } });
     expect(ctx.elements['agent-publication-stable-notice'].hidden).toBe(true);
     expect(ctx.elements['agent-publication-postage-warning'].hidden).toBe(true);

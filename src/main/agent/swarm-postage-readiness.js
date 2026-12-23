@@ -14,6 +14,7 @@
 
 const crypto = require('crypto');
 const { getAntApiUrl } = require('../service-registry');
+const { hasUnconfirmedTtl } = require('../swarm/swarm-service');
 
 const SETTLEMENT_BLOCKS = 10;
 const CHUNK_BYTES = 4096;
@@ -55,10 +56,13 @@ function corePostage() {
     selectBestBatch: (bytes) => core().selectBestBatch(bytes, { requireCapacity: true }),
     async stamp(batchId) {
       const local = await core().getStamp(batchId);
+      // No confirmed countdown (Codex round 31): no time, said as unknown.
+      const ttlKnown = !hasUnconfirmedTtl(local);
       return {
         usable: local.usable,
         amount: local.amount,
-        ttlSeconds: durationSeconds(local.duration),
+        ttlSeconds: ttlKnown ? durationSeconds(local.duration) : 0,
+        ttlKnown,
         remainingBytes: local.remainingSize,
       };
     },
@@ -107,7 +111,9 @@ class SwarmPostageReadiness {
     const batchId = await this.select(ownerId, bytes);
     if (!batchId) return { status: 'none' };
     const local = await this.postage.stamp(batchId);
-    const ttlSeconds = Math.max(0, Math.floor(local.ttlSeconds));
+    // A countdown the node doesn't confirm is no time and no warning.
+    const ttlKnown = local.ttlKnown !== false;
+    const ttlSeconds = ttlKnown ? Math.max(0, Math.floor(local.ttlSeconds)) : 0;
     const chunks = estimateChunks(bytes, options);
     // `amount` is the batch's per-chunk balance in PLUR. Without it the card
     // shows the time left without a cost.
@@ -122,7 +128,7 @@ class SwarmPostageReadiness {
       estimatedChunks: chunks,
       ...(estimatedCostPlur !== null && { estimatedCostPlur }),
       ...(Number.isFinite(remainingBytes) && { remainingBytes }),
-      expiry: ttlSeconds <= 0 ? 'expired' : ttlSeconds < TTL_CRITICAL_SECONDS ? 'critical'
+      expiry: !ttlKnown ? 'unknown' : ttlSeconds <= 0 ? 'expired' : ttlSeconds < TTL_CRITICAL_SECONDS ? 'critical'
         : ttlSeconds < TTL_WARN_SECONDS ? 'soon' : 'ok',
     };
   }

@@ -877,6 +877,7 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
       deposit: null,
       open: null,
       unresolved: false,
+      noRoomListed: false,
     });
     expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
     expect(prompt.choices({})).toEqual({});
@@ -917,6 +918,14 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     await env.approvals.confirmStorage(request({ action: 'extend', batch: BATCH, size: null, days: 90, immutable: null, unresolved: true }));
     expect(env.prompts.at(-1).view.unresolved).toBe(false);
     await expect(env.approvals.confirmStorage(request({ unresolved: 'yes' }))).rejects.toThrow("a storage purchase's unresolved is malformed");
+    // No batch listed with room (round 31): a buy or an extension carries
+    // it, a top-up never, and only as a boolean.
+    await env.approvals.confirmStorage(request({ noRoomListed: true }));
+    expect(env.prompts.at(-1).view).toMatchObject({ action: 'buy', noRoomListed: true });
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
+    await env.approvals.confirmStorage(request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', noRoomListed: true }));
+    expect(env.prompts.at(-1).view.noRoomListed).toBe(false);
+    await expect(env.approvals.confirmStorage(request({ noRoomListed: 1 }))).rejects.toThrow("a storage purchase's noRoomListed is malformed");
   });
 
   test('rejected, withdrawn or its window closed: REJECTED; the budget full: LIMITED; no window: nothing asked', async () => {

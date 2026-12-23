@@ -1534,10 +1534,18 @@
       // An earlier buy of this wallet may have paid without Freedom
       // confirming a batch (Codex round 30).
       unresolved: boolean(),
-    }, { optional: ['open', 'unresolved'] }),
+      // Storage that adds room while no batch the node lists has room
+      // (Codex round 31).
+      noRoomListed: boolean(),
+    }, { optional: ['open', 'unresolved', 'noRoomListed'] }),
     heading: (view) => STORAGE_HEADINGS[view.action],
     approve: (view) => STORAGE_APPROVE[view.action],
     render(view, ui, body) {
+      // No batch the node lists has room, and storage a site bought can
+      // still appear: said before what this adds (Codex round 31).
+      if (view.noRoomListed === true) {
+        body.append(ui.note('No storage your node lists has room for new uploads now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.'));
+      }
       if (view.action === 'extend') {
         if (view.batch !== null) body.append(ui.own('Storage batch', view.batch));
         if (view.days !== null) body.append(ui.own('Adds', dayText(view.days)));
@@ -1545,7 +1553,7 @@
       } else if (view.action === 'buy') {
         // Said first, before what this one costs: approving buys another.
         if (view.unresolved === true) {
-          body.append(ui.note("An earlier storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. Storage shows what your node lists. Approving buys more storage on top of it; rejecting keeps this warning."));
+          body.append(ui.note("An earlier storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. Storage shows what your node lists. Approving authorizes another purchase; rejecting keeps this warning."));
         }
         if (view.size !== null) body.append(ui.own('Size', formatStorageSize(view.size)));
         if (view.days !== null) body.append(ui.own('Duration', dayText(view.days)));

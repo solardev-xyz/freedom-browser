@@ -2680,8 +2680,10 @@ function renderPublicationPostage(postage) {
   if (cost) {
     appendPublicationSummary('Estimated cost', `≈ ${cost} of this batch’s prepaid storage${postage.estimatedChunks ? ` (about ${postage.estimatedChunks} chunk${postage.estimatedChunks === 1 ? '' : 's'})` : ''}. Nothing new is bought.`);
   }
-  appendPublicationSummary('Time remaining', postage.expiry === 'expired' ? 'Expired' : publicationDuration(postage.ttlSeconds));
-  if (postage.expiry === 'ok') return;
+  // A countdown the node doesn't confirm (`unknown`, Codex round 31): no
+  // time and no warning.
+  appendPublicationSummary('Time remaining', postage.expiry === 'expired' ? 'Expired' : postage.expiry === 'unknown' ? 'Not known yet' : publicationDuration(postage.ttlSeconds));
+  if (postage.expiry === 'ok' || postage.expiry === 'unknown') return;
   const warning = elements.publicationPostageWarning;
   warning.dataset.level = postage.expiry === 'soon' ? 'warn' : 'critical';
   warning.textContent = postage.expiry === 'expired'

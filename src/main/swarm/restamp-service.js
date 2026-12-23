@@ -44,7 +44,7 @@ const fs = require('fs');
 const path = require('path');
 const log = require('electron-log');
 const antApi = require('./ant-storage-api');
-const { batchIdKey, isUsableStamp, takesNewStamps } = require('./swarm-service');
+const { batchIdKey, isUsableStamp, takesNewStamps, hasUnconfirmedTtl } = require('./swarm-service');
 // The publish history is the core's (design 0015, "Methods main calls").
 const { coreOps: publishHistory } = require('./publish-history');
 
@@ -583,6 +583,11 @@ async function startMove({ references, batchId, seenMove } = {}) {
   // stamp without overwriting (swarm-service.js takesNewStamps).
   if (!takesNewStamps(batch)) {
     return { ok: false, error: 'That batch has no room left. Pick another one.', batchesChanged: true };
+  }
+  // Nor one whose countdown the node no longer confirms on this read (Codex
+  // round 31): the picker offers only batches that outlive their source.
+  if (hasUnconfirmedTtl(batch)) {
+    return { ok: false, error: "Your node can't confirm that batch's time remaining just now. Pick another one.", batchesChanged: true };
   }
   const list = readPinList(pins);
   if (!list) return { ok: false, error: PIN_LIST_UNREADABLE };

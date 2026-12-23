@@ -111,6 +111,11 @@ let isOpen = false;
 let setupState = null;
 // The user asked for the plan list although the node can already publish.
 let showPlans = false;
+// Whether the plans were chosen while the node listed storage with room
+// (main's `roomListed`). Chosen without, they give way to the ready view once a
+// batch with room appears (a site's batch found meanwhile, Codex round 31):
+// the plans were advice for an inventory that has changed.
+let plansWhileRoom = false;
 let plans = null;
 let plansLoading = false;
 let plansRequestId = 0;
@@ -227,6 +232,7 @@ export function initPublishSetup() {
   viewStorageBtn?.addEventListener('click', () => openStorage());
   buyMoreBtn?.addEventListener('click', () => {
     showPlans = true;
+    plansWhileRoom = setupState?.readiness?.roomListed === true;
     startError = null;
     render();
   });
@@ -326,6 +332,10 @@ export async function openPublishSetup({
   requestOrigin = typeof origin === 'string' && origin ? origin : null;
   requestReason = requestOrigin && typeof reason === 'string' ? reason : null;
   showPlans = openOnPlans === true;
+  // Plans asked for while main's last word listed no room give way once
+  // room appears (render); a caller that asks before any word (Storage asks
+  // for plans only with room listed) keeps them.
+  plansWhileRoom = setupState?.readiness ? setupState.readiness.roomListed === true : true;
   visit += 1;
   plans = null;
   plansLoadedAt = 0;
@@ -532,6 +542,7 @@ function render() {
   if (!isOpen) return;
   const state = setupState;
   clearSpentRefusal(state, visibleOperation(state));
+  if (showPlans && !plansWhileRoom && state?.readiness?.roomListed === true && !visibleOperation(state)) showPlans = false;
   const view = currentView(state);
   const op = visibleOperation(state);
   const roomShortfall = isRoomShortfall(state);
@@ -570,14 +581,16 @@ function render() {
   // (a scan that keeps failing): the plans show, with why to look first.
   // A purchase that may have paid for a batch the node doesn't list warns
   // there the same way.
-  const planWarning = view === 'plans' ? state?.readiness?.unresolvedPurchase || state?.readiness?.searchStalledMessage || null : null;
+  // With no batch listed that has room, the caveat that a site's storage
+  // can still appear stands beside the plans too (Codex round 31).
+  const planWarning = view === 'plans' ? state?.readiness?.unresolvedPurchase || state?.readiness?.searchStalledMessage || state?.readiness?.siteStorageCaveat || null : null;
   show(plansWarning, Boolean(planWarning));
   if (plansWarningText) plansWarningText.textContent = planWarning || '';
   // Plans past a warning are an explicit choice, named so; with nothing
   // listed, plain plans, still a choice.
   const action = state?.readiness?.action;
   if (buyMoreBtn) {
-    buyMoreBtn.textContent = WARNED_ACTIONS.has(action) ? 'See Storage Plans Anyway' : action === 'none-listed' ? 'See Storage Plans' : 'Buy More Storage';
+    buyMoreBtn.textContent = WARNED_ACTIONS.has(action) ? 'See Storage Plans Anyway' : action === 'none-listed' || state?.readiness?.siteStorageCaveat ? 'See Storage Plans' : 'Buy More Storage';
   }
   if (view === 'ready' && readyText) {
     readyText.textContent = roomShortfall

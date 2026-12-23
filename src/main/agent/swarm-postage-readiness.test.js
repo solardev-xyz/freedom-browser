@@ -63,6 +63,24 @@ describe('approval card preview (#741 G)', () => {
     }
   });
 
+  // Codex round 31: a countdown the node doesn't confirm (the core's own
+  // batch: a failed price read's raw -1 with its duration clamped to 1, or
+  // the ten-year placeholder) is no time and no warning, through the real
+  // core read.
+  test('a batch with no confirmed countdown previews as unknown, never as expiring or as ten years', async () => {
+    jest.resetModules();
+    const failedPrice = { batchID: ID, usable: true, amount: '24000000000', exists: true, batchTTL: -1, duration: 1, remainingSize: 1_000_000 };
+    const placeholder = { batchID: ID, usable: true, amount: '0', exists: true, batchTTL: 315_360_000, duration: 315_360_000, remainingSize: 1_000_000 };
+    for (const batch of [failedPrice, placeholder]) {
+      jest.doMock('./swarm-agent-core', () => ({ agentSwarmCore: () => ({ getStamp: async () => batch, selectBestBatch: async () => ID }) }));
+      const { SwarmPostageReadiness: Fresh } = require('./swarm-postage-readiness');
+      const preview = await new Fresh().preview('owner', 1);
+      expect(preview).toMatchObject({ status: 'ready', ttlSeconds: 0, expiry: 'unknown' });
+      jest.resetModules();
+    }
+    jest.dontMock('./swarm-agent-core');
+  });
+
   test('says when no usable batch exists, never buys one, and omits a cost it cannot compute', async () => {
     const empty = previewFixture({});
     empty.selectBestBatch.mockResolvedValue(null);

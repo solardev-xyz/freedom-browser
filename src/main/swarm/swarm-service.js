@@ -91,15 +91,26 @@ function batchIsFull(batch, usage = undefined) {
 }
 
 /**
- * Ant's placeholder lifetime (Codex round 30 on #1571): Ant v0.5.81 starts a
- * batch at 315,360,000 seconds (ten years) and keeps that, with amount
- * zero, when its chain read fails; the core passes it on as the batch's
- * duration. Not a lifetime: none is shown, or ranked, from it.
+ * Whether a batch has no confirmed countdown (Codex rounds 30 and 31 on
+ * #1571), from the node's raw `/stamps` JSON or a core batch carrying it:
+ *
+ *   - Ant v0.5.81's placeholder: it starts a batch at 315,360,000 seconds
+ *     (ten years) and keeps that, with amount zero, when its chain read
+ *     fails;
+ *   - a batch present on chain whose raw `batchTTL` is negative: Ant answers
+ *     -1 when its price read failed (the price then reads zero), whatever the
+ *     balance, and the core clamps its duration to 1 second.
+ *
+ * Neither is a lifetime: none is shown, warned about or ranked from it. A
+ * batch gone from the chain (`exists: false`) or drained (a TTL of 0) is
+ * not this: it is expired.
  */
 const PLACEHOLDER_TTL_SECONDS = 315_360_000;
-function hasPlaceholderTtl(batch) {
-  const zero = batch?.amount === 0 || batch?.amount === '0';
-  return zero && (batch?.batchTTL === PLACEHOLDER_TTL_SECONDS || batch?.duration === PLACEHOLDER_TTL_SECONDS);
+function hasUnconfirmedTtl(batch) {
+  if (!batch || typeof batch !== 'object') return false;
+  const zero = batch.amount === 0 || batch.amount === '0';
+  if (zero && (batch.batchTTL === PLACEHOLDER_TTL_SECONDS || batch.duration === PLACEHOLDER_TTL_SECONDS)) return true;
+  return batch.exists !== false && typeof batch.batchTTL === 'number' && batch.batchTTL < 0;
 }
 
 /**
@@ -119,7 +130,7 @@ module.exports = {
   isUsableStamp,
   isPendingStamp,
   isPropagatingStamp,
-  hasPlaceholderTtl,
+  hasUnconfirmedTtl,
   isFullStamp,
   batchIsFull,
   canPublishWith,

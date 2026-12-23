@@ -269,6 +269,10 @@ test('after a refresh that failed, the lists say they are for the last known acc
   // A fresh answer: the account read now again.
   screen.push(state({ account: account({ readAt: Date.now() + 1000 }) }));
   expect(screen.elements['chequebook-account'].textContent).toBe('Listed for the account read now: wallet 0x2222…2222, chequebook 0xabab…abab.');
+  // Read fine, only before a top-up Freedom has since confirmed (main's
+  // stale, no error): the account is the one read now (round 31).
+  screen.push(state({ accountError: false, account: account({ readAt: Date.now() + 2000, stale: true }) }));
+  expect(screen.elements['chequebook-account'].textContent).toBe('Listed for the account read now: wallet 0x2222…2222, chequebook 0xabab…abab.');
   // A fresh read that never answered: the pushed account is last known.
   const again = await load();
   again.push(state());

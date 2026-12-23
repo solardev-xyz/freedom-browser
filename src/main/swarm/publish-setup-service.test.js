@@ -459,6 +459,9 @@ describe('classifyReadiness', () => {
       // What is known of the search rides on every answer (round 29).
       search: 'unknown',
       searchHold: null,
+      // Room listed: no caveat (round 31).
+      siteStorageCaveat: null,
+      roomListed: true,
       searchStalledMessage: null,
       unresolvedPurchase: null,
       unresolvedPurchaseId: null,
@@ -490,7 +493,7 @@ describe('classifyReadiness while Ant rediscovers batches (#510, #484)', () => {
       progress: 42,
     });
     expect(held.message).toBe(
-      'Looking for your existing storage… 42% checked. Storage plans appear if this wallet has none.'
+      'Looking for your existing storage… 42% checked. Once it ends, Freedom says what your node lists before any plan.'
     );
     // The Storage screen shows no plans, so its wording promises none.
     expect(held.scanMessage).toBe(
@@ -514,7 +517,7 @@ describe('classifyReadiness while Ant rediscovers batches (#510, #484)', () => {
     });
     expect(pending).toMatchObject({ key: 'checking', progress: null, rediscovery: 'running' });
     expect(pending.message).toBe(
-      'Looking for your existing storage… Storage plans appear if this wallet has none.'
+      'Looking for your existing storage… Once it ends, Freedom says what your node lists before any plan.'
     );
   });
 
@@ -736,6 +739,37 @@ describe('publish setup while Ant reports its wallet scan (/health.walletScan, #
     api.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_A, usable: true }] }));
     await service.refresh();
     expect(service.getState().readiness).toMatchObject({ ok: true, key: 'ready', message: 'Ready to publish. 1 storage batch available.' });
+    expect(api.buyStorage).not.toHaveBeenCalled();
+  });
+
+  // Round 31, blocker 1: a resumed node lists only a full batch A, the
+  // search done, while a site's roomy batch B is still to be found. Readiness
+  // carries the caveat on the inventory (no batch with room), its words say
+  // it before "ways to get more", and a buy's approval says it; B listed, with
+  // nothing written, is ready and the caveat goes.
+  test('round 31: a full A at done carries the site caveat in readiness and the approval; B appearing clears it', async () => {
+    const { service, api, askSpend } = scanSetup(scan('done', { scannedThrough: 48_560_000 }));
+    // An Ant that holds a write to the price approved (v0.5.80+).
+    api.getHealth.mockResolvedValue(ok({ status: 'ok', chainReady: true, version: 'antd/0.5.81', walletScan: scan('done', { scannedThrough: 48_560_000 }) }));
+    const A = { batchID: BATCH_A, usable: true, immutableFlag: true, depth: 20, bucketDepth: 16, utilization: 16, exists: true, batchTTL: 5_000_000 };
+    api.getStamps.mockResolvedValue(ok({ stamps: [A] }));
+    await service.refresh();
+    const before = service.getState().readiness;
+    expect(before).toMatchObject({ key: 'needs-storage', action: 'storage', search: 'done', siteStorageCaveat: 'Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.' });
+    expect(before.message).toBe(`Your storage is full. ${before.siteStorageCaveat} Storage shows your batches and ways to get more.`);
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    askSpend.mockResolvedValueOnce({ approved: false, code: 'USER_REJECTED' });
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: { id: 1 } });
+    await settle();
+    expect(askSpend.mock.calls.at(-1)[0]).toMatchObject({ action: 'buy', noRoomListed: true });
+    // B appears: listed, with room, nothing written.
+    api.getStamps.mockResolvedValue(ok({ stamps: [A, { batchID: BATCH_B, usable: true, immutableFlag: true, depth: 21, bucketDepth: 16, utilization: 0, exists: true, batchTTL: 9_000_000 }] }));
+    await service.refresh();
+    expect(service.getState().readiness).toMatchObject({ ok: true, key: 'ready', siteStorageCaveat: null });
+    askSpend.mockResolvedValueOnce({ approved: false, code: 'USER_REJECTED' });
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: { id: 1 } });
+    await settle();
+    expect(askSpend.mock.calls.at(-1)[0]).toMatchObject({ action: 'buy', noRoomListed: false });
     expect(api.buyStorage).not.toHaveBeenCalled();
   });
 
@@ -1146,7 +1180,7 @@ describe('publish readiness', () => {
     await expect(service.getPublishReadiness()).resolves.toEqual({
       ok: false,
       reason: 'no-usable-stamps',
-      message: 'Your storage is full. Storage shows ways to get more.',
+      message: 'Your storage is full. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Storage shows your batches and ways to get more.',
     });
     expect(service.getState().stamps).toMatchObject({ usable: 0, total: 1 });
 
@@ -1167,7 +1201,7 @@ describe('publish readiness', () => {
     // The full mutable batch alone: no "Ready to publish".
     const { service: mutable, api: mutableApi } = setup();
     mutableApi.getStamps.mockResolvedValue(ok({ stamps: [{ ...full, batchID: BATCH_B, immutableFlag: false }] }));
-    await expect(mutable.getPublishReadiness()).resolves.toMatchObject({ ok: false, message: 'Your storage is full. Storage shows ways to get more.' });
+    await expect(mutable.getPublishReadiness()).resolves.toMatchObject({ ok: false, message: 'Your storage is full. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Storage shows your batches and ways to get more.' });
   });
 
   test('during chain init it reports node-not-ready, not missing stamps', async () => {
@@ -1943,7 +1977,7 @@ describe('confirming a bought batch', () => {
     await expect(service.getPublishReadiness()).resolves.toEqual({
       ok: false,
       reason: 'no-usable-stamps',
-      message: "None of your storage can be used to publish now. Storage shows each batch's state.",
+      message: "None of your storage can be used to publish now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Storage shows each batch's state.",
     });
     expect(service.getState().stamps).toMatchObject({ usable: 0, pending: 0, total: 1 });
   });
@@ -3247,6 +3281,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       open: null,
       // No earlier buy of this wallet may have paid (round 30).
       unresolved: false,
+      // No batch listed with room (no probe read yet): the caveat (round 31).
+      noRoomListed: true,
     });
     await jest.advanceTimersByTimeAsync(REQUOTE_MS * 5);
     expect(api.getStorageQuote).toHaveBeenCalledTimes(1);
@@ -3796,6 +3832,30 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.outcomeOf(b.id - 1).transactions).toEqual([expect.objectContaining({ hash: HASH_A, sent: !uncertainA, state: 'waiting' })]);
     const { describeTransactions } = await import('../../renderer/lib/wallet/swap-check.js');
     expect(describeTransactions(ctx.service.outcomeOf(b.id))).toBe(`Its transactions: A top-up of 0.1 xBZZ from 0x1234…5678 to chequebook 0xabcd…abcd (0x77777777…7777): ${words}.`);
+  });
+
+  // Round 31: A sent the transaction; B's copy of it is only uncertain. B's
+  // `sent` is its own (false), and A's send is said beside it.
+  test("round 31: A sent, B's copy of the same transaction uncertain: B's sent is its own, A's send said beside it", async () => {
+    const policy = eventPolicy();
+    const ctx = setup({ spendPolicy: policy });
+    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      policy.admitTransfer(ctx.service.getState().operation.id, HASH_A, '1000000000000000', { sent: true });
+      return LOST;
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
+    await settle();
+    const b = await topUpAnyway(ctx, async (id) => {
+      const number = policy.admitTransfer(id, HASH_A, TENTH, { sent: false });
+      policy.uncertainTransfer(id, HASH_A, number);
+      return LOST;
+    });
+    const [tx] = ctx.service.outcomeOf(b.id).transactions;
+    expect(tx).toMatchObject({ hash: HASH_A, state: 'waiting', sent: false, elsewhere: 'sent' });
+    expect(ctx.service.outcomeOf(b.id - 1).transactions).toEqual([expect.objectContaining({ hash: HASH_A, sent: true, state: 'waiting', elsewhere: null })]);
+    const { describeTransactions } = await import('../../renderer/lib/wallet/swap-check.js');
+    expect(describeTransactions(ctx.service.outcomeOf(b.id))).toMatch(/: waiting for confirmation; the same transaction from another purchase was sent and waits for confirmation\.$/);
   });
 
   // Round 28: the result keeps its own account while a transfer still waits
@@ -6387,7 +6447,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ['extend', "a resize of another's batch", fail(400, `batch is owned by 0x${'9'.repeat(40)}, not this node (0x${'1'.repeat(40)}); only its owner can resize it`), /^This batch belongs to another Swarm node, so only its owner can resize it\. Nothing was sent for this purchase\.$/],
     // Ant v0.5.81's own words (ant-gateway chainreader.rs fund_deposit_with_xdai).
     ['deposit', 'a chequebook that failed its checks', fail(400, `chequebook ${CHEQUEBOOK} failed its on-chain checks, so settlement is off for it; not depositing into it`), /chequebook failed its on-chain checks, so settlement is off for it/],
-    ['deposit', 'no chequebook yet', fail(400, 'this node has no chequebook yet; buying storage creates one'), /^This node has no chequebook yet\. Buying storage creates one\. Nothing was sent for this purchase\.$/],
+    ['deposit', 'no chequebook yet', fail(400, 'this node has no chequebook yet; buying storage creates one'), /^This node has no chequebook yet\. Buying storage normally sets one up\. Nothing was sent for this purchase\.$/],
   ])('round 11, finding 3: on the node Freedom runs, %s stop "%s" is a plain failure: no record, one write; its cause in Freedom\'s words, no address (round 20)', async (kind, _label, answer, words) => {
     const ctx = setup({ spendPolicy: eventPolicy() });
     ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
@@ -6892,6 +6952,42 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     return op;
   }
 
+  // Round 31 hardening: a warning write the store refuses is kept in memory
+  // and retried with the payment books' changes, and at quit; a removal the
+  // same. Past 16 wallets the oldest goes, never the newest restored.
+  test('round 31: a refused warning write is retried and flushed at quit; past the cap the oldest wallet goes', async () => {
+    const policy = eventPolicy();
+    let refuse = true;
+    const saved = [];
+    const unresolvedStore = { load: () => [], save: (entries) => { if (refuse) return false; saved.push(entries); return true; } };
+    const ctx = setup({ spendPolicy: policy, unresolvedStore });
+    await unresolvedBuy(ctx, policy);
+    expect(saved).toEqual([]);
+    // Retried on the payment books' timer once the store takes it.
+    refuse = false;
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(saved.at(-1)).toEqual([{ wallet: WALLET.toLowerCase(), id: ctx.service.getState().readiness.unresolvedPurchaseId, at: expect.any(Number) }]);
+    // A refused removal: flushed at quit.
+    refuse = true;
+    expect(ctx.service.dismissUnresolved(ctx.service.getState().readiness.unresolvedPurchaseId)).toMatchObject({ ok: true });
+    refuse = false;
+    expect(ctx.service.flushPayments()).toBe(true);
+    expect(saved.at(-1)).toEqual([]);
+
+    // Sixteen other wallets kept, oldest first; a seventeenth (this one's)
+    // drops the oldest, never the newest restored.
+    const others = Array.from({ length: 16 }, (_, i) => ({ wallet: '0x' + String(i).padStart(2, '0').repeat(20), id: `old:${i}`, at: i + 1 }));
+    const store = createMemoryPendingStore([...others].reverse());
+    const fullPolicy = eventPolicy();
+    const full = setup({ spendPolicy: fullPolicy, unresolvedStore: store });
+    await unresolvedBuy(full, fullPolicy);
+    const kept = store.load().map((entry) => entry.id);
+    expect(kept).toHaveLength(16);
+    expect(kept).not.toContain('old:0');
+    expect(kept).toContain('old:15');
+    expect(kept).toContain(full.service.getState().readiness.unresolvedPurchaseId);
+  });
+
   // Round 30, case 3: the Agent's way. Its status says the warning, its buy
   // arms with nothing shown, and the approval that asks says it: rejected,
   // the warning stays for the reopened screens; approved (the positive
@@ -6943,6 +7039,13 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     const again = setup({ unresolvedStore });
     await again.service.refresh({ withAccount: true });
     expect(again.service.getState().readiness).toMatchObject({ action: 'unresolved', unresolvedPurchaseId: id });
+    // The Agent's status on a restarted service, before anything read the
+    // wallet: the stored warning, the wallet read for it (round 31).
+    const { SwarmStorageController } = require('../agent/swarm-storage-controller');
+    const fresh = setup({ unresolvedStore });
+    expect(fresh.service.getState().readiness.unresolvedPurchase ?? null).toBeNull();
+    const agent = new SwarmStorageController({ getSetupService: () => fresh.service, chromeOf: () => CHROME, windowIdOf: () => 1 });
+    expect(await agent.request({ action: 'status' })).toMatchObject({ unresolvedPurchase: expect.stringMatching(/^A storage purchase of this wallet may have been paid/) });
     // Another id clears nothing.
     expect(again.service.dismissUnresolved('run:999')).toMatchObject({ ok: false });
     expect(again.service.getState().readiness).toMatchObject({ action: 'unresolved' });

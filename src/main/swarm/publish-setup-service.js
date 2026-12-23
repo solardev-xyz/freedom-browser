@@ -850,6 +850,11 @@ const UNRESOLVED_PURCHASE_MESSAGE =
 // plans an explicit choice.
 const NONE_LISTED_MESSAGE =
   'Your node lists no storage for this wallet now. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Otherwise, see the storage plans.';
+// The same caveat whenever no batch the node lists can take uploads, empty
+// or not (Codex round 31): a full batch beside a site's batch not yet found
+// is as incomplete as an empty list. Said before any advice to get more.
+const SITE_STORAGE_CAVEAT =
+  'Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
 
 // The search for this wallet's storage while it holds the plans, in the
 // words Storage shows (scanMessage) and the setup's: the same on every
@@ -885,10 +890,21 @@ function classifyReadiness({
   // The search's own status rides on every answer once the node runs, so
   // losing peers never hides it (Codex round 29).
   const holdMessage = rediscovery ? describeSearchHold(rediscovery) : null;
+  // No batch the node lists can take uploads (none, or none with room): the
+  // inventory may still be incomplete, so any advice to get more storage
+  // comes with the caveat (Codex round 31). Freedom buys nothing for a node
+  // it doesn't run, so none is said there.
+  const noRoomListed =
+    probe?.stamps?.known === true && probe.stamps.usable === 0 && probe.stamps.propagating === 0 && !external;
   const searchFacts = node?.status === 'running'
     ? {
         search,
         searchHold: holdMessage,
+        siteStorageCaveat: noRoomListed ? SITE_STORAGE_CAVEAT : null,
+        // Whether a batch the node lists can take uploads (one with room,
+        // or one propagating with room), null while the list isn't known:
+        // the one fact the screens decide purchase advice and plans by.
+        roomListed: probe?.stamps?.known === true ? probe.stamps.usable > 0 || probe.stamps.propagating > 0 : null,
         searchStalledMessage: scanStalled ? STALLED_SEARCH_MESSAGE : null,
         // Its warning, or null, and which purchase it is of: the id Storage's
         // "I checked" names (Codex round 30).
@@ -1004,13 +1020,14 @@ function classifyReadiness({
         { rediscovery: 'running', progress: null }
       );
     }
-    // The setup screen shows plans once the search ends empty; other
-    // surfaces (the Storage screen) show `scanMessage`, which promises none.
+    // Once the search ends, the setup says what the node lists before any
+    // plan (round 30); other surfaces (the Storage screen) show
+    // `scanMessage`, which promises none.
     const searching = `Looking for your existing storage…${done}`;
     return result(
       'checking',
       'node-not-ready',
-      `${searching} Storage plans appear if this wallet has none.`,
+      `${searching} Once it ends, Freedom says what your node lists before any plan.`,
       {
         rediscovery: 'running',
         progress,
@@ -1042,9 +1059,9 @@ function classifyReadiness({
         : scanStalled
         ? STALLED_SEARCH_MESSAGE
         : probe.stamps.full > 0
-          ? 'Your storage is full. Storage shows ways to get more.'
+          ? `Your storage is full. ${SITE_STORAGE_CAVEAT} Storage shows your batches and ways to get more.`
           : probe.stamps.total > 0
-            ? "None of your storage can be used to publish now. Storage shows each batch's state."
+            ? `None of your storage can be used to publish now. ${SITE_STORAGE_CAVEAT} Storage shows each batch's state.`
             : NONE_LISTED_MESSAGE,
       { action, ...(scanStalled ? { scanStalled: true } : {}) }
     );
@@ -1267,6 +1284,10 @@ function createPublishSetupService({
   // The node URL syncNode last saw (a probe is of it).
   let lastNodeUrl = typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : null;
   let probe = null;
+  // The warnings of buys that may have paid hold a change their store
+  // refused (saveUnresolved): retried with the payment books' changes, and
+  // at quit (Codex round 31).
+  let unresolvedDirty = false;
   // Bumped when a buy finishes: a probe started before then keeps nothing.
   let probeGen = 0;
   let probeInflightGen = -1;
@@ -1347,7 +1368,7 @@ function createPublishSetupService({
     if (ANT_CHEQUEBOOK_FAILED_CHECKS.test(said)) {
       return "Your node's chequebook failed its on-chain checks, so settlement is off for it, and Freedom won't deposit into it.";
     }
-    if (said === ANT_NO_CHEQUEBOOK) return 'This node has no chequebook yet. Buying storage creates one.';
+    if (said === ANT_NO_CHEQUEBOOK) return 'This node has no chequebook yet. Buying storage normally sets one up.';
     if (Object.hasOwn(PRE_WRITE_WORDS, said)) return PRE_WRITE_WORDS[said];
     // An answer of success that couldn't be read (a picker's, a list's).
     if (res.status >= 200 && res.status < 300) return `${label}: the Swarm node's answer couldn't be read.`;
@@ -1541,8 +1562,13 @@ function createPublishSetupService({
         // beside it (`elsewhere`: landed, reverted, sent or uncertain), as
         // evidence about the shared hash (Codex rounds 28 and 29).
         let elsewhere = null;
-        if (state === 'not-sent' && entry.hash) {
-          const copies = book.copiesOf(entry.hash);
+        // Said for an attempt that didn't send it itself: handed back, or
+        // waiting without its own send (an uncertain one, round 31).
+        if ((state === 'not-sent' || (state === 'waiting' && entry.sent !== true)) && entry.hash) {
+          // Other purchases' copies only: this one's own record says nothing
+          // more of it.
+          const owner = book.ownerOf(op.id);
+          const copies = book.copiesOf(entry.hash).filter((copy) => copy.owner !== owner);
           const settled = copies.find((copy) => copy.state === 'landed' || copy.state === 'reverted');
           elsewhere = settled ? settled.state : copies.some((copy) => copy.sent === true) ? 'sent' : copies.some((copy) => copy.uncertain === true) ? 'uncertain' : null;
         }
@@ -1710,7 +1736,10 @@ function createPublishSetupService({
         chequebook: transfer ? (record?.chequebook ?? null) : null,
         amountPlur: transfer ? amountString(event.bzzPlur) : null,
         amountWei: transfer ? null : amountString(event.xdaiWei),
-        sent: record?.sent === true,
+        // This attempt's own send only (Codex rounds 30, 31): the book's
+        // record may carry another copy's send of the same hash, for its
+        // hold; the bridge's word for this attempt sets it (noteSent).
+        sent: false,
       };
       if (transfer) noteTransfer(event.opId, event.admission ?? event.hash, state, facts);
       else noteSwap(event.opId, event.admission ?? event.hash, state, facts);
@@ -2018,7 +2047,7 @@ function createPublishSetupService({
       }, Math.max(0, Math.min(...lookups) - now()));
       lookupTimer.unref?.();
     }
-    if (deposits.unsaved() || swaps.unsaved()) {
+    if (deposits.unsaved() || swaps.unsaved() || unresolvedDirty) {
       if (saveRetryAt === null) saveRetryAt = now() + SAVE_RETRY_MS;
       if (!saveTimer) {
         saveTimer = setTimeout(() => {
@@ -2660,6 +2689,16 @@ function createPublishSetupService({
     emit();
   }
 
+  /**
+   * The profile's node wallet, read now if nothing has read it yet (a status
+   * read right after a restart, before any screen watched): what a warning
+   * kept per wallet is looked up by (Codex round 31).
+   */
+  async function ensureWallet() {
+    if (account?.walletAddress || ownWallet) return account?.walletAddress ?? ownWallet;
+    return refreshOwnWallet();
+  }
+
   async function ensureFresh(maxAgeMs) {
     // The same transition as a notice, published before any read.
     syncNode();
@@ -2916,14 +2955,20 @@ function createPublishSetupService({
           Number.isSafeInteger(entry.at) &&
           entry.at >= 0
       )
-      .sort((a, b) => b.at - a.at);
+      // Oldest first, as recordOutcome keeps them: the newest for a wallet
+      // wins, and past the cap the oldest go (Codex round 31).
+      .sort((a, b) => a.at - b.at);
     for (const entry of valid) {
       const wallet = entry.wallet.toLowerCase();
-      if (!kept.has(wallet) && kept.size < MAX_UNRESOLVED) kept.set(wallet, { id: entry.id, at: entry.at });
+      kept.delete(wallet);
+      kept.set(wallet, { id: entry.id, at: entry.at });
     }
+    while (kept.size > MAX_UNRESOLVED) kept.delete(kept.keys().next().value);
     return kept;
   }
-  function saveUnresolved() {
+  // Written now; one the store refuses stays in memory, marked dirty, and is
+  // retried with the payment books' changes and at quit (saveUnsaved).
+  function saveUnresolved({ retry = true } = {}) {
     const entries = [...unresolvedPurchases].map(([wallet, entry]) => ({ wallet, id: entry.id, at: entry.at }));
     let saved = false;
     try {
@@ -2931,8 +2976,11 @@ function createPublishSetupService({
     } catch (err) {
       log.warn(`[PublishSetup] could not save the unresolved purchases: ${err?.message || err}`);
     }
-    // Still warned for this run of Freedom.
-    if (!saved) log.warn('[PublishSetup] the unresolved purchases were not saved; they warn until Freedom quits');
+    unresolvedDirty = !saved;
+    if (!saved) log.warn('[PublishSetup] the unresolved purchases were not saved; retrying');
+    // The retry is armed here unless the save timer itself is trying.
+    if (!saved && retry) armPaymentTimer();
+    return saved;
   }
   // The warning kept for `wallet`, `{ wallet, id, at }`, or null.
   function unresolvedFor(wallet) {
@@ -3570,6 +3618,11 @@ function createPublishSetupService({
     // A buy of a wallet whose earlier buy may have paid: the approval says
     // so, and only its approval clears that warning (Codex round 30).
     const warned = current.kind === 'buy' ? unresolvedFor(askedQuote?.walletAddress) : null;
+    // Storage that adds room (a buy, or a batch made bigger) while no batch
+    // the node lists has room: the card says a site's storage can still
+    // appear (Codex round 31), as every screen that suggests it does.
+    const addsRoom = current.kind === 'buy' || (current.kind === 'extend' && current.params.depth !== null);
+    const roomListed = probe?.stamps?.known === true && (probe.stamps.usable > 0 || probe.stamps.propagating > 0);
     let answer = null;
     try {
       answer = await askSpend({
@@ -3578,6 +3631,7 @@ function createPublishSetupService({
         // The view and the record from the same price.
         ...spendRequest(current, record, askedQuote),
         unresolved: warned !== null,
+        noRoomListed: addsRoom && !roomListed,
       });
     } catch (err) {
       log.warn(
@@ -4074,7 +4128,9 @@ function createPublishSetupService({
   function saveUnsaved() {
     const keptDeposits = deposits.retrySave();
     const keptSwaps = swaps.retrySave();
-    return keptDeposits && keptSwaps;
+    // The warnings of buys that may have paid, the same way (round 31).
+    const keptWarnings = unresolvedDirty ? saveUnresolved({ retry: false }) : true;
+    return keptDeposits && keptSwaps && keptWarnings;
   }
 
   /**
@@ -4717,6 +4773,7 @@ function createPublishSetupService({
     outcomeOf,
     dismissPaymentNote,
     dismissUnresolved,
+    ensureWallet,
     openPaymentsForCredit,
     flushPayments,
     onOperationEnd,

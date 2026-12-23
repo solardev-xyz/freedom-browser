@@ -67,6 +67,7 @@ let scanWarning;
 let scanWarningText;
 let unresolvedDismissBtn;
 let recheckBtn;
+let noRoomText;
 let buyMoreBtn;
 let depositWarning;
 let depositTopUpBtn;
@@ -163,6 +164,7 @@ export function initStampManager() {
   scanWarningText = document.getElementById('stamp-scan-warning-text');
   unresolvedDismissBtn = document.getElementById('stamp-unresolved-dismiss');
   recheckBtn = document.getElementById('stamp-list-recheck');
+  noRoomText = document.getElementById('stamp-list-no-room');
   buyMoreBtn = document.getElementById('stamp-buy-another-btn');
   depositWarning = document.getElementById('stamp-deposit-warning');
   depositTopUpBtn = document.getElementById('stamp-deposit-topup');
@@ -194,8 +196,13 @@ export function initStampManager() {
     loadBatchList();
   });
   buyMoreBtn?.addEventListener('click', () => {
+    // Straight to the plans only while main lists storage with room; else
+    // (no room, or not known yet, the list still loading) through the
+    // setup's check, which says a site's storage can still appear first
+    // (Codex round 31).
+    const room = setupState?.readiness?.roomListed === true;
     closeStampManager();
-    openPublishSetup({ plans: true });
+    openPublishSetup(room ? { plans: true } : {});
   });
   // The top-up, armed here: beside open payments with the ids of those the
   // screen listed, which the user said they checked; the approval follows.
@@ -206,7 +213,6 @@ export function initStampManager() {
   });
 
   window.publishSetup?.onState((state) => {
-    const buyingBefore = setupState?.canBuy;
     const readBefore = setupState?.node?.read ?? null;
     const walletChanged = adoptState(state);
     if (!isOpen) return;
@@ -222,7 +228,9 @@ export function initStampManager() {
     // Whether Freedom can buy through this node (#1571) decides the cards'
     // Keep Longer and Make Bigger: a change redraws the cards drawn, the
     // list itself unchanged.
-    if (!walletChanged && renderedSignature !== null && state?.canBuy !== buyingBefore) {
+    // So does main's word on room, for a full card's advice (round 31): the
+    // signature decides whether anything is drawn again.
+    if (!walletChanged && renderedSignature !== null) {
       renderBatchList(shownBatches, { stale: !listFresh });
     }
     renderDepositWarning();
@@ -266,7 +274,12 @@ export async function openStampManager() {
     if (walletChanged) {
       clearBatchList();
       loadBatchList();
-    } else showCachedList();
+    } else {
+      showCachedList();
+      // A list drawn before main's state: its cards drawn again where main's
+      // word changes them (a full card's advice on room, round 31).
+      if (renderedSignature !== null && batchCount !== null) renderBatchList(shownBatches, { stale: !listFresh });
+    }
     // No answer, and none may be pushed: a list that failed meanwhile stops
     // reading "loading" and says it couldn't be checked. (One that fails
     // later sees stateUnanswered in loadBatchList.)
@@ -445,8 +458,26 @@ function renderEmptyText() {
   // bought for this wallet can still appear after the search reports done
   // (Codex round 30). Check Again reads it again.
   emptyText?.classList.toggle('hidden', !none);
-  recheckBtn?.classList.toggle('hidden', !none);
+  // The same when batches are listed but none has room (Codex round 31):
+  // main's caveat, on the same evidence, the list read and agreeing.
+  const noRoom =
+    batchCount > 0 &&
+    listFresh &&
+    !refreshing &&
+    walletConfirmed &&
+    typeof readiness?.siteStorageCaveat === 'string' &&
+    readiness?.search === 'done' &&
+    !readiness?.unresolvedPurchase &&
+    scanHold() === null &&
+    !shownBatches.some((b) => takesNewStamps(b));
+  noRoomText?.classList.toggle('hidden', !noRoom);
+  recheckBtn?.classList.toggle('hidden', !none && !noRoom);
 }
+
+// That storage a site bought for this wallet can still appear, said before
+// any advice to get more while no batch listed has room (Codex round 31):
+// the node looks for it only after its own search reports done.
+const SITE_STORAGE_CAVEAT = 'Storage a site bought for this wallet can still appear after a restore.';
 
 // The cards, the count and the buy button's wording go together, so they are
 // only ever set as one snapshot: this wallet's cached list, or this visit's
@@ -596,6 +627,8 @@ function cardSignature(batch) {
     batch.relay || null,
     batch.depth,
     batch.ttlKnown === false,
+    // A full batch's advice follows whether other storage has room (round 31).
+    isFull(batch) ? setupState?.readiness?.roomListed === true : null,
     formatDuration(ttl),
     ttl > 0 && ttl < TTL_CRITICAL_SECONDS
       ? 'critical'
@@ -622,8 +655,8 @@ function renderBatchList(stamps, { stale = false } = {}) {
   listStale = stale && stamps.length > 0;
   listFresh = !stale;
   renderLoadingStatus();
-  renderEmptyText();
   shownBatches = stamps;
+  renderEmptyText();
   for (const check of openMoveChecks) check();
   if (signature === renderedSignature) {
     renderUploads();
@@ -664,9 +697,11 @@ function createCard(batch) {
         : { usable: 'Usable', full: 'Full', pending: 'Confirming', unusable: 'Not usable' }[status];
   card.appendChild(statusBadge);
 
-  // Who pays for it (#1406): the site that added it, or the node itself.
+  // Who pays for it (#1406): the site that added it, as the core records
+  // it. None recorded is no proof the node wallet paid (a batch found after
+  // a restore can be a site's with no grant on this device, Codex round 31).
   const site = siteLabel(batch.fundedBy);
-  card.appendChild(createRow('Paid by', site || 'Your node wallet'));
+  card.appendChild(createRow('Paid by', site || 'No site recorded on this device'));
   // Decimal, like the plans that sold it (#1257).
   card.appendChild(createRow('Size', formatStorageSize(batch.sizeBytes)));
   // What was stored with it, when the node counts its stamps
@@ -812,7 +847,8 @@ function storedBytes(batch) {
 // Same units as the card's Size row, so one card never spells kB two ways.
 // Stored bytes are whole chunks (4096 each), so a non-empty batch is >= 4 kB.
 function formatStoredSize(bytes) {
-  if (bytes === 0) return 'Nothing yet';
+  // The node counts only the stamps it issued itself (Codex round 31).
+  if (bytes === 0) return 'Nothing this node stamped';
   return formatStorageSize(bytes);
 }
 
@@ -826,8 +862,8 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
   if (batch.expired === true) {
     return [
       site
-        ? `Expired: ${site} no longer pays for it, so what you stored with it is no longer kept on Swarm.`
-        : 'Expired, so what you stored with it is no longer kept on Swarm.',
+        ? `Expired: ${site} no longer pays for it, so what only it paid for is no longer kept on Swarm.`
+        : 'Expired, so what only this batch paid for is no longer kept on Swarm.',
     ];
   }
   if (!batch.usable) return [];
@@ -849,16 +885,24 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
     // and once it is full (Codex round 27).
     // Freedom publishes with neither kind once full (the core needs room):
     // a mutable one could only take uploads over earlier ones (round 29).
+    // Full is this batch's state, never the inventory's (Codex round 31).
     const full = isFull(batch)
       ? batch.isMutable === true
-        ? 'Full: Freedom publishes nothing more with it, as new uploads could overwrite earlier ones stored with it.'
-        : 'Full: nothing more can be stored with it.'
+        ? 'Full: Freedom publishes nothing more with this batch, as new uploads could overwrite earlier ones stored with it.'
+        : 'Full: Freedom stores nothing more with this batch.'
       : batch.isMutable === true
         ? 'Nearly full: once it is, Freedom publishes nothing more with it.'
         : 'Nearly full: once it is, nothing more can be stored with it.';
     let next = '';
     if (site) next = ` ${site} may offer more space.`;
-    else if (canMakeBigger) next = ' Make it bigger, or buy more storage.';
+    else if (isFull(batch) && setupState?.readiness?.roomListed === true) {
+      // Another batch the node lists has room: no purchase to suggest.
+      next = ' Your other storage still has room.';
+    } else if (isFull(batch) && (canMakeBigger || canBuy)) {
+      // No batch listed has room (or main hasn't said): a site's storage can
+      // still appear, said before any purchase (main's caveat, round 31).
+      next = ` ${SITE_STORAGE_CAVEAT} If none does, ${canMakeBigger ? 'make it bigger, or buy more storage' : 'buy more storage to store more'}.`;
+    } else if (canMakeBigger) next = ' Make it bigger, or buy more storage.';
     else if (canBuy) next = ' Buy more storage to store more.';
     warnings.push(full + next);
   }
@@ -1230,12 +1274,16 @@ function fillMoveOffer({ slot, batch }) {
 // purchase facts (Codex round 30), never "buy" over storage on its way, a
 // search still running or stalled, or a purchase that may have paid. One
 // that may still be paid for ("Maybe not paid for") is never told to buy.
-function noDestination(them, allUnsure) {
+// With some of them only maybe unpaid (`movers`: the ones the node's records
+// show unpaid, named so), a purchase is suggested for those alone (Codex
+// round 31).
+function noDestination(them, allUnsure, movers = { phrase: them, pronoun: them }) {
   const readiness = setupState?.readiness;
   const none = `No batch your node lists can take ${them} now.`;
   const live = shownBatches.filter((b) => b.expired !== true);
   if (live.some((b) => b.usable !== true && (b.pending === true || b.propagating === true))) {
-    return `${none} A batch your node lists isn't usable yet: once it is, you can move ${them} there.`;
+    // Usable is not yet room: said as "can take them" (round 31).
+    return `${none} A batch your node lists isn't usable yet: once it can take ${them}, you can move ${them} there.`;
   }
   if (readiness?.unresolvedPurchase) return `${none} A storage purchase may have been paid: see the warning above before buying.`;
   if (scanHold()) return `${none} Your node is still looking for storage this wallet owns: once it lists some, you can move ${them} there.`;
@@ -1245,9 +1293,10 @@ function noDestination(them, allUnsure) {
   }
   if (allUnsure || readiness?.search !== 'done') return none;
   if (live.some((b) => b.usable === true && isFull(b))) {
-    return `${none} Make a batch bigger or buy more storage, then move ${them} there to keep ${them} on Swarm.`;
+    // The same caveat as the full card's and the empty list's (round 31).
+    return `${none} ${SITE_STORAGE_CAVEAT} If none does, make a batch bigger or buy more storage, then move ${movers.phrase} there to keep ${movers.pronoun} on Swarm.`;
   }
-  return `${none} Storage a site bought for this wallet can still appear after a restore. If none does, buy storage, then move ${them} there to keep ${them} on Swarm.`;
+  return `${none} ${SITE_STORAGE_CAVEAT} If none does, buy storage, then move ${movers.phrase} there to keep ${movers.pronoun} on Swarm.`;
 }
 
 // The card above the list for uploads no batch pays for any more.
@@ -1274,14 +1323,20 @@ function renderUnpaidUploads() {
   const wrap = document.createElement('div');
   wrap.className = 'stamp-batch-warnings';
   const them = uploads.length === 1 ? 'it' : 'them';
+  // Said as what the node's records show, never as a fact about Swarm, and
+  // the uploads with no record either way apart (Codex round 31).
+  const sure = uploads.length - unsure;
   const first = allUnsure
     ? `Your Swarm node has no record of storage paying for ${uploads.length === 1 ? 'this' : 'these'}, so Swarm may drop ${them}.`
-    : `No storage pays for ${uploads.length === 1 ? 'this' : 'these'} any more, so Swarm may drop ${them}.`;
+    : unsure === 0
+      ? `Your node's records show no storage paying for ${uploads.length === 1 ? 'this' : 'these'} any more, so Swarm may drop ${them}.`
+      : `Your node's records show no storage paying for ${sure} of these any more, so Swarm may drop ${sure === 1 ? 'it' : 'them'}.`;
+  const movers = unsure === 0 ? { phrase: them, pronoun: them } : sure === 1 ? { phrase: 'that one', pronoun: 'it' } : { phrase: `those ${sure}`, pronoun: 'them' };
   wrap.appendChild(
     warningCallout(
       targets.length > 0
         ? `${first} Move ${them} to a batch to keep ${them} on Swarm.`
-        : `${first} ${noDestination(them, allUnsure)}`
+        : `${first} ${noDestination(them, allUnsure, movers)}`
     )
   );
   card.appendChild(wrap);

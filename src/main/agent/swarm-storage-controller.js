@@ -179,6 +179,15 @@ class SwarmStorageController {
   async #request(input, { signal, conversationId } = {}) {
     const svc = this.getSetupService();
     if (input.action === 'status') {
+      // The wallet a kept warning is filed under, read if nothing has yet
+      // (right after a restart, Codex round 31).
+      if (typeof svc.ensureWallet === 'function') {
+        try {
+          await svc.ensureWallet();
+        } catch {
+          // The status answers with what is known.
+        }
+      }
       const state = svc.getState();
       // A buy of this wallet that may have paid while Freedom can't confirm
       // a batch: main's warning, said with the status, so the Agent relays

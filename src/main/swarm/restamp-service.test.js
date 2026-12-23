@@ -302,6 +302,21 @@ describe('startMove', () => {
     expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
   });
 
+  // Codex round 31: a batch whose countdown the node no longer confirms on
+  // this fresh read (the ten-year placeholder, or a failed price read's -1)
+  // takes no move.
+  test("refuses a batch whose countdown the fresh read doesn't confirm", async () => {
+    for (const unconfirmed of [{ amount: '0', batchTTL: 315_360_000 }, { amount: '100000000000', exists: true, batchTTL: -1 }]) {
+      mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: true, immutableFlag: true, utilization: 0, depth: 20, bucketDepth: 16, ...unconfirmed }] }));
+      await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
+        ok: false,
+        error: "Your node can't confirm that batch's time remaining just now. Pick another one.",
+        batchesChanged: true,
+      });
+    }
+    expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+  });
+
   test('refuses a batch that is not usable, or not the node’s', async () => {
     mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: false }] }));
     await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({

@@ -166,13 +166,13 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await openSetup(window);
 
     await expect(nodeText(window)).toHaveText(
-      'Looking for your existing storage… Storage plans appear if this wallet has none.'
+      'Looking for your existing storage… Once it ends, Freedom says what your node lists before any plan.'
     );
     await expect(planList(window)).toBeHidden();
 
     await setNode(electronApp, { walletScan: scanning(32_000_000) });
     await expect(nodeText(window)).toHaveText(
-      'Looking for your existing storage… 48% checked. Storage plans appear if this wallet has none.'
+      'Looking for your existing storage… 48% checked. Once it ends, Freedom says what your node lists before any plan.'
     );
     await expect(planList(window)).toBeHidden();
     await expect(window.locator('#publish-setup-node-action')).toBeHidden();
