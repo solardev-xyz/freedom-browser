@@ -298,6 +298,24 @@ describe('swarm.upload_status and swarm.stamps', () => {
     ...fields,
   });
 
+  // Round 37: what the agent's reads show of the node's list goes to the
+  // setup service as they answer (list-observer.js): one batch as itself,
+  // the whole list as a list; a failed read as failed.
+  test("the agent's batch reads go to the setup service's observations", async () => {
+    const observer = require('../swarm/list-observer');
+    const seen = [];
+    observer.setListObserver({ begin: () => 'token', record: (token, stamps) => seen.push(['list', token, stamps]), recordBatch: (token, id, stamp) => seen.push(['batch', token, id, stamp]) });
+    try {
+      const batch = coreBatch();
+      await harness(async () => typed(batch)).core.getStamp(BATCH);
+      const list = [coreBatch({ duration: 9 })];
+      await harness(async () => typed(list)).core.selectBestBatch(10);
+      expect(seen).toEqual([['batch', 'token', BATCH, batch], ['list', 'token', list]]);
+    } finally {
+      observer.setListObserver(null);
+    }
+  });
+
   test('one batch: swarm.stamps { id }', async () => {
     const batch = coreBatch();
     const h = harness(async () => typed(batch));
@@ -448,12 +466,12 @@ describe("the batch choice over the core's list is the JS backend's", () => {
   // a batch ID, null, or its error. The core's choice must answer the same;
   // its words state what was measured, never a purchase (round 36).
   const NONE = {
-    message: 'No listed postage batch is usable now.',
+    message: 'No eligible listed postage batch is usable now.',
     code: 'POSTAGE_UNAVAILABLE',
     capacity: { uploadBytes: 1000, requiredBytes: 1500, largestRemainingBytes: 0 },
   };
   const NO_ROOM = {
-    message: 'No listed postage batch has 1.5× room for this upload.',
+    message: 'No eligible listed postage batch has 1.5× room for this upload.',
     code: 'POSTAGE_CAPACITY_INSUFFICIENT',
     capacity: { uploadBytes: 4_000_000, requiredBytes: 6_000_000, largestRemainingBytes: 40890 },
   };

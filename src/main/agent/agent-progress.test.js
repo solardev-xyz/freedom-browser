@@ -14,10 +14,12 @@ const {
   normalizeWorkspaceReceipt,
 } = require('./agent-progress');
 
-// Round 36: postage errors state what was found, about the selected batch,
-// never that no usable batch exists anywhere or that one should be bought.
+// Rounds 36, 37: postage errors state what was found, never that one
+// should be bought: the batch selected for an upload no longer usable is
+// told apart from no eligible batch at all.
 test('postage errors are about the selected batch and its room', () => {
-  expect(errorExplanation(ERROR_CODES.POSTAGE_UNAVAILABLE)).toBe('The selected postage batch is not usable now.');
+  expect(errorExplanation(ERROR_CODES.POSTAGE_SELECTION_UNUSABLE)).toBe('The postage batch selected for this upload is not usable now.');
+  expect(errorExplanation(ERROR_CODES.POSTAGE_UNAVAILABLE)).toBe('No eligible listed postage batch is usable now.');
   expect(errorExplanation(ERROR_CODES.POSTAGE_CAPACITY_INSUFFICIENT)).toBe('The postage batch has less than 1.5× room for this upload.');
 });
 

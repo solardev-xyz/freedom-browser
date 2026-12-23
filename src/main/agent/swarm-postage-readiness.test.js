@@ -26,7 +26,7 @@ test('uses a genuine creation block and refuses expired or insufficient postage'
   global.start = 80;
   expect(await readiness.inspect(ID, 10)).toMatchObject({ ready: true });
   global.batchTTL = 0;
-  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
+  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_SELECTION_UNUSABLE' });
   global.batchTTL = 3600;
   local.remainingBytes = 1;
   await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ code: 'POSTAGE_CAPACITY_INSUFFICIENT' });
@@ -45,10 +45,10 @@ test('a chain batch with TTL -1 is expired only when the node no longer calls it
   global.value = '24000000000';
   expect(await readiness.inspect(ID, 10)).toMatchObject({ ready: true });
   local.usable = false;
-  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
+  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_SELECTION_UNUSABLE' });
   local.usable = true;
   global.batchTTL = 0;
-  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
+  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_SELECTION_UNUSABLE' });
   // Round 34: -1 on a batch the node calls neither usable nor expired (still
   // propagating): indeterminate, waited on, never expired; its own word
   // that it expired is expired.
@@ -56,7 +56,7 @@ test('a chain batch with TTL -1 is expired only when the node no longer calls it
   Object.assign(local, { usable: false, expired: false, propagating: true });
   expect(await readiness.inspect(ID, 10)).toMatchObject({ ready: false });
   local.expired = true;
-  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
+  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_SELECTION_UNUSABLE' });
 });
 
 // Round 35: the same through the real adapter (corePostage), the core's raw
@@ -74,7 +74,7 @@ test('through the core adapter, -1 on a propagating batch waits and a drained on
   raw = { usable: false, propagating: true, exists: true, amount: '100000000000', batchTTL: -1, duration: 1, remainingSize: 1000 };
   expect(await readiness.inspect(ID, 10)).toMatchObject({ ready: false });
   raw = { usable: false, propagating: false, exists: true, amount: '100000000000', batchTTL: 0, duration: 0, remainingSize: 1000 };
-  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
+  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_SELECTION_UNUSABLE' });
   // Usable with Ant's -1 (a failed price read): no confirmed countdown, ready.
   raw = { usable: true, propagating: false, exists: true, amount: '100000000000', batchTTL: -1, duration: 1, remainingSize: 1000 };
   expect(await readiness.inspect(ID, 10)).toMatchObject({ ready: true });

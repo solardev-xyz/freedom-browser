@@ -154,7 +154,7 @@ class SwarmPostageReadiness {
     const unconfirmed = ttl < 0 && local.usable === true;
     const indeterminate = ttl < 0 && local.usable !== true && local.expired === false;
     if (!Number.isFinite(ttl) || (ttl <= 0 && !unconfirmed && !indeterminate)) {
-      throw Object.assign(new Error('The selected postage batch has expired.'), { code: 'POSTAGE_UNAVAILABLE', permanent: true });
+      throw Object.assign(new Error('The selected postage batch has expired.'), { code: 'POSTAGE_SELECTION_UNUSABLE', permanent: true });
     }
     const remaining = local.remainingBytes;
     if (!Number.isFinite(remaining) || remaining < bytes * 1.5) {

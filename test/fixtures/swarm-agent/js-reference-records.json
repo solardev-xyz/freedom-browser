@@ -4,7 +4,7 @@
     "Each record, by the case's name: the case's own answers (the readiness's, or the controller's outcomes, approval cards and progress states), the history rows (each time as whether it has one), each upload the node took, the sleeps between the controller's polls, and every call the node took in order, the readiness's three reads sent at once as one sorted group.",
     "Dropped from the JS record: the one call the JS backend alone made, a second GET /stamps in the third readiness case (swarm-service.js getPropagatingBatchIds reread the list for a batch that isn't usable; the core's list carries propagating).",
     "Changed since the recording: in the case \"readiness: a genuine start; an expired batch and one without room are permanent; a chain out of schema is not\", the unread error's message is swarm-node-reads.js's own for a /chainstate reply out of schema. The JS backend threw its schema library's (zod's) list of issues; swarm-node-reads.js no longer parses with it.",
-    "Changed since the recording (freedom-browser #1571, Codex round 36): the postage errors state what was found and never recommend a purchase. In the readiness cases, the selected batch's expiry reads \"The selected postage batch has expired.\" and its room \"The selected postage batch has less than 1.5× room for this upload: …\", with the needed and available bytes; no usable batch reads \"No listed postage batch is usable now.\", and none with room \"No listed postage batch has 1.5× room for this upload.\", which the publication follows with the measured figures as before. Codes, capacities, calls and every other field are as recorded."
+    "Changed since the recording (freedom-browser #1571, Codex round 36): the postage errors state what was found and never recommend a purchase. In the readiness cases, the selected batch's expiry reads \"The selected postage batch has expired.\" and its room \"The selected postage batch has less than 1.5× room for this upload: …\", with the needed and available bytes; no usable batch reads \"No eligible listed postage batch is usable now.\", and none with room \"No eligible listed postage batch has 1.5× room for this upload.\", which the publication follows with the measured figures as before. The selected batch's expiry has its own code, POSTAGE_SELECTION_UNUSABLE, apart from no eligible batch at all (POSTAGE_UNAVAILABLE). Capacities, calls and every other field are as recorded."
   ],
   "records": {
     "readiness: Ant’s start=0 needs ten advancing blocks after the first confirmed read": {
@@ -61,7 +61,7 @@
       "expired": {
         "error": {
           "message": "The selected postage batch has expired.",
-          "code": "POSTAGE_UNAVAILABLE",
+          "code": "POSTAGE_SELECTION_UNUSABLE",
           "permanent": true
         }
       },
@@ -118,13 +118,13 @@
       },
       "tight": {
         "error": {
-          "message": "No listed postage batch has 1.5× room for this upload.",
+          "message": "No eligible listed postage batch has 1.5× room for this upload.",
           "code": "POSTAGE_CAPACITY_INSUFFICIENT"
         }
       },
       "none": {
         "error": {
-          "message": "No listed postage batch is usable now.",
+          "message": "No eligible listed postage batch is usable now.",
           "code": "POSTAGE_UNAVAILABLE"
         }
       },
@@ -1662,7 +1662,7 @@
       "outcomes": [
         {
           "error": {
-            "message": "No listed postage batch has 1.5× room for this upload. Upload: 100000 bytes; required with safety margin: 150000 bytes; largest usable batch remaining: 40890 bytes.",
+            "message": "No eligible listed postage batch has 1.5× room for this upload. Upload: 100000 bytes; required with safety margin: 150000 bytes; largest usable batch remaining: 40890 bytes.",
             "code": "POSTAGE_CAPACITY_INSUFFICIENT",
             "suggestedAction": "Check this publication and existing stamps; compare effective remaining capacity. Do not repeat a completed purchase or an upload with unknown outcome."
           }
@@ -1706,7 +1706,7 @@
           "bytesSize": 100000,
           "timestamp": true,
           "completedAt": true,
-          "errorMessage": "No listed postage batch has 1.5× room for this upload. Upload: 100000 bytes; required with safety margin: 150000 bytes; largest usable batch remaining: 40890 bytes.",
+          "errorMessage": "No eligible listed postage batch has 1.5× room for this upload. Upload: 100000 bytes; required with safety margin: 150000 bytes; largest usable batch remaining: 40890 bytes.",
           "createdAt": false
         }
       ],

@@ -241,6 +241,22 @@ describe('listPinnedUploads', () => {
   });
 });
 
+// Round 37: the move check's list goes to the setup service as it answers
+// (list-observer.js).
+test("the move check's list read is forwarded to the setup service", async () => {
+  const observer = require('./list-observer');
+  const seen = [];
+  observer.setListObserver({ begin: () => 'token', record: (token, stamps) => seen.push([token, stamps]), recordBatch: () => {} });
+  try {
+    const stamps = [{ batchID: BATCH_NEW, usable: true }];
+    mockApi.getStamps.mockResolvedValueOnce({ ok: true, status: 200, data: { stamps } });
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    expect(seen[0]).toEqual(['token', stamps]);
+  } finally {
+    observer.setListObserver(null);
+  }
+});
+
 describe('startMove', () => {
   test.each([
     ['no batch', { references: [REF_A] }, 'Pick a batch to move them to.'],

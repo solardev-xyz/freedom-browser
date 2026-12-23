@@ -45,6 +45,7 @@ const path = require('path');
 const log = require('electron-log');
 const antApi = require('./ant-storage-api');
 const { batchIdKey, isUsableStamp, takesNewStamps, hasUnconfirmedTtl } = require('./swarm-service');
+const listObserver = require('./list-observer');
 // The publish history is the core's (design 0015, "Methods main calls").
 const { coreOps: publishHistory } = require('./publish-history');
 
@@ -557,8 +558,14 @@ async function startMove({ references, batchId, seenMove, fromBatchId = null } =
 
   // The history is read here, with the node, so nothing waits between the
   // check below and the job's start.
+  // The node's list goes to the setup service as it answers
+  // (list-observer.js, Codex round 37).
+  const listed = listObserver.beginRead();
   const [stamps, pins, node, published] = await Promise.all([
-    antApi.getStamps(),
+    antApi.getStamps().then((res) => {
+      listObserver.recordList(listed, res?.ok && Array.isArray(res.data?.stamps) ? res.data.stamps : null);
+      return res;
+    }),
     antApi.getPins(),
     currentNodeOverlay(),
     publishesByReference(),

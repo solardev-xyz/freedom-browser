@@ -73,7 +73,7 @@ const PRICE_FIELDS = Object.freeze({
 });
 
 const PAYMENT_READ_UNAVAILABLE = JSON.stringify({
-  unavailable: "Freedom doesn't return this price read here. swarm_storage gives the price, and says what to send once it has checked the node's wallet.",
+  unavailable: "Freedom doesn't return this price read here. swarm_storage prices a purchase, and Freedom's publishing setup shows what to send while it holds.",
 });
 
 function isPaymentRead(service, request) {
@@ -89,7 +89,7 @@ function priceReadBody(service, request, response) {
   if (!(status >= 200 && status < 300)) {
     return JSON.stringify({
       code: Number.isInteger(status) ? status : null,
-      message: `The Swarm node refused this price read${Number.isInteger(status) ? ` (HTTP ${status})` : ''}. swarm_storage reads prices, and says what to pay once Freedom has checked the node's wallet.`,
+      message: `The Swarm node refused this price read${Number.isInteger(status) ? ` (HTTP ${status})` : ''}. swarm_storage prices a purchase, and Freedom's publishing setup shows what to send while it holds.`,
     });
   }
   let parsed;

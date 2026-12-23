@@ -66,7 +66,9 @@ async function startFakeAnt(electronApp) {
             chequebook: null,
             walletAddress: wallet,
             walletBzzPlur: '0',
-            walletXdaiWei: '0',
+            // The same wallet the quotes read (a purchase's own deposit read
+            // is an observation of it too).
+            walletXdaiWei: state.funded ? '447000000000000000' : '0',
             depositPlur: '0',
             needsTopUp: false,
           });

@@ -697,7 +697,7 @@ class SwarmPublicationController {
       if (isThenable(recorded)) await recorded;
       this.#emitProgress(operation, onProgress);
       throw error instanceof AutomationError ? error : new AutomationError(
-        [ERROR_CODES.POSTAGE_CAPACITY_INSUFFICIENT, ERROR_CODES.POSTAGE_UNAVAILABLE].includes(error?.code) ? error.code : ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        [ERROR_CODES.POSTAGE_CAPACITY_INSUFFICIENT, ERROR_CODES.POSTAGE_UNAVAILABLE, ERROR_CODES.POSTAGE_SELECTION_UNUSABLE].includes(error?.code) ? error.code : ERROR_CODES.CAPABILITY_UNAVAILABLE,
         operation.error, { suggestedAction: 'Check this publication and existing stamps; compare effective remaining capacity. Do not repeat a completed purchase or an upload with unknown outcome.' });
     }
   }

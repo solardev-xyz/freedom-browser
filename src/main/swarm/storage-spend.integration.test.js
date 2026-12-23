@@ -199,7 +199,9 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
         walletAddress: wallet.address,
         // What the wallet holds, and so what a chosen amount still needs swapping for.
         walletBzzPlur: (walletBzz > 0n ? walletBzz : 0n).toString(),
-        walletXdaiWei: RESERVE.toString(),
+        // The same wallet the buy's price reads (round 37: a purchase's own
+        // deposit read is an observation of it too).
+        walletXdaiWei: (SWAP + RESERVE).toString(),
         bzzToAcquirePlur: '0',
         swapInputWei: '0',
         gasReserveWei: RESERVE.toString(),
@@ -637,8 +639,15 @@ describe('a finished buy\'s settlement (round 6 on #1565)', () => {
       w.service.dismiss(id);
       expect(w.service.getState().operation).toBeNull();
       // Another purchase waits in the panel meanwhile.
-      const unfunded = { ...(await w.ant.getStorageQuote()).data, walletXdaiWei: '0', xdaiToSendWei: (SWAP + RESERVE).toString(), sufficientFunds: false };
+      // Priced on the wallet as it is now: no xDAI, and the xBZZ the first buy
+      // left over (round 37: its reads all agree on one wallet).
+      const leftover = BigInt((await w.ant.getSettlementDeposit()).data.walletBzzPlur);
+      const base = (await w.ant.getStorageQuote()).data;
+      const unfunded = { ...base, walletBzzPlur: leftover.toString(), bzzToAcquirePlur: (BigInt(base.bzzToAcquirePlur) - leftover).toString(), walletXdaiWei: '0', xdaiToSendWei: (SWAP + RESERVE).toString(), sufficientFunds: false };
       w.ant.getStorageQuote.mockResolvedValue(ok(unfunded));
+      // The deposit read of that wallet, empty of xDAI too (round 37).
+      const book = w.ant.getSettlementDeposit.getMockImplementation();
+      w.ant.getSettlementDeposit.mockImplementation(async (...args) => ok({ ...(await book(...args)).data, walletXdaiWei: '0' }));
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
       await until(() => phase(w) === 'awaiting-funds');
       const settled = await w.settle();
@@ -1108,6 +1117,10 @@ describe('round 8 on #1565', () => {
       await until(() => phase(w) === 'done');
       const first = await w.settle();
       expect(first.error).toBeUndefined();
+      // The book spent down to empty again (cheques cashed), so the second
+      // buy adds the deposit too, as its price says (round 37: a deposit is
+      // asked about only on a book that agrees).
+      w.setDeposit(0n);
       // A second buy, finished, its own settlement.
       w.service.dismiss(w.service.getState().operation.id);
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
