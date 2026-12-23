@@ -1724,6 +1724,9 @@ describe('swarm_storage (Codex on #1565)', () => {
     expect(receipt.storage).toEqual({ action: 'status', state: 'none' });
     expect(activityProgress('swarm_storage', receipt).effect).toBe('observed');
     expect(activityProgress('swarm_storage', { storage: { action: 'buy' } }).effect).toBe('changed');
+    // An extension or a top-up says what it is, not "buy" (round 26 on #1571).
+    expect(activityProgress('swarm_storage', { storage: { action: 'extend' } })).toMatchObject({ effect: 'changed', intent: 'Asking to extend Swarm storage' });
+    expect(activityProgress('swarm_storage', { storage: { action: 'deposit' } })).toMatchObject({ effect: 'changed', intent: 'Asking to top up the Swarm deposit' });
   });
 });
 

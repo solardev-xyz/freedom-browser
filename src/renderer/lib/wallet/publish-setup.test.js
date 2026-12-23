@@ -499,6 +499,30 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(ctx.visible('publish-setup-error')).toBe(false);
   });
 
+  // Round 26: a cached list from before the refusal clears nothing; main's
+  // state for this visit decides.
+  test('a refusal handed over is kept until main\'s state for this visit is in, even over an older cached list without its payment', async () => {
+    const state = { ...payState(), operation: null, payments: { open: [STOPPING], notes: [], landed: null } };
+    const ctx = await load({ state });
+    ctx.emitState({ ...state, payments: { open: [], notes: [], landed: null } });
+    await ctx.mod.openPublishSetup({ open: [STOPPING.id] });
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    expect(ctx.elements['publish-setup-error'].textContent).toContain('0x77777777…7777');
+  });
+
+  // Round 26: a plain refusal another screen hands over belongs to the
+  // result on screen, and goes when that result changes (a rejection in the
+  // panel cancelling it).
+  test('a plain refusal handed over goes once the result on screen changes phase', async () => {
+    const pricing = { ...payState(), operation: { ...payState().operation, phase: 'quoting', payable: false } };
+    const ctx = await load({ state: pricing });
+    await ctx.mod.openPublishSetup({ error: 'The purchase on screen may have sent a payment. Cancel it first; its result then says where to check.' });
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    ctx.emitState({ ...pricing, operation: { ...pricing.operation, phase: 'cancelled', outcome: 'may-have-gone-out', error: 'The purchase was cancelled. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.' } });
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    expect(ctx.visible('publish-setup-failed')).toBe(true);
+  });
+
   test('a request the node answered with no transfer says so on the done view, never "Added" (round 11)', async () => {
     const ctx = await load({ state: failedTopUp({ id: 24, phase: 'done', error: null, result: { deposit: true, noTransfer: true } }) });
     await ctx.mod.openPublishSetup();

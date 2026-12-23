@@ -157,13 +157,21 @@ describe('swarm-readiness view helpers', () => {
   test('a bought batch still reaching the network is not called ready yet', () => {
     const confirming = { phase: 'confirming', request: { kind: 'buy', planId: 'starter' } };
     expect(mod.describeExecuting(confirming).title).toBe('Almost Ready');
-    // Bought on its own answer and not usable yet: done, said so (round 24).
-    expect(mod.describeDone({ request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), slow: true } })).toBe(
-      "Your storage was bought; it isn't usable yet. Check it in Storage before publishing."
-    );
-    expect(mod.describeDone({ request: { kind: 'buy' }, result: {} })).toBe(
-      'Your storage is ready. You can publish on Swarm now.'
-    );
+    // Bought on its own answer: what the node last reported of it, or that
+    // Freedom couldn't confirm it; what to do now from readiness now (round 26).
+    const buy = (result) => ({ request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), ...result } });
+    const ready = { readiness: { ok: true, key: 'ready' } };
+    const notReady = { readiness: { ok: false, key: 'needs-storage' } };
+    expect(mod.describeDone(buy({}), ready)).toBe('Your storage is bought; your node reported it usable. You can publish on Swarm now.');
+    // A stale "usable": readiness now says otherwise, so no "publish now".
+    expect(mod.describeDone(buy({}), notReady)).toBe('Your storage is bought; your node reported it usable. Storage shows whether it can be used.');
+    expect(mod.describeDone(buy({ slow: true, seen: 'unconfirmed' }), notReady)).toBe("Your storage is bought; Freedom couldn't confirm it is usable. Storage shows whether it can be used.");
+    // Usable since that poll: readiness now decides.
+    expect(mod.describeDone(buy({ slow: true, seen: 'unconfirmed' }), ready)).toBe("Your storage is bought; Freedom couldn't confirm it is usable. You can publish on Swarm now.");
+    expect(mod.describeDone(buy({ slow: true, seen: 'stopped' }), notReady)).toBe("Your storage is bought; your node reports the Swarm network didn't take it. Storage shows whether it can be used.");
+    expect(mod.describeDone(buy({ slow: true, seen: 'full' }), notReady)).toBe('Your storage is bought; your node reports it has no room left. Storage shows whether it can be used.');
+    // No state read yet: no "publish now".
+    expect(mod.describeDone(buy({}))).not.toMatch(/publish on Swarm now/);
     expect(mod.describePublishCta(stateWith({ operation: confirming }))).toMatchObject({
       label: 'Confirming Storage…',
       target: 'setup',
@@ -374,6 +382,11 @@ describe('a done result says what its own answer did, nothing of other attempts'
     const deposit = { request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, supersededBy: 1, verifiedPayments: 2, othersMayHavePaid: true } };
     expect(describeDone(deposit)).toBe('Freedom verified a credit of 0.1 xBZZ to the chequebook deposit.');
   });
+  test('an extension or a top-up in progress names what Freedom is sending, never a payment under way (round 26)', () => {
+    expect(describeExecuting({ phase: 'executing', request: { kind: 'extend' } }).text).toBe('Freedom is checking your Swarm node and sending it the extension. This takes about a minute. You can close this screen.');
+    expect(describeExecuting({ phase: 'executing', request: { kind: 'deposit' } }).text).toBe('Freedom is checking your Swarm node and sending it the top-up. This takes about a minute. You can close this screen.');
+  });
+
   test('a buy in progress never says it is swapping before it knows it needs to', () => {
     expect(describeExecuting({ phase: 'executing', request: { kind: 'buy' } }).text).toBe(
       'Freedom is checking your Swarm node and sending it the purchase. This takes about a minute. You can close this screen.'

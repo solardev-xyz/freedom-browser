@@ -340,7 +340,7 @@ function renderDepositWarning() {
   depositWarning?.classList.toggle('hidden', !dry);
   if (openPaymentsText) {
     openPaymentsText.textContent = evidence
-      ? [landed ? `Your last top-up landed; Freedom is reading the balance again.` : '', describeOpenPayments(open)].filter(Boolean).join(' ')
+      ? [landed ? 'Freedom verified a top-up; it is reading the balance again.' : '', describeOpenPayments(open)].filter(Boolean).join(' ')
       : '';
   }
   openPaymentsText?.classList.toggle('hidden', !evidence);
@@ -571,8 +571,11 @@ function renderBatchList(stamps, { stale = false } = {}) {
 function createCard(batch) {
   const card = document.createElement('div');
   card.className = 'stamp-batch-card';
-  const status = batch.usable ? 'usable' : batch.pending ? 'pending' : 'unusable';
-  if (status === 'unusable') card.classList.add('unusable');
+  // Full and immutable: nothing more can be stored with it, so not usable
+  // to publish (readiness's own test, `hasRoom`, #1571).
+  const fullImmutable = batch.usable && batch.isMutable === false && batch.fullness >= 1;
+  const status = fullImmutable ? 'full' : batch.usable ? 'usable' : batch.pending ? 'pending' : 'unusable';
+  if (status === 'unusable' || status === 'full') card.classList.add('unusable');
 
   const statusBadge = document.createElement('div');
   statusBadge.className = 'stamp-batch-status';
@@ -580,7 +583,7 @@ function createCard(batch) {
   statusBadge.textContent =
     status === 'unusable' && batch.expired === true
       ? 'Expired'
-      : { usable: 'Usable', pending: 'Confirming', unusable: 'Not usable' }[status];
+      : { usable: 'Usable', full: 'Full', pending: 'Confirming', unusable: 'Not usable' }[status];
   card.appendChild(statusBadge);
 
   // Who pays for it (#1406): the site that added it, or the node itself.
@@ -760,7 +763,12 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
     );
   }
   if (batch.fullness >= NEARLY_FULL) {
-    const full = 'Nearly full: once it is, nothing more can be stored with it.';
+    // A mutable batch keeps taking uploads, over its oldest ones.
+    const full = batch.fullness >= 1
+      ? batch.isMutable === true
+        ? 'Full: new uploads replace the oldest ones stored with it.'
+        : 'Full: nothing more can be stored with it.'
+      : 'Nearly full: once it is, nothing more can be stored with it.';
     let next = '';
     if (site) next = ` ${site} may offer more space.`;
     else if (canMakeBigger) next = ' Make it bigger, or buy more storage.';

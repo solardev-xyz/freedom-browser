@@ -343,10 +343,20 @@ export async function openPublishSetup({
   void window.publishSetup?.watch('publish-setup', true);
 
   render();
+  const opened = visit;
   try {
     setupState = (await window.publishSetup?.getState()) || setupState;
   } catch (err) {
     console.error('[PublishSetup] Failed to read setup state:', err);
+  }
+  if (opened !== visit) return;
+  // Main's state for this visit is in: a refusal handed over may clear on
+  // it now (not on an older cached list), and a plain one belongs to the
+  // result on screen, going when that result changes.
+  visitRead = visit;
+  if (startError && !refusedOpen.tied) {
+    const shown = visibleOperation(setupState);
+    refusedOpen = { opId: shown?.id ?? null, ids: [], phase: shown?.phase ?? null, visit, tied: true };
   }
   if (isOpen) render();
 }
@@ -367,6 +377,8 @@ let blockedIds = [];
 // A refused start: the result it was refused for (and the visit), so it
 // never shows above another; `ids`: the payments a blocked refusal named.
 let refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
+// The visit main's state was last read for (openPublishSetup).
+let visitRead = 0;
 // The phases of a result that stays on screen until a viewer leaves it.
 const FINISHED_PHASES = new Set(['done', 'failed', 'cancelled']);
 // Whether the result on screen is in review (open payments listed, "I
@@ -472,8 +484,8 @@ function currentView(state) {
 function clearSpentRefusal(state, op) {
   if (!refusedOpen.tied) return;
   if (refusedOpen.byPayments) {
-    // Nothing read yet says the payments settled.
-    if (!state?.payments) return;
+    // Nothing read for this visit yet says the payments settled.
+    if (!state?.payments || visitRead !== visit) return;
     if (refusedOpen.visit === visit && refusedNow(state).length > 0) return;
     refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
     return;
@@ -547,7 +559,7 @@ function render() {
   // screen and its own Reject cancels the purchase. Cancel serves where the
   // panel isn't over it: another window, a lost panel, a sidebar out of view.
   show(executingCancelBtn, view === 'executing' && op?.phase === 'approving');
-  if (view === 'done' && doneText) doneText.textContent = describeDone(op);
+  if (view === 'done' && doneText) doneText.textContent = describeDone(op, state);
   if (view === 'failed') {
     // In review: stopped by open payments (main's live list), or a Try Again
     // main refused on some (those of them still open now). Each listed, and

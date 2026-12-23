@@ -1142,6 +1142,26 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     ]);
   });
 
+  // Round 26 on #1571: a full immutable batch is no batch to publish with,
+  // as readiness and the move picker count it; a full mutable one takes
+  // uploads over its oldest.
+  test('a full immutable batch reads "Full", not "Usable"; a full mutable one says new uploads replace the oldest', async () => {
+    const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
+    const { elements, emit } = await load({
+      state: sized(),
+      stamps: [
+        { ...BATCH, fundedBy: null, isMutable: false, fullness: 1 },
+        { ...BATCH, batchId: 'b'.repeat(64), fundedBy: null, isMutable: true, fullness: 1 },
+      ],
+    });
+    await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    const [immutable, mutable] = cards(elements);
+    expect(immutable.children[0].textContent).toBe('Full');
+    expect(warnings(immutable)[0]).toMatch(/^Full: nothing more can be stored with it\./);
+    expect(mutable.children[0].textContent).toBe('Usable');
+    expect(warnings(mutable)[0]).toMatch(/^Full: new uploads replace the oldest ones stored with it\./);
+  });
+
   test('a content-hash origin is named by the ends of its hash, and links to the whole', async () => {
     const hash = 'a1'.repeat(16) + 'c3'.repeat(16);
     const origin = `bzz://${hash}`;
@@ -2168,6 +2188,21 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     ...extra,
   });
 
+  // Round 26 on #1571: a refusal on open payments goes to Setup as their
+  // ids, never main's prose; any other as it is.
+  test("a top-up refused on open payments hands Setup their ids, never main's prose", async () => {
+    const { elements } = await load({ state: dry(), stamps: [BATCH] });
+    window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: false, blocked: true, error: 'A top-up your node started is waiting for confirmation.', open: [{ id: 'deposit|run:1|#3' }] });
+    elements['stamp-deposit-topup'].listeners.click[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const { openPublishSetup } = await import('./publish-setup.js');
+    expect(openPublishSetup).toHaveBeenLastCalledWith({ error: null, open: ['deposit|run:1|#3'] });
+    window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: false, error: 'Freedom is already extending storage. Wait for it to finish.' });
+    elements['stamp-deposit-topup'].listeners.click[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(openPublishSetup).toHaveBeenLastCalledWith({ error: 'Freedom is already extending storage. Wait for it to finish.', open: null });
+  });
+
   test('an empty deposit read now offers a top-up', async () => {
     const { visible, elements } = await load({ state: dry(), stamps: [BATCH] });
     expect(visible('stamp-deposit-warning')).toBe(true);
@@ -2260,7 +2295,7 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     });
     expect(visible('stamp-deposit-warning')).toBe(false);
     expect(visible('stamp-deposit-topup')).toBe(false);
-    expect(elements['stamp-open-payments'].textContent).toBe('Your last top-up landed; Freedom is reading the balance again.');
+    expect(elements['stamp-open-payments'].textContent).toBe('Freedom verified a top-up; it is reading the balance again.');
     await emit(dry({ payments: payments({ landed: { ...landed, fresh: true } }) }));
     expect(visible('stamp-deposit-warning')).toBe(true);
     expect(visible('stamp-deposit-topup')).toBe(true);

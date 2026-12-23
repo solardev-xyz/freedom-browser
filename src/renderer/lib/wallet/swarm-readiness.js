@@ -155,7 +155,7 @@ export function describeExecuting(operation) {
 
 // A purchase its own answer confirmed (#1571): main composes what that
 // answer and the payment list say now (publish-setup-service.js).
-export function describeDone(operation) {
+export function describeDone(operation, state = null) {
   const kind = operation?.request?.kind;
   if (kind === 'deposit') {
     if (operation?.result?.alreadyFull) return "Your node's figures show the chequebook deposit at its target.";
@@ -177,12 +177,14 @@ export function describeDone(operation) {
       : "Freedom verified the top-up's credit to the chequebook deposit. Check Deposit shows the balance.";
   }
   if (kind === 'extend') return 'Your storage is extended.';
-  // Bought on its own answer, not usable yet (still spreading, or the
-  // network didn't take it): done, never a failure to buy again on.
-  if (operation?.result?.slow) {
-    return "Your storage was bought; it isn't usable yet. Check it in Storage before publishing.";
-  }
-  return 'Your storage is ready. You can publish on Swarm now.';
+  // Bought on its own answer: what the node last reported of it, or that
+  // Freedom couldn't confirm it (#1571). Never a failure to buy again on.
+  const seen = operation?.result?.slow !== true
+    ? 'your node reported it usable'
+    : { full: 'your node reports it has no room left', stopped: "your node reports the Swarm network didn't take it" }[operation.result.seen] ?? "Freedom couldn't confirm it is usable";
+  // What to do now comes from readiness now, not from that report.
+  const now = state?.readiness?.key === 'ready' ? 'You can publish on Swarm now.' : 'Storage shows whether it can be used.';
+  return `Your storage is bought; ${seen}. ${now}`;
 }
 
 /**

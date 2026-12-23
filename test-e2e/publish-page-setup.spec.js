@@ -179,8 +179,9 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
     // Approved: bought once, at the quoted price per chunk and its swap cap.
     await starter.click();
     await decideInPanel(electronApp, { heading: 'Buy Storage', panel });
+    // What the node reported at confirmation, and what readiness says now (#1571).
     await expect(window.locator('#publish-done-text')).toHaveText(
-      'Your storage is ready. You can publish on Swarm now.',
+      'Your storage is bought; your node reported it usable. You can publish on Swarm now.',
       { timeout: 15_000 }
     );
     expect(await electronApp.evaluate(() => globalThis.__fakeAnt.state.buys)).toEqual([

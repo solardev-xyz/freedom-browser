@@ -210,6 +210,8 @@ test("no top-up is offered until this opening's credit lookup answers", async ()
   screen.answers[0](state());
   await flush();
   expect(screen.text()).toMatch(/^Your node reports the deposit below its target/);
+  // Below target says nothing of the tier (round 26 on #1571).
+  expect(screen.text()).not.toMatch(/free tier/);
   expect(screen.topUpOffered()).toBe(false);
   answerCredit({ depositAmount: false });
   await opening;
@@ -317,7 +319,7 @@ test('a landing no balance read since shows: it landed, never "used up", no top-
   screen.answers[0](state({ account: account({ stale: true }), payments: payments({ landed: { amountPlur: '1000000000000000', at: landedAt, fresh: false } }) }));
   await opening;
   expect(screen.text()).toBe(
-    'Your top-up of 0.1 xBZZ landed at 14:20. Freedom is reading the balance again; the one shown was read before it. The balance shown is from 14:05 and may be out of date. This screen updates when the node answers again.'
+    'Freedom verified a top-up of 0.1 xBZZ at 14:20. It is reading the balance again; the one shown was read before that. The balance shown is from 14:05 and may be out of date. This screen updates when the node answers again.'
   );
   expect(screen.text()).not.toMatch(/used up|couldn't read/);
   expect(screen.topUpOffered()).toBe(false);
@@ -393,7 +395,7 @@ test('round 12, finding 5: on a node Freedom does not run, its open payments and
     expect(screen.topUpOffered()).toBe(false);
     // Verified landed, the balance read since still on its way.
     screen.push(state({ ...outside, payments: payments({ landed: { amountPlur: '1000000000000000', at: SENT_AT, fresh: false } }) }));
-    expect(screen.text()).toBe(`${OUTSIDE} Your top-up of 0.1 xBZZ landed at 14:02. Freedom is reading the balance again; the one shown was read before it.`);
+    expect(screen.text()).toBe(`${OUTSIDE} Freedom verified a top-up of 0.1 xBZZ at 14:02. It is reading the balance again; the one shown was read before that.`);
     expect(screen.topUpOffered()).toBe(false);
   }
 });
@@ -411,12 +413,22 @@ test('round 13, finding 5: a book its node tops up by itself still lists what of
     expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
     // A landing the balance shown was read before.
     screen.push(state({ ...own, payments: payments({ landed: { amountPlur: '1000000000000000', at: SENT_AT, fresh: false } }) }));
-    expect(screen.text()).toBe(`${SELF} Your top-up of 0.1 xBZZ landed at 14:02. Freedom is reading the balance again; the one shown was read before it.`);
+    expect(screen.text()).toBe(`${SELF} Freedom verified a top-up of 0.1 xBZZ at 14:02. It is reading the balance again; the one shown was read before that.`);
   }
 });
 
 // Codex round 25: Check Deposit lists Freedom's open payments whatever the
 // account says, and says "at its target" only on figures that agree.
+// Round 26: an unreadable chequebook is said as such, never as "no chequebook yet".
+test("a chequebook the node's answer didn't let Freedom read is said as unread, not as missing", async () => {
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state({ account: { ...account({ chequebook: null }), chequebookRead: false } }));
+  await opening;
+  expect(screen.text()).toMatch(/^Freedom couldn't read your node's chequebook just now\./);
+  expect(screen.text()).not.toMatch(/no chequebook yet/);
+});
+
 test('an open swap on a node with no chequebook yet is listed beside the account message (round 25)', async () => {
   const screen = await load();
   const opening = screen.mod.openChequebookDeposit();
@@ -424,7 +436,7 @@ test('an open swap on a node with no chequebook yet is listed beside the account
   screen.answers[0](state({ account: account({ chequebook: null }), payments: payments({ open: [swap] }) }));
   await opening;
   expect(screen.text()).toBe(
-    "Your node does not have a chequebook yet. Your first storage purchase creates it and funds the deposit. A swap of 0.432 xDAI for xBZZ started at 14:02 (0x77777777…7777), waiting for confirmation. The balance can't tell whether it went through: check it before you pay again."
+    "Your node reports no chequebook yet. Your first storage purchase sets one up. A swap of 0.432 xDAI for xBZZ started at 14:02 (0x77777777…7777), waiting for confirmation. The balance can't tell whether it went through: check it before you pay again."
   );
 });
 

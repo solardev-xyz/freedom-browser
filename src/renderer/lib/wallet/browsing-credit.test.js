@@ -192,9 +192,14 @@ describe('describeBrowsingCredit', () => {
     const open = { id: 'deposit|a', kind: 'deposit', amountPlur: '1000000000000000', at: 1, hash: null };
     for (const micro of [0, 300]) {
       const view = mod.describeBrowsingCredit(withBalance(micro), { ...setup(), payments: { open: [open], notes: [], landed: null } });
+      // The badge and the status from one tier: an empty credit is the free
+      // tier, a low one still pays (round 26).
       expect(view.status).toBe(
-        'A top-up is waiting for confirmation, and the credit may not show it yet. Until it does, downloads use the free tier and may be slow, and large uploads can stall.'
+        micro === 0
+          ? 'A top-up is waiting for confirmation, so the credit shown may be out of date. Until it shows, downloads use the free tier and may be slow, and large uploads can stall.'
+          : 'A top-up is waiting for confirmation, so the credit shown may be out of date.'
       );
+      expect(view.tier.value).toBe(micro === 0 ? 'free' : 'paying');
       // Its Top Up opens the deposit screen, which lists it and asks the user to say they checked.
       expect(view.showTopUp).toBe(true);
     }
@@ -209,13 +214,16 @@ describe('describeBrowsingCredit', () => {
       view.chequebook = { ...view.chequebook, ...(readAt === undefined ? {} : { readAt }) };
       return view;
     };
-    const SINCE = "A top-up landed, and the credit doesn't show it yet. Until it does, downloads use the free tier and may be slow, and large uploads can stall.";
+    const SINCE = 'A top-up landed after the credit was read, so the credit shown may be out of date.';
+    const SINCE_FREE = `${SINCE} Until it shows, downloads use the free tier and may be slow, and large uploads can stall.`;
     // The setup's balance read is fresh, but the card's credit read started at or before the
     // receipt (it was out at the confirmation, or it is the cached one a failed refresh kept):
     // neither "used up" nor "low".
     for (const readAt of [LANDED_AT - 1, LANDED_AT, undefined]) {
       for (const micro of [0, 300]) {
-        expect(mod.describeBrowsingCredit(withRead(micro, readAt), landed()).status).toBe(SINCE);
+        const view = mod.describeBrowsingCredit(withRead(micro, readAt), landed());
+        expect(view.status).toBe(micro === 0 ? SINCE_FREE : SINCE);
+        expect(view.tier.value).toBe(micro === 0 ? 'free' : 'paying');
       }
     }
     // A credit read started since: it decides.
@@ -270,6 +278,10 @@ describe('describeBrowsingCredit', () => {
       // full deposit (round 25 on #1571).
       const unsaid = mod.describeBrowsingCredit(withBalance(0, 1000, legacy), setup({ needsTopUp: null }));
       expect(unsaid.status).not.toMatch(/reads full/);
+      // Nor a read that failed or is stale, or another chequebook's (round 26).
+      for (const state of [{ ...setup({ needsTopUp: false }), accountError: true }, { ...setup({ needsTopUp: false }), account: { ...setup({ needsTopUp: false }).account, stale: true } }, setup({ needsTopUp: false, address: '0x' + 'cd'.repeat(20) })]) {
+        expect(mod.describeBrowsingCredit(withBalance(0, 1000, legacy), state).status).not.toMatch(/reads full|nothing to top up/);
+      }
     });
   });
 

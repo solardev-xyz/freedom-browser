@@ -415,7 +415,7 @@ describe('classifyReadiness', () => {
         node: running,
         probe: probe({ stamps: { known: true, usable: 0, total: 2 } }),
       }).message
-    ).toMatch(/can be used anymore/);
+    ).toMatch(/None of your storage can be used to publish now/);
     expect(
       classifyReadiness({
         node: running,
@@ -1664,7 +1664,7 @@ describe('confirming a bought batch', () => {
     await expect(service.getPublishReadiness()).resolves.toMatchObject({
       ok: false,
       reason: 'node-not-ready',
-      message: 'Your new storage is reaching the Swarm network. Publishing works in a moment.',
+      message: "Your new storage isn't usable yet. Storage shows when it is.",
     });
 
     api.getStamps.mockResolvedValue(ok({ stamps: [usable] }));
@@ -1685,9 +1685,10 @@ describe('confirming a bought batch', () => {
     service.arm({ kind: 'buy', planId: 'starter' });
     await settle();
     await jest.advanceTimersByTimeAsync(CONFIRM_TIMEOUT_MS + CONFIRM_POLL_MS);
+    // Said as unconfirmed, never as usable (round 26).
     expect(service.getState().operation).toMatchObject({
       phase: 'done',
-      result: { batchId: BATCH_A, slow: true },
+      result: { batchId: BATCH_A, slow: true, seen: 'unconfirmed' },
     });
   });
 
@@ -1712,7 +1713,7 @@ describe('confirming a bought batch', () => {
     await expect(service.getPublishReadiness()).resolves.toEqual({
       ok: false,
       reason: 'no-usable-stamps',
-      message: 'None of your storage can be used anymore. Buy a storage plan to publish.',
+      message: "None of your storage can be used to publish now. Storage shows each batch's state.",
     });
     expect(service.getState().stamps).toMatchObject({ usable: 0, pending: 0, total: 1 });
   });
@@ -1780,7 +1781,7 @@ describe('confirming a bought batch', () => {
     await expect(service.getPublishReadiness()).resolves.toEqual({
       ok: false,
       reason: 'node-not-ready',
-      message: 'Your new storage is reaching the Swarm network. Publishing works in a moment.',
+      message: "Your new storage isn't usable yet. Storage shows when it is.",
     });
     expect(service.getState().readiness.key).toBe('storage-pending');
   });
@@ -2333,6 +2334,18 @@ describe('extend and deposit', () => {
     expect(api.extendStorage).not.toHaveBeenCalled();
   });
 
+  // Round 26: a batch the node lists without a depth is its own, said as such.
+  test("a batch of the node's listed without its size says just that, and asks nothing", async () => {
+    const { service, api, askSpend } = setup();
+    api.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_A, usable: true }] }));
+    service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 });
+    await settle();
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'nothing-sent' });
+    expect(service.getState().operation.error).toMatch(/^Your Swarm node lists this storage without its size, so Freedom can't check the extension\./);
+    expect(askSpend).not.toHaveBeenCalled();
+    expect(api.extendStorage).not.toHaveBeenCalled();
+  });
+
   test('a resize must make the batch bigger, to a size Freedom offers', async () => {
     const { service, api, askSpend } = setup();
     ownBatch(api, 22);
@@ -2643,6 +2656,7 @@ describe('watching and the account snapshot', () => {
       xdai: '0.25',
       xdaiWei: '250000000000000000',
       bzz: '0',
+      chequebookRead: true,
       chequebook: {
         address: CHEQUEBOOK,
         deposit: '0',
@@ -2674,6 +2688,7 @@ describe('watching and the account snapshot', () => {
       xdai: '0.25',
       xdaiWei: '250000000000000000',
       bzz: '0.5',
+      chequebookRead: true,
       chequebook: {
         address: CHEQUEBOOK,
         deposit: '0.001',
@@ -3004,7 +3019,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await jest.advanceTimersByTimeAsync(REQUOTE_MS * 5);
     expect(api.getStorageQuote).toHaveBeenCalledTimes(1);
     for (const [answer, message] of [
-      [{ approved: false, code: 'NO_WINDOW' }, 'has closed'],
+      [{ approved: false, code: 'NO_WINDOW' }, 'The window you chose this purchase in has closed, so nobody can approve it.'],
       [{ approved: false, code: 'LIMIT_EXCEEDED' }, 'Too many approvals'],
       [new Error('gone'), 'could not ask you'],
     ]) {
@@ -4629,6 +4644,14 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     const asked = getSwapReceipt.mock.calls.length;
     await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
     expect(getSwapReceipt.mock.calls.length).toBeGreaterThan(asked);
+    // Its result still shows, and points to it: kept listed (round 26).
+    expect(ctx.service.dismissPaymentNote(open.id)).toMatchObject({ ok: false });
+    // Once no window shows that result and it isn't kept, it can go.
+    ctx.service.dismiss(ctx.service.getState().operation.id);
+    for (let i = 0; i < 16; i += 1) {
+      ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+      ctx.service.cancel(ctx.service.getState().operation.id);
+    }
     expect(ctx.service.dismissPaymentNote(open.id)).toMatchObject({ ok: true, state: { payments: { open: [], notes: [] } } });
     expect(pendingStore.load()).toEqual([expect.objectContaining({ hash: HASH_A, state: 'open', dismissed: true })]);
     ctx.service.dispose();
@@ -5104,7 +5127,9 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   });
 
   // 4. The freshness requirement outlives the record that set it.
-  test('round 9, item 4: a landing the record cap prunes at once still waits for a read since its receipt', async () => {
+  // Round 26: a landing past the record cap stays listed while the result
+  // that points to it shows, a day later too; the freshness rule holds.
+  test('round 9, item 4: a landing past the record cap stays listed beside its result, and still waits for a read since its receipt', async () => {
     const old = Date.now() - DAY - 60_000;
     const notes = Array.from({ length: 64 }, (_, i) => ({ owner: `old:${i}`, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1', at: old + i, hash: null, state: 'open' }));
     const pendingStore = createMemoryPendingStore(notes);
@@ -5115,13 +5140,18 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ctx.api.getSettlementDeposit.mockImplementationOnce(() => new Promise((resolve) => (answerFresh = resolve)));
     receipts[HASH_A] = VERIFIED(HASH_A);
     await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
-    // The landing itself was pruned (65 records, the cap 64, it the only settled one)...
-    expect(pendingStore.load().some((entry) => entry.hash === HASH_A)).toBe(false);
+    // 65 records, the cap 64, it the only settled one: kept, as its result
+    // still shows (round 26), in the list Check Deposit reads...
+    expect(pendingStore.load().some((entry) => entry.hash === HASH_A)).toBe(true);
+    expect(payments(ctx).settled).toEqual([expect.objectContaining({ hash: HASH_A, outcome: 'landed' })]);
     // ...and the screens still wait for a read since its receipt.
     expect(payments(ctx)).toMatchObject({ open: [], landed: { amountPlur: TENTH, fresh: false } });
     expect(ctx.service.getState().account.stale).toBe(true);
-    // Past the day the record would have lasted: still not fresh with no read since.
+    // Past the day a record lasts: still listed beside its result, and
+    // still not fresh with no read since.
     await jest.advanceTimersByTimeAsync(DAY);
+    expect(payments(ctx).settled).toEqual([expect.objectContaining({ hash: HASH_A, outcome: 'landed' })]);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
     expect(payments(ctx).landed.fresh).toBe(false);
     answerFresh(FUNDED_WALLET_BOOK(TENTH));
     await settle();
@@ -5312,8 +5342,9 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       const opId = ctx.service.getState().operation.id;
       if (order === 'receipt first') {
         await jest.advanceTimersByTimeAsync(1000);
-        // Settled, and pruned at once (65 records, the cap 64).
-        expect(pendingStore.load().some((entry) => entry.hash === HASH_A)).toBe(false);
+        // Settled, past the cap (65 records, the cap 64), and kept while its
+        // result shows (round 26).
+        expect(pendingStore.load().some((entry) => entry.hash === HASH_A)).toBe(true);
         answer(ok(depositBody({ needsTopUp: false })));
         await settle();
       } else {
@@ -5323,9 +5354,10 @@ describe("the approvals panel approves what the node's wallet spends", () => {
         if (order.endsWith('dismissed')) ctx.service.dismiss(opId);
         receipts[HASH_A] = VERIFIED(HASH_A, '0x0');
         await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
-        expect(pendingStore.load().some((entry) => entry.hash === HASH_A)).toBe(false);
       }
       expect([order, ctx.service.outcomeOf(opId)]).toEqual([order, expect.objectContaining(plain)]);
+      // The list its words point to has the reverted transfer, beside it.
+      expect(payments(ctx).settled).toEqual([expect.objectContaining({ hash: HASH_A, outcome: 'reverted' })]);
     }
     // A 2xx with no transfer at all: not "Added", but its own result.
     const none = setup({ spendPolicy: eventPolicy() });
@@ -7347,7 +7379,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   // A payment of it is its own evidence for as long as its outcome is kept,
   // whatever the payment book's pruning does and whatever the bridge's
   // counters show.
-  test("round 24: a swap of a purchase, settled and pruned from the payment book a day later, keeps its outcome 'may have gone out'", async () => {
+  test("round 24: a swap of a purchase keeps its outcome 'may have gone out' with counters that show nothing, and stays listed beside it a day later", async () => {
     const { policy, receipts, getSwapReceipt } = receiptWorld();
     // A bridge whose counters show nothing: only the swap itself says it went.
     policy.spent = () => ({ swapXdaiWei: 0n, gasWei: 0n, storagePlur: 0n, depositPlur: 0n });
@@ -7365,7 +7397,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
     expect(payments(ctx).settled).toEqual([expect.objectContaining({ hash: SWAP_HASH, outcome: 'reverted' })]);
     await jest.advanceTimersByTimeAsync(DAY + 60_000);
-    expect(payments(ctx).settled).toEqual([]);
+    // Kept while its result shows (round 26).
+    expect(payments(ctx).settled).toEqual([expect.objectContaining({ hash: SWAP_HASH, outcome: 'reverted' })]);
     expect(ctx.service.getState().operation).toMatchObject({ id, phase: 'failed', outcome: 'may-have-gone-out' });
     expect(ctx.service.outcomeOf(id)).toMatchObject({ outcome: 'may-have-gone-out' });
   });
@@ -7679,6 +7712,103 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation.notice).toBe('Your Swarm node reports it is still connecting to Gnosis Chain.');
     ctx.service.cancel(id);
     expect(ctx.service.outcomeOf(id)).toMatchObject({ phase: 'cancelled', outcome: 'nothing-sent', notice: null });
+  });
+
+  // Round 26, finding 2: a top-up to the target is priced only on a
+  // shortfall that is exactly the target less the deposit.
+  test.each([
+    ['a deposit at its target that still claims a shortfall', { depositPlur: '10000000000000' }],
+    ['a shortfall larger than the target lacks', { depositPlur: '8000000000000' }],
+    ['no flag at all', { needsTopUp: undefined }],
+    ['a shortfall that is a number', { shortfallPlur: 10000000000000 }],
+  ])('round 26: a top-up to the target read with %s is no price: nothing asked, nothing to pay, nothing written', async (_label, figures) => {
+    const ctx = setup();
+    ctx.api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ sufficientFunds: true, ...figures })));
+    ctx.service.arm({ kind: 'deposit' }, { sender: CHROME });
+    await settle();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'quoting', quote: null, payable: false, notice: 'The Swarm node returned a price Freedom could not read.' });
+    expect(ctx.askSpend).not.toHaveBeenCalled();
+    expect(ctx.api.topUpSettlementDeposit).not.toHaveBeenCalled();
+  });
+
+  test('round 26: a top-up to the target whose shortfall is exactly what the target lacks is asked about and written; a chosen amount ignores the target figures', async () => {
+    const ctx = setup();
+    ctx.api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ sufficientFunds: true, depositPlur: '4000000000000', shortfallPlur: '6000000000000' })));
+    ctx.service.arm({ kind: 'deposit' }, { sender: CHROME });
+    await settle();
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    expect(ctx.askSpend.mock.calls[0][0]).toMatchObject({ deposit: '6000000000000' });
+    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    // A chosen amount, beside the same contradictory figures that stop a target top-up.
+    const chosen = setup();
+    chosen.api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ sufficientFunds: true, depositPlur: '10000000000000' })));
+    chosen.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    expect(chosen.askSpend.mock.calls[0][0]).toMatchObject({ deposit: TENTH });
+  });
+
+  // Round 26, finding 4: one reading of a send report, for the words and the
+  // retry decision; a status alone says only which request didn't complete.
+  test("round 26: a timeout behind two step prefixes is 'may have gone out' for the retry decision too, as its words say", async () => {
+    const ctx = setup();
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    ctx.api.buyStorage.mockResolvedValueOnce(fail(502, `some new step: buy storage: rpc: transaction 0x${'ab'.repeat(32)} was sent but no receipt arrived within 70s; it may still be mined`));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    const op = ctx.service.getState().operation;
+    expect(op).toMatchObject({
+      phase: 'failed',
+      outcome: 'may-have-gone-out',
+      error: 'Buying storage stopped at the "buy storage" step: your node reports it sent the transaction, but it wasn\'t confirmed. A restart makes the node look again for storage it owns. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.',
+    });
+    expect(ctx.service.arm({ tryAgain: op.id }, { sender: CHROME })).toMatchObject({ ok: false, stale: true });
+  });
+
+  test.each([409, 500, 503, 504])("round 26: a write answered HTTP %i with no words says only that the request didn't complete, and may have gone out", async (status) => {
+    for (const policy of [quietPolicy(), quietPolicy({ gasWei: 1n })]) {
+      const ctx = setup({ spendPolicy: policy });
+      ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+      ctx.api.buyStorage.mockResolvedValueOnce({ ok: false, status, data: null, message: null });
+      ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+      await settle();
+      const op = ctx.service.getState().operation;
+      expect(op).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
+      expect(op.error).toBe(`Buying storage didn't complete: the Swarm node answered HTTP ${status}. A restart makes the node look again for storage it owns. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.`);
+    }
+  });
+
+  test("round 26: a later budget whose counters went missing, after an earlier one that counted nothing, leaves what was charged unknown: never 'nothing sent'", async () => {
+    const policy = eventPolicy();
+    policy.close.mockImplementation((closing) => policy.forget(closing));
+    const ctx = setup({ spendPolicy: policy });
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    ctx.node.startedAt = 'first';
+    ctx.service.handleNodeStatus();
+    ctx.api.buyStorage
+      .mockImplementationOnce(async () => {
+        ctx.node.startedAt = 'second';
+        ctx.service.handleNodeStatus();
+        return fail(409, 'another on-chain operation of this node is in progress; retry when it finishes');
+      })
+      .mockImplementationOnce(async () => {
+        // The bridge lost the second budget's counters.
+        policy.forget(ctx.service.getState().operation.id);
+        return fail(502, 'buy storage: the node gave up');
+      });
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    expect(ctx.api.buyStorage).toHaveBeenCalledTimes(2);
+    const op = ctx.service.getState().operation;
+    expect(op).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
+    // Unknown while the second budget was still open too: the write is
+    // treated as possibly sent, with the restart hint.
+    expect(op.error).toBe('Buying storage stopped at the "buy storage" step: your node reported an error. A restart makes the node look again for storage it owns. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.');
+    expect(ctx.service.arm({ tryAgain: op.id }, { sender: CHROME })).toMatchObject({ ok: false, stale: true });
+    // A new node process, though no stop was seen: asked about again, never
+    // written under the first approval.
+    expect(ctx.askSpend).toHaveBeenCalledTimes(2);
   });
 
   // Finding 6: an absent flag, or figures that contradict each other, say

@@ -863,11 +863,19 @@ function activityProgress(operation, receipt = {}) {
     Number.isSafeInteger(receipt.pageCount) && receipt.pageCount >= 0 ? receipt.pageCount : null;
   let intent = copy.intent;
   let label = copy.completed;
-  // A storage purchase's status is a read, not a purchase.
-  const storageStatus = operation === OPERATIONS.SWARM_STORAGE && receipt.storage?.action === 'status';
+  // A storage purchase's status is a read, not a purchase; an extension or a
+  // top-up says what it is (#1571).
+  const storageAction = operation === OPERATIONS.SWARM_STORAGE ? receipt.storage?.action : null;
+  const storageStatus = storageAction === 'status';
   if (storageStatus) {
     intent = 'Checking a Swarm storage purchase';
     label = 'Checked a Swarm storage purchase';
+  } else if (storageAction === 'extend') {
+    intent = 'Asking to extend Swarm storage';
+    label = 'Asked about extending Swarm storage';
+  } else if (storageAction === 'deposit') {
+    intent = 'Asking to top up the Swarm deposit';
+    label = 'Asked about topping up the Swarm deposit';
   }
   if (pageTool && operation === OPERATIONS.CALL_PAGE_TOOL) {
     const outcome = {

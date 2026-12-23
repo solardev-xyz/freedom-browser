@@ -988,6 +988,30 @@ describe('Pi browser tool adapter', () => {
     });
   });
 
+  test("a storage purchase's cancellation reaches the model with its id and outcome (#1571, round 26)", async () => {
+    const controller = {
+      execute: jest.fn(async () => ({
+        ok: false,
+        error: {
+          code: ERROR_CODES.USER_CANCELLED,
+          message: 'The purchase was rejected or cancelled. Nothing was sent for this purchase.',
+          retryable: false,
+          details: { operationId: 7, outcome: 'nothing-sent' },
+        },
+      })),
+    };
+    const tools = await createFreedomBrowserTools({ sdk: createSdk(), controller, tabId: 'tab_assigned' });
+    const storage = tools.find((tool) => tool.name === OPERATIONS.SWARM_STORAGE);
+    let failure;
+    try {
+      await storage.execute('call_1', { action: 'deposit', amountPlur: '10000000000000000' });
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({ code: ERROR_CODES.USER_CANCELLED, details: { operationId: 7, outcome: 'nothing-sent' } });
+    expect(failure.message).toMatch(/^\[USER_CANCELLED\] The purchase was rejected or cancelled\. Nothing was sent for this purchase\. \(operation 7, outcome: nothing-sent\)\nRecovery: /);
+  });
+
   test('redacts unexpected controller exceptions', async () => {
     const controller = {
       execute: jest.fn(async () => {
