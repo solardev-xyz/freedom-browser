@@ -23,6 +23,10 @@ const INPUTS = [
   undefined,
   new Uint8Array([1, 2, 3]),
   new Uint8Array(0),
+  42,
+  true,
+  {},
+  ['hello'],
 ];
 
 function outcome(fn, input) {
@@ -52,4 +56,31 @@ test.each([
   // invalid params, not an internal error: the refusal is the caller's input
   expect(outcome(renderer.assertSignableMessage, message).code).toBe(-32602);
   expect(outcome(shared.assertSignableMessage, message).code).toBe(-32602);
+});
+
+// #1585: a value with no bytes to sign is the caller's mistake (-32602),
+// not an internal error further down.
+test.each([42, true, {}, ['hello']])('refuses non-text %p as invalid params', (message) => {
+  for (const fn of [renderer.assertSignableMessage, shared.assertSignableMessage]) {
+    expect(outcome(fn, message)).toEqual({
+      ok: false,
+      message: 'Message must be text or 0x-prefixed hex',
+      code: -32602,
+    });
+  }
+});
+
+test('a page message must be a string, though main still signs bytes', () => {
+  const bytes = new Uint8Array([1, 2, 3]);
+  expect(shared.assertSignableMessage(bytes)).toBe(bytes);
+  expect(outcome(renderer.assertPageSignableMessage, bytes)).toEqual({
+    ok: false,
+    message: 'Message must be text or 0x-prefixed hex',
+    code: -32602,
+  });
+  expect(renderer.assertPageSignableMessage('hello')).toBe('hello');
+  expect(outcome(renderer.assertPageSignableMessage, '0xabc').code).toBe(-32602);
+  expect(outcome(renderer.assertPageSignableMessage, undefined).message).toBe(
+    'Message is required'
+  );
 });

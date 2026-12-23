@@ -27,7 +27,7 @@ import {
   isDappPromptShowing,
   requestPendingError,
 } from './dapp-prompt-guard.js';
-import { assertSignableMessage } from './personal-message.js';
+import { assertPageSignableMessage } from './personal-message.js';
 
 // DOM references
 let dappSignScreen;
@@ -143,7 +143,7 @@ export async function showDappSignApproval(webview, permissionKey, method, param
   // Refuse an ambiguous message before taking the screen: the same rule the
   // signer applies, so the dialog can never show bytes that won't be signed.
   if (method === 'personal_sign') {
-    assertSignableMessage(params[0]);
+    assertPageSignableMessage(params?.[0]);
   }
 
   const permission = await window.dappPermissions.getPermission(permissionKey);

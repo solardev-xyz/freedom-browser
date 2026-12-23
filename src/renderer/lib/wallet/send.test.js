@@ -277,6 +277,7 @@ async function loadSendScreen({ chains = [{ chainId: 100, name: 'Gnosis' }], rev
       estimateGas: jest.fn().mockResolvedValue({ success: true, gasLimit: '21000' }),
       getGasPrice: jest.fn().mockResolvedValue({ success: true, type: 'legacy', gasPrice: '1' }),
       formatUnits: jest.fn(() => '0.000021'),
+      waitForTransaction: jest.fn().mockResolvedValue({ success: true, status: 'confirmed' }),
     },
     dispatchEvent: jest.fn(),
     CustomEvent: class {},
@@ -284,8 +285,9 @@ async function loadSendScreen({ chains = [{ chainId: 100, name: 'Gnosis' }], rev
   global.CustomEvent = class { constructor(type, init) { this.type = type; Object.assign(this, init); } };
 
   const token = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null };
+  const refreshBalances = jest.fn();
   jest.doMock('./balance-display.js', () => ({
-    refreshBalances: jest.fn(),
+    refreshBalances,
     getTokensWithBalance: jest.fn(() => [token]),
     getChainsWithBalance: jest.fn(() => chains),
     sortTokens: jest.fn((tokens) => tokens),
@@ -308,7 +310,7 @@ async function loadSendScreen({ chains = [{ chainId: 100, name: 'Gnosis' }], rev
   const mod = await import('./send.js');
   mod.initSend();
 
-  return { mod, state, flight, elements, send };
+  return { mod, state, flight, elements, send, refreshBalances };
 }
 
 describe('send screen sidebar ownership', () => {
@@ -367,6 +369,66 @@ describe('send screen sidebar ownership', () => {
     elements['send-done-btn'].dispatch('click');
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledWith({ handedOff: false });
+  });
+
+  // #1585: a Send opened from a storage top-up said "Available: 0.35 xDAI"
+  // after earlier payments had left 0.27, because the balances in hand were
+  // only refreshed while the Wallet tab was on screen.
+  test('opening reads the balances afresh and repaints Available', async () => {
+    const { mod, state, elements, refreshBalances } = await loadSendScreen();
+    state.walletState.currentBalances = { 'gnosis-native': { formatted: '0.35' } };
+    const fresh = deferred();
+    refreshBalances.mockImplementation(async () => {
+      await fresh.promise;
+      state.walletState.currentBalances = { 'gnosis-native': { formatted: '0.27' } };
+    });
+
+    await mod.openSend({ recipient: ADDRESS, chainId: 100 });
+    expect(refreshBalances).toHaveBeenCalledWith(true);
+    expect(elements['send-balance-hint'].textContent).toBe('Available: 0.35 xDAI');
+
+    fresh.resolve();
+    await flush();
+    expect(elements['send-balance-hint'].textContent).toBe('Available: 0.27 xDAI');
+  });
+
+  test('a refresh that lands after the screen closed paints nothing', async () => {
+    const { mod, state, elements, refreshBalances } = await loadSendScreen();
+    state.walletState.currentBalances = { 'gnosis-native': { formatted: '0.35' } };
+    const fresh = deferred();
+    refreshBalances.mockImplementation(async () => {
+      await fresh.promise;
+      state.walletState.currentBalances = { 'gnosis-native': { formatted: '0.27' } };
+    });
+
+    await mod.openSend({ recipient: ADDRESS, chainId: 100 });
+    mod.closeSend();
+    fresh.resolve();
+    await flush();
+    expect(elements['send-balance-hint'].textContent).toBe('Available: 0.35 xDAI');
+  });
+
+  test('after a send, the balances are read once the transaction is mined', async () => {
+    const { mod, elements, send, refreshBalances } = await loadSendScreen();
+    const mined = deferred();
+    window.wallet.waitForTransaction.mockReturnValue(mined.promise);
+
+    await mod.openSend({ recipient: ADDRESS, chainId: 100, amount: '0.45' });
+    refreshBalances.mockClear();
+    elements['send-confirm-btn'].dispatch('click');
+    await flush();
+    send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
+    await flush();
+
+    expect(window.wallet.waitForTransaction).toHaveBeenCalledWith('0xfeedface', 100);
+    // Not on a timer: a reading taken before the transaction is mined would
+    // be cached as fresh for the next half minute.
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(refreshBalances).not.toHaveBeenCalled();
+
+    mined.resolve({ success: true, status: 'confirmed' });
+    await flush();
+    expect(refreshBalances).toHaveBeenCalledWith(true);
   });
 
   test('another screen taking the sidebar ends the opener\'s Send as handed off', async () => {

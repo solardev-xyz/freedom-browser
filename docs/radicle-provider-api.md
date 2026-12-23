@@ -196,7 +196,8 @@ Both prompt per repository (unless the origin's `node` auto-approve is
 on): seeding commits disk and bandwidth, and unseeding drops a policy the
 user chose — a connected origin can already enumerate what to target with
 `radicle_listSeededRepos`. A rejected prompt returns 4001 and the node is
-never touched.
+never touched. A `rid` that is not a Radicle repository ID is refused with
+-32602 (`invalid_rid`) before any prompt.
 
 ### `radicle_getSeedStatus { rid }` (connection tier)
 

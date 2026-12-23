@@ -615,7 +615,8 @@ jobs:
       # Issue #556 rides along: Next/Previous Tab must switch on every press from
       # a focused page. Same shape — a main-process-delivered press on all three
       # platforms (the leg that runs on macOS, where #556 was reported), real X11
-      # presses via xdotool on Linux.
+      # presses via xdotool on Linux. F5 reloading on Windows and Linux (#1585)
+      # is checked the same way, in reload-shortcut.spec.js.
       # xdotool sends the real Ctrl+W: Playwright's own key dispatch goes
       # through CDP into the renderer and never reaches a menu accelerator.
       # setxkbmap (x11-xkb-utils) switches the xvfb display to the French and
@@ -632,9 +633,9 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js
+            xvfb-run -a npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js test-e2e/reload-shortcut.spec.js
           else
-            npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js
+            npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js test-e2e/reload-shortcut.spec.js
           fi
 
       # ── was the `e2e-profiles` job ──
@@ -1063,9 +1064,11 @@ jobs:
       # with a BIP-39 passphrase through the real onboarding screens and checks
       # the keys against ethers. `wallet-account-list.spec.js` (#1037) exports
       # the account list and imports one from another computer, adding only
-      # what the real vault's seed proves. `sidebar-unlock-fit.spec.js` (#1584)
-      # keeps every vault unlock row's Unlock button inside the 320px sidebar.
-      # The anvil-backed Safe specs run in `e2e-safe` below.
+      # what the real vault's seed proves. `wallet-touch-id-rows.spec.js`
+      # (#1585) leaves Touch ID out of the wallet screens where the platform
+      # has none. `sidebar-unlock-fit.spec.js` (#1584) keeps every vault unlock
+      # row's Unlock button inside the 320px sidebar. The anvil-backed Safe
+      # specs run in `e2e-safe` below.
       - name: Run wallet approval E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
@@ -1086,6 +1089,7 @@ jobs:
             test-e2e/wallet-derivation-path.spec.js \
             test-e2e/wallet-passphrase.spec.js \
             test-e2e/wallet-account-list.spec.js \
+            test-e2e/wallet-touch-id-rows.spec.js \
             test-e2e/sidebar-unlock-fit.spec.js
 
       # ── was the `e2e-safe` job ──
@@ -1377,7 +1381,8 @@ jobs:
       # rest of the transfer (`downloads`, #309), the application menu's
       # History menu, which reads private-window state (`history-menu`, #584),
       # and the Swarm ACT prompt a page's `window.swarm.openAct` raises
-      # (`swarm-open-act`, #648). `screen-share.spec.js` (#951) drives the
+      # (`swarm-open-act`, #648), and the Confirm Publish prompt's owner row
+      # (`swarm-publish-owner-row`, #1585). `screen-share.spec.js` (#951) drives the
       # screen-share picker from a real click on a guest, shares a real tab and
       # checks a page that skips the picker is stopped: the gesture gate, the
       # display-media handover and tab capture only exist in a running app.
@@ -1396,6 +1401,7 @@ jobs:
             test-e2e/onion-start-tor.spec.js \
             test-e2e/page-providers-early.spec.js \
             test-e2e/swarm-open-act.spec.js \
+            test-e2e/swarm-publish-owner-row.spec.js \
             test-e2e/private-tab-color.spec.js \
             test-e2e/chrome-input-focus.spec.js \
             test-e2e/sidebar-subscreen-headers.spec.js \

@@ -788,6 +788,40 @@ describe('dapp-provider signing authorization', () => {
     ]);
   });
 
+  // #1585: a message that is not a string used to reach the dialog's
+  // `message.startsWith` and come back as -32603. Refused up front on both
+  // the auto-approve and the prompt path.
+  test.each([
+    ['a number', 42, true],
+    ['an object', { text: 'hi' }, true],
+    ['bytes', new Uint8Array([1, 2]), true],
+    ['a number', 42, false],
+    ['bytes', new Uint8Array([1, 2]), false],
+  ])('personal_sign refuses %s as invalid params (auto-approve %s)', async (_l, message, auto) => {
+    const { webview, sendRequest, walletMocks, walletUi } = await loadProvider({
+      permission: eoaPermission(auto ? { signing: true } : {}),
+    });
+
+    sendRequest({ id: 9, method: 'personal_sign', params: [message, '0xeoa'] });
+    await flushMicrotasks();
+
+    expect(walletUi.showDappSignApproval).not.toHaveBeenCalled();
+    expect(walletMocks.signMessage).not.toHaveBeenCalled();
+    expect(responsesSentTo(webview)).toEqual([
+      [
+        'dapp:provider-response',
+        {
+          id: 9,
+          result: null,
+          error: expect.objectContaining({
+            code: -32602,
+            message: 'Message must be text or 0x-prefixed hex',
+          }),
+        },
+      ],
+    ]);
+  });
+
   test('an auto-approved Safe signature asks main to check the site policy', async () => {
     const { sendRequest, walletMocks } = await loadProvider({ permission: safePermission() });
 
