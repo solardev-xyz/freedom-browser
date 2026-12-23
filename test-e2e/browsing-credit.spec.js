@@ -765,8 +765,9 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     await electronApp.evaluate(() => {
       globalThis.__fakeAnt.state.walletXdaiWei = 60_000_000_000_000_000n;
     });
+    // Its transfer's verified receipt: a verified credit, and only that (#1571).
     await expect(window.locator('#publish-done-text')).toHaveText(
-      'Added 0.25 xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.',
+      'Freedom verified a credit of 0.25 xBZZ to the chequebook deposit.',
       { timeout: 15_000 }
     );
     expect(await fakeAnt(electronApp)).toMatchObject({
