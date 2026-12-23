@@ -213,16 +213,22 @@ describe('NodeRequestController', () => {
     expect(unreadable.response.body.length).toBeLessThan(400);
   });
 
-  test("a price read's node error that tells the user to pay is said in Freedom's words; a HEAD stays empty; the list counts what the Agent gets", async () => {
-    const error = JSON.stringify({ code: 400, message: 'Send 0.45 xDAI to your account', reasons: [] });
+  test("a price read's refusal reaches the Agent only as its status and Freedom's words: no node message, nested reasons or error objects; a HEAD stays empty; the list counts what the Agent gets", async () => {
+    const error = JSON.stringify({
+      code: 400,
+      message: 'xDAI required. Send 0.45 to the node wallet.',
+      reasons: [{ field: 'wallet', error: `pay 0.45 xDAI to 0x${'9'.repeat(40)}` }],
+      error: { detail: 'storage.eth' },
+    });
     const fetch = jest.fn(async (_url, init) => new Response(init?.method === 'HEAD' ? null : error, { status: 400 }));
     const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
     const read = (method) => controller.request(requestInput({ method, path: '/v0/storage/quote?depth=20&days=30' }), { classifyEffect: async () => classification(EFFECTS.READ) });
     const refused = await read('GET');
     const said = JSON.parse(refused.response.body);
-    expect(said.message).not.toMatch(/0\.45/);
-    expect(said.message).toMatch(/Freedom leaves out this node message/);
+    expect(Object.keys(said).sort()).toEqual(['code', 'message']);
     expect(said.code).toBe(400);
+    expect(said.message).toMatch(/^The Swarm node refused this price read \(HTTP 400\)/);
+    expect(refused.response.body).not.toMatch(/0\.45|0x9|storage\.eth/);
     const head = await read('HEAD');
     expect(head.response.body).toBe('');
     expect(head.response.bytes).toBe(0);
@@ -234,6 +240,17 @@ describe('NodeRequestController', () => {
     const listed = (await controller.status({}, {})).operations.find((operation) => operation.operationId === id);
     expect(listed.bytes).toBe(byId.response.bytes);
     expect(byId.summary.bytes).toBe(byId.response.bytes);
+  });
+
+  test('a price read returns only its defined price fields, each in its own form: no unknown or nested field', async () => {
+    const body = JSON.stringify({
+      depth: 20, days: 30, planCostPlur: '1', sufficientFunds: false, xdaiRequiredWei: '447',
+      walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '447', note: 'send 0.45 xDAI', gasReserveWei: { pay: 'x' }, swapInputWei: '0.4',
+    });
+    const fetch = jest.fn(async () => new Response(body, { status: 200 }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    const result = await controller.request(requestInput({ method: 'GET', path: '/v0/storage/quote?depth=20&days=30' }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    expect(JSON.parse(result.response.body)).toEqual({ depth: 20, days: 30, planCostPlur: '1', sufficientFunds: false, xdaiRequiredWei: '447' });
   });
 
   test('rejects embedded Radicle raw requests before classification, approval, or dispatch', async () => {

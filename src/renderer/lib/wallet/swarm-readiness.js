@@ -156,9 +156,10 @@ export function describeDone(operation) {
   if (kind === 'deposit') {
     if (operation?.result?.alreadyFull) return 'The chequebook deposit is already full.';
     // The node answered without a transfer of its own (#1571): nothing was
-    // added by this request, whatever amount it asked for.
+    // added by this request. Whether the deposit already had enough is
+    // nothing this says (only a target read, alreadyFull, establishes that).
     if (operation?.result?.nothingSent) {
-      return 'Your node needed no transfer for this request: the chequebook deposit already had what it asked for. Any swap it made first is listed on Check Deposit until Freedom confirms it.';
+      return 'The node sent no transfer for this top-up, so it added nothing to the chequebook deposit. Any swap it made first is listed on Check Deposit until Freedom confirms it.';
     }
     const amount = operation?.request?.amountPlur ? formatXbzz(operation.request.amountPlur) : null;
     // The node says it sent it, but no verified receipt says so yet (#1571):

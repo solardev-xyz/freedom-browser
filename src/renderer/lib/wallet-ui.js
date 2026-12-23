@@ -173,7 +173,8 @@ export function initWalletUi() {
   // A new visit to the legacy unlock: the identity, and whether Touch ID is
   // set up, read afresh (an unlock may have finished after a close).
   document.addEventListener('sidebar-opened', () => {
-    if (refreshesOnOpen(walletState.viewMode)) void updateIdentityState();
+    // A page's request this visit queued opens once the identity loads.
+    if (refreshesOnOpen(walletState.viewMode)) void updateIdentityState().then(() => resumePendingPublishSetup());
   });
 
   document.addEventListener('sidebar-closed', () => {

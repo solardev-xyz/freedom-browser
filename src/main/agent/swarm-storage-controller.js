@@ -187,10 +187,13 @@ class SwarmStorageController {
       if (!op || op.id !== opId) {
         // Gone from the screen: how it ended, as the setup service recorded it.
         const ended = svc.outcomeOf?.(opId) ?? null;
-        if (ended?.phase === 'cancelled' && ended.spentEarlier !== true) {
+        // What a cancellation says it spent comes only from what is known
+        // (main's spend): never sent, a swap verified, or sent with nothing
+        // verified.
+        if (ended?.phase === 'cancelled' && ended.spend === 'none') {
           throw new AutomationError(
             ERROR_CODES.USER_CANCELLED,
-            'The purchase was rejected or cancelled before anything was sent; nothing was spent by it.'
+            'The purchase was rejected or cancelled before Freedom sent it; nothing was spent by it.'
           );
         }
         if (ended?.phase === 'cancelled') {
@@ -200,7 +203,9 @@ class SwarmStorageController {
             phase: 'cancelled',
             state: 'cancelled',
             message:
-              "The purchase was cancelled after an earlier step of it paid (a swap of the node's xDAI). Check the node wallet and storage before buying again.",
+              ended.spend === 'swapped'
+                ? "The purchase was cancelled after an earlier attempt of it swapped the node's xDAI for xBZZ (verified on Gnosis Chain). The xBZZ stays in the node wallet; check it before buying again."
+                : "The purchase was cancelled after an earlier attempt of it was sent to the node, which may have paid network fees or swapped xDAI for xBZZ. Check the node wallet's History and Check Deposit before buying again.",
           };
         }
         if (ended) return summary(ended);

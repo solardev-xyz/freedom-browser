@@ -114,6 +114,9 @@ let showPlans = false;
 let plans = null;
 let plansLoading = false;
 let plansRequestId = 0;
+// Each opening of the screen: an answer (a price list, a refusal) from an
+// earlier one changes nothing on this one.
+let visit = 0;
 // When the plan prices were last fetched; a failed fetch is retried on a
 // later render once this is PLANS_RETRY_MS old.
 let plansLoadedAt = 0;
@@ -325,8 +328,12 @@ export async function openPublishSetup({
   requestOrigin = typeof origin === 'string' && origin ? origin : null;
   requestReason = requestOrigin && typeof reason === 'string' ? reason : null;
   showPlans = openOnPlans === true;
+  visit += 1;
   plans = null;
   plansLoadedAt = 0;
+  // A price list still on its way from an earlier visit is not this one's.
+  plansLoading = false;
+  plansRequestId += 1;
   resetCustom();
   renderedQrUri = null;
   startError = typeof error === 'string' && error ? error : null;
@@ -358,7 +365,9 @@ let blockedIds = [];
 // operation on screen: the result enters review with them, listed beside
 // its own (each as main's payments show it now, so one confirmed or past
 // its day since leaves), and acknowledged with them on the next click.
-let refusedOpen = { opId: null, ids: [] };
+// A refused start: the result it was refused for (and the visit), so it
+// never shows above another; `ids`: the payments a blocked refusal named.
+let refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
 // Whether the result on screen is in review (open payments listed, "I
 // checked, continue anyway"), as drawn: the click does what was drawn.
 let reviewing = false;
@@ -461,10 +470,10 @@ function currentView(state) {
  * speaks for.
  */
 function clearSpentRefusal(state, op) {
-  if (refusedOpen.opId === null) return;
-  const sameResult = op?.id === refusedOpen.opId && op.phase === 'failed';
+  if (!refusedOpen.tied) return;
+  const sameResult = (op?.id ?? null) === refusedOpen.opId && (op?.phase ?? null) === refusedOpen.phase && refusedOpen.visit === visit;
   if (sameResult && (refusedOpen.ids.length === 0 || refusedNow(state).length > 0)) return;
-  refusedOpen = { opId: null, ids: [] };
+  refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
   startError = null;
 }
 
@@ -969,18 +978,24 @@ function clearPaymentRequest() {
 async function armOperation(request) {
   startError = null;
   show(payWalletError, false);
+  // What it was started from: a refusal belongs to that result and visit.
+  const from = visibleOperation(setupState);
+  const startedIn = visit;
   const result = await window.publishSetup?.arm(request);
+  if (startedIn !== visit) return;
   if (result && !result.ok) {
-    // Shown above whatever view is up: a refused Try Again leaves the
-    // failed view in place, where the plan list's own error is hidden. The
-    // payments it was refused on join the list the next "I checked"
-    // acknowledges.
+    // Shown above whatever view is up while that result is: a refused Try
+    // Again leaves the failed view in place, where the plan list's own error
+    // is hidden. The payments it was refused on join the list the next "I
+    // checked" acknowledges.
     startError = result.error || 'Could not start the purchase.';
-    const shown = visibleOperation(setupState);
-    refusedOpen =
-      result.blocked === true && Array.isArray(result.open) && shown
-        ? { opId: shown.id, ids: result.open.map((payment) => payment.id).filter((id) => typeof id === 'string') }
-        : { opId: null, ids: [] };
+    refusedOpen = {
+      opId: from?.id ?? null,
+      phase: from?.phase ?? null,
+      visit,
+      tied: true,
+      ids: result.blocked === true && Array.isArray(result.open) && from ? result.open.map((payment) => payment.id).filter((id) => typeof id === 'string') : [],
+    };
     render();
     return;
   }
@@ -1001,8 +1016,12 @@ async function dismissOperation() {
   const id = visibleOperation(setupState)?.id;
   if (id == null) return;
   dismissedOpId = id;
+  // Left here at once (a plain failure's Cancel stays on Setup): main may
+  // keep the result for another window and push nothing.
+  render();
   const result = await window.publishSetup?.dismiss(id);
   if (result?.state) setupState = result.state;
+  render();
 }
 
 /** The payments a refused Try Again named that main still lists as open. */

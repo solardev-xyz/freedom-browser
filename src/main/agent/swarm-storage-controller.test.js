@@ -126,12 +126,22 @@ describe('swarm_storage', () => {
     expect(JSON.stringify(answer)).not.toMatch(/deposit|walletAddress/);
   });
 
-  test('round 19: a purchase cancelled after an earlier step of it paid is not "nothing was spent"', async () => {
-    const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spentEarlier: true } } });
+  test.each([
+    ['a swap verified on chain', 'swapped', /swapped the node's xDAI for xBZZ \(verified on Gnosis Chain\)/],
+    ['a write sent with nothing verified (a fee, say)', 'maybe', /may have paid network fees or swapped xDAI/],
+  ])('round 20: a purchase cancelled after %s says so, from the evidence, never "nothing was spent"', async (_label, spend, words) => {
+    const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spend } } });
     const answer = await controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' });
-    expect(answer).toMatchObject({ operationId: 7, state: 'cancelled', message: expect.stringMatching(/earlier step of it paid/) });
-    const unsent = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled' } } });
-    await expect(controllerWith(unsent).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({ code: 'USER_CANCELLED' });
+    expect(answer).toMatchObject({ operationId: 7, state: 'cancelled', message: expect.stringMatching(words) });
+    expect(answer.message).not.toMatch(/nothing was spent/);
+  });
+
+  test('round 20: "nothing was spent" only for a purchase known never sent; with no evidence said, never', async () => {
+    const unsent = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spend: 'none' } } });
+    await expect(controllerWith(unsent).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({ code: 'USER_CANCELLED', message: expect.stringMatching(/before Freedom sent it; nothing was spent/) });
+    const unknown = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled' } } });
+    const answer = await controllerWith(unknown).request({ action: 'deposit', amountPlur: '10000000000000000' });
+    expect(answer.message).not.toMatch(/nothing was spent/);
   });
 
   test('where to send xDAI is said only while Freedom runs the node: never for one it does not, in the answer or a status read (#1571)', async () => {
@@ -155,7 +165,7 @@ describe('swarm_storage', () => {
   });
 
   test('a rejection in the panel, which drops the operation, is a cancellation: nothing was spent', async () => {
-    const svc = fakeSetup({ phases: [{ phase: 'approving' }, null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled' } } });
+    const svc = fakeSetup({ phases: [{ phase: 'approving' }, null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spend: 'none' } } });
     await expect(controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({
       code: 'USER_CANCELLED',
     });

@@ -340,6 +340,29 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: 12 });
   });
 
+  test("a plain failure's Cancel leaves the failure on screen at once, also when main keeps it for another window and pushes nothing (round 20)", async () => {
+    const ctx = await load({ state: failedTopUp({ error: 'The node refused it.', request: { kind: 'buy', planId: 'starter' } }) });
+    window.publishSetup.dismiss.mockResolvedValue({ ok: true, state: failedTopUp({ error: 'The node refused it.', request: { kind: 'buy', planId: 'starter' } }) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.visible('publish-setup-failed')).toBe(true);
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    expect(ctx.visible('publish-setup-failed')).toBe(false);
+    await flush();
+    expect(ctx.visible('publish-setup-failed')).toBe(false);
+  });
+
+  test("a refused Try Again's note stays with the result it was refused for: it goes once another result is shown (round 20)", async () => {
+    const ctx = await load({ state: failedTopUp() });
+    window.publishSetup.arm.mockResolvedValue({ ok: false, stale: true, error: 'That result changed before Try Again reached Freedom.' });
+    await ctx.mod.openPublishSetup();
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    expect(ctx.elements['publish-setup-error'].textContent).toMatch(/That result changed/);
+    // Main shows a newer purchase now.
+    ctx.emitState({ ...payState(), operation: { ...payState().operation, id: 99 } });
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+  });
+
   test('a plain failure\'s Cancel leaves that result by its id, never whichever purchase main has now (round 19)', async () => {
     const ctx = await load({ state: failedTopUp({ error: 'The node refused it.', request: { kind: 'buy', planId: 'starter' } }) });
     await ctx.mod.openPublishSetup();
@@ -459,7 +482,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     const ctx = await load({ state: failedTopUp({ id: 24, phase: 'done', error: null, result: { deposit: true, nothingSent: true } }) });
     await ctx.mod.openPublishSetup();
     expect(ctx.visible('publish-setup-done')).toBe(true);
-    expect(ctx.elements['publish-done-text'].textContent).toMatch(/^Your node needed no transfer for this request/);
+    expect(ctx.elements['publish-done-text'].textContent).toMatch(/^The node sent no transfer for this top-up, so it added nothing/);
     expect(ctx.elements['publish-done-text'].textContent).not.toMatch(/Added/);
   });
 
@@ -1218,5 +1241,24 @@ describe('round 18, B5: the locked pay view', () => {
     ctx.elements['publish-pay-cancel'].dispatch('click');
     await flush();
     expect(window.publishSetup.cancel).toHaveBeenCalledWith(drawn);
+  });
+});
+
+describe('round 20: prices of an earlier visit', () => {
+  test("a price list still on its way when Setup closes is not the next visit's: it is asked again, and the old answer changes nothing", async () => {
+    const ctx = await load({ state: { canBuy: true, readiness: readiness('needs-storage'), plans: [] } });
+    let answerOld;
+    window.publishSetup.getPlans.mockImplementationOnce(() => new Promise((resolve) => (answerOld = resolve)));
+    await ctx.mod.openPublishSetup({ plans: true });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
+    ctx.mod.closePublishSetup();
+    window.publishSetup.getPlans.mockResolvedValue({ plans: [{ id: 'starter', title: 'Starter', quote: { price: { display: '0.33' } } }] });
+    await ctx.mod.openPublishSetup({ plans: true });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(2);
+    answerOld({ plans: [{ id: 'starter', title: 'Starter', quote: { price: { display: '9.99' } } }] });
+    await flush();
+    expect(JSON.stringify(Object.values(ctx.elements).map((el) => el.textContent))).not.toContain('9.99');
   });
 });

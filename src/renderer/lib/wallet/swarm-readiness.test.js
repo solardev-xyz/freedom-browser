@@ -144,7 +144,7 @@ describe('swarm-readiness view helpers', () => {
     for (const request of [{ kind: 'deposit', amountPlur: '1000000000000000' }, { kind: 'deposit' }]) {
       const copy = mod.describeDone({ request, result: { deposit: true, nothingSent: true } });
       expect(copy).toBe(
-        'Your node needed no transfer for this request: the chequebook deposit already had what it asked for. Any swap it made first is listed on Check Deposit until Freedom confirms it.'
+        'The node sent no transfer for this top-up, so it added nothing to the chequebook deposit. Any swap it made first is listed on Check Deposit until Freedom confirms it.'
       );
       expect(copy).not.toMatch(/Added|topped up/);
     }
