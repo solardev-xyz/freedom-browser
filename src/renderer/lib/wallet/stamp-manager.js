@@ -22,7 +22,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
-import { formatDays, formatStorageSize } from './swarm-readiness.js';
+import { formatDays, formatStorageSize, formatTimeLeft } from './swarm-readiness.js';
 import { createTab } from '../tabs.js';
 
 const TTL_WARN_SECONDS = 7 * 86400; // 7 days
@@ -1574,10 +1574,5 @@ function createCustomDaysRow(batch) {
 
 function formatDuration(seconds) {
   if (!seconds || seconds <= 0) return '--';
-  const days = Math.floor(seconds / 86400);
-  if (days > 0) return `${days} day${days === 1 ? '' : 's'}`;
-  const hours = Math.floor(seconds / 3600);
-  if (hours > 0) return `${hours} hour${hours === 1 ? '' : 's'}`;
-  const mins = Math.floor(seconds / 60);
-  return `${mins} minute${mins === 1 ? '' : 's'}`;
+  return formatTimeLeft(seconds);
 }
