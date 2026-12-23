@@ -227,9 +227,10 @@ describe('payment book (#1571): only proof settles a payment', () => {
     const book = createPaymentBook({ kind, store, runId: 'run-1', now: () => clock.now });
     const shown = () => book.blocking().map((record) => book.publicRecord(record));
     const expected = [
-      { id: `${kind}|old:1|${HASH_A}`, kind, amountPlur: null, amountWei: null, at: now - 3000, hash: HASH_A, sent: true },
-      { id: `${kind}|old:2|at:${now - 2000}`, kind, amountPlur: null, amountWei: null, at: now - 2000, hash: null, sent: true },
-      { id: `${kind}|old:3|#4|${HASH_B}`, kind, ...amounts, at: now - 1000, hash: HASH_B, sent: true },
+      // Kept from before, with no word that it was sent: "started" (round 22).
+      { id: `${kind}|old:1|${HASH_A}`, kind, amountPlur: null, amountWei: null, at: now - 3000, hash: HASH_A, sent: false },
+      { id: `${kind}|old:2|at:${now - 2000}`, kind, amountPlur: null, amountWei: null, at: now - 2000, hash: null, sent: false },
+      { id: `${kind}|old:3|#4|${HASH_B}`, kind, ...amounts, at: now - 1000, hash: HASH_B, sent: false },
     ];
     expect(shown()).toEqual(expected);
     // Saved so at once: the next start reads the same, quoted figures gone for good.
@@ -370,4 +371,24 @@ describe('payment book (#1571): only proof settles a payment', () => {
     throwing.book.save();
     expect(throwing.log.warn).toHaveBeenCalledWith('[PaymentBook] could not keep the deposit list: disk full');
   });
+});
+
+// Codex round 22 (#1571): the bridge's word that a payment was sent is kept
+// apart from the hold, through a save and a load.
+test('a payment is "sent" only on a definite send: admitted, uncertain and earlier records are not; it survives a save and a load', () => {
+  const { book, store } = world();
+  book.admit({ opId: 1, admission: 1, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A, amountPlur: TENTH });
+  const record = () => book.open().find((r) => r.hash === HASH_A);
+  expect(book.publicRecord(record()).sent).toBe(false);
+  book.markSent(1, 1, HASH_A, { uncertain: true });
+  expect(book.isOpen(record())).toBe(true);
+  expect(book.publicRecord(record()).sent).toBe(false);
+  book.admit({ opId: 2, admission: 2, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_B, amountPlur: TENTH });
+  book.markSent(2, 2, HASH_B);
+  const sentRecord = book.open().find((r) => r.hash === HASH_B);
+  expect(book.publicRecord(sentRecord).sent).toBe(true);
+  const reloaded = createPaymentBook({ kind: 'deposit', store, runId: 'run-2', now: () => 1_800_000_000_000 });
+  const byHash = (hash) => reloaded.publicRecord(reloaded.open().find((r) => r.hash === hash));
+  expect(byHash(HASH_A).sent).toBe(false);
+  expect(byHash(HASH_B).sent).toBe(true);
 });

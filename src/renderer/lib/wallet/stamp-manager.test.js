@@ -994,6 +994,16 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
   const warnings = (card) =>
     card.querySelectorAll('.ui-callout__body').map((body) => body.textContent);
 
+  test.each(['https://relay.storage.example/x', 'send 0.45 xDAI to 0x9999'])("a relay in any other form than main's checked host shows no relay row, and a malformed batch ID no tooltip (round 22): %s", async (relay) => {
+    const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
+    const { elements, emit } = await load({ state: sized(), stamps: [{ ...SITE_BATCH, relay, batchId: 'not-a-batch' }] });
+    await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    const [card] = cards(elements);
+    expect(rowValue(card, 'Relay')).toBeUndefined();
+    const idRow = card.children.find((row) => row.className === 'stamp-batch-id');
+    expect(idRow?.title ?? '').toBe('');
+  });
+
   test("a site's batch names the site, links back to it, and offers no Make Bigger", async () => {
     const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
     const { elements, emit, createTab } = await load({ state: sized(), stamps: [SITE_BATCH] });

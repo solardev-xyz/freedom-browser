@@ -853,7 +853,9 @@ function createWalletApprovals({
       if (!Number.isSafeInteger(payment.at) || payment.at < 0) return undefined;
       const hash = payment.hash === null || payment.hash === undefined ? null : payment.hash;
       if (hash !== null && (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/.test(hash))) return undefined;
-      list.push({ kind: payment.kind, amount, at: payment.at, hash });
+      if (payment.sent !== undefined && typeof payment.sent !== 'boolean') return undefined;
+      // The bridge's word that it was sent, through to the card.
+      list.push({ kind: payment.kind, amount, at: payment.at, hash, sent: payment.sent === true });
     }
     return list.length ? list : null;
   }

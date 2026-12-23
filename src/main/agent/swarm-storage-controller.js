@@ -71,7 +71,18 @@ function summary(op, node = null) {
   const base = { operationId: op.id, kind: op.kind, phase: op.phase };
   if (op.phase === 'done') return { ...base, state: 'done', result: op.result ?? null };
   if (op.phase === 'failed') {
-    return { ...base, state: 'failed', error: op.error ?? null, uncertain: op.uncertain === true };
+    // What it is known to have spent, and what to check, beside its reason.
+    const spend = op.spend ?? 'maybe';
+    return {
+      ...base,
+      state: 'failed',
+      error: op.error ?? null,
+      uncertain: op.uncertain === true,
+      spend,
+      ...(spend !== 'none' ? { spendNote: describeSpend(spend) } : {}),
+      check: op.check ?? null,
+      ...(op.retryRefused === true ? { retryRefused: true } : {}),
+    };
   }
   // Held: Freedom isn't asking for a payment (the node's wallet isn't the
   // profile's own yet, or the wallet must be unlocked): why, and nothing of

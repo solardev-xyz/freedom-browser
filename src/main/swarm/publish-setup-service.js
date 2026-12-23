@@ -192,8 +192,6 @@ const MANAGED_OUTSIDE_MESSAGE = "Freedom doesn't run this Swarm node. Buy storag
 // The modes of a node Freedom doesn't run (a purchase not yet written ends),
 // as against none decided yet (it waits).
 const OUTSIDE_MODES = new Set(['external', 'reused', 'disabled']);
-const RETRY_SOURCE_LANDED_MESSAGE =
-  'The attempt you tried again went through after all: Freedom has now verified its payment on Gnosis Chain, so it sent no second one. Check Deposit or Storage shows it.';
 const BUY_ANSWER_WITHOUT_BATCH_MESSAGE =
   "Your Swarm node answered the purchase without naming its batch, so Freedom can't tell whether it went through. Check Storage before buying again.";
 const CONFIRMING_NOT_CANCELLED_MESSAGE =
@@ -210,7 +208,7 @@ const REPRICING_NOTICE = 'The node needs a new price before it can go on. Gettin
 // xDAI is said neutrally: on a notice, a failure, its stored outcome and the
 // Agent's answer alike. Whether to retry is decided on the exact refusal,
 // not on this.
-const NODE_STOPPED_MESSAGE = 'Your Swarm node stopped before the purchase was sent, so nothing was sent. Try again once it runs.';
+const NODE_STOPPED_MESSAGE = 'Your Swarm node stopped before this attempt was sent. Try again once it runs.';
 // Why a payment isn't asked for (`withheld`): the node's wallet isn't (yet)
 // the vault's own Bee wallet, the vault is locked and keeps no public
 // address to compare with, or the address couldn't be read.
@@ -246,7 +244,7 @@ const DEPOSIT_AMBIGUOUS_MESSAGE =
 // Ant's word on its own steps, which no verified receipt backs: said as the
 // node's report, and what may have been paid as possible (#1571).
 const RESIZE_FAILED_AFTER_TOPUP_MESSAGE =
-  "Your Swarm node reports that its top-up step finished but making the storage bigger failed, so the size didn't change; the top-up may have paid for more time. Check the batch in Storage before paying again.";
+  "Your Swarm node reports that its top-up step finished but making the storage bigger failed, so this attempt didn't change the size; the top-up may have paid for more time. Check the batch in Storage before paying again.";
 const RESIZE_UNCONFIRMED_MESSAGE =
   "Your Swarm node reports that its top-up step finished; making the storage bigger may still go through, but it wasn't confirmed. Storage may show the old size for a while, even after a restart: check the batch again later before paying again.";
 // A resize Gnosis Chain shows at the size asked for, after the node didn't
@@ -254,7 +252,9 @@ const RESIZE_UNCONFIRMED_MESSAGE =
 // (any client of the node that holds its key), and it says nothing of days
 // added, so it is no proof this purchase paid for it.
 const RESIZE_SIZE_SEEN_MESSAGE =
-  "Your Swarm node didn't confirm the resize, but Gnosis Chain now shows the batch at the size you asked for. Freedom can't tell whether this purchase paid for it or added any days: check the batch in Storage before paying again.";
+  "Your Swarm node didn't confirm the resize, but Gnosis Chain now shows the batch at least at the size you asked for. Freedom can't tell whether this purchase paid for it or added any days: check the batch in Storage before paying again.";
+const EXTEND_UNNAMED_MESSAGE =
+  "Your Swarm node answered the extension without naming the batch it extended, so Freedom can't tell what it paid for. Check Storage before paying again.";
 const EXTEND_OTHER_BATCH_MESSAGE =
   "Your Swarm node answered the extension for another batch than the one you chose, so Freedom can't tell what it paid for. Check Storage before paying again.";
 const REGISTRATION_FAILED_MESSAGE =
@@ -270,10 +270,18 @@ const UNREADABLE_PRICE_MESSAGE = 'The Swarm node returned a price Freedom could 
 const OWNER_GONE_MESSAGE =
   'The window where you chose this purchase closed before Freedom sent it. Nothing was spent.';
 const OWNER_GONE_AFTER_WRITE_MESSAGE =
-  'The window where you chose this purchase closed while Freedom was trying it again, so it stopped. The first attempt may already have swapped xDAI for xBZZ or paid network fees: check your Swarm node wallet before buying again.';
+  'The window where you chose this purchase closed while Freedom was trying it again, so it stopped.';
 /** Why a purchase stopped when its window closed: nothing sent, or a retry stopped after a write. */
+// What `op` is known to have spent (publish-setup's spendEvidence), for the
+// messages built outside the service's closure.
+function spendOfOp(op) {
+  if (op?.verifiedSwap === true) return 'swapped';
+  return op?.dispatched === true || op?.writing === true ? 'maybe' : 'none';
+}
+
 function ownerGoneMessage(op) {
-  return op?.dispatched ? OWNER_GONE_AFTER_WRITE_MESSAGE : OWNER_GONE_MESSAGE;
+  const spend = spendOfOp(op);
+  return spend === 'none' ? OWNER_GONE_MESSAGE : `${OWNER_GONE_AFTER_WRITE_MESSAGE} ${describeSpend(spend)}`;
 }
 const BRIDGE_UNCERTAIN = /Broadcast outcome uncertain; reconcile the signed transaction/;
 const BRIDGE_UNCERTAIN_STORAGE_MESSAGE =
@@ -285,10 +293,10 @@ const BATCH_CHANGED_MESSAGE =
 const LIST_UNREADABLE_MESSAGE =
   "Freedom couldn't read your Swarm node's storage right before paying, so it didn't pay.";
 /** `message`, and what an earlier attempt of the same purchase may have spent, or that nothing was. */
+// A stop before this attempt's write, with what the purchase is known to
+// have spent before it (spend-wording.js).
 function withEarlierAttempt(op, message) {
-  return op?.dispatched
-    ? `${message} An earlier attempt may already have swapped xDAI for xBZZ or paid network fees: check your Swarm node wallet before buying again.`
-    : `${message} Nothing was spent.`;
+  return `${message} ${describeSpend(spendOfOp(op))}`;
 }
 const LEGACY_NODE_MESSAGE =
   "This Swarm node can't hold a purchase to the price you approve. Freedom buys storage and tops up the deposit only on Ant 0.5.80 or newer.";
@@ -569,6 +577,13 @@ function classifyChainFailure(res, kind) {
 
 // After its retries: what may have been paid by then is said from the
 // operation's evidence (spend-wording.js), never assumed.
+/** A decimal xDAI figure as wei, or null. */
+function decimalToWei(text) {
+  const match = /^(\d{1,30})(?:\.(\d{1,18}))?$/.exec(String(text ?? ''));
+  if (!match) return null;
+  return BigInt(match[1]) * 10n ** 18n + BigInt((match[2] ?? '').padEnd(18, '0'));
+}
+
 function droppedBeforePaymentMessage(label, spend) {
   return `${label} failed: the connection to Gnosis Chain dropped, and Freedom stopped trying again. ${describeSpend(spend)}`;
 }
@@ -583,6 +598,11 @@ function helperSetupMessage(label, spend) {
 // still. Waiting is no proof, so the user checks.
 function swapUnclearMessage(label) {
   return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Unchanged balances can still mean it is pending, and a change alone may be unrelated. A purchase or top-up that needs another swap waits until Freedom confirms this one, or until you say you checked; any xBZZ it got stays in the node wallet.`;
+}
+
+// A failure whose swap was verified after it ended.
+function swapLandedAfterFailureMessage(label) {
+  return `${label} failed after your Swarm node's swap of xDAI for xBZZ, which is now verified on Gnosis Chain; its xBZZ went to your node wallet. Check the node wallet before buying again.`;
 }
 
 function droppedAfterPaymentMessage(kind) {
@@ -1078,6 +1098,8 @@ function createPublishSetupService({
   // Bumped each time the node comes up: what was learned about one run of
   // the node (maybe with another key) does not carry over to the next.
   let nodeRun = node.status === 'running' ? 1 : 0;
+  // How often the node URL changed (a picker's prices on screen are of one).
+  let urlSeq = 0;
   // The node URL syncNode last saw (a probe is of it).
   let lastNodeUrl = typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : null;
   let probe = null;
@@ -1120,6 +1142,16 @@ function createPublishSetupService({
   // Each Try Again's chain of attempts (retryChain), by its id, for its
   // recorded outcome too.
   const retryChains = new Map();
+  // Attempts known to have paid (a verified receipt, a done result) and
+  // those that may have (sent, unknown): kept apart from the recent
+  // outcomes, which keep only 16, for as long as any chain can be retried.
+  const attemptsPaid = new Set();
+  const attemptsMaybe = new Set();
+  function pruneAttempts() {
+    if (attemptsPaid.size + attemptsMaybe.size <= 4096) return;
+    const live = new Set([...(operation?.retryChain ?? []), ...[...retryChains.values()].flat()]);
+    for (const set of [attemptsPaid, attemptsMaybe]) for (const id of set) if (!live.has(id)) set.delete(id);
+  }
   let walletReadSeq = 0;
   let walletAppliedSeq = 0;
 
@@ -1149,8 +1181,16 @@ function createPublishSetupService({
     if (cap) {
       // The node's report; the approved figure is Freedom's own.
       if (!op) return 'Your Swarm node reports that the price of the xBZZ swap moved since this price was read.';
-      const approved = op.approval?.swapXdaiWei != null ? formatUnits(op.approval.swapXdaiWei.toString(), 18, 8) : null;
-      return `Your Swarm node reports that the xBZZ swap now needs ${cap[1]} xDAI, more than ${approved ? `the ${approved} xDAI you approved` : 'the cap it was given'}, and that it sent nothing for this attempt. Get a new quote and try again.${evidence}`;
+      // Compared exactly, in wei, with this attempt's own limit; the
+      // approval's, if it differs, said apart.
+      const needsWei = decimalToWei(cap[1]);
+      const limitWei = toBigInt(op.lastSwapCapWei);
+      const approvedWei = op.approval?.swapXdaiWei ?? null;
+      const over = needsWei !== null && limitWei !== null && needsWei > limitWei;
+      const limit = limitWei !== null ? `${formatUnits(limitWei.toString(), 18, 8)} xDAI` : null;
+      const approvedNote = approvedWei !== null && limitWei !== null && approvedWei !== limitWei ? ` (your approval allows up to ${formatUnits(approvedWei.toString(), 18, 8)} xDAI)` : '';
+      const compared = over ? `, more than this attempt's limit of ${limit}${approvedNote}` : ', above the limit it says this attempt gave it';
+      return `Your Swarm node reports that the xBZZ swap now needs ${cap[1]} xDAI${compared}, so it stopped before this attempt's swap; a network fee may still have gone out. Get a new quote and try again.${evidence}`;
     }
     if (ANT_NOT_OWNER.test(said)) return 'This batch belongs to another Swarm node, so only its owner can resize it.';
     if (ANT_CHEQUEBOOK_FAILED_CHECKS.test(said)) {
@@ -1362,6 +1402,9 @@ function createPublishSetupService({
       // to the node), 'swapped' (a swap of it verified on chain) or 'maybe'
       // (sent, with nothing verified: it may have paid fees or swapped).
       spend: spendEvidence(op),
+      // A failed Try Again main would refuse (an earlier attempt of it
+      // verified): no Try Again is offered on it.
+      retryRefused: op.phase === 'failed' && landedAttemptOf(op.retryChain) !== null,
       // Why a short figure is not asked for: a key in WITHHELD_NOTICES.
       withheld,
       error: cleared ? BLOCK_CLEARED_MESSAGE : op.error,
@@ -1681,7 +1724,7 @@ function createPublishSetupService({
   // One payment as an approval card shows it: a top-up's xBZZ in PLUR, a
   // swap's xDAI in wei.
   function approvalEntry(kind, record) {
-    return { kind, amount: kind === 'deposit' ? record.amountPlur : record.amountWei, at: record.at, hash: record.hash, sent: record.state === 'open' };
+    return { kind, amount: kind === 'deposit' ? record.amountPlur : record.amountWei, at: record.at, hash: record.hash, sent: record.sent === true };
   }
 
   // When a payment stops holding (at its cutoff, exactly), a receipt is
@@ -1751,6 +1794,9 @@ function createPublishSetupService({
   // A top-up whose transfer's verified receipt says it landed: done, on
   // screen or in its recorded outcome, also one that said it was waiting.
   function operationLanded(opId) {
+    // Paid, on its verified receipt: kept for every Try Again chain.
+    attemptsPaid.add(opId);
+    pruneAttempts();
     const landedNow = (ended) =>
       ended.phase === 'failed'
         ? { phase: 'done', result: { deposit: true, confirmedLater: true }, error: null, notice: null, uncertain: false, check: null }
@@ -2121,7 +2167,9 @@ function createPublishSetupService({
     const readiness = currentReadiness();
     const mode = node.registryMode;
     return {
-      node: { ...node },
+      // `read`: which node (its run and URL) the screens' prices are of: one
+      // drawn for another is read again (publish-setup.js plans).
+      node: { ...node, read: `${nodeRun}:${urlSeq}` },
       readiness,
       chainReady: probe?.chainReady ?? null,
       nodeMode: probe?.nodeMode ?? null,
@@ -2497,14 +2545,17 @@ function createPublishSetupService({
     }
     // Another URL answers: nothing probed of the last one stands.
     const urlNow = typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : null;
-    if (urlNow !== lastNodeUrl) {
+    const urlChanged = urlNow !== lastNodeUrl;
+    if (urlChanged) {
       lastNodeUrl = urlNow;
+      urlSeq += 1;
       probe = null;
     }
     // Another node, or none: what was read of the last one is not this one's,
     // and a read still on its way (the account, a top-up's price) is dropped
     // with it, so neither can bring the old wallet back.
-    const changed = node.registryMode !== previousMode || respawned || (node.status === 'running') !== (previous === 'running');
+    // Another URL is another node: its account read is not this one's.
+    const changed = node.registryMode !== previousMode || respawned || urlChanged || (node.status === 'running') !== (previous === 'running');
     if (node.status !== 'running' || changed) {
       account = null;
       accountFloor = accountSeq;
@@ -2576,6 +2627,8 @@ function createPublishSetupService({
 
   function writeOperation(op, opts = {}) {
     const maxXdaiWei = op.quote?.swapInputWei ?? undefined;
+    // This attempt's own swap limit, for what a cap refusal says.
+    op.lastSwapCapWei = maxXdaiWei ?? null;
     if (op.kind === 'deposit') {
       return api.topUpSettlementDeposit({ amountPlur: op.params.amountPlur, maxXdaiWei }, opts);
     }
@@ -2613,6 +2666,7 @@ function createPublishSetupService({
     // The ended phase decides what it says: a cancelled or replaced figure
     // is no payment, and a hold ends with it.
     const ended = { ...publicOperation({ ...op, phase }), phase };
+    if (ended.spend !== 'none' || ended.uncertain === true) attemptsMaybe.add(op.id);
     outcomes.set(op.id, ended);
     while (outcomes.size > 16) outcomes.delete(outcomes.keys().next().value);
     // A top-up's transfer evidence lives as long as something can still be
@@ -2655,6 +2709,12 @@ function createPublishSetupService({
     current.phase = 'done';
     current.withheld = null;
     current.result = result;
+    // Done by its own payment (not superseded, nothing sent, already full,
+    // or still waiting for its proof): paid, for every Try Again chain.
+    if (!result?.supersededBy && !result?.nothingSent && !result?.alreadyFull && !result?.pending) {
+      attemptsPaid.add(current.id);
+      pruneAttempts();
+    }
     current.notice = null;
     current.error = null;
     recordOutcome(current);
@@ -2937,10 +2997,9 @@ function createPublishSetupService({
   // it verified on chain, or a write of it sent to the node. The bridge's
   // budget counters (reservations, gas) prove nothing either way, and go
   // with its budget.
+  // (A write on its way counts as reached: its payments can be out already.)
   function spendEvidence(op) {
-    if (op.verifiedSwap === true) return 'swapped';
-    // A write on its way counts as reached: its payments can be out already.
-    return op.dispatched === true || op.writing === true ? 'maybe' : 'none';
+    return spendOfOp(op);
   }
 
   // What the bridge counted for `op`: its live budget, or what was kept of
@@ -2961,7 +3020,22 @@ function createPublishSetupService({
   // of the result it repeats, kept until the write) that has since been
   // verified done, or null.
   function landedAttemptOf(chain) {
-    return (chain ?? []).find((id) => outcomes.get(id)?.phase === 'done' || (operation?.id === id && operation.phase === 'done')) ?? null;
+    return (chain ?? []).find((id) => attemptsPaid.has(id)) ?? null;
+  }
+
+  // Another attempt of the chain than `landed` that may have paid: its own
+  // payment still open, or sent with an unknown outcome.
+  function othersMayHavePaid(chain, landed) {
+    return (chain ?? []).some(
+      (id) => id !== landed && (attemptsMaybe.has(id) || deposits.ofOperation(id).some((record) => deposits.isOpen(record)) || swaps.ofOperation(id).some((record) => swaps.isOpen(record)))
+    );
+  }
+
+  // Which attempt verified, and any other that may still have paid, in words.
+  function retryLandedWords(chain, landed) {
+    const which = landed === chain?.[0] ? 'The first attempt' : 'An earlier attempt';
+    const others = othersMayHavePaid(chain, landed) ? ' Another attempt of it may still have paid: Check Deposit lists any payments that may still land.' : '';
+    return `${which} of this purchase is verified on Gnosis Chain, so Freedom stopped this retry.${others}`;
   }
 
   // A Try Again whose earlier attempt has since been verified done ends as
@@ -2971,7 +3045,12 @@ function createPublishSetupService({
     const landed = landedAttemptOf(current.retryChain);
     if (landed === null) return false;
     withdrawAsk(current);
-    finishOperation(current, { ...(current.kind === 'deposit' ? { deposit: true } : {}), supersededBy: landed });
+    finishOperation(current, {
+      ...(current.kind === 'deposit' ? { deposit: true } : {}),
+      supersededBy: landed,
+      first: landed === current.retryChain[0],
+      othersMayHavePaid: othersMayHavePaid(current.retryChain, landed),
+    });
     return true;
   }
 
@@ -2980,13 +3059,18 @@ function createPublishSetupService({
   function supersedeRetriesOf(opId) {
     const current = operation;
     if (current && current.phase === 'failed' && !current.uncertain && spendEvidence(current) === 'none' && current.retryChain?.includes(opId)) {
-      finishOperation(current, { ...(current.kind === 'deposit' ? { deposit: true } : {}), supersededBy: opId });
+      finishOperation(current, {
+        ...(current.kind === 'deposit' ? { deposit: true } : {}),
+        supersededBy: opId,
+        first: opId === current.retryChain[0],
+        othersMayHavePaid: othersMayHavePaid(current.retryChain, opId),
+      });
     }
     for (const [id, chain] of retryChains) {
       const ended = outcomes.get(id);
       if (!ended || id === current?.id || !chain.includes(opId)) continue;
       if (ended.phase === 'failed' && ended.uncertain !== true && ended.spend === 'none') {
-        correctOutcome(id, { phase: 'done', result: { ...(ended.kind === 'deposit' ? { deposit: true } : {}), supersededBy: opId }, error: null, notice: null, uncertain: false, check: null });
+        correctOutcome(id, { phase: 'done', result: { ...(ended.kind === 'deposit' ? { deposit: true } : {}), supersededBy: opId, first: opId === chain[0], othersMayHavePaid: othersMayHavePaid(chain, opId) }, error: null, notice: null, uncertain: false, check: null });
       }
     }
   }
@@ -2995,9 +3079,18 @@ function createPublishSetupService({
   // recorded outcome if it has ended.
   function noteVerifiedSwap(opId) {
     if (opId == null) return;
-    if (operation?.id === opId) operation.verifiedSwap = true;
+    // A failure that said it couldn't tell whether its swap went through
+    // now says it did (its own outcome stays as it is).
+    const landedWords = (ended) => (ended.phase === 'failed' && ended.error === swapUnclearMessage(actionLabel(ended.kind)) ? swapLandedAfterFailureMessage(actionLabel(ended.kind)) : ended.error);
+    if (operation?.id === opId) {
+      operation.verifiedSwap = true;
+      if (operation.phase === 'failed') {
+        operation.error = landedWords(operation);
+        recordOutcome(operation);
+      }
+    }
     const ended = outcomes.get(opId);
-    if (ended) outcomes.set(opId, { ...ended, spend: 'swapped' });
+    if (ended && operation?.id !== opId) outcomes.set(opId, { ...ended, spend: 'swapped', error: landedWords(ended) });
   }
 
   /** The panel's ask for `op`, if one is open, withdrawn. */
@@ -3271,7 +3364,8 @@ function createPublishSetupService({
       failOperation(current, current.revoked ? ownerGoneMessage(current) : withEarlierAttempt(current, PAYER_CHANGED_MESSAGE));
       return;
     }
-    current.dispatched = true;
+    // A connection the transport never made reached nothing.
+    if (res?.refused !== true) current.dispatched = true;
 
     if (res.ok) {
       const batchId = normalizeBatchId(res.data?.batchID);
@@ -3308,9 +3402,11 @@ function createPublishSetupService({
           current,
           attemptLanded(current) ? { deposit: true } : transferLetOut(current) ? { deposit: true, pending: true } : { deposit: true, nothingSent: true }
         );
-      } else if (batchId && batchId !== current.params.batchId) {
-        // An answer for another batch says nothing of this one.
-        failOperation(current, EXTEND_OTHER_BATCH_MESSAGE, { uncertain: true });
+      } else if (batchId !== current.params.batchId) {
+        // An answer for another batch, or none it names (missing, malformed,
+        // unreadable), says nothing of this one: done only on the selected
+        // batch's own answer.
+        failOperation(current, batchId ? EXTEND_OTHER_BATCH_MESSAGE : EXTEND_UNNAMED_MESSAGE, { uncertain: true });
       } else {
         finishOperation(current, { batchId: current.params.batchId });
       }
@@ -3902,7 +3998,8 @@ function createPublishSetupService({
       // Every attempt of the result it repeats, kept to the write: one of
       // them proving to have gone through stops it.
       retryChain = [...(operation.retryChain ?? []), operation.id];
-      if (landedAttemptOf(retryChain) !== null) return { ok: false, error: RETRY_SOURCE_LANDED_MESSAGE, stale: true };
+      const landed = landedAttemptOf(retryChain);
+      if (landed !== null) return { ok: false, error: retryLandedWords(retryChain, landed), stale: true, landed: true };
     }
     // The user said they checked the open payments a screen showed them
     // (Check Deposit's or Storage's "I checked, top up anyway", Setup's "I

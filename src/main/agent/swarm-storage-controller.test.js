@@ -128,7 +128,7 @@ describe('swarm_storage', () => {
 
   test.each([
     ['a swap verified on chain', 'swapped', /A swap of xDAI for xBZZ for this purchase is verified on Gnosis Chain/],
-    ['a write sent with nothing verified (a fee, say)', 'maybe', /may have paid network fees or swapped xDAI/],
+    ['a write sent with nothing verified (a fee, say)', 'maybe', /may have reached your Swarm node, which may then have paid network fees or swapped xDAI/],
   ])('round 20: a purchase cancelled after %s says so, from the evidence, never "nothing was spent"', async (_label, spend, words) => {
     const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spend } } });
     const answer = await controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' });
