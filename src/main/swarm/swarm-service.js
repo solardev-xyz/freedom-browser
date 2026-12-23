@@ -44,24 +44,12 @@ function isPropagatingStamp(batch) {
 }
 
 /**
- * Whether an immutable batch has no room left, from the node's raw `/stamps`
- * JSON: its fullest bucket holds `2^(depth - bucketDepth)` chunks, and an
- * immutable batch refuses a stamp once it is reached. The core's normalized
- * batch reports its remainingSize as 0, so the core's batch choice
- * (fc-swarm-provider `stamps.rs` `select_best_batch`) never picks it;
- * readiness must not count it as storage either. A full *mutable* batch keeps
- * stamping by overwriting its oldest stamps (the same choice takes it), so
- * only the immutable kind is full here.
- */
-function isFullImmutableStamp(batch) {
-  return batch?.immutableFlag === true && isFullStamp(batch);
-}
-
-/**
  * Whether a batch's fullest bucket is full, of either kind, from the node's
  * raw `/stamps` JSON: `utilization` at `2^(depth - bucketDepth)`. An
  * immutable one then refuses a stamp; a mutable one takes it over an
- * earlier stamp in that bucket.
+ * earlier stamp in that bucket (other buckets may still have room). The
+ * pinned core (cored-v0.46.0 stamps.rs) reports no room left for either,
+ * and Freedom publishes with neither (canPublishWith).
  */
 function isFullStamp(batch) {
   const { utilization, depth, bucketDepth } = batch ?? {};
@@ -103,6 +91,18 @@ function batchIsFull(batch, usage = undefined) {
 }
 
 /**
+ * Ant's placeholder lifetime (Codex round 30 on #1571): Ant v0.5.81 starts a
+ * batch at 315,360,000 seconds (ten years) and keeps that, with amount
+ * zero, when its chain read fails; the core passes it on as the batch's
+ * duration. Not a lifetime: none is shown, or ranked, from it.
+ */
+const PLACEHOLDER_TTL_SECONDS = 315_360_000;
+function hasPlaceholderTtl(batch) {
+  const zero = batch?.amount === 0 || batch?.amount === '0';
+  return zero && (batch?.batchTTL === PLACEHOLDER_TTL_SECONDS || batch?.duration === PLACEHOLDER_TTL_SECONDS);
+}
+
+/**
  * The key a batch ID is compared by: lower-case hex without a `0x` prefix.
  * The node's raw JSON may carry either form, so every comparison of batch
  * IDs from different answers goes through this (restamp-service.js).
@@ -119,7 +119,7 @@ module.exports = {
   isUsableStamp,
   isPendingStamp,
   isPropagatingStamp,
-  isFullImmutableStamp,
+  hasPlaceholderTtl,
   isFullStamp,
   batchIsFull,
   canPublishWith,

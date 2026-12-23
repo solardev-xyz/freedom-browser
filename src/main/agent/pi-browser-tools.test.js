@@ -1022,6 +1022,47 @@ describe('Pi browser tool adapter', () => {
     expect(failure.message).toMatch(/^\[USER_CANCELLED\] The purchase was rejected or cancelled\. Nothing was sent for this purchase\. \(operation 7, outcome: nothing-sent\)\nRecovery: /);
   });
 
+  // Round 30: a request refused at once on an open top-up reaches the model
+  // with each payment and its account, from a real payment record through
+  // the storage controller's own refusal.
+  test('a storage request refused on an open top-up names each payment and its account to the model', async () => {
+    const { createPaymentBook } = require('../swarm/payment-book');
+    const { SwarmStorageController } = require('./swarm-storage-controller');
+    const { toErrorPayload } = require('../automation/contract/errors');
+    const WALLET = '0x' + '12'.repeat(20);
+    const BOOK = '0x' + 'ab'.repeat(20);
+    const HASH = '0x' + '77'.repeat(32);
+    const deposits = createPaymentBook({ kind: 'deposit', runId: 'run', now: () => 1797000000000, log: { warn() {}, info() {} } });
+    const { record } = deposits.admit({ opId: 3, admission: 1, wallet: WALLET, chequebook: BOOK, hash: HASH, amountPlur: '1000000000000000' });
+    const open = [deposits.publicRecord(record)];
+    const svc = {
+      getState: () => ({ operation: null, node: { status: 'running', registryMode: 'bundled' } }),
+      arm: () => ({ ok: false, blocked: true, error: 'A top-up your node started is waiting for confirmation.', open }),
+    };
+    const storage = new SwarmStorageController({ getSetupService: () => svc, chromeOf: () => ({ id: 'chrome' }), windowIdOf: () => 1 });
+    const controller = {
+      execute: jest.fn(async (_operation, input) => {
+        try {
+          return successEnvelope(await storage.request(input));
+        } catch (error) {
+          return { ok: false, error: toErrorPayload(error) };
+        }
+      }),
+    };
+    const tools = await createFreedomBrowserTools({ sdk: createSdk(), controller, tabId: 'tab_assigned' });
+    const tool = tools.find((candidate) => candidate.name === OPERATIONS.SWARM_STORAGE);
+    let failure;
+    try {
+      await tool.execute('call_1', { action: 'deposit', amountPlur: '10000000000000000' });
+    } catch (error) {
+      failure = error;
+    }
+    const named = { kind: 'deposit', amountPlur: '1000000000000000', amountWei: null, at: 1797000000000, hash: HASH, sent: false, wallet: WALLET, chequebook: BOOK };
+    expect(failure).toMatchObject({ code: ERROR_CODES.INVALID_ARGUMENT, details: { blockedBy: [named] } });
+    // In the text the model reads.
+    expect(failure.message).toContain(`(blockedBy: ${JSON.stringify([named])})`);
+  });
+
   test('redacts unexpected controller exceptions', async () => {
     const controller = {
       execute: jest.fn(async () => {

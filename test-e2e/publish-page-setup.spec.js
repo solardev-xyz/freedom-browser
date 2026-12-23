@@ -27,14 +27,27 @@ async function openPublishPage(window, electronApp) {
   return page;
 }
 
+// Main's readiness for an empty list (publish-setup-service.js): what the
+// node lists now, and that a site's storage can still appear (round 30).
+const NONE_LISTED =
+  'Your node lists no storage for this wallet now. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Otherwise, see the storage plans.';
+
+// The setup opens on that check; the plans are an explicit choice.
+async function seePlans(window) {
+  await expect(window.locator('#publish-setup-ready-text')).toHaveText(NONE_LISTED);
+  await expect(window.locator('#publish-setup-plans')).toBeHidden();
+  await expect(window.locator('#publish-setup-buy-more')).toHaveText('See Storage Plans');
+  await window.locator('#publish-setup-buy-more').click();
+  await expect(window.locator('#publish-setup-plans')).toBeVisible();
+}
+
 // The issue's steps: Publish text, type, Publish, then the setup button.
 async function publishTextAndClickSetup(page) {
   await page.click('#publish-text-btn');
   await page.fill('#publish-text-area', 'hello world');
   await page.click('#publish-text-submit');
-  await expect(page.locator('#publish-error-text')).toHaveText(
-    'Publishing needs storage. Pick a storage plan to start.'
-  );
+  // What the node lists now, never a plain "buy" (Codex round 30).
+  await expect(page.locator('#publish-error-text')).toHaveText(NONE_LISTED);
   const setup = page.locator('#publish-error-setup');
   await expect(setup).toBeVisible();
   await setup.click();
@@ -87,8 +100,8 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
     await completeIdentity(electronApp, window);
     await expect(window.locator('#sidebar-publish-setup')).toBeVisible();
     await expect(window.locator('#sidebar-setup-cta')).toBeHidden();
-    // No storage: the screen offers the plans.
-    await expect(window.locator('#publish-setup-plans')).toBeVisible();
+    // No storage listed: what the node lists now, then the plans by choice.
+    await seePlans(window);
     await window.screenshot({ path: test.info().outputPath('setup-open.png') });
   });
 
@@ -141,8 +154,8 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
 
     await publishTextAndClickSetup(page);
     await expect(window.locator('#sidebar-publish-setup')).toBeVisible();
-    // No storage: the screen offers the plans.
-    await expect(window.locator('#publish-setup-plans')).toBeVisible();
+    // No storage listed: what the node lists now, then the plans by choice.
+    await seePlans(window);
   });
 
   // The sidebar only chooses the plan: the node wallet pays once the user
@@ -157,6 +170,7 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
     await expect(window.locator('.sidebar-tabs')).toBeAttached();
     const page = await openPublishPage(window, electronApp);
     await publishTextAndClickSetup(page);
+    await seePlans(window);
     const starter = window.locator('#publish-plan-list .stamp-preset-btn').first();
     await expect(starter).toBeEnabled();
 
@@ -211,7 +225,7 @@ test.describe('freedom://publish with Identity & Wallet off (#719)', () => {
     await page.fill('#publish-text-area', 'hello world');
     await page.click('#publish-text-submit');
     await expect(page.locator('#publish-error-text')).toHaveText(
-      'Publishing needs storage. Pick a storage plan to start. Enable Identity & Wallet under Advanced to publish on Swarm.'
+      `${NONE_LISTED} Enable Identity & Wallet under Advanced to publish on Swarm.`
     );
     await expect(page.locator('#publish-error-setup')).toBeHidden();
   });

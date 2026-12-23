@@ -197,14 +197,19 @@ function readTime(at) {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
-/** The account read now, as Check Deposit's lists are filtered by it. */
-export function describeAccountRead(state) {
+/**
+ * The account Check Deposit's lists are filtered by: the one read now, or,
+ * after a read that failed (`lastKnown`), the last one read, said so
+ * (Codex round 30): main keeps the previous account after a timeout or 5xx.
+ */
+export function describeAccountRead(state, { lastKnown = false } = {}) {
   const account = state?.account;
   const wallet = typeof account?.walletAddress === 'string' ? account.walletAddress : null;
   const book = account?.chequebook?.address ?? null;
   const short = (address) => `${address.slice(0, 6)}…${address.slice(-4)}`;
   if (!wallet) return 'The account these payments are listed for is unknown just now.';
   const chequebook = book ? `chequebook ${short(book)}` : account.chequebookState === 'absent' ? 'no chequebook' : 'a chequebook Freedom couldn\'t read';
+  if (lastKnown) return `Listed for the last known account: wallet ${short(wallet)}, ${chequebook}. Freedom couldn't read it again just now.`;
   return `Listed for the account read now: wallet ${short(wallet)}, ${chequebook}.`;
 }
 
@@ -233,7 +238,8 @@ function render() {
   }
   // The account these lists are of, so a result's own account can be matched
   // with it, or said unknown (Codex round 29).
-  if (accountText) accountText.textContent = describeAccountRead(freshRead ? setupState : null);
+  // After a read that failed, the account shown is the last known one.
+  if (accountText) accountText.textContent = describeAccountRead(freshRead ? setupState : null, { lastKnown: stale });
   if (notesText) notesText.textContent = describePaymentNotes(notes);
   notesText?.classList.toggle('hidden', notes.length === 0);
   // What the chain settled, each payment once with whether it landed: the

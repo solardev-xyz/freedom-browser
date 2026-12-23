@@ -879,6 +879,9 @@ function createWalletApprovals({
     // Open payments of the node's wallet it goes ahead beside (the user said
     // they checked): `[{ kind, amount, at, hash }]`.
     open = null,
+    // A buy of a wallet whose earlier buy may have paid while Freedom can't
+    // confirm it produced a batch (Codex round 30): said on the card.
+    unresolved = false,
   }) {
     if (!STORAGE_ACTIONS.has(action)) throw new Error(`wallet-approvals: not a storage action: ${action}`);
     if (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet)) {
@@ -899,6 +902,7 @@ function createWalletApprovals({
       batch: optional(batch, (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)),
       deposit: deposit === null || deposit === undefined ? null : decimal(deposit) ?? undefined,
       open: openOf(open),
+      unresolved: typeof unresolved === 'boolean' ? (action === 'buy' && unresolved) : undefined,
     };
     const bad = Object.keys(fields).find((name) => fields[name] === undefined);
     if (bad) throw new Error(`wallet-approvals: a storage purchase's ${bad} is malformed`);

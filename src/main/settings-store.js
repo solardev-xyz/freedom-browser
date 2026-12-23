@@ -79,6 +79,9 @@ const DEFAULT_SETTINGS = {
   antPendingTopUps: [],
   // Swaps of xDAI for xBZZ the node sent, by node wallet, the same way.
   antPendingSwaps: [],
+  // Buys that may have paid for a batch the node doesn't list, by node
+  // wallet (publish-setup-service.js), so the warning outlives a restart.
+  antUnresolvedPurchases: [],
   // The Swarm node's disk cache size in bytes (#579), one of the sizes in
   // swarm/ant-cache.js. Null until chosen: the node's first start saves the
   // default, or 10 GB for a profile whose node already has a cache from

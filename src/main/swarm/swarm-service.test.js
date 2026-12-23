@@ -7,7 +7,8 @@ const {
   isUsableStamp,
   isPendingStamp,
   isPropagatingStamp,
-  isFullImmutableStamp,
+  isFullStamp,
+  hasPlaceholderTtl,
 } = require('./swarm-service');
 
 describe('swarm-service', () => {
@@ -18,17 +19,30 @@ describe('swarm-service', () => {
     expect(isUsableStamp(null)).toBe(false);
   });
 
-  describe('isFullImmutableStamp', () => {
+  describe('isFullStamp', () => {
     const batch = { usable: true, immutableFlag: true, depth: 20, bucketDepth: 16 };
     test.each([
       ['an immutable batch at its bucket limit', { ...batch, utilization: 16 }, true],
       ['an immutable batch one chunk short', { ...batch, utilization: 15 }, false],
-      ['a full mutable batch, which overwrites', { ...batch, immutableFlag: false, utilization: 16 }, false],
+      // Full of either kind (round 29): Freedom publishes with neither.
+      ['a full mutable batch', { ...batch, immutableFlag: false, utilization: 16 }, true],
       ['a batch without utilization', batch, false],
       ['nothing', null, false],
     ])('%s: full %s', (_, input, full) => {
-      expect(isFullImmutableStamp(input)).toBe(full);
+      expect(isFullStamp(input)).toBe(full);
     });
+  });
+
+  // Round 30: Ant's placeholder lifetime (ten years, amount zero) is none.
+  test.each([
+    ['the placeholder, raw', { amount: '0', batchTTL: 315_360_000 }, true],
+    ["the placeholder, as the core's duration", { amount: '0', duration: 315_360_000 }, true],
+    ['ten years with an amount', { amount: '100000000000', batchTTL: 315_360_000 }, false],
+    ['amount zero with another lifetime', { amount: '0', batchTTL: 315_359_999 }, false],
+    ['no amount', { batchTTL: 315_360_000 }, false],
+    ['nothing', null, false],
+  ])('hasPlaceholderTtl: %s', (_, input, placeholder) => {
+    expect(hasPlaceholderTtl(input)).toBe(placeholder);
   });
 
   describe('isPendingStamp and isPropagatingStamp', () => {

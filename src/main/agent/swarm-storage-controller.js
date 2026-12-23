@@ -180,7 +180,11 @@ class SwarmStorageController {
     const svc = this.getSetupService();
     if (input.action === 'status') {
       const state = svc.getState();
-      return summary(state.operation, state.node);
+      // A buy of this wallet that may have paid while Freedom can't confirm
+      // a batch: main's warning, said with the status, so the Agent relays
+      // it before asking for another (Codex round 30).
+      const warning = typeof state.readiness?.unresolvedPurchase === 'string' ? { unresolvedPurchase: state.readiness.unresolvedPurchase } : {};
+      return { ...summary(state.operation, state.node), ...warning };
     }
     const before = svc.getState();
     if (before.operation && BUSY_PHASES.has(before.operation.phase)) {

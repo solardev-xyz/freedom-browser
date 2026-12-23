@@ -399,6 +399,13 @@ const FINISHED_PHASES = new Set(['done', 'failed', 'cancelled']);
 // checked, continue anyway"), as drawn: the click does what was drawn.
 let reviewing = false;
 
+// Main's readiness actions that show the check view before any plan:
+// storage that exists, a purchase that may have paid, a search that couldn't
+// finish, and a list with nothing in it (Codex rounds 28 to 30).
+const CHECK_FIRST_ACTIONS = new Set(['storage', 'unresolved', 'check-scan', 'none-listed']);
+// Of those, the ones whose plans come past a warning.
+const WARNED_ACTIONS = new Set(['unresolved', 'check-scan']);
+
 // A failure to check before anything else: a payment of it may have gone
 // out, or an open payment the user didn't say they checked stopped it
 // (#1571). Missing outcome is never "nothing sent".
@@ -486,7 +493,10 @@ function currentView(state) {
   // So does a purchase that may have paid for a batch the node doesn't list,
   // or a search that couldn't finish: a check first, the plans only as an
   // explicit choice, with the warning (Codex round 29).
-  const exists = key === 'ready' || key === 'storage-pending' || (key === 'needs-storage' && ['storage', 'unresolved', 'check-scan'].includes(state.readiness.action));
+  // And a list with nothing in it: what the node lists now, and that storage
+  // a site bought for this wallet can still appear, before any plan; the
+  // plans an explicit choice (Codex round 30).
+  const exists = key === 'ready' || key === 'storage-pending' || (key === 'needs-storage' && CHECK_FIRST_ACTIONS.has(state.readiness.action));
   if (exists && !showPlans) return 'ready';
   if (key === 'ready' || key === 'storage-pending' || key === 'needs-storage') return 'plans';
   return 'node';
@@ -563,9 +573,12 @@ function render() {
   const planWarning = view === 'plans' ? state?.readiness?.unresolvedPurchase || state?.readiness?.searchStalledMessage || null : null;
   show(plansWarning, Boolean(planWarning));
   if (plansWarningText) plansWarningText.textContent = planWarning || '';
-  // Plans past a warning are an explicit choice, named so.
-  const warned = ['unresolved', 'check-scan'].includes(state?.readiness?.action);
-  if (buyMoreBtn) buyMoreBtn.textContent = warned ? 'See Storage Plans Anyway' : 'Buy More Storage';
+  // Plans past a warning are an explicit choice, named so; with nothing
+  // listed, plain plans, still a choice.
+  const action = state?.readiness?.action;
+  if (buyMoreBtn) {
+    buyMoreBtn.textContent = WARNED_ACTIONS.has(action) ? 'See Storage Plans Anyway' : action === 'none-listed' ? 'See Storage Plans' : 'Buy More Storage';
+  }
   if (view === 'ready' && readyText) {
     readyText.textContent = roomShortfall
       ? 'Storage shows each batch and its room now.'

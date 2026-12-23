@@ -198,12 +198,14 @@ describe('swarm-readiness view helpers', () => {
     expect(mod.describePublishCta(ready, credit({ swapEnable: false, paying: true }))).toMatchObject({ hint: 'View and extend your storage' });
     // A switch still changing says nothing yet.
     expect(mod.describePublishCta(ready, credit({ swapEnable: false, paying: false, toggle: { inProgress: true } }))).toMatchObject({ hint: 'View and extend your storage' });
-    expect(mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'needs-storage', action: 'buy' }, operation: { phase: 'quoting', payable: false } }))).toMatchObject({ label: 'Publishing Setup', hint: 'Freedom is getting a price for the purchase' });
+    expect(mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'needs-storage', action: 'none-listed' }, operation: { phase: 'quoting', payable: false } }))).toMatchObject({ label: 'Publishing Setup', hint: 'Freedom is getting a price for the purchase' });
   });
 
-  test("readiness's action picks the card's button: no batches is a purchase, a search that couldn't finish is a check first, a batch that exists is Storage", () => {
+  test("readiness's action picks the card's button: nothing listed is a check before buying, a search that couldn't finish is a check first, a batch that exists is Storage", () => {
     const needs = (action) => stateWith({ readiness: { ok: false, key: 'needs-storage', action } });
-    expect(mod.describePublishCta(needs('buy'))).toMatchObject({ label: 'Set Up Publishing', hint: 'Buy storage to publish on Swarm', target: 'setup' });
+    // Nothing listed: never a plain "buy", as storage a site bought for this
+    // wallet can still appear (round 30).
+    expect(mod.describePublishCta(needs('none-listed'))).toMatchObject({ label: 'Set Up Publishing', hint: 'No storage listed now: check before buying', target: 'setup' });
     expect(mod.describePublishCta(needs('check-scan'))).toMatchObject({ label: 'Publishing Setup', hint: 'Check before buying: you may own storage already', target: 'setup' });
     expect(mod.describePublishCta(needs('storage'))).toMatchObject({ label: 'Manage Storage', hint: 'None of your storage can be used now', target: 'storage' });
     // A purchase that may have paid for a batch the node doesn't list: Storage first (round 29).

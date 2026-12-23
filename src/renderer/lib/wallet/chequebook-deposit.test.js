@@ -236,6 +236,48 @@ test('the lists say which account they are for: the one read now, or unknown', a
   expect(screen.elements['chequebook-account'].textContent).toBe('The account these payments are listed for is unknown just now.');
 });
 
+// Round 30: from a swap result's Check Deposit (Setup closes, then this
+// opens and reads fresh). The result names its own wallet; the screen names
+// the account it lists for, read now or last known, so the two can be told
+// apart, whichever account the node has since.
+test("from a swap result's Check Deposit, the result's wallet and the account listed here are each said", async () => {
+  const { describeTransactions } = await import('./swap-check.js');
+  const result = {
+    phase: 'failed',
+    outcome: 'may-have-gone-out',
+    transactions: [{ kind: 'swap', amount: '432000000000000000', hash: '0x' + '77'.repeat(32), wallet: '0x' + '12'.repeat(20), chequebook: null, sent: true, state: 'waiting', elsewhere: null }],
+  };
+  expect(describeTransactions(result)).toMatch(/^Its transactions: A swap of 0\.432 xDAI for xBZZ from 0x1212…1212 /);
+  // The click: a fresh read that fails, main keeping the account it had.
+  const screen = await load();
+  screen.push(state({ account: account({ walletAddress: '0x' + '44'.repeat(20) }) }));
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state({ accountError: true, account: account({ walletAddress: '0x' + '44'.repeat(20), stale: true }) }));
+  await opening;
+  expect(screen.elements['chequebook-account'].textContent).toBe("Listed for the last known account: wallet 0x4444…4444, chequebook 0xabab…abab. Freedom couldn't read it again just now.");
+  expect(screen.topUpOffered()).toBe(false);
+});
+
+// Round 30: a refresh that failed keeps the previous account (main, after a
+// timeout or 5xx): the label says last known, as the balance does.
+test('after a refresh that failed, the lists say they are for the last known account', async () => {
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state({ accountError: true, account: account({ stale: true }) }));
+  await opening;
+  expect(screen.elements['chequebook-account'].textContent).toBe("Listed for the last known account: wallet 0x2222…2222, chequebook 0xabab…abab. Freedom couldn't read it again just now.");
+  // A fresh answer: the account read now again.
+  screen.push(state({ account: account({ readAt: Date.now() + 1000 }) }));
+  expect(screen.elements['chequebook-account'].textContent).toBe('Listed for the account read now: wallet 0x2222…2222, chequebook 0xabab…abab.');
+  // A fresh read that never answered: the pushed account is last known.
+  const again = await load();
+  again.push(state());
+  const reopening = again.mod.openChequebookDeposit();
+  again.answers[0](null);
+  await reopening;
+  expect(again.elements['chequebook-account'].textContent).toMatch(/^Listed for the last known account: wallet 0x2222…2222/);
+});
+
 // Round 28: what the price counts, never a promise of which funds go first.
 test("with a chosen amount, the wallet line says the price counts what the node's wallet holds", async () => {
   const screen = await load({ depositAmount: true });

@@ -65,6 +65,8 @@ let staleNotice;
 let scanStatus;
 let scanWarning;
 let scanWarningText;
+let unresolvedDismissBtn;
+let recheckBtn;
 let buyMoreBtn;
 let depositWarning;
 let depositTopUpBtn;
@@ -159,6 +161,8 @@ export function initStampManager() {
   scanStatus = document.getElementById('stamp-scan-status');
   scanWarning = document.getElementById('stamp-scan-warning');
   scanWarningText = document.getElementById('stamp-scan-warning-text');
+  unresolvedDismissBtn = document.getElementById('stamp-unresolved-dismiss');
+  recheckBtn = document.getElementById('stamp-list-recheck');
   buyMoreBtn = document.getElementById('stamp-buy-another-btn');
   depositWarning = document.getElementById('stamp-deposit-warning');
   depositTopUpBtn = document.getElementById('stamp-deposit-topup');
@@ -176,6 +180,19 @@ export function initStampManager() {
   registerScreenHider(() => closeStampManager());
 
   stampManagerBackBtn?.addEventListener('click', () => closeStampManager());
+  // The user's word that they checked the purchase the warning names (main's
+  // `unresolvedPurchaseId`, as drawn): main clears that one only (Codex
+  // round 30).
+  unresolvedDismissBtn?.addEventListener('click', () => {
+    const id = unresolvedDismissBtn.dataset.purchase;
+    if (id) void window.publishSetup?.dismissUnresolved?.(id);
+  });
+  // Reads the node again, main's state and this list both: storage a site
+  // bought for this wallet can still appear (Codex round 30).
+  recheckBtn?.addEventListener('click', () => {
+    void window.publishSetup?.watch('storage', true, { fresh: true });
+    loadBatchList();
+  });
   buyMoreBtn?.addEventListener('click', () => {
     closeStampManager();
     openPublishSetup({ plans: true });
@@ -394,7 +411,15 @@ function renderScanStatus() {
   const warning = readiness?.unresolvedPurchase || (stalled ? readiness.searchStalledMessage : null);
   scanWarning?.classList.toggle('hidden', !warning);
   if (scanWarningText) scanWarningText.textContent = warning || '';
+  // A purchase that may have paid: the user says when they checked it, by
+  // its id as drawn (Codex round 30).
+  const purchase = readiness?.unresolvedPurchase && typeof readiness.unresolvedPurchaseId === 'string' ? readiness.unresolvedPurchaseId : '';
+  if (unresolvedDismissBtn) unresolvedDismissBtn.dataset.purchase = purchase;
+  unresolvedDismissBtn?.classList.toggle('hidden', !purchase);
   renderEmptyText();
+  // The uploads card's "no destination yet" follows the same search and
+  // purchase facts, so it changes with them.
+  renderUnpaidUploads();
 }
 
 function renderEmptyText() {
@@ -416,7 +441,11 @@ function renderEmptyText() {
     readiness?.search === 'done' &&
     !readiness?.unresolvedPurchase &&
     scanHold() === null;
+  // What the node lists now, never "you have no storage": storage a site
+  // bought for this wallet can still appear after the search reports done
+  // (Codex round 30). Check Again reads it again.
   emptyText?.classList.toggle('hidden', !none);
+  recheckBtn?.classList.toggle('hidden', !none);
 }
 
 // The cards, the count and the buy button's wording go together, so they are
@@ -566,6 +595,7 @@ function cardSignature(batch) {
     batch.fundedBy || null,
     batch.relay || null,
     batch.depth,
+    batch.ttlKnown === false,
     formatDuration(ttl),
     ttl > 0 && ttl < TTL_CRITICAL_SECONDS
       ? 'critical'
@@ -648,7 +678,10 @@ function createCard(batch) {
       : createRow('Stored', formatStoredSize(stored))
   );
 
-  const ttlRow = createRow('Time remaining', formatDuration(batch.ttlSeconds));
+  // Ant's placeholder lifetime is no time (main's `ttlKnown`, Codex round
+  // 30): said as unknown. Main gives it no time left, so no move goes to it
+  // (moveTargets).
+  const ttlRow = createRow('Time remaining', batch.ttlKnown === false ? 'Not known yet' : formatDuration(batch.ttlSeconds));
   const ttlValueEl = ttlRow.querySelector('.stamp-batch-value');
   if (ttlValueEl && batch.ttlSeconds > 0) {
     if (batch.ttlSeconds < TTL_CRITICAL_SECONDS) {
@@ -818,7 +851,7 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
     // a mutable one could only take uploads over earlier ones (round 29).
     const full = isFull(batch)
       ? batch.isMutable === true
-        ? 'Full: Freedom publishes nothing more with it, as new uploads would overwrite earlier ones stored with it.'
+        ? 'Full: Freedom publishes nothing more with it, as new uploads could overwrite earlier ones stored with it.'
         : 'Full: nothing more can be stored with it.'
       : batch.isMutable === true
         ? 'Nearly full: once it is, Freedom publishes nothing more with it.'
@@ -1121,7 +1154,7 @@ function takesNewStamps(batch) {
 // Where uploads can move, longest-lasting first: a batch that can take new
 // stamps without overwriting any (takesNewStamps), outliving the one they
 // leave (`from`, if any). A full batch is left out: an immutable one takes
-// no more, and a mutable one would overwrite.
+// no more, and a mutable one could overwrite.
 function moveTargets(from = null) {
   const fromId = from ? batchKey(from.batchId) : null;
   return shownBatches
@@ -1192,6 +1225,31 @@ function fillMoveOffer({ slot, batch }) {
   slot.append(text, actions);
 }
 
+// What the card says when no batch can take the uploads now: that there is
+// no destination yet, and what comes next by the screen's own search and
+// purchase facts (Codex round 30), never "buy" over storage on its way, a
+// search still running or stalled, or a purchase that may have paid. One
+// that may still be paid for ("Maybe not paid for") is never told to buy.
+function noDestination(them, allUnsure) {
+  const readiness = setupState?.readiness;
+  const none = `No batch your node lists can take ${them} now.`;
+  const live = shownBatches.filter((b) => b.expired !== true);
+  if (live.some((b) => b.usable !== true && (b.pending === true || b.propagating === true))) {
+    return `${none} A batch your node lists isn't usable yet: once it is, you can move ${them} there.`;
+  }
+  if (readiness?.unresolvedPurchase) return `${none} A storage purchase may have been paid: see the warning above before buying.`;
+  if (scanHold()) return `${none} Your node is still looking for storage this wallet owns: once it lists some, you can move ${them} there.`;
+  if (readiness?.search === 'stalled') return `${none} Your node couldn't finish looking for storage this wallet owns: see the warning above before buying.`;
+  if (live.some((b) => takesNewStamps(b) && b.ttlKnown === false)) {
+    return `${none} Your node hasn't confirmed how long a batch it lists lasts: once it has, you can move ${them} there.`;
+  }
+  if (allUnsure || readiness?.search !== 'done') return none;
+  if (live.some((b) => b.usable === true && isFull(b))) {
+    return `${none} Make a batch bigger or buy more storage, then move ${them} there to keep ${them} on Swarm.`;
+  }
+  return `${none} Storage a site bought for this wallet can still appear after a restore. If none does, buy storage, then move ${them} there to keep ${them} on Swarm.`;
+}
+
 // The card above the list for uploads no batch pays for any more.
 function renderUnpaidUploads() {
   if (!unpaidContainer || unpaidFormOpen) return;
@@ -1223,7 +1281,7 @@ function renderUnpaidUploads() {
     warningCallout(
       targets.length > 0
         ? `${first} Move ${them} to a batch to keep ${them} on Swarm.`
-        : `${first} Buy storage, then move ${them} there to keep ${them} on Swarm.`
+        : `${first} ${noDestination(them, allUnsure)}`
     )
   );
   card.appendChild(wrap);

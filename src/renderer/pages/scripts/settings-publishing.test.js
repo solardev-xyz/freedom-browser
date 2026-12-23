@@ -48,7 +48,7 @@ describe('the Swarm publishing status line', () => {
     expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'storage' })).toBe('storage');
     expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'unresolved' })).toBe('storage');
     expect(publishingRoute({ ok: false, key: 'storage-pending' })).toBe('storage');
-    expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'buy' })).toBe('setup');
+    expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'none-listed' })).toBe('setup');
     expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'check-scan' })).toBe('setup');
     expect(publishingRoute({ ok: false, key: 'connecting' })).toBe('setup');
     const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'publish.html'), 'utf8');
@@ -62,7 +62,7 @@ describe('the Swarm publishing status line', () => {
   test("readiness's own action picks the screen: a batch that exists is Storage's, none is the setup's", () => {
     const needs = (action, message) => ({ readiness: { ok: false, key: 'needs-storage', action, message } });
     expect(describePublishingRow(needs('storage', "None of your storage can be used to publish now. Storage shows each batch's state."))).toEqual({ text: "None of your storage can be used to publish now. Storage shows each batch's state.", action: 'storage' });
-    expect(describePublishingRow(needs('buy', 'Publishing needs storage. Pick a storage plan to start.'))).toMatchObject({ action: 'setup' });
+    expect(describePublishingRow(needs('none-listed', 'Your node lists no storage for this wallet now.'))).toMatchObject({ action: 'setup', text: 'Your node lists no storage for this wallet now.' });
     expect(describePublishingRow(needs('check-scan', 'The Swarm node could not finish looking…'))).toMatchObject({ action: 'setup' });
     expect(describePublishingRow({ readiness: { ok: false, key: 'storage-pending', message: "A batch your node lists isn't usable yet." } })).toMatchObject({ action: 'storage' });
   });
