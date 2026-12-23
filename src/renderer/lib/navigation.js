@@ -33,6 +33,7 @@ import {
   formatOnchainAppDisplayUrl,
   looksLikeOnchainAppInput,
   isOnionAddress,
+  hostPortAddressUrl,
 } from './url-utils.js';
 import { buildSearchUrl } from './search-utils.js';
 import { isModalDialogOpen } from './modal-dialog.js';
@@ -1633,6 +1634,10 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     !BROWSER_HANDLED_INPUT.test(value.trim()) &&
     // `abc.onion:8080` reads as a scheme, but it's an onion address (#1248).
     !isOnionAddress(value) &&
+    // So does `localhost:8000`, which can only be a local server (#1582).
+    // Other `name:<digits>` input still asks main: it could be an app link
+    // (`tel:12345`), and is a host only when no app claims the scheme.
+    !hostPortAddressUrl(value) &&
     window.externalProtocol?.openFromAddressBar
   ) {
     const typed = value.trim();
@@ -2310,7 +2315,12 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
   };
 
   // Try Swarm/bzz
-  const target = formatBzzUrl(value, state.bzzRoutePrefix);
+  // A typed `name:<port>` that main declined to open as an app link (no OS
+  // handler for `name:`) is a host and port, as in Chrome (#1582). Only after
+  // that answer: any other caller keeps reading it as a scheme.
+  const target = formatBzzUrl(value, state.bzzRoutePrefix, {
+    allowSchemeLikeHost: !!options.commitsAddressBar && !!options.externalProtocolChecked,
+  });
   if (target) {
     const hashMatch = target.displayValue.match(/^bzz:\/\/([a-fA-F0-9]+)/);
     // `bzz:` is a standard scheme, so Chromium parses its host like a web

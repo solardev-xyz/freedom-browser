@@ -1,5 +1,6 @@
 import {
   isOnionAddress,
+  hostPortAddressUrl,
   ensureTrailingSlash,
   composeTargetUrl,
   deriveBzzBaseFromUrl,
@@ -1558,5 +1559,90 @@ describe('formatBzzUrl opens an onion address, never searches it (#1248)', () =>
     expect(formatBzzUrl('abc.onion./path', null)?.targetUrl).toBe('http://abc.onion./path');
     // An ordinary domain still defaults to https.
     expect(formatBzzUrl('example.com', null)?.targetUrl).toBe('https://example.com');
+  });
+});
+
+// #1582: a typed `host:port` is a web address, not an app link with the host
+// as its scheme.
+describe('hostPortAddressUrl (#1582)', () => {
+  test.each([
+    ['localhost:8000', 'http://localhost:8000'],
+    ['localhost:8000/', 'http://localhost:8000/'],
+    ['localhost:8000/path?q=1#top', 'http://localhost:8000/path?q=1#top'],
+    ['  localhost:3000  ', 'http://localhost:3000'],
+    ['LocalHost:8000', 'http://LocalHost:8000'],
+    ['localhost.:8000', 'http://localhost.:8000'],
+    ['127.0.0.1:8080', 'http://127.0.0.1:8080'],
+    ['192.168.1.10:80/admin', 'http://192.168.1.10:80/admin'],
+    ['[::1]:8080', 'http://[::1]:8080'],
+    ['[::1]:8080/x', 'http://[::1]:8080/x'],
+    ['[fe80::1]:3000', 'http://[fe80::1]:3000'],
+  ])('%s is always a host and port', (input, url) => {
+    expect(hostPortAddressUrl(input)).toBe(url);
+    expect(hostPortAddressUrl(input, { allowSchemeLikeHost: true })).toBe(url);
+  });
+
+  test.each([
+    ['myhost:3000', 'http://myhost:3000'],
+    ['nas.lan:5000/', 'http://nas.lan:5000/'],
+    ['example.com:8080/x', 'http://example.com:8080/x'],
+    ['dev.localhost:3000', 'http://dev.localhost:3000'],
+    ['tel:12345', 'http://tel:12345'],
+  ])('%s could be an app link, so it is a host only once allowed', (input, url) => {
+    expect(hostPortAddressUrl(input)).toBeNull();
+    expect(hostPortAddressUrl(input, { allowSchemeLikeHost: true })).toBe(url);
+  });
+
+  test.each([
+    'mailto:someone@example.com',
+    'tel:+15551234',
+    'tel:555-1234',
+    'tel:5551234567',
+    'magnet:?xt=urn:btih:abc',
+    'myapp://open',
+    'localhost',
+    'localhost:',
+    'localhost:0',
+    'localhost:65536',
+    'localhost:70000',
+    'localhost:80a',
+    'localhost:8000@evil.example',
+    'localhost:8000\\evil.example',
+    'localhost:8000 search words',
+    'user@localhost:8000',
+    '999.1.1.1:80',
+    '1234:80',
+    '1.2:80',
+    '[::1:8080',
+    '[::1]',
+    `0x${'a'.repeat(40)}:100`,
+    '',
+  ])('%s is not a host and port', (input) => {
+    expect(hostPortAddressUrl(input)).toBeNull();
+    expect(hostPortAddressUrl(input, { allowSchemeLikeHost: true })).toBeNull();
+  });
+
+  test('anything after the port stays in the path', () => {
+    const url = hostPortAddressUrl('localhost:8000/@evil.example');
+    expect(new URL(url).host).toBe('localhost:8000');
+  });
+
+  test('formatBzzUrl opens it as http://, never as a scheme', () => {
+    expect(formatBzzUrl('localhost:8000/path', null)).toEqual({
+      targetUrl: 'http://localhost:8000/path',
+      displayValue: 'http://localhost:8000/path',
+      baseUrl: null,
+    });
+    expect(formatBzzUrl('127.0.0.1:8080', null)?.targetUrl).toBe('http://127.0.0.1:8080');
+    expect(formatBzzUrl('[::1]:8080', null)?.targetUrl).toBe('http://[::1]:8080');
+    expect(formatBzzUrl('myhost:3000', null, { allowSchemeLikeHost: true })?.targetUrl).toBe(
+      'http://myhost:3000'
+    );
+    // Without the address bar's say-so, scheme-shaped input keeps its old
+    // reading, and real app links are untouched either way.
+    expect(formatBzzUrl('myhost:3000', null)?.targetUrl).toBe('myhost:3000');
+    expect(
+      formatBzzUrl('mailto:someone@example.com', null, { allowSchemeLikeHost: true })?.targetUrl
+    ).toBe('mailto:someone@example.com');
   });
 });
