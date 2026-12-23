@@ -152,7 +152,9 @@ function noticeClaims() {
   queueMicrotask(() => {
     claimNoticeQueued = false;
     if (sidebarClaimed()) return;
-    claimListeners.forEach((fn) => fn());
+    // The listeners as they are now: one added while they run (a waiter
+    // waiting again) hears the next notice, never this one (#1599).
+    [...claimListeners].forEach((fn) => fn());
   });
 }
 
@@ -163,8 +165,11 @@ function hold(prompt) {
   return () => {
     if (released) return;
     released = true;
+    // A claim whose turn has gone counted for nothing: its release changes
+    // nothing, and tells nobody (#1599).
+    const counted = current(claim);
     claims.delete(claim);
-    noticeClaims();
+    if (counted) noticeClaims();
   };
 }
 

@@ -652,6 +652,61 @@ describe('connect ledger: the screen alone', () => {
     expect(statusEl.classList.contains('connect-ledger-status-failed')).toBe(true);
   });
 
+  // Codex's fifth review of #1599: a scheme reload of an earlier visit,
+  // answered after the screen was opened again, is nothing of the new
+  // visit's: no step, list, status or second discovery.
+  test.each([
+    ['answered', (resolve) => resolve({ success: true, accounts: [{ address: '0x' + 'ee'.repeat(20), index: 0 }] })],
+    ['refused', (_resolve, reject) => reject(new Error('Ledger unplugged'))],
+  ])("an earlier visit's scheme reload %s after the screen was opened again changes nothing on the new visit", async (_label, answer) => {
+    const ctx = await loadScreen();
+    const page = { success: true, accounts: [{ address: '0x' + 'aa'.repeat(20), index: 0 }] };
+    ctx.getAccounts.mockResolvedValue(page);
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    expect(ctx.accountsView.classList.contains('hidden')).toBe(false);
+    let held;
+    ctx.getAccounts.mockImplementationOnce(() => new Promise((resolve, reject) => (held = { resolve, reject })));
+    ctx.schemeSelect.value = 'legacy';
+    ctx.schemeSelect.dispatch('change');
+    await flushMicrotasks();
+    await ctx.mod.closeConnectLedger();
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    expect(ctx.accountsView.classList.contains('hidden')).toBe(false);
+    const calls = ctx.getAccounts.mock.calls.length;
+    const listedBefore = ctx.listed();
+    const statusBefore = ctx.statusText.textContent;
+    answer(held.resolve, held.reject);
+    await flushMicrotasks();
+    jest.advanceTimersByTime(5000);
+    await flushMicrotasks();
+    expect(ctx.accountsView.classList.contains('hidden')).toBe(false);
+    expect(ctx.detectView.classList.contains('hidden')).toBe(true);
+    expect(ctx.listed()).toEqual(listedBefore);
+    expect(ctx.statusText.textContent).toBe(statusBefore);
+    expect(ctx.getAccounts.mock.calls.length).toBe(calls);
+  });
+
+  test('two scheme changes in one visit: the earlier answering last changes nothing', async () => {
+    const ctx = await loadScreen();
+    ctx.getAccounts.mockResolvedValue({ success: true, accounts: [{ address: '0x' + 'aa'.repeat(20), index: 0 }] });
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    const held = [];
+    ctx.getAccounts.mockImplementation(() => new Promise((resolve) => held.push(resolve)));
+    ctx.schemeSelect.value = 'legacy';
+    ctx.schemeSelect.dispatch('change');
+    ctx.schemeSelect.value = 'live';
+    ctx.schemeSelect.dispatch('change');
+    await flushMicrotasks();
+    held[1]({ success: true, accounts: [{ address: '0x' + 'bb'.repeat(20), index: 0 }] });
+    await flushMicrotasks();
+    held[0]({ success: true, accounts: [{ address: '0x' + 'cc'.repeat(20), index: 0 }] });
+    await flushMicrotasks();
+    expect(ctx.listed().map((a) => a.address)).toEqual(['0x' + 'bb'.repeat(20)]);
+  });
+
   test('several accounts are named together', async () => {
     const { mod } = await loadScreen();
     expect(mod.mismatchNotice([{ name: 'A' }, { name: 'B' }])).toBe(

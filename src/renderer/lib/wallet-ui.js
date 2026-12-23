@@ -357,15 +357,19 @@ function whenHomeShown(fn) {
     homeClaimWaiter = null;
     fn();
   };
+  // Detached only once the sidebar is free: the home showing, and no
+  // prompt, screen or signature over it. Otherwise it keeps waiting, and a
+  // release that changes nothing calls nothing again (#1599).
+  const free = () =>
+    !home.classList.contains('hidden') && !sidebarPromptUp() && !sidebarScreenUp() && !isSignatureInFlight();
   homeWaiter = new MutationObserver(() => {
-    if (home.classList.contains('hidden')) return;
-    done();
+    if (free()) done();
   });
   homeWaiter.observe(home, { attributes: true, attributeFilter: ['class'] });
   // A prompt's claim released with the home already showing changes no
   // class: its release says so instead (#1599).
   homeClaimWaiter = onPromptClaimsReleased(() => {
-    if (!home.classList.contains('hidden')) done();
+    if (free()) done();
   });
 }
 let homeClaimWaiter = null;
@@ -504,9 +508,15 @@ function renderRadicleIdentity(status) {
   radicleNextGroup?.classList.toggle('hidden', !view.next);
 }
 
+let radicleReads = 0;
+
 async function refreshRadicleIdentity() {
+  // Numbered: an older one, or one answering after the identity view was
+  // left, writes nothing (#1599).
+  const read = ++radicleReads;
   try {
     const status = await window.identity.getStatus();
+    if (read !== radicleReads || walletState.viewMode !== 'identity') return;
     walletState.identityData = status;
     renderRadicleIdentity(status);
   } catch (err) {
@@ -557,6 +567,9 @@ async function updateSecurityStatus(isCurrent = () => true) {
       touchIdValueEl.textContent = 'Disabled';
     }
   } catch {
+    // A failed read for an older request writes nothing over a newer one's
+    // answer (#1599).
+    if (!isCurrent()) return;
     touchIdValueEl.textContent = '--';
   }
 }
@@ -672,7 +685,9 @@ export function routeToPublishSetup(origin, reason = null) {
 // on, open a normal window, finish identity setup), so a single boolean would
 // force the caller to guess — and guessing "enable the feature" at a user
 // whose wallet is already enabled leaves them no path forward (#240).
-// Returns 'ok' when the send screen opened, otherwise one of the reasons.
+// Returns 'ok' when the send screen's opening was accepted (a Safe's opening
+// can still fail after, and says so on the wallet home), otherwise one of
+// the reasons.
 export const SEND_FLOW_OK = 'ok';
 export const SEND_FLOW_DISABLED = 'disabled';
 export const SEND_FLOW_PRIVATE = 'private';

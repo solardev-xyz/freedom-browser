@@ -28,7 +28,9 @@
  *     the renderer then runs the Back itself so it is counted as a
  *     history traversal. With `detectionId`, never while the tab holds
  *     another detection: a newer one (another page's 402 on the tab) is
- *     left, nothing navigates, and the answer says `stale`.
+ *     left, nothing navigates, and the answer says `stale`. Main navigates
+ *     only while the tab is still on the page that asked, and says so as
+ *     `current` (the renderer's own Back needs it too).
  *
  *   x402:get-receipts({limit?}) — recent payments for the Payments tab.
  *
@@ -54,6 +56,8 @@ const {
   requestManualApprovalForAutoPay,
   getDetectedPayment,
   clearDetectedPayment,
+  navigatedAwaySince,
+  STALE_AUTO_PAY,
   consumePendingUnlockResume,
   hasPendingUnlockWait,
   settlePendingUnlockWait,
@@ -240,6 +244,7 @@ function approvalRecord(webContentsId, detectionId) {
           // handler still withholds on a raced-over cap.
           authorizedBy: stored.authorizedBy,
         },
+        stored,
       };
     }
   }
@@ -398,6 +403,9 @@ function registerX402Ipc() {
       url: detected.url,
       requirements: detected.requirements,
       detectionId: detected.detectionId ?? detectionId ?? null,
+      // The detection's own kind (a page's 402, or a subresource's): a card
+      // offered for the tab's newer detection answers it as itself (#1599).
+      resourceType: detected.resourceType ?? null,
       accepts,
       initialSelectionIndex: initialSelectionIndex(accepts),
       account,
@@ -433,7 +441,15 @@ function registerX402Ipc() {
     // Which payment this approves, from main's record (`approvalRecord`):
     // the WP7.1 subresource path's awaiting detection, or the mainFrame
     // card's tab-keyed one, never a stale detection's successor.
-    const { awaiting, record } = approvalRecord(id, detectionId);
+    const { awaiting, record, stored } = approvalRecord(id, detectionId);
+    // A page's own payment whose tab has left that page (a commit since the
+    // 402, the panel up meanwhile): nothing is asked or signed, and the old
+    // detection goes, so it isn't offered again (#1599).
+    if (stored && stored.resourceType === 'mainFrame' && navigatedAwaySince(id, stored, stored.navigationMark)) {
+      discardConfirmation(confirmation);
+      if (getDetectedPayment(id) === stored) clearDetectedPayment(id);
+      return { success: false, code: STALE_AUTO_PAY, error: 'Not paid: the tab left the page that asked for this payment' };
+    }
     if (!record) {
       discardConfirmation(confirmation);
       return {
@@ -652,13 +668,20 @@ function registerX402Ipc() {
     if (args.detectionId != null && current && (current.detectionId ?? null) !== args.detectionId) {
       return { success: false, stale: true, error: 'This payment is no longer the page\'s' };
     }
+    // Navigating needs positive evidence that the tab is still on the page
+    // that asked: its detection, still there, with no commit past its own
+    // 402 since (`navigatedAwaySince`). Without it the detection is still
+    // cleared, and nothing navigates (#1599).
+    const onItsPage =
+      Boolean(current) && current.resourceType === 'mainFrame' && !navigatedAwaySince(id, current, current.navigationMark);
     clearDetectedPayment(id);
     // The renderer drives the Back itself when it can (through
     // `goBackInHistory`, so the commit is counted as a traversal — see
     // dapp-x402.js `reject`) and asks main only to clear the detection.
-    if (args.navigate === false) return { success: true };
+    if (args.navigate === false) return { success: true, current: onItsPage };
+    if (!onItsPage) return { success: true, current: false };
     const wc = webContents.fromId(id);
-    if (!wc) return { success: true };
+    if (!wc) return { success: true, current: true };
     if (wc.canGoBack && wc.canGoBack()) {
       wc.goBack();
     } else {
@@ -666,7 +689,7 @@ function registerX402Ipc() {
         log.error(`[x402:cancel] fallback navigation failed: ${err.message}`);
       });
     }
-    return { success: true };
+    return { success: true, current: true };
   });
 
   ipcMain.handle(IPC.X402_GET_ALL_PERMISSIONS, async () => {

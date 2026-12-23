@@ -1221,6 +1221,10 @@ async function detectPaymentRequiredHandler(details) {
     resourceType: details.resourceType,
     requestShape,
     detectedAt: Date.now(),
+    // Where the tab's navigations stood when this 402 came: a manual
+    // payment, or a cancel's Back, acts only while the tab is still on the
+    // page that asked (`navigatedAwaySince`, #1599).
+    navigationMark: navigationMark(details.webContentsId),
   });
   log.info(
     `[x402:detect] v${requirements.x402Version} payment required for ${sanitizeUrlForLog(details.url)}`

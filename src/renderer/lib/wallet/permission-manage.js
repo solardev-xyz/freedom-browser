@@ -460,9 +460,12 @@ async function renderActGrants(origin, isCurrent = () => swarmPermsKey === origi
     removeBtn.className = 'perms-tx-remove';
     removeBtn.textContent = 'Remove';
     removeBtn.addEventListener('click', async () => {
+      // The visit it was pressed on: its list redrawn only on that visit.
+      const current = swarmVisitOf(origin);
       await window.swarmPermissions.revokeAct(origin, grant.publicKey);
-      await renderActGrants(origin);
-      updateSwarmConnectionBanner(origin);
+      if (!current()) return;
+      await renderActGrants(origin, current);
+      if (current()) updateSwarmConnectionBanner(origin);
     });
 
     row.appendChild(info);
@@ -712,12 +715,24 @@ async function createSwarmAppScopedIdentity() {
     swarmPermsScreen?.classList.remove('hidden');
     if (state) {
       // The creation turned the site's feed auto-approve off itself
-      // (publisher-identity-create.js): the screen says so.
+      // (publisher-identity-create.js), and read it back: the screen says
+      // what is so, and shows the rule as read (#1599).
       swarmPermsIdentityState = state;
-      if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = false;
-      syncSwarmRuleToggles();
+      const off = state.feedAutoApproveOff !== false;
+      if (off) {
+        if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = false;
+        syncSwarmRuleToggles();
+      } else {
+        await refreshSwarmPermissionControls(origin);
+        if (!current()) return;
+      }
       updateSwarmConnectionBanner(origin);
-      renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. Feed auto-approve was turned off.`);
+      const label = identityLabel(getActivePublisherIdentity(state));
+      renderSwarmIdentitySection(
+        off
+          ? `${label} was created and selected. Feed auto-approve was turned off.`
+          : `${label} was created and selected. Feed auto-approve could not be turned off: turn it off above.`
+      );
     } else {
       await refreshSwarmIdentitySection('', current);
     }
@@ -1039,12 +1054,12 @@ async function saveX402Patch(perm, patch) {
     console.error('[x402] permission update failed:', err);
     if (!current()) return false;
     setX402PermsError(message);
-    await refreshX402PermissionViews();
+    await refreshX402PermissionViews(current);
     return false;
   }
   // The detail subscreen and the wallet-tab banner both need a refreshed
   // view; fire them concurrently rather than awaiting sequentially.
-  if (current()) await refreshX402PermissionViews();
+  if (current()) await refreshX402PermissionViews(current);
   return true;
 }
 
@@ -1055,9 +1070,11 @@ const x402VisitOf = (origin) => {
   return () => x402Visit === visit && x402PermsKey === origin;
 };
 
-async function refreshX402PermissionViews() {
+// `current`: the visit the refresh is for; its list is drawn only while
+// that visit is up, never for a reopened screen of the same site (#1599).
+async function refreshX402PermissionViews(current = null) {
   await Promise.all([
-    renderX402Permissions(),
+    renderX402Permissions(current),
     updateX402ConnectionBanner(x402PermsKey),
   ]);
 }

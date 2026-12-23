@@ -388,6 +388,9 @@ test('with "always" on, cancelling a payment page whose previous entry is a gate
       initialSelectionIndex: 0,
     }));
     replace('x402:get-all-permissions', () => ({ success: true, permissions: [] }));
+    // The 402 here is the test's, not a detection main holds: main's answer
+    // for a page still showing its own 402 is stood in for (#1599).
+    replace('x402:cancel', () => ({ success: true, current: true }));
   }, PAYER);
   const guestId = await window.evaluate(async (payer) => {
     const { walletState } = await import('./lib/wallet/wallet-state.js');

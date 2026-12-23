@@ -1072,6 +1072,26 @@ test('on a Swarm node Freedom does not run, Setup says where to buy storage, and
 // group; it says where a payment already sent shows, and leaves no request
 // behind.
 describe('the pay step, round 15', () => {
+  // Codex's fifth review of #1599: Copy confirms only its own press, on its
+  // own visit.
+  test('a Copy answering after Setup was closed and opened again confirms nothing on the new visit', async () => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    let copied;
+    window.electronAPI = { copyText: jest.fn(() => new Promise((resolve) => (copied = resolve))) };
+    ctx.elements['publish-pay-copy'].dispatch('click');
+    await flush();
+    expect(window.electronAPI.copyText).toHaveBeenCalled();
+    ctx.mod.closePublishSetup();
+    await ctx.mod.openPublishSetup();
+    await flush();
+    copied({ success: true });
+    await flush();
+    expect(ctx.elements['publish-pay-copy'].classList.contains('copied')).toBe(false);
+  });
+
   test('the ways to pay show as one group for a payable figure, with the node wallet\'s balance and where to check a payment already sent', async () => {
     const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
     const ctx = await load({ state });

@@ -139,6 +139,7 @@ const permissionElementIds = [
   'swarm-perms-signing-toggle',
   'swarm-perms-messaging-toggle',
   'swarm-perms-storage-toggle',
+  'swarm-perms-identity-note',
   'swarm-perms-disconnect',
   'sidebar-x402-permissions',
   'x402-perms-back',
@@ -838,6 +839,17 @@ describe('back from creating a publisher identity', () => {
     await ctx.creating;
     expect(ctx.identityView.classList.contains('hidden')).toBe(true);
     expect(ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden')).toBe(true);
+  });
+
+  // Codex's fifth review of #1599, §7: a creation whose feed rule could
+  // not be confirmed off says so, and the toggle shows the rule as read.
+  test('saved, the feed rule not confirmed off: the screen says so, and the toggle shows the rule as it is', async () => {
+    const ctx = await openSwarmWithCreate();
+    global.window.swarmPermissions.getPermission = jest.fn().mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { feeds: true } });
+    ctx.child().resolve({ activeIdentityId: 'b', identities: [{ id: 'b', mode: 'app-scoped', stored: true }], feedAutoApproveOff: false });
+    await ctx.creating;
+    expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(true);
+    expect(ctx.elements['swarm-perms-identity-note'].textContent).toMatch(/could not be turned off/);
   });
 
   // Codex's fourth review of #1599, §7: the account changed while the

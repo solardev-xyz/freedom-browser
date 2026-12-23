@@ -557,6 +557,44 @@ describe('x402:approve', () => {
     custodyVersion: userPageCustodyVersion(42),
   });
 
+  // Codex's fifth review of #1599: a page's own payment acts only while the
+  // tab is on the page that asked.
+  test('the tab committed another page while the panel asked: nothing signed or loaded, and the old detection goes', async () => {
+    seedDetection(42);
+    const loadURL = jest.fn().mockResolvedValue();
+    webContents.fromId.mockReturnValue(hostedTab({ loadURL }));
+    const payment = paymentAsShown(42);
+    const confirmation = await tokenFor(payment);
+    // The 402 page commits, then an ordinary page.
+    intercept.settlePendingPaymentsOnNavigation(42, 'https://api.example/article', 402);
+    intercept.settlePendingPaymentsOnNavigation(42, 'https://elsewhere.example/', 200);
+    const result = await ipcHandlers['x402:approve'](fromChrome, { webContentsId: 42, detectionId: payment.detectionId, selectedAcceptIndex: 0, confirmation });
+    expect(result).toMatchObject({ success: false, code: intercept.STALE_AUTO_PAY });
+    expect(corePayments()).toEqual([]);
+    expect(loadURL).not.toHaveBeenCalled();
+    expect(intercept.getDetectedPayment(42)).toBeNull();
+  });
+
+  test.each([
+    ['an ordinary page', (tab) => intercept.settlePendingPaymentsOnNavigation(tab, 'https://elsewhere.example/', 200)],
+    ['the same paywall again (a second 402)', (tab) => intercept.settlePendingPaymentsOnNavigation(tab, 'https://api.example/article', 402)],
+  ])('the tab committed %s while the device signed: nothing stashed or loaded, and the old detection goes', async (_label, navigate) => {
+    seedDetection(42);
+    const loadURL = jest.fn().mockResolvedValue();
+    webContents.fromId.mockReturnValue(hostedTab({ loadURL }));
+    // A's own 402 page has committed by Pay.
+    intercept.settlePendingPaymentsOnNavigation(42, 'https://api.example/article', 402);
+    const release = coreAnswersLater();
+    const paying = approveAsCard(42);
+    await new Promise((resolve) => setImmediate(resolve));
+    navigate(42);
+    release();
+    const result = await paying;
+    expect(result).toMatchObject({ success: false });
+    expect(loadURL).not.toHaveBeenCalled();
+    expect(intercept.getDetectedPayment(42)).toBeNull();
+  });
+
   test('has the core sign it with the card\'s token, stashes a V2 pending payment, and re-navigates the webview', async () => {
     seedDetection(42);
     const detectionId = intercept.getDetectedPayment(42).detectionId;
@@ -2058,7 +2096,7 @@ describe("x402 payment authority belongs to the window hosting the payment's tab
     expect(loadURL).not.toHaveBeenCalled();
 
     // The hosting window's own Cancel clears it and steps the tab away.
-    expect(await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42 })).toEqual({ success: true });
+    expect(await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42 })).toEqual({ success: true, current: true });
     expect(intercept.getDetectedPayment(42)).toBeNull();
     expect(loadURL).toHaveBeenCalledWith('about:blank');
   });
@@ -2262,6 +2300,7 @@ describe('x402:cancel', () => {
       webContentsId: 42,
       url: 'https://api.example/article',
       statusLine: 'HTTP/1.1 402 Payment Required',
+      resourceType: 'mainFrame',
       responseHeaders: {
         'PAYMENT-REQUIRED': [
           Buffer.from(JSON.stringify(v2Detected().requirements)).toString('base64'),
@@ -2278,12 +2317,41 @@ describe('x402:cancel', () => {
   });
 
   test('falls back to about:blank when no history is available', async () => {
+    detectOn(42, { id: 8301 });
     const loadURL = jest.fn().mockResolvedValue();
     webContents.fromId.mockReturnValue(hostedTab({ canGoBack: () => false, goBack: jest.fn(), loadURL }));
 
     await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42 });
 
     expect(loadURL).toHaveBeenCalledWith('about:blank');
+  });
+
+  // Codex's fifth review of #1599: navigating needs evidence that the tab is
+  // still on the page that asked.
+  test.each([
+    ['the page replaced its entry with an ordinary page', (tab) => intercept.settlePendingPaymentsOnNavigation(tab, 'https://elsewhere.example/', 200)],
+    ['a reload of the same URL answered 200', (tab) => {
+      intercept.settlePendingPaymentsOnNavigation(tab, 'https://api.example/article', 402);
+      intercept.settlePendingPaymentsOnNavigation(tab, 'https://api.example/article', 200);
+    }],
+    ['no detection on the tab at all', (tab) => intercept.clearDetectedPayment(tab)],
+  ])('%s: the detection is cleared, and nothing navigates, with history or without', async (_label, change) => {
+    for (const canGoBack of [true, false]) {
+      detectOn(42, { id: canGoBack ? 8302 : 8303 });
+      change(42);
+      const goBack = jest.fn();
+      const loadURL = jest.fn().mockResolvedValue();
+      webContents.fromId.mockReturnValue(hostedTab({ canGoBack: () => canGoBack, goBack, loadURL }));
+      const answer = await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42 });
+      expect(answer).toEqual({ success: true, current: false });
+      expect(goBack).not.toHaveBeenCalled();
+      expect(loadURL).not.toHaveBeenCalled();
+      expect(intercept.getDetectedPayment(42)).toBeNull();
+      // The renderer's own Back hears the same.
+      detectOn(42, { id: canGoBack ? 8304 : 8305 });
+      change(42);
+      expect(await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42, navigate: false })).toEqual({ success: true, current: false });
+    }
   });
 
   // #1599: a card names its detection; an older card's Reject leaves the
@@ -2293,6 +2361,7 @@ describe('x402:cancel', () => {
       webContentsId: 42,
       url: 'https://api.example/article',
       statusLine: 'HTTP/1.1 402 Payment Required',
+      resourceType: 'mainFrame',
       responseHeaders: {
         'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(v2Detected().requirements)).toString('base64')],
       },
@@ -2312,11 +2381,11 @@ describe('x402:cancel', () => {
     expect(own.success).toBe(true);
     expect(intercept.getDetectedPayment(42)).toBeNull();
     expect(goBack).toHaveBeenCalledTimes(1);
-    // With no detection left on the tab, the card's own Reject still goes
-    // back (the renderer checks the page is still the card's).
+    // With no detection left on the tab, nothing shows it is still the
+    // page that asked: cleared, and no Back.
     const none = await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42, detectionId: current.detectionId ?? null });
-    expect(none.success).toBe(true);
-    expect(goBack).toHaveBeenCalledTimes(2);
+    expect(none).toEqual({ success: true, current: false });
+    expect(goBack).toHaveBeenCalledTimes(1);
   });
 
   // The renderer runs the Back itself (through goBackInHistory, so the

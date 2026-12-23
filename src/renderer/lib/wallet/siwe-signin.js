@@ -23,7 +23,7 @@ import {
   endSignatureFlight,
   onSignatureFlightChange,
 } from './signature-flight.js';
-import { open as openSidebarPanel } from '../sidebar.js';
+import { open as openSidebarPanel, isVisible as isSidebarVisible } from '../sidebar.js';
 import {
   escapeHtml,
   truncateAddress,
@@ -213,7 +213,11 @@ function park() {
 // the screen the user opened (#1599).
 const parkedTabs = new Set();
 
+// Whether a deferred challenge must wait: the sidebar closed (a dismissal,
+// kept until the user opens it again), or another screen, or a screen still
+// loading, has it (#1599).
 function sidebarTaken() {
+  if (typeof isSidebarVisible === 'function' && !isSidebarVisible()) return true;
   if (sidebarClaimPending()) return true;
   const up = document.querySelector?.('#sidebar .sidebar-subscreen:not(.hidden)');
   return Boolean(up && up !== screen);
@@ -233,6 +237,8 @@ async function tryShow() {
   const queued = guestId === null ? null : waiting.get(guestId);
   if (!queued) return;
   if (isSignatureInFlight() || isDappPromptShowing() || (parkedTabs.has(guestId) && sidebarTaken())) {
+    // Deferred: it comes back only onto a free sidebar (#1599).
+    parkedTabs.add(guestId);
     scheduleRetry();
     return;
   }
@@ -251,9 +257,10 @@ async function tryShow() {
     // signature ending, a new challenge); otherwise it is tried again soon.
     const newest = !newestFor.has(guestId) || newestFor.get(guestId) === challenge.id;
     if (newest && !waiting.has(guestId)) waiting.set(guestId, challenge);
-    // Overtaken: parked until the sidebar is free again, checked as it is
-    // tried again (#1599).
-    if (overtaken) parkedTabs.add(guestId);
+    // Deferred, for whatever reason (a screen or dismissal since, another
+    // tab, a signature, another prompt): parked until the sidebar is free
+    // again, checked every time it is tried again (#1599).
+    parkedTabs.add(guestId);
     scheduleRetry();
     return;
   }

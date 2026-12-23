@@ -1866,6 +1866,23 @@ describe('send review: a payment that would wait behind a held one (D11)', () =>
     for (let i = 0; i < 3; i += 1) await flush();
     expect(shown(elements)).toBe(false);
   });
+
+  test('a held-payment read answering after another screen took the sidebar shows no warning on the hidden review', async () => {
+    const loaded = await loadSendScreen();
+    const { mod, state, elements } = loaded;
+    elements['send-held-warning'] = createElement('div', { classes: ['hidden'] });
+    elements['send-held-warning-text'] = createElement('span');
+    state.walletState.registeredChains[100].nativeSymbol = 'xDAI';
+    let answer;
+    window.wallet.intentsList = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 3; i += 1) await flush();
+    state.takeSidebar();
+    answer({ success: true, intents: [waiting()] });
+    for (let i = 0; i < 3; i += 1) await flush();
+    expect(shown(elements)).toBe(false);
+  });
 });
 
 describe('send review: the fee check at confirmation (design 0005, A)', () => {
@@ -3155,6 +3172,44 @@ describe('round 19: one account per Send, from open to result', () => {
     expect(shown(elements, 'send-review-view')).toBe(false);
     expect(window.wallet.parseAmount).not.toHaveBeenCalled();
     expect(window.wallet.safeSend).not.toHaveBeenCalled();
+  });
+
+  // Codex's fifth review of #1599, §8: a MAX amount belongs to the asset it
+  // was worked out for.
+  test("a link for the coin, only an ERC-20 funded at first: MAX refuses that stand-in; the coin arriving later brings no amount of it", async () => {
+    const xbzz = { key: 'gnosis-xbzz', symbol: 'xBZZ', decimals: 16, address: '0x' + 'db'.repeat(20), chainId: 100 };
+    const native = { key: '100:native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, state, elements, balanceListeners } = await loadSendScreen({ tokens: [xbzz] });
+    state.walletState.currentBalances = { [xbzz.key]: { formatted: '2', raw: '20000000000000000' } };
+    await mod.openLinkSend({ chainId: 100, recipient: ADDRESS });
+    expect(elements['send-asset-name'].textContent).toBe('xBZZ');
+    elements['send-max-btn'].dispatch('click');
+    await settle();
+    expect(elements['send-amount'].value).toBe('');
+    // The coin is read now; no asset was picked.
+    const balances = await import('./balance-display.js');
+    balances.getTokensWithBalance.mockReturnValue([native, xbzz]);
+    state.walletState.currentBalances = { [xbzz.key]: { formatted: '2', raw: '20000000000000000' }, [native.key]: BALANCE };
+    balanceListeners.forEach((fn) => fn());
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+    expect(elements['send-amount'].value).toBe('');
+  });
+
+  test("a MAX of one asset, then the selection changed without a pick: the amount goes with its asset", async () => {
+    const xbzz = { key: 'gnosis-xbzz', symbol: 'xBZZ', decimals: 16, address: '0x' + 'db'.repeat(20), chainId: 100 };
+    const native = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, state, elements } = await loadSendScreen({ tokens: [xbzz, native] });
+    state.walletState.currentBalances = { [xbzz.key]: { formatted: '2', raw: '20000000000000000' }, [native.key]: BALANCE };
+    await mod.openSend({ chainId: 100, recipient: ADDRESS });
+    expect(elements['send-asset-name'].textContent).toBe('xBZZ');
+    elements['send-max-btn'].dispatch('click');
+    await settle();
+    expect(elements['send-amount'].value).toBe('2');
+    // Another asset by hand: its own amount is entered again.
+    elements['send-asset-btn'].dispatch('click');
+    elements['send-asset-list'].children.at(-1).dispatch('click');
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+    expect(elements['send-amount'].value).toBe('');
   });
 
   test("no asset on a new form: no figure from the form or account before", async () => {

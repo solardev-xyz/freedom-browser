@@ -205,15 +205,24 @@ function setDetectFailure(message, code) {
 
 // --- Step 2: account selection ----------------------------------------
 
+// Each scheme change's reload, numbered: only the latest one's answer, on
+// its own visit, is the screen's (#1599).
+let schemeReloads = 0;
+
 async function reloadAccounts() {
   if (adding) return;
+  const visit = openVisit;
+  const request = ++schemeReloads;
   discoveredAccounts = [];
   selectedAccount = null;
   if (submitBtn) submitBtn.disabled = true;
   if (accountList) accountList.innerHTML = '<div class="connect-ledger-loading">Reading accounts…</div>';
   hideError();
 
-  const loaded = await loadAccountsPage(true, showError);
+  const loaded = await loadAccountsPage(true, showError, () => visit === openVisit && request === schemeReloads);
+  // An answer for a visit or scheme since replaced: neither a failure of the
+  // device nor anything of the screen's now.
+  if (loaded === null) return;
   if (!loaded) {
     // The device may have been unplugged mid-flow — fall back to detection.
     // Re-arm the waiting status so the step does not reopen on a stale error
@@ -233,9 +242,10 @@ async function reloadAccounts() {
  *   accounts step: error box)
  * @returns {Promise<boolean>} whether the page loaded
  */
-async function loadAccountsPage(replace, onFailure = showError) {
+async function loadAccountsPage(replace, onFailure = showError, isCurrent = null) {
   if (adding) return true;
   const visit = openVisit;
+  const current = isCurrent || (() => visit === openVisit);
   if (loadMoreBtn) loadMoreBtn.disabled = true;
   try {
     const result = await window.ledger.getAccounts({
@@ -247,7 +257,9 @@ async function loadAccountsPage(replace, onFailure = showError) {
     // is dropped: the list the user chose from stays as it was. So is one
     // asked for on an earlier visit (#1599).
     if (adding) return true;
-    if (visit !== openVisit) return false;
+    // Answered for a visit (or a scheme) since replaced: null, nothing
+    // written (#1599).
+    if (!current()) return null;
     if (!result.success) {
       onFailure(result.error || 'Failed to read accounts from the device', result.code);
       return false;
@@ -270,10 +282,11 @@ async function loadAccountsPage(replace, onFailure = showError) {
     return true;
   } catch (err) {
     console.error('[ConnectLedger] Account load failed:', err);
-    if (visit === openVisit) onFailure(err.message);
+    if (!current()) return null;
+    onFailure(err.message);
     return false;
   } finally {
-    if (loadMoreBtn && visit === openVisit) loadMoreBtn.disabled = adding;
+    if (loadMoreBtn && current()) loadMoreBtn.disabled = adding;
   }
 }
 
@@ -363,7 +376,9 @@ async function handleAddAccount() {
       throw new Error(result.error);
     }
 
-    accountAdded = true;
+    // A reread on close for this visit's add only: an earlier visit's is
+    // listed already (activateAddedWallet keeps its record, #1599).
+    if (visit === openVisit) accountAdded = true;
     // Its screen writes only on its own visit: a reopened screen is a new
     // one's (#1599). The account is kept, and selected only while wanted.
     if (visit === openVisit) {

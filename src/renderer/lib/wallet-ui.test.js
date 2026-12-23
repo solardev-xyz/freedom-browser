@@ -390,3 +390,31 @@ test("leaving the identity view while its data is read: that read writes nothing
   for (let i = 0; i < 6; i += 1) await Promise.resolve();
   expect(loadDerivedWallets).not.toHaveBeenCalled();
 });
+
+// Codex's fifth review of #1599, §4: an obsolete hold ending with the home
+// showing under a page's prompt, and a destination queued: the notice ends,
+// the destination stays queued, and it opens once, after the prompt.
+test("a hold ending with the home showing under a page's prompt: the queued destination waits, without spinning, and opens once after the prompt", async () => {
+  const { ui, state, prompt, init, mutate } = await loadWalletUi();
+  await init(identityStatus);
+  const openStampManager = (stubs['./wallet/stamp-manager.js'].openStampManager = jest.fn(() => true));
+  state.walletState.identityView.classList.remove('hidden');
+  prompt.classList.remove('hidden');
+  expect(ui.openPublishSetupFromPage('storage')).toBe(true);
+  // One hold whose turn has gone, one still counting: both end.
+  const stale = state.holdSidebar();
+  state.startNavigation();
+  const live = state.holdSidebar();
+  stale();
+  live();
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  expect(openStampManager).not.toHaveBeenCalled();
+  // The prompt answered: the home shows, and the destination goes, once.
+  prompt.classList.add('hidden');
+  state.walletState.identityView.classList.remove('hidden');
+  mutate();
+  for (let i = 0; i < 4; i += 1) await Promise.resolve();
+  expect(openStampManager).toHaveBeenCalledTimes(1);
+  mutate();
+  expect(openStampManager).toHaveBeenCalledTimes(1);
+});

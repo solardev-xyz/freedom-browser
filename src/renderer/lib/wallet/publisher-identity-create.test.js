@@ -73,7 +73,7 @@ test("A saved, cancelled, then B opened: A's creation answering late leaves B's 
   await save('B');
   created[1]();
   await flush();
-  expect(bAnswer).toEqual({ origin: 'https://b.example', label: 'B' });
+  expect(bAnswer).toEqual({ origin: 'https://b.example', label: 'B', feedAutoApproveOff: true });
   expect(elements['sidebar-publisher-identity-create'].classList.contains('hidden')).toBe(true);
 });
 
@@ -82,7 +82,7 @@ test('a Save answering on its own screen closes it and answers its request', asy
   const a = mod.showPublisherIdentityCreate('https://a.example');
   await save('A');
   created[0]();
-  await expect(a).resolves.toEqual({ origin: 'https://a.example', label: 'A' });
+  await expect(a).resolves.toEqual({ origin: 'https://a.example', label: 'A', feedAutoApproveOff: true });
   expect(elements['sidebar-publisher-identity-create'].classList.contains('hidden')).toBe(true);
 });
 
@@ -122,4 +122,20 @@ test("a Save cancelled while it ran, B's creation screen up by its end: A's feed
   await flush();
   expect(window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('https://a.example', 'feeds', false);
   expect(window.swarmPermissions.setAutoApprove).not.toHaveBeenCalledWith('https://b.example', expect.anything(), expect.anything());
+});
+
+// Codex's fifth review of #1599, §7: the creation says whether the site's
+// feed auto-approve is known to be off, as read back after the revoke.
+test.each([
+  ['the revoke failed, the rule still on', () => { throw new Error('main busy'); }, { autoApprove: { feeds: true } }, false],
+  ['the revoke went through', async () => true, { autoApprove: { feeds: false } }, true],
+])('%s: the answer says so', async (_label, revoke, readBack, off) => {
+  const { mod, created, save } = await load();
+  window.swarmPermissions.setAutoApprove = jest.fn(revoke);
+  window.swarmPermissions.getPermission = jest.fn(async () => readBack);
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  const a = mod.showPublisherIdentityCreate('https://a.example');
+  await save('A');
+  created[0]();
+  await expect(a).resolves.toMatchObject({ feedAutoApproveOff: off });
 });

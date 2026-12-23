@@ -341,7 +341,9 @@ async function handleCreate() {
       throw new Error(result.error);
     }
 
-    accountAdded = true;
+    // A reread on close for this visit's add only: an earlier visit's is
+    // listed already (activateAddedWallet keeps its record, #1599).
+    if (visit === openVisit) accountAdded = true;
     // Its screen writes only on its own visit: a reopened screen is a new
     // one's (#1599). The account is kept, and selected only while wanted.
     if (visit === openVisit) {

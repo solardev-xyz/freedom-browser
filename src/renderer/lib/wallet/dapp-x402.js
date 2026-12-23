@@ -373,13 +373,22 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   // card, a screen the user opened, a dismissal) overtakes it, checked
   // before any screen is hidden (#1599).
   const turn = startNavigation();
-  const details = await window.electronAPI.x402GetDetails({ webContentsId, detectionId });
+  // Reserved from the start of its read: an older screen giving the home
+  // back meanwhile, or a page's queued destination, doesn't take the
+  // sidebar in between. Released on every way out (#1599).
+  const reserve = holdPromptClaim();
+  let details;
+  try {
+    details = await window.electronAPI.x402GetDetails({ webContentsId, detectionId });
+  } finally {
+    reserve();
+  }
   if (!details?.success) {
     console.warn('[x402] approval-needed event for an unknown tab:', details?.error);
     return;
   }
   if (turn !== currentSidebarTurn()) {
-    settleDisplaced({ detectionId: details.detectionId ?? detectionId, resourceType });
+    settleDisplaced({ detectionId: details.detectionId ?? detectionId, resourceType: details.resourceType ?? resourceType });
     return;
   }
 
@@ -434,6 +443,7 @@ function displace(card) {
 
 async function showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details }) {
   resetGrantEditor();
+  resetRefreshButton();
 
   const card = {
     webContentsId,
@@ -771,11 +781,11 @@ async function refreshInsufficientBalances() {
   // re-entering would race two clearBalanceCache + getAllBalances calls.
   if (insufficientRefreshBtn.disabled) return;
   const label = insufficientRefreshBtn.querySelector('.x402-insufficient-refresh-label');
-  const originalLabel = label?.textContent ?? 'Refresh balances';
+  const originalLabel = label?.textContent ?? REFRESH_LABEL;
   insufficientRefreshBtn.disabled = true;
   if (label) label.textContent = 'Refreshing…';
+  const card = pending;
   try {
-    const card = pending;
     const result = await window.electronAPI.x402RefreshBalances({
       webContentsId: card.webContentsId,
     });
@@ -790,8 +800,12 @@ async function refreshInsufficientBalances() {
   } catch (err) {
     console.error('[x402] refresh-balances threw:', err);
   } finally {
-    if (insufficientRefreshBtn) insufficientRefreshBtn.disabled = false;
-    if (label) label.textContent = originalLabel;
+    // Freed only for the card it was pressed on: a newer card's button is
+    // its own (#1599).
+    if (pending === card) {
+      if (insufficientRefreshBtn) insufficientRefreshBtn.disabled = false;
+      if (label) label.textContent = originalLabel;
+    }
   }
 }
 
@@ -1010,12 +1024,26 @@ async function approve() {
   if (result?.code === 'X402_STALE_AUTO_PAY' && pending === request) {
     settleFlight(request);
     closeAndReset();
-    showApproval({ webContentsId: request.webContentsId, detectionId: null, url: null, resourceType: request.resourceType }).catch(
-      (err) => console.error('[x402] offering the tab\'s newer payment failed:', err)
-    );
+    offerSuccessor(request).catch((err) => console.error('[x402] offering the tab\'s newer payment failed:', err));
     return;
   }
   restoreCardWithError(request, result?.error);
+}
+
+/**
+ * The tab's own detection after a card's page was left: offered only if it
+ * is another, still actionable one, with its own id, and as its own kind
+ * (a page's 402, or a held subresource's) (#1599).
+ */
+async function offerSuccessor(request) {
+  const details = await window.electronAPI.x402GetDetails({ webContentsId: request.webContentsId, detectionId: null });
+  if (!details?.success || !details.detectionId || details.detectionId === request.detectionId) return;
+  await showApproval({
+    webContentsId: request.webContentsId,
+    detectionId: details.detectionId,
+    url: details.url ?? null,
+    resourceType: details.resourceType ?? null,
+  });
 }
 
 // The card's controls while a device confirmation is live: no way in and
@@ -1189,7 +1217,10 @@ async function reject({ restoreHome = true } = {}) {
       if (webview?.canGoBack?.()) {
         const page = webviewUrl(webview);
         const cancelled = await window.electronAPI.x402Cancel({ webContentsId: id, detectionId, navigate: false });
-        if (cancelled?.success && !cancelled.stale && webviewUrl(webview) === page && samePage(page, cardPage)) {
+        // Main's word that the tab is still on the card's page, the URL
+        // unchanged since too: a reload answering 200, or an entry the page
+        // replaced, is never stepped back from (#1599).
+        if (cancelled?.success && cancelled.current === true && webviewUrl(webview) === page && samePage(page, cardPage)) {
           goBackInHistory(webview);
         }
       } else {
@@ -1245,6 +1276,17 @@ function closeAndReset({ restoreHome = true } = {}) {
   hideError();
   hideUnlockError();
   if (passwordInput) passwordInput.value = '';
+  // The card's Refresh is its own: a newer card starts with it ready
+  // (#1599).
+  resetRefreshButton();
+}
+
+const REFRESH_LABEL = 'Refresh balances';
+function resetRefreshButton() {
+  if (!insufficientRefreshBtn) return;
+  insufficientRefreshBtn.disabled = false;
+  const label = insufficientRefreshBtn.querySelector?.('.x402-insufficient-refresh-label');
+  if (label) label.textContent = REFRESH_LABEL;
 }
 
 async function refreshAfterX402Payment() {
@@ -1287,12 +1329,20 @@ function hideUnlockError() {
  * visible tab's own key — the banner never paints a site that is not on
  * screen (#764).
  */
+// Each banner read, numbered: the banner's site, remaining summary and the
+// key its Manage and Disconnect act on are written together, only by the
+// latest read, and only while that site is still the page in front
+// (#1599).
+let bannerReads = 0;
+
 export async function updateX402ConnectionBanner(originKey = null) {
   if (!bannerEl) return;
 
   const activeKey = getPermissionKey(getActivePageUrl());
   if (originKey && originKey !== activeKey) return;
   const key = activeKey;
+  const read = ++bannerReads;
+  const current = () => read === bannerReads && getPermissionKey(getActivePageUrl()) === key;
 
   if (!key) {
     bannerEl.classList.add('hidden');
@@ -1303,6 +1353,8 @@ export async function updateX402ConnectionBanner(originKey = null) {
   try {
     const result = await window.electronAPI.x402GetAllPermissions();
     const forOrigin = (result?.permissions || []).filter((p) => p.origin === key);
+    const summary = forOrigin.length ? await formatRemainingSummary(forOrigin) : null;
+    if (!current()) return;
 
     if (forOrigin.length === 0) {
       bannerEl.classList.add('hidden');
@@ -1311,13 +1363,12 @@ export async function updateX402ConnectionBanner(originKey = null) {
     }
 
     if (bannerSiteEl) bannerSiteEl.textContent = key;
-    if (bannerRemainingEl) {
-      bannerRemainingEl.textContent = await formatRemainingSummary(forOrigin);
-    }
+    if (bannerRemainingEl) bannerRemainingEl.textContent = summary;
     currentBannerKey = key;
     bannerEl.classList.remove('hidden');
   } catch (err) {
     console.error('[x402] failed to refresh banner:', err);
+    if (!current()) return;
     bannerEl.classList.add('hidden');
     currentBannerKey = null;
   }

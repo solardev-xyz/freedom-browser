@@ -412,6 +412,10 @@ export function closePublishSetup() {
   clearTimeout(customTimer);
   customRequestId++;
   isOpen = false;
+  // The visit ends here: its opening read, or its Copy confirmation,
+  // writes nothing after (#1599).
+  setupVisit += 1;
+  resetPayCopy();
   requestOrigin = null;
   requestReason = null;
   // Nothing of a payment request, or of its unlock, stays behind on the
@@ -1169,16 +1173,37 @@ function isWalletHomeShown() {
   return !walletState.identityView?.classList.contains('hidden');
 }
 
+// Each Copy press, numbered: only the latest press, on its own visit,
+// confirms, and its timer clears only its own confirmation (#1599).
+let payCopyPress = 0;
+let payCopyTimer = null;
+
+function resetPayCopy() {
+  payCopyPress += 1;
+  clearTimeout(payCopyTimer);
+  payCopyTimer = null;
+  payCopyBtn?.classList.remove('copied');
+  const label = payCopyBtn?.querySelector?.('span');
+  if (label) label.textContent = 'Copy Address';
+}
+
 async function copyPaymentAddress() {
   // Only a figure that is still to pay (payableQuote).
   const address = payableQuote(setupState?.operation)?.walletAddress;
   if (!address) return;
+  resetPayCopy();
+  const press = payCopyPress;
+  const visit = setupVisit;
   try {
-    await window.electronAPI?.copyText?.(address);
+    const result = await window.electronAPI?.copyText?.(address);
+    if (result?.success === false) throw new Error(result.error || 'Copy failed');
+    if (press !== payCopyPress || visit !== setupVisit) return;
     const label = payCopyBtn?.querySelector('span');
     payCopyBtn?.classList.add('copied');
     if (label) label.textContent = 'Copied!';
-    setTimeout(() => {
+    payCopyTimer = setTimeout(() => {
+      if (press !== payCopyPress) return;
+      payCopyTimer = null;
       payCopyBtn?.classList.remove('copied');
       if (label) label.textContent = 'Copy Address';
     }, 2000);

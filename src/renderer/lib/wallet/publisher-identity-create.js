@@ -95,13 +95,15 @@ async function handleSave() {
     // here, whatever screen is up by now (cancelled, superseded, or another
     // site's), so it never depends on a parent getting its screen back
     // (#1599).
-    await turnOffFeedAutoApprove(request.origin);
+    const feedAutoApproveOff = await turnOffFeedAutoApprove(request.origin);
     // That request was answered already (cancelled, or superseded): the
     // identity is created all the same, and the newer screen stays.
     if (pending !== request) return;
     pending = null;
     closePublisherIdentityCreate();
-    request.resolve(state);
+    // The identity, and whether the site's feed auto-approve is known to be
+    // off now: its caller says only what is so (#1599).
+    request.resolve(state && typeof state === 'object' ? { ...state, feedAutoApproveOff } : state);
   } catch (err) {
     if (pending === request) showError(err.message || 'Failed to create publisher identity.');
   } finally {
@@ -111,11 +113,21 @@ async function handleSave() {
   }
 }
 
+// Turn the site's feed auto-approve off, then read it back: true only when
+// the rule is known to be off (#1599). A revoke that failed with the rule
+// still on, or a read that can't tell, is false.
 async function turnOffFeedAutoApprove(origin) {
   try {
     await window.swarmPermissions?.setAutoApprove?.(origin, 'feeds', false);
   } catch (err) {
     console.error('[PublisherIdentityCreate] Turning feed auto-approve off failed:', err);
+  }
+  try {
+    const permission = await window.swarmPermissions?.getPermission?.(origin);
+    return permission?.autoApprove?.feeds !== true;
+  } catch (err) {
+    console.error('[PublisherIdentityCreate] Reading the feed rule back failed:', err);
+    return false;
   }
 }
 

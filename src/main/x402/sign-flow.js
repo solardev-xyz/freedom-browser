@@ -492,7 +492,14 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // And whether the tab is still on the navigation that asked: one that
   // moved on while the device signed gets neither the header nor a reload
   // of the old page, and the charge goes back (withheld, by the caller).
-  if (navigatedAwaySince(webContentsId, detected, pageMark)) {
+  // A page's own payment read from the tab's record: another page's 402
+  // having taken that record meanwhile (at its headers, before its commit
+  // counts) is a page left too (#1599).
+  const replaced = !opts.detection && detected.resourceType === 'mainFrame' && getDetectedPayment(webContentsId) !== detected;
+  if (replaced || navigatedAwaySince(webContentsId, detected, pageMark)) {
+    // The old page's detection goes with it, while it is still the tab's:
+    // it is offered to nobody again (#1599).
+    if (!opts.detection && getDetectedPayment(webContentsId) === detected) clearDetectedPayment(webContentsId);
     throw Object.assign(new Error('Not paid: the tab left the page while the payment was signed'), { code: STALE_AUTO_PAY });
   }
 

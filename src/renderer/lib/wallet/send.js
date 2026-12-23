@@ -171,6 +171,10 @@ function endSendSession({ account = false, takeover = false } = {}) {
   sendConfirmLive = null;
   if (sendBackBtn) sendBackBtn.disabled = false;
   if (takeover) {
+    // Its review's own reads (held warning, fee check) write nothing on the
+    // hidden screen either (#1599).
+    heldWarningRequest += 1;
+    sendFeeCheck?.reset();
     retireSendScreen();
   } else if (account && sendScreen && !sendScreen.classList.contains('hidden')) {
     if (sendDraftShown()) closeSend();
@@ -417,6 +421,8 @@ function setupSendScreen() {
   if (sendAmountInput) {
     sendAmountInput.addEventListener('input', () => {
       touchSendField('amount');
+      // Typed: the user's figure now, not a MAX of the asset before.
+      sendMaxFor = null;
       clearSendError('amount');
       // A typed (or deleted) amount replaces the one a preparation on its
       // way has taken, and a MAX still being worked out: Review shows only
@@ -721,6 +727,7 @@ function resetSendState() {
   sendSafeScreen = false;
   sendOpenOptions = null;
   sendRequestedAsset = null;
+  sendMaxFor = null;
   sendTxState = {
     selectedToken: null,
     recipient: '',
@@ -1449,6 +1456,11 @@ function selectSendAsset(token) {
   // Another asset: a preparation or a MAX for the one before writes nothing.
   abandonSendPrep();
   abandonSendMax();
+  if (sendMaxFor !== null && sendMaxFor !== token.key && sendAmountInput) {
+    sendAmountInput.value = '';
+    sendTxState.amount = '';
+  }
+  sendMaxFor = null;
 
   sendTxState.selectedToken = token;
 
@@ -1495,6 +1507,12 @@ function formatBalanceDisplay(formatted) {
 
 async function handleSendMax() {
   if (!sendAmountInput || !sendTxState.selectedToken) return;
+  // The opener asked for another asset than the one selected in its place:
+  // no maximum of that one until the user picks it (#1599).
+  if (requestedAssetMissing()) {
+    showSendError('amount', requestedAssetMissingText());
+    return;
+  }
 
   const tokenKey = sendTxState.selectedToken.key;
   const balance = walletState.currentBalances[tokenKey];
@@ -1507,6 +1525,7 @@ async function handleSendMax() {
     if (sendTxState.selectedToken.address !== null) {
       abandonSendMax();
       sendAmountInput.value = balance.formatted;
+      sendMaxFor = tokenKey;
       clearSendError('amount');
       updateSendContinueButton();
       return;
@@ -1558,11 +1577,18 @@ async function handleSendMax() {
     }
     if (!current()) return;
     sendMaxRun = null;
+    sendMaxFor = tokenKey;
 
     clearSendError('amount');
     updateSendContinueButton();
   }
 }
+
+// The asset a MAX amount on the form was worked out for (null: the amount
+// isn't a MAX). Another asset selected, by the user or as balances arrive,
+// takes that amount with it: a maximum of one asset is never another's
+// (#1599).
+let sendMaxFor = null;
 
 export function formatWeiToDecimal(wei, decimals = 18) {
   if (wei === 0n) return '0';

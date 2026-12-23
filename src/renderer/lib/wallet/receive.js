@@ -62,6 +62,9 @@ function setupReceiveScreen() {
   }
 }
 
+const REMOVED_TEXT =
+  'This account was removed. Freedom is reading the active account again: open Receive once it shows.';
+
 export async function openReceive() {
   if (refuseSubscreenWhileInFlight('Receive screen')) return;
 
@@ -71,10 +74,27 @@ export async function openReceive() {
     return;
   }
 
+  // The account shown was removed (a deletion main answered) and main's
+  // account isn't read back yet: no address or QR of it is offered. The
+  // list and main's account are read again (#1599).
+  const listed = walletState.derivedWallets;
+  const removed = Array.isArray(listed) && listed.length > 0 && !listed.some((w) => w.index === walletState.activeWalletIndex);
+
   // Receive takes the sidebar: a Send still opening or preparing ends.
   if (!takeSidebar()) return;
   receiveScreen?.classList.remove('hidden');
   const visit = ++receiveVisit;
+  if (removed) {
+    shownAddress = null;
+    resetCopyButton();
+    if (receiveAddress) receiveAddress.textContent = REMOVED_TEXT;
+    if (receiveQrImage) {
+      receiveQrImage.removeAttribute('src');
+      receiveQrImage.alt = '';
+    }
+    window.dispatchEvent?.(new CustomEvent('wallet:records-changed'));
+    return;
+  }
   shownAddress = address;
   resetCopyButton();
 

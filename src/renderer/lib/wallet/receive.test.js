@@ -185,3 +185,24 @@ describe('Copy, and a change of account', () => {
     expect(state.walletState.identityView.classList.contains('hidden')).toBe(false);
   });
 });
+
+// Codex's fifth review of #1599, §5: a removed account, main's account not
+// read back yet: Receive offers no address or QR of it, and reads again.
+test("the account shown removed, main's not read back yet: no address, no QR, and the account is read again", async () => {
+  const { mod, state, elements, draws } = await loadReceive();
+  state.walletState.derivedWallets = [{ index: 0, address: '0x' + '0a'.repeat(20) }];
+  state.walletState.activeWalletIndex = 4; // the deleted account, still shown
+  global.CustomEvent = class { constructor(type) { this.type = type; } };
+  window.dispatchEvent = jest.fn();
+  try {
+    await mod.openReceive();
+    expect(elements['sidebar-receive'].classList.contains('hidden')).toBe(false);
+    expect(elements['receive-address'].textContent).toMatch(/This account was removed/);
+    expect(draws).toHaveLength(0);
+    expect(window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'wallet:records-changed' }));
+    elements['receive-copy-btn'].dispatch('click');
+    expect(window.electronAPI.copyText).not.toHaveBeenCalled();
+  } finally {
+    delete global.CustomEvent;
+  }
+});

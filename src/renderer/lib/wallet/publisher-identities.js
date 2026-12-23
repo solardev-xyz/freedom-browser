@@ -288,7 +288,12 @@ async function createAppScopedIdentityForDetail() {
       const entries = await reloadEntries();
       if (!current()) return;
       cachedEntries = entries;
-      renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. Feed auto-approve was turned off.`);
+      const label = identityLabel(getActivePublisherIdentity(state));
+      renderIdentityDetail(
+        state.feedAutoApproveOff !== false
+          ? `${label} was created and selected. Feed auto-approve was turned off.`
+          : `${label} was created and selected. Feed auto-approve could not be turned off: turn it off in this site's Swarm permissions.`
+      );
     } else {
       await refreshDetail();
     }
