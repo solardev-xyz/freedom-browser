@@ -387,10 +387,35 @@ describe('createBrowsingCreditService', () => {
     ctx.advance(5_000);
     answer({ ok: true, status: 200, data: { totalBalance: '10000000000000', availableBalance: '4000000000000' } });
     expect((await reading).chequebook.readAt).toBe(startedAt);
-    // A refresh that fails keeps the old balance, with its old time.
+    // A refresh that fails keeps the old balance, with its old time, marked
+    // stale so it decides nothing current (round 28).
     ctx.advance(BALANCE_MAX_AGE_MS);
     ctx.api.getChequebookBalance.mockResolvedValueOnce({ ok: false, status: 503 });
-    expect((await ctx.svc.getState()).chequebook.readAt).toBe(startedAt);
+    const kept = (await ctx.svc.getState()).chequebook;
+    expect(kept).toMatchObject({ readAt: startedAt, stale: true });
+  });
+
+  // Codex round 28: existence apart from the balance, never an old "none"
+  // taken as fresh.
+  test('a book that appears after a "none" is present even while its balance fails; a failed address read reuses nothing as fresh', async () => {
+    const ctx = makeService({ address: '0x' + '0'.repeat(40) });
+    expect(await ctx.svc.getState()).toMatchObject({ chequebook: null, chequebookState: 'absent' });
+    // The first purchase made the book; its balance read fails.
+    ctx.advance(BALANCE_MAX_AGE_MS);
+    ctx.api.getChequebookAddress.mockResolvedValue({ ok: true, data: { chequebookAddress: CHEQUEBOOK } });
+    ctx.api.getChequebookBalance.mockResolvedValueOnce({ ok: false, status: 503 });
+    expect(await ctx.svc.getState()).toMatchObject({ chequebookState: 'present', chequebook: { address: CHEQUEBOOK.toLowerCase(), unreadBalance: true } });
+    // An address read that fails after a "none": nothing new, the old answer
+    // kept with its old time, never re-read as fresh.
+    const none = makeService({ address: '0x' + '0'.repeat(40) });
+    const first = await none.svc.getState();
+    none.advance(BALANCE_MAX_AGE_MS);
+    none.api.getChequebookAddress.mockResolvedValue({ ok: false, status: 503 });
+    const again = await none.svc.getState();
+    expect(first).toMatchObject({ chequebook: null, chequebookState: 'absent' });
+    // Last known, never fresh: what the node has is unknown now.
+    expect(again).toMatchObject({ chequebook: null, chequebookState: 'unknown' });
+    expect(none.api.getChequebookBalance).not.toHaveBeenCalled();
   });
 
   test('throttles the chain reads behind the card', async () => {
@@ -409,9 +434,10 @@ describe('createBrowsingCreditService', () => {
     expect((await none.svc.getState()).chequebook).toBeNull();
     expect(none.api.getSettlements).not.toHaveBeenCalled();
 
+    // A book whose balance can't be read is there all the same (round 28).
     const failing = makeService();
     failing.api.getChequebookBalance.mockResolvedValue({ ok: false, status: 503 });
-    expect((await failing.svc.getState()).chequebook).toBeUndefined();
+    expect(await failing.svc.getState()).toMatchObject({ chequebookState: 'present', chequebook: { address: CHEQUEBOOK.toLowerCase(), unreadBalance: true } });
 
     const stopped = makeService({ status: 'stopped' });
     const state = await stopped.svc.getState();

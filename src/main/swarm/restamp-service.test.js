@@ -296,6 +296,7 @@ describe('startMove', () => {
       await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
         ok: false,
         error: 'That batch has no room left. Pick another one.',
+        batchesChanged: true,
       });
     }
     expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
@@ -306,12 +307,14 @@ describe('startMove', () => {
     await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
       ok: false,
       error: 'That batch is not usable. Pick another one.',
+      batchesChanged: true,
     });
     await expect(
       service.startMove({ references: [REF_A], batchId: '3'.repeat(64) })
     ).resolves.toEqual({
       ok: false,
       error: 'That batch is not usable. Pick another one.',
+      batchesChanged: true,
     });
   });
 

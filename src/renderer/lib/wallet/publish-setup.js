@@ -350,7 +350,7 @@ export async function openPublishSetup({
   } else if (startError && about && about.id != null) {
     // Tied at once to the result main named: one that already changed (a
     // rejection in the panel before this screen read main) drops it.
-    refusedOpen = { opId: about.id, ids: [], phase: about.phase ?? null, visit, tied: true };
+    refusedOpen = { opId: about.id, ids: [], phase: about.phase ?? null, visit, tied: true, named: true };
   }
   shownFinishedOpId = null;
   show(payWalletError, false);
@@ -495,11 +495,13 @@ function currentView(state) {
   const key = state?.readiness?.key;
   if (!state || key === 'checking') return 'node';
   if (!state.canBuy) return 'node';
-  // Storage that exists but is still reaching the network needs no purchase.
-  if ((key === 'ready' || key === 'storage-pending') && !showPlans) return 'ready';
-  // "Buy More Storage" from either. On a node without Ant's `propagating`
-  // flag, a batch still "reaching the network" can be one the peers never
-  // accept, so a new plan stays one click away.
+  // Storage that exists needs no purchase: ready storage, a batch still
+  // propagating, or one that exists but can't take uploads now (main's
+  // readiness action, decided once: Codex round 28). Its message and
+  // Manage Storage show, and Buy More Storage stays the explicit way to
+  // plans (`showPlans`).
+  const exists = key === 'ready' || key === 'storage-pending' || (key === 'needs-storage' && state.readiness.action === 'storage');
+  if (exists && !showPlans) return 'ready';
   if (key === 'ready' || key === 'storage-pending' || key === 'needs-storage') return 'plans';
   return 'node';
 }
@@ -521,6 +523,9 @@ function clearSpentRefusal(state, op) {
     refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
     return;
   }
+  // One tied to the result main named waits for main's state for this
+  // visit: a cached older result says nothing of it (Codex round 28).
+  if (refusedOpen.named && visitRead !== visit) return;
   const sameResult = (op?.id ?? null) === refusedOpen.opId && (op?.phase ?? null) === refusedOpen.phase && refusedOpen.visit === visit;
   if (sameResult && (refusedOpen.ids.length === 0 || refusedNow(state).length > 0)) return;
   refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
@@ -606,7 +611,9 @@ function render() {
     // Main's words, composed from the facts as read: the reason, and the
     // outcome's one sentence.
     const message = [op.error || 'The purchase failed.', describeTransactions(op)].filter(Boolean).join(' ');
-    const listed = describeOpenPayments(blockedBy);
+    // Each with its account: Check Deposit reads the account now, which
+    // can be another (Codex round 28).
+    const listed = describeOpenPayments(blockedBy, Date.now(), { account: true });
     show(failedUncertain, uncertain);
     show(failedText, !uncertain);
     if (failedUncertainText) failedUncertainText.textContent = listed ? `${message} ${listed}` : message;
@@ -637,8 +644,9 @@ function renderNode(state) {
   } else if (state.account?.storage === 'missing' && readiness.key !== 'ready') {
     message = 'This Swarm node cannot buy storage with xDAI. It needs a newer version of Ant.';
   } else if (state.account?.storage === 'no-chain') {
-    message =
-      'The Swarm node has no Gnosis Chain connection for transactions, so it cannot buy storage.';
+    // Ant's own 501: it can't provide this operation (no chain connection,
+    // no wallet key or no funding support: it doesn't say which).
+    message = "Your Swarm node reports it can't provide what buying storage needs, so Freedom can't buy storage through it.";
   }
   if (state.restart?.inProgress) message = 'Restarting the Swarm node…';
   else if (state.restart?.error) message = `${message} Restart failed: ${state.restart.error}`;
@@ -1115,7 +1123,7 @@ async function dismissOperation() {
 
 /** A start refused on open payments, in words: what main lists of them now. */
 function describeRefusedPayments(payments) {
-  return payments.length > 0 ? `Freedom didn't start it: another payment is waiting for confirmation. ${describeOpenPayments(payments)}` : '';
+  return payments.length > 0 ? `Freedom didn't start it: another payment is waiting for confirmation. ${describeOpenPayments(payments, Date.now(), { account: true })}` : '';
 }
 
 /** The payments a refused start named that main still lists as open. */

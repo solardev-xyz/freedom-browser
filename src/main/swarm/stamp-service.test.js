@@ -56,6 +56,7 @@ describe('stamp-service', () => {
         relay: null,
         fullness: 0.255,
         full: false,
+        publishable: true,
         takesNewStamps: true,
         stampedChunks: null,
       });
@@ -72,8 +73,17 @@ describe('stamp-service', () => {
       expect(normalizeBatch(batch, { batchID: 'abc123', usable: true, ...raw })).toMatchObject(expected);
     });
 
+    // Round 28: whether it can be published with, from the one predicate.
+    test('a full immutable batch can\'t be published with; a full mutable one can, and neither takes new stamps', () => {
+      const full = { utilization: 64, depth: 22, bucketDepth: 16 };
+      expect(normalizeBatch(makeBatch({ immutableFlag: true, usage: 1 }), { batchID: 'abc123', usable: true, immutableFlag: true, ...full })).toMatchObject({ full: true, publishable: false, takesNewStamps: false });
+      expect(normalizeBatch(makeBatch({ immutableFlag: false, usage: 1 }), { batchID: 'abc123', usable: true, immutableFlag: false, ...full })).toMatchObject({ full: true, publishable: true, takesNewStamps: false });
+    });
+
     test('without the node’s figures, a usage of 1 is full', () => {
       expect(normalizeBatch(makeBatch({ usage: 1 }))).toMatchObject({ full: true, takesNewStamps: false });
+      // A raw entry without its bucket figures says nothing of fullness.
+      expect(normalizeBatch(makeBatch({ usage: 1 }), { batchID: 'abc123', usable: true })).toMatchObject({ full: true, takesNewStamps: false });
     });
 
     test("sizes a batch by Swarm's table for its depth, not the batch's own older figure (#1257)", () => {
@@ -116,6 +126,7 @@ describe('stamp-service', () => {
         relay: null,
         fullness: 0,
         full: false,
+        publishable: true,
         takesNewStamps: true,
         stampedChunks: null,
       });

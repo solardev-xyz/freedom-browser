@@ -82,11 +82,22 @@ function isFullStamp(batch) {
  *     usable and not full, of either kind. A move's destination, on the
  *     Storage screen and in main's check before the move starts.
  */
-function canPublishWith(batch) {
-  return isUsableStamp(batch) && !isFullImmutableStamp(batch);
+function canPublishWith(batch, { usage } = {}) {
+  return isUsableStamp(batch) && !(batch?.immutableFlag === true && batchIsFull(batch, usage));
 }
-function takesNewStamps(batch) {
-  return isUsableStamp(batch) && !isFullStamp(batch);
+function takesNewStamps(batch, { usage } = {}) {
+  return isUsableStamp(batch) && !batchIsFull(batch, usage);
+}
+
+/**
+ * Whether a batch is full: by its own bucket figures when it has them
+ * (isFullStamp), else by the usage the core reports beside it (`usage`, 0
+ * to 1), when one is given.
+ */
+function batchIsFull(batch, usage = undefined) {
+  const { utilization, depth, bucketDepth } = batch ?? {};
+  if ([utilization, depth, bucketDepth].every(Number.isInteger)) return isFullStamp(batch);
+  return typeof usage === 'number' && usage >= 1;
 }
 
 /**
@@ -108,6 +119,7 @@ module.exports = {
   isPropagatingStamp,
   isFullImmutableStamp,
   isFullStamp,
+  batchIsFull,
   canPublishWith,
   takesNewStamps,
 };

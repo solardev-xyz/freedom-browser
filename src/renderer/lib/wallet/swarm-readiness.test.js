@@ -151,7 +151,7 @@ describe('swarm-readiness view helpers', () => {
     // A verified credit of a top-up to the target: that, and no claim that
     // uploads can pay again (round 25).
     expect(mod.describeDone({ request: { kind: 'deposit' }, result: { deposit: true } })).toBe(
-      "Freedom verified the top-up's credit to the chequebook deposit. Check Deposit shows the balance."
+      "Freedom verified the top-up's credit to the chequebook deposit. Check Deposit shows the balance of the account read now: match its chequebook with this result's."
     );
   });
 
@@ -187,6 +187,18 @@ describe('swarm-readiness view helpers', () => {
     expect(mod.describePublishCta(stateWith({ operation: { phase: 'done', request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), slow: true, seen: 'not-propagating' } }, readiness: { ok: false, key: 'needs-storage', action: 'storage' } }))).toMatchObject({ label: 'Manage Storage', hint: 'Storage shows your new batch as your node lists it', target: 'storage' });
     // Dismissed: readiness's own action, never a purchase over a batch that exists.
     expect(mod.describePublishCta(stateWith({ operation: null, readiness: { ok: false, key: 'needs-storage', action: 'storage' } }))).toMatchObject({ label: 'Manage Storage', target: 'storage' });
+  });
+
+  // Round 28: the publishing hint takes the credit's tier, as the card does.
+  test("the ready card's paying-peers hint follows the credit's tier, never the raw switch; a purchase being priced says so", () => {
+    const ready = stateWith({ readiness: { ok: true, key: 'ready' } });
+    const credit = (over) => ({ node: 'running', support: 'supported', swapEnable: true, paying: true, toggle: { inProgress: false }, chequebookState: 'present', chequebook: { address: '0x' + 'ab'.repeat(20) }, ...over });
+    expect(mod.describePublishCta(ready, credit({ swapEnable: false, paying: false }))).toMatchObject({ hint: 'Paying peers is off, so large uploads can stall' });
+    // Off beside a paying report: no tier, so no claim either way.
+    expect(mod.describePublishCta(ready, credit({ swapEnable: false, paying: true }))).toMatchObject({ hint: 'View and extend your storage' });
+    // A switch still changing says nothing yet.
+    expect(mod.describePublishCta(ready, credit({ swapEnable: false, paying: false, toggle: { inProgress: true } }))).toMatchObject({ hint: 'View and extend your storage' });
+    expect(mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'needs-storage', action: 'buy' }, operation: { phase: 'quoting', payable: false } }))).toMatchObject({ label: 'Publishing Setup', hint: 'Freedom is getting a price for the purchase' });
   });
 
   test("readiness's action picks the card's button: no batches is a purchase, a search that couldn't finish is a check first, a batch that exists is Storage", () => {

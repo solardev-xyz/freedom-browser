@@ -44,6 +44,9 @@ const antStorageApi = require('./ant-storage-api');
 const { NOTHING_SENT, MAY_HAVE_GONE_OUT } = require('./spend-wording');
 const { createPaymentBook, createMemoryPendingStore } = require('./payment-book');
 const { usableBytesForDepth } = require('./batch-sizes');
+// What a node's answer says of its chequebook, by the route it came from:
+// one normalizer for both routes (chequebook-state.js).
+const { chequebookStateOf } = require('./chequebook-state');
 const {
   parseWalletScan,
   isWalletScanFinished,
@@ -186,7 +189,7 @@ function isAntPreWriteRefusal(res, kind) {
 // is confirmed or handed back, for at most a day, unless the user says they
 // checked (payment-book.js).
 const SWAP_PENDING_MESSAGE =
-  'A swap of xDAI for xBZZ your node started is waiting for confirmation. Check Deposit lists it: a purchase or top-up that needs another swap waits until it is confirmed or handed back, for at most a day, unless you say you checked.';
+  'A swap of xDAI for xBZZ your node started is waiting for confirmation: a purchase or top-up that needs another swap waits until it is confirmed or handed back, for at most a day, unless you say you checked. Each one is listed with the wallet it is from; Check Deposit shows the payments of the account read now, so match the wallet there.';
 // Freedom spends only through the Swarm node it runs (#1571): on an
 // external node, or one it found running, nothing is bought, extended or
 // topped up, and nothing is sent toward it. Its transactions never pass
@@ -196,7 +199,7 @@ const MANAGED_OUTSIDE_MESSAGE = "Freedom doesn't run this Swarm node. Buy storag
 // as against none decided yet (it waits).
 const OUTSIDE_MODES = new Set(['external', 'reused', 'disabled']);
 const CONFIRMING_NOT_CANCELLED_MESSAGE =
-  'Your storage is bought and still reaching the Swarm network, so there is nothing to cancel. Freedom keeps following it.';
+  'Your node answered that it bought this storage, so there is nothing to cancel. Freedom is still checking it with your node.';
 const RETRY_STALE_MESSAGE = 'That result changed before Try Again reached Freedom. Check the screen again.';
 const PAID_ON_SCREEN_MESSAGE =
   'The purchase on screen may have sent a payment. Cancel it first; its result then says where to check.';
@@ -235,11 +238,11 @@ function pricingOnly(quote) {
 }
 const BLOCK_CLEARED_MESSAGE = 'None of the payments that stopped this holds it back any more.';
 // A note a shown result points to (payment-book.js `kept`).
-const KEPT_NOTE_MESSAGE = 'It stays listed while the result of its purchase is shown.';
+const KEPT_NOTE_MESSAGE = 'It stays listed while its purchase is among the recent results Freedom keeps.';
 const TOO_MANY_OPEN_MESSAGE =
   'More than 1024 payments from your node are waiting for confirmation. Wait until some are confirmed, or until they turn into notes after a day, before you pay again.';
 const OPEN_PAYMENTS_MESSAGE =
-  'A top-up your node started is waiting for confirmation. Check Deposit lists it: another top-up waits until it is confirmed or handed back, for at most a day, unless you say you checked.';
+  'A top-up your node started is waiting for confirmation: another top-up into the same chequebook waits until it is confirmed or handed back, for at most a day, unless you say you checked. Each one is listed with its chequebook; Check Deposit shows the payments of the account read now, so match the chequebook there.';
 // Why a purchase stopped, by key: a failure keeps its key and the facts
 // its reason is composed from, never a sentence, and its words are composed
 // each time they are read (composeReason). A reason is only what Freedom
@@ -513,10 +516,15 @@ const SENT_NOT_CONFIRMED = Object.freeze([
 // receipt arrived …"). One reading, for the words and for whether to try
 // again alike.
 function sentNotConfirmed(message) {
+  return tailsOf(message).some((tail) => SENT_NOT_CONFIRMED.some((re) => re.test(tail)));
+}
+
+// A report and every tail of it after a ': ' separator.
+function tailsOf(message) {
   const text = typeof message === 'string' ? message : '';
   const tails = [text];
   for (let at = text.indexOf(': '); at !== -1; at = text.indexOf(': ', at + 2)) tails.push(text.slice(at + 2));
-  return tails.some((tail) => SENT_NOT_CONFIRMED.some((re) => re.test(tail)));
+  return tails;
 }
 
 /** An answer in Ant's own JSON error shape (`{ code: <status>, message }`). */
@@ -571,8 +579,34 @@ function readNodeReport(message, kind) {
   const dropTest = beforePayment && Object.hasOwn(beforePayment, step) ? beforePayment[step] : null;
   const early = dropTest !== null;
   const minedFailed = MINED_FAILED.test(text);
-  const dropped = /^(?:rpc: )?http: /.test(cause);
+  // A dropped connection: at the cause's start, or a transaction's ("rpc:
+  // http: …") after any prefix of it ("extra: rpc: http: …", Codex round
+  // 28). A read's inside a longer cause ("…: eth_call: http: reset") isn't
+  // the step's own drop.
+  const dropped = /^(?:rpc: )?http: /.test(cause) || tailsOf(cause).some((tail) => /^rpc: http: /.test(tail));
   const unconfirmed = sentNotConfirmed(text);
+  // Definite only with evidence at the step that sent the transaction (a
+  // read whose error happens to say either proves nothing), or Freedom's
+  // own bridge refusing it, as its spend policy words it.
+  const sendingStep = !READ_STEP.test(step);
+  const refused = BRIDGE_REFUSAL.exec(text)?.[1]?.trim();
+  const refusal = refused !== undefined && BRIDGE_REFUSAL_REASONS.has(refused) ? refused : null;
+  // The cause in Freedom's words, as the node reports it.
+  const causeWords = BRIDGE_UNCERTAIN.test(text)
+    ? "your node couldn't confirm whether it sent the transaction"
+    : /ran out of gas/i.test(text) && minedFailed
+      ? 'your node reports the transaction ran out of gas'
+      : minedFailed
+        ? 'your node reports the transaction reverted'
+        : /insufficient funds for gas/i.test(text)
+          ? 'your node reports the RPC refused it: insufficient funds for gas'
+          : SEND_REFUSED.test(text)
+            ? 'your node reports the RPC refused the transaction'
+            : unconfirmed
+              ? "your node reports it sent the transaction, but it wasn't confirmed"
+              : dropped
+                ? 'your node reports its connection to Gnosis Chain dropped'
+                : 'your node reported an error';
   return {
     steps,
     step,
@@ -583,6 +617,11 @@ function readNodeReport(message, kind) {
     dropped,
     unconfirmed,
     uncertain: !minedFailed && (unconfirmed || (dropped && !early)),
+    sendingStep,
+    minedAtStep: sendingStep && MINED_FAILED.test(cause),
+    sendRefusedAtStep: sendingStep && SEND_REFUSED.test(cause || text),
+    refusal,
+    causeWords,
   };
 }
 
@@ -602,7 +641,7 @@ function classifyChainFailure(res, kind) {
   if (report.early) return report.droppedEarly && isAntAnswer(res) ? 'retry' : 'failed';
   if (!report.uncertain) return 'failed';
   if (SWAP_STEPS.includes(report.step)) return 'swap';
-  return report.dropped ? 'uncertain' : 'unmined';
+  return report.unconfirmed ? 'unmined' : 'uncertain';
 }
 
 /** A decimal xDAI figure as wei, or null. */
@@ -666,14 +705,6 @@ function isAddress(value) {
   return typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value);
 }
 
-// What a node's answer says of its chequebook, one reading for every
-// surface (Codex round 27): 'present' for a valid address, 'absent' only
-// for the zero address (the node said it has none), 'unknown' for anything
-// else (missing, malformed, unread).
-function chequebookStateOf(value) {
-  if (!isAddress(value)) return 'unknown';
-  return /^0x0{40}$/.test(value) ? 'absent' : 'present';
-}
 
 function normalizeBatchId(value) {
   if (typeof value !== 'string') return null;
@@ -735,6 +766,8 @@ function normalizeQuote(data, kind, { depositPlur: chosenDepositPlur = null } = 
   }
   // An amount to send is "not enough": "enough" beside one is no quote.
   if (data.sufficientFunds === true && toSendWei > 0n) return null;
+  // Nor "enough" from a wallet that holds less than the whole price.
+  if (data.sufficientFunds === true && walletWei !== null && BigInt(walletWei) < BigInt(xdaiRequiredWei)) return null;
   // A chosen-amount deposit (freedom-hq/ant#126, priced for that amount by
   // Ant v0.5.80+'s `?amount=` read) deposits the amount chosen; a target
   // top-up deposits the node's shortfall.
@@ -1235,7 +1268,7 @@ function createPublishSetupService({
           ? `${label}: your Swarm node reports it can't send transactions on Gnosis Chain.`
           : `${label} didn't complete: the Swarm node answered HTTP 501.`;
       case 502:
-        return chainFailureText(said, label);
+        return chainFailureText(said, label, res.report ?? readNodeReport(said));
       default:
         // A status alone says which request didn't complete, nothing of why
         // (a 409, a 5xx, a read's 504 too: which hop timed out it doesn't
@@ -1247,34 +1280,16 @@ function createPublishSetupService({
   }
 
   // A chain step's failure (a 502): the step, if Ant named one Freedom
-  // knows, and the cause in Freedom's words.
-  function chainFailureText(said, label) {
+  // knows, and the cause in Freedom's words, from the report as it was read
+  // once (readNodeReport), carried with the failure (Codex round 28).
+  function chainFailureText(said, label, report = readNodeReport(said)) {
     // Freedom's own bridge refusing, at whatever step: its reason, as its
     // spend policy words it.
-    const refused = BRIDGE_REFUSAL.exec(said)?.[1]?.trim();
-    if (refused !== undefined && BRIDGE_REFUSAL_REASONS.has(refused)) {
-      return `${label}: Freedom refused the transaction (${refused}).`;
-    }
-    const report = readNodeReport(said);
+    if (report.refusal !== null) return `${label}: Freedom refused the transaction (${report.refusal}).`;
     if (report.steps.length === 0) return `${label}: your Swarm node reported an error.`;
     // Said as the node reports it, scoped to its step: Freedom verified none
     // of it, and a step's report says nothing of the purchase's payments.
-    const cause = BRIDGE_UNCERTAIN.test(said)
-      ? "your node couldn't confirm whether it sent the transaction"
-      : /ran out of gas/i.test(said) && MINED_FAILED.test(said)
-        ? 'your node reports the transaction ran out of gas'
-        : MINED_FAILED.test(said)
-          ? 'your node reports the transaction reverted'
-          : /insufficient funds for gas/i.test(said)
-            ? 'your node reports the RPC refused it: insufficient funds for gas'
-            : SEND_REFUSED.test(said)
-              ? 'your node reports the RPC refused the transaction'
-              : report.unconfirmed
-                ? "your node reports it sent the transaction, but it wasn't confirmed"
-                : report.dropped
-                  ? 'your node reports its connection to Gnosis Chain dropped'
-                  : 'your node reported an error';
-    return `${label} stopped at the "${report.step}" step: ${cause}.`;
+    return `${label} stopped at the "${report.step}" step: ${report.causeWords}.`;
   }
 
   async function refreshOwnWallet() {
@@ -1422,16 +1437,30 @@ function createPublishSetupService({
   // back). Never filtered by the account read now.
   function transactionsOf(op) {
     const listed = [];
-    for (const [kind, maps] of [['deposit', opTransfers], ['swap', opSwaps]]) {
+    for (const [kind, maps, book] of [['deposit', opTransfers, deposits], ['swap', opSwaps, swaps]]) {
       for (const entry of maps.get(op?.id)?.values() ?? []) {
+        let state = entry.state === 'landed' || entry.state === 'reverted' ? entry.state : entry.state === 'released' ? 'not-sent' : 'waiting';
+        let sent = entry.sent === true;
+        // A give-back is this attempt's: another copy of the same
+        // transaction (another admission) may have been sent, or settled
+        // since, and the transaction is that (Codex round 28).
+        if (state === 'not-sent' && entry.hash) {
+          const copies = book.copiesOf(entry.hash);
+          const settled = copies.find((copy) => copy.state === 'landed' || copy.state === 'reverted');
+          if (settled) state = settled.state;
+          else if (copies.some((copy) => copy.sent === true)) {
+            state = 'waiting';
+            sent = true;
+          }
+        }
         listed.push({
           kind,
           amount: kind === 'deposit' ? entry.amountPlur : entry.amountWei,
           hash: entry.hash,
           wallet: entry.wallet,
           chequebook: kind === 'deposit' ? entry.chequebook : null,
-          sent: entry.sent === true,
-          state: entry.state === 'landed' || entry.state === 'reverted' ? entry.state : entry.state === 'released' ? 'not-sent' : 'waiting',
+          sent,
+          state,
         });
       }
     }
@@ -2350,8 +2379,8 @@ function createPublishSetupService({
       xdaiWei: data.walletXdaiWei,
       bzzPlur: data.walletBzzPlur,
       // What the node said of its chequebook (chequebookStateOf).
-      chequebookState: chequebookStateOf(data.chequebook),
-      chequebook: chequebookStateOf(data.chequebook) !== 'present'
+      chequebookState: chequebookStateOf(data.chequebook, 'deposit'),
+      chequebook: chequebookStateOf(data.chequebook, 'deposit') !== 'present'
         ? null
         : {
             address: data.chequebook.toLowerCase(),
@@ -2381,8 +2410,8 @@ function createPublishSetupService({
       walletAddress: isAddress(walletAddress) ? walletAddress.toLowerCase() : null,
       xdaiWei: wallet.ok ? wallet.data?.nativeTokenBalance : null,
       bzzPlur: wallet.ok ? wallet.data?.bzzBalance : null,
-      chequebookState: cbAddress.ok ? chequebookStateOf(address) : 'unknown',
-      chequebook: !cbAddress.ok || chequebookStateOf(address) !== 'present'
+      chequebookState: cbAddress.ok ? chequebookStateOf(address, 'address') : 'unknown',
+      chequebook: !cbAddress.ok || chequebookStateOf(address, 'address') !== 'present'
         ? null
         : {
             address: address.toLowerCase(),
@@ -2419,7 +2448,9 @@ function createPublishSetupService({
       // Its own reads took a while: a newer read may have answered since.
       if (accountSuperseded(seq)) return;
       account = { ...legacy, seq };
-    } else if (res.status === 501) {
+    } else if (res.status === 501 && isAntAnswer(res)) {
+      // Ant's own 501: it can't provide the deposit read's operation. Any
+      // other 501 is no more than a read that failed (Codex round 28).
       account = {
         at,
         storage: 'no-chain',
@@ -2576,6 +2607,8 @@ function createPublishSetupService({
       // stop seen included (Codex round 27). One that went is a stop, said
       // as such below.
       if (spawn !== null) nodeRun += 1;
+      // Nor is a readiness probe of the old process this one's (round 28).
+      probe = null;
       retireSettlements();
       if (operation && ['executing', 'confirming'].includes(operation.phase)) {
         operation.settled = true;
@@ -2740,7 +2773,9 @@ function createPublishSetupService({
   // What a listener is told again on any change: the outcome and its words,
   // the result, and what holds it back (a payment of the list confirmed, or
   // one that is now sent, is a change too).
-  const endSignature = (ended) => JSON.stringify([ended.phase, ended.outcome, ended.error, ended.result, ended.blocked, ended.open]);
+  // Its own transactions too: a receipt that only changes one of them is a
+  // change listeners hear (Codex round 28).
+  const endSignature = (ended) => JSON.stringify([ended.phase, ended.outcome, ended.error, ended.result, ended.blocked, ended.open, ended.transactions]);
 
   function tellEnded(ended) {
     told.set(ended.id, endSignature(ended));
@@ -3087,9 +3122,12 @@ function createPublishSetupService({
   }
 
   // The parts of a node's answer its words are composed from.
-  function answerFacts(res) {
+  // An answer as a failure keeps it: its facts, and the report as it was
+  // read once (`report`), so the words never read it again.
+  function answerFacts(res, report = null) {
     if (!res || typeof res !== 'object') return res ?? null;
     return {
+      ...(report ? { report } : {}),
       ok: res.ok === true,
       status: res.status,
       message: typeof res.message === 'string' ? res.message : null,
@@ -3641,17 +3679,17 @@ function createPublishSetupService({
     // The report read once: its step, cause and uncertainty (readNodeReport).
     const report = readNodeReport(message, current.kind);
     const failedAt = report.step;
-    const ownCause = report.cause;
     const { early } = report;
     // Definite only with evidence at the step that sent the transaction: its
     // receipt with status 0x0, or the RPC refusing the send. A read whose
     // error happens to say either proves nothing about a transfer.
-    const sendingStep = !READ_STEP.test(failedAt);
-    const minedFailed = sendingStep && MINED_FAILED.test(ownCause);
+    // All from the one reading of the report (readNodeReport).
+    const { sendingStep } = report;
+    const minedFailed = report.minedAtStep;
     // Freedom's own bridge refusing it is definite too: refused before any
     // broadcast, as its spend policy words it.
-    const bridgeRefused = BRIDGE_REFUSAL_REASONS.has(BRIDGE_REFUSAL.exec(message)?.[1]?.trim());
-    const definite = minedFailed || bridgeRefused || (sendingStep && SEND_REFUSED.test(ownCause || message));
+    const bridgeRefused = report.refusal !== null;
+    const definite = minedFailed || bridgeRefused || report.sendRefusedAtStep;
     const spentHere = spentOf(current) ?? null;
     // The bridge let the swap out: its receipt not read is no failure. (A
     // top-up's transfer let out was handled above.)
@@ -3662,7 +3700,10 @@ function createPublishSetupService({
     // A 409, or a server error (500, 503 and the like), that isn't Ant's
     // refusal (above), after the write went out: unknown, like a lost
     // answer. (501 is Ant's "can't fund storage": definite.)
-    if (chainFailure === 'failed' && (res.status === 409 || (res.status >= 500 && res.status !== 501 && res.status !== 502))) {
+    // A bare 501 or 502 (no answer of Ant's own, no report it gives) says
+    // as little: unknown too (Codex round 28).
+    const bare = !isAntAnswer(res) && report.steps.length === 0 && !report.minedFailed && !bridgeRefused;
+    if (chainFailure === 'failed' && (res.status === 409 || (res.status >= 500 && res.status !== 501 && res.status !== 502) || ((res.status === 501 || res.status === 502) && bare))) {
       chainFailure = 'unmined';
     }
     // A swap the bridge let out that Ant says reverted, on its own unverified
@@ -3712,7 +3753,7 @@ function createPublishSetupService({
       // The swap's record, from the bridge's admission, is listed on Check
       // Deposit until its verified receipt settles it.
       log.warn(`[PublishSetup] ${label}: the swap's outcome is unknown: ${res.message}`);
-      failOperation(current, { reason: 'node', res: answerFacts(res), label }, { uncertain: true });
+      failOperation(current, { reason: 'node', res: answerFacts(res, report), label }, { uncertain: true });
       return;
     }
 
@@ -3732,14 +3773,14 @@ function createPublishSetupService({
       // The node's answer as it reports it (a lost answer says nothing of
       // Gnosis Chain); a purchase's or an extension's says where its storage
       // shows again.
-      failOperation(current, { reason: 'node', res: answerFacts(res), label, restart: current.kind !== 'deposit' }, { uncertain: true });
+      failOperation(current, { reason: 'node', res: answerFacts(res, report), label, restart: current.kind !== 'deposit' }, { uncertain: true });
       return;
     }
 
     log.warn(`[PublishSetup] ${label} failed: ${res.status} ${res.message || ''}`);
     // A send the node reports it couldn't confirm (its own, or the bridge's
     // uncertain broadcast) may have gone out, at whatever step.
-    failOperation(current, { reason: 'node', res: answerFacts(res), label }, { uncertain: report.uncertain });
+    failOperation(current, { reason: 'node', res: answerFacts(res, report), label }, { uncertain: report.uncertain });
   }
 
   // Checked right before every write, after its last await (the payer's
@@ -3952,7 +3993,7 @@ function createPublishSetupService({
     if (current.kind === 'deposit') {
       // Only the node's own word that it has none ends a top-up; a missing
       // or malformed address is no price (chequebookStateOf).
-      const book = chequebookStateOf(res.data?.chequebook);
+      const book = chequebookStateOf(res.data?.chequebook, 'deposit');
       if (book === 'absent') {
         failOperation(current, 'no-chequebook');
         return;
@@ -4220,8 +4261,8 @@ function createPublishSetupService({
     if (operation.phase === 'executing') {
       return { ok: false, error: 'The purchase is already on its way and cannot be cancelled.' };
     }
-    // Bought, and still reaching the network: nothing to cancel, and its
-    // outcome is followed to the end.
+    // Bought on the node's answer, and still being checked: nothing to
+    // cancel, and its outcome is followed to the end.
     if (operation.phase === 'confirming') {
       return { ok: false, error: CONFIRMING_NOT_CANCELLED_MESSAGE };
     }

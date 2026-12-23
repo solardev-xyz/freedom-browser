@@ -26,6 +26,9 @@ function credit(overrides = {}) {
     },
     spend: { day: '0.0002', week: '0.0005', dayPlur: plur(200), weekPlur: plur(500), since: 1 },
     ...overrides,
+    // As the credit service gives it, from the one normalizer, unless a
+    // test says otherwise (round 28).
+    chequebookState: overrides.chequebookState ?? (overrides.chequebook === null ? 'absent' : overrides.chequebook === undefined && 'chequebook' in overrides ? 'unknown' : overrides.chequebook?.unknown ? 'unknown' : 'present'),
   };
 }
 
@@ -309,6 +312,27 @@ describe('describeBrowsingCredit', () => {
     // An address the node gave in no readable form: unknown, never none.
     const unread = mod.describeBrowsingCredit(credit({ chequebook: { unknown: true } }), setup());
     expect(unread).toMatchObject({ tier: null, status: "Freedom couldn't read the node's chequebook just now." });
+  });
+
+  // Codex round 28: existence from the one chequebook state, a fresh
+  // account read beside it winning a disagreement; a balance unread or old
+  // decides nothing.
+  test('a book the fresh account shows beside an old "none" is read, never "no chequebook yet"; an unread or old balance decides no tier', () => {
+    const fresh = { ...setup(), account: { ...setup().account, chequebookState: 'present', stale: false } };
+    const oldNone = mod.describeBrowsingCredit(credit({ chequebook: null }), fresh);
+    expect(oldNone.status).toBe("Freedom couldn't read the credit just now.");
+    expect(oldNone.status).not.toMatch(/no chequebook/);
+    // The account's own read failed: the credit's reading stands.
+    expect(mod.describeBrowsingCredit(credit({ chequebook: null }), { ...fresh, accountError: true }).status).toMatch(/^Your node reports no chequebook yet/);
+    // Zero, then present while its balance fails.
+    const unread = mod.describeBrowsingCredit(credit({ chequebook: { address: '0x' + 'ab'.repeat(20), unreadBalance: true, readAt: 1 } }), setup());
+    expect(unread.status).toBe("Freedom couldn't read the credit just now.");
+    expect(unread.level).toBe('none');
+    // A balance kept after a read failed is old: a zero there settles no tier.
+    const kept = withBalance(0);
+    kept.chequebook = { ...kept.chequebook, stale: true };
+    expect(mod.describeBrowsingCredit(kept, setup()).tier.value).toBe('paying');
+    expect(mod.describeBrowsingCredit(withBalance(0), setup()).tier.value).toBe('free');
   });
 
   // Codex round 27: one tier, its badge and its words from the same facts.

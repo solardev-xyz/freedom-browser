@@ -197,6 +197,26 @@ describe('views', () => {
     );
   });
 
+  // Round 28: main's readiness action decides, for a site's request too: a
+  // batch that exists but can't take uploads is Storage's, with Buy More
+  // Storage the explicit way to plans.
+  test("a batch that exists but can't take uploads opens on its message and Manage Storage, a site's request included; Buy More Storage still reaches the plans", async () => {
+    const exists = { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'storage', message: "None of your storage can be used to publish now. Storage shows each batch's state." }, plans: [] };
+    const { mod, elements, visible, openStampManager } = await load({ state: exists });
+    await mod.openPublishSetup({ origin: 'app.eth', reason: 'no-usable-stamps' });
+    expect(visible('publish-setup-plans')).toBe(false);
+    expect(visible('publish-setup-ready')).toBe(true);
+    expect(elements['publish-setup-ready-text'].textContent).toBe("None of your storage can be used to publish now. Storage shows each batch's state.");
+    elements['publish-setup-manage'].dispatch('click');
+    expect(openStampManager).toHaveBeenCalled();
+    await mod.openPublishSetup({ plans: true });
+    expect(visible('publish-setup-plans')).toBe(true);
+    // No batches at all: the plans.
+    const none = await load({ state: { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'buy' }, plans: [] } });
+    await none.mod.openPublishSetup();
+    expect(none.visible('publish-setup-plans')).toBe(true);
+  });
+
   test.each(['ready', 'storage-pending'])(
     'Buy More Storage from %s shows the plan list',
     async (key) => {
@@ -520,6 +540,31 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     const done = await load({ state: failedTopUp({ phase: 'done', outcome: 'done', error: null, result: { deposit: true, pending: true }, transactions: [{ ...tx, state: 'waiting' }, { kind: 'swap', amount: '432000000000000000', hash: null, wallet: tx.wallet, chequebook: null, sent: false, state: 'not-sent' }] }) });
     await done.mod.openPublishSetup();
     expect(done.elements['publish-done-text'].textContent).toBe("Your node answered the top-up of 0.1 xBZZ. Freedom hasn't verified its transfer yet. Its transactions: A top-up of 0.1 xBZZ from 0x2222…2222 to chequebook 0x3333…3333 (0x77777777…7777): sent, waiting for confirmation; A swap of 0.432 xDAI for xBZZ from 0x2222…2222: handed back, never sent.");
+  });
+
+  // Round 28: a plain refusal tied to the result main named waits for this
+  // visit's state: a cached older result says nothing of it.
+  test('a refusal tied to a named result survives a cached different result until main\'s state for this visit is in', async () => {
+    const pricing = { ...payState(), operation: { ...payState().operation, id: 31, phase: 'quoting', payable: false } };
+    const cachedOther = { ...payState(), operation: { ...payState().operation, id: 30, phase: 'failed', outcome: 'nothing-sent', error: 'Old result.' } };
+    const ctx = await load({ state: cachedOther });
+    ctx.emitState(cachedOther);
+    let answer;
+    window.publishSetup.getState.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const opening = ctx.mod.openPublishSetup({ error: 'Freedom is already buying storage. Wait for it to finish.', about: { id: 31, phase: 'quoting' } });
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    answer(pricing);
+    await opening;
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    expect(ctx.elements['publish-setup-error'].textContent).toBe('Freedom is already buying storage. Wait for it to finish.');
+  });
+
+  // Round 28: a blocking payment is listed with its account.
+  test('a blocked result lists each payment with its account', async () => {
+    const top = { ...STOPPING, wallet: '0x' + '22'.repeat(20), chequebook: '0x' + '33'.repeat(20) };
+    const ctx = await load({ state: failedTopUp({ blocked: true, open: [top], error: 'A top-up your node started is waiting for confirmation. Nothing was sent for this purchase.' }) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toMatch(/A top-up of 0\.1 xBZZ into chequebook 0x3333…3333 started at \d{2}:\d{2} \(0x77777777…7777\), waiting for confirmation\./);
   });
 
   // Round 27: a read that failed is no state of main's for this visit; a

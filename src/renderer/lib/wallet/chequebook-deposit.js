@@ -303,7 +303,7 @@ function render() {
   const walletHolds = amountMode && walletXdaiWei(account) > 0n;
   if (amountSpend) {
     amountSpend.textContent = walletHolds
-      ? `Your node pays for this from the ${account.xdai} xDAI in its wallet first, and asks you for xDAI only if that is not enough.`
+      ? `The price Freedom reads for this counts the ${account.xdai} xDAI and any xBZZ in your node's wallet; you're asked for xDAI only for what is missing.`
       : '';
     amountSpend.classList.toggle('hidden', !walletHolds);
   }

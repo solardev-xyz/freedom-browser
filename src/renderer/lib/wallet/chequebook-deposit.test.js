@@ -227,6 +227,16 @@ test("no top-up is offered until this opening's credit lookup answers", async ()
   expect(screen.topUpOffered()).toBe(true);
 });
 
+// Round 28: what the price counts, never a promise of which funds go first.
+test("with a chosen amount, the wallet line says the price counts what the node's wallet holds", async () => {
+  const screen = await load({ depositAmount: true });
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state());
+  await opening;
+  expect(screen.elements['chequebook-amount-spend'].textContent).toBe("The price Freedom reads for this counts the 0.5 xDAI and any xBZZ in your node's wallet; you're asked for xDAI only for what is missing.");
+  expect(screen.elements['chequebook-amount-spend'].textContent).not.toMatch(/first/);
+});
+
 test("reopening after amount support was known still waits for this opening's answer", async () => {
   let answerCredit;
   const screen = await load({ depositAmount: true });
@@ -410,7 +420,7 @@ test('a note its purchase\'s result keeps is marked, never offered a Dismiss tha
   screen.answers[0](state({ payments: payments({ notes: [kept] }) }));
   await opening;
   expect(screen.elements['chequebook-payment-notes'].textContent).toBe(
-    'Never confirmed: A top-up of 0.1 xBZZ started at Dec 19, 09:30 (0x77777777…7777) (kept while its purchase’s result is shown). It no longer holds back a top-up.'
+    'Never confirmed: A top-up of 0.1 xBZZ started at Dec 19, 09:30 (0x77777777…7777) (kept while its purchase is among the recent results). It no longer holds back a top-up.'
   );
   expect(screen.elements['chequebook-dismiss-notes'].classList.contains('hidden')).toBe(true);
   const other = { ...openTopUp({ id: 'deposit|run:1|#2', hash: '0x' + '8'.repeat(64), at: new Date(2026, 11, 19, 9, 40).getTime() }), kept: false };
