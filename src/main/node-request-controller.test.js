@@ -166,6 +166,27 @@ describe('NodeRequestController', () => {
     expect(fetch).toHaveBeenCalledTimes(5);
   });
 
+  test("returns Ant's price reads without where or how much to send: only swarm_storage, which checks the node's key first, says that (#1571)", async () => {
+    const body = JSON.stringify({ walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '447000000000000000', xdaiRequiredWei: '447000000000000000', planCostPlur: '1' });
+    const fetch = jest.fn(async () => new Response(body, { status: 200 }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    for (const path of ['/v0/storage/quote?depth=20&days=30', '/v0/settlement/deposit']) {
+      const result = await controller.request(requestInput({ method: 'GET', path }), {
+        classifyEffect: async () => classification(EFFECTS.READ),
+      });
+      const returned = JSON.parse(result.response.body);
+      expect(returned).not.toHaveProperty('walletAddress');
+      expect(returned).not.toHaveProperty('xdaiToSendWei');
+      expect(returned).toMatchObject({ planCostPlur: '1' });
+      // The stored operation, read again by id, carries the same.
+      const again = await controller.status({ operationId: result.operationId }, {});
+      expect(JSON.stringify(again)).not.toContain('7e7e7e');
+    }
+    // Other reads are as Ant answered.
+    const wallet = await controller.request(requestInput({ method: 'GET', path: '/wallet' }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    expect(JSON.parse(wallet.response.body)).toHaveProperty('walletAddress');
+  });
+
   test('rejects embedded Radicle raw requests before classification, approval, or dispatch', async () => {
     const fetch = jest.fn();
     const classifyEffect = jest.fn();

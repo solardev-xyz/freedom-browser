@@ -21,7 +21,7 @@ import { initDappConnect, updateConnectionBanner } from './wallet/dapp-connect.j
 import { initDappX402, updateX402ConnectionBanner } from './wallet/dapp-x402.js';
 import { initSiweSignin } from './wallet/siwe-signin.js';
 import { initRecentPayments, refreshRecentPayments } from './wallet/recent-payments.js';
-import { initSend, openSend, closeSend } from './wallet/send.js';
+import { initSend, openLinkSend, closeSend } from './wallet/send.js';
 import { initExportMnemonic, closeExportMnemonic } from './wallet/export-mnemonic.js';
 import {
   initAccountList,
@@ -45,6 +45,7 @@ import { initChequebookDeposit, closeChequebookDeposit } from './wallet/chequebo
 import { initRadicleConnection, updateRadicleConnectionBanner } from './wallet/radicle-connection.js';
 import { initSwarmConnect, updateSwarmConnectionBanner } from './wallet/swarm-connect.js';
 import { initVaultUnlock } from './wallet/vault-unlock.js';
+import { identityViewFor } from './wallet/identity-gate.js';
 import { initPermissionManage, showDappPermissions, showSwarmPermissions, showX402Permissions, closeDappPerms, closeSwarmPerms, closeX402Perms } from './wallet/permission-manage.js';
 import { initPublisherIdentities, closePublisherIdentities } from './wallet/publisher-identities.js';
 import { initPublisherIdentityCreate, closePublisherIdentityCreate } from './wallet/publisher-identity-create.js';
@@ -56,6 +57,12 @@ export { showDappPermissions, showSwarmPermissions, showX402Permissions };
 
 // DOM references owned by the coordinator
 let setupCta;
+// A locked vault whose addresses aren't stored yet: unlock it here.
+let unlockCta;
+let unlockPasswordEl;
+let unlockPasswordBtn;
+let unlockTouchIdBtn;
+let unlockErrorEl;
 let privateNotice;
 let swarmIdEl;
 let ipfsIdEl;
@@ -79,6 +86,16 @@ const IPFS_EPHEMERAL_TITLE =
 export function initWalletUi() {
   // Cache coordinator DOM references
   setupCta = document.getElementById('sidebar-setup-cta');
+  unlockCta = document.getElementById('sidebar-unlock-cta');
+  unlockPasswordEl = document.getElementById('sidebar-unlock-password');
+  unlockPasswordBtn = document.getElementById('sidebar-unlock-password-btn');
+  unlockTouchIdBtn = document.getElementById('sidebar-unlock-touchid-btn');
+  unlockErrorEl = document.getElementById('sidebar-unlock-error');
+  unlockPasswordBtn?.addEventListener('click', () => void unlockFromSidebar('password'));
+  unlockTouchIdBtn?.addEventListener('click', () => void unlockFromSidebar('touchid'));
+  unlockPasswordEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') void unlockFromSidebar('password');
+  });
   setupErrorEl = document.getElementById('sidebar-setup-error');
   setupBtnEl = document.getElementById('sidebar-setup-btn');
   privateNotice = document.getElementById('sidebar-private-notice');
@@ -240,14 +257,15 @@ export async function updateIdentityState() {
     // a setup that would fail on the same folder.
     showSetupError(status?.error);
 
-    if (!status.hasVault) {
-      showView('setup');
-      return;
-    }
-
-    if (status.addresses && status.addresses.userWallet) {
+    const view = identityViewFor(status);
+    if (view === 'identity') {
       showView('identity');
       await loadIdentityData();
+      return;
+    }
+    if (view === 'unlock') {
+      showView('unlock');
+      void offerSidebarTouchId();
       return;
     }
 
@@ -278,12 +296,53 @@ function showSetupError(message) {
 function showView(view) {
   walletState.viewMode = view;
   setupCta?.classList.toggle('hidden', view !== 'setup');
+  unlockCta?.classList.toggle('hidden', view !== 'unlock');
   privateNotice?.classList.toggle('hidden', view !== 'private');
   walletState.identityView?.classList.toggle('hidden', view !== 'identity');
 
   // Only the identity view has tabs to switch between.
   const tabBar = document.querySelector('.sidebar-tabs');
   tabBar?.classList.toggle('hidden', view !== 'identity');
+}
+
+async function offerSidebarTouchId() {
+  let quick;
+  try {
+    quick = Boolean((await window.quickUnlock?.canUseTouchId()) && (await window.quickUnlock?.isEnabled()));
+  } catch {
+    quick = false;
+  }
+  unlockTouchIdBtn?.classList.toggle('hidden', !quick);
+}
+
+// Unlocks the vault, by the way the user picks; the core then stores the
+// profile's addresses, and the sidebar reads the status again.
+async function unlockFromSidebar(method) {
+  unlockErrorEl?.classList.add('hidden');
+  const password = unlockPasswordEl?.value || '';
+  if (method === 'password' && !password) {
+    if (unlockErrorEl) unlockErrorEl.textContent = 'Enter your wallet password.';
+    unlockErrorEl?.classList.remove('hidden');
+    return;
+  }
+  if (unlockPasswordBtn) unlockPasswordBtn.disabled = true;
+  if (unlockTouchIdBtn) unlockTouchIdBtn.disabled = true;
+  let result;
+  try {
+    result = method === 'touchid' ? await window.quickUnlock.unlock() : await window.identity.unlock(password);
+  } catch (err) {
+    result = { success: false, error: err?.message };
+  }
+  if (unlockPasswordBtn) unlockPasswordBtn.disabled = false;
+  if (unlockTouchIdBtn) unlockTouchIdBtn.disabled = false;
+  if (!result?.success) {
+    if (method === 'touchid' && result?.error === 'Touch ID cancelled') return;
+    if (unlockErrorEl) unlockErrorEl.textContent = result?.error || "Couldn't unlock the wallet.";
+    unlockErrorEl?.classList.remove('hidden');
+    return;
+  }
+  if (unlockPasswordEl) unlockPasswordEl.value = '';
+  await updateIdentityState();
 }
 
 /**
@@ -529,7 +588,7 @@ export function openSendFlow({ recipient, chainId, amount } = {}) {
   if (walletState.viewMode !== 'identity') return SEND_FLOW_SETUP;
   openSidebarPanel();
   switchTab('wallet');
-  openSend({ recipient, chainId, amount });
+  openLinkSend({ recipient, chainId, amount });
   return SEND_FLOW_OK;
 }
 

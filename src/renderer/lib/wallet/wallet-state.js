@@ -47,6 +47,19 @@ export function registerScreenHider(fn) {
   screenHiders.push(fn);
 }
 
+// Send's session ender (send.js registers it): a screen that takes the
+// sidebar (Receive, Wallet Settings, a wallet switch) ends the Send session,
+// so nothing an earlier Send still awaits writes or opens (#1571).
+let sendSessionEnder = null;
+
+export function registerSendSessionEnder(fn) {
+  sendSessionEnder = fn;
+}
+
+export function endSendSession() {
+  sendSessionEnder?.();
+}
+
 /**
  * Hide every registered sub-screen so a caller can take over the sidebar.
  *

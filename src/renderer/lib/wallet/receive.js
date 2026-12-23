@@ -4,7 +4,7 @@
  * QR code display, copy address.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, endSendSession } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 
 // DOM references
@@ -44,6 +44,8 @@ function setupReceiveScreen() {
 
 export async function openReceive() {
   if (refuseSubscreenWhileInFlight('Receive screen')) return;
+  // Receive takes the sidebar: a Send still opening or preparing ends.
+  endSendSession();
 
   if (!walletState.fullAddresses.wallet) {
     console.error('[WalletUI] No wallet address available');

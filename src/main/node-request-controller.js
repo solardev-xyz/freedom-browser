@@ -44,6 +44,25 @@ const SERVICE_PROTOCOLS = Object.freeze({
 const WALLET_SPENDING_ROUTE =
   /^\/(?:(?:stamps|stake|chequebook|wallet|transactions)|v0\/(?:storage\/(?:buy|extend)|settlement))(?:\/|$)/i;
 
+// Ant's price reads name the node's wallet and how much xDAI to send it.
+// Freedom asks the user to pay only its own node key, checked first
+// (swarm_storage, #1571): the generic read returns the price without them.
+const PAYMENT_READ_ROUTE = /^\/v0\/(?:storage\/quote|settlement\/deposit)(?:\/|$)/i;
+const PAYMENT_FIELDS = Object.freeze(['walletAddress', 'xdaiToSendWei']);
+
+function withoutPaymentFields(service, request, body) {
+  if (service !== 'ant' || !PAYMENT_READ_ROUTE.test(String(request.path).split('?')[0])) return body;
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return body;
+  }
+  if (!parsed || typeof parsed !== 'object') return body;
+  for (const field of PAYMENT_FIELDS) delete parsed[field];
+  return JSON.stringify(parsed);
+}
+
 function isWalletSpendingWrite(service, request) {
   if (service !== 'ant' || ['GET', 'HEAD'].includes(request.method)) return false;
   return WALLET_SPENDING_ROUTE.test(String(request.path).split('?')[0]);
@@ -444,7 +463,7 @@ class NodeRequestController {
         const body =
           input.request.method === 'HEAD'
             ? ''
-            : await readBoundedResponse(response, this.maxResponseBytes);
+            : withoutPaymentFields(input.service, input.request, await readBoundedResponse(response, this.maxResponseBytes));
         const normalizedResponse = Object.freeze({
           status: response.status,
           statusText: response.statusText || '',

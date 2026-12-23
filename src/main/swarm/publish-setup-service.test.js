@@ -1231,8 +1231,8 @@ describe('the armed purchase', () => {
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
   });
 
-  test('a funds race sends it back to a new price with the node’s message, offering no payment until then', async () => {
-    const { service, api } = setup();
+  test('a funds race sends it back to a new price with a neutral word, never the node\'s "send N more" (a verified price says what to send)', async () => {
+    const { service, api, published } = setup();
     // Funded for the approved price and for the one right after it, which
     // buys; short once the race is lost.
     api.getStorageQuote
@@ -1247,8 +1247,10 @@ describe('the armed purchase', () => {
     await settle();
     expect(service.getState().operation).toMatchObject({
       phase: 'quoting',
-      notice: 'not enough xDAI: send 0.1200 more xDAI to your account, then try again',
+      notice: 'The node needs a new price before it can go on. Getting one…',
     });
+    // Nothing anywhere says to send the node's figure.
+    expect(JSON.stringify(published)).not.toContain('0.1200 more');
 
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
     expect(service.getState().operation).toMatchObject({
@@ -3371,6 +3373,66 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ended.at(-1)).toMatchObject({ id: first, phase: 'done' });
     expect(ctx.service.getState().operation).toMatchObject({ id: second, kind: 'buy', phase: 'approving' });
     expect(ctx.published.at(-1).operation).toMatchObject({ id: second });
+  });
+
+  test('round 17, B7: a verified landing while the panel is asked about xDAI to send withdraws that ask, and the landing\'s own price is asked about', async () => {
+    const hash = `0x${'7'.repeat(64)}`;
+    const policy = eventPolicy();
+    let answerReceipt;
+    const getSwapReceipt = jest.fn(() => new Promise((resolve) => (answerReceipt = resolve)));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, registryMode: 'bundled' });
+    const first = await lostTopUp(ctx, policy, hash);
+    ctx.service.dismiss(first);
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    let signal = null;
+    ctx.askSpend.mockImplementationOnce(({ signal: given }) => {
+      signal = given;
+      return new Promise(() => {});
+    });
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation.phase).toBe('approving');
+    void ctx.service.refresh({ withAccount: true });
+    await settle();
+    const asked = ctx.askSpend.mock.calls.length;
+    answerReceipt(VERIFIED(hash));
+    await settle();
+    expect(signal.aborted).toBe(true);
+    expect(ctx.askSpend).toHaveBeenCalledTimes(asked + 1);
+  });
+
+  test.each([
+    ['a changed figure', () => ok({ ...resizeQuote(), walletXdaiWei: '0', xdaiRequiredWei: '547000000000000000', xdaiToSendWei: '547000000000000000', swapInputWei: '532000000000000000', sufficientFunds: false }), 1],
+    ['a distinct wallet', () => ok({ ...resizeQuote(), walletXdaiWei: '0', walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '447000000000000000', sufficientFunds: false }), 0],
+  ])('round 17, B2: a landing during an extension\'s batch list read hands pricing to the landing\'s read; the first read, answering later, asks nothing (%s)', async (_label, second, asks) => {
+    const hash = `0x${'7'.repeat(64)}`;
+    const policy = eventPolicy();
+    let answerReceipt;
+    const getSwapReceipt = jest.fn(() => new Promise((resolve) => (answerReceipt = resolve)));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, registryMode: 'bundled' });
+    const first = await lostTopUp(ctx, policy, hash);
+    ctx.service.dismiss(first);
+    void ctx.service.refresh({ withAccount: true });
+    await settle();
+    const before = ctx.askSpend.mock.calls.length;
+    let answerList;
+    ctx.api.getStamps
+      .mockImplementationOnce(() => new Promise((resolve) => (answerList = resolve)))
+      .mockResolvedValue(ok({ stamps: [{ batchID: BATCH_A, usable: true, depth: 20 }] }));
+    ctx.askSpend.mockImplementation(() => new Promise(() => {}));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await settle();
+    // The landing, while the first read's batch list is out: its own read prices.
+    ctx.api.getStorageQuote.mockResolvedValue(second());
+    answerReceipt(VERIFIED(hash));
+    await settle();
+    // The first read's list answers now, and its price would be the vault's own short one.
+    ctx.api.getStorageQuote.mockResolvedValue(ok({ ...resizeQuote(), walletXdaiWei: '0', xdaiToSendWei: '447000000000000000', sufficientFunds: false }));
+    answerList(ok({ stamps: [{ batchID: BATCH_A, usable: true, depth: 20 }] }));
+    await settle();
+    const calls = ctx.askSpend.mock.calls.slice(before);
+    expect(calls.length).toBe(asks);
+    for (const [request] of calls) expect(request).toMatchObject({ wallet: WALLET, toSend: '547000000000000000' });
   });
 
   test('while a top-up is open, the watch reads the balance even in its startup cadence (round 21)', async () => {
@@ -5917,7 +5979,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.askSpend).not.toHaveBeenCalled();
     expect(ctx.published.every((pushed) => !pushed.operation?.quote?.walletAddress && !pushed.operation?.quote?.send)).toBe(true);
     const agent = await controllerSays(state);
-    expect(agent).toMatchObject({ state: 'in_progress', withheld: reason, notice: WITHHELD[reason] });
+    expect(agent).toMatchObject({ state: 'held', withheld: reason, notice: WITHHELD[reason] });
     expect(ctx.published.some((pushed) => pushed.operation?.payable === true || asksToPay(pushed))).toBe(false);
     expect(await agentSees(state)).toBeNull();
     // The vault's key put in: the node reports it, and the request is made.
@@ -6131,5 +6193,71 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     hold = null;
     await settle();
     expect(ctx.askSpend).toHaveBeenCalledTimes(2);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Codex round 17.
+  // ---------------------------------------------------------------------------
+  test('round 17, B8: on a higher price, the no-longer-covered figure is withdrawn in the last push before the wallet read, not after it', async () => {
+    let hold = null;
+    const ctx = setup({ readOwnNodeWallet: () => (hold ? hold.promise : Promise.resolve(WALLET)) });
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.published.at(-1).operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    hold = deferredAnswer();
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody({ xdaiRequiredWei: '547000000000000000', xdaiToSendWei: '547000000000000000', swapInputWei: '532000000000000000' })));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    // What Setup last heard: no figure to pay.
+    expect(ctx.published.at(-1).operation).toMatchObject({ phase: 'quoting', payable: false });
+    expect(noPaymentFields([ctx.published.at(-1)])).toBe(true);
+    hold.answer(WALLET);
+    hold = null;
+    await settle();
+  });
+
+  test('round 17, B6: a held wallet read across error -> running on the same spawn leaves another read due, which asks', async () => {
+    let hold = null;
+    const ctx = setup({ readOwnNodeWallet: () => (hold ? hold.promise : Promise.resolve(WALLET)) });
+    hold = deferredAnswer();
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    switchTo(ctx, 'bundled', 'error');
+    switchTo(ctx, 'bundled', 'running');
+    hold.answer(WALLET);
+    hold = null;
+    await settle();
+    expect(ctx.askSpend).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  test('round 17, B9: withheld is said only for a live shortfall: it goes when the purchase ends', async () => {
+    let answer = { address: null, locked: true };
+    const ctx = setup({ readOwnNodeWallet: async () => answer });
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ withheld: 'locked' });
+    // The wallet is funded meanwhile: no shortfall, and the purchase goes on.
+    answer = { address: WALLET, locked: false };
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    listBoughtBatchAsUsable(ctx.api);
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'done', withheld: null });
+    // Held, then failed (the node became one Freedom doesn't run): no hold said on the outcome.
+    answer = { address: null, locked: true };
+    ctx.service.dismiss(ctx.service.getState().operation.id);
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ withheld: 'locked' });
+    const id = ctx.service.getState().operation.id;
+    switchTo(ctx, 'external', 'running');
+    expect(ctx.service.outcomeOf(id) ?? ctx.service.getState().operation).toMatchObject({ phase: 'failed', withheld: null });
+    expect(ctx.published.at(-1).operation?.withheld ?? null).toBeNull();
   });
 });

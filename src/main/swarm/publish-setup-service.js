@@ -192,6 +192,8 @@ const MANAGED_OUTSIDE_MESSAGE = "Freedom doesn't run this Swarm node. Buy storag
 // as against none decided yet (it waits).
 const OUTSIDE_MODES = new Set(['external', 'reused', 'disabled']);
 const NODE_UNDECIDED_NOTICE = 'Waiting for your Swarm node to run before getting a price…';
+// After Ant's funds race: the next verified price says what is missing.
+const REPRICING_NOTICE = 'The node needs a new price before it can go on. Getting one…';
 const NODE_STOPPED_MESSAGE = 'Your Swarm node stopped before the purchase was sent, so nothing was sent. Try again once it runs.';
 // Why a payment isn't asked for (`withheld`): the node's wallet isn't (yet)
 // the vault's own Bee wallet, the vault is locked and keeps no public
@@ -1033,7 +1035,7 @@ function createPublishSetupService({
 
   // Why a short figure is not asked for now, or null (see WITHHELD_NOTICES).
   function withheldReason(op) {
-    if (op.withheld) return op.withheld;
+    if (op.withheld) return QUOTING_PHASES.has(op.phase) ? op.withheld : null;
     const quote = op.quote;
     if (op.phase !== 'awaiting-funds' || !quote || quote.sufficientFunds !== false || !ownNodeUp()) return null;
     if (walletIsOwn(quote.walletAddress)) return null;
@@ -1341,6 +1343,14 @@ function createPublishSetupService({
     const current = operation;
     if (!current || !TRACKING_PHASES.has(current.phase)) return;
     current.fundingEpoch += 1;
+    // An ask open in the panel that asks for xDAI names the old figure:
+    // withdrawn, and asked again on the price the landing's read gives. One
+    // asking for nothing to send stands (its approval prices again anyway).
+    const asksToSend = current.quote?.sufficientFunds === false && (toBigInt(current.quote?.xdaiToSendWei) ?? 0n) > 0n;
+    if (current.phase === APPROVING_PHASE && asksToSend) {
+      withdrawAsk(current);
+      current.phase = 'quoting';
+    }
     if (current.phase === 'awaiting-funds') current.phase = 'quoting';
     if (QUOTING_PHASES.has(current.phase)) {
       clearQuoteTimer();
@@ -1906,6 +1916,9 @@ function createPublishSetupService({
       // The vault's own Bee wallet, as last read: the only one Freedom asks
       // the user to pay, on Setup and the Nodes card (#1571).
       ownWallet,
+      // Why it isn't known, when it isn't: 'setting-up', 'locked' or
+      // 'unavailable'.
+      ownWalletReason: ownWallet ? null : ownWalletReason,
       canRestart: mode !== 'reused' && mode !== 'disabled' && operation?.phase !== 'executing',
       operation: operation ? publicOperation(operation) : null,
       restart: { ...restart },
@@ -2396,6 +2409,7 @@ function createPublishSetupService({
     clearQuoteTimer();
     stopConfirmPoll();
     current.phase = 'done';
+    current.withheld = null;
     current.result = result;
     current.notice = null;
     current.error = null;
@@ -2493,6 +2507,7 @@ function createPublishSetupService({
     clearQuoteTimer();
     stopConfirmPoll();
     current.phase = 'failed';
+    current.withheld = null;
     current.error = message;
     current.notice = null;
     current.uncertain = uncertain;
@@ -2640,8 +2655,8 @@ function createPublishSetupService({
   }
 
   /** The approval's view, wallet-approvals.js `confirmStorage`'s request. */
-  function spendRequest(op, record) {
-    const { kind, params, quote } = op;
+  function spendRequest(op, record, quote = op.quote) {
+    const { kind, params } = op;
     let toSend = null;
     if (quote && !quote.sufficientFunds && toBigInt(quote.xdaiToSendWei) > 0n) {
       toSend = toBigInt(quote.xdaiToSendWei).toString();
@@ -2701,7 +2716,7 @@ function createPublishSetupService({
     return res?.ok && typeof res?.data?.version === 'string' ? res.data.version : null;
   }
 
-  async function askApproval(current, record, next) {
+  async function askApproval(current, record, next, owner = null) {
     // Which node this is before anything is asked: one that holds the cap.
     const epoch = current.fundingEpoch;
     const gen = current.readGen;
@@ -2723,9 +2738,18 @@ function createPublishSetupService({
       return;
     }
     if (current.revoked) return;
+    // Another read took over meanwhile: its own price is asked about.
+    if (owner && (current.priceRead !== owner.read || current.quote !== owner.quote)) return;
     // Another run or URL answers since the price was read: the panel is
     // asked about the node there is, after its own price.
     if (!sameNode(current.pricedBy)) {
+      scheduleQuote(current);
+      return;
+    }
+    // A short price is asked about only for the vault's own key, as checked
+    // again at the handoff.
+    const askedQuote = owner?.quote ?? current.quote;
+    if (askedQuote && askedQuote.sufficientFunds === false && (toBigInt(askedQuote.xdaiToSendWei) ?? 0n) > 0n && !walletIsOwn(askedQuote.walletAddress)) {
       scheduleQuote(current);
       return;
     }
@@ -2740,7 +2764,8 @@ function createPublishSetupService({
       answer = await askSpend({
         sender: current.sender,
         signal: controller.signal,
-        ...spendRequest(current, record),
+        // The view and the record from the same price.
+        ...spendRequest(current, record, askedQuote),
       });
     } catch (err) {
       log.warn(
@@ -2789,7 +2814,7 @@ function createPublishSetupService({
    * doesn't, asks (askApproval, then `next`) and answers false; so does a
    * price main can't read, which is quoted again.
    */
-  async function approvedNow(current, next) {
+  async function approvedNow(current, next, owner = null) {
     const record = spendRecord(current);
     if (covers(current.approval, record)) return true;
     // A price not approved is nothing to pay: the figure on screen goes, and
@@ -2805,7 +2830,7 @@ function createPublishSetupService({
       scheduleQuote(current);
       return false;
     }
-    await askApproval(current, record, next);
+    await askApproval(current, record, next, owner);
     return false;
   }
 
@@ -3065,7 +3090,9 @@ function createPublishSetupService({
       // The next price says what is missing; the funded quote that led
       // here offers nothing to pay.
       current.phase = 'quoting';
-      current.notice = antStorageApi.describeAntError(res, label);
+      // Ant's own words say how much to send to its account, which only a
+      // verified price may say (#1571): a neutral word until then.
+      current.notice = isShortOfXdai(res) ? REPRICING_NOTICE : antStorageApi.describeAntError(res, label);
       emit();
       scheduleQuote(current);
       return;
@@ -3368,10 +3395,17 @@ function createPublishSetupService({
     // The node this price is of: the one it was asked of, from the start.
     const pricedBy = nodeNow();
     const gen = current.readGen;
+    // This read owns the operation's pricing from here through the panel's
+    // ask: a newer read (a landing's, an approval's) takes it over, and this
+    // one then writes nothing.
+    const read = {};
+    current.priceRead = read;
+    const owns = () => current.priceRead === read;
     if (!(await knowExtendedBatch(current, gen))) return;
+    if (!owns()) return;
     const readEpoch = current.fundingEpoch;
     const res = await fetchQuote(current);
-    if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
+    if (operation !== current || !QUOTING_PHASES.has(current.phase) || !owns()) return;
     // Freedom's node stopped running while it read (syncNode): its answer,
     // an error included, says nothing; the purchase waits for the node,
     // with a read due.
@@ -3457,6 +3491,12 @@ function createPublishSetupService({
     current.quote = quote;
     current.pricedBy = pricedBy;
     current.notice = null;
+    // A figure up for an older price that no longer covers this one goes at
+    // once, before the wallet read below, so nothing shows it meanwhile.
+    if (current.phase === 'awaiting-funds' && !covers(current.approval, spendRecord(current))) {
+      current.phase = 'quoting';
+      emit();
+    }
     // A short price asks the user to send xDAI to the node's wallet: only to
     // the vault's own Bee wallet, checked before the panel is asked about it
     // or anything shows where to pay. A node on another identity (a
@@ -3469,9 +3509,13 @@ function createPublishSetupService({
         if (!quoteTimer) scheduleQuote(current);
         return;
       }
-      // A top-up landed, another node answers, or another price came in
-      // while it read: this price is superseded (the landing's read prices).
-      if (readEpoch !== current.fundingEpoch || !sameNode(pricedBy) || current.quote !== quote) return;
+      // Another read took over (a landing's, say), or a top-up landed: that
+      // read prices. Another node run or URL answers now: a read is due.
+      if (!owns() || readEpoch !== current.fundingEpoch || current.quote !== quote) return;
+      if (!sameNode(pricedBy)) {
+        if (!quoteTimer) scheduleQuote(current);
+        return;
+      }
       if (!walletIsOwn(quote.walletAddress)) {
         current.withheld = ownWallet === null ? ownWalletReason : 'setting-up';
         current.phase = 'quoting';
@@ -3483,7 +3527,7 @@ function createPublishSetupService({
     }
     current.withheld = null;
     // Asked on the first price, and again on one above what was approved.
-    if (!(await approvedNow(current, () => quoteAgain(current)))) return;
+    if (!(await approvedNow(current, () => quoteAgain(current), { read, quote }))) return;
     if (quote.sufficientFunds) {
       await execute(current);
       return;

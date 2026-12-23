@@ -44,6 +44,11 @@ let errorNote;
 let payInstructions;
 let historyBtn;
 let unlockGroup;
+let unlockTouchIdBtn;
+// The unlock in the pay view belongs to one operation on one visit: Back,
+// Cancel or another operation ends it, and a late answer then does nothing.
+let unlockRun = 0;
+let unlockOpId = null;
 let unlockPassword;
 let unlockBtn;
 let unlockError;
@@ -152,7 +157,9 @@ export function initPublishSetup() {
   unlockPassword = document.getElementById('publish-pay-unlock-password');
   unlockBtn = document.getElementById('publish-pay-unlock-btn');
   unlockError = document.getElementById('publish-pay-unlock-error');
-  unlockBtn?.addEventListener('click', () => void unlockForPayment());
+  unlockTouchIdBtn = document.getElementById('publish-pay-unlock-touchid');
+  unlockBtn?.addEventListener('click', () => void unlockForPayment('password'));
+  unlockTouchIdBtn?.addEventListener('click', () => void unlockForPayment('touchid'));
   nodeView = document.getElementById('publish-setup-node');
   nodeText = document.getElementById('publish-setup-node-text');
   nodeActionBtn = document.getElementById('publish-setup-node-action');
@@ -226,7 +233,10 @@ export function initPublishSetup() {
   payWalletBtn?.addEventListener('click', () => payFromWallet());
   payCopyBtn?.addEventListener('click', () => copyPaymentAddress());
   fundLinkBtn?.addEventListener('click', () => openFundLink());
-  payCancelBtn?.addEventListener('click', () => cancelOperation());
+  payCancelBtn?.addEventListener('click', () => {
+    endPaymentUnlock();
+    void cancelOperation();
+  });
   // While the approvals panel asks, from any window: by the operation's id,
   // so a newer purchase armed meanwhile is never the one cancelled.
   executingCancelBtn?.addEventListener('click', () => cancelOperation(visibleOperation(setupState)?.id ?? null));
@@ -377,8 +387,10 @@ export function closePublishSetup() {
   isOpen = false;
   requestOrigin = null;
   requestReason = null;
-  // Nothing of a payment request stays behind on the hidden screen.
+  // Nothing of a payment request, or of its unlock, stays behind on the
+  // hidden screen.
   clearPaymentRequest();
+  endPaymentUnlock();
   screen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
 }
@@ -801,7 +813,17 @@ function renderPay(state, op) {
   // The ways to pay go together: only while there is a figure to pay.
   show(payInstructions, Boolean(quote));
   // Held back for a locked vault: unlock here, and it is asked for then.
-  show(unlockGroup, op?.withheld === 'locked');
+  if ((op?.id ?? null) !== unlockOpId) {
+    endPaymentUnlock();
+    unlockOpId = op?.id ?? null;
+  }
+  const askUnlock = op?.withheld === 'locked';
+  if (askUnlock && !unlockGroup?.classList.contains('hidden')) {
+    // Shown already: the choices stand.
+  } else if (askUnlock) {
+    void offerTouchId();
+  }
+  show(unlockGroup, askUnlock);
 
   show(payDeposit, Boolean(quote?.depositXbzz) && op.request.kind !== 'deposit');
   if (payDepositText && quote?.depositXbzz) {
@@ -842,29 +864,34 @@ function describeNodeBalance(state, quote) {
 
 /**
  * Unlock the wallet for a payment main held back because the vault was
- * locked and keeps no public address to check the node's against: Touch
- * ID where it is set up, else the password. Main reads the address again
- * then, and asks for the payment at once.
+ * locked and keeps no public address to check the node's against, by the
+ * way the user picks: Touch ID (where it is set up) or the password, as
+ * Send offers them. Main reads the address again then, and asks for the
+ * payment at once, if the same operation is still on screen.
  */
-async function unlockForPayment() {
+async function unlockForPayment(method) {
+  const run = unlockRun;
+  const opId = visibleOperation(setupState)?.id ?? null;
   show(unlockError, false);
   let result;
+  if (method === 'password' && !(unlockPassword?.value || '')) {
+    if (unlockError) unlockError.textContent = 'Enter your wallet password.';
+    show(unlockError, true);
+    return;
+  }
+  if (unlockBtn) unlockBtn.disabled = true;
+  if (unlockTouchIdBtn) unlockTouchIdBtn.disabled = true;
   try {
-    const quick = (await window.quickUnlock?.canUseTouchId()) && (await window.quickUnlock?.isEnabled());
-    if (quick) result = await window.quickUnlock.unlock();
-    else {
-      const password = unlockPassword?.value || '';
-      if (!password) {
-        if (unlockError) unlockError.textContent = 'Enter your wallet password.';
-        show(unlockError, true);
-        return;
-      }
-      result = await window.identity?.unlock(password);
-    }
+    result = method === 'touchid' ? await window.quickUnlock.unlock() : await window.identity?.unlock(unlockPassword.value);
   } catch (err) {
     result = { success: false, error: err?.message };
   }
+  // Back, Cancel or another operation since: nothing of this stays.
+  if (run !== unlockRun || !isOpen || (visibleOperation(setupState)?.id ?? null) !== opId) return;
+  if (unlockBtn) unlockBtn.disabled = false;
+  if (unlockTouchIdBtn) unlockTouchIdBtn.disabled = false;
   if (!result?.success) {
+    if (method === 'touchid' && result?.error === 'Touch ID cancelled') return;
     if (unlockError) unlockError.textContent = result?.error || "Couldn't unlock the wallet.";
     show(unlockError, true);
     return;
@@ -884,6 +911,28 @@ function describePayStatus(op) {
  * Take the payment request off the screen: the QR image, its description,
  * and any QR still being drawn (renderedQrUri no longer names it).
  */
+// Ends the pay view's unlock: its password and error go, and an unlock
+// still on its way does nothing when it answers.
+function endPaymentUnlock() {
+  unlockRun += 1;
+  if (unlockPassword) unlockPassword.value = '';
+  if (unlockBtn) unlockBtn.disabled = false;
+  if (unlockTouchIdBtn) unlockTouchIdBtn.disabled = false;
+  show(unlockError, false);
+}
+
+async function offerTouchId() {
+  const run = unlockRun;
+  let quick;
+  try {
+    quick = Boolean((await window.quickUnlock?.canUseTouchId()) && (await window.quickUnlock?.isEnabled()));
+  } catch {
+    quick = false;
+  }
+  if (run !== unlockRun) return;
+  show(unlockTouchIdBtn, quick);
+}
+
 function clearPaymentRequest() {
   renderedQrUri = null;
   if (payQr) {
@@ -988,6 +1037,9 @@ async function payFromWallet() {
     ownKey: true,
   });
   if (!result?.opened) {
+    // Another screen opened while Send was opening: that screen has the
+    // sidebar, and Setup stays closed.
+    if (result?.superseded) return;
     // A Safe with a transaction already waiting opens its signing board
     // instead; that board explains itself and keeps the sidebar.
     if (!isWalletHomeShown()) return;

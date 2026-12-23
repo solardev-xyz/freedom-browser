@@ -314,6 +314,19 @@ describe('swarm-readiness view helpers', () => {
     expect(withheld({ withheld: 'setting-up' })).toMatchObject({ label: 'Publishing Setup', hint: "Setting up this node's wallet" });
     expect(withheld({ withheld: 'locked' })).toMatchObject({ label: 'Publishing Setup', hint: 'Unlock your wallet to go on' });
     expect(JSON.stringify(withheld({ withheld: 'setting-up' }))).not.toContain('0.46');
+    // A key Freedom couldn't read is said so, not as setup under way.
+    expect(withheld({ withheld: 'unavailable' })).toMatchObject({ label: 'Publishing Setup', hint: "Freedom couldn't read your wallet's address" });
+  });
+
+  test('round 17, B9: with another wallet\'s balances on the card, the payable hint names no figure beside it', () => {
+    const A = '0x' + 'aa'.repeat(20);
+    const B = '0x' + 'bb'.repeat(20);
+    const quote = { walletAddress: A, send: { display: '0.46' }, sufficientFunds: false, xdaiToSendWei: '455000000000000000' };
+    const at = (walletAddress) => mod.describePublishCta(stateWith({ account: { walletAddress }, operation: { phase: 'awaiting-funds', payable: true, quote } }));
+    expect(at(B)).toMatchObject({ label: 'Waiting for Payment', hint: 'Open Setup to pay' });
+    expect(JSON.stringify(at(B))).not.toContain('0.46');
+    // The same wallet, whatever its case: the figure.
+    expect(at(A.toUpperCase().replace('0X', '0x'))).toMatchObject({ hint: 'Send 0.46 xDAI to your node' });
   });
 
   test('on a Swarm node Freedom does not run, the button only opens its storage to look at, whatever an operation says (#1571)', () => {

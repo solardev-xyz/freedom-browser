@@ -72,26 +72,28 @@ function summary(op, node = null) {
   if (op.phase === 'failed') {
     return { ...base, state: 'failed', error: op.error ?? null, uncertain: op.uncertain === true };
   }
+  // Held: Freedom isn't asking for a payment (the node's wallet isn't the
+  // profile's own yet, or the wallet must be unlocked): why, and nothing of
+  // where or how much to send (#1571).
+  const payable = op.phase === 'awaiting-funds' && op.payable === true && ownNodeUp(node);
+  if (op.withheld || (op.phase === 'awaiting-funds' && !payable)) {
+    return { ...base, state: 'held', withheld: op.withheld ?? null, notice: op.notice ?? null };
+  }
   if (op.phase === 'awaiting-funds') {
     // The approved quote's own payer and shortfall, not the sidebar's
     // separate balance read, which may be missing or another node's.
-    // Main's word that it is a figure to pay now (its own node, running, the
-    // vault's own key): else no wallet and no amount.
-    const quote = op.payable === true && ownNodeUp(node) ? op.quote : null;
-    const payable = quote && quote.sufficientFunds === false && /^[1-9]\d*$/.test(String(quote.xdaiToSendWei ?? ''));
+    const quote = op.quote;
+    const short = quote && quote.sufficientFunds === false && /^[1-9]\d*$/.test(String(quote.xdaiToSendWei ?? ''));
     return {
       ...base,
       state: 'awaiting_funds',
       walletAddress: quote?.walletAddress ?? null,
-      sendXdai: payable ? (quote.send?.display ?? null) : null,
-      sendWei: payable ? (quote.send?.wei ?? null) : null,
+      sendXdai: short ? (quote.send?.display ?? null) : null,
+      sendWei: short ? (quote.send?.wei ?? null) : null,
       notice: op.notice ?? null,
-      ...(op.withheld ? { withheld: op.withheld } : {}),
     };
   }
   if (op.phase === 'approving') return { ...base, state: 'awaiting_approval' };
-  // A payment held back: why, so the Agent can say it (an unlock, say).
-  if (op.withheld) return { ...base, state: 'in_progress', withheld: op.withheld, notice: op.notice ?? null };
   return { ...base, state: 'in_progress' };
 }
 
@@ -201,7 +203,8 @@ class SwarmStorageController {
             'Freedom no longer shows how this purchase ended. Check before buying again: GET /stamps for a new batch, GET /batches/{id} for a resize (its depth), GET /v0/settlement/deposit for a deposit.',
         };
       }
-      if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'awaiting-funds') {
+      // A hold says why at once, not after the wait.
+      if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'awaiting-funds' || op.withheld) {
         return summary(op, state.node);
       }
       if (Date.now() >= deadline) return summary(op, state.node);

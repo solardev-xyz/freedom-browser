@@ -370,13 +370,17 @@ async function getBeeWalletAddress() {
  * @returns {Promise<{ address: string|null, locked: boolean }>}
  */
 async function getPublicBeeWallet() {
-  if (await isVaultUnlocked()) {
+  // One snapshot of the vault: none, unlocked, or locked.
+  const status = await vaultBackend.status();
+  if (!status.exists && !(await hasVault())) return { address: null, locked: false };
+  if (status.unlocked) {
     const derived = await deriveAddresses();
     return { address: derived?.bee_wallet ?? null, locked: false };
   }
+  // A stored address that isn't one counts as none: an unlock is needed.
   const stored = getVaultMeta()?.addresses?.beeWallet;
-  if (typeof stored === 'string' && stored) return { address: stored, locked: false };
-  return { address: null, locked: await hasVault() };
+  if (typeof stored === 'string' && /^0x[0-9a-fA-F]{40}$/.test(stored)) return { address: stored, locked: false };
+  return { address: null, locked: true };
 }
 
 /**

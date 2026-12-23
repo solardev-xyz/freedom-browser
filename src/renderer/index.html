@@ -2599,6 +2599,28 @@
               </button>
             </div>
 
+            <!-- Unlock CTA (a locked vault whose addresses aren't stored yet) -->
+            <div id="sidebar-unlock-cta" class="sidebar-setup-cta hidden">
+              <h3 class="setup-cta-title">Unlock Your Identity</h3>
+              <p class="setup-cta-text">
+                This profile's addresses aren't stored yet. Unlock your wallet once, and Freedom keeps them.
+              </p>
+              <input
+                type="password"
+                class="send-input"
+                id="sidebar-unlock-password"
+                placeholder="Wallet password"
+                autocomplete="current-password"
+              />
+              <button type="button" class="setup-cta-btn" id="sidebar-unlock-password-btn">
+                Unlock with Password
+              </button>
+              <button type="button" class="setup-cta-btn hidden" id="sidebar-unlock-touchid-btn">
+                Unlock with Touch ID
+              </button>
+              <p class="setup-cta-text setup-cta-error hidden" id="sidebar-unlock-error" role="alert"></p>
+            </div>
+
             <!-- Tab panels (shown if vault exists with addresses) -->
             <div id="sidebar-identity" class="hidden">
               <!-- Wallet Tab Panel -->
@@ -4954,7 +4976,10 @@
                       autocomplete="current-password"
                     />
                     <button type="button" class="stamp-purchase-btn" id="publish-pay-unlock-btn">
-                      Unlock Wallet
+                      Unlock with Password
+                    </button>
+                    <button type="button" class="stamp-purchase-btn hidden" id="publish-pay-unlock-touchid">
+                      Unlock with Touch ID
                     </button>
                     <div class="stamp-purchase-error hidden" id="publish-pay-unlock-error"></div>
                   </div>

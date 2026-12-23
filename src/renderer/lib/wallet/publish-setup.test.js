@@ -1064,15 +1064,73 @@ describe('the pay step, round 16', () => {
     ctx.elements['publish-pay-unlock-btn'].dispatch('click');
     await flush();
     expect(window.identity.unlock).toHaveBeenCalledWith('secret');
+    expect(window.quickUnlock.unlock).not.toHaveBeenCalled();
     expect(window.publishSetup.watch).toHaveBeenLastCalledWith('publish-setup', true, { fresh: true });
-    // Touch ID set up: that instead.
-    window.quickUnlock.canUseTouchId.mockResolvedValue(true);
-    window.quickUnlock.isEnabled.mockResolvedValue(true);
-    window.quickUnlock.unlock.mockResolvedValue({ success: true });
-    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
-    await flush();
-    expect(window.quickUnlock.unlock).toHaveBeenCalledTimes(1);
+    // No Touch ID set up: no Touch ID choice.
+    expect(ctx.visible('publish-pay-unlock-touchid')).toBe(false);
     delete window.identity;
     delete window.quickUnlock;
+  });
+
+  test('round 17, B5: the pay view offers both unlocks as Send does, ends them on Back, Cancel or another operation, and a late answer re-adds no watch', async () => {
+    const lockedOp = (id) => ({ ...payState().operation, id, phase: 'quoting', payable: false, withheld: 'locked', notice: 'Unlock your wallet…', quote: { price: { display: '0.45' } } });
+    const locked = { ...payState(), operation: lockedOp('op-a') };
+    const ctx = await load({ state: locked });
+    let answer;
+    window.identity = { unlock: jest.fn(() => new Promise((resolve) => (answer = resolve))) };
+    window.quickUnlock = { canUseTouchId: jest.fn().mockResolvedValue(true), isEnabled: jest.fn().mockResolvedValue(true), unlock: jest.fn().mockResolvedValue({ success: true }) };
+    await ctx.mod.openPublishSetup();
+    await flush();
+    // Both choices; the password button uses the password, not Touch ID.
+    expect(ctx.visible('publish-pay-unlock-touchid')).toBe(true);
+    ctx.elements['publish-pay-unlock-touchid'].dispatch('click');
+    await flush();
+    expect(window.quickUnlock.unlock).toHaveBeenCalledTimes(1);
+    expect(window.identity.unlock).not.toHaveBeenCalled();
+    const watches = () => window.publishSetup.watch.mock.calls.filter((c) => c[2]?.fresh).length;
+    expect(watches()).toBe(1);
+    // A password unlock still on its way when the operation changes: it
+    // does nothing when it answers, and the typed password is gone.
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    ctx.emitState({ ...locked, operation: lockedOp('op-b') });
+    await flush();
+    expect(ctx.elements['publish-pay-unlock-password'].value).toBe('');
+    answer({ success: true });
+    await flush();
+    expect(watches()).toBe(1);
+    // Back while one waits: the same.
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    ctx.mod.closePublishSetup();
+    expect(ctx.elements['publish-pay-unlock-password'].value).toBe('');
+    answer({ success: false, error: 'Incorrect password' });
+    await flush();
+    expect(ctx.visible('publish-pay-unlock-error')).toBe(false);
+    expect(watches()).toBe(1);
+    // Cancel clears what was typed.
+    await ctx.mod.openPublishSetup();
+    await flush();
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-cancel'].dispatch('click');
+    expect(ctx.elements['publish-pay-unlock-password'].value).toBe('');
+    delete window.identity;
+    delete window.quickUnlock;
+  });
+});
+
+describe('round 17, A: a Send open another screen superseded', () => {
+  test('ends the pay action: Setup does not reopen over that screen, and says nothing', async () => {
+    const ctx = await load({ state: payState(), openSendResult: { opened: false, superseded: true, reason: 'Another screen opened meanwhile.' } });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    window.publishSetup.getState.mockClear();
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.openSend).toHaveBeenCalled();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+    expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
   });
 });

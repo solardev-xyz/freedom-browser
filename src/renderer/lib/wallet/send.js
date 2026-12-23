@@ -4,7 +4,7 @@
  * Full send flow: input, chain/asset selectors, review, confirm.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, registerSendSessionEnder } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -106,6 +106,34 @@ let sendEpoch = 0;
 let sendPrep = null;
 // The latest openSend: an older one whose awaits return later opens nothing.
 let sendOpening = 0;
+// The latest MAX estimate (handleSendMax): an older one, or one whose
+// asset, amount or screen changed meanwhile, writes nothing.
+let sendMaxRun = null;
+
+/**
+ * End the Send session: another screen takes the sidebar (Receive, Wallet
+ * Settings, a wallet switch, a hider), so whatever an earlier Send still
+ * awaits (an opening's Safe state, a Continue, MAX, an unlock, a fee or a
+ * board) writes nothing and opens nothing (#1571).
+ */
+function endSendSession() {
+  sendEpoch += 1;
+  sendOpening += 1;
+  sendPrep = null;
+  sendMaxRun = null;
+}
+registerSendSessionEnder(endSendSession);
+
+// An edit to what Continue prepares (the recipient, the asset): the
+// preparation on its way writes nothing, and Continue is ready again.
+function abandonSendPrep() {
+  if (!sendPrep) return;
+  sendPrep = null;
+  if (sendContinueBtn) {
+    sendContinueBtn.disabled = false;
+    sendContinueBtn.textContent = 'Continue';
+  }
+}
 
 // Local state
 let sendTxState = {
@@ -208,8 +236,8 @@ export function initSend() {
     if (sendFlight) return;
     sendScreen?.classList.add('hidden');
     // Another screen has the sidebar: a flow still awaiting (a Safe send's
-    // approval) is no longer this screen's.
-    sendEpoch += 1;
+    // approval, an opening, MAX) is no longer this screen's.
+    endSendSession();
     // Another screen took the sidebar: this Send is over for whoever opened
     // it. Tell them so now, as handed off, rather than leaving the callback
     // armed for some later closeSend() to fire into a screen the user has
@@ -253,13 +281,19 @@ function setupSendScreen() {
   if (sendRecipientInput) {
     sendRecipientInput.addEventListener('input', () => {
       clearSendError('recipient');
-      // Edits invalidate any previously-resolved ENS address.
+      // Edits invalidate any previously-resolved ENS address, and any
+      // preparation (a name lookup, gas) still on its way.
       sendTxState.recipientResolution = null;
+      abandonSendPrep();
     });
   }
 
   if (sendAmountInput) {
-    sendAmountInput.addEventListener('input', () => clearSendError('amount'));
+    sendAmountInput.addEventListener('input', () => {
+      clearSendError('amount');
+      // A typed amount replaces a MAX still being worked out.
+      sendMaxRun = null;
+    });
   }
 
   if (sendMaxBtn) {
@@ -373,7 +407,7 @@ export async function openSend(options = {}) {
   const safe = activeSafeWallet();
   if (safe) {
     const pending = await window.wallet.safeState(safe.index);
-    if (superseded()) return { opened: false, reason: 'Another screen opened meanwhile.' };
+    if (superseded()) return { opened: false, superseded: true, reason: 'Another screen opened meanwhile.' };
     if (pending.success && pending.state) {
       openSafeSigningBoard(safe.index);
       return {
@@ -402,8 +436,13 @@ export async function openSend(options = {}) {
     options.ownKey === true && typeof options.recipient === 'string' && Number.isInteger(options.chainId)
       ? { recipient: options.recipient.toLowerCase(), chainId: options.chainId }
       : null;
-  // A new screen: Back is its own, whatever an earlier flow left.
+  // A new screen: Back and MAX are its own, whatever an earlier flow left.
   if (sendBackBtn) sendBackBtn.disabled = false;
+  sendMaxRun = null;
+  if (sendMaxBtn) {
+    sendMaxBtn.textContent = 'MAX';
+    sendMaxBtn.disabled = false;
+  }
 
   walletState.identityView?.classList.add('hidden');
   sendScreen?.classList.remove('hidden');
@@ -802,6 +841,17 @@ function populateSendChainSelector() {
   if (sendAssetName) sendAssetName.textContent = 'No assets';
 }
 
+/**
+ * An `ethereum:` link's send. Its amount is in the chain's own coin, so it
+ * names that coin by key and goes on no other asset (a token chosen first,
+ * say); on a chain whose coin isn't on this account, none is filled in
+ * (#1571). A Safe keeps its own chain, and the coin is the one there.
+ */
+export function openLinkSend({ recipient, chainId, amount } = {}) {
+  const chain = Number.isInteger(chainId) && !activeSafeWallet() ? chainId : null;
+  return openSend({ recipient, chainId, amount, ...(chain !== null ? { tokenKey: `${chain}:native` } : amount ? { nativeAmount: true } : {}) });
+}
+
 function applySendOpenOptions(options = {}) {
   // A programmatic opener (an `ethereum:` tip link, an x402 top-up) may not
   // know the account is a Safe; its chain hint never outranks the Safe's own.
@@ -811,6 +861,8 @@ function applySendOpenOptions(options = {}) {
     populateSendChainSelector();
   }
 
+  // A link's amount on the chain chosen here: that chain's own coin.
+  if (options.nativeAmount && sendTxState.chainId) options = { ...options, tokenKey: `${sendTxState.chainId}:native` };
   const assetNamed = Boolean(options.tokenKey || options.tokenSymbol);
   const preferredToken = assetNamed ? resolvePreferredSendToken(options) : null;
   if (preferredToken) {
@@ -1004,6 +1056,9 @@ function renderSendAssetList() {
 
 function selectSendAsset(token) {
   closeSendAssetDropdown();
+  // Another asset: a preparation or a MAX for the one before writes nothing.
+  abandonSendPrep();
+  sendMaxRun = null;
 
   sendTxState.selectedToken = token;
 
@@ -1050,6 +1105,13 @@ async function handleSendMax() {
   const balance = walletState.currentBalances[tokenKey];
 
   if (balance && balance.formatted) {
+    // This MAX, for this screen and asset: superseded by another MAX, a
+    // typed amount, another asset or another screen, it writes nothing.
+    const run = {};
+    sendMaxRun = run;
+    const epoch = sendEpoch;
+    const token = sendTxState.selectedToken;
+    const current = () => sendMaxRun === run && epoch === sendEpoch && sendTxState.selectedToken === token;
     // For ERC-20 tokens, use full balance
     if (sendTxState.selectedToken.address !== null) {
       sendAmountInput.value = balance.formatted;
@@ -1069,25 +1131,29 @@ async function handleSendMax() {
       }
 
       const gasPrices = await window.wallet.getGasPrice(chainId);
+      if (!current()) return;
       const gasLimit = 21000n;
       const gasPrice = BigInt(gasPrices.maxFeePerGas || gasPrices.gasPrice || '0');
       const gasCost = (gasLimit * gasPrice * 110n) / 100n;
       const maxWei = balanceWei > gasCost ? balanceWei - gasCost : 0n;
 
-      const decimals = sendTxState.selectedToken.decimals || 18;
+      const decimals = token.decimals || 18;
       const maxAmount = formatWeiToDecimal(maxWei, decimals);
 
       sendAmountInput.value = maxAmount;
     } catch (err) {
+      if (!current()) return;
       console.error('[WalletUI] Failed to estimate gas for MAX:', err);
       const fallbackMax = Math.max(0, parseFloat(balance.formatted) - 0.0001);
       sendAmountInput.value = fallbackMax.toString();
     } finally {
-      if (sendMaxBtn) {
+      if (sendMaxBtn && current()) {
         sendMaxBtn.textContent = 'MAX';
         sendMaxBtn.disabled = false;
       }
     }
+    if (!current()) return;
+    sendMaxRun = null;
 
     clearSendError('amount');
     updateSendContinueButton();
@@ -1297,8 +1363,9 @@ async function handleSendContinue() {
     showSendReviewView();
     if (autoUnlock) {
       const reviewedState = sendTxState;
+      const reviewedEpoch = sendEpoch;
       setTimeout(() => {
-        if (sendTxState === reviewedState && !sendReviewView?.classList.contains('hidden')) {
+        if (sendTxState === reviewedState && reviewedEpoch === sendEpoch && !sendReviewView?.classList.contains('hidden')) {
           handleSendTouchIdUnlock();
         }
       }, 100);
@@ -1513,7 +1580,8 @@ function populateSendReview() {
     sendFeeCheck?.reset();
     renderSendConfirmLabel();
     syncSendConfirm();
-    renderSafeFeePayer(sendReviewFee, safe.index);
+    const reviewEpoch = sendEpoch;
+    renderSafeFeePayer(sendReviewFee, safe.index, () => reviewEpoch === sendEpoch);
     if (sendReviewTotal) sendReviewTotal.textContent = `${sendTxState.amount} ${token?.symbol || ''}`;
     return;
   }
@@ -1736,6 +1804,7 @@ async function configureSendUnlockUI(isStale = () => false) {
 
     return hasTouchId;
   } catch (err) {
+    if (isStale()) return false;
     console.error('[WalletUI] Failed to configure send unlock UI:', err);
     sendTouchIdBtn?.classList.add('hidden');
     sendPasswordLink?.classList.add('hidden');
@@ -1744,8 +1813,11 @@ async function configureSendUnlockUI(isStale = () => false) {
 }
 
 async function handleSendTouchIdUnlock() {
+  const epoch = sendEpoch;
   try {
     const result = await window.quickUnlock.unlock();
+    // Another screen's now: its lock display is its own.
+    if (epoch !== sendEpoch) return;
     if (!result.success) {
       throw new Error(result.error || 'Touch ID cancelled');
     }
@@ -1753,6 +1825,7 @@ async function handleSendTouchIdUnlock() {
     sendUnlockSection?.classList.add('hidden');
     setSendLocked(false);
   } catch (err) {
+    if (epoch !== sendEpoch) return;
     console.error('[WalletUI] Send Touch ID unlock failed:', err);
     if (err.message !== 'Touch ID cancelled') {
       showSendError('unlock', err.message || 'Touch ID failed');
@@ -1767,8 +1840,10 @@ async function handleSendPasswordUnlock() {
     return;
   }
 
+  const epoch = sendEpoch;
   try {
     const result = await window.identity.unlock(password);
+    if (epoch !== sendEpoch) return;
     if (!result.success) {
       throw new Error(result.error || 'Incorrect password');
     }
@@ -1777,6 +1852,7 @@ async function handleSendPasswordUnlock() {
     setSendLocked(false);
     clearSendError('unlock');
   } catch (err) {
+    if (epoch !== sendEpoch) return;
     console.error('[WalletUI] Send password unlock failed:', err);
     showSendError('unlock', err.message || 'Failed to unlock');
   }

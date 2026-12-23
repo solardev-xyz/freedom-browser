@@ -96,16 +96,15 @@ async function load(initialState, { fresh = initialState } = {}) {
   // The real top-up (funding-actions.js), with the screens it opens stubbed.
   jest.doMock('./send.js', () => ({ openSend }));
   jest.doMock('./receive.js', () => ({ openReceive }));
-  jest.doMock('./wallet-state.js', () => ({
-    walletState: { fullAddresses: { swarm: OWN_KEY }, currentBalances: { '100:native': { formatted: '0.5' } } },
-  }));
+  const walletState = { fullAddresses: { swarm: OWN_KEY }, currentBalances: { '100:native': { formatted: '0.5' } } };
+  jest.doMock('./wallet-state.js', () => ({ walletState }));
   jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit: jest.fn() }));
   jest.doMock('./publisher-identities.js', () => ({ openPublisherIdentities: jest.fn() }));
   const mod = await import('./node-status.js');
   mod.initNodeStatus();
   await flush();
   const visible = (id) => !elements[id].classList.contains('hidden');
-  return { mod, elements, visible, push: (next) => push(next) };
+  return { mod, elements, visible, walletState, push: (next) => push(next) };
 }
 
 afterEach(() => {
@@ -255,5 +254,31 @@ describe('the xDAI row', () => {
     expect(visible('swarm-wallet-copy')).toBe(true);
     expect(visible('swarm-wallet-other')).toBe(false);
     expect(elements['swarm-topup-xdai'].classList.contains('node-balance-clickable')).toBe(true);
+  });
+
+  test.each([
+    ['locked', { ownWallet: null, ownWalletReason: 'locked' }, 'Unlock your wallet to check it.'],
+    ['unavailable', { ownWallet: null, ownWalletReason: 'unavailable' }, "Freedom couldn't read your wallet's address."],
+    ['setting up', { ownWallet: OWN_KEY, ownWalletReason: null }, "Freedom is still setting up this node's wallet."],
+    ['an outside node', { ownWallet: null, ownWalletReason: 'setting-up', node: { status: 'running', registryMode: 'external' } }, "Freedom doesn't run this node."],
+  ])('round 17, B9: another wallet\'s balances give the actual reason (%s)', async (_label, extra, reason) => {
+    const { elements } = await load({ ...stateOf('bundled'), ...extra });
+    expect(elements['swarm-wallet-other'].textContent).toContain(OTHER);
+    expect(elements['swarm-wallet-other'].textContent).toContain(reason);
+    if (!reason.includes('setting up')) expect(elements['swarm-wallet-other'].textContent).not.toContain('setting up');
+  });
+
+  test('round 17, B9: after an unlock, the header shows and Copy copies the same verified address', async () => {
+    const { elements, visible, walletState, push } = await load({ ...stateOf('bundled'), ownWallet: null, ownWalletReason: 'locked' });
+    // Before: the identity load knew no Bee address (a legacy profile).
+    walletState.fullAddresses.swarm = '';
+    expect(visible('swarm-wallet-copy')).toBe(false);
+    // The unlock: main reads the profile's key, which is the node's.
+    push({ ...stateOf('bundled'), ownWallet: OTHER, ownWalletReason: null });
+    expect(visible('sidebar-swarm-id')).toBe(true);
+    expect(visible('swarm-wallet-copy')).toBe(true);
+    expect(elements['sidebar-swarm-id'].title).toBe(OTHER);
+    // Copy (wallet-ui's handler for data-copy="swarm") copies this.
+    expect(walletState.fullAddresses.swarm).toBe(OTHER);
   });
 });

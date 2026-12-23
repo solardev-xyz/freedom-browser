@@ -2232,19 +2232,9 @@ const renderSwarmPublishingRow = (settings, setupState) => {
     return;
   }
 
-  const op = setupState.operation;
-  swarmPublishingHelp.textContent =
-    op?.phase === 'approving'
-      ? 'Waiting for you to approve the purchase in the approvals panel.'
-      : op?.withheld
-      ? op.notice || "Freedom is still setting up this node's wallet."
-      : op?.phase === 'awaiting-funds' && op.payable === true
-      ? 'Waiting for your payment to the Swarm node.'
-      : op?.phase === 'executing'
-        ? 'Buying storage…'
-        : op?.phase === 'confirming'
-          ? 'Your storage is bought. The Swarm network is confirming it.'
-          : readiness.message || 'Publishing is not set up.';
+  // settings-publishing.js, loaded before this script.
+  // eslint-disable-next-line no-undef
+  swarmPublishingHelp.textContent = describePublishingStatus(setupState);
   showAction('Set up publishing', 'setup');
 };
 

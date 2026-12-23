@@ -48,6 +48,7 @@ const loadSendTestApi = async () => {
       currentBalances: {},
     },
     registerScreenHider: jest.fn(),
+    registerSendSessionEnder: jest.fn(),
   }));
   jest.doMock('./balance-display.js', () => ({
     refreshBalances: jest.fn(),
@@ -362,8 +363,9 @@ const reviewRecipientText = (elements) => {
 
 const deferred = () => {
   let resolve;
-  const promise = new Promise((res) => { resolve = res; });
-  return { promise, resolve };
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
 };
 
 // Drives the real send screen against the real wallet-state/signature-flight
@@ -902,8 +904,12 @@ describe('send screen sidebar ownership', () => {
       ? { success: true, name: 'gnosis-only.eth' } : { isUnlocked: true });
     await flush();
 
+    // The switch ended the preparation: it writes nothing, no review, no
+    // error, and Continue is ready for the new network.
     expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
-    expect(elements['send-general-error'].textContent).toContain('Network changed');
+    expect(elements['send-general-error'].textContent).toBe('');
+    expect(elements['send-continue-btn'].textContent).toBe('Continue');
+    expect(elements['send-continue-btn'].disabled).toBe(false);
     expect(reviewRecipientText(elements)).not.toContain('gnosis-only.eth');
   });
 
@@ -1168,7 +1174,8 @@ describe('send screen sidebar ownership', () => {
     await flush();
 
     expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
-    expect(elements['send-general-error'].textContent).toContain('Network changed');
+    expect(elements['send-general-error'].textContent).toBe('');
+    expect(elements['send-continue-btn'].textContent).toBe('Continue');
     expect(elements['send-continue-btn'].disabled).toBe(false);
     expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
   });
@@ -1984,5 +1991,152 @@ describe("a phone payment's result", () => {
       title: 'Transaction Sent',
       text: 'Your transaction has been broadcast to the network.',
     });
+  });
+});
+
+describe('round 17, A: one Send session', () => {
+  afterEach(() => {
+    jest.dontMock('./balance-display.js');
+    jest.dontMock('../tabs.js');
+    jest.dontMock('./safe-signing.js');
+    delete global.document;
+    delete global.window;
+    delete global.CustomEvent;
+    jest.useRealTimers();
+  });
+
+  const BALANCE = { formatted: '10', raw: '10000000000000000000' };
+
+  test.each(['answers', 'fails'])('an old MAX whose gas price %s after a reopen writes nothing into the new prefill, and the new screen\'s MAX is ready', async (outcome) => {
+    const { mod, state, elements } = await loadSendScreen();
+    state.walletState.currentBalances = { 'gnosis-native': BALANCE };
+    const gas = deferred();
+    window.wallet.getGasPrice = jest.fn(() => gas.promise);
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '' });
+    elements['send-max-btn'].dispatch('click');
+    await flush();
+    expect(elements['send-max-btn'].disabled).toBe(true);
+    // Setup's prefill opens Send again, for the node's figure.
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    expect(elements['send-max-btn'].disabled).toBe(false);
+    expect(elements['send-max-btn'].textContent).toBe('MAX');
+    if (outcome === 'answers') gas.resolve({ gasPrice: '1' });
+    else gas.reject(new Error('rpc down'));
+    await flush();
+    expect(elements['send-amount'].value).toBe('0.45');
+    expect(elements['send-max-btn'].disabled).toBe(false);
+  });
+
+  test('a typed amount replaces a MAX still being worked out', async () => {
+    const { mod, state, elements } = await loadSendScreen();
+    state.walletState.currentBalances = { 'gnosis-native': BALANCE };
+    const gas = deferred();
+    window.wallet.getGasPrice = jest.fn(() => gas.promise);
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '' });
+    elements['send-max-btn'].dispatch('click');
+    await flush();
+    elements['send-amount'].value = '2';
+    elements['send-amount'].dispatch('input');
+    gas.resolve({ gasPrice: '1' });
+    await flush();
+    expect(elements['send-amount'].value).toBe('2');
+  });
+
+  test.each([
+    ['Receive', async () => { const receive = await import('./receive.js'); receive.openReceive().catch(() => {}); }],
+    ['Wallet Settings', async (_mod, state) => state.endSendSession()],
+    ['a wallet switch', async (_mod, state) => state.endSendSession()],
+  ])("a Safe opening superseded by %s opens no board and touches no form", async (_label, takeOver) => {
+    const safeBoard = jest.fn();
+    jest.doMock('./safe-signing.js', () => ({ openSafeSigningBoard: safeBoard }));
+    const { mod, state, elements } = await loadSendScreen();
+    state.walletState.derivedWallets = [{ index: 7, type: 'safe', deployed: { 100: true } }];
+    state.walletState.activeWalletIndex = 7;
+    const answer = deferred();
+    window.wallet.safeState = jest.fn(() => answer.promise);
+    elements['send-recipient'].value = 'untouched';
+    const opening = mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    await takeOver(mod, state);
+    answer.resolve({ success: true, state: { safeTxHash: '0x' + '1'.repeat(64) } });
+    await expect(opening).resolves.toMatchObject({ opened: false, superseded: true });
+    expect(safeBoard).not.toHaveBeenCalled();
+    expect(elements['send-recipient'].value).toBe('untouched');
+    expect(elements['sidebar-send'].classList.contains('hidden')).toBe(true);
+  });
+
+  test.each(['answers', 'fails'])('typing in the recipient while a name resolves ends that preparation, whether the lookup %s: no review, no error, Continue ready, and a later Continue stays busy', async (outcome) => {
+    const { mod, elements } = await loadSendScreen();
+    const lookup = deferred();
+    const second = deferred();
+    window.electronAPI.resolveEnsAddress = jest.fn().mockImplementationOnce(() => lookup.promise).mockImplementationOnce(() => second.promise);
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: 'pay.eth', amount: '1' });
+    elements['send-continue-btn'].dispatch('click');
+    await flush();
+    expect(window.electronAPI.resolveEnsAddress).toHaveBeenCalled();
+    elements['send-recipient'].value = 'pay.et';
+    elements['send-recipient'].dispatch('input');
+    expect(elements['send-continue-btn'].textContent).toBe('Continue');
+    // A new Continue for the edited name, still resolving.
+    elements['send-recipient'].value = 'pay2.eth';
+    elements['send-continue-btn'].dispatch('click');
+    await flush();
+    expect(elements['send-continue-btn'].disabled).toBe(true);
+    if (outcome === 'answers') lookup.resolve({ success: false, error: 'No address found' });
+    else lookup.resolve(Promise.reject(new Error('resolver down')));
+    await flush();
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+    expect(elements['send-recipient-error'].textContent).toBe('');
+    // The old preparation's cleanup leaves the busy Continue be.
+    expect(elements['send-continue-btn'].disabled).toBe(true);
+    second.resolve({ success: false, error: 'No address found' });
+    await flush();
+    expect(elements['send-continue-btn'].disabled).toBe(false);
+  });
+
+  test('another asset picked while gas is read ends that preparation', async () => {
+    const other = { key: 'gnosis-usdc', symbol: 'USDC', decimals: 6, address: '0x' + '2'.repeat(40), chainId: 100 };
+    const native = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, elements } = await loadSendScreen({ tokens: [native, other] });
+    const gas = deferred();
+    window.wallet.estimateGas.mockImplementationOnce(() => gas.promise);
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    elements['send-continue-btn'].dispatch('click');
+    await flush();
+    expect(window.wallet.estimateGas).toHaveBeenCalled();
+    elements['send-asset-btn'].dispatch('click');
+    elements['send-asset-list'].children[1].dispatch('click');
+    gas.resolve({ success: true, gasLimit: '21000' });
+    await flush();
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+    expect(elements['send-general-error'].textContent).toBe('');
+    expect(elements['send-continue-btn'].textContent).toBe('Continue');
+  });
+
+  test("an ethereum: link's amount goes on the chain's own coin, named by key, never a token picked first", async () => {
+    const usdc = { key: '100:usdc', symbol: 'USDC', decimals: 6, address: '0x' + '2'.repeat(40), chainId: 100 };
+    const native = { key: '100:native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, elements } = await loadSendScreen({ tokens: [usdc, native] });
+    await mod.openLinkSend({ chainId: 100, recipient: ADDRESS, amount: '1' });
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+    expect(elements['send-amount'].value).toBe('1');
+    // No coin of that chain here: no amount on the token.
+    const { mod: other, elements: els } = await loadSendScreen({ tokens: [usdc] });
+    await other.openLinkSend({ chainId: 100, recipient: ADDRESS, amount: '1' });
+    expect(els['send-amount'].value).toBe('');
+  });
+
+  test.each(['refused', 'failed'])('an unlock %s after another screen took the sidebar paints nothing', async (outcome) => {
+    const { mod, state, elements } = await loadSendScreen();
+    const unlock = deferred();
+    window.identity = { unlock: jest.fn(() => unlock.promise) };
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    elements['send-password-input'].value = 'secret';
+    elements['send-password-submit'].dispatch('click');
+    await flush();
+    state.endSendSession();
+    if (outcome === 'refused') unlock.resolve({ success: false, error: 'Incorrect password' });
+    else unlock.reject(new Error('vault busy'));
+    await flush();
+    expect(elements['send-unlock-error'].textContent).toBe('');
   });
 });

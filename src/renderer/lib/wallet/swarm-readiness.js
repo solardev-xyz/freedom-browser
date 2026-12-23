@@ -200,6 +200,13 @@ export function buildFundUrl(address, xdai) {
  *   itself does not block on the `swap-enable` switch, since a small upload
  *   still fits in the peers' free allowance; the ready CTA warns instead.
  */
+// Why a payment is held back, as main says it (`withheld`).
+const WITHHELD_HINTS = Object.freeze({
+  locked: 'Unlock your wallet to go on',
+  'setting-up': "Setting up this node's wallet",
+  unavailable: "Freedom couldn't read your wallet's address",
+});
+
 export function describePublishCta(state, credit = null) {
   const hidden = { visible: false, disabled: true, label: '', hint: '', target: null };
   if (!state) return hidden;
@@ -230,11 +237,17 @@ export function describePublishCta(state, credit = null) {
   // The same rule as the pay step (publish-setup.js `payableQuote`): only a
   // figure main asks for now (`payable`), the wallet short of it.
   if (op?.phase === 'awaiting-funds' && op.payable === true && op.quote?.sufficientFunds === false && /^[1-9]\d*$/.test(String(op.quote.xdaiToSendWei ?? ''))) {
+    // The card beside it shows another wallet's balances (the account read
+    // since): no figure next to that address; Setup says whom to pay.
+    const shown = typeof state.account?.walletAddress === 'string' ? state.account.walletAddress.toLowerCase() : null;
+    if (shown !== null && shown !== String(op.quote.walletAddress ?? '').toLowerCase()) {
+      return cta('Waiting for Payment', 'Open Setup to pay');
+    }
     return cta('Waiting for Payment', `Send ${op.quote.send.display} xDAI to your node`);
   }
   // Held back: why, and no amount (main's `withheld`, #1571).
   if (op?.withheld) {
-    return cta('Publishing Setup', op.withheld === 'locked' ? 'Unlock your wallet to go on' : "Setting up this node's wallet");
+    return cta('Publishing Setup', WITHHELD_HINTS[op.withheld] ?? WITHHELD_HINTS.unavailable);
   }
   // Storage that works outranks an earlier attempt that did not finish.
   if (op?.phase === 'failed' && state.readiness?.key !== 'ready') {

@@ -4,7 +4,7 @@
  * Multi-wallet dropdown, switching, loadDerivedWallets.
  */
 
-import { walletState } from './wallet-state.js';
+import { walletState, endSendSession } from './wallet-state.js';
 import { escapeHtml } from './wallet-utils.js';
 import { refreshBalances } from './balance-display.js';
 import { refreshSafeStatusCard } from './safe-status.js';
@@ -234,6 +234,8 @@ async function handleCopyWalletAddress(address, buttonEl) {
  */
 export async function selectWallet(index) {
   closeWalletDropdown();
+  // Another account: a Send still opening for the one before ends.
+  endSendSession();
 
   try {
     const result = await window.wallet.setActiveWallet(index);

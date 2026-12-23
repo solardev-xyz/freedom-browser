@@ -1,0 +1,25 @@
+import { identityViewFor, isUsableAddress } from './identity-gate.js';
+
+const ADDRESS = '0x' + '12'.repeat(20);
+
+// Codex round 17, B4 (#1571): a profile from before the public addresses
+// were kept has a vault but no `addresses`: a cold start offers its unlock,
+// not a new identity's setup.
+describe('the sidebar view for an identity status', () => {
+  test.each([
+    ['no vault', { hasVault: false }, 'setup'],
+    ['a vault with its addresses', { hasVault: true, isUnlocked: false, addresses: { userWallet: ADDRESS } }, 'identity'],
+    ['a locked legacy vault with no addresses at all', { hasVault: true, isUnlocked: false, addresses: { userWallet: null, beeWallet: null } }, 'unlock'],
+    ['a locked vault whose stored address is unusable', { hasVault: true, isUnlocked: false, addresses: { userWallet: 'not-an-address' } }, 'unlock'],
+    ['an unlocked vault the core gave no address', { hasVault: true, isUnlocked: true, addresses: { userWallet: null } }, 'setup'],
+    ['no status', null, 'setup'],
+  ])('%s: %s', (_label, status, view) => {
+    expect(identityViewFor(status)).toBe(view);
+  });
+
+  test('only a 20-byte hex address is usable', () => {
+    expect(isUsableAddress(ADDRESS)).toBe(true);
+    expect(isUsableAddress(ADDRESS.slice(0, -2))).toBe(false);
+    expect(isUsableAddress(null)).toBe(false);
+  });
+});

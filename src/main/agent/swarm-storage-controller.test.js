@@ -78,7 +78,28 @@ describe('swarm_storage', () => {
   test("where to send xDAI is said only for a figure main calls payable: never for a wallet that isn't the vault's own key (round 15)", async () => {
     const quote = { walletAddress: '0x' + '2'.repeat(40), sufficientFunds: false, xdaiToSendWei: '100000000000000000', send: { display: '0.1', wei: '100000000000000000' } };
     const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', payable: false, quote }] });
-    expect(await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 })).toMatchObject({ state: 'awaiting_funds', walletAddress: null, sendXdai: null, sendWei: null });
+    const held = await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
+    expect(held).toMatchObject({ state: 'held' });
+    expect(held).not.toHaveProperty('walletAddress');
+    expect(held).not.toHaveProperty('sendXdai');
+  });
+
+  test('round 17, B3: a hold while quoting is said at once, with its reason, not after the whole wait; the tool says to tell the user, never to ask for xDAI then', async () => {
+    const notice = 'Unlock your wallet so Freedom can check that this node pays into your own wallet. The payment is asked for then.';
+    // Held from the first look, and for ever after: the answer comes on the first poll.
+    const svc = fakeSetup({ phases: Array.from({ length: 50 }, () => ({ phase: 'quoting', withheld: 'locked', notice })) });
+    const controller = new SwarmStorageController({ getSetupService: () => svc, chromeOf: () => ({ id: 'chrome-1' }), windowIdOf: () => 3, pollMs: 1, waitMs: 60_000 });
+    const started = Date.now();
+    const answer = await controller.request({ action: 'buy', depth: 20, days: 30 });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(answer).toMatchObject({ state: 'held', withheld: 'locked', notice });
+    expect(answer).not.toHaveProperty('walletAddress');
+    const { TOOL_SPECS } = require('./pi-browser-tools');
+    const tool = TOOL_SPECS.find((spec) => spec.operation === 'swarm_storage');
+    const held = tool.description.indexOf('held means');
+    expect(held).toBeGreaterThan(-1);
+    expect(held).toBeLessThan(tool.description.indexOf('awaiting_funds'));
+    expect(tool.description).toMatch(/never ask for xDAI then/);
   });
 
   test('where to send xDAI is said only while Freedom runs the node: never for one it does not, in the answer or a status read (#1571)', async () => {
@@ -93,9 +114,11 @@ describe('swarm_storage', () => {
     ]) {
       const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', payable: true, quote }], node });
       const answer = await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
-      expect(answer).toMatchObject({ state: 'awaiting_funds', walletAddress: null, sendXdai: null, sendWei: null });
+      expect(answer).toMatchObject({ state: 'held' });
+      expect(answer).not.toHaveProperty('walletAddress');
       const status = await controllerWith(svc).request({ action: 'status' });
-      expect(status).toMatchObject({ walletAddress: null, sendXdai: null, sendWei: null });
+      expect(status).toMatchObject({ state: 'held' });
+      expect(status).not.toHaveProperty('sendXdai');
     }
   });
 

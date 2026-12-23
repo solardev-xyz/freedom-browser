@@ -17,6 +17,7 @@
 
 import { state } from '../state.js';
 import { truncateAddress } from './wallet-utils.js';
+import { walletState } from './wallet-state.js';
 import { describePublishCta, formatSwarmMode } from './swarm-readiness.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openStampManager } from './stamp-manager.js';
@@ -453,6 +454,18 @@ function renderCredit() {
   renderRefillCap();
 }
 
+// Balances of a wallet that isn't the identity's: whose, and the actual
+// reason, not a promise of work that isn't under way.
+function describeOtherWallet(reported) {
+  const base = `These are the balances of the wallet your node runs on now (${reported}), not your identity's.`;
+  const mode = setupState?.node?.registryMode;
+  if (mode === 'external' || mode === 'reused') return `${base} Freedom doesn't run this node.`;
+  const reason = setupState?.ownWalletReason;
+  if (reason === 'locked') return `${base} Unlock your wallet to check it.`;
+  if (reason === 'setting-up' || (setupState?.ownWallet && reason == null)) return `${base} Freedom is still setting up this node's wallet.`;
+  return `${base} Freedom couldn't read your wallet's address.`;
+}
+
 function updateSwarmBalances() {
   const account = setupState?.account;
   // The header's address (and its Copy) is the identity's Bee wallet; the
@@ -464,10 +477,17 @@ function updateSwarmBalances() {
   const otherWallet = reported !== null && reported !== own;
   swarmWalletIdEl?.classList.toggle('hidden', otherWallet);
   swarmWalletCopyEl?.classList.toggle('hidden', otherWallet);
+  // The header shows, and Copy copies, the one verified address: the
+  // identity's own, once main has read it (after an unlock, say).
+  if (!otherWallet && typeof setupState?.ownWallet === 'string' && setupState.ownWallet) {
+    walletState.fullAddresses.swarm = setupState.ownWallet;
+    if (swarmWalletIdEl) {
+      swarmWalletIdEl.textContent = truncateAddress(setupState.ownWallet);
+      swarmWalletIdEl.title = setupState.ownWallet;
+    }
+  }
   if (swarmWalletOtherEl) {
-    swarmWalletOtherEl.textContent = otherWallet
-      ? `These are the balances of the wallet your node runs on now (${reported}), not yet your identity's. Freedom is still setting up this node's wallet.`
-      : '';
+    swarmWalletOtherEl.textContent = otherWallet ? describeOtherWallet(reported) : '';
     swarmWalletOtherEl.classList.toggle('hidden', !otherWallet);
   }
   // Clickable only for the wallet of the node Freedom runs.

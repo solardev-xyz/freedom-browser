@@ -115,11 +115,12 @@ export async function safeExecutorName(safeIndex) {
  * The "Paid by <executor>" fee line for Safe review screens: placeholder
  * first, resolved name when it arrives.
  */
-export function renderSafeFeePayer(el, safeIndex) {
+export function renderSafeFeePayer(el, safeIndex, isCurrent = () => true) {
   if (!el) return;
   el.textContent = 'Paid by an owner account';
   safeExecutorName(safeIndex).then((name) => {
-    el.textContent = `Paid by ${name}`;
+    // A review since (another Send, another screen) has its own fee line.
+    if (isCurrent()) el.textContent = `Paid by ${name}`;
   });
 }
 
