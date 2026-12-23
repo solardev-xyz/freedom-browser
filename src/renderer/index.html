@@ -5104,9 +5104,20 @@
                   </svg>
                   <span id="stamp-scan-warning-text"></span>
                 </div>
+                <!-- The user's word that they checked a purchase that may have paid -->
+                <button type="button" class="stamp-retry-btn hidden" id="stamp-unresolved-dismiss">
+                  I Checked, Dismiss
+                </button>
+                <!-- What the node lists when it lists nothing, and why that may not be all -->
                 <p class="stamp-manager-intro hidden" id="stamp-list-empty">
-                  You have no storage yet. Buy a storage plan to publish on Swarm.
+                  Your node lists no storage for this wallet now. If this wallet had storage
+                  before, storage a site bought for it can still appear after a restore: the node
+                  looks for that after its own search, which can take several minutes, and this list
+                  updates on its own. Otherwise, Buy Storage below gets a plan.
                 </p>
+                <button type="button" class="stamp-retry-btn hidden" id="stamp-list-recheck">
+                  Check Again
+                </button>
                 <!-- /stamps is loading: in place of the list, or over the cached one -->
                 <div class="connect-ledger-status stamp-list-loading hidden" id="stamp-list-loading">
                   <span class="connect-ledger-status-spinner"></span>

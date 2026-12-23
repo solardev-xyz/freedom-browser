@@ -13,9 +13,9 @@ jest.mock('../logger', () => ({
   debug: jest.fn(),
 }));
 jest.mock('./swarm-service', () => {
-  const { isUsableStamp, isPendingStamp, isPropagatingStamp, isFullImmutableStamp, isFullStamp, canPublishWith } =
+  const { isUsableStamp, isPendingStamp, isPropagatingStamp, isFullStamp, canPublishWith } =
     jest.requireActual('./swarm-service');
-  return { isUsableStamp, isPendingStamp, isPropagatingStamp, isFullImmutableStamp, isFullStamp, canPublishWith };
+  return { isUsableStamp, isPendingStamp, isPropagatingStamp, isFullStamp, canPublishWith };
 });
 
 const {
@@ -187,6 +187,8 @@ function setup({
   // Where pending top-ups and swaps are kept: a test that restarts Freedom passes them.
   pendingStore = createMemoryPendingStore(),
   pendingSwapStore = createMemoryPendingStore(),
+  // Where buys that may have paid are kept: a test that restarts Freedom passes it.
+  unresolvedStore = createMemoryPendingStore(),
   // A swap's raw receipt read, when a test looks one up.
   getSwapReceipt = undefined,
   // The vault-derived Bee wallet: the node's own (WALLET) unless a test says.
@@ -208,6 +210,7 @@ function setup({
     ...(spendPolicy ? { spendPolicy } : {}),
     pendingStore,
     pendingSwapStore,
+    unresolvedStore,
     ...(getSwapReceipt ? { getSwapReceipt } : {}),
     readOwnNodeWallet,
   });
@@ -458,6 +461,7 @@ describe('classifyReadiness', () => {
       searchHold: null,
       searchStalledMessage: null,
       unresolvedPurchase: null,
+      unresolvedPurchaseId: null,
     });
   });
 });
@@ -558,7 +562,8 @@ describe('classifyReadiness while Ant rediscovers batches (#510, #484)', () => {
       action: 'check-scan',
     });
     expect(classifyReadiness({ node: running, probe: empty })).not.toHaveProperty('scanStalled');
-    expect(classifyReadiness({ node: running, probe: empty })).toMatchObject({ action: 'buy' });
+    // Nothing listed: never a plain "buy" (round 30).
+    expect(classifyReadiness({ node: running, probe: empty })).toMatchObject({ action: 'none-listed' });
     expect(stalled.message).toMatch(/could not finish looking for storage/);
     expect(
       classifyReadiness({
@@ -699,7 +704,39 @@ describe('publish setup while Ant reports its wallet scan (/health.walletScan, #
     const { service: done, api: doneApi } = scanSetup(scan('done', { scannedThrough: 32_000_000 }));
     doneApi.getHealth.mockResolvedValue(health(scan('done', { scannedThrough: 32_000_000 })));
     await done.refresh();
-    expect(done.getState().readiness).toMatchObject({ key: 'needs-storage', search: 'done', action: 'buy', searchHold: null });
+    // Done, and still what the node lists now (round 30): never a plain
+    // "buy", as storage a site bought for this wallet can still appear.
+    expect(done.getState().readiness).toMatchObject({ key: 'needs-storage', search: 'done', action: 'none-listed', searchHold: null, message: expect.stringMatching(/^Your node lists no storage for this wallet now\. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore/) });
+  });
+
+  // Round 30, case 1: Ant v0.5.81 reports its wallet scan done before it
+  // looks for storage another address bought for this wallet (a site), and
+  // a wallet that never sent a transaction skips the wait. Both reads of
+  // /stamps say empty meanwhile: readiness says what the node lists now,
+  // and that a site's storage can still appear, never a plain "buy"; the
+  // batch that then appears, with no purchase between, is ready.
+  test.each([
+    ['the wallet scan reported done', () => scanSetup(scan('done', { scannedThrough: 48_560_000 })), 5],
+    ['a wallet that never sent a transaction, its scan still running', () => scanSetup(scan('scanning', { scannedThrough: 20_000_000 })), 0],
+  ])('round 30: %s, an empty list, then a batch a site bought appears: what the user reads before and after', async (_label, make, txCount) => {
+    const { service, api, getWalletTxCount, published } = make();
+    getWalletTxCount.mockResolvedValue(txCount);
+    await service.refresh();
+    await settle();
+    await service.refresh();
+    const before = service.getState().readiness;
+    expect(before).toMatchObject({ key: 'needs-storage', reason: 'no-usable-stamps', action: 'none-listed', search: 'done', searchHold: null, unresolvedPurchase: null });
+    expect(before.message).toBe(
+      'Your node lists no storage for this wallet now. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Otherwise, see the storage plans.'
+    );
+    expect(before.message).not.toMatch(/Pick a storage plan to start/);
+    // Every state published meanwhile said the same: none a plain "buy".
+    expect(published.map((state) => state.readiness?.action).filter(Boolean)).not.toContain('buy');
+    // Minutes later Ant's second search registers the batch: listed, usable.
+    api.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_A, usable: true }] }));
+    await service.refresh();
+    expect(service.getState().readiness).toMatchObject({ ok: true, key: 'ready', message: 'Ready to publish. 1 storage batch available.' });
+    expect(api.buyStorage).not.toHaveBeenCalled();
   });
 
   test('a retrying scan stays held, with no restart offered', async () => {
@@ -1717,6 +1754,79 @@ describe('confirming a bought batch', () => {
   // Bee's shape for a batch that exists but may not stamp yet.
   const pending = { batchID: BATCH_A, usable: false, exists: true, batchTTL: 2_592_000 };
   const usable = { batchID: BATCH_A, usable: true, exists: true, batchTTL: 2_592_000 };
+
+  // Round 30: the first state that says the buy is done carries no
+  // readiness from the probe before it (an empty list, "needs storage"):
+  // it says it is checking, and the next read decides.
+  test('round 30: the first done state starts from no probe, never the empty one before the buy', async () => {
+    const { service, api, published } = setup();
+    await service.refresh();
+    expect(service.getState().readiness).toMatchObject({ key: 'needs-storage', action: 'none-listed' });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    listBoughtBatchAsUsable(api);
+    service.arm({ kind: 'buy', planId: 'starter' });
+    await settle();
+    const firstDone = published.find((state) => state.operation?.phase === 'done');
+    expect(firstDone).toBeDefined();
+    expect(firstDone.readiness).toMatchObject({ key: 'checking', reason: 'node-not-ready' });
+    await service.refresh();
+    expect(service.getState().readiness.key).toBe('ready');
+  });
+
+  // Round 30 hardening: a probe still on its way when the buy finishes (its
+  // empty list read before the batch registered) keeps nothing, and the
+  // first read after is a new one.
+  test('round 30: a readiness probe under way when the buy finishes is dropped; the first read after is new', async () => {
+    const { service, api } = setup();
+    await service.refresh();
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    // The buy's checks read the batch as usable; a probe asks /stamps too.
+    let answerBefore;
+    const before = { promise: new Promise((resolve) => (answerBefore = resolve)), answer: (value) => answerBefore(value) };
+    // The confirm poll first reads the batch still on its way; the probe's
+    // own read (the next after it starts) waits.
+    let holdNext = false;
+    let held = false;
+    let usableNow = false;
+    api.getStamps.mockImplementation(() => {
+      if (holdNext) {
+        holdNext = false;
+        held = true;
+        return before.promise;
+      }
+      return Promise.resolve(ok({ stamps: [{ batchID: BATCH_A, usable: usableNow, exists: true, batchTTL: 2_592_000 }] }));
+    });
+    service.arm({ kind: 'buy', planId: 'starter' });
+    await settle();
+    // Confirming: a probe starts, and its /stamps waits.
+    expect(service.getState().operation.phase).toBe('confirming');
+    holdNext = true;
+    const stale = service.refresh();
+    await settle();
+    expect(held).toBe(true);
+    usableNow = true;
+    // The confirm poll reads the batch usable: done.
+    await jest.advanceTimersByTimeAsync(CONFIRM_POLL_MS);
+    expect(service.getState().operation.phase).toBe('done');
+    // The old probe's empty answer lands now: it says nothing.
+    before.answer(ok({ stamps: [] }));
+    await stale;
+    await settle();
+    expect(service.getState().readiness).toMatchObject({ key: 'ready' });
+  });
+
+  // Round 30 hardening: a propagating batch counts only with room, as the
+  // core's choice needs; a full one is full.
+  test('round 30: a full propagating batch is never one that takes uploads now; one with room is', async () => {
+    const { service, api } = setup();
+    const propagating = { batchID: BATCH_A, usable: false, propagating: true, exists: true, batchTTL: 2_592_000, immutableFlag: true, depth: 20, bucketDepth: 16 };
+    api.getStamps.mockResolvedValue(ok({ stamps: [{ ...propagating, utilization: 16 }] }));
+    await service.refresh();
+    expect(service.getState().readiness).toMatchObject({ ok: false, key: 'storage-pending', reason: 'node-not-ready' });
+    api.getStamps.mockResolvedValue(ok({ stamps: [{ ...propagating, utilization: 15 }] }));
+    await service.refresh();
+    expect(service.getState().readiness).toMatchObject({ ok: true, key: 'storage-pending', message: expect.stringMatching(/takes uploads now/) });
+  });
 
   // Round 27: the same batch through a failed read, a recovery, a loss of
   // peers and dismissal: each surface gets the last observation only, and
@@ -3012,6 +3122,7 @@ describe('registerPublishSetupIpc', () => {
         'swarm:setup-arm',
         'swarm:setup-cancel',
         'swarm:setup-dismiss-payment-note',
+        'swarm:setup-dismiss-unresolved',
         'swarm:setup-get-extend-options',
         'swarm:setup-get-plans',
         'swarm:setup-get-state',
@@ -3134,6 +3245,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       immutable: true,
       batch: null,
       open: null,
+      // No earlier buy of this wallet may have paid (round 30).
+      unresolved: false,
     });
     await jest.advanceTimersByTimeAsync(REQUOTE_MS * 5);
     expect(api.getStorageQuote).toHaveBeenCalledTimes(1);
@@ -3677,6 +3790,10 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     });
     const [tx] = ctx.service.outcomeOf(b.id).transactions;
     expect(tx).toMatchObject({ hash: HASH_A, state: 'not-sent', elsewhere });
+    // Attempt-specific (round 30): B sent nothing, whatever A's copy did.
+    expect(tx.sent).toBe(false);
+    // A's own copy keeps its send.
+    expect(ctx.service.outcomeOf(b.id - 1).transactions).toEqual([expect.objectContaining({ hash: HASH_A, sent: !uncertainA, state: 'waiting' })]);
     const { describeTransactions } = await import('../../renderer/lib/wallet/swap-check.js');
     expect(describeTransactions(ctx.service.outcomeOf(b.id))).toBe(`Its transactions: A top-up of 0.1 xBZZ from 0x1234…5678 to chequebook 0xabcd…abcd (0x77777777…7777): ${words}.`);
   });
@@ -6748,12 +6865,94 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     // Re-entry later: the same, however often it is read.
     await ctx.service.refresh();
     expect(ctx.service.getState().readiness).toMatchObject({ action: 'unresolved' });
-    // Another purchase chosen with the warning shown: it has done its work.
+    // Another purchase approved with the warning on its card: the user's
+    // choice for that wallet and that purchase (round 30).
     ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
     await settle();
+    expect(ctx.askSpend.mock.calls.at(-1)[0]).toMatchObject({ action: 'buy', unresolved: true });
     ctx.service.cancel(ctx.service.getState().operation.id);
     await ctx.service.refresh();
     expect(ctx.service.getState().readiness).toMatchObject({ unresolvedPurchase: null });
+  });
+
+  // A buy that may have paid, as round 29 case B leaves it: its warning for
+  // WALLET, and the result dismissed.
+  async function unresolvedBuy(ctx, policy) {
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    ctx.api.buyStorage.mockImplementationOnce(async () => {
+      policy.debitStorage(ctx.service.getState().operation.id, '68491306598400');
+      return fail(502, 'batch registration failed: could not open the stamp store');
+    });
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    const op = ctx.service.getState().operation;
+    expect(op).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
+    ctx.service.dismiss(op.id);
+    await ctx.service.refresh();
+    return op;
+  }
+
+  // Round 30, case 3: the Agent's way. Its status says the warning, its buy
+  // arms with nothing shown, and the approval that asks says it: rejected,
+  // the warning stays for the reopened screens; approved (the positive
+  // control), it has done its work.
+  test('round 30: status, arm through the Agent, reject in the panel, reopen: the warning stays; approving with it shown clears it', async () => {
+    const { SwarmStorageController } = require('../agent/swarm-storage-controller');
+    const policy = eventPolicy();
+    const askSpend = jest.fn(async () => ({ approved: false, code: 'USER_REJECTED' }));
+    const ctx = setup({ spendPolicy: policy, askSpend: jest.fn(async () => ({ approved: true })) });
+    await unresolvedBuy(ctx, policy);
+    const warned = ctx.service.getState().readiness;
+    expect(warned).toMatchObject({ action: 'unresolved', unresolvedPurchase: expect.stringMatching(/^A storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch\./), unresolvedPurchaseId: expect.any(String) });
+    ctx.askSpend.mockImplementation(askSpend);
+    const agent = new SwarmStorageController({ getSetupService: () => ctx.service, chromeOf: () => CHROME, windowIdOf: () => 1, pollMs: 1, waitMs: 60_000 });
+    // Status: the warning, as main words it.
+    expect(await agent.request({ action: 'status' })).toMatchObject({ state: 'none', unresolvedPurchase: warned.unresolvedPurchase });
+    // A buy the Agent asks for: armed, priced, asked about with the warning.
+    const asked = agent.request({ action: 'buy', planId: 'starter' }).catch((error) => error);
+    await settle();
+    await jest.advanceTimersByTimeAsync(5);
+    const rejected = await asked;
+    expect(rejected).toMatchObject({ code: 'USER_CANCELLED', details: { outcome: 'nothing-sent' } });
+    expect(askSpend).toHaveBeenCalledTimes(1);
+    expect(askSpend.mock.calls[0][0]).toMatchObject({ action: 'buy', unresolved: true, wallet: WALLET });
+    // Reopened: the same warning, the same purchase, never a plain "buy".
+    await ctx.service.refresh();
+    expect(ctx.service.getState().readiness).toMatchObject({ key: 'needs-storage', action: 'unresolved', unresolvedPurchaseId: warned.unresolvedPurchaseId });
+    expect(await agent.request({ action: 'status' })).toMatchObject({ unresolvedPurchase: warned.unresolvedPurchase });
+    // The positive control: approved with the warning on the card.
+    ctx.askSpend.mockImplementation(async () => ({ approved: true }));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.askSpend.mock.calls.at(-1)[0]).toMatchObject({ unresolved: true });
+    expect(ctx.service.getState().readiness).toMatchObject({ unresolvedPurchase: null, unresolvedPurchaseId: null });
+  });
+
+  // Round 30 hardening: the warning outlives a restart of Freedom (its own
+  // store), and Storage's "I checked" clears it, by the warned purchase's
+  // id only.
+  test('round 30: the warning outlives a restart of Freedom; "I checked" with its id clears it, any other id nothing', async () => {
+    const policy = eventPolicy();
+    const unresolvedStore = createMemoryPendingStore();
+    const ctx = setup({ spendPolicy: policy, unresolvedStore });
+    await unresolvedBuy(ctx, policy);
+    const id = ctx.service.getState().readiness.unresolvedPurchaseId;
+    expect(unresolvedStore.load()).toEqual([{ wallet: WALLET.toLowerCase(), id, at: expect.any(Number) }]);
+    // Quit and start again: the same warning, from the store.
+    ctx.service.dispose?.();
+    const again = setup({ unresolvedStore });
+    await again.service.refresh({ withAccount: true });
+    expect(again.service.getState().readiness).toMatchObject({ action: 'unresolved', unresolvedPurchaseId: id });
+    // Another id clears nothing.
+    expect(again.service.dismissUnresolved('run:999')).toMatchObject({ ok: false });
+    expect(again.service.getState().readiness).toMatchObject({ action: 'unresolved' });
+    // Its own: cleared, and so in the store.
+    expect(again.service.dismissUnresolved(id)).toMatchObject({ ok: true, state: { readiness: { unresolvedPurchase: null, action: 'none-listed' } } });
+    expect(unresolvedStore.load()).toEqual([]);
+    // A malformed store reads as no warning.
+    const broken = setup({ unresolvedStore: createMemoryPendingStore([{ wallet: 'nope', id: 7, at: -1 }]) });
+    await broken.service.refresh({ withAccount: true });
+    expect(broken.service.getState().readiness).toMatchObject({ unresolvedPurchase: null });
   });
 
   // Round 27: the retirement branch alone. A definite refusal of a later

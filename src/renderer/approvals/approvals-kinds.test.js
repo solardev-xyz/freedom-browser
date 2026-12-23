@@ -1120,6 +1120,11 @@ describe('the wallet\'s own kinds', () => {
     }
     expect(text).toContain('Set aside for network fees');
     expect(text).not.toContain('goes ahead once it arrives');
+    expect(text).not.toContain('An earlier storage purchase');
+    // Beside an earlier buy that may have paid (round 30): said first.
+    const warned = { ...WALLET['wallet.swarm_storage'], unresolved: true };
+    expect(checkMessage(message('wallet.swarm_storage', warned)).valid).toBe(true);
+    expect(render('wallet.swarm_storage', warned).body.textContent).toContain("An earlier storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. Storage shows what your node lists. Approving buys more storage on top of it; rejecting keeps this warning.");
 
     const BATCH = 'cd'.repeat(32);
     const extend = { ...WALLET['wallet.swarm_storage'], action: 'extend', batch: BATCH, size: 2_600_000_000, days: 1, immutable: null, deposit: null, toSend: null };

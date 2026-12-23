@@ -326,7 +326,10 @@ export function describePublishCta(state, credit = null) {
       // A purchase that may have paid for a batch the node doesn't list:
       // Storage first, never a purchase (Codex round 29).
       if (state.readiness.action === 'unresolved') return cta('Manage Storage', 'A purchase may have been paid: check Storage first', 'storage');
-      return cta('Set Up Publishing', 'Buy storage to publish on Swarm');
+      // Nothing listed: never a plain "buy". Storage a site bought for this
+      // wallet can still appear, so the setup says that before any plan
+      // (Codex round 30).
+      return cta('Set Up Publishing', 'No storage listed now: check before buying');
     case 'checking': {
       // Ant is still looking for storage this wallet bought before (#510,
       // /health.walletScan). That can take minutes, so the card opens setup,

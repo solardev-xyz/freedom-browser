@@ -328,8 +328,11 @@ function createBrowsingCreditService({
   const asks = new Set();
   let settlementsAt = 0;
   let addressCache = null; // { at, address }
-  // The last address read failed: what the node has is unknown now, the
-  // last answer kept only as last known (Codex round 28).
+  // The balance read's own address lookup failed last: what the node has is
+  // unknown now, the last answer kept only as last known (Codex round 28).
+  // Only that read sets or clears it: a settlement sample's lookup that
+  // succeeds read no balance, so it never makes a kept one current again
+  // (Codex round 30).
   let addressFailed = false;
   let toggle = { inProgress: false, error: null };
   // `/node`'s settlement, read while the node runs: { at, settlement } with
@@ -387,11 +390,7 @@ function createBrowsingCreditService({
     const res = await api.getChequebookAddress();
     // A read that failed says nothing now: the last answer is never taken
     // as a fresh one (Codex round 28).
-    if (!res.ok) {
-      addressFailed = true;
-      return undefined;
-    }
-    addressFailed = false;
+    if (!res.ok) return undefined;
     // One reading of the node's answer (Codex round 27): an address, null
     // for the zero address (the node said it has none), false for anything
     // else (missing or malformed: unknown, never "none").
@@ -433,6 +432,7 @@ function createBrowsingCreditService({
 
   async function readBalance() {
     const address = await readChequebookAddress();
+    addressFailed = address === undefined;
     if (address === undefined) return;
     const at = now();
     if (address === false) {

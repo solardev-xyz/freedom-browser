@@ -52,6 +52,7 @@ describe('stamp-service', () => {
         remainingBytes: 5_758_850_000,
         usagePercent: 26,
         ttlSeconds: 2592000,
+        ttlKnown: true,
         expiresApprox: null,
         relay: null,
         fullness: 0.255,
@@ -97,6 +98,16 @@ describe('stamp-service', () => {
       });
     });
 
+    // Round 30: Ant's placeholder lifetime (315,360,000 s with amount zero,
+    // kept on a failed chain read, passed on by the core) is no lifetime:
+    // none to show or rank. Ten years with an amount is one.
+    test("Ant's placeholder lifetime is none: no time shown, and ttlKnown false", () => {
+      const placeholder = makeBatch({ duration: 315_360_000, amount: '0' });
+      expect(normalizeBatch(placeholder)).toMatchObject({ ttlSeconds: 0, ttlKnown: false });
+      expect(normalizeBatch(makeBatch({ duration: 315_360_000 }), { batchID: 'abc123', usable: true, amount: '0', batchTTL: 315_360_000 })).toMatchObject({ ttlSeconds: 0, ttlKnown: false });
+      expect(normalizeBatch(makeBatch({ duration: 315_360_000, amount: '100000000000' }))).toMatchObject({ ttlSeconds: 315_360_000, ttlKnown: true });
+    });
+
     test('treats immutableFlag: true as not mutable', () => {
       const batch = makeBatch({ immutableFlag: true });
       expect(normalizeBatch(batch).isMutable).toBe(false);
@@ -125,6 +136,7 @@ describe('stamp-service', () => {
         remainingBytes: 0,
         usagePercent: 0,
         ttlSeconds: 0,
+        ttlKnown: true,
         expiresApprox: null,
         relay: null,
         fullness: 0,

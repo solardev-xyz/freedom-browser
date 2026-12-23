@@ -282,6 +282,17 @@ describe('swarm_storage', () => {
     expect(svc.arm).not.toHaveBeenCalled();
   });
 
+  // Round 30: a warning of an earlier buy that may have paid rides on the
+  // status, as main words it, so the Agent relays it before another buy.
+  test("status carries main's warning of an earlier buy that may have paid", async () => {
+    const warning = "A storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch.";
+    const svc = { getState: () => ({ operation: null, node: { status: 'running', registryMode: 'bundled' }, readiness: { unresolvedPurchase: warning } }), arm: jest.fn() };
+    await expect(controllerWith(svc).request({ action: 'status' })).resolves.toEqual({ action: 'status', state: 'none', unresolvedPurchase: warning });
+    svc.getState = () => ({ operation: null, node: { status: 'running', registryMode: 'bundled' }, readiness: { unresolvedPurchase: null } });
+    await expect(controllerWith(svc).request({ action: 'status' })).resolves.toEqual({ action: 'status', state: 'none' });
+    expect(svc.arm).not.toHaveBeenCalled();
+  });
+
   test('setupRequestFor maps each action to the setup service\'s request', () => {
     expect(setupRequestFor({ action: 'extend', batchId: 'a', depth: 22 })).toEqual({
       kind: 'extend',

@@ -876,6 +876,7 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
       batch: null,
       deposit: null,
       open: null,
+      unresolved: false,
     });
     expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
     expect(prompt.choices({})).toEqual({});
@@ -907,6 +908,15 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     expect(env.prompts.at(-1).view.open).toEqual(many);
     expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
     expect(kinds.checkMessage(message(env.prompts[3].kind, env.prompts[3].view)).valid).toBe(true);
+
+    // A buy beside an earlier one that may have paid (round 30): said on
+    // the card; only a buy carries it, and only as a boolean.
+    await env.approvals.confirmStorage(request({ unresolved: true }));
+    expect(env.prompts.at(-1).view).toMatchObject({ action: 'buy', unresolved: true });
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
+    await env.approvals.confirmStorage(request({ action: 'extend', batch: BATCH, size: null, days: 90, immutable: null, unresolved: true }));
+    expect(env.prompts.at(-1).view.unresolved).toBe(false);
+    await expect(env.approvals.confirmStorage(request({ unresolved: 'yes' }))).rejects.toThrow("a storage purchase's unresolved is malformed");
   });
 
   test('rejected, withdrawn or its window closed: REJECTED; the budget full: LIMITED; no window: nothing asked', async () => {

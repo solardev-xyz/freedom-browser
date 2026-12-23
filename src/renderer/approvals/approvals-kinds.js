@@ -1531,7 +1531,10 @@
       // The node's payments that may still land, beside which it goes ahead
       // (the user said they checked, #1571).
       open: OPEN_PAYMENTS,
-    }, { optional: ['open'] }),
+      // An earlier buy of this wallet may have paid without Freedom
+      // confirming a batch (Codex round 30).
+      unresolved: boolean(),
+    }, { optional: ['open', 'unresolved'] }),
     heading: (view) => STORAGE_HEADINGS[view.action],
     approve: (view) => STORAGE_APPROVE[view.action],
     render(view, ui, body) {
@@ -1540,6 +1543,10 @@
         if (view.days !== null) body.append(ui.own('Adds', dayText(view.days)));
         if (view.size !== null) body.append(ui.own('New size', formatStorageSize(view.size)));
       } else if (view.action === 'buy') {
+        // Said first, before what this one costs: approving buys another.
+        if (view.unresolved === true) {
+          body.append(ui.note("An earlier storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. Storage shows what your node lists. Approving buys more storage on top of it; rejecting keeps this warning."));
+        }
         if (view.size !== null) body.append(ui.own('Size', formatStorageSize(view.size)));
         if (view.days !== null) body.append(ui.own('Duration', dayText(view.days)));
       }

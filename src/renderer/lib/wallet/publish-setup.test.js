@@ -212,10 +212,22 @@ describe('views', () => {
     expect(openStampManager).toHaveBeenCalled();
     await mod.openPublishSetup({ plans: true });
     expect(visible('publish-setup-plans')).toBe(true);
-    // No batches at all: the plans.
-    const none = await load({ state: { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'buy' }, plans: [] } });
+    // No batches at all: what the node lists now first, and the plans as an
+    // explicit choice (round 30), a site's request included.
+    const NONE = 'Your node lists no storage for this wallet now. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Otherwise, see the storage plans.';
+    const none = await load({ state: { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'none-listed', message: NONE }, plans: [] } });
+    await none.mod.openPublishSetup({ origin: 'app.eth', reason: 'no-usable-stamps' });
+    expect(none.visible('publish-setup-plans')).toBe(false);
+    expect(none.visible('publish-setup-ready')).toBe(true);
+    expect(none.elements['publish-setup-ready-text'].textContent).toBe(NONE);
+    expect(none.elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans');
+    none.elements['publish-setup-manage'].dispatch('click');
+    expect(none.openStampManager).toHaveBeenCalled();
     await none.mod.openPublishSetup();
+    none.elements['publish-setup-buy-more'].dispatch('click');
     expect(none.visible('publish-setup-plans')).toBe(true);
+    // No warning on them: what was said came first.
+    expect(none.visible('publish-setup-plans-warning')).toBe(false);
   });
 
   // Round 29: the node's own 501 on the account read, said as what it can't
@@ -233,7 +245,7 @@ describe('views', () => {
   // list, or a search that couldn't finish: a check first, the plans only as
   // an explicit choice, with the warning there too.
   test.each([
-    ['unresolved', { unresolvedPurchase: 'A storage purchase of this wallet may have been paid while your node doesn\'t list its batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you\'ve checked.' }, 'A storage purchase of this wallet may have been paid while your node doesn\'t list its batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you\'ve checked.'],
+    ['unresolved', { unresolvedPurchase: 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you\'ve checked.' }, 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you\'ve checked.'],
     ['check-scan', { scanStalled: true, searchStalledMessage: 'The Swarm node could not finish looking for storage this wallet already owns.' }, 'The Swarm node could not finish looking for storage this wallet already owns.'],
   ])('readiness %s opens on a check, and its plans only by choice, with the warning', async (action, facts, warning) => {
     const state = { canBuy: true, readiness: { ...readiness('needs-storage'), action, message: warning, ...facts }, plans: [] };

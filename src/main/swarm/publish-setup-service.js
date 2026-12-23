@@ -839,8 +839,17 @@ function readSwapInputWei(data) {
  */
 const STALLED_SEARCH_MESSAGE =
   'The Swarm node could not finish looking for storage this wallet already owns: Gnosis Chain keeps failing. Check the Gnosis RPC in Settings before buying, or you may pay for storage you already have.';
+// Freedom can't match the purchase to a batch ID, so it says only what it
+// can't confirm (Codex round 30), never that the node misses the batch.
 const UNRESOLVED_PURCHASE_MESSAGE =
-  "A storage purchase of this wallet may have been paid while your node doesn't list its batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you've checked.";
+  "A storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you've checked.";
+// What the node lists when it lists nothing, and why that may not be all
+// (Codex round 30): Ant v0.5.81 looks for storage another address bought
+// for this wallet (through a site) only after its own search reports done,
+// and nothing reports that second search. Said before any plan, with the
+// plans an explicit choice.
+const NONE_LISTED_MESSAGE =
+  'Your node lists no storage for this wallet now. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Otherwise, see the storage plans.';
 
 // The search for this wallet's storage while it holds the plans, in the
 // words Storage shows (scanMessage) and the setup's: the same on every
@@ -866,8 +875,9 @@ function classifyReadiness({
   // 'done' (finished, or not needed for this wallet) or 'unknown'.
   search = 'unknown',
   // A purchase of this wallet whose payment may have gone out while its
-  // batch isn't listed (a registration that failed after paying).
-  unresolvedPurchase = false,
+  // batch isn't listed (a registration that failed after paying): its
+  // record's id, or null.
+  unresolvedPurchase = null,
   now = Date.now(),
 }) {
   const registryMode = node?.registryMode || 'none';
@@ -880,8 +890,10 @@ function classifyReadiness({
         search,
         searchHold: holdMessage,
         searchStalledMessage: scanStalled ? STALLED_SEARCH_MESSAGE : null,
-        // Its warning, or null.
-        unresolvedPurchase: unresolvedPurchase === true ? UNRESOLVED_PURCHASE_MESSAGE : null,
+        // Its warning, or null, and which purchase it is of: the id Storage's
+        // "I checked" names (Codex round 30).
+        unresolvedPurchase: unresolvedPurchase ? UNRESOLVED_PURCHASE_MESSAGE : null,
+        unresolvedPurchaseId: unresolvedPurchase || null,
       }
     : {};
   const result = (key, reason, message, extra = {}) => ({
@@ -1012,12 +1024,16 @@ function classifyReadiness({
   }
   if (probe.stamps.usable === 0) {
     // What to do, decided once for every surface (`action`, Codex round
-    // 27): no batches at all is a purchase; a search that couldn't finish
-    // is a purchase only after a check (it may buy twice); a batch that
-    // exists but can't take uploads is Storage's to show.
+    // 27): a search that couldn't finish is a purchase only after a check
+    // (it may buy twice); a batch that exists but can't take uploads is
+    // Storage's to show.
     // A purchase that may have paid for a batch the node doesn't list comes
     // first: never "buy" over it (Codex round 29).
-    const action = unresolvedPurchase ? 'unresolved' : scanStalled ? 'check-scan' : probe.stamps.total > 0 ? 'storage' : 'buy';
+    // No batches at all is what the node lists now, never a plain "buy":
+    // storage a site bought for this wallet can still appear after its
+    // search reports done (Codex round 30), so the plans are an explicit
+    // choice after that is said ('none-listed').
+    const action = unresolvedPurchase ? 'unresolved' : scanStalled ? 'check-scan' : probe.stamps.total > 0 ? 'storage' : 'none-listed';
     return result(
       'needs-storage',
       'no-usable-stamps',
@@ -1029,7 +1045,7 @@ function classifyReadiness({
           ? 'Your storage is full. Storage shows ways to get more.'
           : probe.stamps.total > 0
             ? "None of your storage can be used to publish now. Storage shows each batch's state."
-            : 'Publishing needs storage. Pick a storage plan to start.',
+            : NONE_LISTED_MESSAGE,
       { action, ...(scanStalled ? { scanStalled: true } : {}) }
     );
   }
@@ -1176,6 +1192,32 @@ function createPendingSwapSettingsStore({
   };
 }
 
+/**
+ * Buys that may have paid for a batch the node doesn't list, as the
+ * `antUnresolvedPurchases` setting: per node wallet, the purchase's id and
+ * time, so the warning outlives a restart of Freedom (Codex round 30). Only
+ * main writes it (ipc-sender-policy.js MAIN_ONLY_SETTINGS).
+ */
+function createUnresolvedPurchaseSettingsStore({
+  loadSettings = () => require('../settings-store').loadSettings(),
+  saveSettings = null,
+  saveSettingsDurable = null,
+} = {}) {
+  const save = paymentSaver({ saveSettings, saveSettingsDurable });
+  return {
+    load() {
+      const entries = loadSettings()?.antUnresolvedPurchases;
+      return Array.isArray(entries) ? entries : [];
+    },
+    save(entries) {
+      return save({ antUnresolvedPurchases: entries });
+    },
+  };
+}
+
+// The most warnings kept, newest first (one per wallet).
+const MAX_UNRESOLVED = 16;
+
 function createPublishSetupService({
   api = antStorageApi,
   getNodeStatus,
@@ -1207,6 +1249,10 @@ function createPublishSetupService({
   // Where swaps that may still land are kept, the same way
   // (createPendingSwapSettingsStore in the app).
   pendingSwapStore = createMemoryPendingStore(),
+  // Where buys that may have paid for a batch the node doesn't list are
+  // kept (createUnresolvedPurchaseSettingsStore in the app), so a restart
+  // of Freedom still warns (Codex round 30).
+  unresolvedStore = createMemoryPendingStore(),
   // A swap's receipt, raw, `{ receipt, verified }` (the app reads it through
   // the core's chain data); null: no lookups.
   getSwapReceipt = null,
@@ -1221,6 +1267,9 @@ function createPublishSetupService({
   // The node URL syncNode last saw (a probe is of it).
   let lastNodeUrl = typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : null;
   let probe = null;
+  // Bumped when a buy finishes: a probe started before then keeps nothing.
+  let probeGen = 0;
+  let probeInflightGen = -1;
   let account = null;
   // When the last account read failed (a 5xx or a timeout keeps the previous
   // snapshot): the screen then shows that snapshot as last known, not current.
@@ -1478,8 +1527,8 @@ function createPublishSetupService({
   });
   // A result's own transactions, as every reader gets them: kind, amount
   // (a top-up's xBZZ in PLUR, a swap's xDAI in wei), hash, the wallet it
-  // was made from (and a top-up's chequebook), whether the bridge said it
-  // sent it, and its state: 'waiting' (nothing has settled it yet),
+  // was made from (and a top-up's chequebook), whether the bridge said this
+  // attempt sent it, and its state: 'waiting' (nothing has settled it yet),
   // 'landed' or 'reverted' (its verified receipt), or 'not-sent' (handed
   // back). Never filtered by the account read now.
   function transactionsOf(op) {
@@ -1503,7 +1552,9 @@ function createPublishSetupService({
           hash: entry.hash,
           wallet: entry.wallet,
           chequebook: kind === 'deposit' ? entry.chequebook : null,
-          sent: entry.sent === true,
+          // This attempt's own (Codex round 30): one handed back sent nothing,
+          // whatever another copy of its hash did (`elsewhere` says that).
+          sent: state !== 'not-sent' && entry.sent === true,
           state,
           elsewhere,
         });
@@ -2287,12 +2338,25 @@ function createPublishSetupService({
     return holdKind() === null ? 'done' : 'unknown';
   }
 
-  // Whether a buy of the wallet read now ended with a payment that may have
-  // gone out (kept from its outcome, `unresolvedPurchases`), so no screen
-  // invites a purchase over it until the user chooses one with the warning.
+  // The id of a buy of the wallet read now that ended with a payment that
+  // may have gone out (kept from its outcome, `unresolvedPurchases`), or
+  // null: no screen invites a purchase over it until the user makes a
+  // choice tied to it.
   function unresolvedPurchaseNow() {
-    const wallet = account?.walletAddress ?? ownWallet ?? null;
-    return wallet !== null && unresolvedPurchases.has(wallet.toLowerCase());
+    return unresolvedFor(account?.walletAddress ?? ownWallet ?? null)?.id ?? null;
+  }
+
+  /**
+   * Storage's "I checked" beside the warning of a buy that may have paid
+   * (Codex round 30): `id` is the warned purchase's, as readiness carries
+   * it, so it clears that warning for the wallet read now and no other.
+   */
+  function dismissUnresolved(id) {
+    const entry = unresolvedFor(account?.walletAddress ?? ownWallet ?? null);
+    if (typeof id !== 'string' || !entry || entry.id !== id) return { ok: false, state: getState() };
+    clearUnresolved(entry.wallet, id);
+    emit();
+    return { ok: true, state: getState() };
   }
 
   function getState() {
@@ -2358,7 +2422,7 @@ function createPublishSetupService({
   // Readiness and account probes
   // ---------------------------------------------------------------------------
 
-  async function runProbe() {
+  async function runProbe(gen = probeGen) {
     node = readNode();
     if (node.status !== 'running') {
       probe = null;
@@ -2369,7 +2433,8 @@ function createPublishSetupService({
     // keeps nothing of it.
     const probedOn = nodeNow();
     const health = await api.getHealth({ timeoutMs: PROBE_TIMEOUT_MS });
-    if (!sameNode(probedOn)) return;
+    // A read started before a buy finished is no word on it (probeGen).
+    if (!sameNode(probedOn) || gen !== probeGen) return;
     if (!health.ok) {
       probe = {
         at,
@@ -2408,7 +2473,7 @@ function createPublishSetupService({
       api.getReadiness({ timeoutMs: PROBE_TIMEOUT_MS }),
       api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS }),
     ]);
-    if (!sameNode(probedOn)) return;
+    if (!sameNode(probedOn) || gen !== probeGen) return;
     const stamps =
       stampsRes.ok && Array.isArray(stampsRes.data?.stamps) ? stampsRes.data.stamps : null;
     probe = {
@@ -2423,10 +2488,14 @@ function createPublishSetupService({
         ? {
             known: true,
             usable: stamps.filter(hasRoom).length,
-            // Full of either kind: Freedom publishes with neither (round 29).
-            full: stamps.filter((s) => isUsableStamp(s) && isFullStamp(s)).length,
+            // Full of either kind: Freedom publishes with neither (round 29),
+            // a propagating one included (round 30).
+            full: stamps.filter((s) => (isUsableStamp(s) || isPropagatingStamp(s)) && isFullStamp(s)).length,
             pending: stamps.filter(isPendingStamp).length,
-            propagating: stamps.filter(isPropagatingStamp).length,
+            // One the node takes uploads for while it propagates, with room
+            // for them: the core's choice needs room of it too (stamps.rs
+            // select_best_batch; Codex round 30).
+            propagating: stamps.filter((s) => isPropagatingStamp(s) && !isFullStamp(s)).length,
             total: stamps.length,
           }
         : { known: false },
@@ -2536,13 +2605,19 @@ function createPublishSetupService({
     else accountFailedAt = at;
   }
 
+  // A probe under way is shared only within its generation: one started
+  // before a buy finished (probeGen) is no word on it, so the first read
+  // after is a new one (Codex round 30).
   function probeOnce() {
-    if (!probeInflight) {
-      probeInflight = runProbe()
+    if (!probeInflight || probeInflightGen !== probeGen) {
+      const gen = probeGen;
+      const run = runProbe(gen)
         .catch((err) => log.warn(`[PublishSetup] readiness probe failed: ${err.message}`))
         .finally(() => {
-          probeInflight = null;
+          if (probeInflight === run) probeInflight = null;
         });
+      probeInflight = run;
+      probeInflightGen = gen;
     }
     return probeInflight;
   }
@@ -2814,8 +2889,64 @@ function createPublishSetupService({
   // or replaced by another purchase, is not mistaken for a rejection.
   const outcomes = new Map();
   // Per wallet, the last buy that may have paid for a batch the node may
-  // not list (recordOutcome); cleared only when a new buy is chosen.
-  const unresolvedPurchases = new Map();
+  // not list (recordOutcome): `{ id, at }`, its id `${runId}:${op.id}`.
+  // Kept in `unresolvedStore`, so a restart of Freedom still warns, and
+  // cleared only by a choice tied to that wallet and that purchase: the
+  // approval of another buy that showed it (askApproval), or Storage's "I
+  // checked" (dismissUnresolved). Arming a request is no such choice: the
+  // Agent arms without showing it (Codex round 30).
+  const unresolvedPurchases = loadUnresolved();
+  function loadUnresolved() {
+    const kept = new Map();
+    let entries = [];
+    try {
+      entries = unresolvedStore.load() || [];
+    } catch (err) {
+      log.warn(`[PublishSetup] could not read the unresolved purchases: ${err?.message || err}`);
+    }
+    const valid = (Array.isArray(entries) ? entries : [])
+      .filter(
+        (entry) =>
+          entry &&
+          typeof entry.wallet === 'string' &&
+          /^0x[0-9a-fA-F]{40}$/.test(entry.wallet) &&
+          typeof entry.id === 'string' &&
+          entry.id.length > 0 &&
+          entry.id.length <= 128 &&
+          Number.isSafeInteger(entry.at) &&
+          entry.at >= 0
+      )
+      .sort((a, b) => b.at - a.at);
+    for (const entry of valid) {
+      const wallet = entry.wallet.toLowerCase();
+      if (!kept.has(wallet) && kept.size < MAX_UNRESOLVED) kept.set(wallet, { id: entry.id, at: entry.at });
+    }
+    return kept;
+  }
+  function saveUnresolved() {
+    const entries = [...unresolvedPurchases].map(([wallet, entry]) => ({ wallet, id: entry.id, at: entry.at }));
+    let saved = false;
+    try {
+      saved = unresolvedStore.save(entries) !== false;
+    } catch (err) {
+      log.warn(`[PublishSetup] could not save the unresolved purchases: ${err?.message || err}`);
+    }
+    // Still warned for this run of Freedom.
+    if (!saved) log.warn('[PublishSetup] the unresolved purchases were not saved; they warn until Freedom quits');
+  }
+  // The warning kept for `wallet`, `{ wallet, id, at }`, or null.
+  function unresolvedFor(wallet) {
+    const key = typeof wallet === 'string' ? wallet.toLowerCase() : null;
+    const entry = key ? unresolvedPurchases.get(key) : undefined;
+    return entry ? { wallet: key, ...entry } : null;
+  }
+  // Cleared for that wallet only while it is still that purchase's.
+  function clearUnresolved(wallet, id) {
+    if (unresolvedPurchases.get(wallet)?.id !== id) return false;
+    unresolvedPurchases.delete(wallet);
+    saveUnresolved();
+    return true;
+  }
   const endListeners = new Set();
   // What each end listener was last told of an operation, by id: told again
   // whenever the evidence changes what its outcome says (retellCorrected).
@@ -2825,12 +2956,17 @@ function createPublishSetupService({
   // it is read (endedView).
   function recordOutcome(op, phase = op.phase) {
     outcomes.set(op.id, { op, phase });
-    // A buy that may have paid: kept for its wallet until the user chooses
-    // another purchase with that warning shown (Codex round 29), however
-    // the result is left (Check Deposit, dismissal, re-entry).
+    // A buy that may have paid: kept for its wallet until the user makes a
+    // choice tied to it (Codex rounds 29, 30), however the result is left
+    // (Check Deposit, dismissal, re-entry, a restart of Freedom).
     if (op.kind === 'buy' && (phase === 'failed' || phase === 'cancelled') && composeEnd(op, phase).outcome === 'may-have-gone-out') {
       const wallet = (op.approval?.wallet ?? op.quote?.walletAddress ?? null)?.toLowerCase?.() ?? null;
-      if (wallet) unresolvedPurchases.set(wallet, op.id);
+      if (wallet) {
+        unresolvedPurchases.delete(wallet);
+        unresolvedPurchases.set(wallet, { id: `${runId}:${op.id}`, at: now() });
+        while (unresolvedPurchases.size > MAX_UNRESOLVED) unresolvedPurchases.delete(unresolvedPurchases.keys().next().value);
+        saveUnresolved();
+      }
     }
     while (outcomes.size > 16) {
       const oldest = outcomes.keys().next().value;
@@ -2913,8 +3049,12 @@ function createPublishSetupService({
     current.result = result;
     current.notice = null;
     // A bought batch: the readiness probe from before it is no word on it,
-    // so readiness is read again before any screen takes it (round 29).
-    if (current.kind === 'buy') probe = null;
+    // so readiness is read again before any screen takes it (round 29),
+    // and a read still on its way from before is dropped (round 30).
+    if (current.kind === 'buy') {
+      probe = null;
+      probeGen += 1;
+    }
     recordOutcome(current);
     // A top-up's transfer is settled only by its verified receipt: looked up now.
     if (current.kind === 'deposit') void confirmPendingSwaps({ again: true });
@@ -3427,6 +3567,9 @@ function createPublishSetupService({
     current.phase = APPROVING_PHASE;
     current.notice = null;
     emit();
+    // A buy of a wallet whose earlier buy may have paid: the approval says
+    // so, and only its approval clears that warning (Codex round 30).
+    const warned = current.kind === 'buy' ? unresolvedFor(askedQuote?.walletAddress) : null;
     let answer = null;
     try {
       answer = await askSpend({
@@ -3434,6 +3577,7 @@ function createPublishSetupService({
         signal: controller.signal,
         // The view and the record from the same price.
         ...spendRequest(current, record, askedQuote),
+        unresolved: warned !== null,
       });
     } catch (err) {
       log.warn(
@@ -3454,6 +3598,9 @@ function createPublishSetupService({
       log.info(
         `[PublishSetup] ${actionLabel(current.kind)} approved${again ? ' again' : ''}`
       );
+      // Approved with the warning shown: the user's choice for that wallet
+      // and that purchase. A rejection keeps it.
+      if (warned) clearUnresolved(warned.wallet, warned.id);
       next();
       return;
     }
@@ -4268,9 +4415,9 @@ function createPublishSetupService({
     if (operation) retireBudget(operation);
     // Replaced before it ended, nothing of it sent.
     if (operation && !ENDED_PHASES.has(operation.phase)) cancelledUnsent(operation);
-    // Another purchase, chosen with the warning of one that may have paid
-    // shown (readiness's 'unresolved'): that warning has done its work.
-    if (parsed.kind === 'buy') unresolvedPurchases.clear();
+    // A warning of a buy that may have paid stays: arming is no choice tied
+    // to it (the Agent arms with nothing shown). Its approval shows it, and
+    // only that approval, approved, clears it (askApproval, Codex round 30).
     operation = {
       id: ++opSeq,
       kind: parsed.kind,
@@ -4569,6 +4716,7 @@ function createPublishSetupService({
     getState,
     outcomeOf,
     dismissPaymentNote,
+    dismissUnresolved,
     openPaymentsForCredit,
     flushPayments,
     onOperationEnd,
@@ -4638,6 +4786,7 @@ function getPublishSetupService() {
       spendPolicy: require('./node-spend-policy').getNodeSpendPolicy(),
       pendingStore: createPendingTopUpSettingsStore(),
       pendingSwapStore: createPendingSwapSettingsStore(),
+      unresolvedStore: createUnresolvedPurchaseSettingsStore(),
       // The swap's receipt, raw, with whether the core verified it.
       getSwapReceipt: async (hash) => {
         const chainData = require('../networks/chain-data');
@@ -4725,6 +4874,8 @@ function registerPublishSetupIpc() {
   // `{ dismiss: true }`: the screen is leaving a finished result it showed,
   // which another window may still have up (dismiss() above).
   ipcMain.handle(IPC.SWARM_SETUP_DISMISS_PAYMENT_NOTE, (_event, id) => svc.dismissPaymentNote(typeof id === 'string' ? id.slice(0, 256) : null));
+  // Storage's "I checked" beside the warning of a buy that may have paid.
+  ipcMain.handle(IPC.SWARM_SETUP_DISMISS_UNRESOLVED, (_event, id) => svc.dismissUnresolved(typeof id === 'string' ? id.slice(0, 256) : null));
   ipcMain.handle(IPC.SWARM_SETUP_CANCEL, (event, opId, options) => {
     const id = Number.isInteger(opId) ? opId : null;
     if (options?.dismiss === true) {
@@ -4744,6 +4895,7 @@ module.exports = {
   createMemoryPendingStore,
   createPendingTopUpSettingsStore,
   createPendingSwapSettingsStore,
+  createUnresolvedPurchaseSettingsStore,
   classifyReadiness,
   normalizeQuote,
   roundUpToCent,

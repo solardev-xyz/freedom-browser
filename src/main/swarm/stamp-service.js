@@ -23,7 +23,7 @@
  */
 
 const { ipcMain } = require('electron');
-const { isPendingStamp, isPropagatingStamp, batchIsFull, canPublishWith, takesNewStamps } = require('./swarm-service');
+const { isPendingStamp, isPropagatingStamp, batchIsFull, canPublishWith, takesNewStamps, hasPlaceholderTtl } = require('./swarm-service');
 const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
 
@@ -71,7 +71,10 @@ function normalizeBatch(batch, raw = null) {
   const remainingBytes = usableBytes
     ? Math.ceil(usableBytes * (1 - usageRaw))
     : plainNumber(batch.remainingSize);
-  const ttlSeconds = plainNumber(batch.duration);
+  // Ant's placeholder lifetime is none (hasPlaceholderTtl, Codex round 30):
+  // nothing is shown or ranked from it, and `ttlKnown` says so.
+  const ttlKnown = !hasPlaceholderTtl(batch) && !hasPlaceholderTtl(raw);
+  const ttlSeconds = ttlKnown ? plainNumber(batch.duration) : 0;
   const batchId = typeof batch.batchID === 'string' ? batch.batchID : '';
   // The batch as the predicates read it: the node's own figures, with the
   // core's usability and kind. Whether it is full, can be published with or
@@ -97,6 +100,7 @@ function normalizeBatch(batch, raw = null) {
     remainingBytes,
     usagePercent: Math.round(usageRaw * 100),
     ttlSeconds,
+    ttlKnown,
     expiresApprox: null,
     // The relay the node uploads this batch's chunks through (Ant's relay
     // upload mode, freedom-hq/ant#345), or null when it pushes them itself.

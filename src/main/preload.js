@@ -1051,6 +1051,8 @@ contextBridge.exposeInMainWorld('publishSetup', {
   dismiss: (opId) => ipcRenderer.invoke('swarm:setup-cancel', opId, { dismiss: true }),
   // Dismiss the note of a payment that may still land, past its day.
   dismissPaymentNote: (id) => ipcRenderer.invoke('swarm:setup-dismiss-payment-note', id),
+  // Storage's "I checked" beside the warning of a buy that may have paid.
+  dismissUnresolved: (id) => ipcRenderer.invoke('swarm:setup-dismiss-unresolved', id),
   restartNode: () => ipcRenderer.invoke('swarm:setup-restart-node'),
   onState: (callback) => {
     const handler = (_event, state) => callback(state);

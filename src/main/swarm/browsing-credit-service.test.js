@@ -425,6 +425,32 @@ describe('createBrowsingCreditService', () => {
     expect(await present.svc.getState()).toMatchObject({ chequebookState: 'unknown', chequebook: { address: CHEQUEBOOK.toLowerCase(), stale: true } });
   });
 
+  // Codex round 30: both reads due, each looking up the address. The balance
+  // read's lookup fails, the settlement sample's succeeds: the kept balance
+  // stays last known until a balance read of its own succeeds.
+  test("a settlement sample's address lookup never makes a kept balance current", async () => {
+    const ctx = makeService({ balance: { totalBalance: '0', availableBalance: '0' } });
+    expect((await ctx.svc.getState()).chequebook).toMatchObject({ available: '0', stale: false });
+    ctx.advance(BALANCE_MAX_AGE_MS);
+    const lookups = ctx.api.getChequebookAddress.mock.calls.length;
+    const samples = ctx.api.getSettlements.mock.calls.length;
+    // The balance read asks first, then the sample.
+    ctx.api.getChequebookAddress
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockResolvedValueOnce({ ok: true, data: { chequebookAddress: CHEQUEBOOK } });
+    const mixed = await ctx.svc.getState();
+    expect(ctx.api.getChequebookAddress.mock.calls.length - lookups).toBe(2);
+    // The sample did read: its lookup succeeded.
+    expect(ctx.api.getSettlements.mock.calls.length - samples).toBe(1);
+    expect(mixed).toMatchObject({ chequebookState: 'unknown', chequebook: { available: '0', stale: true } });
+    // Only a balance read of its own makes it current: the next one, through
+    // the address the sample cached.
+    const balances = ctx.api.getChequebookBalance.mock.calls.length;
+    ctx.api.getChequebookBalance.mockResolvedValueOnce({ ok: true, data: { totalBalance: plur(0.001), availableBalance: plur(0.0004) } });
+    expect(await ctx.svc.getState()).toMatchObject({ chequebookState: 'present', chequebook: { available: '0.0004', stale: false } });
+    expect(ctx.api.getChequebookBalance.mock.calls.length - balances).toBe(1);
+  });
+
   test('throttles the chain reads behind the card', async () => {
     const ctx = makeService();
     await ctx.svc.getState();

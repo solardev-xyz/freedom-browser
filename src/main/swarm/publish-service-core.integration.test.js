@@ -545,7 +545,10 @@ function batchModelOf(batch, raw) {
     sizeBytes: size,
     remainingBytes: size === batch.size ? batch.remainingSize : Math.ceil(size * (1 - batch.usage)),
     usagePercent: Math.round(batch.usage * 100),
-    ttlSeconds: batch.duration,
+    // Ant's placeholder lifetime (ten years with amount zero) is none
+    // (round 30).
+    ttlSeconds: placeholderTtlOf(batch, raw) ? 0 : batch.duration,
+    ttlKnown: !placeholderTtlOf(batch, raw),
     // Main's #1416, #1444 and #1445: what the node says outright, its relay
     // and its stamped chunks, how full the fullest bucket is, and the site
     // that funds the batch (none in these cases).
@@ -566,6 +569,12 @@ function batchModelOf(batch, raw) {
       Number.isSafeInteger(raw.stampedChunks) && raw.stampedChunks >= 0 ? raw.stampedChunks : null,
     fundedBy: null,
   };
+}
+
+/** Whether a vector batch's lifetime is Ant's placeholder, from the vector alone. */
+function placeholderTtlOf(batch, raw) {
+  const placeholder = (entry) => (entry?.amount === 0 || entry?.amount === '0') && (entry?.batchTTL === 315_360_000 || entry?.duration === 315_360_000);
+  return placeholder(batch) || placeholder(raw);
 }
 
 /** Whether a vector batch's fullest bucket is full, from the vector alone. */
@@ -688,13 +697,13 @@ describeIfCore('freedom://publish on the core (real freedom-cored)', () => {
             success: true,
             stamps: reference.result.map((batch, i) => ({
               ...batchModelOf(batch, raw[i]),
-              expiresApprox: batch.duration > 0 ? expect.any(String) : null,
+              expiresApprox: batchModelOf(batch, raw[i]).ttlSeconds > 0 ? expect.any(String) : null,
             })),
           },
         });
         // A batch's rough expiry is counted from the read's own clock.
         reference.result.forEach((batch, i) => {
-          if (batch.duration <= 0) return;
+          if (batchModelOf(batch, raw[i]).ttlSeconds <= 0) return;
           const expires = Date.parse(answer.stamps[i].expiresApprox);
           expect(expires).toBeGreaterThanOrEqual(readFrom + batch.duration * 1000);
           expect(expires).toBeLessThanOrEqual(readTo + batch.duration * 1000);
