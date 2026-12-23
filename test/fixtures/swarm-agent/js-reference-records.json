@@ -59,14 +59,14 @@
       },
       "expired": {
         "error": {
-          "message": "The postage batch has expired. Inspect postage before publishing.",
+          "message": "The selected postage batch has expired.",
           "code": "POSTAGE_UNAVAILABLE",
           "permanent": true
         }
       },
       "full": {
         "error": {
-          "message": "The selected postage batch lacks sufficient effective capacity. Inspect postage; do not repeat a purchase automatically.",
+          "message": "The selected postage batch has less than 1.5× room for this upload: it needs about 1500000 bytes with that margin, and the batch has 40890 bytes.",
           "code": "POSTAGE_CAPACITY_INSUFFICIENT",
           "permanent": true
         }
@@ -117,13 +117,13 @@
       },
       "tight": {
         "error": {
-          "message": "No postage batch has enough capacity for this upload. Select or purchase a suitable batch.",
+          "message": "No listed postage batch has 1.5× room for this upload.",
           "code": "POSTAGE_CAPACITY_INSUFFICIENT"
         }
       },
       "none": {
         "error": {
-          "message": "No usable postage batch is available. Check your stamps before publishing.",
+          "message": "No listed postage batch is usable now.",
           "code": "POSTAGE_UNAVAILABLE"
         }
       },
@@ -1661,7 +1661,7 @@
       "outcomes": [
         {
           "error": {
-            "message": "No postage batch has enough capacity for this upload. Select or purchase a suitable batch. Upload: 100000 bytes; required with safety margin: 150000 bytes; largest usable batch remaining: 40890 bytes.",
+            "message": "No listed postage batch has 1.5× room for this upload. Upload: 100000 bytes; required with safety margin: 150000 bytes; largest usable batch remaining: 40890 bytes.",
             "code": "POSTAGE_CAPACITY_INSUFFICIENT",
             "suggestedAction": "Check this publication and existing stamps; compare effective remaining capacity. Do not repeat a completed purchase or an upload with unknown outcome."
           }
@@ -1705,7 +1705,7 @@
           "bytesSize": 100000,
           "timestamp": true,
           "completedAt": true,
-          "errorMessage": "No postage batch has enough capacity for this upload. Select or purchase a suitable batch. Upload: 100000 bytes; required with safety margin: 150000 bytes; largest usable batch remaining: 40890 bytes.",
+          "errorMessage": "No listed postage batch has 1.5× room for this upload. Upload: 100000 bytes; required with safety margin: 150000 bytes; largest usable batch remaining: 40890 bytes.",
           "createdAt": false
         }
       ],

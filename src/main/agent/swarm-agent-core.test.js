@@ -453,7 +453,7 @@ describe("the batch choice over the core's list is the JS backend's", () => {
     capacity: { uploadBytes: 1000, requiredBytes: 1500, largestRemainingBytes: 0 },
   };
   const NO_ROOM = {
-    message: 'No listed postage batch has 1.5× room for this upload: it needs about 6000000 bytes with that margin, and the most room a usable batch has is 40890 bytes.',
+    message: 'No listed postage batch has 1.5× room for this upload.',
     code: 'POSTAGE_CAPACITY_INSUFFICIENT',
     capacity: { uploadBytes: 4_000_000, requiredBytes: 6_000_000, largestRemainingBytes: 40890 },
   };
