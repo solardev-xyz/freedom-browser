@@ -5507,12 +5507,16 @@ describe('Agent UI', () => {
     const summary = ctx.elements['agent-publication-summary'].children.map(child => child.textContent).join('\n');
     expect(summary).toContain('Private draft link (encrypted)');
     expect(summary).toContain('cccccccc…cccccccc');
-    expect(summary).toContain('At most ≈ 0.0000123 xBZZ of this batch’s balance (about 6 chunks). Nothing new is bought.');
+    // An approximate chunk count, no cost bound (round 35).
+    expect(summary).toContain('About 6 chunks, stamped with this batch. Nothing new is bought.');
+    expect(summary).not.toMatch(/xBZZ|At most/);
     expect(summary).toContain('3 days');
     const warning = ctx.elements['agent-publication-postage-warning'];
     expect(warning.hidden).toBe(false);
     expect(warning.dataset.level).toBe('warn');
-    expect(warning.textContent).toBe('This postage batch expires in 3 days. After that the content can no longer be retrieved unless the batch is extended in Storage.');
+    // Coverage, as Storage says it; never that extending is the only way (round 35).
+    expect(warning.textContent).toBe('This postage batch’s coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then.');
+    expect(warning.textContent).not.toMatch(/unless|extended|only/);
     const finding = ctx.elements['agent-publication-findings'].querySelectorAll('.agent-publication-finding-badge')[0];
     expect(finding.textContent).toBe('Third party · warning');
     await new Promise(resolve => setTimeout(resolve, 650));

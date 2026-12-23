@@ -213,7 +213,7 @@ describe('views', () => {
     expect(visible('publish-setup-plans')).toBe(true);
     // No batches at all: what the node lists now first, and the plans as an
     // explicit choice (round 30), a site's request included.
-    const NONE = 'Your node lists no storage for this wallet now. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Otherwise, see the storage plans.';
+    const NONE = 'Your node lists no storage for this wallet now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
     const none = await load({ state: { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'none-listed', message: NONE }, plans: [] } });
     await none.mod.openPublishSetup({ origin: 'app.eth', reason: 'no-usable-stamps' });
     expect(none.visible('publish-setup-plans')).toBe(false);
@@ -247,7 +247,7 @@ describe('views', () => {
   // list, or a search that couldn't finish: a check first, the plans only as
   // an explicit choice, with the warning there too.
   test.each([
-    ['unresolved', { unresolvedPurchase: 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you\'ve checked.' }, 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you\'ve checked.'],
+    ['unresolved', { unresolvedPurchase: 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists.' }, 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists.'],
     ['check-scan', { scanStalled: true, searchStalledMessage: 'The Swarm node could not finish looking for storage this wallet already owns.' }, 'The Swarm node could not finish looking for storage this wallet already owns.'],
   ])('readiness %s opens on a check, and its plans only by choice, with the warning', async (action, facts, warning) => {
     const state = { canBuy: true, readiness: { ...readiness('needs-storage'), action, message: warning, ...facts }, plans: [] };
@@ -256,7 +256,8 @@ describe('views', () => {
     expect(visible('publish-setup-plans')).toBe(false);
     expect(visible('publish-setup-ready')).toBe(true);
     expect(elements['publish-setup-ready-text'].textContent).toBe(warning);
-    expect(elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans Anyway');
+    // A plain action, never "anyway" (round 35).
+    expect(elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans');
     elements['publish-setup-buy-more'].dispatch('click');
     expect(visible('publish-setup-plans')).toBe(true);
     expect(visible('publish-setup-plans-warning')).toBe(true);
@@ -288,7 +289,7 @@ describe('views', () => {
   // inventory that changed. Plans chosen while room was listed stay.
   test('a full inventory: the caveat before and on the plans, which give way once room appears', async () => {
     const SITE = 'Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
-    const full = { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'storage', message: `Your storage is full. ${SITE} Storage shows your batches and ways to get more.`, siteStorageCaveat: SITE, roomListed: false }, plans: [] };
+    const full = { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'storage', message: `Your storage is full. ${SITE} Storage shows your batches.`, siteStorageCaveat: SITE, roomListed: false }, plans: [] };
     const { mod, elements, visible, emitState } = await load({ state: full });
     await mod.openPublishSetup();
     expect(visible('publish-setup-ready')).toBe(true);
@@ -377,10 +378,25 @@ describe('the pay step offers a payment only while the wallet is short now', () 
     expect(ctx.openSend).not.toHaveBeenCalled();
   });
 
+  // Round 35: main withdrew the ask (a newer read differed from the figures
+  // it was built on): its notice, and no amount, QR or way to pay until the
+  // fresh ask.
+  test('round 35: an ask main withdrew shows that the figures changed, and no amount, QR or way to pay', async () => {
+    const state = payState();
+    state.operation = { ...state.operation, phase: 'quoting', payable: false, quote: null, notice: 'The figures changed — review again.' };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-pay-status'].textContent).toBe('The figures changed — review again.');
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-fund-link'].disabled).toBe(true);
+    expect(ctx.visible('publish-pay-instructions')).toBe(false);
+  });
+
   test('awaiting funds with a shortfall: the amount and the ways to pay', async () => {
     const ctx = await load({ state: payState() });
     await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI');
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI, rounded up to the cent');
     expect(ctx.elements['publish-pay-wallet'].disabled).toBe(false);
   });
 });
@@ -1311,7 +1327,7 @@ describe('the pay step, round 16', () => {
     ctx.emitState(more);
     await flush();
     expect(ctx.elements['publish-pay-address'].textContent).toBe(NODE_WALLET);
-    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.5 xDAI');
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.5 xDAI, rounded up to the cent');
     // Off the pay view (asking the panel again): nothing of the request stays behind.
     ctx.emitState({ ...payState(), operation: { ...payState().operation, phase: 'approving', payable: false } });
     expect(ctx.elements['publish-pay-address'].textContent).toBe('');

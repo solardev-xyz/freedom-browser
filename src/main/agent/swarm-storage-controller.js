@@ -122,11 +122,15 @@ function summary(op, node = null) {
       walletAddress: quote?.walletAddress ?? null,
       sendXdai: short ? (quote.send?.display ?? null) : null,
       sendWei: short ? (quote.send?.wei ?? null) : null,
+      // What the node lacks, rounded up to the cent for sending (round 35).
+      ...(short ? { sendRounded: 'up to the cent' } : {}),
       notice: op.notice ?? null,
     };
   }
   if (op.phase === 'approving') return { ...base, state: 'awaiting_approval' };
-  return { ...base, state: 'in_progress' };
+  // Asked again on new figures (Codex round 35): any amount told before no
+  // longer stands, and the notice says so.
+  return { ...base, state: 'in_progress', ...(op.notice ? { notice: op.notice } : {}) };
 }
 
 class SwarmStorageController {

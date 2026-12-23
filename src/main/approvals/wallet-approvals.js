@@ -888,6 +888,9 @@ function createWalletApprovals({
     // No read established whether a batch has room (Codex round 32): the
     // caveat said conditionally.
     roomUnconfirmed = false,
+    // When the list behind either was read (Codex round 35): the card says
+    // what that read found, dated, never what is true now.
+    roomAt = null,
     // Top-ups of the node's chequebook still open beside a buy that adds to
     // the deposit (Codex round 32), as `open`.
     besideOpen = null,
@@ -914,6 +917,7 @@ function createWalletApprovals({
       unresolved: typeof unresolved === 'boolean' ? (action === 'buy' && unresolved) : undefined,
       noRoomListed: typeof noRoomListed === 'boolean' ? (action !== 'deposit' && noRoomListed) : undefined,
       roomUnconfirmed: typeof roomUnconfirmed === 'boolean' ? (action !== 'deposit' && roomUnconfirmed) : undefined,
+      roomAt: action === 'deposit' ? null : optional(roomAt, (v) => Number.isSafeInteger(v) && v > 0),
       besideOpen: action === 'buy' ? openOf(besideOpen) : null,
     };
     const bad = Object.keys(fields).find((name) => fields[name] === undefined);

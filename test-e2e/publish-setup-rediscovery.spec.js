@@ -209,7 +209,7 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
       walletScan: { state: 'confirming', from: FROM, scannedThrough: HEAD, head: HEAD },
     });
     await expect(window.locator('#publish-setup-ready-text')).toHaveText(
-      'Your node lists no storage for this wallet now. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Otherwise, see the storage plans.'
+      'Your node lists no storage for this wallet now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.'
     );
     await expect(planList(window)).toBeHidden();
     await expect(window.locator('#publish-setup-buy-more')).toHaveText('See Storage Plans');
@@ -289,7 +289,7 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
       /^The Swarm node could not finish looking for storage this wallet already owns/
     );
     await expect(planList(window)).toBeHidden();
-    await expect(window.locator('#publish-setup-buy-more')).toHaveText('See Storage Plans Anyway');
+    await expect(window.locator('#publish-setup-buy-more')).toHaveText('See Storage Plans');
     await window.locator('#publish-setup-buy-more').click();
     await expect(planList(window)).toBeVisible();
     await expect(window.locator('#publish-setup-plans-warning-text')).toHaveText(
@@ -583,7 +583,7 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await wireRealService(electronApp, { txCount: 0 });
     await openSetup(window);
 
-    await expect(window.locator('#publish-setup-ready-text')).toHaveText(/^Your node lists no storage for this wallet now\. If this wallet had storage before, check Storage first/);
+    await expect(window.locator('#publish-setup-ready-text')).toHaveText(/^Your node lists no storage for this wallet now\. Storage a site bought for this wallet can still appear/);
     await expect(planList(window)).toBeHidden();
     await shoot(window, 'new-wallet');
     await window.locator('#publish-setup-buy-more').click();

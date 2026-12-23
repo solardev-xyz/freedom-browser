@@ -59,6 +59,27 @@ test('a chain batch with TTL -1 is expired only when the node no longer calls it
   await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
 });
 
+// Round 35: the same through the real adapter (corePostage), the core's raw
+// entry mapped by the shared predicates: a propagating batch with Ant's -1
+// waits; one drained (present, unusable, not propagating, TTL 0) is expired.
+test('through the core adapter, -1 on a propagating batch waits and a drained one is expired', async () => {
+  let raw;
+  let readiness;
+  jest.isolateModules(() => {
+    jest.doMock('./swarm-agent-core', () => ({ agentSwarmCore: () => ({ getStamp: async () => raw }) }));
+    jest.doMock('./swarm-node-reads', () => ({ getGlobalBatch: async () => ({ start: 80, batchTTL: -1 }), getChainState: async () => ({ block: 100 }) }));
+    const { SwarmPostageReadiness: Real } = require('./swarm-postage-readiness');
+    readiness = new Real();
+  });
+  raw = { usable: false, propagating: true, exists: true, amount: '100000000000', batchTTL: -1, duration: 1, remainingSize: 1000 };
+  expect(await readiness.inspect(ID, 10)).toMatchObject({ ready: false });
+  raw = { usable: false, propagating: false, exists: true, amount: '100000000000', batchTTL: 0, duration: 0, remainingSize: 1000 };
+  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
+  // Usable with Ant's -1 (a failed price read): no confirmed countdown, ready.
+  raw = { usable: true, propagating: false, exists: true, amount: '100000000000', batchTTL: -1, duration: 1, remainingSize: 1000 };
+  expect(await readiness.inspect(ID, 10)).toMatchObject({ ready: true });
+});
+
 test('retains a just-purchased batch rather than choosing a different batch', async () => {
   const selectBestBatch = jest.fn();
   const readiness = new SwarmPostageReadiness({ postage: { selectBestBatch }, operationStore: { listRecent: () => [{ service: 'ant', request: { method: 'POST', path: '/stamps/100/20?label=site' }, response: { status: 201, body: JSON.stringify({ batchID: ID }) }, updatedAt: Date.now() }] } });

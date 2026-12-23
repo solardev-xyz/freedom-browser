@@ -91,6 +91,7 @@ describe('swarm_storage', () => {
         walletAddress: QUOTED,
         sendXdai: '0.1',
         sendWei: '100000000000000000',
+        sendRounded: 'up to the cent',
       });
     }
     const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', payable: true, quote }] });

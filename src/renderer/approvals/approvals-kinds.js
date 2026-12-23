@@ -1539,18 +1539,24 @@
       noRoomListed: boolean(),
       // No read established whether one has room (Codex round 32).
       roomUnconfirmed: boolean(),
+      // When the list behind either was read (Codex round 35).
+      roomAt: nullable(integer({ min: 1 })),
       // Top-ups still open beside a buy that adds to the deposit (round 32).
       besideOpen: OPEN_PAYMENTS,
-    }, { optional: ['open', 'unresolved', 'noRoomListed', 'roomUnconfirmed', 'besideOpen'] }),
+    }, { optional: ['open', 'unresolved', 'noRoomListed', 'roomUnconfirmed', 'roomAt', 'besideOpen'] }),
     heading: (view) => STORAGE_HEADINGS[view.action],
     approve: (view) => STORAGE_APPROVE[view.action],
     render(view, ui, body) {
-      // No batch the node lists has room, and storage a site bought can
-      // still appear: said before what this adds (Codex round 31).
+      // What the node's list showed when last read, dated, and that a
+      // site's storage can still appear: facts, said before what this adds
+      // (Codex rounds 31, 35). Main withdraws this card when a newer read
+      // differs.
+      const SITE_STORAGE = 'Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
+      const readAt = Number.isSafeInteger(view.roomAt) ? ` at ${clock(view.roomAt)}` : '';
       if (view.noRoomListed === true) {
-        body.append(ui.note('No storage your node lists has room for new uploads now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.'));
+        body.append(ui.note(`When Freedom read your node's list${readAt}, none of the storage it listed had room for new uploads. ${SITE_STORAGE}`));
       } else if (view.roomUnconfirmed === true) {
-        body.append(ui.note("Freedom couldn't confirm just now whether storage your node lists has room. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes."));
+        body.append(ui.note(`Freedom couldn't read your node's list${readAt}, so it doesn't know whether the storage listed there has room. ${SITE_STORAGE}`));
       }
       if (view.action === 'extend') {
         if (view.batch !== null) body.append(ui.own('Storage batch', view.batch));

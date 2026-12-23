@@ -87,7 +87,7 @@ const SCANNING_UNREPORTED = 'Looking for your existing storage…';
 const RETRYING =
   'Looking for your existing storage… 42% checked. Gnosis Chain did not answer, so the Swarm node is trying again. If this lasts, check the Gnosis RPC in Settings.';
 const STALLED =
-  'The Swarm node could not finish looking for storage this wallet already owns: Gnosis Chain keeps failing. Check the Gnosis RPC in Settings before buying, or you may pay for storage you already have.';
+  'The Swarm node could not finish looking for storage this wallet already owns: Gnosis Chain keeps failing, so what it lists may not be all this wallet owns. The Gnosis RPC is in Settings.';
 
 // As main gives readiness (round 29): the search's own facts ride on every
 // answer (`search`, `searchHold`, `searchStalledMessage`).
@@ -112,7 +112,7 @@ const needsStorage = (extra = {}) => ({
     key: 'needs-storage',
     ok: false,
     action: 'none-listed',
-    message: 'Your node lists no storage for this wallet now. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Otherwise, see the storage plans.',
+    message: 'Your node lists no storage for this wallet now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.',
     search: extra.scanStalled ? 'stalled' : 'done',
     searchHold: null,
     searchStalledMessage: extra.scanStalled ? extra.message : null,
@@ -313,8 +313,10 @@ describe('the storage screen during the wallet-history search', () => {
   test('no storage and a finished search: what the node lists now, Check Again, then the batch a site bought once it appears', async () => {
     const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.html'), 'utf8');
     const empty = html.match(/<p class="stamp-manager-intro hidden" id="stamp-list-empty">([\s\S]*?)<\/p>/)[1].replace(/\s+/g, ' ').trim();
-    expect(empty).toBe('Your node lists no storage for this wallet now. If this wallet had storage before, storage a site bought for it can still appear after a restore: the node looks for that after its own search, which can take several minutes, and this list updates on its own. Otherwise, Buy Storage below gets a plan.');
+    expect(empty).toBe('Your node lists no storage for this wallet now. If this wallet had storage before, storage a site bought for it can still appear after a restore: the node looks for that after its own search, which can take several minutes, and this list updates on its own.');
     expect(empty).not.toMatch(/You have no storage/);
+    // Facts only (round 35): no word on whether to buy.
+    expect(empty).not.toMatch(/\bbuy\b|Otherwise/i);
     const { elements, visible, emit, setStamps } = await load({ state: needsStorage() });
     expect(visible('stamp-scan-status')).toBe(false);
     expect(visible('stamp-scan-warning')).toBe(false);
@@ -1242,15 +1244,17 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     [
       "the node's batch",
       null,
-      // Before this device's uploads are read: what only it pays for (round 32).
-      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then. You can keep it longer.",
+      // When its coverage ends, a fact; Keep Longer stays its action, never
+      // advised (round 35).
+      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then.",
     ],
     [
       "a site's batch",
       SITE,
-      'Expires in 3 days. storage.example added it: check there whether it renews it.',
+      // Who added it, never that the site renews it (round 35).
+      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then. storage.example added it.",
     ],
-  ])('%s warns within a week of expiring', async (_label, fundedBy, text) => {
+  ])('%s says when its coverage ends, within a week of it', async (_label, fundedBy, text) => {
     const { elements } = await load({
       state: withWallet(ready()),
       stamps: [{ ...BATCH, fundedBy, ttlSeconds: 3 * 86400 + 3600 }],
@@ -1266,7 +1270,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     const [card] = cards(elements);
     expect(card.children[0].textContent).toBe('Expired');
     expect(warnings(card)).toEqual([
-      'Expired, so what only it paid for is no longer kept on Swarm. storage.example added it.',
+      'Expired, so what only this batch paid for is no longer kept on Swarm. storage.example added it.',
     ]);
     // The way back to the site stays; paying for it here doesn't.
     expect(buttons(card, '.stamp-batch-action-btn').map((btn) => btn.textContent)).toEqual([
@@ -1282,7 +1286,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
   // Round 31: the full card's advice follows main's word on room, also when
   // that word arrives after the list was drawn (the list read first, then
   // main's state).
-  test("a full batch's advice is redrawn when main's word on room arrives after the list", async () => {
+  test("a full batch's facts are redrawn when main's word on room arrives after the list", async () => {
     const A = { ...BATCH, fundedBy: null, isMutable: false, fullness: 1, full: true, publishable: false, takesNewStamps: false };
     const B = { ...BATCH, batchId: 'b'.repeat(64), fundedBy: null };
     const { elements, emit } = await load({ state: withWallet(ready()), stamps: [A, B] });
@@ -1294,14 +1298,14 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     await emit(withWallet(needsStorage({ action: 'storage', siteStorageCaveat: 'x', stamps: undefined })));
     await flush();
     expect(warnings(cards(elements)[0])).toEqual(['Full: Freedom stores nothing more with this batch. What your node lists is changing; this screen updates with it.']);
-    // Both reads agree there's no room (B gone from the list too): the caveat
-    // and the purchase, as a choice.
+    // Both reads agree there's no room (B gone from the list too): the
+    // caveat, a fact, and no purchase advised (round 35).
     const lone = await load({ state: withWallet(needsStorage({ action: 'storage', siteStorageCaveat: 'x' })), stamps: [A] });
     await flush();
-    expect(warnings(cards(lone.elements)[0])).toEqual(['Full: Freedom stores nothing more with this batch. Storage a site bought for this wallet can still appear after a restore. If none does, buy more storage to store more.']);
+    expect(warnings(cards(lone.elements)[0])).toEqual(['Full: Freedom stores nothing more with this batch. Storage a site bought for this wallet can still appear after a restore.']);
   });
 
-  test('a nearly full batch warns, pointing a site batch at its site', async () => {
+  test('a nearly full batch warns, saying who added a site batch, never to buy (round 35)', async () => {
     const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
     const { elements, emit } = await load({
       state: sized(),
@@ -1321,16 +1325,16 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     // Nor does the site's batch point at its site over the room beside it
     // (round 33).
     expect(warnings(site)).toEqual([
-      'Nearly full: once it is, Freedom stores nothing more with it. Your other storage still has room.',
+      'Nearly full: once it is, Freedom stores nothing more with it. Your other storage still has room. storage.example added it.',
     ]);
     // A full site batch beside room main lists: the same.
     const fullSite = await load({ state: sized(), stamps: [{ ...SITE_BATCH, fullness: 1, full: true, publishable: false, takesNewStamps: false }, { ...BATCH, fundedBy: null }] });
     await fullSite.emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
-    expect(warnings(cards(fullSite.elements)[0])).toEqual(['Full: Freedom stores nothing more with this batch. Your other storage still has room.']);
-    // A site batch alone points at its site.
+    expect(warnings(cards(fullSite.elements)[0])).toEqual(['Full: Freedom stores nothing more with this batch. Your other storage still has room. storage.example added it.']);
+    // A site batch alone: who added it, never that the site may offer more.
     const siteAlone = await load({ state: sized(), stamps: [{ ...SITE_BATCH, fullness: 0.75 }] });
     await siteAlone.emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
-    expect(warnings(cards(siteAlone.elements)[0])).toEqual(['Nearly full: once it is, Freedom stores nothing more with it. storage.example may offer more space.']);
+    expect(warnings(cards(siteAlone.elements)[0])).toEqual(['Nearly full: once it is, Freedom stores nothing more with it. storage.example added it.']);
     // Beside a just-bought, empty B still propagating (the core's second
     // pass uploads with it, no move goes to it yet): B's status, no purchase
     // advised (round 34).
@@ -1339,12 +1343,13 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     expect(warnings(cards(besidePropagating.elements)[0])).toEqual([
       'Nearly full: once it is, Freedom stores nothing more with it. Another batch your node lists is propagating, and takes uploads now.',
     ]);
-    // Alone, it offers Make Bigger and a purchase.
+    // Alone: its state, and Make Bigger as its action, never advised.
     const alone = await load({ state: sized(), stamps: [{ ...BATCH, fundedBy: null, fullness: 0.8 }] });
     await alone.emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
     expect(warnings(cards(alone.elements)[0])).toEqual([
-      'Nearly full: once it is, Freedom stores nothing more with it. Make it bigger, or buy more storage.',
+      'Nearly full: once it is, Freedom stores nothing more with it.',
     ]);
+    expect(buttons(cards(alone.elements)[0], '.stamp-batch-action-btn').map((btn) => btn.textContent)).toEqual(['Keep Longer', 'Make Bigger']);
   });
 
   // Round 26 on #1571: a full immutable batch is no batch to publish with,
@@ -1410,7 +1415,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     expect(manage.textContent).toBe(`Open ${short}`);
     expect(manage.title).toBe(origin);
     expect(warnings(card)).toEqual([
-      `Nearly full: once it is, Freedom stores nothing more with it. ${short} may offer more space.`,
+      `Nearly full: once it is, Freedom stores nothing more with it. ${short} added it.`,
     ]);
     manage.listeners.click[0]();
     expect(createTab).toHaveBeenCalledWith(origin);
@@ -1424,7 +1429,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     expect(rowValue(cards(elements)[0], 'Added by')).toBe('bzz://my-long-application-name.eth');
   });
 
-  test("the node's warnings name only the actions its card offers", async () => {
+  test("the node's warnings state facts, the same whatever actions its card offers (round 35)", async () => {
     // At the largest size: Keep Longer is there, Make Bigger is not.
     const top = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
     const nearlyDue = {
@@ -1441,8 +1446,8 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
       'Keep Longer',
     ]);
     expect(warnings(card)).toEqual([
-      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then. You can keep it longer.",
-      'Nearly full: once it is, Freedom stores nothing more with it. Buy more storage to store more.',
+      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then.",
+      'Nearly full: once it is, Freedom stores nothing more with it.',
     ]);
 
     // Nothing can be bought: no actions, and no warning asks for one.
@@ -1522,6 +1527,11 @@ describe('moving uploads to another batch (#1406)', () => {
   });
   const cards = (elements) => elements['stamp-batch-list'].children;
   const texts = (root, cls) => root.querySelectorAll(cls).map((el) => el.textContent);
+  // Every text under a node, its own included (the fake DOM keeps each
+  // element's text apart).
+  const deepText = (root) => [root.textContent, ...root.children.map(deepText)].join(' ');
+  // Words that tell the user to pay, or that they needn't (round 35).
+  const PAY_ADVICE = /\bbuy\b|buying|bigger|keep it longer|before buying|only way|unless/i;
   // The progress line's text is its second child, after the spinner.
   const progress = (elements) =>
     elements['stamp-move-status'].children[0]?.children[1]?.textContent;
@@ -2148,7 +2158,7 @@ describe('moving uploads to another batch (#1406)', () => {
     await open({ state: state(), stamps: [EXPIRING, ...others()], node: node(uploads()) });
     const card = cards(screen.elements)[0];
     const advice = card.querySelectorAll('.ui-callout__body').map((body) => body.textContent).filter((text) => text.includes('coverage ends'));
-    expect(advice).toEqual(["This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then. You can keep it longer."]);
+    expect(advice).toEqual(["This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then."]);
     expect(card.textContent ?? '').not.toMatch(/only it keeps|relies on it alone/);
     expect(button(card, 'Keep Longer')).toBeDefined();
   });
@@ -2162,7 +2172,7 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(button(cards(elements)[0], 'Move Uploads')).toBeUndefined();
   });
 
-  test('uploads no batch pays for get their own card, with a way to move them', async () => {
+  test('uploads no batch is seen to pay for in full get their own card, each row saying what the node records, with a way to move them (round 35)', async () => {
     const uploads = [
       upload('1', [], { name: 'old-site', publishedWith: 'd'.repeat(64) }),
       upload('2', []),
@@ -2179,13 +2189,12 @@ describe('moving uploads to another batch (#1406)', () => {
     const { elements, visible } = await open({ state: state(), stamps: [LONGER], node: swarmNode });
     expect(visible('stamp-unpaid-uploads')).toBe(true);
     const [card] = elements['stamp-unpaid-uploads'].children;
-    // Mixed: each row says which it is (round 32).
-    expect(card.children[0].textContent).toBe('Some not paid for');
-    expect(texts(card, '.stamp-move-upload')).toEqual(["old-site · not paid for, by your node's records", '22222222…22222222 · no record either way']);
+    // Neither has a stamp on record: what the node records, never a verdict
+    // (round 35); the move offered as a choice.
+    expect(card.children[0].textContent).toBe('Coverage not known');
+    expect(texts(card, '.stamp-move-upload')).toEqual(['old-site · published with dddddddd…dddddddd, not listed now; no stamp on record', '22222222…22222222 · no stamp on record']);
     expect(texts(card, '.ui-callout__body')).toEqual([
-      // Said as the node's records show it, the one with no record apart
-      // (round 31).
-      "Your node's records show no storage paying for 1 of these any more, so Swarm may drop it. Move them to a batch to keep them on Swarm.",
+      "Your node's records can't show whether storage pays for these in full. You can move them to a batch.",
     ]);
     // Upload 2 has no record anywhere: an older node may have stamped it.
     expect(texts(card, '.stamp-extend-cost')).toEqual([
@@ -2200,7 +2209,7 @@ describe('moving uploads to another batch (#1406)', () => {
     );
   });
 
-  test('with no batch to move them to, "Maybe not paid for" says there is no destination yet, never to buy', async () => {
+  test('with no batch to move them to, an upload with no record says there is no destination yet, never to buy', async () => {
     const { elements, visible } = await open({
       state: needsStorage(),
       stamps: [EXPIRED_ISSUER],
@@ -2210,9 +2219,9 @@ describe('moving uploads to another batch (#1406)', () => {
     const [card] = elements['stamp-unpaid-uploads'].children;
     // Nothing on record for it, so the card can't be sure: an older node's
     // stamps may still pay, so no purchase is suggested (round 30).
-    expect(card.children[0].textContent).toBe('Maybe not paid for');
+    expect(card.children[0].textContent).toBe('Coverage not known');
     expect(texts(card, '.ui-callout__body')).toEqual([
-      'Your Swarm node has no record of storage paying for this, so Swarm may drop it. No batch your node lists can take it now.',
+      "Your node's records can't show whether storage pays for this in full. No batch your node lists can take it now. Storage a site bought for this wallet can still appear after a restore.",
     ]);
     expect(texts(card, '.stamp-extend-cost')).toEqual([
       'It is not in your publish history, so if an older Swarm node stored it, a batch may still pay for it.',
@@ -2220,10 +2229,10 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(button(card, 'Move to a Batch')).toBeUndefined();
   });
 
-  // Round 31: one upload the node's records show unpaid beside one with no
-  // record either way, nowhere to move them: a purchase is suggested for
-  // the first alone, after the caveat.
-  test('mixed coverage with no destination: the purchase is suggested only for the uploads the records show unpaid', async () => {
+  // Round 31, as facts (round 35): one upload stamped only by an expired
+  // batch beside one with no record, nowhere to move them: each row says
+  // which, and no purchase is suggested for either.
+  test('mixed coverage with no destination: each row says what the node records, and nothing says to buy', async () => {
     const { elements } = await open({
       state: needsStorage(),
       stamps: [EXPIRED_ISSUER],
@@ -2231,10 +2240,11 @@ describe('moving uploads to another batch (#1406)', () => {
     });
     const [card] = elements['stamp-unpaid-uploads'].children;
     expect(card.children[0].textContent).toBe('Some not paid for');
-    expect(texts(card, '.stamp-move-upload')).toEqual(["11111111…11111111 · not paid for, by your node's records", '22222222…22222222 · no record either way']);
+    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111 · stamped only by batches your node lists as expired', '22222222…22222222 · no stamp on record']);
     expect(texts(card, '.ui-callout__body')).toEqual([
-      "Your node's records show no storage paying for 1 of these any more, so Swarm may drop it. No batch your node lists can take them now. Storage a site bought for this wallet can still appear after a restore. If none does, buy storage, then move that one there to keep it on Swarm.",
+      "For 1 of these, every stamp your node records is from a batch it lists as expired. For 1 of these, your node's records can't show whether storage pays for it in full. No batch your node lists can take them now. Storage a site bought for this wallet can still appear after a restore.",
     ]);
+    expect(deepText(card)).not.toMatch(PAY_ADVICE);
     expect(texts(card, '.stamp-extend-cost')).toEqual([
       '1 of 2 is not in your publish history, so if an older Swarm node stored it, a batch may still pay for it.',
     ]);
@@ -2244,14 +2254,14 @@ describe('moving uploads to another batch (#1406)', () => {
   // still running, or after it stalled, each on its own.
   test.each([
     ['still running', { search: 'pending', searchHold: { rediscovery: 'running', progress: 40, message: 'Looking for your existing storage… 40% checked.' } }, 'Your node is still looking for storage this wallet owns: once it lists some that can take it, you can move it there.'],
-    ['stalled', { search: 'stalled', searchStalledMessage: 'The Swarm node could not finish looking for storage this wallet already owns.' }, "Your node couldn't finish looking for storage this wallet owns: see the warning above before buying."],
+    ['stalled', { search: 'stalled', searchStalledMessage: 'The Swarm node could not finish looking for storage this wallet already owns.' }, "Your node couldn't finish looking for storage this wallet owns: the warning above says more."],
   ])('the uploads card while the search is %s says what comes next, never to buy', async (_label, facts, next) => {
     const { elements } = await open({ state: needsStorage(facts), stamps: [EXPIRED_ISSUER], node: node([upload('1', [EXPIRED_ISSUER], { publishedWith: EXPIRED_ISSUER.batchId })]) });
     const [card] = elements['stamp-unpaid-uploads'].children;
-    expect(texts(card, '.ui-callout__body')).toEqual([`Your node's records show no storage paying for this any more, so Swarm may drop it. No batch your node lists can take it now. ${next}`]);
+    expect(texts(card, '.ui-callout__body')).toEqual([`Every stamp your node records for this is from a batch it lists as expired, so no storage it lists pays for it, and Swarm may drop it. No batch your node lists can take it now. ${next}`]);
   });
 
-  test('an upload with a history entry and no record still reads as not paid for', async () => {
+  test('uploads every recorded stamp of which is from a batch listed as expired read as not paid for: the one verdict (round 35)', async () => {
     const { elements } = await open({
       state: needsStorage(),
       stamps: [EXPIRED_ISSUER],
@@ -2262,10 +2272,10 @@ describe('moving uploads to another batch (#1406)', () => {
     });
     const [card] = elements['stamp-unpaid-uploads'].children;
     expect(card.children[0].textContent).toBe('Not paid for');
-    // Nothing listed, the search done: the same guidance as the empty
-    // list's, a purchase only once a site's storage hasn't appeared (round 30).
+    // Nothing listed has room, the search done: the caveat, a fact, and no
+    // purchase (round 35).
     expect(texts(card, '.ui-callout__body')).toEqual([
-      "Your node's records show no storage paying for these any more, so Swarm may drop them. No batch your node lists can take them now. Storage a site bought for this wallet can still appear after a restore. If none does, buy storage, then move them there to keep them on Swarm.",
+      "Every stamp your node records for these is from a batch it lists as expired, so no storage it lists pays for them, and Swarm may drop them. No batch your node lists can take them now. Storage a site bought for this wallet can still appear after a restore.",
     ]);
     expect(texts(card, '.stamp-extend-cost')).toEqual([]);
   });
@@ -2283,19 +2293,20 @@ describe('moving uploads to another batch (#1406)', () => {
     const propagatingState = { ...state(), stamps: { known: true, usable: 0, pending: 1, propagating: 1, total: 2 }, readiness: { key: 'storage-pending', ok: true, message: 'Your node reports a batch still propagating.', search: 'done', searchHold: null, searchStalledMessage: null, unresolvedPurchase: null } };
     await open({ state: propagatingState, stamps: [OLD, NEW], node: pinned });
     expect(callout()).toEqual([
-      "Your node's records show no storage paying for this any more, so Swarm may drop it. No batch your node lists can take it now. A batch your node lists isn't usable yet: once it can take it, you can move it there.",
+      "Every stamp your node records for this is from a batch it lists as expired, so no storage it lists pays for it, and Swarm may drop it. No batch your node lists can take it now. A batch your node lists isn't usable yet: once it can take it, you can move it there.",
     ]);
     expect(callout()[0]).not.toMatch(/buy/i);
     // Its replacement failed to register after paying (round 29 case B):
     // the expired batch alone is listed. Before main says a purchase may
     // have paid, the empty list's guidance.
-    const warning = "A storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you've checked.";
+    const warning = "A storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists.";
     const onlyOld = { known: true, usable: 0, pending: 0, total: 1 };
     screen.setStamps([OLD]);
     await screen.emit({ ...state(), stamps: onlyOld, readiness: { key: 'needs-storage', ok: false, action: 'storage', message: 'x', search: 'done', searchHold: null, searchStalledMessage: null, unresolvedPurchase: null } });
     await flush();
+    // Main hasn't said whether any batch has room: no caveat either way.
     expect(callout()).toEqual([
-      "Your node's records show no storage paying for this any more, so Swarm may drop it. No batch your node lists can take it now. Storage a site bought for this wallet can still appear after a restore. If none does, buy storage, then move it there to keep it on Swarm.",
+      "Every stamp your node records for this is from a batch it lists as expired, so no storage it lists pays for it, and Swarm may drop it. No batch your node lists can take it now.",
     ]);
     // Main then says it, the list unchanged (no list read): the card follows,
     // and the warning stands above.
@@ -2305,13 +2316,13 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(window.swarmNode.getStamps.mock.calls.length).toBe(reads);
     expect(screen.visible('stamp-scan-warning')).toBe(true);
     expect(callout()).toEqual([
-      "Your node's records show no storage paying for this any more, so Swarm may drop it. No batch your node lists can take it now. A storage purchase may have been paid: see the warning above before buying.",
+      "Every stamp your node records for this is from a batch it lists as expired, so no storage it lists pays for it, and Swarm may drop it. No batch your node lists can take it now. A storage purchase may have been paid: the warning above says more.",
     ]);
     // A usable destination: the move is offered.
     screen.setStamps([OLD, LONGER]);
     await screen.emit(state());
     await flush();
-    expect(callout()).toEqual(["Your node's records show no storage paying for this any more, so Swarm may drop it. Move it to a batch to keep it on Swarm."]);
+    expect(callout()).toEqual(["Every stamp your node records for this is from a batch it lists as expired, so no storage it lists pays for it, and Swarm may drop it. You can move it to a batch."]);
     expect(button(screen.elements['stamp-unpaid-uploads'].children[0], 'Move to a Batch')).toBeDefined();
   });
 
@@ -2329,7 +2340,7 @@ describe('moving uploads to another batch (#1406)', () => {
       ...state(),
       sizes: [{ depth: 20, usableBytes: 6.8e8 }, { depth: 21, usableBytes: 1.4e9 }],
       stamps: { known: true, usable: 0, full: 1, pending: 0, propagating: 0, total: 1 },
-      readiness: { key: 'needs-storage', ok: false, action: 'storage', message: `Your storage is full. ${SITE} Storage shows your batches and ways to get more.`, search: 'done', searchHold: null, searchStalledMessage: null, unresolvedPurchase: null, siteStorageCaveat: SITE, roomListed: false },
+      readiness: { key: 'needs-storage', ok: false, action: 'storage', message: `Your storage is full. ${SITE} Storage shows your batches.`, search: 'done', searchHold: null, searchStalledMessage: null, unresolvedPurchase: null, siteStorageCaveat: SITE, roomListed: false },
     };
     const pinned = node([upload('1', [], { publishedWith: 'd'.repeat(64) })]);
     await open({ state: fullState, stamps: [A], node: pinned });
@@ -2339,15 +2350,17 @@ describe('moving uploads to another batch (#1406)', () => {
     const cardA = () => cards(screen.elements).find((card) => card.querySelectorAll('.stamp-batch-id')[0]?.title === A.batchId);
     const adviceA = () => cardA().querySelectorAll('.ui-callout__body').map((body) => body.textContent);
     expect(cardA().children[0].textContent).toBe('Full');
-    expect(adviceA()).toEqual(['Full: Freedom stores nothing more with this batch. Storage a site bought for this wallet can still appear after a restore. If none does, make it bigger, or buy more storage.']);
-    // The inventory's caveat, and Check Again, beside a list that isn't empty.
+    expect(adviceA()).toEqual(['Full: Freedom stores nothing more with this batch. Storage a site bought for this wallet can still appear after a restore.']);
+    // The inventory's caveat, dated by the list's read (round 35), and
+    // Check Again, beside a list that isn't empty.
     expect(screen.visible('stamp-list-no-room')).toBe(true);
+    expect(screen.elements['stamp-list-no-room'].textContent).toMatch(/^When Freedom read your node's list at \d\d:\d\d, none of the storage in it had room for new uploads\. Storage a site bought for this wallet can still appear after a restore/);
     expect(screen.visible('stamp-list-recheck')).toBe(true);
     expect(screen.visible('stamp-list-empty')).toBe(false);
     // The uploads card: no destination, the caveat before any purchase.
     const callout = () => texts(screen.elements['stamp-unpaid-uploads'].children[0], '.ui-callout__body');
     expect(callout()).toEqual([
-      "Your node's records show no storage paying for this any more, so Swarm may drop it. No batch your node lists can take it now. Storage a site bought for this wallet can still appear after a restore. If none does, make a batch bigger or buy more storage, then move it there to keep it on Swarm.",
+      "Your node's records can't show whether storage pays for this in full. No batch your node lists can take it now. Storage a site bought for this wallet can still appear after a restore.",
     ]);
     // Buy goes through the setup's check, never straight to plans.
     const { openPublishSetup } = await import('./publish-setup.js');
@@ -2362,7 +2375,7 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(adviceA()).toEqual(['Full: Freedom stores nothing more with this batch. Your other storage still has room.']);
     expect(screen.visible('stamp-list-no-room')).toBe(false);
     expect(screen.visible('stamp-list-recheck')).toBe(false);
-    expect(callout()).toEqual(["Your node's records show no storage paying for this any more, so Swarm may drop it. Move it to a batch to keep it on Swarm."]);
+    expect(callout()).toEqual(["Your node's records can't show whether storage pays for this in full. You can move it to a batch."]);
     screen.elements['stamp-buy-another-btn'].listeners.click[0]();
     expect(openPublishSetup).toHaveBeenLastCalledWith({ plans: true });
   });
@@ -2462,7 +2475,7 @@ describe('moving uploads to another batch (#1406)', () => {
     // move them, and why.
     await open({ state: state(), stamps: [UNKNOWN], node: node([upload('1', [])]) });
     expect(texts(screen.elements['stamp-unpaid-uploads'].children[0], '.ui-callout__body')).toEqual([
-      "Your Swarm node has no record of storage paying for this, so Swarm may drop it. No batch your node lists can take it now. Your node hasn't confirmed how long a batch it lists lasts: once it has, that batch may take it.",
+      "Your node's records can't show whether storage pays for this in full. No batch your node lists can take it now. Your node hasn't confirmed how long a batch it lists lasts: once it has, that batch may take it.",
     ]);
   });
 
@@ -2508,7 +2521,7 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(visible('stamp-unpaid-uploads')).toBe(true);
     const [card] = elements['stamp-unpaid-uploads'].children;
     expect(card.children[0].textContent).toBe('Delivery not confirmed');
-    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111']);
+    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111 · stamped in full by ffffffff…ffffffff, delivery not confirmed']);
     expect(texts(card, '.ui-callout__body')).toEqual(["Batch ffffffff…ffffffff stamped all of it, but Freedom couldn't confirm its delivery. You can move it to a batch."]);
     expect(button(card, 'Move to a Batch')).toBeDefined();
   });
@@ -2519,7 +2532,7 @@ describe('moving uploads to another batch (#1406)', () => {
   // card says what was stamped and that Freedom has nothing to offer, never
   // "Not paid for" or a purchase. Beside an upload the records show unpaid,
   // each row says which it is, and only that one gets the purchase.
-  test('round 34: a nine-of-nine failed move to a full B, A expired: delivery unconfirmed, no purchase; mixed, the purchase only for the unpaid one', async () => {
+  test('round 34: a nine-of-nine failed move to a full B, A expired: delivery unconfirmed, no purchase; mixed, each row says which, and no purchase (round 35)', async () => {
     const A = { ...EXPIRING, batchId: 'a'.repeat(64), usable: false, expired: true, ttlSeconds: 0, takesNewStamps: false, publishable: false };
     const B = { ...LONGER, batchId: 'b'.repeat(64), full: true, fullness: 1, takesNewStamps: false, publishable: false };
     const SITE = 'Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
@@ -2528,16 +2541,16 @@ describe('moving uploads to another batch (#1406)', () => {
     await open({ state: fullState, stamps: [A, B], node: node([moved]) });
     let [card] = screen.elements['stamp-unpaid-uploads'].children;
     expect(card.children[0].textContent).toBe('Delivery not confirmed');
-    expect(texts(card, '.ui-callout__body')).toEqual(["Batch bbbbbbbb…bbbbbbbb stamped all of it, but Freedom couldn't confirm its delivery. No batch your node lists can take it now."]);
+    expect(texts(card, '.ui-callout__body')).toEqual(["Batch bbbbbbbb…bbbbbbbb stamped all of it, but Freedom couldn't confirm its delivery. No batch your node lists can take it now. Storage a site bought for this wallet can still appear after a restore."]);
     expect(button(card, 'Move to a Batch')).toBeUndefined();
     screen.mod.closeStampManager();
     // Mixed: one the records show unpaid (A's alone) beside it.
     await open({ state: fullState, stamps: [A, B], node: node([moved, upload('2', [A], { publishedWith: A.batchId })]) });
     [card] = screen.elements['stamp-unpaid-uploads'].children;
     expect(card.children[0].textContent).toBe('Some not paid for');
-    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111 · stamped in full by bbbbbbbb…bbbbbbbb, delivery not confirmed', "22222222…22222222 · not paid for, by your node's records"]);
+    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111 · stamped in full by bbbbbbbb…bbbbbbbb, delivery not confirmed', '22222222…22222222 · stamped only by batches your node lists as expired']);
     expect(texts(card, '.ui-callout__body')).toEqual([
-      "Your node's records show no storage paying for 1 of these any more, so Swarm may drop it. 1 of these was stamped in full by a batch your node lists, but Freedom couldn't confirm its delivery. No batch your node lists can take them now. Storage a site bought for this wallet can still appear after a restore. If none does, make a batch bigger or buy more storage, then move that one there to keep it on Swarm.",
+      "For 1 of these, every stamp your node records is from a batch it lists as expired. 1 of these was stamped in full by a batch your node lists, but Freedom couldn't confirm its delivery. No batch your node lists can take them now. Storage a site bought for this wallet can still appear after a restore.",
     ]);
     screen.mod.closeStampManager();
     // The control: the move delivered, nothing to show.
@@ -2566,7 +2579,10 @@ describe('moving uploads to another batch (#1406)', () => {
     });
     expect(visible('stamp-unpaid-uploads')).toBe(true);
     const [card] = elements['stamp-unpaid-uploads'].children;
-    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111']);
+    // Counts can't show the overlap: kept visible as uncertain, never as
+    // missing coverage (round 35), each batch's share said.
+    expect(card.children[0].textContent).toBe('Coverage not known');
+    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111 · ffffffff…ffffffff: 5 of 9 chunks; cccccccc…cccccccc: 5 of 9 chunks; eeeeeeee…eeeeeeee, expired: 4 of 9 chunks']);
   });
 
   test('uploads only an expired batch stamped count as not paid for, while the node still lists it', async () => {
@@ -2579,8 +2595,68 @@ describe('moving uploads to another batch (#1406)', () => {
     });
     expect(visible('stamp-unpaid-uploads')).toBe(true);
     const [card] = elements['stamp-unpaid-uploads'].children;
-    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111']);
+    expect(card.children[0].textContent).toBe('Not paid for');
+    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111 · stamped only by batches your node lists as expired']);
     expect(button(card, 'Move to a Batch')).toBeDefined();
+  });
+
+  // Round 35, finding 7: the no-record pin, after a move to B failed before
+  // stamping anything (the mark set, every chunk still unstamped). A failed
+  // attempt says nothing of the old coverage: still unknown, with a
+  // destination and once B is full; never "not paid for", never a purchase.
+  test('round 35, finding 7: a failed move leaves an upload with no record unknown, with and without a destination', async () => {
+    const B = { ...LONGER, batchId: 'b'.repeat(64) };
+    const tried = upload('1', [], { undelivered: [B.batchId] });
+    await open({ state: state(), stamps: [EXPIRED_ISSUER, B], node: node([tried]) });
+    let [card] = screen.elements['stamp-unpaid-uploads'].children;
+    expect(card.children[0].textContent).toBe('Coverage not known');
+    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111 · no stamp on record; a move to bbbbbbbb…bbbbbbbb not confirmed']);
+    expect(texts(card, '.ui-callout__body')).toEqual(["Your node's records can't show whether storage pays for this in full. You can move it to a batch."]);
+    expect(texts(card, '.stamp-extend-cost')).toEqual(['It is not in your publish history, so if an older Swarm node stored it, a batch may still pay for it.']);
+    screen.mod.closeStampManager();
+    const fullB = { ...B, full: true, fullness: 1, takesNewStamps: false, publishable: false };
+    await open({ state: { ...state(), readiness: { ...needsStorage().readiness, action: 'storage', siteStorageCaveat: 'x' } }, stamps: [EXPIRED_ISSUER, fullB], node: node([tried]) });
+    [card] = screen.elements['stamp-unpaid-uploads'].children;
+    expect(card.children[0].textContent).toBe('Coverage not known');
+    expect(texts(card, '.ui-callout__body')).toEqual(["Your node's records can't show whether storage pays for this in full. No batch your node lists can take it now. Storage a site bought for this wallet can still appear after a restore."]);
+    expect(deepText(card)).not.toMatch(/not paid for/i);
+    expect(deepText(card)).not.toMatch(PAY_ADVICE);
+  });
+
+  // Round 35, finding 6: crossed reads. Main and this list disagree on room:
+  // nothing categorical either way, and no purchase advice anywhere.
+  test('round 35, finding 6: a nearly full cached A while main counts room, and a fresh list with a propagating B while main says none: no purchase advice, no no-room line', async () => {
+    const A = { ...BATCH, batchId: 'a'.repeat(64), fundedBy: null, fullness: 0.8, ttlSeconds: 60 * DAY };
+    // Cached A alone, the fresh read failing; main counts two batches with room.
+    const counted = { ...state(), stamps: { known: true, usable: 2, pending: 0, total: 2 } };
+    await open({ state: counted, stamps: [A], node: node([]) });
+    global.window.swarmNode.getStamps.mockResolvedValue({ success: false, error: 'down' });
+    screen.mod.closeStampManager();
+    await screen.mod.openStampManager();
+    await flush();
+    let cardA = cards(screen.elements)[0];
+    expect(deepText(cardA)).toMatch(/Nearly full: once it is, Freedom stores nothing more with it\./);
+    expect(deepText(cardA)).not.toMatch(PAY_ADVICE);
+    screen.mod.closeStampManager();
+    // Main sees full A alone; this list, fresh, has A and B propagating with
+    // room (Ant and the core's second pass upload with it).
+    const fullA = { ...A, fullness: 1, full: true, takesNewStamps: false, publishable: false };
+    const B = { ...BATCH, batchId: 'b'.repeat(64), fundedBy: null, usable: false, pending: true, propagating: true, fullness: 0, full: false, takesNewStamps: false, publishable: false };
+    const noneByMain = { ...state(), stamps: { known: true, usable: 0, full: 1, pending: 0, total: 1 }, readiness: { key: 'needs-storage', ok: false, action: 'storage', message: 'x', search: 'done', searchHold: null, searchStalledMessage: null, unresolvedPurchase: null, siteStorageCaveat: 'x', roomListed: false } };
+    await open({ state: noneByMain, stamps: [fullA, B], node: node([upload('1', [EXPIRED_ISSUER], { publishedWith: EXPIRED_ISSUER.batchId })]) });
+    expect(screen.visible('stamp-list-no-room')).toBe(false);
+    cardA = cards(screen.elements).find((card) => card.querySelectorAll('.stamp-batch-id')[0]?.title === fullA.batchId);
+    expect(texts(cardA, '.ui-callout__body')).toEqual(['Full: Freedom stores nothing more with this batch. What your node lists is changing; this screen updates with it.']);
+    screen.mod.closeStampManager();
+    // Full A alone on this list while main has found usable B (the reload
+    // still on its way): the uploads card claims no "no batch", and says
+    // nothing of buying.
+    const roomByMain = { ...state(), stamps: { known: true, usable: 1, full: 1, pending: 0, total: 2 } };
+    await open({ state: roomByMain, stamps: [fullA, EXPIRED_ISSUER], node: node([upload('1', [EXPIRED_ISSUER], { publishedWith: EXPIRED_ISSUER.batchId })]) });
+    const [card] = screen.elements['stamp-unpaid-uploads'].children;
+    expect(texts(card, '.ui-callout__body')).toEqual(['Every stamp your node records for this is from a batch it lists as expired, so no storage it lists pays for it, and Swarm may drop it. What your node lists is changing; this screen updates with it.']);
+    expect(deepText(card)).not.toMatch(PAY_ADVICE);
+    expect(screen.visible('stamp-list-no-room')).toBe(false);
   });
 
   test('a node that cannot count stamps shows no offers', async () => {

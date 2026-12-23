@@ -276,7 +276,7 @@ export function describePublishCta(state, credit = null) {
     if (shown !== null && shown !== String(op.quote.walletAddress ?? '').toLowerCase()) {
       return cta('Waiting for Payment', 'Open Setup to pay');
     }
-    return cta('Waiting for Payment', `Send ${op.quote.send.display} xDAI to your node`);
+    return cta('Waiting for Payment', `Send ${op.quote.send.display} xDAI to your node (rounded up to the cent)`);
   }
   // Held back: why, and no amount (main's `withheld`, #1571).
   if (op?.withheld) {
@@ -319,17 +319,14 @@ export function describePublishCta(state, credit = null) {
         ? cta('Manage Storage', 'Uploads wait until your new batch is usable', 'storage')
         : cta('Manage Storage', "A batch isn't usable yet", 'storage');
     case 'needs-storage':
-      // What to do, as main decided it once (`action`): a batch that exists
-      // is Storage's; a search that couldn't finish is checked first.
+      // Where it opens, as main decided it once (`action`): a batch that
+      // exists is Storage's; the rest open the setup. The hints state what
+      // was observed, never that the user needs to, or needn't, pay (Codex
+      // rounds 29, 30, 35).
       if (state.readiness.action === 'storage') return cta('Manage Storage', 'None of your storage can be used now', 'storage');
-      if (state.readiness.action === 'check-scan') return cta('Publishing Setup', 'Check before buying: you may own storage already');
-      // A purchase that may have paid for a batch the node doesn't list:
-      // Storage first, never a purchase (Codex round 29).
-      if (state.readiness.action === 'unresolved') return cta('Manage Storage', 'A purchase may have been paid: check Storage first', 'storage');
-      // Nothing listed: never a plain "buy". Storage a site bought for this
-      // wallet can still appear, so the setup says that before any plan
-      // (Codex round 30).
-      return cta('Set Up Publishing', 'No storage listed now: check before buying');
+      if (state.readiness.action === 'check-scan') return cta('Publishing Setup', "The node couldn't finish looking for storage this wallet owns");
+      if (state.readiness.action === 'unresolved') return cta('Manage Storage', "A purchase may have been paid: Freedom can't confirm a batch", 'storage');
+      return cta('Set Up Publishing', 'Your node lists no storage now');
     case 'checking': {
       // Ant is still looking for storage this wallet bought before (#510,
       // /health.walletScan). That can take minutes, so the card opens setup,

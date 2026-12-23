@@ -2638,21 +2638,6 @@ function resetPublicationNotices() {
   delete elements.publicationPostageWarning.dataset.level;
 }
 
-const PLUR_PER_XBZZ = 10n ** 16n;
-
-// An estimate, so three significant digits: "0.0000123 xBZZ".
-function approximateXbzz(plurValue) {
-  let plur;
-  try { plur = BigInt(plurValue); } catch { return null; }
-  if (plur < 0n) return null;
-  if (plur === 0n) return '0 xBZZ';
-  const whole = plur / PLUR_PER_XBZZ;
-  const fraction = (plur % PLUR_PER_XBZZ).toString().padStart(16, '0');
-  if (whole > 0n) return `${whole}${fraction.slice(0, 3).replace(/0+$/, '') ? `.${fraction.slice(0, 3).replace(/0+$/, '')}` : ''} xBZZ`;
-  const first = fraction.search(/[1-9]/);
-  return `0.${fraction.slice(0, first + 3).replace(/0+$/, '')} xBZZ`;
-}
-
 function publicationDuration(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0) return 'expired';
   const days = Math.floor(seconds / 86_400);
@@ -2676,11 +2661,11 @@ function renderPublicationPostage(postage) {
     return;
   }
   appendPublicationSummary('Postage batch', `${postage.batchId.slice(0, 8)}…${postage.batchId.slice(-8)}${postage.usable ? '' : ' (not usable yet)'}`);
-  const cost = postage.estimatedCostPlur ? approximateXbzz(postage.estimatedCostPlur) : null;
-  if (cost) {
-    // An upper bound (round 34): Ant's per-chunk amount counts what the
-    // batch has already paid out too.
-    appendPublicationSummary('Estimated cost', `At most ≈ ${cost} of this batch’s balance${postage.estimatedChunks ? ` (about ${postage.estimatedChunks} chunk${postage.estimatedChunks === 1 ? '' : 's'})` : ''}. Nothing new is bought.`);
+  // An approximate chunk count (Codex round 35), never a cost: Ant's
+  // per-chunk amount counts what the batch has already paid out too, and the
+  // count is itself an estimate, so no figure bounds what the upload uses.
+  if (postage.estimatedChunks) {
+    appendPublicationSummary('Estimated size', `About ${postage.estimatedChunks} chunk${postage.estimatedChunks === 1 ? '' : 's'}, stamped with this batch. Nothing new is bought.`);
   }
   // A countdown the node doesn't confirm (`unknown`, Codex round 31): no
   // time and no warning.
@@ -2690,7 +2675,10 @@ function renderPublicationPostage(postage) {
   warning.dataset.level = postage.expiry === 'soon' ? 'warn' : 'critical';
   warning.textContent = postage.expiry === 'expired'
     ? 'This postage batch has expired. Freedom will not upload with it.'
-    : `This postage batch expires in ${publicationDuration(postage.ttlSeconds)}. After that the content can no longer be retrieved unless the batch is extended in Storage.`;
+    // When its coverage ends, as Storage says it (Codex round 35): never that
+    // extending it is the only way to keep the content, as a move to
+    // another batch keeps it too.
+    : `This postage batch’s coverage ends in ${publicationDuration(postage.ttlSeconds)}. Uploads no other storage pays for stop being kept on Swarm then.`;
   warning.hidden = false;
 }
 

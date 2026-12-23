@@ -879,6 +879,7 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
       unresolved: false,
       noRoomListed: false,
       roomUnconfirmed: false,
+      roomAt: null,
       besideOpen: null,
     });
     expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
@@ -933,6 +934,14 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     expect(env.prompts.at(-1).view).toMatchObject({ noRoomListed: false, roomUnconfirmed: true });
     expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
     await expect(env.approvals.confirmStorage(request({ roomUnconfirmed: 'no' }))).rejects.toThrow("a storage purchase's roomUnconfirmed is malformed");
+    // When that list was read (round 35): carried for the dated fact, never
+    // on a top-up, and only as a time.
+    await env.approvals.confirmStorage(request({ noRoomListed: true, roomAt: 1797000000000 }));
+    expect(env.prompts.at(-1).view).toMatchObject({ noRoomListed: true, roomAt: 1797000000000 });
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
+    await env.approvals.confirmStorage(request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', roomAt: 1797000000000 }));
+    expect(env.prompts.at(-1).view.roomAt).toBeNull();
+    await expect(env.approvals.confirmStorage(request({ roomAt: 'now' }))).rejects.toThrow("a storage purchase's roomAt is malformed");
     // Top-ups open beside a buy's deposit (round 32): a buy carries them.
     const beside = [{ kind: 'deposit', amount: '1000000000000000', at: 1797000000000, hash: null, sent: true }];
     await env.approvals.confirmStorage(request({ besideOpen: beside }));

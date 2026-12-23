@@ -101,6 +101,9 @@ let renderedSignature = null;
 let listStale = false;
 // True once this visit's own getStamps list is on screen.
 let listFresh = false;
+// When the list on screen was asked for: the no-room line dates what it says
+// by it (Codex round 35).
+let listReadAt = null;
 // Whether the card actions (and an open extension form's presets) may start
 // an operation.
 let actionsLive = false;
@@ -480,17 +483,24 @@ function renderEmptyText() {
   // (Codex round 30). Check Again reads it again.
   emptyText?.classList.toggle('hidden', !none);
   // The same when batches are listed but none has room (Codex round 31):
-  // main's caveat, on the same evidence, the list read and agreeing.
+  // main's caveat, on the same evidence, the list read and agreeing, with
+  // room as the cards count it (a propagating batch with room takes uploads
+  // too), and dated by the list's read: a fact, never a verdict (round 35).
   const noRoom =
     batchCount > 0 &&
     listFresh &&
     !refreshing &&
     walletConfirmed &&
+    Number.isSafeInteger(listReadAt) &&
     typeof readiness?.siteStorageCaveat === 'string' &&
+    readiness?.roomListed !== true &&
     readiness?.search === 'done' &&
     !readiness?.unresolvedPurchase &&
     scanHold() === null &&
-    !shownBatches.some((b) => takesNewStamps(b));
+    !shownBatches.some((b) => hasUploadRoom(b));
+  if (noRoomText && noRoom) {
+    noRoomText.textContent = `When Freedom read your node's list at ${clockTime(listReadAt)}, none of the storage in it had room for new uploads. Storage a site bought for this wallet can still appear after a restore: the node looks for that after its own search, which can take several minutes, and this list updates on its own.`;
+  }
   noRoomText?.classList.toggle('hidden', !noRoom);
   recheckBtn?.classList.toggle('hidden', !none && !noRoom);
 }
@@ -499,6 +509,12 @@ function renderEmptyText() {
 // any advice to get more while no batch listed has room (Codex round 31):
 // the node looks for it only after its own search reports done.
 const SITE_STORAGE_CAVEAT = 'Storage a site bought for this wallet can still appear after a restore.';
+
+// A time of day, as the approvals card dates its facts.
+function clockTime(at) {
+  const date = new Date(at);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
 
 // The cards, the count and the buy button's wording go together, so they are
 // only ever set as one snapshot: this wallet's cached list, or this visit's
@@ -563,6 +579,7 @@ const UNREAD_LIST_TEXT =
 
 async function loadBatchList() {
   const requestId = ++loadRequestId;
+  const askedAt = Date.now();
   loadedKey = stampsKey(setupState);
   refreshing = true;
   failedBeforeWallet = null;
@@ -587,6 +604,7 @@ async function loadBatchList() {
   // it has no storage; its cards stay without actions, as they may be stale.
   refreshing = false;
   if (stamps) {
+    listReadAt = askedAt;
     renderBatchList(stamps);
     // What each batch keeps is read against this list, never a cached one.
     void readUploads();
@@ -648,8 +666,10 @@ function cardSignature(batch) {
     batch.relay || null,
     batch.depth,
     batch.ttlKnown === false,
-    // A full batch's advice follows whether other storage has room (round 31).
-    isFull(batch) ? setupState?.readiness?.roomListed === true : null,
+    // A nearly full or full batch's facts follow main's word on room (rounds
+    // 31, 35), and whether a batch propagates with room.
+    batch.fullness >= NEARLY_FULL || isFull(batch) ? setupState?.readiness?.roomListed ?? null : null,
+    batch.propagating === true,
     formatDuration(ttl),
     ttl > 0 && ttl < TTL_CRITICAL_SECONDS
       ? 'critical'
@@ -754,11 +774,7 @@ function createCard(batch) {
   if (relay) card.appendChild(createRow('Relay', relay));
 
   const canExtend = batch.usable && batch.batchId && setupState?.canBuy !== false;
-  const warnings = batchWarnings(batch, site, {
-    canKeepLonger: Boolean(canExtend),
-    canMakeBigger: Boolean(canExtend) && largerSizes(batch).length > 0,
-    canBuy: setupState?.canBuy !== false,
-  });
+  const warnings = batchWarnings(batch, site);
   if (warnings.length > 0) {
     const wrap = document.createElement('div');
     wrap.className = 'stamp-batch-warnings';
@@ -879,26 +895,24 @@ function formatStoredSize(bytes) {
   return formatStorageSize(bytes);
 }
 
-// What a card warns about: an expiry within TTL_WARN_SECONDS (#1406), an
-// expired batch, and one nearly full. A site-funded batch's warnings point
-// at the site, which renews and resizes it; the node's own name only the
-// actions its card (and the screen) actually offers: no Keep Longer or Make
-// Bigger without a way to buy, no Make Bigger at the largest size, no "buy
-// more storage" when the screen hides Buy more.
-function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
+// What a card says of its batch, as observed (Codex round 35): its state
+// (expired, coverage ending within TTL_WARN_SECONDS, #1406, nearly full or
+// full), what the batches listed beside it show, and who added it. Facts
+// only: never that the user needs to, or needn't, pay. Keep Longer, Make
+// Bigger and Buy stay on the screen as its actions.
+function batchWarnings(batch, site) {
+  const addedBy = site ? ` ${site} added it.` : '';
   if (batch.expired === true) {
-    return [
-      site
-        ? `Expired, so what only it paid for is no longer kept on Swarm. ${site} added it.`
-        : 'Expired, so what only this batch paid for is no longer kept on Swarm.',
-    ];
+    return [`Expired, so what only this batch paid for is no longer kept on Swarm.${addedBy}`];
   }
   if (!batch.usable) return [];
   const warnings = [];
   const ttl = batch.ttlSeconds;
   if (ttl > 0 && ttl < TTL_WARN_SECONDS) {
-    const left = formatDuration(ttl);
-    warnings.push(site ? `Expires in ${left}. ${site} added it: check there whether it renews it.` : expiryAdvice(left, canKeepLonger));
+    // When its own coverage ends, and what that means; never which uploads
+    // rely on it alone: the node's counts can't prove that (a countdown not
+    // confirmed, a move not delivered, a stamp walk that failed).
+    warnings.push(`This batch's coverage ends in ${formatDuration(ttl)}. Uploads no other storage pays for stop being kept on Swarm then.${addedBy}`);
   }
   if (batch.fullness >= NEARLY_FULL || isFull(batch)) {
     // A mutable batch keeps taking uploads, each over an earlier stamp in a
@@ -919,35 +933,21 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
     // uploads with though no move goes to it yet.
     const others = shownBatches.filter((b) => b !== batch && b.batchId !== batch.batchId);
     const listedRoom = others.some((b) => takesNewStamps(b));
-    const listedPropagating = !listedRoom && others.some((b) => b.propagating === true && !isFull(b));
-    // For a full one, main's word on room too: where the two reads disagree,
-    // neutral words, no purchase advised and no room claimed (round 34).
+    const listedPropagating = !listedRoom && others.some((b) => hasUploadRoom(b));
+    // Main's word on room too: where the two reads disagree, nothing said
+    // of room either way (rounds 34, 35).
     const mainRoom = setupState?.readiness?.roomListed;
-    const conflict = isFull(batch) && typeof mainRoom === 'boolean' && mainRoom !== (listedRoom || listedPropagating);
+    const conflict = typeof mainRoom === 'boolean' && mainRoom !== (listedRoom || listedPropagating || hasUploadRoom(batch));
     let next = '';
     if (conflict) next = ' What your node lists is changing; this screen updates with it.';
     else if (listedRoom) next = ' Your other storage still has room.';
     else if (listedPropagating) next = ' Another batch your node lists is propagating, and takes uploads now.';
-    else if (site) next = ` ${site} may offer more space.`;
-    else if (isFull(batch) && (canMakeBigger || canBuy)) {
-      // No batch listed has room (or main hasn't said): a site's storage can
-      // still appear, said before any purchase (main's caveat, round 31).
-      next = ` ${SITE_STORAGE_CAVEAT} If none does, ${canMakeBigger ? 'make it bigger, or buy more storage' : 'buy more storage to store more'}.`;
-    } else if (canMakeBigger) next = ' Make it bigger, or buy more storage.';
-    else if (canBuy) next = ' Buy more storage to store more.';
-    warnings.push(full + next);
+    // No batch listed has room, by both reads: a site's storage can still
+    // appear (main's caveat, round 31), a fact.
+    else if (isFull(batch) && mainRoom === false) next = ` ${SITE_STORAGE_CAVEAT}`;
+    warnings.push(full + next + addedBy);
   }
   return warnings;
-}
-
-// What an expiring batch's end means, as observed (Codex round 33): when
-// its own coverage ends, and that uploads no other storage pays for stop
-// being kept then. Never which uploads rely on it alone, either way: the
-// node's counts can't prove that (a countdown not confirmed, a move not
-// delivered, a stamp walk that failed). Keeping it longer is offered, as a
-// choice.
-function expiryAdvice(left, canKeepLonger) {
-  return `This batch's coverage ends in ${left}. Uploads no other storage pays for stop being kept on Swarm then.${canKeepLonger ? ' You can keep it longer.' : ''}`;
 }
 
 function warningCallout(text, kind = 'warning') {
@@ -1227,15 +1227,51 @@ function unconfirmedBy(upload) {
   return upload.batches.find((b) => undelivered.has(b.batchId) && live.has(b.batchId) && b.chunks >= upload.chunks) ?? null;
 }
 
-// Uploads the Not paid for card can't be sure of: no batch record at all and
-// nothing in the publish history. An older Ant, or Bee, keeps no record this
-// one can read, so a live batch may still pay for them.
-function maybePaid(upload) {
-  return (
-    !upload.publishedWith &&
-    upload.batches.length === 0 &&
-    !(Array.isArray(upload.undelivered) && upload.undelivered.length > 0)
-  );
+// No batch record at all and nothing in the publish history: an older Ant,
+// or Bee, keeps no record this one can read, so a live batch may still pay
+// for it. A failed move's mark changes nothing here (Codex round 35): it is
+// evidence about that attempt only.
+function noRecord(upload) {
+  return !upload.publishedWith && upload.batches.length === 0;
+}
+
+// The one verdict the card gives (Codex round 35), only where it is
+// positively established: stamps on record, every one from a batch the node
+// lists as expired, and no chunk without a recorded stamp.
+function expiredOnly(upload) {
+  if (!Number.isSafeInteger(upload.chunks) || upload.unstamped !== 0 || upload.batches.length === 0) return false;
+  const expired = new Set(shownBatches.filter((b) => b.expired === true && b.batchId).map((b) => batchKey(b.batchId)));
+  return upload.batches.every((b) => expired.has(b.batchId));
+}
+
+// What the node records of an upload, as facts: which batches stamped it
+// and how much (and which of those it lists as expired), the chunks with no
+// recorded stamp, and a delivery not confirmed. Counts alone can't show
+// which chunks two batches share, so nothing is concluded from them.
+function uploadFacts(upload) {
+  const by = unconfirmedBy(upload);
+  if (by) return `stamped in full by ${shortBatchId(by.batchId)}, delivery not confirmed`;
+  if (expiredOnly(upload)) return 'stamped only by batches your node lists as expired';
+  const expired = new Set(shownBatches.filter((b) => b.expired === true && b.batchId).map((b) => batchKey(b.batchId)));
+  const listed = new Set(shownBatches.filter((b) => b.batchId).map((b) => batchKey(b.batchId)));
+  const undelivered = new Set(Array.isArray(upload.undelivered) ? upload.undelivered : []);
+  const known = Number.isSafeInteger(upload.chunks);
+  const facts = [];
+  // Published with a batch the node no longer lists (Ant forgets an expired
+  // batch's stamps once it restarts): said, never taken as expired.
+  if (upload.publishedWith && upload.batches.length === 0 && !listed.has(upload.publishedWith)) {
+    facts.push(`published with ${shortBatchId(upload.publishedWith)}, not listed now`);
+  }
+  facts.push(...upload.batches.map((b) => {
+    const state = expired.has(b.batchId) ? ', expired' : listed.has(b.batchId) ? '' : ', not listed';
+    const share = known ? `${Math.min(b.chunks, upload.chunks)} of ${upload.chunks} chunks` : `${b.chunks} chunks`;
+    return `${shortBatchId(b.batchId)}${state}: ${share}${undelivered.has(b.batchId) ? ', delivery not confirmed' : ''}`;
+  }));
+  if (!known) facts.push('chunk count not known');
+  else if (upload.unstamped > 0) facts.push(upload.unstamped === upload.chunks ? 'no stamp on record' : `${upload.unstamped} of ${upload.chunks} chunks with no stamp on record`);
+  const tried = [...undelivered].filter((id) => !upload.batches.some((b) => b.batchId === id));
+  if (tried.length > 0) facts.push(`a move to ${tried.map(shortBatchId).join(', ')} not confirmed`);
+  return facts.join('; ');
 }
 
 // Whether a batch is full, can be published with, or can take new stamps:
@@ -1246,6 +1282,13 @@ function isFull(batch) {
 }
 function takesNewStamps(batch) {
   return batch.takesNewStamps === true;
+}
+// Room for new uploads, as Ant and the core's second pass count it: a batch
+// that takes new stamps, or one propagating with room. The cards and the
+// no-room line say the same by this; a move goes only where
+// takesNewStamps (moveTargets).
+function hasUploadRoom(batch) {
+  return takesNewStamps(batch) || (batch.propagating === true && !isFull(batch));
 }
 
 // Where uploads can move, longest-lasting first: a batch that can take new
@@ -1295,9 +1338,9 @@ function uploadList(uploads, statusOf = null) {
   return list;
 }
 
-// An expiring card's offer: the uploads only its batch keeps, and a way to
-// move them to one that lasts longer. Nothing when there is no such batch:
-// the card's warning already says to keep it longer or buy more.
+// An expiring card's offer: the move candidates its batch stamped (keptOnlyBy),
+// and a way to move them to one that lasts longer. Nothing when there is no
+// such batch: the card says when its coverage ends, and its own actions stay.
 function fillMoveOffer({ slot, batch }) {
   if (slot.dataset.formOpen === 'true') return;
   slot.innerHTML = '';
@@ -1327,38 +1370,36 @@ function fillMoveOffer({ slot, batch }) {
   slot.append(text, actions);
 }
 
-// What the card says when no batch can take the uploads now: that there is
-// no destination yet, and what comes next by the screen's own search and
-// purchase facts (Codex round 30), never "buy" over storage on its way, a
-// search still running or stalled, or a purchase that may have paid. One
-// that may still be paid for ("Maybe not paid for") is never told to buy.
-// With some of them only maybe unpaid (`movers`: the ones the node's records
-// show unpaid, named so), a purchase is suggested for those alone (Codex
-// round 31).
-function noDestination(them, allUnsure, movers = { phrase: them, pronoun: them }) {
+// What the card says when no batch can take the uploads now, by the
+// screen's own search and purchase facts (Codex round 30): facts only, never
+// that the user needs to, or needn't, pay (round 35). Where main and this
+// list disagree on room, nothing categorical (round 35).
+function noDestination(them) {
   const readiness = setupState?.readiness;
-  const none = `No batch your node lists can take ${them} now.`;
   const live = shownBatches.filter((b) => b.expired !== true);
+  const mainRoom = readiness?.roomListed;
+  if (typeof mainRoom === 'boolean' && mainRoom !== live.some((b) => hasUploadRoom(b))) {
+    return 'What your node lists is changing; this screen updates with it.';
+  }
+  const none = `No batch your node lists can take ${them} now.`;
   if (live.some((b) => b.usable !== true && (b.pending === true || b.propagating === true))) {
     // Usable is not yet room: said as "can take them" (round 31).
     return `${none} A batch your node lists isn't usable yet: once it can take ${them}, you can move ${them} there.`;
   }
-  if (readiness?.unresolvedPurchase) return `${none} A storage purchase may have been paid: see the warning above before buying.`;
+  if (readiness?.unresolvedPurchase) return `${none} A storage purchase may have been paid: the warning above says more.`;
   // Finding storage is not yet room for these (round 32): said as "can take".
   if (scanHold()) return `${none} Your node is still looking for storage this wallet owns: once it lists some that can take ${them}, you can move ${them} there.`;
-  if (readiness?.search === 'stalled') return `${none} Your node couldn't finish looking for storage this wallet owns: see the warning above before buying.`;
+  if (readiness?.search === 'stalled') return `${none} Your node couldn't finish looking for storage this wallet owns: the warning above says more.`;
   if (live.some((b) => takesNewStamps(b) && b.ttlKnown === false)) {
     return `${none} Your node hasn't confirmed how long a batch it lists lasts: once it has, that batch may take ${them}.`;
   }
-  if (allUnsure || readiness?.search !== 'done') return none;
-  if (live.some((b) => b.usable === true && isFull(b))) {
-    // The same caveat as the full card's and the empty list's (round 31).
-    return `${none} ${SITE_STORAGE_CAVEAT} If none does, make a batch bigger or buy more storage, then move ${movers.phrase} there to keep ${movers.pronoun} on Swarm.`;
-  }
-  return `${none} ${SITE_STORAGE_CAVEAT} If none does, buy storage, then move ${movers.phrase} there to keep ${movers.pronoun} on Swarm.`;
+  // No batch listed has room, by both reads: a site's storage can still
+  // appear (main's caveat, round 31), a fact.
+  if (readiness?.search === 'done' && mainRoom === false) return `${none} ${SITE_STORAGE_CAVEAT}`;
+  return none;
 }
 
-// The card above the list for uploads no batch pays for any more.
+// The card above the list for uploads no batch is seen to pay for in full.
 function renderUnpaidUploads() {
   if (!unpaidContainer || unpaidFormOpen) return;
   unpaidContainer.innerHTML = '';
@@ -1366,85 +1407,73 @@ function renderUnpaidUploads() {
   unpaidContainer.classList.toggle('hidden', uploads.length === 0);
   if (uploads.length === 0) return;
 
-  // Three kinds, each said as observed (Codex rounds 31 to 34): the node's
-  // records show nothing paying for it; no record either way; or stamped in
-  // full by a live batch with its delivery unconfirmed. Only the first is
-  // ever called not paid for, or given a purchase.
-  const kindOf = (upload) => (unconfirmedBy(upload) ? 'unconfirmed' : maybePaid(upload) ? 'unsure' : 'sure');
-  const unsure = uploads.filter((u) => kindOf(u) === 'unsure').length;
-  const unconfirmed = uploads.filter((u) => kindOf(u) === 'unconfirmed').length;
-  const sure = uploads.length - unsure - unconfirmed;
-  const allUnsure = unsure === uploads.length;
-  const kinds = [sure, unsure, unconfirmed].filter((n) => n > 0).length;
+  // Three kinds, each said as observed (Codex rounds 31 to 35): stamped only
+  // by batches the node lists as expired (the one verdict, "not paid for");
+  // stamped in full by a live batch with its delivery unconfirmed; and the
+  // rest, whose coverage the node's records can't establish either way. Each
+  // row says what the node records of it.
+  const kindOf = (upload) => (unconfirmedBy(upload) ? 'unconfirmed' : expiredOnly(upload) ? 'expired' : 'unknown');
+  const count = (kind) => uploads.filter((u) => kindOf(u) === kind).length;
+  const expired = count('expired');
+  const unconfirmed = count('unconfirmed');
+  const unknown = count('unknown');
   const card = document.createElement('div');
   card.className = 'stamp-batch-card stamp-unpaid-card';
   const badge = document.createElement('div');
   badge.className = 'stamp-batch-status';
   badge.dataset.status = 'unusable';
-  // Mixed: each row says which it is, never "Not paid for" over all of them
-  // (Codex round 32).
   badge.textContent =
-    sure === uploads.length ? 'Not paid for'
-      : sure > 0 ? 'Some not paid for'
-        : allUnsure ? 'Maybe not paid for'
-          : unconfirmed === uploads.length ? 'Delivery not confirmed'
-            : 'Not confirmed';
+    expired === uploads.length ? 'Not paid for'
+      : expired > 0 ? 'Some not paid for'
+        : unconfirmed === uploads.length ? 'Delivery not confirmed'
+          : 'Coverage not known';
   card.appendChild(badge);
   card.appendChild(createRow('Uploads on this device', String(uploads.length)));
-  const statusOf = (upload) => {
-    const by = unconfirmedBy(upload);
-    if (by) return `stamped in full by ${shortBatchId(by.batchId)}, delivery not confirmed`;
-    return maybePaid(upload) ? 'no record either way' : "not paid for, by your node's records";
-  };
-  card.appendChild(uploadList(uploads, kinds > 1 ? statusOf : null));
+  card.appendChild(uploadList(uploads, uploadFacts));
 
   const targets = moveTargets();
   const wrap = document.createElement('div');
   wrap.className = 'stamp-batch-warnings';
-  const them = uploads.length === 1 ? 'it' : 'them';
-  const these = uploads.length === 1 ? 'this' : 'these';
-  // Said as what the node's records show, never as a fact about Swarm, and
-  // the uploads with no record either way apart (Codex round 31).
+  const one = uploads.length === 1;
+  const them = one ? 'it' : 'them';
+  const these = one ? 'this' : 'these';
+  const pronoun = (n) => (n === 1 ? 'it' : 'them');
+  // Said as what the node's records show, never as a fact about Swarm.
   const sentences = [];
-  if (allUnsure) sentences.push(`Your Swarm node has no record of storage paying for ${these}, so Swarm may drop ${them}.`);
-  if (sure > 0) {
-    sentences.push(sure === uploads.length
-      ? `Your node's records show no storage paying for ${these} any more, so Swarm may drop ${them}.`
-      : `Your node's records show no storage paying for ${sure} of these any more, so Swarm may drop ${sure === 1 ? 'it' : 'them'}.`);
+  if (expired > 0) {
+    sentences.push(expired === uploads.length
+      ? `Every stamp your node records for ${these} is from a batch it lists as expired, so no storage it lists pays for ${them}, and Swarm may drop ${them}.`
+      : `For ${expired} of these, every stamp your node records is from a batch it lists as expired.`);
   }
   if (unconfirmed > 0) {
     const by = unconfirmedBy(uploads.find((u) => kindOf(u) === 'unconfirmed'));
-    sentences.push(unconfirmed === uploads.length && uploads.length === 1
+    sentences.push(unconfirmed === uploads.length && one
       ? `Batch ${shortBatchId(by.batchId)} stamped all of it, but Freedom couldn't confirm its delivery.`
       : `${unconfirmed} of these ${unconfirmed === 1 ? 'was' : 'were'} stamped in full by a batch your node lists, but Freedom couldn't confirm ${unconfirmed === 1 ? 'its' : 'their'} delivery.`);
   }
+  if (unknown > 0) {
+    sentences.push(unknown === uploads.length
+      ? `Your node's records can't show whether storage pays for ${these} in full.`
+      : `For ${unknown} of these, your node's records can't show whether storage pays for ${pronoun(unknown)} in full.`);
+  }
   const first = sentences.join(' ');
-  // A purchase only for the uploads the records show unpaid.
-  const movers = sure === uploads.length ? { phrase: them, pronoun: them } : sure === 1 ? { phrase: 'that one', pronoun: 'it' } : { phrase: `those ${sure}`, pronoun: 'them' };
   wrap.appendChild(
-    warningCallout(
-      targets.length > 0
-        ? sure > 0
-          ? `${first} Move ${them} to a batch to keep ${them} on Swarm.`
-          : `${first} You can move ${them} to a batch.`
-        : `${first} ${noDestination(them, sure === 0, movers)}`
-    )
+    warningCallout(targets.length > 0 ? `${first} You can move ${them} to a batch.` : `${first} ${noDestination(them)}`)
   );
   card.appendChild(wrap);
-  if (unsure > 0) {
+  const unrecorded = uploads.filter(noRecord).length;
+  if (unrecorded > 0) {
     // Not the publish history's, and stamped before this node kept records:
     // a batch the node still has may pay for them.
     const note = document.createElement('div');
     note.className = 'stamp-extend-cost';
     note.textContent = `${
-      allUnsure
-        ? uploads.length === 1
+      unrecorded === uploads.length
+        ? one
           ? 'It is'
           : 'They are'
-        : `${unsure} of ${uploads.length} ${unsure === 1 ? 'is' : 'are'}`
-    } not in your publish history, so if an older Swarm node stored ${
-      unsure === 1 ? 'it' : 'them'
-    }, a batch may still pay for ${unsure === 1 ? 'it' : 'them'}.`;
+        : `${unrecorded} of ${uploads.length} ${unrecorded === 1 ? 'is' : 'are'}`
+    } not in your publish history, so if an older Swarm node stored ${pronoun(unrecorded)}, a batch may still pay for ${pronoun(unrecorded)}.`;
     card.appendChild(note);
   }
 

@@ -760,7 +760,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     await expect(window.locator('#publish-pay-label')).toHaveText(
       'Add 0.25 xBZZ to the chequebook deposit'
     );
-    await expect(window.locator('#publish-pay-amount')).toHaveText('0.06 xDAI');
+    await expect(window.locator('#publish-pay-amount')).toHaveText('0.06 xDAI, rounded up to the cent');
     // Priced by the read: nothing is written while the wallet is short.
     expect((await fakeAnt(electronApp)).deposits).toEqual([]);
     await shoot(window, 'deposit-amount-pay');

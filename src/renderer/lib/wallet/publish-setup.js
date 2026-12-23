@@ -586,11 +586,11 @@ function render() {
   const planWarning = view === 'plans' ? state?.readiness?.unresolvedPurchase || state?.readiness?.searchStalledMessage || state?.readiness?.siteStorageCaveat || null : null;
   show(plansWarning, Boolean(planWarning));
   if (plansWarningText) plansWarningText.textContent = planWarning || '';
-  // Plans past a warning are an explicit choice, named so; with nothing
-  // listed, plain plans, still a choice.
+  // Plans behind a check are an explicit choice, named plainly (round 35:
+  // no "anyway", which would advise against it); otherwise Buy More.
   const action = state?.readiness?.action;
   if (buyMoreBtn) {
-    buyMoreBtn.textContent = WARNED_ACTIONS.has(action) ? 'See Storage Plans Anyway' : action === 'none-listed' || state?.readiness?.siteStorageCaveat ? 'See Storage Plans' : 'Buy More Storage';
+    buyMoreBtn.textContent = WARNED_ACTIONS.has(action) || action === 'none-listed' || state?.readiness?.siteStorageCaveat ? 'See Storage Plans' : 'Buy More Storage';
   }
   if (view === 'ready' && readyText) {
     readyText.textContent = roomShortfall
@@ -924,7 +924,8 @@ function payableQuote(op, state = setupState) {
 function renderPay(state, op) {
   const quote = payableQuote(op);
   if (payLabel) payLabel.textContent = describeOperationTarget(op, state);
-  if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI` : 'Getting a price…';
+  // What the wallet lacks, rounded up to the cent, and said so (round 35).
+  if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI, rounded up to the cent` : 'Getting a price…';
   // The node wallet's balance, as the Nodes card reads it, only for the
   // wallet asked to be paid, and said as last known when that read is old:
   // a payment already sent shows there once it arrives.

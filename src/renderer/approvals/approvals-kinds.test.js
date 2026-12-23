@@ -1127,17 +1127,21 @@ describe('the wallet\'s own kinds', () => {
     expect(render('wallet.swarm_storage', warned).body.textContent).toContain("An earlier storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. Storage shows what your node lists. Approving authorizes another purchase; rejecting keeps this warning.");
     // No batch listed with room (round 31): a site's storage can still
     // appear, said first.
-    expect(text).not.toContain('No storage your node lists has room');
-    const noRoom = { ...WALLET['wallet.swarm_storage'], noRoomListed: true };
+    expect(text).not.toContain("When Freedom read your node's list");
+    // Round 35: a dated fact about the read, never a present-tense verdict.
+    const readAt = new Date(2026, 11, 23, 9, 41).getTime();
+    const noRoom = { ...WALLET['wallet.swarm_storage'], noRoomListed: true, roomAt: readAt };
     expect(checkMessage(message('wallet.swarm_storage', noRoom)).valid).toBe(true);
     const noRoomText = render('wallet.swarm_storage', noRoom).body.textContent;
-    expect(noRoomText.startsWith('No storage your node lists has room for new uploads now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.')).toBe(true);
+    expect(noRoomText.startsWith("When Freedom read your node's list at 09:41, none of the storage it listed had room for new uploads. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.")).toBe(true);
+    expect(noRoomText).not.toContain('has room for new uploads now');
     // Room not established (round 32): said conditionally, the caveat kept.
-    const unconfirmed = { ...WALLET['wallet.swarm_storage'], roomUnconfirmed: true };
+    const unconfirmed = { ...WALLET['wallet.swarm_storage'], roomUnconfirmed: true, roomAt: readAt };
     expect(checkMessage(message('wallet.swarm_storage', unconfirmed)).valid).toBe(true);
     const unconfirmedText = render('wallet.swarm_storage', unconfirmed).body.textContent;
-    expect(unconfirmedText.startsWith("Freedom couldn't confirm just now whether storage your node lists has room. Storage a site bought for this wallet can still appear after a restore")).toBe(true);
-    expect(unconfirmedText).not.toContain('No storage your node lists has room');
+    expect(unconfirmedText.startsWith("Freedom couldn't read your node's list at 09:41, so it doesn't know whether the storage listed there has room. Storage a site bought for this wallet can still appear after a restore")).toBe(true);
+    expect(unconfirmedText).not.toContain('none of the storage it listed');
+    expect(checkMessage(message('wallet.swarm_storage', { ...noRoom, roomAt: 'soon' })).valid).toBe(false);
     // A buy beside an open top-up (round 32): listed, with why.
     const besideOpen = { ...WALLET['wallet.swarm_storage'], besideOpen: [{ kind: 'deposit', amount: '1000000000000000', at: new Date(2026, 11, 20, 14, 5).getTime(), hash: null, sent: true }] };
     expect(checkMessage(message('wallet.swarm_storage', besideOpen)).valid).toBe(true);

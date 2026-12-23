@@ -164,7 +164,9 @@ class SwarmPostageReadiness {
     // confirmed contract read rather than treating that placeholder as age.
     const base = Number.isSafeInteger(chainBatch.start) && chainBatch.start > 0
       ? chainBatch.start : firstConfirmedBlock ?? chain.block;
-    return { firstConfirmedBlock: base, ready: !indeterminate && local.usable === true && chain.block >= base + SETTLEMENT_BLOCKS,
+    // Usable decides readiness; an indeterminate batch is never usable, so
+    // it waits (Codex round 35: no second check needed).
+    return { firstConfirmedBlock: base, ready: local.usable === true && chain.block >= base + SETTLEMENT_BLOCKS,
       blocksRemaining: Math.max(0, base + SETTLEMENT_BLOCKS - chain.block) };
   }
 }
