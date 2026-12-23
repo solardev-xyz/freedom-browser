@@ -233,7 +233,7 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await shoot(window, 'retrying');
   });
 
-  test('a scan that keeps failing without reading a block shows the plans after 30 minutes, with a warning', async ({
+  test('a scan that keeps failing without reading a block offers a check after 30 minutes, the plans only as an explicit choice with the warning', async ({
     electronApp,
     window,
   }) => {
@@ -256,6 +256,14 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await expect(planList(window)).toBeHidden();
 
     await advanceClock(electronApp, 2 * 60_000);
+    // A check first: the warning and Manage Storage, the plans behind an
+    // explicit choice (#1571).
+    await expect(window.locator('#publish-setup-ready-text')).toHaveText(
+      /^The Swarm node could not finish looking for storage this wallet already owns/
+    );
+    await expect(planList(window)).toBeHidden();
+    await expect(window.locator('#publish-setup-buy-more')).toHaveText('See Storage Plans Anyway');
+    await window.locator('#publish-setup-buy-more').click();
     await expect(planList(window)).toBeVisible();
     await expect(window.locator('#publish-setup-plans-warning-text')).toHaveText(
       /^The Swarm node could not finish looking for storage this wallet already owns/

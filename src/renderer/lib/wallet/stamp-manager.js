@@ -371,27 +371,29 @@ function renderDepositWarning() {
 // message (publish-setup-service.js); this screen shows its `scanMessage`
 // when set, since the setup screen's wording promises storage plans that
 // never appear here.
+// The search for this wallet's storage while it holds the plans, as main
+// carries it on every readiness answer (`searchHold`): a loss of peers
+// never hides it (Codex round 29).
 function scanHold() {
-  const readiness = setupState?.readiness;
-  if (readiness?.key !== 'checking') return null;
-  return readiness.rediscovery === 'running' || readiness.rediscovery === 'retrying'
-    ? readiness
-    : null;
+  return setupState?.readiness?.searchHold ?? null;
 }
 
 function renderScanStatus() {
   const hold = scanHold();
   if (scanStatus) {
-    scanStatus.textContent = hold?.scanMessage || hold?.message || '';
+    scanStatus.textContent = hold?.message || '';
     scanStatus.classList.toggle('hidden', !hold);
   }
   // The search gave up (30 minutes without progress): the hold is released,
   // and the warning setup shows says why the list may be incomplete; no
   // "you have no storage" beside it (Codex round 28).
+  // So does a purchase of this wallet that may have paid for a batch the
+  // node doesn't list: said here as main words it, whatever else is ready.
   const readiness = setupState?.readiness;
-  const stalled = !hold && readiness?.scanStalled === true;
-  scanWarning?.classList.toggle('hidden', !stalled);
-  if (scanWarningText) scanWarningText.textContent = stalled ? readiness.message : '';
+  const stalled = !hold && readiness?.search === 'stalled';
+  const warning = readiness?.unresolvedPurchase || (stalled ? readiness.searchStalledMessage : null);
+  scanWarning?.classList.toggle('hidden', !warning);
+  if (scanWarningText) scanWarningText.textContent = warning || '';
   renderEmptyText();
 }
 
@@ -400,10 +402,21 @@ function renderEmptyText() {
   // search for this wallet's storage that finished: never while /stamps
   // loads, after a read that failed (the stale notice says that), during
   // the search, or after it gave up (Codex round 28).
-  emptyText?.classList.toggle(
-    'hidden',
-    batchCount !== 0 || !listFresh || scanHold() !== null || setupState?.readiness?.scanStalled === true
-  );
+  // Positive evidence only (Codex round 29): a list this visit read, not
+  // being read again, after main's state for this visit, both saying none,
+  // and a search main reports finished, with no purchase that may have paid.
+  const readiness = setupState?.readiness;
+  const none =
+    batchCount === 0 &&
+    listFresh &&
+    !refreshing &&
+    walletConfirmed &&
+    setupState?.stamps?.known === true &&
+    setupState.stamps.total === 0 &&
+    readiness?.search === 'done' &&
+    !readiness?.unresolvedPurchase &&
+    scanHold() === null;
+  emptyText?.classList.toggle('hidden', !none);
 }
 
 // The cards, the count and the buy button's wording go together, so they are
@@ -473,6 +486,8 @@ async function loadBatchList() {
   refreshing = true;
   failedBeforeWallet = null;
   renderLoadingStatus();
+  // A list being read again may be out of date: no "no storage yet" meanwhile.
+  renderEmptyText();
   let stamps;
   try {
     const result = await window.swarmNode?.getStamps();
@@ -605,10 +620,10 @@ function renderBatchList(stamps, { stale = false } = {}) {
 function createCard(batch) {
   const card = document.createElement('div');
   card.className = 'stamp-batch-card';
-  // Full and immutable: nothing more can be stored with it, so not usable
-  // to publish (readiness's own test, `canPublishWith`, #1571).
-  const fullImmutable = batch.usable && batch.publishable === false;
-  const status = fullImmutable ? 'full' : batch.usable ? 'usable' : batch.pending ? 'pending' : 'unusable';
+  // Usable but full, of either kind: Freedom publishes nothing more with it
+  // (main's `publishable`, the core's own batch choice: round 29).
+  const fullBatch = batch.usable && batch.publishable === false;
+  const status = fullBatch ? 'full' : batch.usable ? 'usable' : batch.pending ? 'pending' : 'unusable';
   if (status === 'unusable' || status === 'full') card.classList.add('unusable');
 
   const statusBadge = document.createElement('div');
@@ -804,13 +819,14 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
     // A mutable batch keeps taking uploads, each over an earlier stamp in a
     // full bucket (not necessarily the oldest upload): said the same before
     // and once it is full (Codex round 27).
-    const overwrites = 'new uploads can overwrite earlier ones stored with it';
+    // Freedom publishes with neither kind once full (the core needs room):
+    // a mutable one could only take uploads over earlier ones (round 29).
     const full = isFull(batch)
       ? batch.isMutable === true
-        ? `Full: ${overwrites}.`
+        ? 'Full: Freedom publishes nothing more with it, as new uploads would overwrite earlier ones stored with it.'
         : 'Full: nothing more can be stored with it.'
       : batch.isMutable === true
-        ? `Nearly full: once it is, ${overwrites}.`
+        ? 'Nearly full: once it is, Freedom publishes nothing more with it.'
         : 'Nearly full: once it is, nothing more can be stored with it.';
     let next = '';
     if (site) next = ` ${site} may offer more space.`;
@@ -1350,9 +1366,17 @@ function showMoveForm(slot, uploads, targetsNow, { listUploads, done }) {
     offered = targetsNow();
     fillTargets(offered, before);
     if (offered.length === 0) {
+      emptied = true;
       moveBtn.dataset.stale = 'true';
       moveBtn.disabled = true;
       errorEl.textContent = 'No batch shown can take these uploads now. Cancel shows what is still offered.';
+      errorEl.classList.remove('hidden');
+    } else if (emptied) {
+      // Batches can take them again, on this same form: a pick asks again
+      // (Codex round 29).
+      emptied = false;
+      delete moveBtn.dataset.stale;
+      errorEl.textContent = 'Batches can take these uploads again. Pick one.';
       errorEl.classList.remove('hidden');
     } else if (before && select.value !== before) {
       errorEl.textContent = 'The batch you picked can no longer take new uploads. Pick one.';
@@ -1360,6 +1384,8 @@ function showMoveForm(slot, uploads, targetsNow, { listUploads, done }) {
     }
     syncMove();
   };
+  // Whether the picker had nothing to offer at its last check.
+  let emptied = false;
   // Move goes only with a batch picked from what is offered now.
   const syncMove = () => {
     moveBtn.dataset.unpicked = select.value ? '' : 'true';
@@ -1390,8 +1416,14 @@ function showMoveForm(slot, uploads, targetsNow, { listUploads, done }) {
       errorEl.textContent = refused.error;
       errorEl.classList.remove('hidden');
       // Main found the batch can't take them on its fresh read: the list is
-      // read again, and the picker with it (Codex round 28).
-      if (refused.batchesChanged && isOpen) void loadBatchList();
+      // read again, and the picker with it (Codex round 28); meanwhile the
+      // old pick is no pick, so Move stays off (round 29).
+      if (refused.batchesChanged) {
+        select.value = '';
+        syncMove();
+        if (isOpen) void loadBatchList();
+        return;
+      }
       // A form from an out-of-date list never sends again: Cancel shows
       // what is still offered.
       if (refused.stale) moveBtn.dataset.stale = 'true';

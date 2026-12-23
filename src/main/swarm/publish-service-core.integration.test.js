@@ -560,7 +560,7 @@ function batchModelOf(batch, raw) {
     // Full by the batch's own bucket figures when it has them, else by its
     // usage; and so whether it takes new stamps (round 27, #1571).
     full: fullOf(batch),
-    publishable: batch.usable === true && !(batch.immutableFlag === true && fullOf(batch)),
+    publishable: batch.usable === true && !fullOf(batch),
     takesNewStamps: batch.usable === true && !fullOf(batch),
     stampedChunks:
       Number.isSafeInteger(raw.stampedChunks) && raw.stampedChunks >= 0 ? raw.stampedChunks : null,

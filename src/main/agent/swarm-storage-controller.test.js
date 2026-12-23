@@ -66,6 +66,13 @@ describe('swarm_storage', () => {
     expect(await controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' })).toMatchObject({ state: 'failed', blockedBy: open });
   });
 
+  // Round 29: a request refused at once on open payments carries them too.
+  test('a request refused at once on open payments carries each, with its account, in the error details', async () => {
+    const open = [{ id: 'swap|run:1|#2', kind: 'swap', amountPlur: null, amountWei: '432000000000000000', at: 1, hash: null, sent: false, kept: false, wallet: '0x' + '2'.repeat(40), chequebook: null }];
+    const svc = fakeSetup({ armResult: { ok: false, blocked: true, error: 'A top-up your node started is waiting for confirmation.', open } });
+    await expect(controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({ details: { blockedBy: open } });
+  });
+
   // Round 28: a done result's own transactions reach the Agent too.
   test('a done result carries its own transactions', async () => {
     const tx = { kind: 'deposit', amount: '10000000000000000', hash: '0x' + '7'.repeat(64), wallet: '0x' + '2'.repeat(40), chequebook: '0x' + '3'.repeat(40), sent: true, state: 'landed' };

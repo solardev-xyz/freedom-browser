@@ -801,7 +801,7 @@ describe('round 7 on #1565', () => {
       // account and state, whatever the list for the account read now
       // (round 27).
       expect(w.service.getState().operation.transactions).toEqual([
-        { kind: 'deposit', amount: DEPOSIT.toString(), hash: expect.stringMatching(/^0x[0-9a-f]{64}$/), wallet: w.wallet.address.toLowerCase(), chequebook: CHEQUEBOOK.toLowerCase(), sent: false, state: 'waiting' },
+        { kind: 'deposit', amount: DEPOSIT.toString(), hash: expect.stringMatching(/^0x[0-9a-f]{64}$/), wallet: w.wallet.address.toLowerCase(), chequebook: CHEQUEBOOK.toLowerCase(), sent: false, state: 'waiting', elsewhere: null },
       ]);
       expect(why(w)).not.toMatch(/restart/i);
       // No balance settles the open top-up, neither a small unrelated credit

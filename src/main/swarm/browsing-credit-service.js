@@ -494,8 +494,9 @@ function createBrowsingCreditService({
       // When the read this balance came from started: a balance read before
       // a top-up landed can't show it (the card's freshness rule, #1571).
       readAt: chequebook.at,
-      // A later read of it failed: last known, deciding nothing current.
-      stale: chequebook.stale === true,
+      // A later read of it, or of the book's address, failed: last known,
+      // deciding nothing current (Codex rounds 28 and 29).
+      stale: chequebook.stale === true || addressFailed,
     };
   }
 

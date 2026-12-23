@@ -206,6 +206,8 @@ describe('swarm-readiness view helpers', () => {
     expect(mod.describePublishCta(needs('buy'))).toMatchObject({ label: 'Set Up Publishing', hint: 'Buy storage to publish on Swarm', target: 'setup' });
     expect(mod.describePublishCta(needs('check-scan'))).toMatchObject({ label: 'Publishing Setup', hint: 'Check before buying: you may own storage already', target: 'setup' });
     expect(mod.describePublishCta(needs('storage'))).toMatchObject({ label: 'Manage Storage', hint: 'None of your storage can be used now', target: 'storage' });
+    // A purchase that may have paid for a batch the node doesn't list: Storage first (round 29).
+    expect(mod.describePublishCta(needs('unresolved'))).toMatchObject({ label: 'Manage Storage', hint: 'A purchase may have been paid: check Storage first', target: 'storage' });
     // A batch still propagating takes uploads (ok); one without the flag may be new or rejected.
     expect(mod.describePublishCta(stateWith({ readiness: { ok: true, key: 'storage-pending' } }))).toMatchObject({ label: 'Manage Storage', hint: 'Uploads wait until your new batch is usable', target: 'storage' });
     expect(mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'storage-pending' } }))).toMatchObject({ label: 'Manage Storage', hint: "A batch isn't usable yet", target: 'storage' });

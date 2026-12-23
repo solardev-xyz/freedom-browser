@@ -161,7 +161,9 @@ afterEach(() => {
 });
 
 describe('views', () => {
-  test('a site whose write found no room is told why, not "Ready to publish"', async () => {
+  // Round 29: the core gives one reason for no storage and too little room,
+  // so that attempt's failure is said as no suitable batch, never a size.
+  test('a site whose write found no suitable batch is told so, not "Ready to publish" nor a size', async () => {
     const { mod, elements, visible } = await load({
       state: { canBuy: true, readiness: readiness('ready'), plans: [] },
     });
@@ -169,11 +171,10 @@ describe('views', () => {
     expect(visible('publish-setup-ready')).toBe(true);
     expect(visible('publish-setup-origin')).toBe(true);
     expect(elements['publish-setup-origin-text'].textContent).toBe(
-      'app.eth tried to publish more than your storage has room for.'
+      "app.eth couldn't publish: no suitable storage batch was available for that attempt."
     );
-    expect(elements['publish-setup-ready-text'].textContent).toMatch(
-      /has room for that upload\. Make one bigger under Manage Storage, or buy more storage\./
-    );
+    expect(elements['publish-setup-ready-text'].textContent).toBe('Storage shows each batch and its room now.');
+    expect(elements['publish-setup-ready-text'].textContent).not.toMatch(/too big|more than|buy more/i);
 
     // Any other reason, or no site, keeps the readiness wording.
     await mod.openPublishSetup({ origin: 'app.eth', reason: 'node-not-ready' });
@@ -215,6 +216,37 @@ describe('views', () => {
     const none = await load({ state: { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'buy' }, plans: [] } });
     await none.mod.openPublishSetup();
     expect(none.visible('publish-setup-plans')).toBe(true);
+  });
+
+  // Round 29: the node's own 501 on the account read, said as what it can't
+  // provide; and the plans intro promises no swap.
+  test("a node that can't provide what buying needs is said so, and the plans intro promises no swap", async () => {
+    const { mod, elements } = await load({ state: { canBuy: true, readiness: readiness('connecting'), account: { storage: 'no-chain' }, plans: [] } });
+    await mod.openPublishSetup();
+    expect(elements['publish-setup-node-text'].textContent).toBe("Your Swarm node reports it can't provide what buying storage needs, so Freedom can't buy storage through it.");
+    const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.html'), 'utf8');
+    const intro = /<div class="hidden" id="publish-setup-plans">[\s\S]*?<p class="publish-setup-intro">([\s\S]*?)<\/p>/.exec(html)[1].replace(/\s+/g, ' ').trim();
+    expect(intro).toBe("Pick a storage plan. Freedom reads its price for your node, counting what the node's wallet already holds; you pay once, in xDAI, for anything missing.");
+  });
+
+  // Round 29: a purchase that may have paid for a batch the node doesn't
+  // list, or a search that couldn't finish: a check first, the plans only as
+  // an explicit choice, with the warning there too.
+  test.each([
+    ['unresolved', { unresolvedPurchase: 'A storage purchase of this wallet may have been paid while your node doesn\'t list its batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you\'ve checked.' }, 'A storage purchase of this wallet may have been paid while your node doesn\'t list its batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you\'ve checked.'],
+    ['check-scan', { scanStalled: true, searchStalledMessage: 'The Swarm node could not finish looking for storage this wallet already owns.' }, 'The Swarm node could not finish looking for storage this wallet already owns.'],
+  ])('readiness %s opens on a check, and its plans only by choice, with the warning', async (action, facts, warning) => {
+    const state = { canBuy: true, readiness: { ...readiness('needs-storage'), action, message: warning, ...facts }, plans: [] };
+    const { mod, elements, visible } = await load({ state });
+    await mod.openPublishSetup();
+    expect(visible('publish-setup-plans')).toBe(false);
+    expect(visible('publish-setup-ready')).toBe(true);
+    expect(elements['publish-setup-ready-text'].textContent).toBe(warning);
+    expect(elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans Anyway');
+    elements['publish-setup-buy-more'].dispatch('click');
+    expect(visible('publish-setup-plans')).toBe(true);
+    expect(visible('publish-setup-plans-warning')).toBe(true);
+    expect(elements['publish-setup-plans-warning-text'].textContent).toBe(warning);
   });
 
   test.each(['ready', 'storage-pending'])(
@@ -539,7 +571,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe("Your Swarm node answered the top-up as done. A payment for this purchase may have gone out. Its transactions: A top-up of 0.1 xBZZ from 0x2222…2222 to chequebook 0x3333…3333 (0x77777777…7777): reverted, by its verified receipt, so its amount didn't move.");
     const done = await load({ state: failedTopUp({ phase: 'done', outcome: 'done', error: null, result: { deposit: true, pending: true }, transactions: [{ ...tx, state: 'waiting' }, { kind: 'swap', amount: '432000000000000000', hash: null, wallet: tx.wallet, chequebook: null, sent: false, state: 'not-sent' }] }) });
     await done.mod.openPublishSetup();
-    expect(done.elements['publish-done-text'].textContent).toBe("Your node answered the top-up of 0.1 xBZZ. Freedom hasn't verified its transfer yet. Its transactions: A top-up of 0.1 xBZZ from 0x2222…2222 to chequebook 0x3333…3333 (0x77777777…7777): sent, waiting for confirmation; A swap of 0.432 xDAI for xBZZ from 0x2222…2222: handed back, never sent.");
+    expect(done.elements['publish-done-text'].textContent).toBe("Your node answered the top-up of 0.1 xBZZ. Freedom hasn't verified its transfer yet. Its transactions: A top-up of 0.1 xBZZ from 0x2222…2222 to chequebook 0x3333…3333 (0x77777777…7777): sent, waiting for confirmation; A swap of 0.432 xDAI for xBZZ from 0x2222…2222: handed back, never sent by this purchase.");
   });
 
   // Round 28: a plain refusal tied to the result main named waits for this

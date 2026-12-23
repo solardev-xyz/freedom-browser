@@ -75,15 +75,17 @@ function isFullStamp(batch) {
  * The batch predicates, one each, for every surface (Codex round 27 on
  * #1571), over the node's raw `/stamps` JSON:
  *
- *   - canPublishWith: uploads can stamp with it: usable, and not a full
- *     immutable one (the core's batch choice skips those; a full mutable
- *     one stamps over earlier stamps). Readiness counts these.
+ *   - canPublishWith: Freedom publishes with it: usable, and not full, of
+ *     either kind. The pinned core (cored-v0.46.0 stamps.rs) needs room
+ *     unless full mutable batches are explicitly allowed, and Publish and a
+ *     site's uploads pass allow_full_mutable: false (Codex round 29).
+ *     Readiness counts these.
  *   - takesNewStamps: it can take new stamps without overwriting any:
  *     usable and not full, of either kind. A move's destination, on the
  *     Storage screen and in main's check before the move starts.
  */
 function canPublishWith(batch, { usage } = {}) {
-  return isUsableStamp(batch) && !(batch?.immutableFlag === true && batchIsFull(batch, usage));
+  return isUsableStamp(batch) && !batchIsFull(batch, usage);
 }
 function takesNewStamps(batch, { usage } = {}) {
   return isUsableStamp(batch) && !batchIsFull(batch, usage);

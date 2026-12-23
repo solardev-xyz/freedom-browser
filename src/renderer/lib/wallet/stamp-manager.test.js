@@ -89,6 +89,8 @@ const RETRYING =
 const STALLED =
   'The Swarm node could not finish looking for storage this wallet already owns: Gnosis Chain keeps failing. Check the Gnosis RPC in Settings before buying, or you may pay for storage you already have.';
 
+// As main gives readiness (round 29): the search's own facts ride on every
+// answer (`search`, `searchHold`, `searchStalledMessage`).
 const held = (message, rediscovery = 'running', progress = 42, scanMessage) => ({
   canBuy: true,
   stamps: { known: true, usable: 0, pending: 0, total: 0 },
@@ -99,6 +101,8 @@ const held = (message, rediscovery = 'running', progress = 42, scanMessage) => (
     rediscovery,
     progress,
     ...(scanMessage ? { scanMessage } : {}),
+    search: 'pending',
+    searchHold: { rediscovery, progress, message: scanMessage || message },
   },
 });
 const needsStorage = (extra = {}) => ({
@@ -108,13 +112,17 @@ const needsStorage = (extra = {}) => ({
     key: 'needs-storage',
     ok: false,
     message: 'Publishing needs storage. Pick a storage plan to start.',
+    search: extra.scanStalled ? 'stalled' : 'done',
+    searchHold: null,
+    searchStalledMessage: extra.scanStalled ? extra.message : null,
+    unresolvedPurchase: null,
     ...extra,
   },
 });
 const ready = () => ({
   canBuy: true,
   stamps: { known: true, usable: 1, pending: 0, total: 1 },
-  readiness: { key: 'ready', ok: true, message: 'Ready to publish. 1 storage batch available.' },
+  readiness: { key: 'ready', ok: true, message: 'Ready to publish. 1 storage batch available.', search: 'done', searchHold: null, searchStalledMessage: null, unresolvedPurchase: null },
 });
 
 const BATCH = {
@@ -235,6 +243,34 @@ describe('the storage screen during the wallet-history search', () => {
     expect(elements['stamp-scan-warning-text'].textContent).toBe(STALLED);
     expect(visible('stamp-scan-status')).toBe(false);
     expect(visible('stamp-list-empty')).toBe(false);
+  });
+
+  // Round 29: a purchase of this wallet that may have paid for a batch the
+  // node doesn't list: said here, and no "no storage yet" beside it.
+  test('a purchase that may have paid for an unlisted batch is said, with no "You have no storage yet"', async () => {
+    const warning = "A storage purchase of this wallet may have been paid while your node doesn't list its batch.";
+    const { elements, visible } = await load({ state: (needsStorage({ action: 'unresolved', unresolvedPurchase: warning, message: warning })) });
+    expect(visible('stamp-scan-warning')).toBe(true);
+    expect(elements['stamp-scan-warning-text'].textContent).toBe(warning);
+    expect(visible('stamp-list-empty')).toBe(false);
+  });
+
+  // Round 29, case A: peers lost during the search: main still says it, so
+  // Storage shows the search and never "no storage yet"; after it stalled,
+  // its warning.
+  test('losing peers during the search keeps the search on Storage, and after it stalled the warning, never "no storage yet"', async () => {
+    const connecting = (facts) => ({ ...needsStorage(), readiness: { key: 'connecting', ok: false, message: 'The Swarm node is connecting to peers…', search: 'pending', searchHold: null, searchStalledMessage: null, unresolvedPurchase: null, ...facts } });
+    const { elements, visible, emit } = await load({ state: (connecting({ searchHold: { rediscovery: 'retrying', progress: 42, message: RETRYING } })) });
+    expect(visible('stamp-scan-status')).toBe(true);
+    expect(elements['stamp-scan-status'].textContent).toBe(RETRYING);
+    expect(visible('stamp-list-empty')).toBe(false);
+    await emit((connecting({ search: 'stalled', searchStalledMessage: STALLED })));
+    expect(visible('stamp-scan-warning')).toBe(true);
+    expect(elements['stamp-scan-warning-text'].textContent).toBe(STALLED);
+    expect(visible('stamp-list-empty')).toBe(false);
+    // Peers back, and a search that finished empty: the empty state.
+    await emit((needsStorage()));
+    expect(visible('stamp-list-empty')).toBe(true);
   });
 
   test('a search that found nothing falls back to the empty state', async () => {
@@ -481,7 +517,9 @@ describe('the storage screen while /stamps loads (#595)', () => {
       operation: { id: 'op-1', phase: 'done' },
     });
     expect(visible('stamp-list-loading')).toBe(true);
-    expect(visible('stamp-list-empty')).toBe(true);
+    // The list being read again may be out of date: no "no storage yet"
+    // until it lands (round 29).
+    expect(visible('stamp-list-empty')).toBe(false);
     expect(elements['stamp-list-loading-text'].textContent).toBe('Checking for changes…');
   });
 
@@ -526,7 +564,9 @@ describe('the storage screen while /stamps loads (#595)', () => {
     await reopen(mod);
     pending.resolve({ success: true, stamps: [] });
     await flush();
-    expect(visible('stamp-list-empty')).toBe(true);
+    // Main's state still counts a batch: the list and the state disagree,
+    // so nothing says "no storage" (round 29) until they agree.
+    expect(visible('stamp-list-empty')).toBe(false);
     expect(elements['stamp-batch-list'].children).toHaveLength(0);
 
     slowStamps();
@@ -564,6 +604,14 @@ describe('the storage screen while /stamps loads (#595)', () => {
     expect(visible('stamp-list-loading')).toBe(true);
 
     pending.resolve({ success: true, stamps: [] });
+    await flush();
+    // Main's state for that wallet still counts a batch: no claim (round 29).
+    expect(visible('stamp-list-empty')).toBe(false);
+    // Main's state now says none too: its list, read again, decides.
+    const again = slowStamps();
+    await emit(withWallet(needsStorage(), OTHER_WALLET));
+    expect(visible('stamp-list-empty')).toBe(false);
+    again.resolve({ success: true, stamps: [] });
     await flush();
     expect(visible('stamp-list-empty')).toBe(true);
   });
@@ -1213,13 +1261,13 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
   // Round 26 on #1571: a full immutable batch is no batch to publish with,
   // as readiness and the move picker count it; a full mutable one takes
   // uploads over its oldest.
-  test('a full immutable batch reads "Full", not "Usable"; a full mutable one says new uploads can overwrite earlier ones, as it said while nearly full', async () => {
+  test('a full batch of either kind reads "Full", not "Usable", and says Freedom publishes nothing more with it', async () => {
     const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
     const { elements, emit } = await load({
       state: sized(),
       stamps: [
         { ...BATCH, fundedBy: null, isMutable: false, fullness: 1, full: true, publishable: false, takesNewStamps: false },
-        { ...BATCH, batchId: 'b'.repeat(64), fundedBy: null, isMutable: true, fullness: 1, full: true, publishable: true, takesNewStamps: false },
+        { ...BATCH, batchId: 'b'.repeat(64), fundedBy: null, isMutable: true, fullness: 1, full: true, publishable: false, takesNewStamps: false },
       ],
     });
     await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
@@ -1228,10 +1276,10 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     // Nearly full, a mutable batch says the same as once it is full (round 27).
     const nearly = await load({ state: sized(), stamps: [{ ...BATCH, fundedBy: null, isMutable: true, fullness: 0.9 }] });
     await nearly.emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
-    expect(warnings(cards(nearly.elements)[0])[0]).toMatch(/^Nearly full: once it is, new uploads can overwrite earlier ones stored with it\./);
+    expect(warnings(cards(nearly.elements)[0])[0]).toMatch(/^Nearly full: once it is, Freedom publishes nothing more with it\./);
     expect(warnings(immutable)[0]).toMatch(/^Full: nothing more can be stored with it\./);
-    expect(mutable.children[0].textContent).toBe('Usable');
-    expect(warnings(mutable)[0]).toMatch(/^Full: new uploads can overwrite earlier ones stored with it\./);
+    expect(mutable.children[0].textContent).toBe('Full');
+    expect(warnings(mutable)[0]).toMatch(/^Full: Freedom publishes nothing more with it, as new uploads would overwrite earlier ones stored with it\./);
   });
 
   // Round 28: "Confirming" only on the node's word that it propagates.
@@ -1509,6 +1557,16 @@ describe('moving uploads to another batch (#1406)', () => {
     await flush();
     expect(picker().children.map((option) => option.value)).toEqual(['']);
     expect(button(unpaid(), 'Move').disabled).toBe(true);
+    // Room again, on the same form (round 29): offered, and a pick asks again.
+    global.window.swarmNode.getStamps = jest.fn().mockResolvedValue({ success: true, stamps: [SITE_LONGER, LONGER, NEW] });
+    await emit({ ...state(), operation: { id: 'op-11', phase: 'done' } });
+    await flush();
+    expect(picker().children.map((option) => option.value)).toEqual(['', LONGER.batchId, NEW.batchId, SITE_LONGER.batchId]);
+    expect(texts(unpaid(), '.stamp-extend-custom-error')).toEqual(['Batches can take these uploads again. Pick one.']);
+    expect(button(unpaid(), 'Move').disabled).toBe(true);
+    picker().value = LONGER.batchId;
+    picker().listeners.change[0]();
+    expect(button(unpaid(), 'Move').disabled).toBe(false);
   });
 
   // Round 28: main's refusal on its fresh read reads the list again.
@@ -1522,6 +1580,8 @@ describe('moving uploads to another batch (#1406)', () => {
     await button(unpaid, 'Move').listeners.click[0]();
     await flush();
     expect(global.window.swarmNode.getStamps.mock.calls.length).toBe(reads + 1);
+    // The refused pick is no pick: Move stays off until one is made (round 29).
+    expect(button(unpaid, 'Move').disabled).toBe(true);
   });
 
   test('an expiring batch offers to move what only it keeps to a batch that lasts longer', async () => {

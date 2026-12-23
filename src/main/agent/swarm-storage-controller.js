@@ -202,7 +202,10 @@ class SwarmStorageController {
     if (!armed?.ok) {
       // A node Freedom doesn't run: nothing is bought through it (#1571).
       if (armed?.managedOutside) throw new AutomationError(ERROR_CODES.CAPABILITY_UNAVAILABLE, armed.error);
-      throw new AutomationError(ERROR_CODES.INVALID_ARGUMENT, armed?.error || 'Freedom could not start this purchase.');
+      // Stopped by open payments: each, with its account, in the details
+      // (Codex round 29).
+      const details = armed?.blocked === true && Array.isArray(armed.open) ? { details: { blockedBy: armed.open } } : {};
+      throw new AutomationError(ERROR_CODES.INVALID_ARGUMENT, armed?.error || 'Freedom could not start this purchase.', details);
     }
     const opId = armed.state.operation?.id;
     if (opId != null) {

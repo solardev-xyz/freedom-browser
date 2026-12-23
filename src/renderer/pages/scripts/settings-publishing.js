@@ -17,7 +17,7 @@
  * and the Publish page (Codex round 28); loaded before both scripts.
  */
 function publishingRoute(readiness) {
-  return readiness?.ok || readiness?.key === 'storage-pending' || readiness?.action === 'storage' ? 'storage' : 'setup';
+  return readiness?.ok || readiness?.key === 'storage-pending' || readiness?.action === 'storage' || readiness?.action === 'unresolved' ? 'storage' : 'setup';
 }
 
 function describePublishingRow(setupState) {
@@ -37,7 +37,8 @@ function describePublishingRow(setupState) {
   // Bought on the node's answer, not usable now: its batch is Storage's to
   // show, never a plan's (Codex round 28).
   if (op?.phase === 'done' && op.request?.kind === 'buy' && op.result?.batchId && !readiness.ok) {
-    return { text: readiness.message || 'Storage shows your new batch as your node lists it.', action: 'storage' };
+    // Its own words: readiness's may still be from before it (round 29).
+    return { text: 'Your node answered that it bought storage. Storage shows the batch as your node lists it.', action: 'storage' };
   }
   // Readiness: storage that works, or a batch that exists, is Storage's.
   if (publishingRoute(readiness) === 'storage') return { text: readiness.message, action: 'storage' };

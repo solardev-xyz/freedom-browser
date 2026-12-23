@@ -42,6 +42,7 @@ let amountPresets;
 let amountInput;
 let amountError;
 let notesText;
+let accountText;
 let settledText;
 let dismissNotesBtn;
 let presetButtons = [];
@@ -77,6 +78,7 @@ export function initChequebookDeposit() {
   amountInput = document.getElementById('chequebook-amount-input');
   amountError = document.getElementById('chequebook-amount-error');
   notesText = document.getElementById('chequebook-payment-notes');
+  accountText = document.getElementById('chequebook-account');
   settledText = document.getElementById('chequebook-payment-settled');
   dismissNotesBtn = document.getElementById('chequebook-dismiss-notes');
 
@@ -195,6 +197,17 @@ function readTime(at) {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
+/** The account read now, as Check Deposit's lists are filtered by it. */
+export function describeAccountRead(state) {
+  const account = state?.account;
+  const wallet = typeof account?.walletAddress === 'string' ? account.walletAddress : null;
+  const book = account?.chequebook?.address ?? null;
+  const short = (address) => `${address.slice(0, 6)}…${address.slice(-4)}`;
+  if (!wallet) return 'The account these payments are listed for is unknown just now.';
+  const chequebook = book ? `chequebook ${short(book)}` : account.chequebookState === 'absent' ? 'no chequebook' : 'a chequebook Freedom couldn\'t read';
+  return `Listed for the account read now: wallet ${short(wallet)}, ${chequebook}.`;
+}
+
 function render() {
   const account = freshRead ? setupState?.account : null;
   const chequebook = account?.chequebook;
@@ -218,6 +231,9 @@ function render() {
   if (targetBzzEl) {
     targetBzzEl.textContent = chequebook?.target ? `${chequebook.target} xBZZ` : '--';
   }
+  // The account these lists are of, so a result's own account can be matched
+  // with it, or said unknown (Codex round 29).
+  if (accountText) accountText.textContent = describeAccountRead(freshRead ? setupState : null);
   if (notesText) notesText.textContent = describePaymentNotes(notes);
   notesText?.classList.toggle('hidden', notes.length === 0);
   // What the chain settled, each payment once with whether it landed: the
@@ -259,7 +275,7 @@ function render() {
     const absent = account.chequebookState === 'absent';
     text = [
       absent
-        ? `Your node reports no chequebook yet.${setupState?.canBuy && !managedOutside(setupState) ? ' Your first storage purchase sets one up.' : ''}`
+        ? `Your node reports no chequebook yet.${setupState?.canBuy && !managedOutside(setupState) ? ' Buying storage normally sets one up.' : ''}`
         : "Freedom couldn't read your node's chequebook just now.",
       known,
     ].filter(Boolean).join(' ');

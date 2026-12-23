@@ -323,6 +323,9 @@ export function describePublishCta(state, credit = null) {
       // is Storage's; a search that couldn't finish is checked first.
       if (state.readiness.action === 'storage') return cta('Manage Storage', 'None of your storage can be used now', 'storage');
       if (state.readiness.action === 'check-scan') return cta('Publishing Setup', 'Check before buying: you may own storage already');
+      // A purchase that may have paid for a batch the node doesn't list:
+      // Storage first, never a purchase (Codex round 29).
+      if (state.readiness.action === 'unresolved') return cta('Manage Storage', 'A purchase may have been paid: check Storage first', 'storage');
       return cta('Set Up Publishing', 'Buy storage to publish on Swarm');
     case 'checking': {
       // Ant is still looking for storage this wallet bought before (#510,
