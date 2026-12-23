@@ -748,6 +748,8 @@ function renderSendAssetList() {
 function selectSendAsset(token) {
   closeSendAssetDropdown();
 
+  // MAX's amount belongs to the asset it was taken from.
+  if (sendTxState.selectedToken?.key !== token?.key) sendTxState.maxIntent = null;
   sendTxState.selectedToken = token;
 
   if (sendAssetName) sendAssetName.textContent = token.symbol;
@@ -1158,6 +1160,11 @@ async function resolveRecipientEns(name) {
 async function estimateTransactionGas(maxIntent) {
   const token = sendTxState.selectedToken;
   if (!token) throw new Error('No token selected');
+  // The asset was switched after Continue was pressed (while a name
+  // resolved): MAX's native amount must not be applied to another asset.
+  if (maxIntent && (token.key !== maxIntent.tokenKey || token.address !== null)) {
+    throw new Error('The asset changed. Press Continue again.');
+  }
 
   const from = walletState.fullAddresses.wallet;
   const to = sendTxState.recipient;
@@ -1207,7 +1214,7 @@ async function estimateTransactionGas(maxIntent) {
   }
 
   if (maxIntent) {
-    await applyMaxIntent(maxIntent, estimateParams, BigInt(gasResult.l1Fee || '0'));
+    await applyMaxIntent(maxIntent, token, estimateParams, BigInt(gasResult.l1Fee || '0'));
   }
 
   const effectiveGasPrice = BigInt(priceResult.effectiveGasPrice || priceResult.gasPrice || '0');
@@ -1238,8 +1245,12 @@ function liveMaxIntent() {
  * (#1608). The result replaces
  * the amount the review shows and Confirm sends, and the amount field.
  */
-async function applyMaxIntent(intent, estimateParams, l1FeeWei) {
-  const token = sendTxState.selectedToken;
+async function applyMaxIntent(intent, token, estimateParams, l1FeeWei) {
+  // The asset the estimate was made for; a switch since then is refused
+  // below, never answered with this asset's balance under another's name.
+  if (token.key !== intent.tokenKey || token.address !== null) {
+    throw new Error('The asset changed. Press Continue again.');
+  }
   const balance = walletState.currentBalances[token.key];
   if (!balance?.raw) throw new Error('Balance unavailable. Try again.');
   const balanceWei = BigInt(balance.raw);
@@ -1267,8 +1278,11 @@ async function applyMaxIntent(intent, estimateParams, l1FeeWei) {
   }
   // A network change is refused by handleSendContinue after this returns.
   if (sendTxState.chainId !== intent.chainId) return;
-  // The user typed, or changed asset, while this was estimated.
-  if (sendTxState.maxIntent !== intent || sendTxState.selectedToken !== token) {
+  // The user changed asset, or typed, while this was estimated.
+  if (sendTxState.selectedToken !== token) {
+    throw new Error('The asset changed. Press Continue again.');
+  }
+  if (sendTxState.maxIntent !== intent) {
     throw new Error('The amount changed. Press Continue again.');
   }
 
