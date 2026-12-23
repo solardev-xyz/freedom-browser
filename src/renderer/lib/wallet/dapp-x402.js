@@ -254,7 +254,10 @@ function wireGrantEditor() {
     }
   }
   grantCapInput?.addEventListener('input', updatePayButton);
-  grantToggle?.addEventListener('change', updatePayButton);
+  grantToggle?.addEventListener('change', () => {
+    updatePayButton();
+    updateOverCapWarning();
+  });
 }
 
 function resetGrantEditor() {
@@ -532,14 +535,27 @@ function renderCard() {
   // second Pay (or a Reject/Back that tears the card down) underneath it.
   if (pending.signing) lockCardForFlight();
 
-  // Over-cap warning for the SELECTED entry's autoPay state.
-  if (entry?.autoPay?.kind === 'over-cap') {
-    warningTextEl.textContent =
-      'This charge exceeds your remaining allowance for this site; approving will reset the allowance for the next 30 days.';
-    warningEl.classList.remove('hidden');
-  } else {
+  updateOverCapWarning();
+}
+
+// Over-cap warning for the SELECTED entry's autoPay state, worded for what
+// Pay does with the Auto-pay box as it is now (sign-flow.js, intercept.js):
+// unticked, this one charge is paid and the stored allowance (cap, amount
+// spent, end date) is left as it is, since the charge does not fit in it;
+// ticked, the allowance is replaced by the one set below, starting now, and
+// this charge is counted against it.
+function updateOverCapWarning() {
+  if (!warningEl || !warningTextEl) return;
+  const entry = pending?.accepts?.[pending.selectedAcceptIndex];
+  if (entry?.autoPay?.kind !== 'over-cap') {
     warningEl.classList.add('hidden');
+    return;
   }
+  const replacing = Boolean(grantToggle?.checked) && !grantRow.classList.contains('hidden');
+  warningTextEl.textContent = replacing
+    ? 'This charge is more than your remaining allowance for this site. Paying replaces that allowance with the spend cap below, starting now, and counts this charge against it.'
+    : 'This charge is more than your remaining allowance for this site. Paying covers this charge only; your allowance stays as it is.';
+  warningEl.classList.remove('hidden');
 }
 
 function showDetailRows(entry) {
