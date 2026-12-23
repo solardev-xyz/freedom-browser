@@ -779,8 +779,8 @@ describe('a write whose deadline passes before it was dialled', () => {
       expect(setupApi.buyStorage).toHaveBeenCalledTimes(1);
       expect(service.getState().operation).toMatchObject({
         phase: 'failed',
-        uncertain: false,
-        error: 'The Swarm node did not answer in time.',
+        outcome: 'nothing-sent',
+        error: 'The Swarm node did not answer in time. Nothing was sent for this purchase.',
       });
       expect(dials).toHaveLength(MAX_WRITE_SESSIONS);
     } finally {

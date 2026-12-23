@@ -357,12 +357,6 @@ describe("the payments an operation let out, told to the payment book (#1568, #1
     keep = false;
     expect(await policy.screen(await tx.swap(100n * 10n ** 15n))).toEqual(refused("couldn't record the payment"));
     expect(policy.spent(1).swapXdaiWei).toBe(200n * 10n ** 15n);
-    // Its operation was stopped (an earlier attempt verified, round 23 on
-    // #1571): refused before it leaves, said so, and nothing counted.
-    keep = 'stopped';
-    expect(await policy.screen(await tx.swap(100n * 10n ** 15n))).toEqual(refused('An earlier attempt of this purchase is verified, so Freedom stopped this one'));
-    expect(policy.spent(1).swapXdaiWei).toBe(200n * 10n ** 15n);
-    keep = false;
     // A listener that throws keeps nothing either.
     const throwing = createNodeSpendPolicy({});
     throwing.subscribeSwaps(() => {

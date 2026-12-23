@@ -84,6 +84,22 @@ export function describeOpenPayments(payments, now = Date.now()) {
   return `${lines.join('. ')}. The balance can't tell whether ${them} went through: check it before you pay again.`;
 }
 
+/** Payments the chain settled that main still keeps (a day), each with its `outcome`. */
+export function settledPayments(state) {
+  return Array.isArray(state?.payments?.settled) ? state.payments.settled : [];
+}
+
+/**
+ * Settled payments in words, each with whether it landed (#1571): with the
+ * open ones and the notes, every payment main knows of and its state, one
+ * line per transaction.
+ */
+export function describeSettledPayments(settled, now = Date.now()) {
+  if (settled.length === 0) return '';
+  const lines = settled.map((payment) => `${describePayment({ ...payment, sent: true }, now)} ${payment.outcome === 'landed' ? 'landed' : 'reverted, so it moved nothing'}`);
+  return `Confirmed on Gnosis Chain: ${lines.join('; ')}.`;
+}
+
 /** Notes in words: open past their day, holding nothing back. */
 export function describePaymentNotes(notes, now = Date.now()) {
   if (notes.length === 0) return '';

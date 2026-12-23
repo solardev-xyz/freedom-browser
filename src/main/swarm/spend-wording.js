@@ -1,21 +1,25 @@
 'use strict';
 
 /**
- * What a storage purchase is known to have spent, in words, from main's
- * evidence on the operation (publish-setup-service.js `spend`), for every
- * screen's and the Agent's message alike (#1571):
+ * How a storage purchase ended, in one of three outcomes, for every screen
+ * and the Agent alike (publish-setup-service.js `outcome`, #1571):
  *
- * - 'swapped': a swap of it verified on Gnosis Chain;
- * - 'maybe': a write of it reached the node (or is on its way), with
- *   nothing verified: it may have paid network fees or swapped;
- * - 'none': it was never sent to the node.
+ * - 'done': the purchase's own answer confirmed it;
+ * - 'nothing-sent': it failed, and the evidence shows that Freedom's chain
+ *   bridge let no transfer, swap or batch payment of it out;
+ * - 'may-have-gone-out': it failed in any other way. One sentence says so,
+ *   with no counts and no account of each attempt: the payment list on
+ *   Check Deposit shows each payment and whether it landed.
  */
-function describeSpend(spend) {
-  if (spend === 'swapped') {
-    return 'A swap of xDAI for xBZZ for this purchase is verified on Gnosis Chain; its xBZZ went to your node wallet.';
-  }
-  if (spend === 'none') return 'Nothing was spent.';
-  return "An attempt of this purchase may have reached your Swarm node, which may then have paid network fees or swapped xDAI for xBZZ: check the node wallet's History and Check Deposit before buying again.";
+const NOTHING_SENT = 'Nothing was sent for this purchase.';
+const MAY_HAVE_GONE_OUT =
+  'A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.';
+
+/** The sentence an ended purchase's outcome adds to its reason, or ''. */
+function describeOutcome(outcome) {
+  if (outcome === 'nothing-sent') return NOTHING_SENT;
+  if (outcome === 'may-have-gone-out') return MAY_HAVE_GONE_OUT;
+  return '';
 }
 
-module.exports = { describeSpend };
+module.exports = { NOTHING_SENT, MAY_HAVE_GONE_OUT, describeOutcome };

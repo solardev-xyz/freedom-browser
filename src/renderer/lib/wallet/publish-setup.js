@@ -19,7 +19,7 @@ import { openSend } from './send.js';
 import { generateThemedQr } from './receive.js';
 import { openStampManager } from './stamp-manager.js';
 import { GNOSIS_CHAIN_ID, XDAI_TOKEN_KEY } from './funding-actions.js';
-import { swapHeld, describeOpenPayments } from './swap-check.js';
+import { describeOpenPayments } from './swap-check.js';
 import { managedOutside, MANAGED_OUTSIDE_STORAGE } from './managed-node.js';
 import {
   buildFundUrl,
@@ -259,49 +259,28 @@ export function initPublishSetup() {
     void dismissOperation();
     closePublishSetup();
   });
-  // A failure that may still have landed on chain puts checking the storage
-  // first: retrying at once could pay for a second batch.
+  // Three outcomes (#1571): Try Again only on a failure that sent nothing.
+  // Any other puts Check Deposit first, whose payment list shows each payment
+  // and whether it landed, and offers a new purchase, a request of its own.
   failedRetryBtn?.addEventListener('click', () => {
-    // A swap that may still be pending is checked on the node wallet's
-    // balances, on the Nodes card under this screen, opened to them. Main
-    // keeps the swap (payments): the deposit and Storage screens list it,
-    // whatever happens to this result.
     // The click does what the button says: the action decided when it was
-    // drawn (a hold can end between the two).
-    if (failedPrimary === 'wallet') {
-      closePublishSetup();
-      void import('./node-status.js').then((module) => module.revealSwarmWallet());
-      return;
-    }
+    // drawn (an outcome can change between the two).
     if (failedPrimary === 'check') {
-      // A top-up is checked on the chequebook's deposit; a purchase or an
-      // extension on the batch list.
-      const deposit = setupState?.operation?.request?.kind === 'deposit';
       void dismissOperation();
-      if (deposit) {
-        // One screen at a time: this one closes before the deposit opens.
-        closePublishSetup();
-        void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
-      } else {
-        openStorage();
-      }
+      // One screen at a time: this one closes before the deposit opens.
+      closePublishSetup();
+      void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
     } else {
-      retryOperation();
+      againOperation();
     }
   });
   failedCancelBtn?.addEventListener('click', () => {
-    // Beside a check first, the second button tries again (as drawn); after
-    // an open payment stopped it, with the user's word that they checked.
-    const op = setupState?.operation;
-    // Close, as on the done view: leave this result and the screen.
-    if (op?.retryRefused === true) {
-      void dismissOperation();
-      closePublishSetup();
-    }
-    else if (reviewing) retryOperation({ acknowledged: blockedIds });
-    else if (checkFirst(op)) retryOperation();
-    // A plain failure: leave this result, by its id (a newer purchase
-    // another window put up stays).
+    // After an open payment stopped it, with the user's word that they
+    // checked; after a payment that may have gone out, a new purchase; a
+    // plain failure's Cancel leaves the result, by its id (a newer purchase
+    // another window put up stays). As drawn.
+    if (failedSecondary === 'acknowledge') againOperation({ acknowledged: blockedIds });
+    else if (failedSecondary === 'new') againOperation();
     else void dismissOperation();
   });
   nodeActionBtn?.addEventListener('click', () => restartNode());
@@ -360,14 +339,11 @@ export async function openPublishSetup({
   if (isOpen) render();
 }
 
-/**
- * An uncertain result whose swap main still holds for the node's wallet: it
- * is checked on the node wallet's balances. Past the hold it is checked like
- * any other uncertain result.
- */
-// What the failed view's primary button does, as last drawn: 'retry',
-// 'check' (the deposit or the storage) or 'wallet'.
+// What the failed view's buttons do, as last drawn: the primary 'retry'
+// (Try Again) or 'check' (Check Deposit); the second 'cancel', 'new' (Start
+// a New Purchase) or 'acknowledge' (I checked, continue anyway).
 let failedPrimary = null;
+let failedSecondary = null;
 // The open payments a blocked result listed, as drawn: its "I checked,
 // continue anyway" acknowledges these ids.
 let blockedIds = [];
@@ -382,15 +358,11 @@ let refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
 // checked, continue anyway"), as drawn: the click does what was drawn.
 let reviewing = false;
 
-// A failure to check before trying again: its own outcome is unknown, or an
-// open payment the user didn't say they checked stopped it (#1571).
+// A failure to check before anything else: a payment of it may have gone
+// out, or an open payment the user didn't say they checked stopped it
+// (#1571). Missing outcome is never "nothing sent".
 function checkFirst(op) {
-  return op?.uncertain === true || op?.blocked === true;
-}
-
-function walletCheck(state) {
-  const op = state?.operation;
-  return op?.phase === 'failed' && checkFirst(op) && op.check === 'wallet' && swapHeld(state);
+  return op?.outcome !== 'nothing-sent' || op?.blocked === true;
 }
 
 export function closePublishSetup() {
@@ -555,31 +527,20 @@ function render() {
     reviewing = blockedBy.length > 0;
     blockedIds = blockedBy.map((payment) => payment.id);
     const uncertain = checkFirst(op) || reviewing;
-    // Main would refuse a Try Again here (an earlier attempt of it is
-    // verified): none is offered, and the screen says why.
-    const noRetry = op.retryRefused === true;
-    // Main's words, composed from the facts as read: which attempt verified
-    // and any other payment that may still land (retryNote).
-    const note = noRetry ? op.retryNote || 'An earlier attempt of it is verified on Gnosis Chain, so Freedom stopped this retry.' : '';
-    const message = `${op.error || 'The purchase failed.'}${note ? ` ${note}` : ''}`;
+    // Main's words, composed from the facts as read: the reason, and the
+    // outcome's one sentence.
+    const message = op.error || 'The purchase failed.';
     const listed = describeOpenPayments(blockedBy);
     show(failedUncertain, uncertain);
     show(failedText, !uncertain);
     if (failedUncertainText) failedUncertainText.textContent = listed ? `${message} ${listed}` : message;
     if (failedText) failedText.textContent = message;
-    if (failedRetryBtn) {
-      // The label and the click go by the same decision (failedPrimary).
-      failedPrimary = noRetry ? 'check' : !uncertain ? 'retry' : walletCheck(state) ? 'wallet' : 'check';
-      failedRetryBtn.textContent = !uncertain && !noRetry
-        ? 'Try Again'
-        : failedPrimary === 'wallet'
-          ? 'Check Node Wallet'
-          : op.request?.kind === 'deposit'
-            ? 'Check Deposit'
-            : 'Check Storage';
-    }
+    // The labels and the clicks go by the same decisions.
+    failedPrimary = uncertain ? 'check' : 'retry';
+    failedSecondary = reviewing ? 'acknowledge' : op.outcome !== 'nothing-sent' ? 'new' : 'cancel';
+    if (failedRetryBtn) failedRetryBtn.textContent = failedPrimary === 'retry' ? 'Try Again' : 'Check Deposit';
     if (failedCancelBtn) {
-      failedCancelBtn.textContent = noRetry ? 'Close' : reviewing ? 'I checked, continue anyway' : uncertain ? 'Try Again' : 'Cancel';
+      failedCancelBtn.textContent = failedSecondary === 'acknowledge' ? 'I checked, continue anyway' : failedSecondary === 'new' ? 'Start a New Purchase' : 'Cancel';
     }
   }
 }
@@ -1060,14 +1021,16 @@ function mergePayments(...lists) {
   return [...byId.values()].sort((a, b) => a.at - b.at);
 }
 
-// Try Again repeats the operation on screen; `acknowledged`: the user says
-// they checked the open payments that stopped it.
-function retryOperation({ acknowledged = null } = {}) {
+// Try Again, or a new purchase of the same choice; `acknowledged`: the user
+// says they checked the open payments that stopped it. A failure that sent
+// nothing is tried again bound to the result on screen (`tryAgain`: main
+// repeats its own request, only while that result is still the failed one
+// shown and still sent nothing). Any other gets a new purchase, a request
+// of its own, which goes through the open-payments block like any other.
+function againOperation({ acknowledged = null } = {}) {
   const op = visibleOperation(setupState);
   if (!op?.request) return;
-  // Bound to the failed result on screen: main starts it again only while
-  // that result is still the failed one shown.
-  const request = { ...op.request, retryOf: op.id };
+  const request = op.outcome === 'nothing-sent' ? { tryAgain: op.id } : { ...op.request };
   void armOperation(acknowledged ? { ...request, acknowledged } : request);
 }
 

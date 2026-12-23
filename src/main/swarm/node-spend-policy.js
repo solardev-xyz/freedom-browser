@@ -407,12 +407,6 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
         ...told('admitted'),
         ...(paymentKind === 'swap' ? { xdaiWei: what.xdaiWei } : { chequebook: what.recipient, bzzPlur: what.bzzPlur }),
       });
-      // The operation it is for was stopped (an earlier attempt of it
-      // verified since): refused before it leaves.
-      if (kept === 'stopped') {
-        for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
-        return refuse('An earlier attempt of this purchase is verified, so Freedom stopped this one');
-      }
       if (!kept) {
         for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
         return refuse("Freedom couldn't record the payment, so it wasn't sent");
@@ -525,15 +519,11 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
   // service (payment-book.js). An admission any listener couldn't keep
   // (it returns false, or throws) is refused.
   const swapListeners = new Set();
-  // True when every listener kept it; false when one couldn't; 'stopped'
-  // when one says its operation was stopped (an earlier attempt verified).
   function notifySwap(event) {
     let kept = true;
     for (const listener of swapListeners) {
       try {
-        const answer = listener(event);
-        if (answer === 'stopped' && kept !== false) kept = 'stopped';
-        else if (answer === false) kept = false;
+        if (listener(event) === false) kept = false;
       } catch {
         kept = false;
       }
@@ -543,8 +533,7 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
   /**
    * Hear of each swap or top-up transfer let out, `{ type: 'admitted' |
    * 'sent' | 'uncertain' | 'released', kind, opId, wallet, hash, admission }`.
-   * Answering false to `admitted` refuses its broadcast; 'stopped' refuses it
-   * as an operation stopped.
+   * Answering false to `admitted` refuses its broadcast.
    */
   function subscribeSwaps(listener) {
     swapListeners.add(listener);
