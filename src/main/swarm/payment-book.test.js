@@ -104,18 +104,70 @@ describe('payment book (#1571): only proof settles a payment', () => {
     book.admit({ opId: 2, admission: 2, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A, amountPlur: TENTH });
     expect(book.ofOperation(1)).toHaveLength(1);
     expect(book.ofOperation(2)).toHaveLength(1);
-    // Listed once, by its first admission; a definite send of one copy is a send of both.
-    expect(book.open()).toEqual([expect.objectContaining({ opId: 1, hash: HASH_A, sent: false })]);
-    book.markSent(2, 2, HASH_A);
-    expect(book.open()).toEqual([expect.objectContaining({ opId: 1, hash: HASH_A, sent: true })]);
+    // Listed once, by its latest admission; a definite send of one copy is a send of both.
+    expect(book.open()).toEqual([expect.objectContaining({ opId: 2, hash: HASH_A, sent: false })]);
+    book.markSent(1, 1, HASH_A);
+    expect(book.open()).toEqual([expect.objectContaining({ opId: 2, hash: HASH_A, sent: true })]);
     expect(book.blocking()).toHaveLength(1);
     expect(book.settle(HASH_A, 'landed')).toHaveLength(2);
-    expect(book.settledList()).toEqual([expect.objectContaining({ opId: 1, hash: HASH_A, state: 'landed' })]);
+    expect(book.settledList()).toEqual([expect.objectContaining({ opId: 2, hash: HASH_A, state: 'landed' })]);
     // Another transaction is another payment.
     book.admit({ opId: 3, admission: 3, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_B, amountPlur: TENTH });
     expect(book.open()).toEqual([expect.objectContaining({ hash: HASH_B })]);
     book.settle(HASH_B, 'reverted');
     expect(book.settledList().map((record) => [record.hash, record.state])).toEqual([[HASH_A, 'landed'], [HASH_B, 'reverted']]);
+  });
+
+  // Codex round 25, finding 3: copies of one transaction are grouped by hash
+  // across states and times.
+  test('a fresh copy of a day-old transaction holds another back from its own time, and shows its own time', () => {
+    const { book, clock } = world();
+    sent(book, 1, HASH_A, { uncertain: true });
+    clock.now += OPEN_BLOCK_MS - 60_000;
+    // B resubmits A's signed transaction, sent for certain.
+    const b = sent(book, 2, HASH_A);
+    clock.now += 2 * 60_000;
+    // A's day is over; B's isn't: still blocking, one entry, B's time and send.
+    expect(book.blocking()).toEqual([expect.objectContaining({ opId: 2, admission: b, at: clock.now - 2 * 60_000, sent: true })]);
+    expect(book.notes()).toEqual([]);
+    clock.now += OPEN_BLOCK_MS;
+    expect(book.blocking()).toEqual([]);
+    expect(book.notes()).toEqual([expect.objectContaining({ opId: 2 })]);
+  });
+
+  test('a copy admitted after another copy was sent for certain is sent too, before any word of its own', () => {
+    const { book } = world();
+    sent(book, 1, HASH_A);
+    book.admit({ opId: 2, admission: 77, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A, amountPlur: TENTH });
+    expect(book.ofOperation(2)).toEqual([expect.objectContaining({ sent: true })]);
+    expect(book.open()).toEqual([expect.objectContaining({ opId: 2, sent: true })]);
+  });
+
+  test('a copy admitted after the first was dismissed as a note shows again, and blocks', () => {
+    const { book, clock } = world();
+    sent(book, 1, HASH_A);
+    clock.now += OPEN_BLOCK_MS + 60_000;
+    const [note] = book.notes();
+    expect(book.dismiss(book.idOf(note))).toBe(true);
+    expect(book.notes()).toEqual([]);
+    sent(book, 2, HASH_A);
+    expect(book.blocking()).toEqual([expect.objectContaining({ opId: 2, hash: HASH_A, dismissed: false })]);
+  });
+
+  test("a copy admitted after the transaction's receipt was verified is settled at once: never open beside its landing", () => {
+    const { book } = world();
+    sent(book, 1, HASH_A);
+    expect(book.settle(HASH_A, 'landed')).toHaveLength(1);
+    const { record, kept } = book.admit({ opId: 2, admission: 99, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A, amountPlur: TENTH });
+    expect(kept).toBe(true);
+    expect(record).toMatchObject({ state: 'landed', sent: true });
+    expect(book.open()).toEqual([]);
+    expect(book.due()).toEqual([]);
+    expect(book.settledList()).toEqual([expect.objectContaining({ hash: HASH_A, state: 'landed' })]);
+    // A reverted one likewise.
+    sent(book, 3, HASH_B);
+    book.settle(HASH_B, 'reverted');
+    expect(book.admit({ opId: 4, admission: 100, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_B }).record).toMatchObject({ state: 'reverted' });
   });
 
   test("a new record the store can't keep isn't kept, so its payment isn't sent; a later change it can't save is kept and saved again", () => {

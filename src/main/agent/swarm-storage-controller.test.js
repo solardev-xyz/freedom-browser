@@ -131,18 +131,18 @@ describe('swarm_storage', () => {
   test('round 20: a purchase cancelled after a payment may have gone out says so in the one sentence, never "nothing was sent"', async () => {
     const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', outcome: 'may-have-gone-out' } } });
     const answer = await controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' });
-    expect(answer).toEqual({ action: 'deposit', operationId: 7, kind: 'deposit', phase: 'cancelled', state: 'cancelled', outcome: 'may-have-gone-out', message: 'The purchase was cancelled. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.' });
+    expect(answer).toEqual({ action: 'deposit', operationId: 7, kind: 'deposit', phase: 'cancelled', state: 'cancelled', outcome: 'may-have-gone-out', message: 'The purchase was rejected or cancelled. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.' });
   });
 
   test('round 20: "nothing was sent" only for a purchase main says sent nothing; with no outcome said, never', async () => {
     const unsent = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', outcome: 'nothing-sent' } } });
-    await expect(controllerWith(unsent).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({ code: 'USER_CANCELLED', message: 'The purchase was rejected or cancelled before Freedom sent it. Nothing was sent for this purchase.' });
+    await expect(controllerWith(unsent).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({ code: 'USER_CANCELLED', message: 'The purchase was rejected or cancelled. Nothing was sent for this purchase.', details: { operationId: 7, outcome: 'nothing-sent' } });
     const unknown = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled' } } });
     const answer = await controllerWith(unknown).request({ action: 'deposit', amountPlur: '10000000000000000' });
     expect(answer).toMatchObject({ state: 'cancelled', outcome: 'may-have-gone-out' });
     // A failure with no outcome said is never "nothing sent" either.
     const bare = fakeSetup({ phases: [{ phase: 'failed' }] });
-    await expect(controllerWith(bare).request({ action: 'buy', planId: 'starter' })).resolves.toMatchObject({ state: 'failed', outcome: 'may-have-gone-out', error: 'A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.' });
+    await expect(controllerWith(bare).request({ action: 'buy', planId: 'starter' })).resolves.toMatchObject({ state: 'failed', outcome: 'may-have-gone-out', error: 'A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.' });
   });
 
   test('where to send xDAI is said only while Freedom runs the node: never for one it does not, in the answer or a status read (#1571)', async () => {
@@ -183,6 +183,7 @@ describe('swarm_storage', () => {
     const unknown = fakeSetup({ phases: [{ phase: 'executing' }, null] });
     await expect(controllerWith(unknown).request({ action: 'buy', planId: 'starter' })).resolves.toMatchObject({
       state: 'unknown',
+      outcome: 'unknown',
       message: expect.stringContaining('before buying again'),
     });
     // Each case names its own check: the list misses a resize's new depth and
@@ -191,9 +192,10 @@ describe('swarm_storage', () => {
       action: 'buy',
       planId: 'starter',
     });
-    expect(message).toContain('GET /stamps for a new batch');
-    expect(message).toContain('GET /batches/{id} for a resize');
-    expect(message).toContain('GET /v0/settlement/deposit for a deposit');
+    // Missing history, said as that: what the lists show now, and that
+    // nothing there says which purchase paid for what (round 25).
+    expect(message).toMatch(/^Freedom no longer has this purchase's result, so it can't say what it paid\./);
+    expect(message).toContain('neither says which purchase paid for what');
   });
 
   test('a failure is reported as failed, with its error', async () => {

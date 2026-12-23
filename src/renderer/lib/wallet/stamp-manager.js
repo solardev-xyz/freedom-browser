@@ -494,10 +494,12 @@ async function loadBatchList() {
 async function startOperation(request) {
   const result = await window.publishSetup?.arm(request);
   // A refusal (another purchase still running, say) is shown on the setup
-  // screen, over the operation that is in the way.
-  const error = result && !result.ok ? result.error || 'Could not start.' : null;
+  // screen, over the operation that is in the way; one on open payments as
+  // their ids, which Setup lists live.
+  const blocked = result && !result.ok && result.blocked === true && Array.isArray(result.open);
+  const error = result && !result.ok && !blocked ? result.error || 'Could not start.' : null;
   closeStampManager();
-  openPublishSetup({ error });
+  openPublishSetup({ error, open: blocked ? result.open.map((payment) => payment.id) : null });
 }
 
 // ============================================

@@ -242,7 +242,7 @@ export function describeBrowsingCredit(credit, setupState) {
   } else if (view.level !== 'ok') {
     if (canTopUp && deposit.needsTopUp) {
       view.showTopUp = true;
-    } else if (deposit && !deposit.needsTopUp && deposit.managed !== false) {
+    } else if (deposit && deposit.needsTopUp === false && deposit.managed !== false) {
       // An older node's deposit route tops up only to its target, from the
       // on-chain balance, which only drops once peers cash their cheques.
       view.status = `${view.status ? `${view.status} ` : ''}The deposit still reads full on chain until peers cash the cheques the node wrote, so there is nothing to top up yet.`;

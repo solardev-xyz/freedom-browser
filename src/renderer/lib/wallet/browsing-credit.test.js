@@ -266,6 +266,10 @@ describe('describeBrowsingCredit', () => {
       );
       expect(view.showTopUp).toBe(false);
       expect(view.status).toMatch(/still reads full on chain until peers cash/);
+      // Figures that don't say (an absent flag, contradicting figures) are no
+      // full deposit (round 25 on #1571).
+      const unsaid = mod.describeBrowsingCredit(withBalance(0, 1000, legacy), setup({ needsTopUp: null }));
+      expect(unsaid.status).not.toMatch(/reads full/);
     });
   });
 

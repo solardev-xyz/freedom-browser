@@ -554,12 +554,25 @@ function batchModelOf(batch, raw) {
       batch.usable !== true &&
       raw.propagating !== true &&
       (raw.exists === false || (typeof raw.batchTTL === 'number' && raw.batchTTL <= 0)),
-    relay: typeof raw.relay === 'string' ? raw.relay : null,
+    // Only the relay's checked host, never the node's text (#1571).
+    relay: relayHostOf(raw.relay),
     fullness: Math.min(1, Math.max(0, batch.usage)),
     stampedChunks:
       Number.isSafeInteger(raw.stampedChunks) && raw.stampedChunks >= 0 ? raw.stampedChunks : null,
     fundedBy: null,
   };
+}
+
+/** A relay's host as main shows it (stamp-service.js `relayHost`), or null. */
+function relayHostOf(relay) {
+  if (typeof relay !== 'string' || relay.length > 2048) return null;
+  try {
+    const url = new URL(relay);
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return null;
+    return /^[a-z0-9.-]{1,253}(?::\d{1,5})?$/i.test(url.host) ? url.host.toLowerCase() : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
