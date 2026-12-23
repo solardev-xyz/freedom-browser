@@ -147,7 +147,7 @@ function register(overrides = {}) {
     thinkingLevel: 'low',
   }));
   const providerResolver = {
-    getStatus: jest.fn(() => ({ configured: false, secureStorageAvailable: true })),
+    getStatus: jest.fn(() => ({ configured: false })),
     getCatalog: jest.fn(async () => [{ providerId: 'openai', models: [] }]),
     refreshModels: jest.fn(async () => [{ providerId: 'venice', models: [] }]),
     setPreferences: jest.fn(() => ({ configured: true })),

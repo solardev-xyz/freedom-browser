@@ -340,7 +340,6 @@ async function loadAgentUi(options = {}) {
       ok: true,
       status: {
         configured: true,
-        secureStorageAvailable: true,
         kind: 'hosted',
         providerId: 'openai',
         modelId: 'gpt-4.1-mini',
@@ -911,7 +910,7 @@ describe('Agent UI', () => {
       electronAPI: {
         getAgentProviderStatus: jest.fn().mockResolvedValue({
           ok: true,
-          status: { configured: false, secureStorageAvailable: true, connections: [] },
+          status: { configured: false, connections: [] },
         }),
       },
     });
@@ -2007,7 +2006,7 @@ describe('Agent UI', () => {
       electronAPI: {
         removeAgentProvider: jest.fn().mockResolvedValue({
           ok: true,
-          status: { configured: false, secureStorageAvailable: true, connections: [] },
+          status: { configured: false, connections: [] },
         }),
       },
     });
