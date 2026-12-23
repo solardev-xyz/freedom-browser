@@ -1,6 +1,5 @@
 const log = require('./logger');
 const { ipcMain } = require('electron');
-const { ethers } = require('ethers');
 const { ens_normalize } = require('@adraffy/ens-normalize');
 const IPC = require('../shared/ipc-channels');
 const registry = require('./networks/network-registry');
@@ -14,9 +13,8 @@ const { TOR_NAME_LOOKUP_REFUSAL } = require('./tor-window');
 // design 0004): the lookups below go to its driver, which returns the
 // core's results in the shapes the renderer, the wallet and the dweb
 // protocol handlers read. What stays here is what main still needs around
-// it: the configuration the core is sent (NamingConfig), the contract calls
-// the verified adapters make for the core (naming-verified.js), the IPC
-// handlers and the invalidation entry points.
+// it: the configuration the core is sent (NamingConfig), the IPC handlers and
+// the invalidation entry points.
 //
 // PRIVATE MODE GUARD (name logging): the name being resolved IS the
 // browsing history of the tab that asked for it, and log lines land in the
@@ -26,21 +24,6 @@ const { TOR_NAME_LOOKUP_REFUSAL } = require('./tor-window');
 // src/main/private/private-log-context.js); the driver passes that on to
 // the core, which logs no names. What is logged here goes through
 // redactForLog.
-
-// Canonical ENS Universal Resolver — a DAO-owned proxy that delegates to
-// the current implementation, so future UR upgrades don't require a code
-// change here. Docs: https://docs.ens.domains/resolvers/universal/
-// One call replaces the 3-step "registry lookup → supportsWildcard →
-// contenthash" flow ethers would otherwise make, and handles CCIP-Read
-// transparently for offchain resolvers (.box via 3DNS).
-const UNIVERSAL_RESOLVER_ADDRESS = '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe';
-const UR_ABI = [
-  'function resolve(bytes name, bytes data) view returns (bytes result, address resolver)',
-  'function reverse(bytes lookupAddress, uint256 coinType) view returns (string primary, address resolver, address reverseResolver)',
-];
-
-// SLIP-0044 coin type for Ethereum mainnet, used by UR.reverse.
-const ETH_COIN_TYPE = 60n;
 
 // Effective mainnet `rpc`-role endpoint pool from the network registry,
 // with the ETH_RPC env override prepended for dev convenience. The registry
@@ -102,89 +85,6 @@ function checkChainId(chainId) {
   if (!Number.isSafeInteger(chainId) || chainId < 1 || chainId >= 0x80000000) {
     throw new Error('Invalid ENS destination chain ID');
   }
-}
-
-// Canonical UR custom errors we classify. ethers v6 surfaces the 4-byte
-// selector via err.data on CALL_EXCEPTION; some wrappers (JSON-RPC
-// proxies) expose it under err.info.error.data instead — check both.
-// Selectors are bytes4(keccak256(signature)).
-//
-// https://docs.ens.domains/resolvers/universal/
-const UR_NOT_FOUND_SELECTORS = new Set([
-  '0x77209fe8', // ResolverNotFound(bytes)
-  '0x1e9535f2', // ResolverNotContract(bytes,address)
-]);
-
-// ethers v6 stashes contract-revert data at either `.data` (newer wrappers)
-// or `.info.error.data` (the JSON-RPC error envelope). One reader, used by
-// every callsite that wants to inspect the revert payload.
-function getRevertData(err) {
-  const data = err?.data || err?.info?.error?.data || '';
-  return typeof data === 'string' && data.length >= 10 ? data : null;
-}
-
-function urErrorSelector(err) {
-  const data = getRevertData(err);
-  return data ? data.slice(0, 10).toLowerCase() : null;
-}
-
-function isResolverNotFoundError(err) {
-  const msg = err?.message || '';
-  if (/ResolverNotFound|ResolverNotContract/i.test(msg)) return true;
-  const sel = urErrorSelector(err);
-  return sel !== null && UR_NOT_FOUND_SELECTORS.has(sel);
-}
-
-// Call the Universal Resolver's resolve(name, data). `callData` is the raw
-// ABI-encoded call the resolver would have received directly (selector +
-// args). Returns the raw ABI-encoded response — the caller must decode
-// per their function's return type (e.g. decode(['bytes'], ...) for
-// contenthash, or decode(['address'], ...) for addr). Returning pre-decoded
-// bytes here would silently work for dynamic returns and overflow for
-// static ones.
-//
-// CCIP-Read is opted into per-call here because ethers v6 doesn't enable it
-// by default — needed for .box domains resolved via 3DNS. The verified
-// adapter (Myotis) calls at "latest", where ethers follows an
-// OffchainLookup itself, through its provider's bounded ccipReadFetch.
-//
-// `overrides` are merged into the call's overrides object. Callers that
-// pass nothing get the default { enableCcipRead: true } shape.
-async function callUniversalResolver(provider, method, args, overrides) {
-  const ur = new ethers.Contract(UNIVERSAL_RESOLVER_ADDRESS, UR_ABI, provider);
-  return ur[method](...args, { enableCcipRead: true, ...overrides });
-}
-
-async function universalResolverCall(provider, name, callData, overrides = {}) {
-  const encodedName = ethers.dnsEncode(name, 255);
-  const [resolvedData, resolverAddress] = await callUniversalResolver(
-    provider,
-    'resolve',
-    [encodedName, callData],
-    overrides
-  );
-  return { resolvedData, resolverAddress };
-}
-
-// Reverse counterpart: call the UR's reverse(bytes, uint256). The UR
-// verifies the claimed primary name forward-resolves back to the input
-// address inside the contract — a successful return is already
-// trust-checked at the contract level. A spoofed reverse record surfaces
-// as `ReverseAddressMismatch` (selector 0xef9c03ce) on the err.data.
-// `addressBytes` is the 20-byte representation produced by `ethers.getBytes`.
-async function universalResolverReverse(
-  provider,
-  addressBytes,
-  overrides = {},
-  coinType = ETH_COIN_TYPE
-) {
-  const [name] = await callUniversalResolver(
-    provider,
-    'reverse',
-    [addressBytes, coinType],
-    overrides
-  );
-  return { name };
 }
 
 function hostOf(url) {
@@ -438,12 +338,8 @@ module.exports = {
   resolveEnsReverse,
   invalidateCachedProvider,
   invalidateEnsContent,
-  // The verified adapter's contract calls (myotis-resolver).
-  universalResolverCall,
-  universalResolverReverse,
   // The naming core's driver names a subject as the core's errors do.
   fastNormalize,
-  isResolverNotFoundError,
   clearEnsResolutionCaches,
   hostOf,
 };

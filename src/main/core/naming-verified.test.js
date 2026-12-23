@@ -16,7 +16,6 @@ function setUp(adapters = {}) {
   const client = { handle: (method, fn) => handlers.set(method, fn) };
   const config = { generations: { ens: 1, tezos: 1, lifecycle: 3 } };
   const all = {
-    myotisRecord: jest.fn(async () => ({ verified: false, blockNumber: null, status: 'ok' })),
     myotisCall: jest.fn(async () => ({ status: 'ok', resultHex: '0x01' })),
     myotisStatus: jest.fn(() => ({ optimisticBlockNumber: 21_000_000 })),
     ...adapters,
@@ -27,9 +26,8 @@ function setUp(adapters = {}) {
   return { call, adapters: all, running, config };
 }
 
-/** A Myotis reverse record: the operation the tests below run their
- * adapter's outcomes through. */
-const REVERSE = { myotis: 'record', method: 'reverse', name: null, address: ADDRESS, coin_type: 60 };
+/** The one operation there is, as the tests below run it. */
+const CALL = { myotis: 'call', to: ADDRESS, data: '0x' };
 
 /** An adapter call that waits until released. */
 function held() {
@@ -46,63 +44,6 @@ function held() {
 const tick = () => new Promise(setImmediate);
 
 describe('shell.verified', () => {
-  test("a Myotis record runs today's adapter, its keys in snake_case", async () => {
-    const { call, adapters } = setUp({
-      myotisRecord: jest.fn(async () => ({
-        verified: false,
-        blockNumber: null,
-        status: 'ok',
-        dataHex: '0xe301',
-      })),
-    });
-    const reply = await call({
-      myotis: 'record',
-      method: 'contenthash',
-      name: 'vitalik.eth',
-      address: null,
-      coin_type: 60,
-    });
-    expect(adapters.myotisRecord).toHaveBeenCalledWith({
-      method: 'contenthash',
-      name: 'vitalik.eth',
-      coinType: 60n,
-    });
-    expect(reply).toEqual({
-      verified: false,
-      block_number: null,
-      status: 'ok',
-      data_hex: '0xe301',
-    });
-  });
-
-  test('a Myotis reverse record passes the address; an undefined name is left out', async () => {
-    const { call, adapters } = setUp({
-      myotisRecord: jest.fn(async () => ({
-        verified: false,
-        blockNumber: null,
-        status: 'noRecord',
-        name: undefined,
-      })),
-    });
-    const reply = await call({
-      myotis: 'record',
-      method: 'reverse',
-      name: null,
-      address: ADDRESS,
-      coin_type: 2147483658,
-    });
-    expect(adapters.myotisRecord).toHaveBeenCalledWith({
-      method: 'reverse',
-      addressHex: ADDRESS,
-      coinType: 2147483658n,
-    });
-    expect(JSON.parse(JSON.stringify(reply))).toEqual({
-      verified: false,
-      block_number: null,
-      status: 'noRecord',
-    });
-  });
-
   test('a Myotis call answers its result and the optimistic block read after it', async () => {
     const order = [];
     const { call, adapters } = setUp({
@@ -129,7 +70,8 @@ describe('shell.verified', () => {
 
   test("a Myotis call that isn't ok with data is an error; no status is a null block", async () => {
     for (const rec of [
-      { status: 'revert', dataHex: '0x08c379a0' },
+      { status: 'revert' },
+      { status: 'revert', dataHex: '0x08c379a0', error: 'x' },
       { status: 'ok' },
       { status: 'ok', resultHex: '0x01', error: 'x' },
       { status: 'error' },
@@ -168,42 +110,37 @@ describe('shell.verified', () => {
     }
     expect(forged.colibriResolve).not.toHaveBeenCalled();
     expect(forged.colibriReverse).not.toHaveBeenCalled();
-    expect(adapters.myotisRecord).not.toHaveBeenCalled();
+    expect(adapters.myotisCall).not.toHaveBeenCalled();
     expect(running).toEqual({ myotis: 0, colibri: 0 });
   });
 
+  test('a revert Myotis proves is its data, as bytes the core reads', async () => {
+    for (const [dataHex, expected] of [
+      ['0x7199966d', { revert: '0x7199966d' }],
+      ['0xABcd', { revert: '0xABcd' }],
+      ['0x', { revert: '0x' }],
+      // An odd digit or a capital 0X has no byte form, so it is a failure,
+      // never a reply the core would refuse.
+      ['0x123', { failure: 'invalid_argument' }],
+      ['0X12', { failure: 'invalid_argument' }],
+      ['reverted', { failure: 'invalid_argument' }],
+    ]) {
+      const { call } = setUp({ myotisCall: jest.fn(async () => ({ status: 'revert', dataHex })) });
+      expect(await call(CALL)).toEqual(expected);
+    }
+  });
 
-  test('an error is its revert data, or its class: never its text', async () => {
-    const thrown = (err) => jest.fn(async () => Promise.reject(err));
-    const cases = [
-      [
-        Object.assign(new Error('execution reverted'), { data: '0x7199966d' }),
-        { revert: '0x7199966d' },
-      ],
-      [{ info: { error: { data: '0xef9c03ce' } } }, { revert: '0xef9c03ce' }],
-      [
-        Object.assign(new Error('Myotis state changed'), { code: 'MYOTIS_UNAVAILABLE' }),
-        { failure: 'lifecycle' },
-      ],
-      [Object.assign(new Error('timeout'), { code: 'TIMEOUT' }), { failure: 'timeout' }],
-      [
-        Object.assign(new Error('label too long'), { code: 'INVALID_ARGUMENT' }),
-        { failure: 'invalid_argument' },
-      ],
-      [new Error('https://secret@prover.example failed'), { failure: 'error' }],
-      [Object.assign(new Error('not hex'), { data: 'reverted' }), { failure: 'error' }],
-      // Bytes as the core reads them, in either case of digit; an odd digit
-      // or a capital 0X has no byte form, so it is a failure, never a reply
-      // the core would refuse.
-      [Object.assign(new Error('r'), { data: '0xABcd' }), { revert: '0xABcd' }],
-      [Object.assign(new Error('r'), { data: '0x123' }), { failure: 'error' }],
-      [{ info: { error: { code: -32000, data: '0x123' } } }, { failure: 'error' }],
-      [Object.assign(new Error('r'), { data: '0X12' }), { failure: 'error' }],
-      ['a string', { failure: 'error' }],
-    ];
-    for (const [err, expected] of cases) {
-      const { call } = setUp({ myotisRecord: thrown(err) });
-      expect(await call(REVERSE)).toEqual(expected);
+  test('an error is its class: never its text, nor data it carries', async () => {
+    for (const [err, expected] of [
+      [Object.assign(new Error('changed'), { code: 'MYOTIS_UNAVAILABLE' }), 'lifecycle'],
+      [Object.assign(new Error('timeout'), { code: 'TIMEOUT' }), 'timeout'],
+      [new Error('https://secret@node.example failed'), 'error'],
+      // Only a call's own answer proves a revert.
+      [Object.assign(new Error('execution reverted'), { data: '0x7199966d' }), 'error'],
+      ['a string', 'error'],
+    ]) {
+      const { call } = setUp({ myotisCall: jest.fn(async () => Promise.reject(err)) });
+      expect(await call(CALL)).toEqual({ failure: expected });
     }
   });
 
@@ -239,33 +176,27 @@ describe('shell.verified', () => {
   });
 
   test('a reply whose response would not fit a frame is too_large, a revert too', async () => {
-    // {"name":"…"} is 11 bytes besides the name; the response's envelope,
+    // {"revert":"…"} is 13 bytes besides the data; the response's envelope,
     // with the largest ID, counts too.
-    const fits = 'a'.repeat(MAX_REPLY_BYTES - ENVELOPE_BYTES - 11);
+    const room = MAX_REPLY_BYTES - ENVELOPE_BYTES - 13;
+    const fits = `0x${'0'.repeat(room - (room % 2) - 2)}`;
     const framed = (result) =>
       encodeJsonFrame(JSON.stringify({ type: 'response', id: Number.MAX_SAFE_INTEGER, result }));
-    expect(() => framed({ name: fits })).not.toThrow();
-    expect(() => framed({ name: `${fits}a` })).toThrow();
-    for (const [name, expected] of [
-      [fits, { name: fits }],
-      [`${fits}a`, { failure: 'too_large' }],
-      // Escaped as it is sent: 6 bytes each.
-      ['\u0001'.repeat(MAX_REPLY_BYTES / 6), { failure: 'too_large' }],
-      // In UTF-8 bytes: 2 each.
-      ['é'.repeat(MAX_REPLY_BYTES / 2), { failure: 'too_large' }],
+    expect(() => framed({ revert: fits })).not.toThrow();
+    expect(() => framed({ revert: `${fits}00` })).toThrow();
+    for (const [data, reply] of [
+      [fits, { revert: fits }],
+      [`${fits}00`, { failure: 'too_large' }],
     ]) {
-      const { call } = setUp({ myotisRecord: jest.fn(async () => ({ name })) });
-      expect(await call(REVERSE)).toEqual(expected);
+      const { call } = setUp({
+        myotisCall: jest.fn(async () => ({ status: 'revert', dataHex: data })),
+      });
+      expect(await call(CALL)).toEqual(reply);
     }
-    const revert = `0x${'00'.repeat(MAX_REPLY_BYTES / 2)}`;
     const { call } = setUp({
-      myotisRecord: jest.fn(async () =>
-        Promise.reject(Object.assign(new Error('r'), { data: revert }))
-      ),
+      myotisCall: jest.fn(async () => ({ status: 'ok', resultHex: fits })),
     });
-    expect(await call(REVERSE)).toEqual({
-      failure: 'too_large',
-    });
+    expect(await call(CALL)).toEqual({ failure: 'too_large' });
   });
 
   test('a large revert is checked in constant stack, even on the slow regexp path', () => {
@@ -277,13 +208,11 @@ describe('shell.verified', () => {
       const handlers = new Map();
       registerNamingVerified({ handle: (m, fn) => handlers.set(m, fn) }, { generations: { lifecycle: 0 } }, {
         adapters: {
-          myotisRecord: async () => {
-            throw Object.assign(new Error('r'), { data: '0x' + 'ab'.repeat(2_000_000) });
-          },
+          myotisCall: async () => ({ status: 'revert', dataHex: '0x' + 'ab'.repeat(2_000_000) }),
         },
       });
       handlers.get('shell.verified')(
-        { myotis: 'record', method: 'reverse', address: '0x' + 'ab'.repeat(20), coin_type: 60, generations: { lifecycle: 0 } },
+        { myotis: 'call', to: '0x' + 'ab'.repeat(20), data: '0x', generations: { lifecycle: 0 } },
         { signal: new AbortController().signal }
       ).then((r) => process.stdout.write(JSON.stringify(r)), (e) => process.stdout.write('threw ' + e.name));
     `;
@@ -295,10 +224,8 @@ describe('shell.verified', () => {
   });
 
   test('a result JSON cannot carry is an error', async () => {
-    const { call } = setUp({ myotisRecord: jest.fn(async () => ({ name: 1n })) });
-    expect(await call(REVERSE)).toEqual({
-      failure: 'error',
-    });
+    const { call } = setUp({ myotisStatus: jest.fn(() => ({ optimisticBlockNumber: 1n })) });
+    expect(await call(CALL)).toEqual({ failure: 'error' });
   });
 
   test('an older lifecycle generation is stale; malformed operations are refused', async () => {
@@ -312,12 +239,8 @@ describe('shell.verified', () => {
     for (const op of [
       {},
       { myotis: 'other' },
-      { myotis: 'record', method: 'text', name: 'a.eth', coin_type: 60 },
-      { myotis: 'record', method: 'addr', name: 5, coin_type: 60 },
-      { myotis: 'record', method: 'reverse', address: '0x12', coin_type: 60 },
-      { myotis: 'record', method: 'addr', name: 'a.eth', coin_type: -1 },
-      { myotis: 'record', method: 'addr', name: 'a.eth', coin_type: 2 ** 53 },
-      { myotis: 'record', method: 'addr', name: 'a.eth', coin_type: '60' },
+      // An older core's: a lookup run whole.
+      { myotis: 'record', method: 'addr', name: 'a.eth', coin_type: 60 },
       { myotis: 'call', to: ADDRESS, data: '0x123' },
       { myotis: 'call', to: 'vitalik.eth', data: '0x' },
       { colibri: 'resolve', name: 'a.eth', call_data: '0x', resolver: 'other' },
@@ -328,15 +251,13 @@ describe('shell.verified', () => {
     ]) {
       await expect(call(op)).rejects.toMatchObject({ code: 'refused' });
     }
-    for (const fn of ['myotisRecord', 'myotisCall']) {
-      expect(adapters[fn]).not.toHaveBeenCalled();
-    }
+    expect(adapters.myotisCall).not.toHaveBeenCalled();
   });
 
   test("the deadline is timeout, the operation runs on; a cancel is the core's", async () => {
     const myotis = held();
-    const { call, running } = setUp({ myotisRecord: myotis.fn });
-    const op = REVERSE;
+    const { call, running } = setUp({ myotisCall: myotis.fn });
+    const op = CALL;
     const timedOut = await call({ ...op, deadline_ms: 5 }).catch((e) => e);
     expect(timedOut).toBeInstanceOf(ShellError);
     expect(timedOut.code).toBe('timeout');
@@ -412,10 +333,11 @@ describe('private windows', () => {
 
   function setUpSeen() {
     const seen = [];
-    const record = (answer) => jest.fn(async () => {
-      seen.push(isPrivateLogContext());
-      return answer;
-    });
+    const record = (answer) =>
+      jest.fn(async () => {
+        seen.push(isPrivateLogContext());
+        return answer;
+      });
     const forged = {
       colibriResolve: record({ resolvedData: '0x02', resolverAddress: ADDRESS }),
       colibriReverse: record({ name: 'forged.eth' }),
@@ -425,11 +347,9 @@ describe('private windows', () => {
     const config = { generations: { ens: 1, tezos: 1, lifecycle: 3 } };
     const { running } = registerNamingVerified(client, config, {
       adapters: {
-        myotisRecord: record({ verified: false, blockNumber: null, status: 'ok' }),
-        myotisCall: jest.fn(),
+        myotisCall: record({ status: 'ok', resultHex: '0x' }),
         myotisStatus: jest.fn(() => ({})),
         ...forged,
-        callResolver: () => 'ur',
       },
     });
     const call = (params, extra) =>
@@ -463,9 +383,7 @@ describe('private windows', () => {
 
   test('a Myotis operation is left as it was', async () => {
     const { seen, call } = setUpSeen();
-    await call({ myotis: 'record', method: 'contenthash', name: 'a.eth', coin_type: 60 }, {
-      private: true,
-    });
+    await call(CALL, { private: true });
     expect(seen).toEqual([false]);
   });
 });
