@@ -300,15 +300,21 @@ async function verifyCheckpoint(chainId, dependencies = {}) {
       fetch: async (input, options = {}) => {
         try {
           const url = new URL(input);
-          requireEvidence(
+          const plainGet =
             url.origin === config.source &&
-              !url.username &&
-              !url.password &&
-              !url.search &&
-              !url.hash &&
-              (options.method || 'GET') === 'GET' &&
-              /^\/eth\/v1\/beacon\/blocks\/[0-9]+\/root$/.test(url.pathname)
-          );
+            !url.username &&
+            !url.password &&
+            !url.search &&
+            !url.hash &&
+            (options.method || 'GET') === 'GET';
+          // Colibri asks for the head finality only to bootstrap when the
+          // proof carried no sync data (the provers send none to clients
+          // below 3.2.5, #1541): an incomplete proof, not conflicting
+          // evidence. It stays refused, with its own class.
+          if (plainGet && url.pathname === '/eth/v1/beacon/states/head/finality_checkpoints') {
+            throw checkpointError('CHECKPOINT_NO_SYNC_PROOF');
+          }
+          requireEvidence(plainGet && /^\/eth\/v1\/beacon\/blocks\/[0-9]+\/root$/.test(url.pathname));
           if (++requestCount > MAX_TRUST_REQUESTS) throw checkpointError('CHECKPOINT_UNAVAILABLE');
           const slot = uint(url.pathname.split('/').at(-2));
           if (!quorumRequests.has(slot)) {
