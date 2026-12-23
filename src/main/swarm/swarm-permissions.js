@@ -435,8 +435,8 @@ function registerSwarmPermissionsIpc() {
   });
 
   // The grant read from the core, said whether the read succeeded
-  // (`readPermission`).
-  ipcMain.handle(IPC.SWARM_READ_PERMISSION, (_event, origin) => readPermission(origin));
+  // (`readPermission`), after the site's own changes on their way.
+  ipcMain.handle(IPC.SWARM_READ_PERMISSION, (_event, origin) => withOriginLock(origin, () => readPermission(origin)));
 
   // Refused for every site (freedom-core design 0011, "Grants"; PRQ-7b): a
   // Swarm connection is written by main itself, for the key it attested,
@@ -535,21 +535,24 @@ function readBack(origin) {
 /**
  * The origin's grant read from the core now: `{ read: true, permission }`
  * (`permission` null for no grant) once main's mirror holds the core's
- * answer for the key, or `{ read: false }` when that read failed or ran past
- * a grant read's watchdog. The mirror's own answer (getPermission) can't
- * tell an absent grant from one it couldn't read: a rule turned off is said
- * to be off only on a read that succeeded (#1599).
+ * answer for the key, with no write for it in flight, or `{ read: false }`
+ * when that read failed, ran past a grant read's watchdog, or a write for
+ * the site was still running (which hides the key). The mirror's own answer
+ * (getPermission) can't tell an absent grant from one it couldn't read, or
+ * one a write hides for now: a rule is said to be off only on a read that
+ * succeeded and saw it so (#1599). The chrome's call waits for the site's
+ * own changes first (`withOriginLock`, the IPC below).
  * @param {string} origin
  * @returns {Promise<{ read: true, permission: Object|null } | { read: false }>}
  */
 async function readPermission(origin) {
   let timer = null;
   const late = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(false), watchdogMs('approval.grants'));
+    timer = setTimeout(() => resolve({ read: false }), watchdogMs('approval.grants'));
   });
   try {
-    const read = await Promise.race([readBack(origin), late]);
-    return read ? { read: true, permission: getPermission(origin) } : { read: false };
+    const answer = await Promise.race([store().readStable(normalizeOrigin(origin)), late]);
+    return answer?.read === true ? { read: true, permission: answer.record } : { read: false };
   } catch {
     return { read: false };
   } finally {

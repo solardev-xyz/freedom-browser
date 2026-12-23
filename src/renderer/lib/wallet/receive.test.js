@@ -219,5 +219,9 @@ test('the account shown removed while Receive is up: the screen and its code go 
   expect(elements['receive-qr-image'].src).toBe(`data:qr,${A}`);
   windowListeners['wallet:active-record-removed']();
   expect(elements['sidebar-receive'].classList.contains('hidden')).toBe(true);
+  // Its code goes with it, and Copy copies nothing of it.
+  expect(elements['receive-qr-image'].src).toBeFalsy();
+  elements['receive-copy-btn'].dispatch('click');
+  expect(window.electronAPI.copyText).not.toHaveBeenCalled();
   expect(state.walletState.identityView.classList.contains('hidden')).toBe(false);
 });

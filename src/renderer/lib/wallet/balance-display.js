@@ -80,7 +80,8 @@ export function forgetBalances() {
 export async function refreshBalances(forceRefresh = false) {
   const userAddress = walletState.fullAddresses.wallet;
 
-  if (!userAddress) return;
+  // None for an account removed while main's is read back (#1599).
+  if (!userAddress || walletState.accountPending) return;
 
   const read = { fresh: ++freshReads, generation: balanceGeneration };
   hideBalanceError();

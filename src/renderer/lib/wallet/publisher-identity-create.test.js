@@ -156,3 +156,18 @@ test.each([
   await expect(a).resolves.toMatchObject({ feedAutoApprove: rule });
   expect(window.swarmPermissions.readPermission).toHaveBeenCalledWith('https://a.example');
 });
+
+// Codex's seventh review of #1599, §3: Enter in the label field saves, once,
+// for the request it was pressed in, with the button pressed too.
+test('Enter in the label field saves; Enter and the button together create one identity', async () => {
+  const { mod, elements, created } = await load();
+  const a = mod.showPublisherIdentityCreate('https://a.example');
+  elements['publisher-identity-create-label'].value = 'A';
+  elements['publisher-identity-create-label'].dispatch('keydown', { key: 'Enter' });
+  elements['publisher-identity-create-save'].dispatch('click');
+  await flush();
+  expect(window.swarmFeedStore.createAppScopedIdentity).toHaveBeenCalledTimes(1);
+  expect(window.swarmFeedStore.createAppScopedIdentity).toHaveBeenCalledWith('https://a.example', { label: 'A', activate: true });
+  created[0]();
+  await expect(a).resolves.toMatchObject({ origin: 'https://a.example', label: 'A' });
+});

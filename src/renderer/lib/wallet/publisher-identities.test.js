@@ -143,6 +143,32 @@ describe("the Publisher screen's feed rule note", () => {
     expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(note);
   });
 
+  // Codex's seventh review of #1599, §3 follow-up: two activations on one
+  // visit, the older finishing last: the newer note stays.
+  test('two activations on one visit, the older finishing last: the newer note stays', async () => {
+    const ctx = await onDetail(() => null);
+    window.swarmPermissions = {
+      setAutoApprove: jest.fn(async () => true),
+      readPermission: jest.fn(async () => ({ read: true, permission: { autoApprove: { feeds: false } } })),
+    };
+    const done = {};
+    window.swarmFeedStore.activateFeedIdentity = jest.fn((origin, id) => new Promise((resolve) => (done[id] = () => resolve({ origin, activeIdentityId: id }))));
+    const { identityLabel } = await import('./publisher-identity-selector.js');
+    const { getActivePublisherIdentity } = await import('./publisher-identity-selector.js');
+    getActivePublisherIdentity.mockImplementation((state) => ({ id: state?.activeIdentityId }));
+    identityLabel.mockImplementation((identity) => identity?.id ?? 'Identity');
+    const older = ctx.options().onSelect({ id: 'a3' });
+    const newer = ctx.options().onSelect({ id: 'a4' });
+    done.a4();
+    await newer;
+    await flush();
+    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(/^a4 is now active/);
+    done.a3();
+    await older;
+    await flush();
+    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(/^a4 is now active/);
+  });
+
   test.each([
     ['read back off', { read: true, permission: { autoApprove: { feeds: false } } }, /is now active\. Feed auto-approve was turned off\./],
     ['unreadable (the core away)', { read: false }, /is now active\. Feed auto-approve couldn't be checked/],

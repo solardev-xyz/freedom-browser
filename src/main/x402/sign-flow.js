@@ -81,6 +81,11 @@ const CUSTODY_CHANGED = 'X402_CUSTODY_CHANGED';
 // identity core keeps (design 0013, PRF-6(c)): nothing more is signed, so
 // no money leaves without a place in the history.
 const PAYMENT_HISTORY_FULL = 'X402_PAYMENT_HISTORY_FULL';
+// An auto-pay that waited (for an unlock, say) and finds another account
+// active than the one it first tried to pay from: nothing is asked or
+// signed, and the charge goes to the approval card for a new decision, never
+// to the cap from the other account (#1599).
+const PAYER_CHANGED = 'X402_PAYER_CHANGED';
 
 function capNotCoveredError(message = "This payment is no longer within the site's auto-pay allowance") {
   const err = new Error(message);
@@ -113,6 +118,30 @@ function isCustodyChangedError(err) {
 
 function isCapNotCoveredError(err) {
   return err?.code === CAP_NOT_COVERED;
+}
+
+function isPayerChangedError(err) {
+  return err?.code === PAYER_CHANGED;
+}
+
+/**
+ * A cap's payment is for the account it first tried to pay from: the first
+ * attempt binds it on the detection's snapshot, which every later attempt
+ * (an unlock's resume, a held request retried) carries, and an attempt
+ * finding another account active, or another record at its index, is
+ * refused (#1599).
+ */
+function bindCapPayer(detection, walletIndex, record) {
+  const payer = { index: walletIndex, address: typeof record?.address === 'string' ? record.address.toLowerCase() : null };
+  if (!detection.payer) {
+    detection.payer = payer;
+    return;
+  }
+  if (detection.payer.index !== payer.index || detection.payer.address !== payer.address) {
+    throw Object.assign(new Error('Not paid: another account is active than the one this payment was for'), {
+      code: PAYER_CHANGED,
+    });
+  }
 }
 
 // The core's refusals of a cap's payment (`not_authorized`): no cap covers
@@ -406,6 +435,8 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   const authorizedBy = opts.authorizedBy ?? AUTHORIZED_BY.MANUAL;
   const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
   const record = getWalletRecord(walletIndex);
+  // A cap's payment from its snapshot stays with its first account.
+  if (authorizedBy === AUTHORIZED_BY.CAP && opts.detection) bindCapPayer(opts.detection, walletIndex, record);
   // A Ledger's or a phone's, or null for the vault's: an account that can't
   // pay (a Safe, a device account deleted) is refused here, unasked.
   const device = paymentDevice(walletIndex, record);
@@ -816,8 +847,10 @@ module.exports = {
   signAndQueueRetry,
   isCapNotCoveredError,
   isCustodyChangedError,
+  isPayerChangedError,
   CAP_NOT_COVERED,
   CUSTODY_CHANGED,
+  PAYER_CHANGED,
   PAYMENT_HISTORY_FULL,
   X402_HEADERS,
 };

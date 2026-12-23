@@ -468,6 +468,32 @@ describe('the x402 connection banner', () => {
     expect(ctx.electronAPI.x402RevokeAllForOrigin).toHaveBeenCalledWith({ origin: 'https://b.example' });
   });
 
+  // Codex's seventh review of #1599, §3: a Disconnect main doesn't confirm
+  // leaves the banner, its key and its buttons up, and says so.
+  test.each([
+    ['refused', async () => ({ success: false, error: 'core busy' })],
+    ['thrown', async () => { throw new Error('ipc gone'); }],
+  ])('a Disconnect %s: the banner stays, says so, and can be pressed again', async (_label, revoke) => {
+    const ctx = await loadDappX402();
+    const provider = await import('../dapp-provider.js');
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    provider.getActivePageUrl.mockReturnValue('https://a.example/page');
+    ctx.electronAPI.x402GetAllPermissions = jest.fn().mockResolvedValue({ success: true, permissions: [perm('https://a.example')] });
+    await ctx.mod.updateX402ConnectionBanner();
+    ctx.electronAPI.x402RevokeAllForOrigin = jest.fn(revoke);
+    await ctx.elements['x402-connection-disconnect'].fire('click', { stopPropagation: () => {} });
+    await flushMicrotasks();
+    expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['x402-connection-remaining'].textContent).toBe("Couldn't disconnect. Try again.");
+    await ctx.elements['x402-connection-manage'].fire('click');
+    expect(ctx.updatePermissionSubscreen).toHaveBeenCalledWith('https://a.example');
+    ctx.electronAPI.x402RevokeAllForOrigin = jest.fn(async () => ({ success: true }));
+    await ctx.elements['x402-connection-disconnect'].fire('click', { stopPropagation: () => {} });
+    await flushMicrotasks();
+    expect(ctx.electronAPI.x402RevokeAllForOrigin).toHaveBeenCalledWith({ origin: 'https://a.example' });
+    expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(true);
+  });
+
   test('a read from before a Disconnect, answering after it, leaves the banner hidden', async () => {
     const ctx = await loadDappX402();
     const provider = await import('../dapp-provider.js');
@@ -716,6 +742,8 @@ describe('dapp-x402 approval card lifecycle', () => {
       ctx.electronAPI.x402Approve.mockResolvedValueOnce({ success: false, code: 'X402_SUPERSEDED', error: 'Approval is stale — the detection has been superseded' }),
     'replaced before it was signed, at the approvals panel': (ctx) =>
       ctx.wallet.confirmSigning.mockResolvedValueOnce({ success: false, code: 'X402_SUPERSEDED', error: 'Approval is stale — the detection has been superseded' }),
+    'left before it was signed, at the approvals panel': (ctx) =>
+      ctx.wallet.confirmSigning.mockResolvedValueOnce({ success: false, code: 'X402_STALE_AUTO_PAY', error: 'Not paid: the tab left the page that asked for this payment' }),
   };
   test.each([
     ["a page's", 'mainFrame', (ctx) => expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith(expect.objectContaining({ detectionId: 'newer' }))],
@@ -741,6 +769,71 @@ describe('dapp-x402 approval card lifecycle', () => {
     await ctx.elements['x402-approval-reject'].fire('click');
     await settleAll();
     answered(ctx);
+  });
+
+  // Codex's seventh review of #1599, §2: a request a signature kept off the
+  // sidebar is offered once the signature ends, however it ends; a card
+  // nothing replaced stays payable.
+  const detailsFor7 = (input, kind) => ({ ...detailsFor(input), resourceType: kind });
+  test.each([
+    ['declined in the approvals panel', async (ctx, decide) => decide.confirm({ success: false, error: 'User rejected the request', code: 'USER_REJECTED' })],
+    ['failed at Pay', async (ctx, decide) => {
+      decide.confirm({ success: true, token: 't', expiresAt: 1 });
+    }],
+  ])("B's 402 held back while A's signature was asked, A then %s: B is offered, A isn't offered Pay again", async (label, end) => {
+    const ctx = await loadDappX402();
+    ctx.electronAPI.x402GetDetails = jest.fn(async (input) => detailsFor7(input, input.detectionId === 'held-b' ? 'image' : 'mainFrame'));
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'page-a', url: 'https://pay.example/page-a', resourceType: 'mainFrame' });
+    await settleAll();
+    const decide = {};
+    ctx.wallet.confirmSigning = jest.fn(() => new Promise((resolve) => (decide.confirm = resolve)));
+    if (label === 'failed at Pay') ctx.electronAPI.x402Approve.mockResolvedValueOnce({ success: false, error: 'The identity core is busy' });
+    void ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    // B's 402 comes while A's signature is asked: held back.
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'held-b', url: 'https://pay.example/held-b', resourceType: 'image' });
+    await settleAll();
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/page-a');
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await end(ctx, decide);
+    await settleAll();
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenLastCalledWith({ webContentsId: 7, detectionId: 'held-b' });
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/held-b');
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(false);
+    // Its own Reject answers B.
+    await ctx.elements['x402-approval-reject'].fire('click');
+    await settleAll();
+    expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'held-b' });
+  });
+
+  test("a held A paid while B's 402 was held back: B is offered once A's card closes", async () => {
+    const ctx = await loadDappX402();
+    ctx.electronAPI.x402GetDetails = jest.fn(async (input) => detailsFor7(input, 'image'));
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'held-a', url: 'https://pay.example/held-a', resourceType: 'image' });
+    await settleAll();
+    ctx.electronAPI.x402Approve.mockResolvedValueOnce({ success: true, pending: true });
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'held-b', url: 'https://pay.example/held-b', resourceType: 'image' });
+    await settleAll();
+    ctx.approvalResultHandlers[0]({ detectionId: 'held-a', success: true });
+    await settleAll();
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/held-b');
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(false);
+  });
+
+  test('A declined in the panel with nothing held back: A stays, payable again', async () => {
+    const ctx = await loadDappX402();
+    ctx.electronAPI.x402GetDetails = jest.fn(async (input) => detailsFor7(input, 'mainFrame'));
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'page-a', url: 'https://pay.example/page-a', resourceType: 'mainFrame' });
+    await settleAll();
+    ctx.wallet.confirmSigning = jest.fn(async () => ({ success: false, error: 'User rejected the request', code: 'USER_REJECTED' }));
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/page-a');
+    expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(1);
   });
 
   // Codex's sixth review of #1599, adjacent follow-up: a held request decided

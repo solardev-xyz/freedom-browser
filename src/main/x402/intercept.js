@@ -1361,7 +1361,13 @@ async function detectPaymentRequiredHandler(details) {
       // locked-vault on same tab, TTL) bails to null.
       // Lazy require to dodge the intercept ↔ sign-flow circular dep;
       // hoisted out of the loop so we hit the module cache once.
-      const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError } = require('./sign-flow');
+      const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError, isPayerChangedError } = require('./sign-flow');
+      // This request no longer the tab's to ask about: its page left since
+      // its 402, or a newer charge (another fetch's card, another page's
+      // 402) holding the tab's record. Its fetch ends unpaid, and nothing of
+      // the newer one's is written over or aborted (#1599).
+      const obsolete = () =>
+        navigatedAwaySince(id, detection, detection.navigationMark) || getDetectedPayment(id)?.chargeId !== detectionId;
       // Each attempt is the core's: a failed one took no charge, or gave
       // it back, and a retry is charged again.
       while (true) {
@@ -1381,13 +1387,19 @@ async function detectPaymentRequiredHandler(details) {
             return null;
           }
           const custodyChanged = isCustodyChangedError(err);
-          // A newer charge has the tab's card already.
-          if (custodyChanged && getDetectedPayment(id)?.chargeId !== detectionId) return null;
-          if (custodyChanged || isCapNotCoveredError(err)) {
+          const askUser = custodyChanged || isCapNotCoveredError(err) || isPayerChangedError(err);
+          // A refusal answering after the page was left, or after a newer
+          // charge took the tab: no card for it, and no unlock asked.
+          if ((askUser || isVaultLockedError(err)) && obsolete()) {
+            log.info(`[x402:auto-pay] not paid, and no longer the tab's to ask about (${err.message}): ${sanitizeUrlForLog(url)}`);
+            return null;
+          }
+          if (askUser) {
             // The cap no longer covers it (spent while the vault was
-            // being unlocked, say), or the tab left the user's custody
-            // since the request started: nothing was signed, and it
-            // goes to the approval card below like any other charge.
+            // being unlocked, say), the tab left the user's custody since
+            // the request started, or another account is active than the
+            // one it first tried: nothing was signed, and it goes to the
+            // approval card below, a new decision, like any other charge.
             log.info(`[x402:auto-pay] not paid from the cap (${err.message}): ${sanitizeUrlForLog(url)}; asking the user`);
             overCap = true;
             break;
@@ -1414,7 +1426,7 @@ async function detectPaymentRequiredHandler(details) {
       // briefly while wc.loadURL kicks off the retry.
       setImmediate(() => {
         // Lazy require to dodge the intercept ↔ sign-flow circular dep.
-        const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError } = require('./sign-flow');
+        const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError, isPayerChangedError } = require('./sign-flow');
         signAndQueueRetry(id, { detection, authorizedBy: AUTHORIZED_BY.CAP }).catch((err) => {
           // The tab has left this page (or the payer changed) while the
           // payment waited: nothing was paid, and nothing reloads it.
@@ -1426,7 +1438,10 @@ async function detectPaymentRequiredHandler(details) {
           // stashed (#1044): nothing went out and the charge is back. The
           // card asks for this very charge: loading the page again could
           // pay it from the cap, once the user has the tab back.
-          if (isCustodyChangedError(err)) {
+          // So does one for which another account is active than the one it
+          // first tried: a new decision, never the cap from that account
+          // (#1599).
+          if (isCustodyChangedError(err) || isPayerChangedError(err)) {
             requestManualApprovalForAutoPay(id, detection);
             return;
           }
@@ -1594,6 +1609,20 @@ async function detectPaymentRequiredHandler(details) {
       if (err?.code === STALE_AUTO_PAY) {
         log.info(`[x402:approval] not paid: ${err.message} (${sanitizeUrlForLog(details.url)})`);
         notifyHost('x402:approval-result', { detectionId, success: false, error: err.message, code: STALE_AUTO_PAY });
+        return null;
+      }
+      // Any other failure is offered again only while it is still the
+      // page's and the tab's: a page left while it was signed, or a newer
+      // charge on the tab since, ends it, and its card hands over (#1599).
+      const left = navigatedAwaySince(
+        details.webContentsId,
+        { resourceType: details.resourceType, url: details.url, startMark: marks.startMark },
+        marks.navigationMark
+      );
+      if (left || getDetectedPayment(details.webContentsId)?.detectionId !== detectionId) {
+        const code = left ? STALE_AUTO_PAY : SUPERSEDED_PAYMENT;
+        log.info(`[x402:approval] not paid, and not offered again (${code}): ${sanitizeUrlForLog(details.url)}`);
+        notifyHost('x402:approval-result', { detectionId, success: false, error: err.message, code });
         return null;
       }
       // Vault auto-locked between render and click is the expected

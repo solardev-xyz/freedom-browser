@@ -41,6 +41,7 @@ jest.mock('./sign-flow', () => ({
   signAndQueueRetry: (...args) => mockSignAndQueueRetry(...args),
   isCapNotCoveredError: (err) => err?.code === 'X402_CAP_NOT_COVERED',
   isCustodyChangedError: (err) => err?.code === 'X402_CUSTODY_CHANGED',
+  isPayerChangedError: (err) => err?.code === 'X402_PAYER_CHANGED',
 }));
 
 
@@ -520,6 +521,55 @@ describe('detectPaymentRequiredHandler', () => {
     expect(log.error.mock.calls.filter(([line]) => String(line).includes('[x402:auto-pay] sign failed'))).toEqual([]);
   });
 
+  // Codex's seventh review of #1599, §2: an auto-paid fetch A whose cap
+  // refusal (or unlock) answers after a newer charge B took the tab, or after
+  // its page was left, ends unpaid: no card for it, B's record and wait kept.
+  test.each([
+    ['a cap refusal', () => Object.assign(new Error('no longer within the allowance'), { code: 'X402_CAP_NOT_COVERED' })],
+    ['another account active', () => Object.assign(new Error('another account'), { code: 'X402_PAYER_CHANGED' })],
+    ['a locked vault', () => new Error(VAULT_LOCKED_MESSAGE)],
+  ])("subresource cap-covered: %s answering after another fetch's card took the tab: A ends, B stays", async (_label, refusal) => {
+    await coverWithCap();
+    let refuseA;
+    mockSignAndQueueRetry.mockReset().mockImplementationOnce(() => new Promise((_resolve, reject) => (refuseA = () => reject(refusal()))));
+    const a = detectPaymentRequiredHandler(detail({ id: 4201, resourceType: 'xhr' }));
+    await flushRetryMicrotasks();
+    // B: a fetch on the same page to a site no cap covers, held for its card.
+    void detectPaymentRequiredHandler(detail({ id: 4202, resourceType: 'xhr', url: 'https://other.example/data' }));
+    await flushRetryMicrotasks();
+    const b = getDetectedPayment(7);
+    expect(b.url).toBe('https://other.example/data');
+    expect(hasPendingApproval(b.detectionId)).toBe(true);
+    const asked = mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:approval-needed').length;
+    refuseA();
+    await expect(a).resolves.toBeNull();
+    expect(getDetectedPayment(7)).toBe(b);
+    expect(hasPendingApproval(b.detectionId)).toBe(true);
+    expect(mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:approval-needed').length).toBe(asked);
+    expect(mockHostSend).not.toHaveBeenCalledWith('x402:unlock-needed', expect.anything());
+  });
+
+  test("subresource cap-covered: a cap refusal answering after the page was left: no card, no unlock", async () => {
+    await coverWithCap();
+    let refuseA;
+    mockSignAndQueueRetry.mockReset().mockImplementationOnce(() => new Promise((_resolve, reject) => (refuseA = () => reject(Object.assign(new Error('cap'), { code: 'X402_CAP_NOT_COVERED' })))));
+    const a = detectPaymentRequiredHandler(detail({ id: 4203, resourceType: 'xhr' }));
+    await flushRetryMicrotasks();
+    settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200);
+    refuseA();
+    await expect(a).resolves.toBeNull();
+    expect(mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:approval-needed')).toEqual([]);
+  });
+
+  test('subresource cap-covered: another account active after an unlock (same page, still the charge): a new decision on the card', async () => {
+    await coverWithCap();
+    mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(Object.assign(new Error('another account'), { code: 'X402_PAYER_CHANGED' }));
+    void detectPaymentRequiredHandler(detail({ id: 4204, resourceType: 'xhr' }));
+    await flushRetryMicrotasks();
+    expect(mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:approval-needed')).toHaveLength(1);
+    expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
+  });
+
   test('subresource cap-covered: non-vault-locked sign failure returns null without entering the retry loop', async () => {
     await coverWithCap();
     mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(new Error('signTypedData reverted'));
@@ -715,13 +765,27 @@ describe('detectPaymentRequiredHandler', () => {
     expect(navigationStarts(tab)).toBe(0);
   });
 
-  test('a detection carries both marks from its 402, the over-cap record and the held request included', async () => {
+  test('a detection carries both marks from its 402: a card\'s record, and an auto-pay\'s record once the cap refuses it', async () => {
     const tab = 7;
     noteNavigationStart(tab);
     noteNavigationStart(tab);
     settlePendingPaymentsOnNavigation(tab, 'https://elsewhere.example/', 200);
+    const marks = { navigationMark: navigationMark(tab), startMark: navigationStarts(tab) };
     void detectPaymentRequiredHandler(detail({ id: 4101, url: 'https://api.example/segment/9' }));
-    expect(getDetectedPayment(tab)).toMatchObject({ navigationMark: navigationMark(tab), startMark: navigationStarts(tab) });
+    expect(getDetectedPayment(tab)).toMatchObject(marks);
+    cleanupWebContents(tab);
+
+    // The over-cap record: a covered fetch the core refuses goes to its card,
+    // still marked from its 402.
+    noteNavigationStart(tab);
+    settlePendingPaymentsOnNavigation(tab, 'https://api.example/', 200);
+    const overCapMarks = { navigationMark: navigationMark(tab), startMark: navigationStarts(tab) };
+    await coverWithCap();
+    mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(Object.assign(new Error('cap'), { code: 'X402_CAP_NOT_COVERED' }));
+    void detectPaymentRequiredHandler(detail({ id: 4102, url: 'https://api.example/segment/10', resourceType: 'xhr' }));
+    await flushRetryMicrotasks();
+    expect(getDetectedPayment(tab)).toMatchObject({ ...overCapMarks, detectionId: 'req-4102' });
+    expect(mockSignAndQueueRetry).toHaveBeenCalledWith(tab, expect.objectContaining({ detection: expect.objectContaining(overCapMarks) }));
     cleanupWebContents(tab);
   });
 
@@ -1029,6 +1093,29 @@ describe('approval-card subresource path (await user decision, then 307)', () =>
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  // Codex's seventh review of #1599, §2: a failed signature is offered again
+  // only while the request is still the page's and the tab's.
+  test.each([
+    ['another fetch\'s 402 took the tab', () => {
+      void detectPaymentRequiredHandler(detail({ id: 1002, url: 'https://api.example/segment/1' }));
+    }, 'X402_SUPERSEDED'],
+    ['the page was left', () => settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200), 'X402_STALE_AUTO_PAY'],
+  ])('a sign failure after %s while it was signed: not re-armed, and the card hears why', async (_label, change, code) => {
+    let fail;
+    mockSignAndQueueRetry.mockReset().mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = () => reject(new Error('core busy')))));
+    const handlerPromise = detectPaymentRequiredHandler(detail());
+    await Promise.resolve();
+    settlePendingApproval('req-1001', { approved: true });
+    await flushRetryMicrotasks();
+    change();
+    await flushRetryMicrotasks();
+    fail();
+    await expect(handlerPromise).resolves.toBeNull();
+    expect(hasPendingApproval('req-1001')).toBe(false);
+    expect(mockHostSend).toHaveBeenCalledWith('x402:approval-result', expect.objectContaining({ detectionId: 'req-1001', success: false, code }));
+    abortPendingApproval('req-1002', new Error('test cleanup'));
   });
 
   test('on sign failure AFTER approve: fires approval-result error event AND keeps the held response open (retry loop)', async () => {

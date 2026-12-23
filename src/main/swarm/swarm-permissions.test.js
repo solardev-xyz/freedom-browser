@@ -426,6 +426,76 @@ describe('swarm-permissions', () => {
       expect(await ipcHandlers['swarm:read-permission']({}, 'never-connected.eth')).toEqual({ read: true, permission: null });
     });
 
+    // Codex's seventh review of #1599, §3: a write for the site still in
+    // flight hides its key. The chrome's read waits for the site's own
+    // changes, and one it can't wait for (a page's, main's own) reads as
+    // unknown, never as no grant.
+    test("read-permission: another of the site's changes on its way: read after it, the feed rule still on", async () => {
+      await grantPermission('held-test.eth', page('held-test.eth'));
+      await setAutoApprove('held-test.eth', 'feeds', true, { source: 'manifest' });
+      await setAutoApprove('held-test.eth', 'publish', true, { source: 'manifest' });
+      const revoke = core.revoke;
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      core.revoke = async (...args) => {
+        await held;
+        return revoke(...args);
+      };
+      try {
+        const turningOff = ipcHandlers['swarm:set-auto-approve']({}, 'held-test.eth', 'publish', false);
+        const reading = ipcHandlers['swarm:read-permission']({}, 'held-test.eth');
+        await new Promise((resolve) => setImmediate(resolve));
+        release();
+        await turningOff;
+        expect(await reading).toEqual({
+          read: true,
+          permission: expect.objectContaining({ autoApprove: expect.objectContaining({ feeds: true, publish: false }) }),
+        });
+      } finally {
+        core.revoke = revoke;
+      }
+    });
+
+    test('read-permission: a write the read can\'t wait for still in flight: unknown, not no grant', async () => {
+      await grantPermission('hidden-test.eth', page('hidden-test.eth'));
+      await setAutoApprove('hidden-test.eth', 'feeds', true, { source: 'manifest' });
+      await setAutoApprove('hidden-test.eth', 'publish', true, { source: 'manifest' });
+      const revoke = core.revoke;
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      core.revoke = async (...args) => {
+        await held;
+        return revoke(...args);
+      };
+      try {
+        // Not through the chrome's lock: as a page's or main's own change.
+        const turningOff = setAutoApprove('hidden-test.eth', 'publish', false);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(getPermission('hidden-test.eth')).toBeNull();
+        expect(await ipcHandlers['swarm:read-permission']({}, 'hidden-test.eth')).toEqual({ read: false });
+        release();
+        await turningOff;
+      } finally {
+        core.revoke = revoke;
+      }
+    });
+
+    test('read-permission: a read the core never answers ends at the watchdog, as unknown', async () => {
+      await grantPermission('slow-test.eth', page('slow-test.eth'));
+      const grants = core.grants;
+      core.grants = (params) => (params.key !== undefined ? new Promise(() => {}) : grants(params));
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const reading = ipcHandlers['swarm:read-permission']({}, 'slow-test.eth');
+        await new Promise((resolve) => setImmediate(resolve));
+        jest.advanceTimersByTime(require('../core/core-deadlines').watchdogMs('approval.grants') + 1);
+        expect(await reading).toEqual({ read: false });
+      } finally {
+        jest.useRealTimers();
+        core.grants = grants;
+      }
+    });
+
     test("read-permission: a read the core can't answer says so, rather than no grant", async () => {
       await grantPermission('unread-test.eth', page('unread-test.eth'));
       const grants = core.grants;

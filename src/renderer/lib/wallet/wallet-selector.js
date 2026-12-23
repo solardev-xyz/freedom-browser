@@ -13,6 +13,7 @@ import { refreshSafeStatusCard } from './safe-status.js';
 let walletSelectorBtn;
 let walletSelectorName;
 let walletSelectorAddress;
+let walletAccountsRetry;
 let walletSelectorDropdown;
 let walletSelectorList;
 let walletCreateBtn;
@@ -38,6 +39,11 @@ export function initWalletSelector(openCreateWallet, openConnectLedger, openConn
   walletConnectPhoneBtn = document.getElementById('wallet-connect-phone-btn');
   walletCreateSafeBtn = document.getElementById('wallet-create-safe-btn');
   walletHeadlineName = document.getElementById('wallet-headline-name');
+  walletAccountsRetry = document.getElementById('wallet-accounts-retry');
+  walletAccountsRetry?.addEventListener('click', () => {
+    showAccountPending();
+    loadDerivedWallets();
+  });
 
   openCreateWalletFn = openCreateWallet;
   openConnectLedgerFn = openConnectLedger;
@@ -284,10 +290,33 @@ export function removeRecord(index) {
   }
   listWrites += 1;
   // The account shown is gone: a screen offering its address (Receive's QR)
-  // takes it down now, before main's account is read back (#1599).
+  // takes it down now, and the home says main's account is being read,
+  // rather than show the removed one, until a reload installs main's
+  // (#1599).
   if (index === walletState.activeWalletIndex) {
+    walletState.accountPending = true;
+    forgetBalances();
+    showAccountPending();
     window.dispatchEvent?.(new CustomEvent('wallet:active-record-removed', { detail: { index } }));
   }
+}
+
+const ACCOUNT_PENDING_TEXT = 'Reading your accounts…';
+const ACCOUNT_FAILED_TEXT = "Couldn't read your accounts";
+const ACCOUNT_FAILED_HINT = 'The account shown was removed. Try again.';
+
+/**
+ * The home's account while the one shown was removed and main's isn't read
+ * back: being read, or (`failed`) unreadable for now, with a retry (#1599).
+ */
+function showAccountPending({ failed = false } = {}) {
+  if (walletSelectorName) walletSelectorName.textContent = failed ? ACCOUNT_FAILED_TEXT : ACCOUNT_PENDING_TEXT;
+  if (walletSelectorAddress) {
+    walletSelectorAddress.textContent = failed ? ACCOUNT_FAILED_HINT : '';
+    walletSelectorAddress.classList.toggle('wallet-selector-address-hint', failed);
+  }
+  if (walletHeadlineName) walletHeadlineName.textContent = '';
+  walletAccountsRetry?.classList.toggle('hidden', !failed);
 }
 
 function insertRecord(wallet) {
@@ -357,7 +386,16 @@ export function setActiveAccount(index, wallet) {
   if (changed && shown) noteAccountChange();
   walletState.activeWalletIndex = index;
   walletState.fullAddresses.wallet = wallet.address || '';
+  // Main's account read back: the home shows it again (#1599).
+  const wasPending = walletState.accountPending;
+  walletState.accountPending = false;
+  walletAccountsRetry?.classList.add('hidden');
+  walletSelectorAddress?.classList.remove('wallet-selector-address-hint');
   updateWalletSelectorDisplay(wallet);
+  if (wasPending && !changed) {
+    refreshBalances();
+    return false;
+  }
   if (!changed || !shown) return false;
   forgetBalances();
   return true;
@@ -458,6 +496,9 @@ export async function loadDerivedWallets() {
   // another one (wallet-ipc.js `expectAccount`, #1599), and the Send screen
   // retires its draft then.
   console.warn("[WalletUI] The account list and main's active account didn't agree: the account shown stays as it is.");
+  // One removed here and main's not read back: said so, with a retry,
+  // never shown as if it were still the account (#1599).
+  if (walletState.accountPending) showAccountPending({ failed: true });
   return activeRecord();
 }
 

@@ -188,7 +188,7 @@ async function loadPermissionManage(options = {}) {
   const updateX402ConnectionBanner = jest.fn().mockResolvedValue(undefined);
   const disconnectDapp = jest.fn().mockResolvedValue(undefined);
   const disconnectSwarmApp = jest.fn().mockResolvedValue(undefined);
-  const disconnectX402 = jest.fn().mockResolvedValue(undefined);
+  const disconnectX402 = jest.fn().mockResolvedValue(true);
   const permission = options.permission || createPermission();
 
   document.elements['sidebar-x402-permissions'].classList.add('hidden');
@@ -203,7 +203,8 @@ async function loadPermissionManage(options = {}) {
     },
     dappPermissions: {
       getPermission: jest.fn().mockResolvedValue(null),
-      setSigningAutoApprove: jest.fn().mockResolvedValue({ success: true }),
+      // Main's answer: true once the rule is turned off.
+      setSigningAutoApprove: jest.fn().mockResolvedValue(true),
       removeTransactionAutoApprove: jest.fn().mockResolvedValue({ success: true }),
     },
     swarmPermissions: {
@@ -417,6 +418,22 @@ describe('permission-manage x402 subscreen', () => {
     expect(ctx.electronAPI.x402GetAllPermissions.mock.calls.length).toBe(reads);
   });
 
+  // Codex's seventh review of #1599, §3: a Disconnect main doesn't confirm
+  // keeps the screen up, says so, and shows the caps as main reads them.
+  test('a revoke-all main refuses: the screen stays, says so, and lists the caps again', async () => {
+    const ctx = await loadPermissionManage();
+    await ctx.mod.showX402Permissions('https://pay.example');
+    const reads = ctx.electronAPI.x402GetAllPermissions.mock.calls.length;
+    ctx.disconnectX402.mockResolvedValueOnce(false);
+    await ctx.elements['x402-perms-revoke-all'].fire('click');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ctx.elements['sidebar-x402-permissions'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['x402-perms-error'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['x402-perms-error'].textContent).toMatch(/Couldn't disconnect/);
+    expect(ctx.electronAPI.x402GetAllPermissions.mock.calls.length).toBeGreaterThan(reads);
+    expect(ctx.elements['x402-perms-revoke-all'].disabled).not.toBe(true);
+  });
+
   // Codex's second review of #1599: a screen that took the sidebar while the
   // revoke ran keeps it; the home isn't put back over it.
   test('a revoke answered after another screen took the sidebar leaves the home hidden', async () => {
@@ -522,6 +539,36 @@ describe('permission-manage: the signing rule can only be turned off here (0011 
     await toggle.fire('change');
     await Promise.resolve();
     expect(global.window.dappPermissions.setSigningAutoApprove).toHaveBeenCalledWith('https://app.example', false);
+  });
+
+  // Codex's seventh review of #1599, §3: a turn-off main doesn't confirm
+  // shows the rule as main reads it, with the switch there to try again.
+  test.each([
+    ['answered false, the rule still on', async () => false, { signing: true }, true],
+    ['refused, the rule still on', async () => { throw new Error('core busy'); }, { signing: true }, true],
+    ['answered false, the rule already off', async () => false, { signing: false }, false],
+  ])('a turn-off %s: the switch shows it', async (_label, answer, rules, on) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const ctx = await loadPermissionManage();
+    const toggle = ctx.elements['dapp-perms-signing-toggle'];
+    global.window.dappPermissions.getPermission.mockResolvedValue({ walletIndex: 0, autoApprove: { signing: true } });
+    await ctx.mod.showDappPermissions('https://app.example');
+    global.window.dappPermissions.setSigningAutoApprove = jest.fn(answer);
+    global.window.dappPermissions.getPermission.mockResolvedValue({ walletIndex: 0, autoApprove: rules });
+    toggle.checked = false;
+    await toggle.fire('change');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(toggle.checked).toBe(on);
+    expect(toggle.disabled).toBe(!on);
+    if (on) expect(toggle.title).toMatch(/try again/i);
+    if (on) {
+      // The retry goes through.
+      global.window.dappPermissions.setSigningAutoApprove = jest.fn(async () => true);
+      toggle.checked = false;
+      await toggle.fire('change');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(toggle.disabled).toBe(true);
+    }
   });
 
   test('turning it on asks main for nothing', async () => {
@@ -974,6 +1021,65 @@ describe("a Swarm identity follow-up keeps to its own site", () => {
     expect(ctx.elements['swarm-perms-site'].textContent).toBe('bzz://bbbb');
     expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(true);
     expect(renders.length).toBe(rendersBefore);
+  });
+
+  // Codex's seventh review of #1599, §3 follow-up: two activations on one
+  // visit, the older finishing last, and an activation finishing after the
+  // same site's screen was opened again, write nothing of theirs.
+  async function swarmScreenWithActivations() {
+    const renders = [];
+    jest.doMock('./publisher-identity-selector.js', () => ({
+      BEE_WALLET_IDENTITY_ID: 'bee',
+      getActivePublisherIdentity: jest.fn((state) => state?.identities?.[0] ?? null),
+      identityLabel: jest.fn((identity) => identity?.id ?? 'Identity'),
+      renderPublisherIdentitySelector: jest.fn((_el, state, options) => renders.push({ state, options })),
+    }));
+    const ctx = await loadPermissionManage();
+    const activations = {};
+    Object.assign(global.window.swarmPermissions, {
+      getPermission: jest.fn(async (origin) => ({ origin, autoApprove: { feeds: false } })),
+      readPermission: jest.fn(async () => ({ read: false })),
+      hasMessagingGrant: jest.fn().mockResolvedValue(false),
+      setAutoApprove: jest.fn(async () => true),
+    });
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest.fn(async (origin) => ({ origin, activeIdentityId: 'x', identities: [{ id: 'x', mode: 'app-scoped', stored: true }] })),
+      activateFeedIdentity: jest.fn((origin, id) => new Promise((resolve) => (activations[id] = () => resolve({ origin, activeIdentityId: id, identities: [{ id, mode: 'app-scoped', stored: true }] })))),
+    };
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    return { ...ctx, renders, activations };
+  }
+
+  test('two activations on one visit, the older finishing last: the newer note and switch stay', async () => {
+    const ctx = await swarmScreenWithActivations();
+    const onA = ctx.renders.at(-1).options;
+    const older = onA.onSelect({ id: 'y' });
+    const newer = onA.onSelect({ id: 'z' });
+    ctx.activations.z();
+    await newer;
+    expect(ctx.elements['swarm-perms-identity-note'].textContent).toMatch(/^z is now active/);
+    // The newer read showed the rule off.
+    ctx.elements['swarm-perms-feeds-toggle'].checked = false;
+    ctx.activations.y();
+    await older;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ctx.elements['swarm-perms-identity-note'].textContent).toMatch(/^z is now active/);
+    expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(false);
+  });
+
+  test("an activation finishing after the same site's screen was opened again writes nothing on the new visit", async () => {
+    const ctx = await swarmScreenWithActivations();
+    const activating = ctx.renders.at(-1).options.onSelect({ id: 'y' });
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    const reads = global.window.swarmPermissions.getPermission.mock.calls.length;
+    expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(false);
+    ctx.activations.y();
+    await activating;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(false);
+    expect(global.window.swarmPermissions.getPermission.mock.calls.length).toBe(reads);
+    expect(ctx.elements['swarm-perms-identity-note'].textContent).not.toMatch(/is now active/);
   });
 
   // Codex's sixth review of #1599, §7: an activation says its feed rule as

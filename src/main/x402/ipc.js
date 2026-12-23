@@ -77,7 +77,7 @@ const {
   narrow: narrowPermission,
 } = require('./caps');
 const paymentHistory = require('../payment-history');
-const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError } = require('./sign-flow');
+const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError, isPayerChangedError } = require('./sign-flow');
 const { tupleFromAccept, coverageForAccept } = require('./payment-utils');
 const { getActiveWalletAddress, getActiveWalletIndex } = require('../identity-manager');
 const {
@@ -644,10 +644,12 @@ function registerX402Ipc() {
         (resume && navigatedAwaySince(id, resume.detection, resume.detection?.navigationMark));
       if (left) {
         log.info(`[x402:resume-unlock] not paid: the tab left the page (${err?.message || 'navigated'})`);
-      } else if (isCustodyChangedError(err) && resume) {
-        // The tab left the user's custody while the vault was locked: nothing
-        // was charged or signed, and the card asks for this very charge (a
-        // reload could pay it from the cap once the user has the tab back).
+      } else if ((isCustodyChangedError(err) || isPayerChangedError(err)) && resume) {
+        // The tab left the user's custody while the vault was locked, or
+        // another account is active than the one the payment first tried:
+        // nothing was charged or signed, and the card asks for this very
+        // charge, a new decision (a reload could pay it from the cap once
+        // the user has the tab back) (#1599).
         requestManualApprovalForAutoPay(id, resume.detection);
       } else if (isCapNotCoveredError(err) && resume?.detection?.url) {
         // The cap no longer covers it (spent while the vault was locked).

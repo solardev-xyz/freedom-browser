@@ -25,6 +25,11 @@ export const walletState = {
   // Selected chain (default to Gnosis Chain)
   selectedChainId: 100,
 
+  // The account shown was removed (a deletion main answered) and main's
+  // account isn't read back yet: the home says so, and reads no balances
+  // for it (wallet-selector.js, #1599).
+  accountPending: false,
+
   // Full addresses for copy
   fullAddresses: {
     wallet: '',

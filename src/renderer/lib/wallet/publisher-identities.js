@@ -240,7 +240,11 @@ async function activateIdentityForDetail(identity) {
   const origin = activeDetailOrigin;
   if (!origin || !identity) return;
   if (identity.id === activeDetailState?.activeIdentityId) return;
-  const current = detailVisitOf(origin);
+  const visit = detailVisitOf(origin);
+  // The latest activation on this visit: an older one finishing after a
+  // newer choice writes nothing of it (#1599).
+  const activation = ++detailActivations;
+  const current = () => visit() && activation === detailActivations;
 
   const state =
     identity.id === BEE_WALLET_IDENTITY_ID
@@ -257,6 +261,9 @@ async function activateIdentityForDetail(identity) {
     `${identityLabel(getActivePublisherIdentity(state))} is now active. ${feedAutoApproveNote(rule, IN_SWARM_PERMISSIONS)}`
   );
 }
+
+// Each identity activation on a site's detail, numbered (activateIdentityForDetail).
+let detailActivations = 0;
 
 async function createAppScopedIdentityForDetail() {
   // The site this creation is for: the detail is written only while it is

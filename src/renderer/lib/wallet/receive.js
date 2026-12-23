@@ -158,6 +158,12 @@ export function closeReceive() {
   receiveScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
   resetCopyButton();
+  // No code or address left behind on the hidden screen (#1599).
+  shownAddress = null;
+  if (receiveQrImage) {
+    receiveQrImage.removeAttribute('src');
+    receiveQrImage.alt = '';
+  }
 }
 
 /** Copy Address as at rest, any press before forgotten. */

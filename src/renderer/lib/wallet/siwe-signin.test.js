@@ -471,6 +471,52 @@ describe('SIWE sign-in card', () => {
     expect(ctx.electronAPI.siwePrepare).toHaveBeenLastCalledWith({ id: 'c2', walletIndex: 2 });
   });
 
+  // Codex's seventh review of #1599, §4: the newer challenge queued while the
+  // dead card signed stays deferred when the card parks: a draft opened, or
+  // the sidebar dismissed, before going back to its tab keeps it waiting.
+  test.each([
+    ['a draft opened', () => {
+      const sendScreen = { id: 'sidebar-send' };
+      const state = { up: true };
+      global.document.querySelector = (selector) => (selector === '#sidebar .sidebar-subscreen:not(.hidden)' && state.up ? sendScreen : null);
+      return () => { state.up = false; };
+    }],
+    ['the sidebar dismissed', (ctx) => {
+      ctx.sidebar.turn += 1;
+      ctx.sidebar.visible = false;
+      return () => { ctx.sidebar.visible = true; };
+    }],
+  ])('a newer challenge that arrived during a failed signature, %s before its tab is back: it waits for a free sidebar', async (_label, occupy) => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const ctx = await loadCard();
+      await ctx.arrive(challenge({ rememberedAddress: '0x90F79bf6EB2c4f870365E785982E1f101E93b906' }));
+      let decline;
+      ctx.electronAPI.siweComplete.mockImplementation(() => new Promise((resolve) => (decline = resolve)));
+      ctx.elements['siwe-signin-approve'].dispatch('click', {});
+      await settle();
+      await ctx.arrive(challenge({ id: 'c2' }));
+      await ctx.switchTo(3);
+      decline({ success: false, error: 'Rejected on the device' });
+      await settle();
+      const free = occupy(ctx);
+      const opened = ctx.openSidebarPanel.mock.calls.length;
+      await ctx.switchTo(7);
+      jest.advanceTimersByTime(3000);
+      await settle();
+      expect(ctx.shown()).toBe(false);
+      expect(ctx.openSidebarPanel).toHaveBeenCalledTimes(opened);
+      free();
+      jest.advanceTimersByTime(1000);
+      await settle();
+      expect(ctx.shown()).toBe(true);
+      expect(ctx.electronAPI.siwePrepare).toHaveBeenLastCalledWith({ id: 'c2', walletIndex: 2 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('a vault check answered after the user picked a Ledger does not lock the Ledger out', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const ctx = await loadCard();

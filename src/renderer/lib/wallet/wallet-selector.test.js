@@ -419,3 +419,83 @@ describe("a row's Copy button", () => {
     expect(button.classList.contains('copied')).toBe(false);
   });
 });
+
+// Codex's sixth and seventh reviews of #1599, §7: the active account removed,
+// the home never shows it as the account while main's is read back: it says
+// the accounts are being read, then, every read failing, offers a retry,
+// and shows main's account once a read agrees.
+describe('the home after the account shown was removed', () => {
+  const A = { index: 0, name: 'Main', address: '0x' + 'a'.repeat(40) };
+  const B = { index: 4, name: 'Removed', address: '0x' + 'b'.repeat(40) };
+  async function load() {
+    jest.resetModules();
+    const ids = ['wallet-selector-btn', 'wallet-selector-name', 'wallet-selector-address', 'wallet-headline-name', 'wallet-accounts-retry'];
+    const elements = Object.fromEntries(ids.map((id) => [id, createElement(id === 'wallet-selector-btn' || id === 'wallet-accounts-retry' ? 'button' : 'span')]));
+    elements['wallet-accounts-retry'].classList.add('hidden');
+    global.document = createDocument({ elementsById: elements });
+    global.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init?.detail; } };
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: B.index, fullAddresses: { wallet: B.address }, accountPending: false };
+    const refreshBalances = jest.fn();
+    const forgetBalances = jest.fn();
+    global.window = {
+      addEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+      wallet: {
+        getDerivedWallets: jest.fn(async () => { throw new Error('core busy'); }),
+        getActiveIndex: jest.fn(async () => ({ success: true, index: A.index })),
+      },
+    };
+    jest.doMock('./wallet-state.js', () => ({
+      walletState,
+      noteAccountChange: jest.fn(),
+      accountKeyOf: (index, address) => `${index}:${address || ''}`,
+      activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}`,
+    }));
+    jest.doMock('./wallet-utils.js', () => ({ escapeHtml: (text) => String(text) }));
+    jest.doMock('./balance-display.js', () => ({ refreshBalances, forgetBalances }));
+    jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard: jest.fn() }));
+    const mod = await import('./wallet-selector.js');
+    mod.initWalletSelector(jest.fn(), jest.fn(), jest.fn(), jest.fn());
+    mod.updateWalletSelectorDisplay(B);
+    return { mod, elements, walletState, refreshBalances, forgetBalances };
+  }
+  afterEach(() => {
+    delete global.CustomEvent;
+    jest.dontMock('./wallet-state.js');
+    jest.restoreAllMocks();
+  });
+
+  test('every read failing: the home says so with a retry, and the retry that agrees shows main\'s account', async () => {
+    const ctx = await load();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    ctx.mod.removeRecord(B.index);
+    expect(ctx.elements['wallet-selector-name'].textContent).toBe('Reading your accounts…');
+    expect(ctx.elements['wallet-selector-address'].textContent).toBe('');
+    expect(ctx.forgetBalances).toHaveBeenCalled();
+    expect(ctx.walletState.accountPending).toBe(true);
+    await ctx.mod.loadDerivedWallets();
+    expect(window.wallet.getDerivedWallets).toHaveBeenCalledTimes(3);
+    expect(ctx.elements['wallet-selector-name'].textContent).toBe("Couldn't read your accounts");
+    expect(ctx.elements['wallet-selector-address'].textContent).toMatch(/removed/);
+    expect(ctx.elements['wallet-accounts-retry'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['wallet-selector-name'].textContent).not.toBe(B.name);
+    // Main answers now.
+    window.wallet.getDerivedWallets = jest.fn(async () => ({ success: true, wallets: [A] }));
+    ctx.elements['wallet-accounts-retry'].dispatch('click');
+    expect(ctx.elements['wallet-selector-name'].textContent).toBe('Reading your accounts…');
+    await flushMicrotasks();
+    expect(ctx.elements['wallet-selector-name'].textContent).toBe(A.name);
+    expect(ctx.elements['wallet-selector-address'].textContent).toBe(A.address);
+    expect(ctx.elements['wallet-accounts-retry'].classList.contains('hidden')).toBe(true);
+    expect(ctx.walletState.accountPending).toBe(false);
+    expect(ctx.walletState.activeWalletIndex).toBe(A.index);
+  });
+
+  test("another account's removal changes nothing on the home", async () => {
+    const ctx = await load();
+    ctx.mod.removeRecord(A.index);
+    expect(ctx.elements['wallet-selector-name'].textContent).toBe(B.name);
+    expect(ctx.walletState.accountPending).toBe(false);
+  });
+});

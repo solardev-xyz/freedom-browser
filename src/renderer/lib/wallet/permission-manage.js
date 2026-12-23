@@ -86,12 +86,33 @@ export function initPermissionManage() {
     // For the site it was pressed on; its answer changes the control only
     // while that site's visit is still up (#1599).
     const current = dappVisitOf(origin);
+    let off = false;
     try {
-      await window.dappPermissions.setSigningAutoApprove(origin, false);
+      off = (await window.dappPermissions.setSigningAutoApprove(origin, false)) === true;
     } catch (err) {
       console.error('[WalletUI] Turning signing auto-approve off failed:', err);
     }
     if (!current()) return;
+    if (!off) {
+      // Main didn't confirm it (a refused or failed revoke): the rule as main
+      // reads it now, and the switch there to try again while it may still
+      // stand (#1599).
+      let permission = null;
+      let read = false;
+      try {
+        permission = await window.dappPermissions.getPermission(origin);
+        read = true;
+      } catch (err) {
+        console.error('[WalletUI] Reading the signing rule again failed:', err);
+      }
+      if (!current()) return;
+      const on = !read || signingRuleOf(permission);
+      dappPermsSigningToggle.checked = on;
+      dappPermsSigningToggle.disabled = !on;
+      dappPermsSigningToggle.title = on ? "Couldn't turn this off. Try again." : '';
+      updateConnectionBanner(origin);
+      return;
+    }
     dappPermsSigningToggle.disabled = true;
     updateConnectionBanner(origin);
   });
@@ -523,8 +544,10 @@ async function renderManifestGrant(origin, isCurrent = () => swarmPermsKey === o
 
 // The screen's controls read again for `origin`: each read written only
 // while that site's visit is still up (#1599).
-async function refreshSwarmPermissionControls(origin) {
-  const current = swarmVisitOf(origin);
+// `isCurrent`: the caller's own visit (a follow-up that started on it), else
+// the visit as it is now.
+async function refreshSwarmPermissionControls(origin, isCurrent = null) {
+  const current = isCurrent || swarmVisitOf(origin);
   const permission = await window.swarmPermissions.getPermission(origin);
   if (!current()) return;
   if (swarmPermsPublishToggle) swarmPermsPublishToggle.checked = permission?.autoApprove?.publish === true;
@@ -675,9 +698,12 @@ const swarmVisitOf = (origin) => {
 // or unknown, as possibly on, its toggle there to turn it off again, a
 // failed read of the other controls notwithstanding (#1599).
 async function showFeedRule(origin, rule, isCurrent) {
+  if (!isCurrent()) return;
   if (rule !== 'off') {
     try {
-      await refreshSwarmPermissionControls(origin);
+      // For the follow-up's own visit: one reopened since is never written
+      // by it (#1599).
+      await refreshSwarmPermissionControls(origin, isCurrent);
     } catch (err) {
       console.error('[PermissionManage] Reading the Swarm rules again failed:', err);
     }
@@ -688,6 +714,9 @@ async function showFeedRule(origin, rule, isCurrent) {
   updateSwarmConnectionBanner(origin);
 }
 
+// Each identity activation on the Swarm screen, numbered (activateSwarmIdentity).
+let swarmActivations = 0;
+
 // Where this screen sends the user to turn the rule off again.
 const ABOVE = 'above';
 
@@ -695,7 +724,11 @@ async function activateSwarmIdentity(identity) {
   const origin = swarmPermsKey;
   if (!origin || !identity) return;
   if (identity.id === swarmPermsIdentityState?.activeIdentityId) return;
-  const current = swarmVisitOf(origin);
+  const visit = swarmVisitOf(origin);
+  // The latest activation on this visit: an older one finishing after a
+  // newer choice writes neither the note nor the controls (#1599).
+  const activation = ++swarmActivations;
+  const current = () => visit() && activation === swarmActivations;
 
   const state =
     identity.id === BEE_WALLET_IDENTITY_ID
@@ -1105,7 +1138,16 @@ async function handleX402RevokeAll() {
   if (!x402PermsKey) return;
   // As for a dApp's: a screen that took the sidebar meanwhile keeps it.
   const turn = currentSidebarTurn();
-  await disconnectX402(x402PermsKey);
+  const current = x402VisitOf(x402PermsKey);
+  const disconnected = await disconnectX402(x402PermsKey);
   if (turn !== currentSidebarTurn()) return;
+  if (!disconnected) {
+    // Not confirmed: the site's caps may still stand, so the screen stays,
+    // says so, and shows them as main reads them now (#1599).
+    if (!current()) return;
+    setX402PermsError("Couldn't disconnect this site: its auto-pay allowances may still stand. Try again.");
+    await renderX402Permissions(current);
+    return;
+  }
   closeX402Perms();
 }

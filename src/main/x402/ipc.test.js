@@ -569,7 +569,7 @@ describe('x402:approve', () => {
     intercept.settlePendingPaymentsOnNavigation(42, 'https://api.example/article', 402);
     intercept.settlePendingPaymentsOnNavigation(42, 'https://elsewhere.example/', 200);
     const result = await ipcHandlers['x402:approve'](fromChrome, { webContentsId: 42, detectionId: payment.detectionId, selectedAcceptIndex: 0, confirmation });
-    expect(result).toMatchObject({ success: false, code: intercept.STALE_AUTO_PAY });
+    expect(result).toMatchObject({ success: false, code: 'X402_STALE_AUTO_PAY' });
     expect(corePayments()).toEqual([]);
     expect(loadURL).not.toHaveBeenCalled();
     expect(intercept.getDetectedPayment(42)).toBeNull();
@@ -704,7 +704,7 @@ describe('x402:approve', () => {
 
     const { signAndQueueRetry } = require('./sign-flow');
     await expect(signAndQueueRetry(42, { detection: { ...snapshot(), chargeId: 'req-a' }, authorizedBy: 'cap' }))
-      .rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      .rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
     expect(corePayments()).toEqual([]);
     expect(signed).toEqual([]);
     expect(loadURL).not.toHaveBeenCalled();
@@ -906,7 +906,7 @@ describe('x402:approve', () => {
       mockCore.setX402Locked(false);
 
       const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
-      expect(result).toMatchObject({ success: false, code: intercept.STALE_AUTO_PAY });
+      expect(result).toMatchObject({ success: false, code: 'X402_STALE_AUTO_PAY' });
       expect(corePayments()).toHaveLength(asked);
       expect(signed).toEqual([]);
       expect(loadURL).not.toHaveBeenCalled();
@@ -932,10 +932,93 @@ describe('x402:approve', () => {
       mockCore.setX402Locked(false);
 
       const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
-      expect(result).toMatchObject({ success: false, code: intercept.STALE_AUTO_PAY });
+      expect(result).toMatchObject({ success: false, code: 'X402_STALE_AUTO_PAY' });
       expect(corePayments()).toHaveLength(asked);
       expect(loadURL).not.toHaveBeenCalled();
       expect(intercept.getDetectedPayment(42)).toBe(b);
+    });
+
+    // Codex's seventh review of #1599, §5: the unlock's resume pays from the
+    // account the auto-pay first tried, or not at all: another account
+    // active since, on the same page with the cap still covering, asks the
+    // core nothing and puts the charge on the card for a new decision.
+    test('another account active after the unlock, same page, cap still covering: nothing asked or loaded, and a new decision on the card', async () => {
+      const loadURL = jest.fn().mockResolvedValue();
+      const send = jest.fn();
+      await seedCap();
+      mockCore.setX402Locked(true);
+      webContents.fromId.mockReturnValue(hostedTab({ loadURL, getURL: () => urlA, hostWebContents: { send } }));
+      intercept.noteNavigationStart?.(42);
+      detectPagePayment({
+        webContentsId: 42,
+        url: urlA,
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        resourceType: 'mainFrame',
+        responseHeaders: { 'PAYMENT-REQUIRED': [b64(v2Detected().requirements)] },
+      });
+      await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      intercept.settlePendingPaymentsOnNavigation(42, urlA, 402);
+      const asked = corePayments().length;
+      expect(asked).toBeGreaterThan(0);
+      mockCore.setX402Locked(false);
+      mockGetActiveWalletIndex.mockReturnValue(1);
+
+      const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
+      expect(result).toMatchObject({ success: false, code: 'X402_PAYER_CHANGED' });
+      expect(corePayments()).toHaveLength(asked);
+      expect(signed).toEqual([]);
+      expect(loadURL).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledWith('x402:approval-needed', expect.objectContaining({ webContentsId: 42, url: urlA }));
+      expect(intercept.getDetectedPayment(42)).toMatchObject({ authorizedBy: 'manual' });
+    });
+
+    test('a held fetch: another account active after the unlock: nothing asked, no redirect, and its card asks for a new decision', async () => {
+      const send = jest.fn();
+      await seedCap();
+      mockCore.setX402Locked(true);
+      webContents.fromId.mockReturnValue(hostedTab({ hostWebContents: { send } }));
+      let settledWith = 'pending';
+      detectPagePayment({
+        webContentsId: 42,
+        url: 'https://api.example/data',
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        resourceType: 'xhr',
+        responseHeaders: { 'PAYMENT-REQUIRED': [b64(v2Detected().requirements)] },
+      }).then((value) => (settledWith = value));
+      await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      expect(intercept.hasPendingUnlockWait(42)).toBe(true);
+      const asked = corePayments().length;
+      mockCore.setX402Locked(false);
+      mockGetActiveWalletIndex.mockReturnValue(1);
+
+      expect(await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 })).toEqual({ success: true });
+      await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      expect(corePayments()).toHaveLength(asked);
+      expect(signed).toEqual([]);
+      // Held for its card, not redirected.
+      expect(settledWith).toBe('pending');
+      expect(send).toHaveBeenCalledWith('x402:approval-needed', expect.objectContaining({ webContentsId: 42, url: 'https://api.example/data' }));
+    });
+
+    // Codex's seventh review of #1599, §1: the page left while the resumed
+    // payment was with the core, the core then refusing the cap: nothing is
+    // reloaded over the new page (the resume's catch, alone).
+    test('the page left during the resumed core call, the cap then refused: A is not loaded over it', async () => {
+      const loadURL = jest.fn().mockResolvedValue();
+      await lockedAutoPay(loadURL);
+      await revokeCap();
+      mockCore.setX402Locked(false);
+      mockCore.x402.authorize = async (params, context) => {
+        intercept.settlePendingPaymentsOnNavigation(42, urlB, 200);
+        return coreAuthorize(params, context);
+      };
+      try {
+        const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
+        expect(result).toMatchObject({ success: false, code: 'X402_CAP_NOT_COVERED' });
+        expect(loadURL).not.toHaveBeenCalled();
+      } finally {
+        mockCore.x402.authorize = coreAuthorize;
+      }
     });
 
     test('still on the page: a cap refusal on resume still reloads it for the card', async () => {
@@ -1063,7 +1146,7 @@ describe('x402:approve', () => {
     expect(send).toHaveBeenCalledWith('x402:approval-result', expect.objectContaining({
       detectionId: payment.detectionId,
       success: false,
-      code: intercept.STALE_AUTO_PAY,
+      code: 'X402_STALE_AUTO_PAY',
     }));
   });
 
@@ -1449,7 +1532,7 @@ describe('x402:approve with detectionId — strict identity (P1)', () => {
     expect(result.error).toMatch(/stale|superseded/i);
     // Said as superseded, so the card hands over to the tab's own payment
     // rather than offering Pay again on one that can't be paid (#1599).
-    expect(result.code).toBe(intercept.SUPERSEDED_PAYMENT);
+    expect(result.code).toBe('X402_SUPERSEDED');
     expect(corePayments()).toEqual([]);
   });
 
@@ -1474,7 +1557,7 @@ describe('x402:approve with detectionId — strict identity (P1)', () => {
       detectPage(9401, 'https://api.example/other');
       const b = intercept.getDetectedPayment(42);
       expect(() => paymentApprovalRequest(fromChrome.sender, { webContentsId: 42, detectionId: a }))
-        .toThrow(expect.objectContaining({ code: intercept.SUPERSEDED_PAYMENT }));
+        .toThrow(expect.objectContaining({ code: 'X402_SUPERSEDED' }));
       expect(intercept.getDetectedPayment(42)).toBe(b);
     });
 
@@ -1484,7 +1567,7 @@ describe('x402:approve with detectionId — strict identity (P1)', () => {
       const a = intercept.getDetectedPayment(42).detectionId;
       intercept.noteNavigationStart(42);
       expect(() => paymentApprovalRequest(fromChrome.sender, { webContentsId: 42, detectionId: a }))
-        .toThrow(expect.objectContaining({ code: intercept.STALE_AUTO_PAY }));
+        .toThrow(expect.objectContaining({ code: 'X402_STALE_AUTO_PAY' }));
       expect(intercept.getDetectedPayment(42)).toBeNull();
     });
   });

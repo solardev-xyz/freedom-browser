@@ -216,7 +216,12 @@ function park() {
   if (!current) return;
   const tabId = current.challenge.webContentsId;
   if (!current.dead && !waiting.has(tabId)) waiting.set(tabId, current.challenge);
-  defer(tabId, current.challenge);
+  // The challenge its tab is left with is what is deferred: this card's,
+  // or a newer one queued while it signed. A dead card's own id never takes
+  // the place of that newer one's, which would let it open over a draft or
+  // a dismissal (#1599).
+  const queued = waiting.get(tabId);
+  if (queued) defer(tabId, queued);
   current = null;
   closeDropdown();
 }

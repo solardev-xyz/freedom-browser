@@ -24,6 +24,7 @@ import {
   isSignatureInFlight,
   beginSignatureFlight,
   endSignatureFlight,
+  onSignatureFlightChange,
 } from './signature-flight.js';
 import { open as openSidebarPanel, isVisible as isSidebarVisible } from '../sidebar.js';
 import {
@@ -166,6 +167,12 @@ export function initDappX402() {
   wireBanner();
   wireChooser();
   wireGrantEditor();
+  // A signature ending (this card's, declined in the panel, failed or paid,
+  // or another surface's): a request it kept off the sidebar meanwhile is
+  // offered now, after the flight's own ending has run (#1599).
+  onSignatureFlightChange((inFlight) => {
+    if (!inFlight) queueMicrotask(offerMissed);
+  });
 
   // Subscribe to main's "approval needed" events. Returned disposer is
   // discarded — the renderer lives for the window's lifetime.
@@ -364,7 +371,8 @@ async function showApproval({ webContentsId, detectionId, url, resourceType, suc
   // card too. Leave the detection with main; it is re-offered the next
   // time the page asks.
   if (isSignatureInFlight()) {
-    console.warn('[x402] approval-needed ignored: a signature is already in flight');
+    console.warn('[x402] approval-needed held back: a signature is already in flight');
+    noteMissed({ webContentsId, detectionId, url, resourceType, successorOf });
     return;
   }
 
@@ -414,7 +422,13 @@ async function showApproval({ webContentsId, detectionId, url, resourceType, suc
   // that is currently up (or confirmed on another surface) while the
   // details round-trip was in flight.
   if (isSignatureInFlight()) {
-    console.warn('[x402] approval-needed ignored: a signature is already in flight');
+    console.warn('[x402] approval-needed held back: a signature is already in flight');
+    noteMissed({
+      webContentsId,
+      detectionId: details.detectionId ?? detectionId,
+      url: details.url ?? url,
+      resourceType: details.resourceType ?? resourceType,
+    });
     return;
   }
 
@@ -434,6 +448,27 @@ async function showApproval({ webContentsId, detectionId, url, resourceType, suc
     release();
     if (cardClaim === release) cardClaim = null;
   }
+}
+
+// Requests a signature kept off the sidebar (its own card's, or another
+// surface's), oldest first: none is left waiting unseen (#1599). Once the
+// signature ends, the newest is offered on its own turn (`showApproval`, by
+// its own detection: one main no longer holds shows nothing), and older
+// held ones are answered as displaced, as a newer card answers them.
+let missed = [];
+
+function noteMissed(request) {
+  missed = missed.filter((entry) => !(entry.webContentsId === request.webContentsId && entry.detectionId === request.detectionId));
+  missed.push(request);
+}
+
+function offerMissed() {
+  if (!missed.length || isSignatureInFlight()) return;
+  const newest = missed.at(-1);
+  const older = missed.slice(0, -1);
+  missed = [];
+  older.forEach((entry) => settleDisplaced(entry));
+  showApproval(newest).catch((err) => console.error('[x402] offering a request held back by a signature failed:', err));
 }
 
 // The claim of the card still reading before it shows (holdPromptClaim).
@@ -1073,6 +1108,9 @@ async function offerSuccessor(request) {
 const HANDOFF_CODES = new Set(['X402_STALE_AUTO_PAY', 'X402_SUPERSEDED']);
 
 function handOver(request) {
+  // The tab's own payment now is offered below: a request of that tab held
+  // back by this card's signature is that one, or older than it.
+  missed = missed.filter((entry) => entry.webContentsId !== request.webContentsId);
   settleFlight(request);
   closeAndReset();
   offerSuccessor(request).catch((err) => console.error('[x402] offering the tab\'s newer payment failed:', err));
@@ -1446,22 +1484,37 @@ async function formatRemainingSummary(perms) {
   return `${parts.join(' + ')} left`;
 }
 
+/**
+ * Revoke every auto-pay allowance of `originKey` (or the banner's site).
+ * Resolves true only when main confirms it: the banner then goes. A refused
+ * or failed revoke leaves the banner, with its Disconnect, up and says so,
+ * since the allowances may still stand (#1599).
+ */
 export async function disconnectX402(originKey) {
   const key = originKey || currentBannerKey;
-  if (!key) return;
+  if (!key) return false;
+  let result = null;
   try {
-    await window.electronAPI.x402RevokeAllForOrigin({ origin: key });
-    // Only the banner of the origin that was revoked: a key from the
-    // permissions list can name a site in another tab.
-    if (key === currentBannerKey) {
-      bannerEl?.classList.add('hidden');
-      currentBannerKey = null;
-    }
-    // A banner read for this site still answering from before the revoke
-    // landed can't bring the banner back: it is no longer the latest
-    // (#1599). The next read is the revoked site's as it is now.
-    if (key === getPermissionKey(getActivePageUrl())) bannerReads += 1;
+    result = await window.electronAPI.x402RevokeAllForOrigin({ origin: key });
   } catch (err) {
     console.error('[x402] revoke-all failed:', err);
   }
+  if (result?.success !== true) {
+    if (result) console.error('[x402] revoke-all refused:', result.error);
+    if (key === currentBannerKey && bannerRemainingEl) bannerRemainingEl.textContent = DISCONNECT_FAILED_TEXT;
+    return false;
+  }
+  // Only the banner of the origin that was revoked: a key from the
+  // permissions list can name a site in another tab.
+  if (key === currentBannerKey) {
+    bannerEl?.classList.add('hidden');
+    currentBannerKey = null;
+  }
+  // A banner read for this site still answering from before the revoke
+  // landed can't bring the banner back: it is no longer the latest
+  // (#1599). The next read is the revoked site's as it is now.
+  if (key === getPermissionKey(getActivePageUrl())) bannerReads += 1;
+  return true;
 }
+
+const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";

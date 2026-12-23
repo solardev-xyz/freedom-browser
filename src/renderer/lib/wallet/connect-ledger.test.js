@@ -763,6 +763,44 @@ describe('connect ledger: the screen alone', () => {
     expect(ctx.addAccount).not.toHaveBeenCalled();
   });
 
+  // Codex's seventh review of #1599, §6: Add names only a row the list
+  // shows, on its own; and an old append landing after the new scheme's
+  // page writes nothing over it.
+  test('a choice of a row the list no longer shows, with nothing replaced since: Add names nothing', async () => {
+    const ctx = await loadScreen();
+    ctx.getAccounts.mockResolvedValue({ success: true, accounts: [row('live', 0, 'aa')] });
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    ctx.choose(row('live', 7, 'ee'));
+    expect(ctx.submitBtn.disabled).toBe(false);
+    ctx.submitBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(ctx.addAccount).not.toHaveBeenCalled();
+  });
+
+  test("Load More under Live answering after Legacy's page: the Legacy list stays, and Load More with it", async () => {
+    const ctx = await loadScreen();
+    ctx.getAccounts.mockResolvedValue({ success: true, accounts: [row('live', 0, 'aa')] });
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    const held = [];
+    ctx.getAccounts.mockImplementation(() => new Promise((resolve) => held.push(resolve)));
+    ctx.loadMoreBtn.dispatch('click');
+    await flushMicrotasks();
+    ctx.schemeSelect.value = 'legacy';
+    ctx.schemeSelect.dispatch('change');
+    await flushMicrotasks();
+    held[1]({ success: true, accounts: [row('legacy', 0, 'cc')] });
+    await flushMicrotasks();
+    const legacy = ctx.listed();
+    expect(legacy.map((a) => a.address)).toEqual(['0x' + 'cc'.repeat(20)]);
+    expect(ctx.loadMoreBtn.disabled).toBe(false);
+    held[0]({ success: true, accounts: [row('live', 1, 'bb')] });
+    await flushMicrotasks();
+    expect(ctx.listed()).toBe(legacy);
+    expect(ctx.loadMoreBtn.disabled).toBe(false);
+  });
+
   test('several accounts are named together', async () => {
     const { mod } = await loadScreen();
     expect(mod.mismatchNotice([{ name: 'A' }, { name: 'B' }])).toBe(

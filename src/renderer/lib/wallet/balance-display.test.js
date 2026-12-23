@@ -23,6 +23,23 @@ test('hidden ancestors and hidden documents suppress automatic balance IPC', asy
 });
 
 
+// Codex's seventh review of #1599, §7: no balances are read for an account
+// removed while main's is read back.
+test('an account removed and not read back yet: no balance read for it', async () => {
+  global.document = { hidden: false, getElementById: () => null };
+  global.window = { wallet: { getBalances: jest.fn(async () => null) } };
+  walletState.fullAddresses = { wallet: '0xabc', swarm: null };
+  walletState.accountPending = true;
+  try {
+    await refreshBalances();
+    expect(window.wallet.getBalances).not.toHaveBeenCalled();
+  } finally {
+    walletState.accountPending = false;
+  }
+  await refreshBalances();
+  expect(window.wallet.getBalances).toHaveBeenCalledWith('0xabc');
+});
+
 test.each([
   [true, false, null, 1],
   [true, false, {}, 0],

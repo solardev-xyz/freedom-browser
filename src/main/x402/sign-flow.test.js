@@ -770,7 +770,7 @@ describe('signAndQueueRetry — device accounts', () => {
       intercept.settlePendingPaymentsOnNavigation(7, URL_, 402);
       intercept.settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200);
       endHold();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(corePayments()).toEqual([]);
       expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
       expect(await consumePending(7, URL_)).toBeNull();
@@ -781,7 +781,7 @@ describe('signAndQueueRetry — device accounts', () => {
       const { paying, endHold } = await deferred();
       mockActiveIndex.value = 0; // the vault, picked in another window
       endHold();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(corePayments()).toEqual([]);
       expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
       expect(mockLoadURL).not.toHaveBeenCalled();
@@ -791,7 +791,7 @@ describe('signAndQueueRetry — device accounts', () => {
       const { paying, endHold } = await deferred({ resourceType: 'xhr' });
       intercept.settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200);
       endHold();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(corePayments()).toEqual([]);
     });
 
@@ -802,7 +802,7 @@ describe('signAndQueueRetry — device accounts', () => {
       const second = await deferred({ detectionId: 'req-2' });
       intercept.settlePendingPaymentsOnNavigation(7, URL_, 402);
       first.endHold();
-      await expect(first.paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(first.paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       await second.paying;
       expect(corePayments()).toHaveLength(1);
       expect(corePayments()[0].params.detection.id).toBe('req-2');
@@ -813,7 +813,7 @@ describe('signAndQueueRetry — device accounts', () => {
       intercept.settlePendingPaymentsOnNavigation(7, URL_, 402);
       intercept.settlePendingPaymentsOnNavigation(7, URL_, 200);
       endHold();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(corePayments()).toEqual([]);
     });
 
@@ -829,7 +829,7 @@ describe('signAndQueueRetry — device accounts', () => {
       // B commits while the phone signs.
       intercept.settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200);
       sign();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(await consumePending(7, URL_)).toBeNull();
       expect(mockLoadURL).not.toHaveBeenCalled();
       await new Promise(setImmediate);
@@ -1083,7 +1083,7 @@ describe('signAndQueueRetry — authorization freshness', () => {
       detect(9102, NEWER, '0x' + '33'.repeat(20));
       const newer = intercept.getDetectedPayment(7);
       release();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(mockLoadURL).not.toHaveBeenCalled();
       expect(await consumePending(7, URL_)).toBeNull();
       expect(intercept.getDetectedPayment(7)).toBe(newer);
