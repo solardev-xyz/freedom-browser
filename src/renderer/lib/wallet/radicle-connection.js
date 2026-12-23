@@ -20,7 +20,7 @@
  * where the identity view's banners would be out of sight).
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, startNavigation, currentSidebarTurn } from './wallet-state.js';
 import { isSignatureInFlight } from './signature-flight.js';
 import { open as openSidebarPanel, isVisible as isSidebarVisible } from '../sidebar.js';
 import { getPermissionKey } from '../origin-utils.js';
@@ -148,13 +148,16 @@ export async function showRadiclePermissions(permissionKey) {
     return;
   }
 
+  // Read first: a newer request, a dismissal or a screen that took the
+  // sidebar meanwhile wins, checked before any screen is hidden (#1599).
+  const turn = startNavigation();
   const permission = await window.radiclePermissions.getPermission(permissionKey);
   if (!permission) {
     // The site disconnected itself since the banner was painted.
     updateRadicleConnectionBanner(permissionKey);
     return;
   }
-  if (isSignatureInFlight()) return;
+  if (turn !== currentSidebarTurn() || isSignatureInFlight()) return;
 
   hideAllSubscreens();
   permsKey = permissionKey;

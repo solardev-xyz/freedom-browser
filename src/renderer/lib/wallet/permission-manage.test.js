@@ -239,6 +239,7 @@ async function loadPermissionManage(options = {}) {
     hideAllSubscreens,
     registerScreenHider,
     currentSidebarTurn: jest.fn(() => sidebar.turn),
+    startNavigation: jest.fn(() => ++sidebar.turn),
     takeSidebar: jest.fn(() => { sidebar.turn += 1; identityView.classList.add('hidden'); return true; }),
   }));
   jest.doMock('../sidebar.js', () => ({ open: openSidebarPanel }));
@@ -390,6 +391,22 @@ describe('permission-manage x402 subscreen', () => {
     expect(ctx.elements['sidebar-x402-permissions'].classList.contains('hidden')).toBe(true);
     expect(ctx.identityView.classList.contains('hidden')).toBe(false);
   });
+
+  // Codex's second review of #1599: a screen that took the sidebar while the
+  // revoke ran keeps it; the home isn't put back over it.
+  test('a revoke answered after another screen took the sidebar leaves the home hidden', async () => {
+    const ctx = await loadPermissionManage();
+    await ctx.mod.showX402Permissions('https://pay.example');
+    let done;
+    ctx.disconnectX402.mockImplementation(() => new Promise((resolve) => (done = resolve)));
+    const revoking = ctx.elements['x402-perms-revoke-all'].fire('click');
+    ctx.sidebar.turn += 1; // a Send the user opened
+    ctx.identityView.classList.add('hidden');
+    done();
+    await revoking;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+  });
 });
 
 // freedom-core design 0011, PRQ-5a: main sets a site's signing rule from the
@@ -472,6 +489,35 @@ describe('permission-manage: Swarm messaging can only be revoked here (0011 PRQ-
     await ctx.mod.showSwarmPermissions('bzz://aaaa');
     return ctx.elements['swarm-perms-messaging-toggle'];
   }
+
+  // Codex's second review of #1599: each read of the screen is written only
+  // while its load is the screen's.
+  test("two sites' screens asked in turn: the first one's late messaging read writes nothing on the second's", async () => {
+    const ctx = await loadPermissionManage();
+    let firstGrant;
+    Object.assign(global.window.swarmPermissions, {
+      getPermission: jest.fn(async (origin) => ({ origin, autoApprove: {} })),
+      hasMessagingGrant: jest
+        .fn()
+        .mockImplementationOnce(() => new Promise((resolve) => (firstGrant = resolve)))
+        .mockResolvedValue(false),
+      revokeMessaging: jest.fn().mockResolvedValue(true),
+    });
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities: [{ id: 'a', mode: 'app-scoped', stored: true }] }),
+    };
+    const first = ctx.mod.showSwarmPermissions('bzz://aaaa');
+    for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(firstGrant).toEqual(expect.any(Function));
+    await ctx.mod.showSwarmPermissions('bzz://bbbb');
+    const toggle = ctx.elements['swarm-perms-messaging-toggle'];
+    expect(toggle.checked).toBe(false);
+    firstGrant(true);
+    await first;
+    expect(toggle.checked).toBe(false);
+    expect(ctx.elements['swarm-perms-site'].textContent).toBe('bzz://bbbb');
+  });
 
   test('no grant shows disabled, and turning it on asks main for nothing', async () => {
     const ctx = await loadPermissionManage();

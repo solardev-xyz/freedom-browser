@@ -5,7 +5,7 @@
  * Accessible by clicking the connection banner info area.
  */
 
-import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
+import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation } from './wallet-state.js';
 import { isSignatureInFlight } from './signature-flight.js';
 import { open as openSidebarPanel } from '../sidebar.js';
 import { updateConnectionBanner, disconnectDapp } from './dapp-connect.js';
@@ -198,8 +198,9 @@ function signatureInFlightBlocks(what) {
 
 export async function showDappPermissions(permissionKey) {
   if (signatureInFlightBlocks('dapp permissions')) return;
-  // Read first: a screen that took the sidebar meanwhile keeps it (#1599).
-  const turn = currentSidebarTurn();
+  // Read first: a newer request, a dismissal or a screen that took the
+  // sidebar meanwhile wins, and this shows nothing (#1599).
+  const turn = startNavigation();
 
   const permission = await window.dappPermissions.getPermission(permissionKey);
   if (!permission || turn !== currentSidebarTurn()) return;
@@ -315,15 +316,19 @@ export function closeDappPerms() {
 
 async function handleDappDisconnect() {
   if (!dappPermsKey) return;
+  // A screen that took the sidebar while the disconnect ran keeps it: the
+  // home isn't put back over it (#1599).
+  const turn = currentSidebarTurn();
   await disconnectDapp(dappPermsKey);
+  if (turn !== currentSidebarTurn()) return;
   closeDappPerms();
 }
 
 export async function showSwarmPermissions(permissionKey, options = {}) {
   if (signatureInFlightBlocks('swarm permissions')) return;
-  // Read first: a screen that took the sidebar meanwhile (its own unlock
-  // prompt aside) keeps it (#1599).
-  const turn = currentSidebarTurn();
+  // Read first: a newer request, a dismissal or a screen that took the
+  // sidebar meanwhile (its own unlock prompt aside) wins (#1599).
+  const turn = startNavigation();
 
   const permission = await window.swarmPermissions.getPermission(permissionKey);
   if (!permission) return;
@@ -346,14 +351,19 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
     if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = permission.autoApprove?.feeds === true;
     if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = permission.autoApprove?.signing === true;
     syncSwarmRuleToggles();
+    // Each read is written only while this load is still the screen's: a
+    // newer request or a screen taken meanwhile writes nothing of it.
+    const loading = () => claim === currentSidebarTurn() && swarmPermsKey === permissionKey;
     if (swarmPermsMessagingToggle) {
-      swarmPermsMessagingToggle.checked = await window.swarmPermissions.hasMessagingGrant(permissionKey);
+      const messaging = await window.swarmPermissions.hasMessagingGrant(permissionKey);
+      if (!loading()) return;
+      swarmPermsMessagingToggle.checked = messaging;
       syncSwarmMessagingToggle();
     }
-    await refreshSwarmStorageToggle(permissionKey);
-    await renderActGrants(permissionKey);
-    await renderManifestGrant(permissionKey);
-    await refreshSwarmIdentitySection();
+    await refreshSwarmStorageToggle(permissionKey, loading);
+    await renderActGrants(permissionKey, loading);
+    await renderManifestGrant(permissionKey, loading);
+    await refreshSwarmIdentitySection('', loading);
 
     if (claim !== currentSidebarTurn() || isSignatureInFlight()) return;
     swarmPermsScreen?.classList.remove('hidden');
@@ -375,7 +385,10 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
  * each with its own Remove: the rule is per publisher, so is its revocation.
  * Only the site's own ACT prompt allows one; here one only goes.
  */
-async function renderActGrants(origin) {
+// `isCurrent`: whether what was read is still for the screen up. The
+// screen's own opener passes its load's (#1599); a refresh from the screen
+// checks its site.
+async function renderActGrants(origin, isCurrent = () => swarmPermsKey === origin) {
   if (!swarmPermsActList) return;
   let grants = [];
   try {
@@ -383,7 +396,7 @@ async function renderActGrants(origin) {
   } catch (err) {
     console.error('[PermissionManage] Failed to load ACT rules:', err);
   }
-  if (swarmPermsKey !== origin) return;
+  if (!isCurrent()) return;
 
   swarmPermsActList.innerHTML = '';
   if (!grants.length) {
@@ -428,9 +441,10 @@ async function renderActGrants(origin) {
   }
 }
 
-async function renderManifestGrant(origin) {
+async function renderManifestGrant(origin, isCurrent = () => swarmPermsKey === origin) {
   if (!swarmPermsManifestSection || !swarmPermsManifestList) return;
   const record = await window.swarmManifest?.get?.(origin);
+  if (!isCurrent()) return;
   const entries = Object.entries(record?.acknowledged || {});
   swarmPermsManifestSection.classList.toggle('hidden', entries.length === 0);
   swarmPermsManifestList.innerHTML = '';
@@ -479,9 +493,11 @@ async function refreshSwarmPermissionControls(origin) {
   updateSwarmConnectionBanner(origin);
 }
 
-async function refreshSwarmStorageToggle(origin) {
+async function refreshSwarmStorageToggle(origin, isCurrent = () => swarmPermsKey === origin) {
   if (!swarmPermsStorageToggle) return;
-  swarmPermsStorageToggle.checked = (await window.swarmPermissions.hasStorageGrant?.(origin)) === true;
+  const granted = (await window.swarmPermissions.hasStorageGrant?.(origin)) === true;
+  if (!isCurrent()) return;
+  swarmPermsStorageToggle.checked = granted;
   syncSwarmStorageToggle();
 }
 
@@ -531,7 +547,10 @@ export function closeSwarmPerms() {
 
 async function handleSwarmDisconnect() {
   if (!swarmPermsKey) return;
+  // As for a dApp's: a screen that took the sidebar meanwhile keeps it.
+  const turn = currentSidebarTurn();
   await disconnectSwarmApp(swarmPermsKey);
+  if (turn !== currentSidebarTurn()) return;
   closeSwarmPerms();
 }
 
@@ -555,14 +574,19 @@ async function ensurePublisherIdentityUnlocked(permissionKey, turn) {
   }
 }
 
-async function refreshSwarmIdentitySection(note = '') {
-  if (!swarmPermsKey) return;
+async function refreshSwarmIdentitySection(note = '', isCurrent = null) {
+  const origin = swarmPermsKey;
+  if (!origin) return;
+  const current = isCurrent || (() => swarmPermsKey === origin);
+  let state;
   try {
-    swarmPermsIdentityState = await loadOrCreateIdentityState(swarmPermsKey);
+    state = await loadOrCreateIdentityState(origin);
   } catch (err) {
     console.error('[PermissionManage] Failed to load Swarm identities:', err);
-    swarmPermsIdentityState = null;
+    state = null;
   }
+  if (!current()) return;
+  swarmPermsIdentityState = state;
   renderSwarmIdentitySection(note);
 }
 
@@ -651,7 +675,7 @@ export async function showX402Permissions(originKey) {
     if (x402PermsSite) x402PermsSite.textContent = originKey;
     setX402PermsError('');
 
-    await renderX402Permissions();
+    await renderX402Permissions(() => claim === currentSidebarTurn() && x402PermsKey === originKey);
 
     if (claim !== currentSidebarTurn() || isSignatureInFlight()) return;
     x402PermsScreen?.classList.remove('hidden');
@@ -662,12 +686,16 @@ export async function showX402Permissions(originKey) {
   }
 }
 
-async function renderX402Permissions() {
-  if (!x402PermsList || !x402PermsKey) return;
+// `isCurrent`: whether the list read is still for the screen up (#1599).
+async function renderX402Permissions(isCurrent = null) {
+  const origin = x402PermsKey;
+  if (!x402PermsList || !origin) return;
+  const current = isCurrent || (() => x402PermsKey === origin);
 
   const result = await window.electronAPI.x402GetAllPermissions();
-  const perms = (result?.permissions || []).filter((p) => p.origin === x402PermsKey);
+  const perms = (result?.permissions || []).filter((p) => p.origin === origin);
 
+  if (!current()) return;
   if (perms.length === 0) {
     x402PermsList.innerHTML = '<div class="perms-empty">No active auto-pay caps for this site</div>';
     return;
@@ -686,6 +714,7 @@ async function renderX402Permissions() {
     })
   );
 
+  if (!current()) return;
   x402PermsList.innerHTML = '';
   for (const block of blocks) x402PermsList.appendChild(block);
 }
@@ -950,6 +979,9 @@ export function closeX402Perms() {
 
 async function handleX402RevokeAll() {
   if (!x402PermsKey) return;
+  // As for a dApp's: a screen that took the sidebar meanwhile keeps it.
+  const turn = currentSidebarTurn();
   await disconnectX402(x402PermsKey);
+  if (turn !== currentSidebarTurn()) return;
   closeX402Perms();
 }

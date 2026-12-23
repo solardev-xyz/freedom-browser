@@ -613,7 +613,7 @@ function createWalletApprovals({
    * @param {object} request `{ windowId, index, safe, chainId, verdict }`
    * @param {(fee: {feeAcknowledged: boolean}) => object} [onApproved]
    */
-  async function confirmCoreFee({ windowId, index, safe, chainId, verdict: given }, onApproved = () => ({})) {
+  async function confirmCoreFee({ windowId, index, safe, chainId, verdict: given, onShown }, onApproved = () => ({})) {
     if (given === null || typeof given !== 'object' || Array.isArray(given)) {
       throw new Error('wallet-approvals: the core gave no fee verdict');
     }
@@ -650,6 +650,7 @@ function createWalletApprovals({
           choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
           released,
           holds: { safe, chainId, verdict },
+          onShown,
         });
         if (decision?.error) return LIMITED;
         if (decision?.approve !== true) return REJECTED;

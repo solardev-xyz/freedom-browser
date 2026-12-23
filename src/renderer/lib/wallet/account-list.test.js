@@ -7,6 +7,7 @@ jest.mock('./wallet-state.js', () => {
     walletState,
     registerScreenHider: jest.fn(),
     currentSidebarTurn: jest.fn(() => 0),
+    startNavigation: jest.fn(() => 0),
     takeSidebar: jest.fn(() => { walletState.identityView?.classList.add('hidden'); return true; }),
   };
 });

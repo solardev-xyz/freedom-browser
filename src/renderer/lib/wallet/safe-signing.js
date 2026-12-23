@@ -77,7 +77,8 @@ async function openPanelBoard(safeIndex, onOpenAnswer = () => {}) {
     // The summary only on a sidebar nobody took meanwhile, and never over a
     // live device confirmation (hideAllSubscreens would refuse it, loudly):
     // the executed send is told all the same, and History has it.
-    if (turn === currentSidebarTurn() && !isSignatureInFlight()) {
+    const summarized = turn === currentSidebarTurn() && !isSignatureInFlight();
+    if (summarized) {
       executed = {
         display: outcome.display || {},
         hash: outcome.executed.hash,
@@ -93,6 +94,12 @@ async function openPanelBoard(safeIndex, onOpenAnswer = () => {}) {
         detail: { safeIndex, safeTxHash: outcome.safeTxHash, hash: outcome.executed.hash },
       })
     );
+    // No summary to close: what its close does happens now, so the pending
+    // row and the balances still follow the executed send (#1599).
+    if (!summarized) {
+      window.dispatchEvent(new CustomEvent('wallet:safe-signing-closed'));
+      setTimeout(() => refreshBalances(), 3000);
+    }
     return;
   }
   if (outcome?.outcome === 'discarded') {

@@ -340,6 +340,8 @@ async function loadDappX402(options = {}) {
     registerScreenHider: jest.fn((fn) => screenHiders.push(fn)),
     hideAllSubscreens,
     currentSidebarTurn: jest.fn(() => sidebar.turn),
+    startNavigation: jest.fn(() => ++sidebar.turn),
+    holdPromptClaim: jest.fn(() => () => {}),
     takeSidebar: jest.fn(() => { sidebar.turn += 1; identityView.classList.add('hidden'); return true; }),
   }));
   jest.doMock('../sidebar.js', () => ({
@@ -410,6 +412,85 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'det-1' });
     expect(ctx.identityView.classList.contains('hidden')).toBe(true);
     expect(ctx.openSidebarPanel).not.toHaveBeenCalled();
+  });
+
+  // Codex's second review of #1599, B: a card's request takes its turn
+  // before its details are read. A newer request, a screen the user opened
+  // or a dismissal overtakes it: no screen is hidden for it, its own
+  // detection is answered, and the card up now is left alone.
+  const settleAll = async () => {
+    for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const detailsFor = (input) => ({
+    success: true,
+    detectionId: input.detectionId,
+    url: `https://pay.example/${input.detectionId}`,
+    accepts: [createAccept()],
+    initialSelectionIndex: 0,
+  });
+
+  test.each([
+    ['a subresource', 'image', (ctx) => expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'late' })],
+    ['a page', 'mainFrame', (ctx) => expect(ctx.electronAPI.x402Reject).not.toHaveBeenCalled()],
+  ])("%s's card whose details land after another screen took the sidebar hides nothing and shows nothing", async (_label, resourceType, answered) => {
+    const ctx = await loadDappX402();
+    let read;
+    ctx.electronAPI.x402GetDetails = jest.fn(() => new Promise((resolve) => (read = resolve)));
+    const opening = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'late', url: 'https://pay.example/late', resourceType });
+    await flushMicrotasks();
+    ctx.sidebar.turn += 1; // a Send the user opened, or a tab picked
+    read(detailsFor({ detectionId: 'late' }));
+    await opening;
+    await settleAll();
+    expect(ctx.hideAllSubscreens).not.toHaveBeenCalled();
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(true);
+    expect(ctx.openSidebarPanel).not.toHaveBeenCalled();
+    expect(ctx.electronAPI.x402Cancel).not.toHaveBeenCalled();
+    answered(ctx);
+  });
+
+  test('two card reads answered in reverse: the newer card stays up, and the older one, answered on its own detection, hides nothing', async () => {
+    const ctx = await loadDappX402();
+    const reads = {};
+    ctx.electronAPI.x402GetDetails = jest.fn((input) => new Promise((resolve) => (reads[input.detectionId] = () => resolve(detailsFor(input)))));
+    const older = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'older', url: 'https://pay.example/older', resourceType: 'image' });
+    const newer = ctx.approvalNeededHandlers[0]({ webContentsId: 8, detectionId: 'newer', url: 'https://pay.example/newer', resourceType: 'image' });
+    await flushMicrotasks();
+    reads.newer();
+    await newer;
+    await settleAll();
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/newer');
+    expect(ctx.hideAllSubscreens).toHaveBeenCalledTimes(1);
+    reads.older();
+    await older;
+    await settleAll();
+    expect(ctx.hideAllSubscreens).toHaveBeenCalledTimes(1);
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/newer');
+    expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'older' });
+    expect(ctx.electronAPI.x402Reject).not.toHaveBeenCalledWith({ detectionId: 'newer' });
+  });
+
+  test("an older card's unlock state, read after a newer card showed, writes nothing on the newer card", async () => {
+    const ctx = await loadDappX402();
+    ctx.electronAPI.x402GetDetails = jest.fn(async (input) => detailsFor(input));
+    let olderStatus;
+    global.window.identity.getStatus = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (olderStatus = resolve)))
+      .mockResolvedValue({ isUnlocked: true });
+    const older = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'older', url: 'https://pay.example/older', resourceType: 'image' });
+    await settleAll();
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 8, detectionId: 'newer', url: 'https://pay.example/newer', resourceType: 'image' });
+    await settleAll();
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['x402-approval-unlock'].classList.contains('hidden')).toBe(true);
+    olderStatus({ isUnlocked: false });
+    await older;
+    await settleAll();
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('is-locked')).toBe(false);
+    expect(ctx.elements['x402-approval-unlock'].classList.contains('hidden')).toBe(true);
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/newer');
   });
 
   test('renders an approval card from the approval-needed event and submits the selected grant', async () => {

@@ -33,7 +33,7 @@ const stubModule = (spec) => {
   );
 };
 
-async function loadWalletUi({ screenUp = false, promptUp = false } = {}) {
+async function loadWalletUi({ screenUp = false, promptUp = false, tabs = [] } = {}) {
   jest.resetModules();
   const source = fs.readFileSync(path.join(__dirname, 'wallet-ui.js'), 'utf8');
   const specs = [...new Set([...source.matchAll(/from '(\.[^']+)'/g)].map((match) => match[1]))];
@@ -53,7 +53,7 @@ async function loadWalletUi({ screenUp = false, promptUp = false } = {}) {
       if (selector === '.sidebar-tabs') return tabBar;
       return null;
     },
-    querySelectorAll: () => [],
+    querySelectorAll: (selector) => (selector === '.sidebar-tab' ? tabs : []),
     addEventListener: jest.fn((type, fn) => (documentListeners[type] = fn)),
   };
   // Mutation observers, run by hand.
@@ -214,5 +214,66 @@ test("an ethereum: link while a prompt a page waits on has the sidebar opens no 
   prompt.classList.add('hidden');
   expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_OK);
   expect(openLinkSend).toHaveBeenCalledWith({ recipient: ADDRESS, chainId: 100, amount: '1' });
+  expect(state.walletState.viewMode).toBe('identity');
+});
+
+// Codex's second review of #1599, B: a dismissal (a tab picked, the sidebar
+// closed) moves the sidebar's turn on even with no screen up, so an opener
+// still reading (a permission screen, a list) shows nothing over the tab
+// or reopens no closed sidebar.
+test.each([
+  ['the sidebar is closed', ({ documentListeners }) => documentListeners['sidebar-closed']()],
+  ['a tab is picked', ({ tab }) => tab.dispatch('click')],
+])('an opener still reading when %s, with no other screen up, is overtaken', async (_label, dismiss) => {
+  const tab = createElement('button', { dataset: { tab: 'nodes' } });
+  const ctx = await loadWalletUi({ tabs: [tab] });
+  await ctx.init(identityStatus);
+  ctx.state.walletState.viewMode = 'identity';
+  const turn = ctx.state.currentSidebarTurn();
+  dismiss({ ...ctx, tab });
+  expect(ctx.state.currentSidebarTurn()).not.toBe(turn);
+});
+
+test("an ethereum: link while a site's card has claimed the sidebar and is still reading is refused as busy, and goes through once it is released", async () => {
+  const { ui, state, init } = await loadWalletUi();
+  await init(identityStatus);
+  const openLinkSend = (stubs['./wallet/send.js'].openLinkSend = jest.fn());
+  const release = state.holdPromptClaim();
+  expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_BUSY);
+  release();
+  release(); // once only
+  expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_OK);
+  expect(openLinkSend).toHaveBeenCalledTimes(1);
+});
+
+// Codex's second review of #1599, view changes.
+test("a page's request queued before the identity was ready waits while the user's own screen (a Send) is up, then opens once the home shows", async () => {
+  const { ui, state, screen, init, documentListeners, mutate } = await loadWalletUi();
+  await init({ hasVault: false });
+  expect(ui.openPublishSetupFromPage('storage')).toBe(true);
+  const openStampManager = (stubs['./wallet/stamp-manager.js'].openStampManager = jest.fn());
+  // A Send the user opened is up; then the identity becomes ready.
+  screen.classList.remove('hidden');
+  window.identity.getStatus.mockResolvedValue(identityStatus);
+  await documentListeners['identity-ready']();
+  expect(state.walletState.viewMode).toBe('identity');
+  expect(openStampManager).not.toHaveBeenCalled();
+  screen.classList.add('hidden');
+  state.walletState.identityView.classList.remove('hidden');
+  mutate();
+  expect(openStampManager).toHaveBeenCalledTimes(1);
+});
+
+test('of two identity status reads, the older one answering last changes nothing: a locked answer from before an unlock leaves the identity view', async () => {
+  const { ui, state } = await loadWalletUi();
+  let older;
+  window.identity.getStatus
+    .mockImplementationOnce(() => new Promise((resolve) => (older = resolve)))
+    .mockResolvedValueOnce(identityStatus);
+  const first = ui.updateIdentityState();
+  await ui.updateIdentityState();
+  expect(state.walletState.viewMode).toBe('identity');
+  older(lockedLegacyStatus);
+  await first;
   expect(state.walletState.viewMode).toBe('identity');
 });

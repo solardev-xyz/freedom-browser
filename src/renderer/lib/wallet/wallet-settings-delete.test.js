@@ -50,7 +50,14 @@ async function loadSettings(wallet, { deleteWallet = jest.fn(async () => ({ succ
   };
   const selectWallet = jest.fn(async () => {});
   const takeSidebar = jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; });
-  jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), onAccountChange: jest.fn(), takeSidebar }));
+  walletState.fullAddresses = { wallet: wallet.address };
+  jest.doMock('./wallet-state.js', () => ({
+    walletState,
+    registerScreenHider: jest.fn(),
+    onAccountChange: jest.fn(),
+    takeSidebar,
+    activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}`,
+  }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: jest.fn(() => false) }));
   jest.doMock('./wallet-selector.js', () => ({ selectWallet, loadDerivedWallets: jest.fn(async () => {}) }));
   const mod = await import('./wallet-settings.js');
@@ -63,7 +70,7 @@ async function loadSettings(wallet, { deleteWallet = jest.fn(async () => ({ succ
     elements['wallet-settings-delete'].dispatch('click');
     await flushMicrotasks();
   };
-  return { mod, press, deleteWallet, walletState, selectWallet };
+  return { mod, press, deleteWallet, walletState, selectWallet, elements };
 }
 
 test('an ordinary account is asked in the panel, not here, then deleted', async () => {
@@ -92,4 +99,27 @@ test("main's refusal of a Safe's removal is said as main gave it", async () => {
   await press();
   expect(global.alert).toHaveBeenCalledWith(error);
   expect(walletState.derivedWallets.map((w) => w.index)).toEqual([0, 1000]);
+});
+
+// Codex's second review of #1599: a deletion answered after another account
+// was selected leaves that account, and the tab, as the user left them.
+test.each([
+  ['still the account deleted', false, 1],
+  ['another account selected meanwhile', true, 0],
+])('a deletion answered with %s', async (_label, movedOn, selections) => {
+  let answer;
+  const deleteWallet = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+  const { press, walletState, selectWallet } = await loadSettings({ index: 1, name: 'Spare', address: '0x02', type: 'mnemonic' }, { deleteWallet });
+  walletState.derivedWallets.push({ index: 2, name: 'Other', address: '0x04', type: 'mnemonic' });
+  await press();
+  if (movedOn) {
+    walletState.activeWalletIndex = 2;
+    walletState.fullAddresses.wallet = '0x04';
+  }
+  answer({ success: true });
+  await flushMicrotasks();
+  expect(selectWallet).toHaveBeenCalledTimes(selections);
+  // Deleted from the list either way.
+  expect(walletState.derivedWallets.map((w) => w.index)).toEqual([0, 2]);
+  expect(walletState.activeWalletIndex).toBe(movedOn ? 2 : 1);
 });

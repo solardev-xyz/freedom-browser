@@ -5,7 +5,7 @@
  * for a phone account its phone hasn't shown it holds (#1078).
  */
 
-import { walletState, registerScreenHider, takeSidebar, onAccountChange } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, onAccountChange, activeAccountKey } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { selectWallet, loadDerivedWallets } from './wallet-selector.js';
 
@@ -116,8 +116,14 @@ function setupWalletSettingsScreen() {
   }
 }
 
+// Which visit of the screen this is: one more each time it opens or closes.
+// A phone check's answer is written only on the visit it was pressed in
+// (#1599).
+let settingsVisit = 0;
+
 function openWalletSettings() {
   if (refuseSubscreenWhileInFlight('Wallet settings screen')) return;
+  settingsVisit += 1;
 
   const activeWallet = walletState.derivedWallets.find(w => w.index === walletState.activeWalletIndex);
   if (!activeWallet) {
@@ -151,6 +157,7 @@ function openWalletSettings() {
 }
 
 export function closeWalletSettings() {
+  settingsVisit += 1;
   resetExportPkView();
 
   walletSettingsScreen?.classList.add('hidden');
@@ -170,6 +177,9 @@ async function handleWalletSettingsDelete() {
   if (!activeWallet || activeWallet.index === 0) {
     return;
   }
+  // The account this press is for: another one selected meanwhile is the
+  // user's, and the deletion's answer changes neither it nor the tab (#1599).
+  const account = activeAccountKey();
 
   // Main refuses to delete an account whose Safe work is waiting (a
   // half-signed transaction, a signature request): it is finished or
@@ -196,6 +206,7 @@ async function handleWalletSettingsDelete() {
     }
 
     walletState.derivedWallets = walletState.derivedWallets.filter(w => w.index !== activeWallet.index);
+    if (account !== activeAccountKey()) return;
 
     await selectWallet(0);
 
@@ -248,6 +259,7 @@ async function handlePhoneCheck() {
     phoneCheckBtn.textContent = 'Checking…';
   }
   phoneCheckError?.classList.add('hidden');
+  const visit = settingsVisit;
 
   try {
     const result = await window.remoteSigner.checkAccount(activeWallet.index);
@@ -257,6 +269,7 @@ async function handlePhoneCheck() {
     activeWallet.addressCheck = result.wallet.addressCheck;
     // The wallet list's badge and the Safe screen's owners read the state.
     await loadDerivedWallets();
+    if (visit !== settingsVisit) return;
     if (result.wallet.addressCheck === 'matched') {
       phoneCheckSection?.classList.remove('hidden');
       if (phoneCheckText) phoneCheckText.textContent = 'Checked: your phone holds this account.';
@@ -266,6 +279,7 @@ async function handlePhoneCheck() {
     }
   } catch (err) {
     console.error('[WalletUI] Phone check failed:', err);
+    if (visit !== settingsVisit) return;
     if (phoneCheckBtn) {
       phoneCheckBtn.disabled = false;
       phoneCheckBtn.textContent = 'Check on Phone';

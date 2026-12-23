@@ -81,16 +81,31 @@ export function onAccountChange(fn) {
  * screen showing the account before closes (#1599).
  */
 export function noteAccountChange() {
+  sidebarTurn += 1;
   endSendSession({ account: true });
   accountListeners.forEach((fn) => fn());
 }
 
-// One more each time a screen takes the sidebar (takeSidebar): an opener
-// that waits before it shows (a list it reads first) shows nothing once the
-// sidebar was taken since, even by a screen that has closed again.
+// The sidebar's turn: one more each time a screen takes the sidebar
+// (takeSidebar), an opener starts (startNavigation), the user leaves the
+// screens for a tab or closes the sidebar (the coordinator's
+// closeAllSubscreens), or the account changes. An opener that waits before
+// it shows (a list it reads first) shows nothing once the turn has moved
+// on: a newer request, a dismissal or a screen taken since, even one closed
+// again (#1599).
 let sidebarTurn = 0;
 
 export function currentSidebarTurn() {
+  return sidebarTurn;
+}
+
+/**
+ * Start a navigation in the sidebar (an opener that reads before it shows,
+ * a dismissal): any older one still waiting is overtaken. Returns this one's
+ * turn, to compare with currentSidebarTurn() after each wait.
+ */
+export function startNavigation() {
+  sidebarTurn += 1;
   return sidebarTurn;
 }
 
@@ -113,6 +128,26 @@ export function takeSidebar() {
   endSendSession({ takeover: true });
   walletState.identityView?.classList.add('hidden');
   return true;
+}
+
+// Prompts a page waits on that have claimed the sidebar and are still
+// reading before they show (an x402 card's unlock state): counted as up,
+// so a link doesn't open Send under one about to appear (#1599).
+let promptClaims = 0;
+
+/** Hold a prompt's claim until the returned release is called (once). */
+export function holdPromptClaim() {
+  promptClaims += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    promptClaims -= 1;
+  };
+}
+
+export function promptClaimPending() {
+  return promptClaims > 0;
 }
 
 /** An account, as one value to compare: its index and address. */

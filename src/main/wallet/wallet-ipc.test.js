@@ -303,6 +303,30 @@ describe('signing handlers require a main-side confirmation', () => {
       expect(software).not.toHaveProperty('cancellable');
     });
 
+    // #1599: the chrome says which account it reviewed the send on; main
+    // asks for nothing when its own active account is another.
+    test("a wallet send reviewed on another account than main's active one is refused before anything is asked", async () => {
+      getActiveWalletIndex.mockReturnValue(11); // another window switched main to the Ledger
+      mockWalletApprovals.confirm.mockClear();
+      const moved = await handlers['wallet:confirm-signing']({}, 'wallet-send', null, TX, {
+        expectAccount: { index: 0, address: '0x' + '00'.repeat(20) },
+      });
+      expect(moved).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
+      expect(mockWalletApprovals.confirm).not.toHaveBeenCalled();
+      // The same index under another address (a record replaced): refused too.
+      const replaced = await handlers['wallet:confirm-signing']({}, 'wallet-send', null, TX, {
+        expectAccount: { index: 11, address: '0x' + '22'.repeat(20) },
+      });
+      expect(replaced).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
+      expect(mockWalletApprovals.confirm).not.toHaveBeenCalled();
+      // Main's own account named: asked as before.
+      const same = await handlers['wallet:confirm-signing']({}, 'wallet-send', null, TX, {
+        expectAccount: { index: 11, address: '0x' + '11'.repeat(20) },
+      });
+      expect(same).toMatchObject({ success: true });
+      expect(mockWalletApprovals.confirm).toHaveBeenCalledTimes(1);
+    });
+
     test('main binds the active account, whatever index the renderer names', async () => {
       getActiveWalletIndex.mockReturnValue(4);
       const confirmation = await mint('wallet-send', 9, TX);

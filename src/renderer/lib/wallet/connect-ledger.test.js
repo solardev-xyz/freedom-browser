@@ -520,6 +520,27 @@ describe('connect ledger, through main and the core', () => {
       expect(ctx.schemeSelect.disabled).toBe(false);
     });
 
+    // Codex's second review of #1599: an add's screen writes belong to its
+    // visit; reopened while it waits, the new visit is the user's.
+    test('reopened while an add waits: the add finishing shows no success on the new visit', async () => {
+      await open();
+      await toAccountsStep();
+      ctx.world.device.script = (apdu) => (apdu[2] === 0x01 ? { hold: true } : undefined);
+      ctx.choose(ctx.listed()[0]);
+      ctx.submitBtn.dispatch('click');
+      await until(() => ctx.world.devices.held.length === 1, 'the add on the device');
+      await flushMicrotasks();
+      await ctx.mod.closeConnectLedger();
+      void ctx.mod.openConnectLedger();
+      await flushMicrotasks();
+      ctx.world.devices.release(addressAnswer('device-a', live(0)).toString('hex'));
+      await driver.settled(ctx);
+      await flushMicrotasks();
+      expect(ctx.addAccount).toHaveBeenCalledTimes(1);
+      expect(ctx.successView.classList.contains('hidden')).toBe(true);
+      expect(ctx.resultAddress.textContent).not.toBe(deviceAccount('device-a', live(0)).address);
+    });
+
     test('a failed add hands the controls back', async () => {
       await open();
       await toAccountsStep();

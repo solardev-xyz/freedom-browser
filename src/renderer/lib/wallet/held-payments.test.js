@@ -226,6 +226,29 @@ describe('payments waiting: Send again', () => {
     expect(markup(elements)).toContain('Sent, waiting for confirmation');
   });
 
+  // Codex's second review of #1599: an action's answer belongs to the visit
+  // it was pressed in; a reopened list starts clear.
+  test('a resend answering after the list was closed and reopened says nothing on the new visit, and leaves its rows free', async () => {
+    const payment = held();
+    const { mod, elements } = await load([payment]);
+    await mod.openHeldPayments();
+    let answer;
+    window.wallet.intentResend.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const resending = mod.handleAction('resend', payment);
+    await flush();
+    mod.closeHeldPayments();
+    await mod.openHeldPayments();
+    expect(markup(elements)).not.toContain('Sending again');
+    answer({ success: false, error: 'An answer for the visit before' });
+    await resending;
+    await flush();
+    expect(markup(elements)).not.toContain('An answer for the visit before');
+    // The new visit's press is taken.
+    window.wallet.intentResend.mockResolvedValue({ success: true, outcome: 'sent', hash: payment.hash });
+    await mod.handleAction('resend', payment);
+    expect(window.wallet.intentResend).toHaveBeenCalledTimes(2);
+  });
+
   test("a dApp's payment asks once more, naming the site and when, before it is sent again", async () => {
     const payment = held({
       kind: 'dapp-send',

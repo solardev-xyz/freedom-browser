@@ -350,15 +350,19 @@ async function handleCreateWalletSubmit() {
       throw new Error(result.error);
     }
 
-    if (createWalletResultName) {
-      createWalletResultName.textContent = result.wallet.name;
-    }
-    if (createWalletResultAddress) {
-      createWalletResultAddress.textContent = result.wallet.address;
-    }
-    if (createWalletResultPath) {
-      createWalletResultPath.textContent = result.wallet.path || '';
-      createWalletResultPath.classList.toggle('hidden', !result.wallet.path);
+    // Its screen writes only on its own visit: a reopened screen is a new
+    // one's (#1599). The account is kept, and selected only while wanted.
+    if (visit === openVisit) {
+      if (createWalletResultName) {
+        createWalletResultName.textContent = result.wallet.name;
+      }
+      if (createWalletResultAddress) {
+        createWalletResultAddress.textContent = result.wallet.address;
+      }
+      if (createWalletResultPath) {
+        createWalletResultPath.textContent = result.wallet.path || '';
+        createWalletResultPath.classList.toggle('hidden', !result.wallet.path);
+      }
     }
 
     // The new account is kept, and becomes the active one while still
@@ -368,11 +372,12 @@ async function handleCreateWalletSubmit() {
       stillWanted: () => visit === openVisit && Boolean(createWalletScreen) && !createWalletScreen.classList.contains('hidden'),
     });
 
-    showCreateWalletStep('success');
+    if (visit === openVisit) showCreateWalletStep('success');
   } catch (err) {
     console.error('[WalletUI] Failed to create wallet:', err);
-    showCreateWalletNameError(err.message || 'Failed to create wallet');
     creatingWallet = false;
+    if (visit !== openVisit) return;
+    showCreateWalletNameError(err.message || 'Failed to create wallet');
     syncCreateWalletSubmit();
     if (createWalletSubmitBtn) createWalletSubmitBtn.textContent = 'Create Wallet';
   }

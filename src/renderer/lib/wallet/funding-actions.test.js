@@ -22,10 +22,11 @@ async function loadFundingActions(walletState, { balancesKnown = true, openResul
   jest.doMock('./wallet-state.js', () => ({ walletState }));
   jest.doMock('./send.js', () => ({ openSend }));
   jest.doMock('./receive.js', () => ({ openReceive }));
-  jest.doMock('./balance-display.js', () => ({ balancesKnown: () => balancesKnown }));
+  const refreshBalances = jest.fn();
+  jest.doMock('./balance-display.js', () => ({ balancesKnown: () => balancesKnown, refreshBalances }));
 
   const mod = await import('./funding-actions.js');
-  return { mod, openSend, openReceive };
+  return { mod, openSend, openReceive, refreshBalances };
 }
 
 describe('funding-actions', () => {
@@ -59,10 +60,12 @@ describe('funding-actions', () => {
   // #1599: no balances read yet is not no xDAI; a Send that didn't open says why.
   test("while the wallet's balances are still loading, nothing opens: not Receive for a funded wallet", async () => {
     const walletState = createWalletState({ currentBalances: {} });
-    const { mod, openReceive, openSend } = await loadFundingActions(walletState, { balancesKnown: false });
+    const { mod, openReceive, openSend, refreshBalances } = await loadFundingActions(walletState, { balancesKnown: false });
     await expect(mod.topUpXdai(own())).resolves.toEqual({ error: "Your wallet's balances are still loading. Try again in a moment." });
     expect(openReceive).not.toHaveBeenCalled();
     expect(openSend).not.toHaveBeenCalled();
+    // A read starts, so trying again finds them (Codex's second review).
+    expect(refreshBalances).toHaveBeenCalledTimes(1);
   });
 
   test.each([

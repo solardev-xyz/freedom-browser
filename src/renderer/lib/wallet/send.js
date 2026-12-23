@@ -4,7 +4,7 @@
  * Full send flow: input, chain/asset selectors, review, confirm.
  */
 
-import { walletState, registerScreenHider, registerSendSessionEnder, takeSidebar, activeAccountKey } from './wallet-state.js';
+import { walletState, registerScreenHider, registerSendSessionEnder, takeSidebar, activeAccountKey, startNavigation, currentSidebarTurn } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -124,9 +124,16 @@ let sendReview = null;
 // carried on to another (#1599).
 let sendAccount = null;
 let sendAccountChanged = false;
+// The same account as main is told it (`expectAccount`): its index and address.
+let sendAccountRef = null;
 // The Confirm under way (handleSendConfirm), Safe or not: it finishes what
 // it started, and checks the account before asking for a new approval.
 let sendConfirmLive = null;
+// The result on screen (a failure, a receipt), with its own lifetime: a
+// change of account leaves it up, and a resend of its held payment still
+// shows that payment's outcome on it. Closing or reopening the screen, or
+// going back to the form, retires it (#1599).
+let sendResult = null;
 
 /** Whether the account changed since this screen opened. */
 function sendAccountMoved() {
@@ -159,6 +166,9 @@ function endSendSession({ account = false, takeover = false } = {}) {
   abandonSendPrep();
   abandonSendMax();
   sendReview = null;
+  // A Confirm still on its way belongs to this session: it no longer holds
+  // back a later screen's account change (the Confirm checks its own epoch).
+  sendConfirmLive = null;
   if (sendBackBtn) sendBackBtn.disabled = false;
   if (takeover) {
     retireSendScreen();
@@ -246,11 +256,16 @@ let sendCloseCallback = null;
 // recipient is still the identity's Bee wallet, read right before it signs.
 // Not a veto on anything else: that key is the user's own.
 let sendOwnKey = null;
-// The opener's options, and whether the user has changed the form since it
+// The opener's options, and which fields the user has changed since it
 // opened: a form opened while the account's balances were still loading
-// picks its chain, asset and amount again when they arrive, if untouched.
+// picks its chain, asset and amount again when they arrive, each only where
+// untouched (#1599): a typed recipient keeps the asset coming.
 let sendOpenOptions = null;
-let sendFormTouched = false;
+const UNTOUCHED = Object.freeze({ recipient: false, amount: false, asset: false });
+let sendTouched = UNTOUCHED;
+function touchSendField(field) {
+  if (!sendTouched[field]) sendTouched = { ...sendTouched, [field]: true };
+}
 // Whether this screen opened for a Safe: its close lets the pending row
 // re-read, whichever account is active by then.
 let sendSafeScreen = false;
@@ -385,7 +400,7 @@ function setupSendScreen() {
 
   if (sendRecipientInput) {
     sendRecipientInput.addEventListener('input', () => {
-      sendFormTouched = true;
+      touchSendField('recipient');
       clearSendError('recipient');
       // Edits invalidate any previously-resolved ENS address, and any
       // preparation (a name lookup, gas) still on its way.
@@ -396,7 +411,7 @@ function setupSendScreen() {
 
   if (sendAmountInput) {
     sendAmountInput.addEventListener('input', () => {
-      sendFormTouched = true;
+      touchSendField('amount');
       clearSendError('amount');
       // A typed (or deleted) amount replaces the one a preparation on its
       // way has taken, and a MAX still being worked out: Review shows only
@@ -408,7 +423,8 @@ function setupSendScreen() {
 
   if (sendMaxBtn) {
     sendMaxBtn.addEventListener('click', () => {
-      sendFormTouched = true;
+      // MAX writes an amount only with an asset to take it from.
+      if (sendTxState.selectedToken) touchSendField('amount');
       handleSendMax();
     });
   }
@@ -525,7 +541,11 @@ export async function openSend(options = {}) {
   const opening = ++sendOpening;
   const epoch = sendEpoch;
   const account = activeAccountKey();
-  const superseded = () => opening !== sendOpening || epoch !== sendEpoch || account !== activeAccountKey();
+  // Its sidebar turn too: a newer request (a list, a page's card claiming
+  // the sidebar), a dismissal or a screen taken meanwhile supersedes it.
+  const turn = startNavigation();
+  const superseded = () =>
+    opening !== sendOpening || epoch !== sendEpoch || account !== activeAccountKey() || turn !== currentSidebarTurn();
 
   // One pending SafeTx per Safe: while one is waiting for signatures,
   // Send routes to its board instead of starting a second one.
@@ -587,10 +607,15 @@ export async function openSend(options = {}) {
   if (!takeSidebar()) return { opened: false, reason: 'Another signature is waiting for confirmation.' };
   resetSendState();
   sendAccount = account;
+  sendAccountRef = { index: walletState.activeWalletIndex, address: walletState.fullAddresses.wallet };
   sendSafeScreen = Boolean(safe);
   sendOpenOptions = options;
-  sendFormTouched = false;
+  sendTouched = UNTOUCHED;
   applySendOpenOptions(options);
+  // The account's balances not read yet: read now, wherever the sidebar is
+  // (the Wallet tab's own reads wait for it to show), so the form doesn't
+  // say "Loading…" for the whole visit (#1599).
+  if (!balancesKnown()) void refreshBalances();
   sendCloseCallback = typeof options.onClose === 'function' ? options.onClose : null;
   sendOwnKey =
     options.ownKey === true && typeof options.recipient === 'string' && Number.isInteger(options.chainId)
@@ -682,8 +707,10 @@ async function checkOwnKey(own) {
 function resetSendState() {
   sendFailedIntent = null;
   sendPaymentClosed = false;
+  sendResult = null;
   endSendSession();
   sendAccount = null;
+  sendAccountRef = null;
   sendAccountChanged = false;
   sendSafeScreen = false;
   sendOpenOptions = null;
@@ -728,8 +755,9 @@ function resetSendState() {
 
 function showSendInputView() {
   // Back on the form (Edit, Try Again, a new screen): the review is over,
-  // and nothing still on its way for it writes.
+  // and nothing still on its way for it writes. No result is up either.
   sendReview = null;
+  sendResult = null;
   sendInputView?.classList.remove('hidden');
   sendReviewView?.classList.add('hidden');
   sendPendingView?.classList.add('hidden');
@@ -841,6 +869,7 @@ function accountChangedError() {
  *   as sent and done.
  */
 function showSendSuccessView(explorerUrl, outcome, phoneCheck) {
+  sendResult = {};
   sendInputView?.classList.add('hidden');
   sendReviewView?.classList.add('hidden');
   sendPendingView?.classList.add('hidden');
@@ -867,6 +896,24 @@ function showSendSuccessView(explorerUrl, outcome, phoneCheck) {
 }
 
 /**
+ * A Safe transaction proposed and saved whose signing board didn't open:
+ * no failure of the proposal. Done closes; the transaction waits under
+ * Unfinished transactions (#1599).
+ */
+function showSafeSavedView(error) {
+  showSendSuccessView(null);
+  const title = sendSuccessView?.querySelector('.send-success-title');
+  if (title) title.textContent = 'Transaction saved';
+  const text = sendSuccessView?.querySelector('.send-success-text');
+  if (text) {
+    text.textContent = `${SAFE_SAVED_TEXT}${error ? ` (${error})` : ''}`;
+  }
+}
+
+const SAFE_SAVED_TEXT =
+  "Its signatures weren't asked for yet. Open it from Unfinished transactions on the wallet home to collect them.";
+
+/**
  * @param {string} message - the error's text
  * @param {{ outcome?: string, reasonClass?: string, intentId?: string,
  *   intent?: object|null, closed?: boolean, code?: string }} [failure] what
@@ -877,6 +924,7 @@ function showSendSuccessView(explorerUrl, outcome, phoneCheck) {
  *   with no payment at all goes back to the form.
  */
 function showSendErrorView(message, failure = {}) {
+  sendResult = {};
   sendInputView?.classList.add('hidden');
   sendReviewView?.classList.add('hidden');
   sendPendingView?.classList.add('hidden');
@@ -944,7 +992,9 @@ async function handleSendRetry() {
     showSendInputView();
     return;
   }
-  const epoch = sendEpoch;
+  // This result: still the one up when the resend answers (an account
+  // change leaves it up), or the answer is main's record, not this screen's.
+  const shown = sendResult;
   if (sendRetryBtn) {
     sendRetryBtn.disabled = true;
     sendRetryBtn.textContent = ACTIONS.sendingAgain;
@@ -954,12 +1004,12 @@ async function handleSendRetry() {
     resent = await resendHeldPayment(intent);
   } catch (err) {
     console.error('[WalletUI] Sending the payment again failed:', err);
-    if (epoch === sendEpoch) showSendErrorView(err.message, { intent });
+    if (shown === sendResult) showSendErrorView(err.message, { intent });
     return;
   }
   // The screen was closed or opened for another payment meanwhile: the
   // result is in main's record, and not this screen's to show.
-  if (epoch !== sendEpoch) return;
+  if (shown !== sendResult) return;
   const { result } = resent;
   if (!result.success) {
     showSendErrorView(result.error, {
@@ -1042,10 +1092,19 @@ function populateSendChainSelector() {
  * An `ethereum:` link's send. Its amount is in the chain's own coin, so it
  * names that coin by key and goes on no other asset (a token chosen first,
  * say); on a chain whose coin isn't on this account, none is filled in
- * (#1571). A Safe keeps its own chain, and the coin is the one there.
+ * (#1571). A Safe keeps its own chain: a link for that chain fills its
+ * coin's amount there, and a link for another one (the default, chain 1,
+ * included) fills none and says why, since its amount is another network's
+ * coin and its recipient may be another contract there (#1599).
  */
 export function openLinkSend({ recipient, chainId, amount } = {}) {
-  const chain = Number.isInteger(chainId) && !activeSafeWallet() ? chainId : null;
+  if (activeSafeWallet()) {
+    if (Number.isInteger(chainId) && chainId !== GNOSIS_CHAIN_ID) {
+      return openSendFromWallet({ recipient, ...(amount ? { linkChainMismatch: chainId } : {}) });
+    }
+    return openSendFromWallet({ recipient, amount, ...(amount ? { tokenKey: `${GNOSIS_CHAIN_ID}:native` } : {}) });
+  }
+  const chain = Number.isInteger(chainId) ? chainId : null;
   return openSendFromWallet({ recipient, chainId, amount, ...(chain !== null ? { tokenKey: `${chain}:native` } : amount ? { nativeAmount: true } : {}) });
 }
 
@@ -1074,6 +1133,12 @@ function applySendOpenOptions(options = {}) {
     sendTxState.recipient = options.recipient;
   }
 
+  // A link for another chain than the Safe's own: its amount stays out.
+  if (Number.isInteger(options.linkChainMismatch)) {
+    const asked = walletState.registeredChains[options.linkChainMismatch]?.name || `chain ${options.linkChainMismatch}`;
+    showSendError('amount', `This link asks for a payment on ${asked}. This Safe pays on Gnosis Chain only, so no amount was filled in.`);
+  }
+
   // An amount is in the asset it was named in. With that asset not on this
   // account (none of it here, #1571), none is filled in, and the screen says
   // why, rather than the figure going to another asset. While the account's
@@ -1097,12 +1162,20 @@ function applySendOpenOptions(options = {}) {
  */
 function refreshUntouchedForm() {
   updateSendBalanceHint();
-  if (!sendOpenOptions || sendFormTouched || sendPrep) return;
+  // An asset or chain the user picked is theirs, and an opener's amount is
+  // in the opener's asset: nothing more comes from the options then.
+  if (!sendOpenOptions || sendTouched.asset || sendPrep) return;
   if (!sendScreen || sendScreen.classList.contains('hidden') || sendInputView?.classList.contains('hidden')) return;
-  if (!sendTxState.selectedToken || (sendOpenOptions.amount && !sendAmountInput?.value)) {
-    clearSendError('amount');
-    applySendOpenOptions(sendOpenOptions);
-  }
+  const needsAsset = !sendTxState.selectedToken;
+  const needsAmount = Boolean(sendOpenOptions.amount) && !sendTouched.amount && !sendAmountInput?.value;
+  if (!needsAsset && !needsAmount) return;
+  if (!sendTouched.amount) clearSendError('amount');
+  const { recipient, amount, ...rest } = sendOpenOptions;
+  applySendOpenOptions({
+    ...rest,
+    ...(sendTouched.recipient ? {} : { recipient }),
+    ...(sendTouched.amount ? {} : { amount }),
+  });
 }
 
 function resolvePreferredSendToken(options = {}) {
@@ -1169,11 +1242,11 @@ function renderSendChainList() {
 // The user's pick in the chain list. The chain already selected changes
 // nothing: a preparation or MAX on its way for it goes on.
 function pickSendChain(chainId) {
-  sendFormTouched = true;
   if (chainId === sendTxState.chainId) {
     closeSendChainDropdown();
     return;
   }
+  touchSendField('asset');
   selectSendChain(chainId);
 }
 
@@ -1287,11 +1360,11 @@ function renderSendAssetList() {
 // The user's pick in the asset list. The asset already selected changes
 // nothing: a preparation or MAX on its way for it goes on.
 function pickSendAsset(token) {
-  sendFormTouched = true;
   if (token.key === sendTxState.selectedToken?.key) {
     closeSendAssetDropdown();
     return;
   }
+  touchSendField('asset');
   selectSendAsset(token);
 }
 
@@ -2188,6 +2261,7 @@ async function handleSendConfirm() {
   const epoch = sendEpoch;
   const superseded = () => epoch !== sendEpoch;
   const form = Object.freeze({
+    account: sendAccountRef,
     token: sendTxState.selectedToken,
     amount: sendTxState.amount,
     recipient: sendTxState.recipient,
@@ -2281,8 +2355,17 @@ async function handleSendConfirm() {
       if (!created.success) {
         throw new Error(created.error || 'Failed to create the transaction');
       }
-      closeSend({ handedOff: true });
-      await openSafeSigningBoard(safe.index);
+      // The board takes over once main says it opened. One that didn't
+      // leaves the proposal saved all the same: the screen says so, and
+      // where to pick it up (#1599).
+      const board = await openSafeSigningBoard(safe.index);
+      if (superseded()) return;
+      if (board?.opened) {
+        closeSend({ handedOff: true });
+        return;
+      }
+      showSafeSavedView(board?.error);
+      window.dispatchEvent(new CustomEvent('wallet:send-closed'));
       return;
     }
 
@@ -2290,8 +2373,13 @@ async function handleSendConfirm() {
     // made while another one was active (#1599). An approval already asked
     // for runs its course, and its payment's outcome is shown.
     if (sendAccountMoved()) throw accountChangedError();
-    // The user pressed Confirm on the review of exactly these fields.
-    const { confirmation, cancellable } = await confirmSigning('wallet-send', null, txParams);
+    // The user pressed Confirm on the review of exactly these fields, on
+    // this account: main asks for nothing if its own active account is
+    // another by now (another window switched it), answering
+    // ACCOUNT_CHANGED (#1599).
+    const { confirmation, cancellable } = await confirmSigning('wallet-send', null, txParams, {
+      expectAccount: form.account,
+    });
     // A payment to the user's own node key: still that key, read last.
     await checkOwnKey(own);
     // Approved: a Ledger's device step comes next, on this screen, with its
@@ -2331,6 +2419,14 @@ async function handleSendConfirm() {
   } catch (err) {
     // Another screen has it now: its views are not this flow's.
     if (superseded()) return;
+    // Main's account was another than this review's: nothing was asked.
+    // The draft is over, and this window reads main's account again.
+    if (err?.code === ACCOUNT_CHANGED) {
+      sendAccountChanged = true;
+      showSendErrorView(ACCOUNT_CHANGED_TEXT, { code: ACCOUNT_CHANGED, closed: true });
+      window.dispatchEvent(new CustomEvent('wallet:records-changed'));
+      return;
+    }
     // The fee is above the threshold at the press: nothing was signed, and
     // the review shows main's verdict for the next press.
     if (sendFeeCheck?.askAgain(err)) {

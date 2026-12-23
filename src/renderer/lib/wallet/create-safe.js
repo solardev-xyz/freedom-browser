@@ -330,19 +330,23 @@ async function handleCreate() {
     }
 
     accountAdded = true;
-    if (resultName) resultName.textContent = result.wallet.name;
-    if (resultAddress) resultAddress.textContent = result.wallet.address;
+    // Its screen writes only on its own visit: a reopened screen is a new
+    // one's (#1599). The account is kept, and selected only while wanted.
+    if (visit === openVisit) {
+      if (resultName) resultName.textContent = result.wallet.name;
+      if (resultAddress) resultAddress.textContent = result.wallet.address;
+    }
 
     await activateAddedWallet(result.wallet, {
       since,
       stillWanted: () => visit === openVisit && Boolean(screen) && !screen.classList.contains('hidden'),
     });
-    showStep('success');
+    if (visit === openVisit) showStep('success');
   } catch (err) {
     console.error('[CreateSafe] Failed to create account:', err);
-    showInlineError(errorEl, err.message || 'Failed to create the account');
+    if (visit === openVisit) showInlineError(errorEl, err.message || 'Failed to create the account');
   } finally {
-    if (submitBtn) {
+    if (submitBtn && visit === openVisit) {
       submitBtn.textContent = 'Create Account';
       updateSubmitState();
     }

@@ -245,6 +245,26 @@ describe('the wallet board: opened, then ended', () => {
     await expect(handlers['wallet:safe-board-end']({ sender: WINDOW }, open.boardId)).resolves.toMatchObject({ success: false });
   });
 
+  test('the end, once collected, leaves no listener on the window', async () => {
+    const sender = { id: 41, windowId: 3, once: jest.fn(), removeListener: jest.fn() };
+    let opened;
+    let finish;
+    mockBoards = {
+      openWalletBoard: jest.fn((_w, _s, { onOpened }) => {
+        opened = onOpened;
+        return new Promise((resolve) => (finish = resolve));
+      }),
+    };
+    const answer = handlers['wallet:safe-board']({ sender }, 7);
+    opened();
+    const { boardId } = await answer;
+    const forget = sender.once.mock.calls.find(([event]) => event === 'destroyed')?.[1];
+    expect(typeof forget).toBe('function');
+    finish({ outcome: 'parked' });
+    await expect(handlers['wallet:safe-board-end']({ sender }, boardId)).resolves.toEqual({ success: true, outcome: { outcome: 'parked' } });
+    expect(sender.removeListener).toHaveBeenCalledWith('destroyed', forget);
+  });
+
   test("another window doesn't get a board's end", async () => {
     let opened;
     mockBoards = {

@@ -445,6 +445,20 @@ function handle(channel, listener) {
 /**
  * Register wallet IPC handlers
  */
+// A wallet send's confirmation asked while main's active account is no
+// longer the one the chrome reviewed it on (#1599): nothing asked or minted.
+const ACCOUNT_CHANGED = 'ACCOUNT_CHANGED';
+const ACCOUNT_CHANGED_ERROR =
+  'The active account changed after this payment was reviewed, so nothing was asked or sent. Open Send again to pay from the account selected now.';
+
+/** Whether account `index` is the one `expected` names: its index, and its address when named. */
+function isExpectedAccount(index, expected) {
+  if (!Number.isInteger(expected?.index) || expected.index !== index) return false;
+  if (typeof expected.address !== 'string' || !expected.address) return true;
+  const address = getWalletRecord(index)?.address;
+  return typeof address === 'string' && address.toLowerCase() === expected.address.toLowerCase();
+}
+
 function registerWalletIpc() {
   // Get all balances for an address (always fetches fresh)
   handle('wallet:get-balances', async (_event, address) => {
@@ -622,7 +636,7 @@ function registerWalletIpc() {
   // fee check (design 0005, A): judged against evidence at most 60 s old, a
   // send above the threshold gets no token unless the user confirmed it
   // again, which the approvals document asks (wallet-approvals.js).
-  handle('wallet:confirm-signing', async (event, kind, accountIndex, payload) => {
+  handle('wallet:confirm-signing', async (event, kind, accountIndex, payload, options = {}) => {
     try {
       // A page's signature or send is confirmed by the identity core, on the
       // decision of its own prompt (`eip1193.request`, design 0012), never
@@ -663,6 +677,14 @@ function registerWalletIpc() {
           : kind === CONFIRM_KINDS.INTENT_REPLACE
             ? await intentAccount(payload?.intentId)
             : accountIndex;
+      // A wallet send reviewed on one account (the chrome's expectation,
+      // never its choice: main's active account decides): asked for only
+      // while that is still main's account. Another window can switch it
+      // without this one hearing yet, and nothing is asked for another
+      // payer (#1599).
+      if (kind === CONFIRM_KINDS.WALLET_SEND && options?.expectAccount && !isExpectedAccount(index, options.expectAccount)) {
+        return { success: false, error: ACCOUNT_CHANGED_ERROR, code: ACCOUNT_CHANGED };
+      }
       // A phone account's send: the phone picks its fee, so the core's fee
       // check at minting skips it, as main's does.
       const phone = kind === CONFIRM_KINDS.WALLET_SEND && phoneSigner(index);
@@ -916,9 +938,11 @@ function registerWalletIpc() {
         return { ...answer, opened: answer.success === true && BOARD_RAN.has(answer.outcome?.outcome) };
       }
       const boardId = require('crypto').randomUUID();
-      boardEnds.set(boardId, { sender: event?.sender?.id ?? null, end });
       // A window gone before it asked how its board ended: nothing to keep.
-      event?.sender?.once?.('destroyed', () => boardEnds.delete(boardId));
+      const forget = () => boardEnds.delete(boardId);
+      event?.sender?.once?.('destroyed', forget);
+      const detach = () => event?.sender?.removeListener?.('destroyed', forget);
+      boardEnds.set(boardId, { sender: event?.sender?.id ?? null, end, detach });
       return { success: true, opened: true, boardId };
     } catch (err) {
       return { success: false, opened: false, error: err.message };
@@ -933,6 +957,7 @@ function registerWalletIpc() {
       return { success: false, error: 'No board of this window by that id' };
     }
     boardEnds.delete(boardId);
+    entry.detach();
     return entry.end;
   });
 

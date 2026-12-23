@@ -109,10 +109,13 @@ async function load({ depositAmount = false, credit } = {}) {
   };
   jest.doMock('./wallet-state.js', () => {
     const walletState = { identityView: new FakeElement() };
+    // The sidebar's turn: one more each time a screen takes it.
+    let turn = 0;
     return {
       walletState,
       registerScreenHider: jest.fn(),
-      takeSidebar: jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; }),
+      currentSidebarTurn: jest.fn(() => turn),
+      takeSidebar: jest.fn(() => { turn += 1; walletState.identityView.classList.add('hidden'); return true; }),
     };
   });
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
@@ -268,6 +271,28 @@ test('an open top-up: never "used up", even on a fresh zero; it is listed, and t
   await flush();
   // The ids of the payments it listed: main lets exactly those by.
   expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', acknowledged: [openTopUp().id] });
+});
+
+// Codex's second review of #1599: the top-up's start answers after a wait;
+// a screen that took the sidebar meanwhile (a Send) keeps it.
+test.each([
+  ['answered with the screen still up: Setup opens to follow it', false, 1],
+  ['answered after another screen took the sidebar: nothing closes or opens', true, 0],
+])('a top-up %s', async (_label, takenMeanwhile, setupOpens) => {
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state({ payments: payments({ open: [openTopUp()] }) }));
+  await opening;
+  let armed;
+  window.publishSetup.arm.mockImplementation(() => new Promise((resolve) => (armed = resolve)));
+  screen.elements['chequebook-deposit-btn'].dispatch('click');
+  await flush();
+  const walletState = await import('./wallet-state.js');
+  if (takenMeanwhile) walletState.takeSidebar();
+  armed({ ok: true });
+  await flush();
+  const { openPublishSetup } = await import('./publish-setup.js');
+  expect(openPublishSetup).toHaveBeenCalledTimes(setupOpens);
 });
 
 test('the same on a full book and on a node that takes an amount: the list, and the picked amount goes with the acknowledgement', async () => {

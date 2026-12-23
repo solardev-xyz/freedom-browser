@@ -9,7 +9,7 @@
  * screen only holds main's token for it.
  */
 
-import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { loadDerivedWallets } from './wallet-selector.js';
 import { truncateAddress } from './wallet-utils.js';
@@ -311,7 +311,7 @@ async function chooseAccountListFile() {
   const request = ++importRequest;
   // The dialog is main's: a screen that took the sidebar while it was up
   // keeps it.
-  const turn = currentSidebarTurn();
+  const turn = startNavigation();
   const result = await window.wallet.openAccountList();
   if (request !== importRequest || turn !== currentSidebarTurn()) return;
   if (result?.success && result.canceled) return;

@@ -893,8 +893,10 @@ contextBridge.exposeInMainWorld('wallet', {
   //       (the core mints a Safe executor's token itself, design 0016).
   // Main asks in the window's approvals document, which confirms a fee above
   // the threshold itself (design 0005, A; design 0011, APS-4).
-  confirmSigning: (kind, accountIndex, payload) =>
-    ipcRenderer.invoke('wallet:confirm-signing', kind, accountIndex, payload),
+  // `options.expectAccount`: a wallet send's reviewed account, which main
+  // checks is still its own before asking (#1599).
+  confirmSigning: (kind, accountIndex, payload, options) =>
+    ipcRenderer.invoke('wallet:confirm-signing', kind, accountIndex, payload, options),
   // The fee check of a transaction about to be shown for confirmation.
   feeCheck: (tx) => ipcRenderer.invoke('wallet:fee-check', tx),
   sendTransaction: (params, context, authorization) =>

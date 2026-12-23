@@ -488,7 +488,9 @@ describe('send screen sidebar ownership', () => {
     // Main signs only against a confirmation minted for exactly these
     // fields (security audit O-7).
     const [txParams, , authorization] = window.wallet.sendTransaction.mock.calls[0];
-    expect(window.wallet.confirmSigning).toHaveBeenCalledWith('wallet-send', null, txParams);
+    expect(window.wallet.confirmSigning).toHaveBeenCalledWith('wallet-send', null, txParams, {
+      expectAccount: { index: 0, address: ADDRESS },
+    });
     expect(authorization).toEqual({ confirmation: 'confirm-token' });
 
     send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
@@ -697,6 +699,38 @@ describe('send screen sidebar ownership', () => {
     for (let i = 0; i < 4; i += 1) await flush();
     expect(window.wallet.safeSend).not.toHaveBeenCalled();
     expect(elements['send-error-view'].classList.contains('hidden')).toBe(true);
+  });
+
+  // Codex's second review of #1599: a failed board is no failed proposal.
+  test.each([
+    ['ended before it showed', { success: true, opened: false, outcome: { outcome: 'closed', reason: 'cancelled' } }, null],
+    ['refused by main', { success: false, opened: false, error: 'Too many prompts' }, 'Too many prompts'],
+  ])("a Safe proposal saved whose board %s: the screen says it is saved and where to pick it up, and Done closes", async (_label, answer, said) => {
+    const { mod, elements } = await safeScreen();
+    elements['send-success-view'].appendChild(createElement('h3', { classes: ['send-success-title'] }));
+    elements['send-success-view'].appendChild(createElement('p', { classes: ['send-success-text'] }));
+    window.wallet.safeBoard = jest.fn(async () => answer);
+    await confirmFromReview(mod, elements);
+    for (let i = 0; i < 8; i += 1) await flush();
+    expect(window.wallet.safeSend).toHaveBeenCalledTimes(1);
+    expect(elements['sidebar-send'].classList.contains('hidden')).toBe(false);
+    expect(elements['send-success-view'].classList.contains('hidden')).toBe(false);
+    expect(elements['send-success-view'].querySelector('.send-success-title').textContent).toBe('Transaction saved');
+    const text = elements['send-success-view'].querySelector('.send-success-text').textContent;
+    expect(text).toContain('Unfinished transactions');
+    if (said) expect(text).toContain(said);
+    expect(elements['send-explorer-link'].classList.contains('hidden')).toBe(true);
+    elements['send-done-btn'].dispatch('click');
+    expect(elements['sidebar-send'].classList.contains('hidden')).toBe(true);
+  });
+
+  test('a Safe proposal whose board opened hands the screen over', async () => {
+    const { mod, elements } = await safeScreen();
+    window.wallet.safeBoard = jest.fn(async () => ({ success: true, opened: true, boardId: 'b1' }));
+    window.wallet.safeBoardEnd = jest.fn(() => new Promise(() => {}));
+    await confirmFromReview(mod, elements);
+    for (let i = 0; i < 8; i += 1) await flush();
+    expect(elements['sidebar-send'].classList.contains('hidden')).toBe(true);
   });
 
   test('a Safe send whose screen another screen took (the hider alone) during its approval stops there', async () => {
@@ -1845,9 +1879,11 @@ describe('send review: the fee check at confirmation (design 0005, A)', () => {
     expect(window.wallet.confirmSigning).toHaveBeenCalledWith(
       'wallet-send',
       null,
-      expect.objectContaining({ gasPrice: '1', gasLimit: '21000' })
+      expect.objectContaining({ gasPrice: '1', gasLimit: '21000' }),
+      expect.any(Object)
     );
-    expect(window.wallet.confirmSigning.mock.calls[0]).toHaveLength(3);
+    // No answer to the fee check goes along: only the reviewed account (#1599).
+    expect(window.wallet.confirmSigning.mock.calls[0][3]).toEqual({ expectAccount: { index: 0, address: ADDRESS } });
   });
 
   // Review of #794, round 1: a press before main's verdict arrives signs
@@ -1921,7 +1957,8 @@ describe('send review: the fee check at confirmation (design 0005, A)', () => {
     await confirm(elements);
     expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(1);
     expect(window.wallet.confirmSigning.mock.calls[0][0]).toBe('wallet-send');
-    expect(window.wallet.confirmSigning.mock.calls[0]).toHaveLength(3);
+    // No answer to the fee check goes along: only the reviewed account (#1599).
+    expect(window.wallet.confirmSigning.mock.calls[0][3]).toEqual({ expectAccount: { index: 0, address: ADDRESS } });
     expect(elements['send-confirm-btn'].textContent).toBe('Confirm & Send');
     expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
   });
@@ -1949,7 +1986,8 @@ describe('send review: the fee check at confirmation (design 0005, A)', () => {
     // The next press goes on to main again, which asks in the panel.
     await confirm(elements);
     expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(2);
-    expect(window.wallet.confirmSigning.mock.calls[1]).toHaveLength(3);
+    // No answer to the fee check goes along: only the reviewed account (#1599).
+    expect(window.wallet.confirmSigning.mock.calls[1][3]).toEqual({ expectAccount: { index: 0, address: ADDRESS } });
     expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
   });
 });
@@ -2903,6 +2941,55 @@ describe('round 19: one account per Send, from open to result', () => {
     expect(elements['send-amount'].value).toBe('2');
   });
 
+  // Codex's second review of #1599: each field is the user's only once
+  // they changed it, and a form opened while loading starts a read.
+  const arriveBalances = async (state, balanceListeners) => {
+    const native = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const balances = await import('./balance-display.js');
+    balances.balancesKnown.mockReturnValue(true);
+    balances.getTokensWithBalance.mockReturnValue([native]);
+    state.walletState.currentBalances = { 'gnosis-native': BALANCE };
+    balanceListeners.forEach((fn) => fn());
+  };
+
+  test('a form opened while the balances load reads them now, the Wallet tab shown or not', async () => {
+    const { mod } = await loadSendScreen({ balancesKnown: false, tokens: [] });
+    const balances = await import('./balance-display.js');
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    expect(balances.refreshBalances).toHaveBeenCalled();
+  });
+
+  test('a recipient typed before the balances arrived: the recipient stays, and the asset and amount still come', async () => {
+    const { mod, state, elements, balanceListeners } = await loadSendScreen({ balancesKnown: false, tokens: [] });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    const typed = '0x' + 'cd'.repeat(20);
+    elements['send-recipient'].value = typed;
+    elements['send-recipient'].dispatch('input');
+    await arriveBalances(state, balanceListeners);
+    expect(elements['send-recipient'].value).toBe(typed);
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+    expect(elements['send-amount'].value).toBe('0.45');
+  });
+
+  test('MAX pressed with no asset yet, before the balances arrived, keeps the asset and amount coming', async () => {
+    const { mod, state, elements, balanceListeners } = await loadSendScreen({ balancesKnown: false, tokens: [] });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    elements['send-max-btn'].dispatch('click');
+    await arriveBalances(state, balanceListeners);
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+    expect(elements['send-amount'].value).toBe('0.45');
+  });
+
+  test('an amount typed before the balances arrived: the amount stays, and the asset still comes', async () => {
+    const { mod, state, elements, balanceListeners } = await loadSendScreen({ balancesKnown: false, tokens: [] });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    elements['send-amount'].value = '2';
+    elements['send-amount'].dispatch('input');
+    await arriveBalances(state, balanceListeners);
+    expect(elements['send-amount'].value).toBe('2');
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+  });
+
   test("no asset on a new form: no figure from the form or account before", async () => {
     const native = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
     const { mod, state, elements } = await loadSendScreen({ tokens: [native] });
@@ -3044,16 +3131,216 @@ describe('round 19: one account per Send, from open to result', () => {
     expect(elements['send-amount'].value).toBe(String(10 - 0.0001));
   });
 
-  test("an ethereum: link's amount for a Safe goes on the Safe's own chain's coin", async () => {
-    const native = { key: '100:native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
-    const { mod, state, elements } = await loadSendScreen({ tokens: [native] });
+  // Codex's second review of #1599
+  // A · main already on another account
+  test("main already on B while this window's review is A's: main refuses before asking, so no approval for B, nothing sent, and the draft retired with the list read again", async () => {
+    const ctx = await onLedgerA();
+    const onClose = jest.fn();
+    await reviewOnA(ctx, onClose);
+    // Main, on B: it asks for its own account unless told which was reviewed.
+    const MAIN = WALLET_B.index;
+    const askedFor = [];
+    window.wallet.confirmSigning = jest.fn(async (kind, _index, _payload, options) => {
+      if (kind === 'wallet-send' && options?.expectAccount && options.expectAccount.index !== MAIN) {
+        return { success: false, code: 'ACCOUNT_CHANGED', error: 'The active account changed after this payment was reviewed.' };
+      }
+      if (kind === 'wallet-send') askedFor.push(MAIN);
+      return { success: true, token: 'confirm-token' };
+    });
+    ctx.elements['send-confirm-btn'].dispatch('click');
+    await settle();
+    expect(window.wallet.confirmSigning).toHaveBeenCalledWith('wallet-send', null, expect.any(Object), {
+      expectAccount: { index: WALLET_A.index, address: WALLET_A.address },
+    });
+    expect(askedFor).toEqual([]);
+    expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(shown(ctx.elements, 'send-error-view')).toBe(true);
+    expect(ctx.elements['send-error-text'].textContent).toContain('account changed');
+    expect(ctx.elements['send-retry-btn'].textContent).toBe('Close');
+    // The selector reads the list and main's account again.
+    expect(window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'wallet:records-changed' }));
+    ctx.elements['send-retry-btn'].dispatch('click');
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(false);
+    expect(onClose).toHaveBeenLastCalledWith({ handedOff: false, back: false });
+  });
+
+  // C · a kept result and its resend
+  const HELD_A = {
+    intentId: '7b0c6c1e-0c62-4a6e-9a49-0d6a3f6d1a02',
+    chainId: 100,
+    sender: ADDRESS,
+    nonce: 7,
+    hash: '0x' + 'cd'.repeat(32),
+    state: 'held',
+    attention: 'refused',
+  };
+  const REFUSED = {
+    success: false,
+    error: 'Insufficient funds for transaction',
+    outcome: 'rejected',
+    reasonClass: 'insufficient funds',
+    intentId: HELD_A.intentId,
+    intent: HELD_A,
+  };
+  // A's payment refused and held, then Send again pressed, and B committed
+  // while that resend is on its way.
+  const resendAcrossSwitch = async () => {
+    const ctx = await onLedgerA();
+    for (const [view, heading] of [
+      ['send-error-view', 'send-error-title'],
+      ['send-success-view', 'send-success-title'],
+    ]) {
+      ctx.elements[view].appendChild(createElement('h3', { classes: [heading] }));
+    }
+    await reviewOnA(ctx);
+    ctx.elements['send-confirm-btn'].dispatch('click');
+    await settle(3);
+    ctx.send.resolve(REFUSED);
+    await settle(3);
+    expect(ctx.elements['send-retry-btn'].textContent).toBe('Send again');
+    const resend = deferred();
+    window.wallet.intentResend = jest.fn(() => resend.promise);
+    ctx.elements['send-retry-btn'].dispatch('click');
+    await settle(3);
+    expect(window.wallet.intentResend).toHaveBeenCalledTimes(1);
+    await ctx.selector.selectWallet(WALLET_B.index);
+    expect(ctx.state.walletState.activeWalletIndex).toBe(WALLET_B.index);
+    return { ...ctx, resend };
+  };
+
+  test("a held payment's Send again answered after B was committed: its receipt shows, and Done closes", async () => {
+    const ctx = await resendAcrossSwitch();
+    ctx.resend.resolve({ success: true, outcome: 'sent', resent: true, explorerUrl: 'https://ex/0xcd' });
+    await settle(3);
+    expect(shown(ctx.elements, 'send-success-view')).toBe(true);
+    expect(ctx.elements['send-success-view'].querySelector('.send-success-title').textContent).toBe('Transaction Sent');
+    ctx.elements['send-done-btn'].dispatch('click');
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(false);
+  });
+
+  test("a held payment's Send again refused after B was committed: the refusal shows, and Send again is still that payment's", async () => {
+    const ctx = await resendAcrossSwitch();
+    ctx.resend.resolve(REFUSED);
+    await settle(3);
+    expect(shown(ctx.elements, 'send-error-view')).toBe(true);
+    expect(ctx.elements['send-error-text'].textContent).toBe('The network refused it: insufficient funds');
+    expect(ctx.elements['send-retry-btn'].disabled).toBe(false);
+    expect(ctx.elements['send-retry-btn'].textContent).toBe('Send again');
+    // Never the form reviewed on A.
+    window.wallet.intentResend = jest.fn().mockResolvedValue({ success: true, outcome: 'sent', resent: true, explorerUrl: 'https://ex/0xcd' });
+    ctx.elements['send-retry-btn'].dispatch('click');
+    await settle(3);
+    expect(window.wallet.intentResend).toHaveBeenCalledWith(HELD_A.intentId, { confirmation: 'confirm-token' });
+    expect(shown(ctx.elements, 'send-input-view')).toBe(false);
+  });
+
+  test("a held payment's Send again whose reply never came, after B was committed: the failure shows, the payment still offered", async () => {
+    const ctx = await resendAcrossSwitch();
+    ctx.resend.reject(new Error('The connection to main was lost'));
+    await settle(3);
+    expect(shown(ctx.elements, 'send-error-view')).toBe(true);
+    expect(ctx.elements['send-error-text'].textContent).toBe('The connection to main was lost');
+    expect(ctx.elements['send-retry-btn'].disabled).toBe(false);
+    expect(ctx.elements['send-retry-btn'].textContent).toBe('Send again');
+  });
+
+  test("a held payment's Send again answered after its screen was closed shows nothing", async () => {
+    const ctx = await resendAcrossSwitch();
+    ctx.mod.closeSend();
+    ctx.resend.resolve({ success: true, outcome: 'sent', resent: true, explorerUrl: 'https://ex/0xcd' });
+    await settle(3);
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(false);
+    expect(shown(ctx.elements, 'send-success-view')).toBe(false);
+  });
+
+  test("a Safe Confirm replaced by a fresh Send holds nothing of that Send back: an account change then closes the fresh draft", async () => {
+    jest.doMock('./safe-signing.js', () => ({ openSafeSigningBoard: jest.fn(async () => ({ opened: true })) }));
+    const ctx = await onLedgerA();
+    const SAFE = { index: 7, type: 'safe', name: 'Safe A', address: '0x' + 'a7'.repeat(20), deployed: { 100: true } };
+    ctx.state.walletState.derivedWallets = [SAFE, WALLET_B];
+    ctx.state.walletState.activeWalletIndex = SAFE.index;
+    ctx.state.walletState.fullAddresses.wallet = SAFE.address;
+    window.wallet.safeState = jest.fn().mockResolvedValue({ success: true, state: null });
+    window.wallet.safeSend = jest.fn().mockResolvedValue({ success: true });
+    let approve;
+    window.wallet.confirmSigning = jest.fn((kind) => (kind === 'safe-send' ? new Promise((resolve) => (approve = resolve)) : Promise.resolve({ success: true, token: 't' })));
+    await ctx.mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    await continueToReview(ctx.elements);
+    ctx.elements['send-confirm-btn'].dispatch('click');
+    await settle();
+    expect(window.wallet.confirmSigning).toHaveBeenCalledWith('safe-send', SAFE.index, expect.anything());
+    // A fresh Send, its draft up, while the first Confirm's approval is asked.
+    await ctx.mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    expect(shown(ctx.elements, 'send-input-view')).toBe(true);
+    await ctx.selector.selectWallet(WALLET_B.index);
+    // The Safe's draft is no form for B.
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(false);
+    approve({ success: true, token: 'safe-token' });
+    await settle();
+    expect(window.wallet.safeSend).not.toHaveBeenCalled();
+  });
+
+  test('a Safe Send still reading when a newer navigation starts (a list opened, a tab picked) opens nothing', async () => {
+    const { mod, state, elements } = await loadSendScreen();
     state.walletState.derivedWallets = [{ index: 7, type: 'safe', deployed: { 100: true } }];
     state.walletState.activeWalletIndex = 7;
+    const read = deferred();
+    window.wallet.safeState = jest.fn(() => read.promise);
+    elements['send-recipient'].value = 'untouched';
+    const opening = mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    state.startNavigation();
+    read.resolve({ success: true, state: null });
+    await expect(opening).resolves.toMatchObject({ opened: false, superseded: true });
+    expect(elements['send-recipient'].value).toBe('untouched');
+    expect(shown(elements, 'sidebar-send')).toBe(false);
+  });
+
+  // #1599: a Safe pays on its own chain only. A link for that chain fills
+  // the coin's amount; a link for another one (the default chain, 1,
+  // included) leaves the amount out and says why, rather than filling the
+  // same figure in the Safe's coin.
+  async function safeLinkScreen() {
+    const native = { key: '100:native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const loaded = await loadSendScreen({ tokens: [native] });
+    const { state } = loaded;
+    state.walletState.derivedWallets = [{ index: 7, type: 'safe', deployed: { 100: true } }];
+    state.walletState.activeWalletIndex = 7;
+    state.walletState.registeredChains[1] = { name: 'Ethereum', nativeSymbol: 'ETH' };
     window.wallet.safeState = jest.fn().mockResolvedValue({ success: true, state: null });
     const balances = await import('./balance-display.js');
     balances.getTokensWithBalance.mockImplementation((chainId) => (chainId === 100 ? [native] : []));
-    await mod.openLinkSend({ chainId: 1, recipient: ADDRESS, amount: '0.5' });
+    return loaded;
+  }
+
+  test.each([
+    ['another chain named', { chainId: 1 }, 'Ethereum'],
+    ['another chain unknown here', { chainId: 137 }, 'chain 137'],
+  ])("an ethereum: link for a Safe on %s: the Safe stays on its chain, and no amount is filled in", async (_label, link, named) => {
+    const { mod, elements } = await safeLinkScreen();
+    await mod.openLinkSend({ ...link, recipient: ADDRESS, amount: '0.5' });
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+    expect(elements['send-amount'].value).toBe('');
+    expect(elements['send-amount-error'].textContent).toBe(
+      `This link asks for a payment on ${named}. This Safe pays on Gnosis Chain only, so no amount was filled in.`
+    );
+    expect(elements['send-recipient'].value).toBe(ADDRESS);
+  });
+
+  test("an ethereum: link for a Safe with no chain named is the default chain's (1): no amount is filled in", async () => {
+    const { mod, elements } = await safeLinkScreen();
+    // The parser's default for a link naming no chain (EIP-681).
+    const parsed = (await import('../ethereum-uri.js')).parseEthereumUri(`ethereum:${ADDRESS}?value=5e17`);
+    expect(parsed.chainId).toBe(1);
+    await mod.openLinkSend({ chainId: parsed.chainId, recipient: parsed.target, amount: '0.5' });
+    expect(elements['send-amount'].value).toBe('');
+    expect(elements['send-amount-error'].textContent).toMatch(/This Safe pays on Gnosis Chain only/);
+  });
+
+  test("an ethereum: link for a Safe on the Safe's own chain fills the amount in its coin", async () => {
+    const { mod, elements } = await safeLinkScreen();
+    await mod.openLinkSend({ chainId: 100, recipient: ADDRESS, amount: '0.5' });
     expect(elements['send-asset-name'].textContent).toBe('xDAI');
     expect(elements['send-amount'].value).toBe('0.5');
+    expect(elements['send-amount-error'].classList.contains('hidden')).toBe(true);
   });
 });

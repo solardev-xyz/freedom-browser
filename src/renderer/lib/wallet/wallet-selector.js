@@ -207,12 +207,35 @@ function renderWalletList() {
 // Each row button's pending reset: a second copy restarts it, so an earlier
 // copy's timer never clears the later confirmation.
 const copyResets = new WeakMap();
+// Each row button's latest press: only its answer is confirmed, so an older
+// success never shows over a newer press that failed (#1599).
+const copyPresses = new WeakMap();
+
+const COPY_ICON = `
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+        </svg>
+      `;
+
+function resetCopyIcon(buttonEl) {
+  clearTimeout(copyResets.get(buttonEl));
+  copyResets.delete(buttonEl);
+  if (!buttonEl.classList.contains('copied')) return;
+  buttonEl.classList.remove('copied');
+  buttonEl.innerHTML = COPY_ICON;
+}
 
 async function handleCopyWalletAddress(address, buttonEl) {
+  const press = (copyPresses.get(buttonEl) || 0) + 1;
+  copyPresses.set(buttonEl, press);
+  // A new press: an earlier confirmation goes now.
+  resetCopyIcon(buttonEl);
   try {
     const result = await window.electronAPI.copyText(address);
     // Main's own failure answer copied nothing: no confirmation.
     if (result?.success === false) throw new Error(result.error || 'Copy failed');
+    if (copyPresses.get(buttonEl) !== press) return;
 
     buttonEl.classList.add('copied');
     buttonEl.innerHTML = `
@@ -222,15 +245,7 @@ async function handleCopyWalletAddress(address, buttonEl) {
     `;
 
     clearTimeout(copyResets.get(buttonEl));
-    copyResets.set(buttonEl, setTimeout(() => {
-      buttonEl.classList.remove('copied');
-      buttonEl.innerHTML = `
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-        </svg>
-      `;
-    }, 1500));
+    copyResets.set(buttonEl, setTimeout(() => resetCopyIcon(buttonEl), 1500));
   } catch (err) {
     console.error('[WalletUI] Copy address failed:', err);
   }
@@ -254,6 +269,17 @@ let selectionsAsked = 0;
 let accountCommits = 0;
 // Reloads, numbered as they start: only the latest one's answer applies.
 let reloads = 0;
+// Records written into the list here (an added account's): a reload whose
+// list was read before one reads again, so it can't drop the record.
+let listWrites = 0;
+
+/** Put an added account's record in the list (once), as a write reloads yield to. */
+function insertRecord(wallet) {
+  if (!walletState.derivedWallets.some((w) => w.index === wallet.index)) {
+    walletState.derivedWallets = [...walletState.derivedWallets, wallet];
+  }
+  listWrites += 1;
+}
 
 /** A mark to compare later: whether any selection was asked for since. */
 export function selectionMark() {
@@ -305,7 +331,7 @@ export function selectWallet(index) {
  * already shown.
  */
 export function setActiveAccount(index, wallet) {
-  if (!wallet || wallet.index !== index) return false;
+  if (!wallet || wallet.index !== index || typeof wallet.address !== 'string' || !wallet.address) return false;
   accountCommits += 1;
   const shown = Boolean(walletState.fullAddresses.wallet);
   const changed = accountKeyOf(index, wallet.address) !== activeAccountKey();
@@ -348,13 +374,18 @@ export function updateWalletSelectorDisplay(wallet) {
  * Resolves whether it switched.
  */
 export async function activateAddedWallet(wallet, { since = selectionsAsked, stillWanted = () => true } = {}) {
-  if (!walletState.derivedWallets.some((w) => w.index === wallet.index)) walletState.derivedWallets.push(wallet);
+  // Only a complete record is activated: one this window can publish, its
+  // address with it, so main and the window never stand on two accounts.
+  if (!Number.isInteger(wallet?.index) || typeof wallet.address !== 'string' || !wallet.address) return false;
+  insertRecord(wallet);
   if (!stillWanted() || selectionsAsked !== since) return false;
   const mine = ++selectionsAsked;
   return queueSelection(async () => {
     if (!stillWanted() || selectionsAsked !== mine) return false;
     const activated = await window.wallet.setActiveWallet(wallet.index);
     if (!activated?.success) return false;
+    // In the list the account is published from, whatever a reload left.
+    insertRecord(wallet);
     if (setActiveAccount(wallet.index, wallet)) refreshBalances();
     return true;
   });
@@ -375,6 +406,7 @@ export async function loadDerivedWallets() {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const reload = ++reloads;
     const commits = accountCommits;
+    const writes = listWrites;
     let walletsResult;
     let activeResult;
     try {
@@ -387,7 +419,7 @@ export async function loadDerivedWallets() {
       return null;
     }
     if (reload !== reloads) return activeRecord();
-    if (commits !== accountCommits) continue;
+    if (commits !== accountCommits || writes !== listWrites) continue;
 
     const wallets = walletsResult?.success ? walletsResult.wallets : walletState.derivedWallets;
     const index = activeResult?.success ? activeResult.index : walletState.activeWalletIndex;
@@ -399,6 +431,9 @@ export async function loadDerivedWallets() {
     if (setActiveAccount(index, record)) refreshBalances();
     return record;
   }
+  // A send reviewed on the account shown is refused by main if main is on
+  // another one (wallet-ipc.js `expectAccount`, #1599), and the Send screen
+  // retires its draft then.
   console.warn("[WalletUI] The account list and main's active account didn't agree: the account shown stays as it is.");
   return activeRecord();
 }

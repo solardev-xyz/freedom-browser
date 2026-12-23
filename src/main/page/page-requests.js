@@ -932,11 +932,11 @@ function createPageRequests({
    * unlock: the password in the document, main unlocking with it, and an
    * approval only once the vault is open.
    */
-  function walletUnlock(windowId, view = {}) {
+  function walletUnlock(windowId, view = {}, { onShown } = {}) {
     return unlockLoop(
       {
         id: null,
-        ask: (shown) => walletPrompt(windowId, { ...shown, kind: 'wallet.vault_unlock' }),
+        ask: (shown) => walletPrompt(windowId, { ...shown, kind: 'wallet.vault_unlock', onShown }),
         over: () => false,
       },
       { view }
@@ -1091,7 +1091,7 @@ function createPageRequests({
    * purchase it asks about was cancelled or replaced): aborted, the prompt
    * closes as cancelled, and one aborted already opens none.
    */
-  function walletPrompt(windowId, { kind, view = {}, choices, released, holds, signal } = {}) {
+  function walletPrompt(windowId, { kind, view = {}, choices, released, holds, signal, onShown } = {}) {
     if (!WALLET_PROMPT_KINDS.has(kind)) throw new Error(`page-requests: no wallet prompt of kind ${kind}`);
     if (signal?.aborted) return Promise.resolve({ closed: CLOSED.CANCELLED });
     if (!Number.isInteger(windowId) || !watch(windowId)) return Promise.resolve({ closed: CLOSED.CLOSED });
@@ -1122,6 +1122,7 @@ function createPageRequests({
         choices,
         released: released instanceof Promise ? released : Promise.resolve(),
         charge,
+        onShown,
       });
     } finally {
       if (!entry) {

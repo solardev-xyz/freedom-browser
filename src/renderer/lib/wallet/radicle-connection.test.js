@@ -67,7 +67,7 @@ async function load({ viewMode = 'identity', activeUrl = ORIGIN, rule = true } =
     },
   };
 
-  const state = { activeUrl };
+  const state = { activeUrl, turn: 0 };
   const hideAllSubscreens = jest.fn();
   const registerScreenHider = jest.fn();
   const openSidebarPanel = jest.fn();
@@ -75,7 +75,9 @@ async function load({ viewMode = 'identity', activeUrl = ORIGIN, rule = true } =
     walletState: { identityView, viewMode },
     hideAllSubscreens,
     registerScreenHider,
-    takeSidebar: jest.fn(() => { identityView.classList.add('hidden'); return true; }),
+    takeSidebar: jest.fn(() => { state.turn += 1; identityView.classList.add('hidden'); return true; }),
+    currentSidebarTurn: jest.fn(() => state.turn),
+    startNavigation: jest.fn(() => ++state.turn),
   }));
   jest.doMock('./signature-flight.js', () => ({ isSignatureInFlight: () => false }));
   jest.doMock('../sidebar.js', () => ({ open: openSidebarPanel, isVisible: () => true }));
@@ -236,6 +238,43 @@ describe('Radicle Permissions screen', () => {
     expect(t.el('sidebar-radicle-permissions').classList.contains('hidden')).toBe(true);
     expect(t.identityView.classList.contains('hidden')).toBe(false);
     expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(true);
+  });
+
+  // #1599: the screen is read first. A screen that took the sidebar
+  // meanwhile (a Send), or a dismissal (a tab picked, the sidebar closed),
+  // wins: no screen is hidden for it, and nothing opens.
+  test.each([
+    ['a screen took the sidebar', (t) => (t.state.turn += 1)],
+    ['the user left for a tab', (t) => (t.state.turn += 1)],
+  ])('a permissions read that lands after %s hides nothing and opens nothing', async (_label, meanwhile) => {
+    const t = await load();
+    await t.fireDocument('sidebar-opened');
+    let answer;
+    window.radiclePermissions.getPermission = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    t.el('radicle-connection-manage').dispatch('click');
+    await flush();
+    meanwhile(t);
+    answer({ origin: ORIGIN, signing: true, autoApprove: { node: false, signing: true } });
+    await flush();
+    expect(t.hideAllSubscreens).not.toHaveBeenCalled();
+    expect(t.el('sidebar-radicle-permissions').classList.contains('hidden')).toBe(true);
+    expect(t.openSidebarPanel).not.toHaveBeenCalled();
+  });
+
+  test('of two permission requests, only the later one opens', async () => {
+    const t = await load();
+    const answers = [];
+    window.radiclePermissions.getPermission = jest.fn(() => new Promise((resolve) => answers.push(resolve)));
+    const first = t.mod.showRadiclePermissions(ORIGIN);
+    const second = t.mod.showRadiclePermissions(ORIGIN);
+    answers[1]({ origin: ORIGIN, signing: true, autoApprove: { node: false, signing: false } });
+    await second;
+    expect(t.el('sidebar-radicle-permissions').classList.contains('hidden')).toBe(false);
+    expect(t.hideAllSubscreens).toHaveBeenCalledTimes(1);
+    answers[0]({ origin: ORIGIN, signing: true, autoApprove: { node: false, signing: true } });
+    await first;
+    expect(t.hideAllSubscreens).toHaveBeenCalledTimes(1);
+    expect(t.el('radicle-perms-writes-toggle').checked).toBe(false);
   });
 
   test("the banner's × disconnects too", async () => {

@@ -550,6 +550,39 @@ describe('update', () => {
     expect(api.update('h2', { n: 5 })).toBe(false);
   });
 
+  // #1599: a prompt's owner is told once, when the prompt is first the one
+  // shown: never for one that waited and closed unseen, nor again when it
+  // shows once more.
+  test('onShown: once, at the first show; never for a prompt closed while it waited', () => {
+    const { api } = prompts();
+    const firstShown = jest.fn();
+    const waitingShown = jest.fn();
+    api.foreground(1, 10);
+    api.add({ handle: 'h1', record: {}, window: 1, guest: 10, document: '10:1', kind: 'eth.sign', site, view: {}, onShown: firstShown });
+    api.add({ handle: 'h2', record: {}, window: 1, guest: 10, document: '10:2', kind: 'eth.sign', site, view: {}, onShown: waitingShown });
+    expect(firstShown).toHaveBeenCalledTimes(1);
+    expect(waitingShown).not.toHaveBeenCalled();
+    // Shown again after another tab: not told again.
+    api.foreground(1, 11);
+    api.foreground(1, 10);
+    expect(firstShown).toHaveBeenCalledTimes(1);
+    // The waiting one closes unseen, then the first: nobody else is told.
+    api.closed('h2', 'cancelled');
+    api.closed('h1', 'decided');
+    expect(waitingShown).not.toHaveBeenCalled();
+  });
+
+  test('onShown: a prompt that waited behind another is told when it comes up', () => {
+    const { api } = prompts();
+    const waitingShown = jest.fn();
+    api.foreground(1, 10);
+    api.add({ handle: 'h1', record: {}, window: 1, guest: 10, document: '10:1', kind: 'eth.sign', site, view: {} });
+    api.add({ handle: 'h2', record: {}, window: 1, guest: 10, document: '10:2', kind: 'eth.sign', site, view: {}, onShown: waitingShown });
+    expect(waitingShown).not.toHaveBeenCalled();
+    api.closed('h1', 'decided');
+    expect(waitingShown).toHaveBeenCalledTimes(1);
+  });
+
   test('the harness\'s kind is no production kind and no wallet kind', () => {
     expect(TEST_KIND).toBe('test.prompt');
     expect(KIND_SET.has(TEST_KIND)).toBe(false);

@@ -204,6 +204,9 @@ function defaultWatchWindow(windowId, onClosed) {
  *   (wallet/safe/execution-holds.js): the app's is durable, in its file and
  *   the intent journal; a test's default is in memory.
  */
+// A wallet board's opening, settled: one of its prompts was shown.
+const OPENED = 'opened';
+
 function createSafeBoards({
   getDerivedWallets,
   chainName = () => null,
@@ -220,7 +223,7 @@ function createSafeBoards({
   executionHolds = memoryExecutionHolds(),
 }) {
   // The Safes whose wallet board is open: one at a time each.
-  const walletBoards = new Set();
+  const walletBoards = new Map(); // safeIndex -> { opening }: the board starting or up
   // A SafeTx whose last execution attempt didn't land, or that the user
   // stopped (its fee or its unlock declined), waits for "Try again" on every
   // board that shows it next, a page's or the wallet's, in this run of main
@@ -767,12 +770,19 @@ function createSafeBoards({
   async function openWalletBoard(windowId, safeIndex, { onOpened = () => {} } = {}) {
     if (!Number.isInteger(windowId)) return { outcome: 'no-window' };
     if (!Number.isSafeInteger(safeIndex) || safeIndex < 0) return { outcome: 'gone' };
-    if (walletBoards.has(safeIndex)) return { outcome: 'open' };
-    // The board's first prompt, once the panel has it: the board is open
-    // (`onOpened`, #1599). A prompt the panel refused at once (no panel, the
-    // prompt budget) answers straight away, and the board ends without.
-    let opened = false;
-    const notYet = {};
+    // The Safe's board, starting or up (any window's): this request shares
+    // its opening, and its end stays with the window that started it
+    // (#1599). Opened, this one is `open`; ended before it showed, this one
+    // ends so too.
+    const running = walletBoards.get(safeIndex);
+    if (running) {
+      const first = await running.opening;
+      if (first === OPENED) {
+        onOpened();
+        return { outcome: 'open' };
+      }
+      return first.ended;
+    }
     const lifetime = new AbortController();
     let unwatch;
     try {
@@ -781,34 +791,41 @@ function createSafeBoards({
       unwatch = null;
     }
     if (typeof unwatch !== 'function') return { outcome: 'no-window' };
-    walletBoards.add(safeIndex);
+    // Starting until one of the board's prompts is shown in the panel (its
+    // own, or a step before it: the vault's unlock, the executor's fee),
+    // which is when it is open (`onOpened`). A prompt queued behind another
+    // and closed unseen, or refused, opens nothing.
+    let settleOpening;
+    const opening = new Promise((resolve) => (settleOpening = resolve));
+    let opened = false;
+    const shown = () => {
+      if (opened) return;
+      opened = true;
+      settleOpening(OPENED);
+      onOpened();
+    };
+    walletBoards.set(safeIndex, { opening });
+    let outcome;
     try {
-      return await runBoard('send', {
+      outcome = await runBoard('send', {
         safeIndex,
         signal: lifetime.signal,
         windowId,
-        ask: ({ view, choices, released }) => {
-          const decision = walletPrompt(windowId, { kind: BOARD_KINDS.WALLET, view, choices, released });
-          if (!opened) {
-            opened = true;
-            // A settled decision wins this race only if it was settled already.
-            Promise.race([decision, Promise.resolve(notYet)]).then((first) => {
-              if (first === notYet) onOpened();
-            });
-          }
-          return decision;
-        },
+        ask: ({ view, choices, released }) =>
+          walletPrompt(windowId, { kind: BOARD_KINDS.WALLET, view, choices, released, onShown: shown }),
         unlock: async (reason) => {
           try {
-            return approved(await walletUnlock(windowId, { reason }));
+            return approved(await walletUnlock(windowId, { reason }, { onShown: shown }));
           } catch {
             return false;
           }
         },
-        confirmFee: (offer) => confirmExecutorFee(windowId, offer),
+        confirmFee: (offer) => confirmExecutorFee(windowId, offer, { onShown: shown }),
         confirmSafe: (call) => confirmSafeAgain(windowId, safeIndex, call),
       });
+      return outcome;
     } finally {
+      settleOpening({ ended: outcome ?? { outcome: 'closed', reason: 'closed' } });
       walletBoards.delete(safeIndex);
       unwatch();
     }
@@ -825,12 +842,12 @@ function createSafeBoards({
  * (`fee_ack`), never minted as an 'executor-send' token. Resolves with the
  * fee confirmation `executeSafePending` takes, or null.
  */
-async function confirmExecutorFee(windowId, offer) {
+async function confirmExecutorFee(windowId, offer, { onShown } = {}) {
   const approvals = require('./wallet-approvals').getWalletApprovals();
   if (!Number.isInteger(windowId) || !isPlainObject(offer)) return null;
   if (typeof offer.feeAskId !== 'string' || !Number.isSafeInteger(offer.safeIndex)) return null;
   const { confirmOfferedFee } = require('../wallet/safe/core-sends');
-  const outcome = await confirmOfferedFee({ approvals, windowId, safeIndex: offer.safeIndex, askId: offer.feeAskId });
+  const outcome = await confirmOfferedFee({ approvals, windowId, safeIndex: offer.safeIndex, askId: offer.feeAskId, onShown });
   return outcome.approved ? outcome.feeConfirmation : null;
 }
 
@@ -910,7 +927,7 @@ function getSafeBoards() {
       isVaultLocked: (err) =>
         err?.code === 'VAULT_LOCKED' || require('../wallet/vault-errors').isVaultLockedError(err),
       walletPrompt: (windowId, spec) => pageRequests().walletPrompt(windowId, spec),
-      walletUnlock: (windowId, view) => pageRequests().walletUnlock(windowId, view),
+      walletUnlock: (windowId, view, options) => pageRequests().walletUnlock(windowId, view, options),
       confirmExecutorFee,
       confirmSafeSend: confirmLedgerOwnerAgain,
       transferOf: (tx) => require('./wallet-approvals').transferOf(tx),

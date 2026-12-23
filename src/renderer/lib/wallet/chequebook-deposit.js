@@ -15,7 +15,7 @@
  * same xDAI pay step and its guards run either way.
  */
 
-import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes } from './swap-check.js';
@@ -360,6 +360,8 @@ async function handleTopUp() {
   // main lets it go ahead and its approval names them.
   if (acknowledging) request.acknowledged = acknowledging;
   if (depositBtn) depositBtn.disabled = true;
+  const visit = openVisit;
+  const turn = currentSidebarTurn();
   let error = null;
   try {
     const result = await window.publishSetup?.arm(request);
@@ -369,6 +371,10 @@ async function handleTopUp() {
   } finally {
     if (depositBtn) depositBtn.disabled = false;
   }
+  // Only while this visit still has the sidebar: a screen that took it
+  // meanwhile (a Send) keeps it, and Setup shows the top-up when it is
+  // opened next (#1599).
+  if (visit !== openVisit || turn !== currentSidebarTurn()) return;
   closeChequebookDeposit();
   openPublishSetup({ error });
 }

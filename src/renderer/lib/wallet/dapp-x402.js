@@ -19,7 +19,7 @@
  * entirely in main — the approval card never fires for that case.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn, startNavigation, holdPromptClaim } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -361,9 +361,17 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   // detectionId routes to the specific 402 we got the event for, immune
   // to a newer detection replacing detectedPayments[webContentsId] in
   // main.
+  // This request's turn, taken before its first read: a newer one (another
+  // card, a screen the user opened, a dismissal) overtakes it, checked
+  // before any screen is hidden (#1599).
+  const turn = startNavigation();
   const details = await window.electronAPI.x402GetDetails({ webContentsId, detectionId });
   if (!details?.success) {
     console.warn('[x402] approval-needed event for an unknown tab:', details?.error);
+    return;
+  }
+  if (turn !== currentSidebarTurn()) {
+    settleDisplaced({ detectionId: details.detectionId ?? detectionId, resourceType });
     return;
   }
 
@@ -380,6 +388,16 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   // screen starts from the home meanwhile (#1599).
   if (!takeSidebar()) return;
   const claim = currentSidebarTurn();
+  // Up for a link's busy check while it reads, before it shows.
+  const releaseClaim = holdPromptClaim();
+  try {
+    await showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details });
+  } finally {
+    releaseClaim();
+  }
+}
+
+async function showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details }) {
   resetGrantEditor();
 
   const card = {
@@ -397,7 +415,8 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   pending = card;
 
   renderCard();
-  await checkUnlockState();
+  // Written only while this is still the card, on its own turn.
+  await checkUnlockState(() => pending === card && claim === currentSidebarTurn());
 
   if (pending !== card) return;
   // Another surface's signature began meanwhile (not this card's own Pay):
@@ -415,6 +434,21 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   }
   screen?.classList.remove('hidden');
   openSidebarPanel();
+}
+
+/**
+ * A request overtaken before it showed (a newer card, a screen the user
+ * opened, a dismissal): answered on its own detection, the card on screen
+ * left alone. A subresource's 402 is settled by its detection id, so the
+ * page sees it refused. A page's own 402 (mainFrame) is left with main,
+ * which offers it again the next time the page asks: its cancel is the
+ * tab's, and could end a newer detection there.
+ */
+function settleDisplaced({ detectionId, resourceType }) {
+  if (!detectionId || !resourceType || resourceType === 'mainFrame') return;
+  Promise.resolve(window.electronAPI.x402Reject({ detectionId })).catch((err) =>
+    console.error('[x402] displaced reject failed:', err)
+  );
 }
 
 // Render the card from `pending.accepts` + `pending.selectedAcceptIndex`.
@@ -734,66 +768,79 @@ function buildGrantPayloadFromInputs() {
   };
 }
 
-async function checkUnlockState() {
+// `isCurrent`: whether what is read is still to be shown, on the card it
+// was read for. Read first, written after (#1599): an answer for an older
+// card or turn changes nothing of the card up now.
+async function checkUnlockState(isCurrent = () => true) {
+  let state;
   try {
     // Device accounts sign payment authorizations on the device — no
     // vault key, no unlock gate (short-circuit skips the status IPC): the
     // identity core's device path uses no key of its own.
-    // Either way: drop locked-mode collapse + re-derive Pay-button
-    // state from fundability + asset-recognised. The locked branch
-    // below force-disables Pay, so this is what restores the correct
-    // disabled state — without it the Pay button stays stuck until a
-    // chooser interaction re-triggers renderCard.
     if (
       isDeviceAccount(walletState.activeWalletIndex) ||
       (await window.identity.getStatus()).isUnlocked
     ) {
-      screen?.classList.remove('is-locked');
-      unlockBlock?.classList.add('hidden');
-      if (pending) renderCard();
-      return;
-    }
-
-    // Collapse to just the site header + unlock block + Reject — the
-    // CSS rules for `.is-locked` hide everything the user can't act
-    // on yet (chooser, payment details, grant editor, Pay button).
-    screen?.classList.add('is-locked');
-    unlockBlock?.classList.remove('hidden');
-    if (approveBtn) approveBtn.disabled = true;
-
-    // Show Touch ID when available + enrolled, fall back to the password
-    // link, and the section directly if the user doesn't yet have a
-    // memorised password.
-    const canUseTouchId = await window.quickUnlock.canUseTouchId();
-    const touchIdEnabled = await window.quickUnlock.isEnabled();
-    const hasTouchId = canUseTouchId && touchIdEnabled;
-
-    const vaultMeta = await window.identity.getVaultMeta();
-    const userKnowsPassword = vaultMeta?.userKnowsPassword ?? true;
-
-    touchIdBtn?.classList.toggle('hidden', !hasTouchId);
-
-    if (hasTouchId && userKnowsPassword) {
-      passwordLink?.classList.remove('hidden');
-      passwordSection?.classList.add('hidden');
-    } else if (userKnowsPassword) {
-      passwordLink?.classList.add('hidden');
-      passwordSection?.classList.remove('hidden');
+      state = { unlocked: true };
     } else {
-      passwordLink?.classList.add('hidden');
-      passwordSection?.classList.add('hidden');
+      // Show Touch ID when available + enrolled, fall back to the password
+      // link, and the section directly if the user doesn't yet have a
+      // memorised password.
+      const canUseTouchId = await window.quickUnlock.canUseTouchId();
+      const touchIdEnabled = await window.quickUnlock.isEnabled();
+      const vaultMeta = await window.identity.getVaultMeta();
+      state = {
+        unlocked: false,
+        hasTouchId: canUseTouchId && touchIdEnabled,
+        userKnowsPassword: vaultMeta?.userKnowsPassword ?? true,
+      };
     }
   } catch (err) {
     console.error('[x402] failed to check vault status:', err);
-    // Treat status-check failure as locked — show the unlock UI in
-    // its safest shape (password section, no Touch ID), and keep the
-    // card in locked-collapse mode so the user isn't presented with
-    // the full chooser/details/grant they can't act on yet.
+    state = { failed: true };
+  }
+  if (!isCurrent()) return;
+
+  if (state.unlocked) {
+    // Either way: drop locked-mode collapse + re-derive Pay-button state
+    // from fundability + asset-recognised. The locked branch below
+    // force-disables Pay, so this is what restores the correct disabled
+    // state — without it the Pay button stays stuck until a chooser
+    // interaction re-triggers renderCard.
+    screen?.classList.remove('is-locked');
+    unlockBlock?.classList.add('hidden');
+    if (pending) renderCard();
+    return;
+  }
+  if (state.failed) {
+    // Treat status-check failure as locked — show the unlock UI in its
+    // safest shape (password section, no Touch ID), and keep the card in
+    // locked-collapse mode so the user isn't presented with the full
+    // chooser/details/grant they can't act on yet.
     screen?.classList.add('is-locked');
     unlockBlock?.classList.remove('hidden');
     touchIdBtn?.classList.add('hidden');
     passwordLink?.classList.add('hidden');
     passwordSection?.classList.remove('hidden');
+    return;
+  }
+
+  // Collapse to just the site header + unlock block + Reject — the CSS
+  // rules for `.is-locked` hide everything the user can't act on yet
+  // (chooser, payment details, grant editor, Pay button).
+  screen?.classList.add('is-locked');
+  unlockBlock?.classList.remove('hidden');
+  if (approveBtn) approveBtn.disabled = true;
+  touchIdBtn?.classList.toggle('hidden', !state.hasTouchId);
+  if (state.hasTouchId && state.userKnowsPassword) {
+    passwordLink?.classList.remove('hidden');
+    passwordSection?.classList.add('hidden');
+  } else if (state.userKnowsPassword) {
+    passwordLink?.classList.add('hidden');
+    passwordSection?.classList.remove('hidden');
+  } else {
+    passwordLink?.classList.add('hidden');
+    passwordSection?.classList.add('hidden');
   }
 }
 

@@ -32,7 +32,7 @@
  * (D11).
  */
 
-import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation } from './wallet-state.js';
 import {
   escapeHtml,
   timeAgo,
@@ -79,6 +79,10 @@ let waiting = [];
 // The one payment with a step open: { intentId, step: 'resend'|'replace'|
 // 'close', fees?, busy?, note?: { kind, text } }.
 let active = null;
+// Which visit of the list this is: one more each time it opens or closes.
+// An action's answer sets the row it acted on only on the visit it was
+// pressed in, so a reopened list starts clear (#1599).
+let screenVisit = 0;
 
 export function initHeldPayments() {
   row = document.getElementById('held-payments-row');
@@ -177,11 +181,13 @@ export async function openHeldPayments() {
   if (isSignatureInFlight()) return;
   openRequest += 1;
   const request = openRequest;
-  const turn = currentSidebarTurn();
+  const turn = startNavigation();
   await refreshHeldPayments();
   if (request !== openRequest || turn !== currentSidebarTurn() || isSignatureInFlight()) return;
   if (walletState.identityView?.classList.contains('hidden')) return;
   if (!takeSidebar()) return;
+  screenVisit += 1;
+  active = null;
   screen?.classList.remove('hidden');
   render();
 }
@@ -193,6 +199,7 @@ export function closeHeldPayments() {
   // a resend under way just finishes in main, and the list refreshes.
   if (isSignatureInFlight()) return;
   active = null;
+  screenVisit += 1;
   screen.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
 }
@@ -442,6 +449,7 @@ export async function handleAction(action, payment) {
 async function closePayment(payment) {
   const unconfirmed = payment.couldntConfirm;
   if (!unconfirmed?.closable) return;
+  const visit = screenVisit;
   active = { intentId: payment.intentId, step: 'close', busy: true };
   render();
   let note = null;
@@ -460,11 +468,12 @@ async function closePayment(payment) {
   } catch (err) {
     note = { kind: 'error', text: err.message };
   }
-  active = note ? { intentId: payment.intentId, note } : null;
+  if (visit === screenVisit) active = note ? { intentId: payment.intentId, note } : null;
   await refreshHeldPayments();
 }
 
 async function sendAgain(payment) {
+  const visit = screenVisit;
   active = { intentId: payment.intentId, step: active?.step, busy: true };
   render();
   let note;
@@ -482,7 +491,7 @@ async function sendAgain(payment) {
   } catch (err) {
     note = { kind: 'error', text: err.message };
   }
-  active = { intentId: payment.intentId, note };
+  if (visit === screenVisit) active = { intentId: payment.intentId, note };
   await refreshHeldPayments();
 }
 
@@ -493,6 +502,7 @@ async function sendAgain(payment) {
  */
 async function speedUpActivation(payment, { unlocked = false } = {}) {
   if (isSignatureInFlight()) return;
+  const visit = screenVisit;
   active = { intentId: payment.intentId, step: 'activation', busy: true };
   render();
   const flight = { intentId: payment.intentId };
@@ -524,7 +534,7 @@ async function speedUpActivation(payment, { unlocked = false } = {}) {
     } catch {
       // Cancelled: the list again, with nothing said.
       takeBack();
-      active = null;
+      if (visit === screenVisit) active = null;
       return refreshHeldPayments();
     }
     takeBack();
@@ -540,7 +550,7 @@ async function speedUpActivation(payment, { unlocked = false } = {}) {
             text: result.code === 'INTENT_FEE_TOO_LOW' ? REPLACE.activationTooLow : result.error,
           };
   }
-  active = note ? { intentId: payment.intentId, note } : null;
+  if (visit === screenVisit) active = note ? { intentId: payment.intentId, note } : null;
   await refreshHeldPayments();
 }
 
@@ -550,6 +560,7 @@ function replacementFields(payment, fees) {
 }
 
 async function offerReplacement(payment) {
+  const visit = screenVisit;
   active = { intentId: payment.intentId, step: 'replace', busy: true };
   render();
   const result = await window.wallet.intentReplacementFees(payment.intentId);
@@ -558,6 +569,7 @@ async function offerReplacement(payment) {
   const feeCheck = result.success
     ? await fetchFeeCheck(replacementFields(payment, result.fees))
     : null;
+  if (visit !== screenVisit) return;
   active = result.success
     ? { intentId: payment.intentId, step: 'replace', fees: result.fees, feeCheck }
     : { intentId: payment.intentId, note: { kind: 'error', text: result.error } };
@@ -571,6 +583,7 @@ async function replace(payment) {
   // A fee far above today's network fee is confirmed twice, in the approvals
   // panel (design 0011, APS-4): this press goes straight on to it.
   const flight = { intentId: payment.intentId };
+  const visit = screenVisit;
   active = { intentId: payment.intentId, step: 'replace', fees, feeCheck, busy: true };
   render();
   beginSignatureFlight(flight);
@@ -602,6 +615,7 @@ async function replace(payment) {
     // Above the threshold at the press: nothing was signed, and the step
     // shows main's verdict for the next press.
     if (err?.code === FEE_CHECK_ASK_AGAIN && err.feeCheck) {
+      if (visit !== screenVisit) return;
       active = { intentId: payment.intentId, step: 'replace', fees, feeCheck: err.feeCheck };
       render();
       return;
@@ -610,6 +624,6 @@ async function replace(payment) {
   } finally {
     endSignatureFlight(flight);
   }
-  active = { intentId: payment.intentId, note };
+  if (visit === screenVisit) active = { intentId: payment.intentId, note };
   await refreshHeldPayments();
 }

@@ -42,6 +42,7 @@ async function loadList(states) {
       registerScreenHider: jest.fn(),
       takeSidebar: jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; }),
       currentSidebarTurn: jest.fn(() => 0),
+      startNavigation: jest.fn(() => 0),
       endSendSession: jest.fn(),
     };
   });
@@ -50,11 +51,12 @@ async function loadList(states) {
     walletRecord: (index) => ({ name: `Account ${index}` }),
     timeAgo: () => 'Just now',
   }));
-  const openSafeSigningBoard = jest.fn();
+  const openSafeSigningBoard = jest.fn(async () => ({ opened: true }));
   jest.doMock('./safe-signing.js', () => ({ openSafeSigningBoard, summaryLine: () => 'sending 1000 xDAI to 0xabc' }));
   const mod = await import('./safe-pending-list.js');
   mod.initSafePendingList();
-  return { mod, listEl, openSafeSigningBoard };
+  const walletState = (await import('./wallet-state.js')).walletState;
+  return { mod, listEl, openSafeSigningBoard, elementsById, walletState };
 }
 
 afterEach(() => {
@@ -145,4 +147,49 @@ test('two presses on one pending transaction ask for one board, the later one, a
   await Promise.all([first, second]);
   expect(openSafeSigningBoard).toHaveBeenCalledTimes(1);
   expect(ws.endSendSession).toHaveBeenCalledTimes(1);
+});
+
+// Codex's second review of #1599, board and pending work.
+const settle = async () => {
+  for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+test('picking one of several rows closes the list as Back does: the wallet home is back under the board', async () => {
+  const { mod, listEl, openSafeSigningBoard, elementsById, walletState } = await loadList([state(5), state(6)]);
+  await mod.openSafePendingList();
+  expect(walletState.identityView.classList.contains('hidden')).toBe(true);
+  listEl.children[1].dispatch('click');
+  await settle();
+  expect(openSafeSigningBoard).toHaveBeenCalledWith(6);
+  expect(elementsById['sidebar-safe-pending'].classList.contains('hidden')).toBe(true);
+  expect(walletState.identityView.classList.contains('hidden')).toBe(false);
+});
+
+test.each([
+  ['a row picked from the list', async ({ mod, listEl }) => { await mod.openSafePendingList(); listEl.children[0].dispatch('click'); }, [state(5), state(6)]],
+  ['the one transaction opened straight away', async ({ mod }) => mod.openSafePendingList(), [state(5)]],
+])("a board that didn't open (%s) has the row read again", async (_label, open, states) => {
+  const ctx = await loadList(states);
+  ctx.openSafeSigningBoard.mockResolvedValue({ opened: false, error: 'Nothing waits for signatures' });
+  await open(ctx);
+  await settle();
+  const reads = window.wallet.safePendingList.mock.calls.length;
+  // Once at start, once for the list, then once more after the refusal
+  // (and the close, for a row picked).
+  expect(reads).toBeGreaterThanOrEqual(states.length === 1 ? 3 : 4);
+  ctx.openSafeSigningBoard.mockResolvedValue({ opened: true });
+});
+
+test("of two row reads, only the later one's count and notice are painted", async () => {
+  const { mod, elementsById } = await loadList([]);
+  await settle();
+  const answers = [];
+  window.wallet.safePendingList = jest.fn(() => new Promise((resolve) => answers.push(resolve)));
+  const older = mod.refreshSafePendingRow();
+  const newer = mod.refreshSafePendingRow();
+  answers[1]({ success: true, states: [state(5), state(6)] });
+  await newer;
+  answers[0]({ success: true, states: [state(5)] });
+  await older;
+  expect(elementsById['safe-pending-count'].textContent).toBe('2');
 });

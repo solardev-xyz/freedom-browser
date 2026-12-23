@@ -357,16 +357,21 @@ async function handleAddAccount() {
     }
 
     accountAdded = true;
-    if (resultName) resultName.textContent = result.wallet.name;
-    if (resultAddress) resultAddress.textContent = result.wallet.address;
+    // Its screen writes only on its own visit: a reopened screen is a new
+    // one's (#1599). The account is kept, and selected only while wanted.
+    if (visit === openVisit) {
+      if (resultName) resultName.textContent = result.wallet.name;
+      if (resultAddress) resultAddress.textContent = result.wallet.address;
+    }
 
     await activateAddedWallet(result.wallet, {
       since,
       stillWanted: () => visit === openVisit && Boolean(screen) && !screen.classList.contains('hidden'),
     });
-    showStep('success');
+    if (visit === openVisit) showStep('success');
   } catch (err) {
     console.error('[ConnectLedger] Failed to add account:', err);
+    if (visit !== openVisit) return;
     showError(err.message || 'Failed to add the Ledger account');
     if (submitBtn) {
       submitBtn.disabled = false;

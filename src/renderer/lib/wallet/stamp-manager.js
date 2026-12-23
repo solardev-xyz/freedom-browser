@@ -19,7 +19,7 @@
  * batch has expired. Main runs the move; this screen shows its progress.
  */
 
-import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes } from './swap-check.js';
@@ -492,10 +492,15 @@ async function loadBatchList() {
 }
 
 async function startOperation(request) {
+  const turn = currentSidebarTurn();
   const result = await window.publishSetup?.arm(request);
   // A refusal (another purchase still running, say) is shown on the setup
   // screen, over the operation that is in the way.
   const error = result && !result.ok ? result.error || 'Could not start.' : null;
+  // Only while this screen still has the sidebar: a screen that took it
+  // meanwhile (a Send) keeps it, and Setup shows the operation when it is
+  // opened next (#1599).
+  if (!isOpen || turn !== currentSidebarTurn()) return;
   closeStampManager();
   openPublishSetup({ error });
 }

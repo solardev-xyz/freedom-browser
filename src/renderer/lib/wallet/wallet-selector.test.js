@@ -231,6 +231,61 @@ describe('the active account, set in one place', () => {
     expect(walletState.activeWalletIndex).toBe(B.index);
   });
 
+  // Codex's second review of #1599, F: a reload whose list was read before
+  // an account was added never takes that account out of the list it is
+  // published from.
+  const ADDED = { index: 7, name: 'Added', address: '0x' + '7'.repeat(40) };
+  const flushAll = () => new Promise((resolve) => setImmediate(resolve));
+
+  test('an older list landing between the insertion and the activation: the record stays, and the account is published with it', async () => {
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod } = await load(walletState);
+    const older = deferred();
+    // Read before the add; main's list read after it has the account.
+    window.wallet.getDerivedWallets = jest
+      .fn()
+      .mockImplementationOnce(() => older.promise)
+      .mockResolvedValue({ success: true, wallets: [A, B, ADDED] });
+    const reload = mod.loadDerivedWallets();
+    const activation = deferred();
+    window.wallet.setActiveWallet = jest.fn(() => activation.promise);
+    const adding = mod.activateAddedWallet(ADDED, { since: mod.selectionMark(), stillWanted: () => true });
+    await flushAll();
+    older.resolve({ success: true, wallets: [A, B] });
+    await reload;
+    expect(walletState.derivedWallets).toContainEqual(ADDED);
+    activation.resolve({ success: true });
+    await expect(adding).resolves.toBe(true);
+    expect(walletState.activeWalletIndex).toBe(ADDED.index);
+    expect(walletState.fullAddresses.wallet).toBe(ADDED.address);
+    expect(walletState.derivedWallets).toContainEqual(ADDED);
+  });
+
+  test('an older list landing after an activation was skipped: the added record stays', async () => {
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod } = await load(walletState);
+    const older = deferred();
+    window.wallet.getDerivedWallets = jest
+      .fn()
+      .mockImplementationOnce(() => older.promise)
+      .mockResolvedValue({ success: true, wallets: [A, B, ADDED] });
+    const reload = mod.loadDerivedWallets();
+    await expect(mod.activateAddedWallet(ADDED, { since: mod.selectionMark(), stillWanted: () => false })).resolves.toBe(false);
+    older.resolve({ success: true, wallets: [A, B] });
+    await reload;
+    expect(walletState.derivedWallets).toContainEqual(ADDED);
+    expect(walletState.activeWalletIndex).toBe(A.index);
+  });
+
+  test('an added record with no address is neither listed nor activated: main is not asked', async () => {
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod } = await load(walletState);
+    await expect(mod.activateAddedWallet({ index: 8, name: 'No address' }, { since: mod.selectionMark() })).resolves.toBe(false);
+    expect(window.wallet.setActiveWallet).not.toHaveBeenCalled();
+    expect(walletState.activeWalletIndex).toBe(A.index);
+    expect(walletState.fullAddresses.wallet).toBe(A.address);
+  });
+
   test('an added account still wanted is selected, and its balances are read at once', async () => {
     const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
     const { mod, refreshBalances, forgetBalances } = await load(walletState);

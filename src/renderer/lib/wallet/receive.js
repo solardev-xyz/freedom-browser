@@ -150,6 +150,9 @@ function resetCopyButton() {
 async function handleReceiveCopyAddress() {
   // The address on screen, as its QR shows it.
   if (!shownAddress) return;
+  // A new press: an earlier "Copied!" goes now, so a failure of this one
+  // never leaves it standing (#1599).
+  resetCopyButton();
   const attempt = ++copyAttempt;
   const visit = receiveVisit;
 

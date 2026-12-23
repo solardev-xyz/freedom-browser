@@ -1,6 +1,9 @@
 - The wallet's Send and Receive screens no longer show slow work left over from an earlier screen or wallet ([#1599](https://github.com/solardev-xyz/freedom-browser/pull/1599))
   - Changing the amount or pressing MAX while Continue prepares means pressing Continue again
   - MAX is ready again as soon as you type an amount or pick another asset
-  - Another screen, or another wallet, while Send opens or confirms no longer carries the old payment on
-  - Balances, MAX and the Receive QR code no longer show the wallet before after a switch
+  - Another screen, or another wallet, while Send opens or before you confirm discards that payment's form; an approval already asked for runs its course, and its outcome is shown
+  - A payment reviewed on one wallet is never asked for or sent from another
+  - Balances, MAX and the Receive QR code no longer show the previous wallet after a switch
   - Switching tabs after Pay from Your Freedom Wallet no longer brings Setup back over your tab
+  - A Safe opened from an `ethereum:` link for another network fills in no amount, and says why
+  - A Safe transaction saved whose signing board didn't open says where to pick it up

@@ -120,10 +120,35 @@ test.each([
   ['lib/wallet/siwe-signin.js', 'show'],
   ['lib/wallet/vault-unlock.js', 'showVaultUnlock'],
   ['lib/wallet/safe-signing.js', 'openPanelBoard'],
+  ['lib/wallet/radicle-connection.js', 'showRadiclePermissions'],
 ])('%s %s takes the sidebar through takeSidebar()', (name, fn) => {
   const body = functionBody(source(name), fn);
   expect(body).not.toBeNull();
   expect(body).toMatch(/\btakeSidebar\(\)/);
+});
+
+// #1599: an opener that reads before it shows takes its turn when it starts
+// (startNavigation), so a newer request or a dismissal overtakes it.
+test.each([
+  ['lib/wallet/held-payments.js', 'openHeldPayments'],
+  ['lib/wallet/safe-pending-list.js', 'openSafePendingList'],
+  ['lib/wallet/send.js', 'openSend'],
+  ['lib/wallet/account-list.js', 'chooseAccountListFile'],
+  ['lib/wallet/publisher-identities.js', 'openPublisherIdentities'],
+  ['lib/wallet/publisher-identities.js', 'openOriginIdentityDetail'],
+  ['lib/wallet/permission-manage.js', 'showDappPermissions'],
+  ['lib/wallet/permission-manage.js', 'showSwarmPermissions'],
+  ['lib/wallet/dapp-x402.js', 'showApproval'],
+  ['lib/wallet/radicle-connection.js', 'showRadiclePermissions'],
+])('%s %s takes its turn before its first read', (name, fn) => {
+  const body = functionBody(source(name), fn);
+  expect(body).not.toBeNull();
+  // Code lines only; a wait whose own line takes the turn counts as after it.
+  const lines = body.split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line));
+  const start = lines.findIndex((line) => /\bstartNavigation\(\)/.test(line));
+  const firstWait = lines.findIndex((line) => /\bawait\b/.test(line) && !/\bstartNavigation\(\)/.test(line));
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(firstWait === -1 || start < firstWait).toBe(true);
 });
 
 test('the active account (index and address) is written in setActiveAccount alone', () => {

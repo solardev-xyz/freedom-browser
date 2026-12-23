@@ -1,0 +1,86 @@
+/**
+ * Creating a publisher identity for a site: Save answers the request it was
+ * pressed for, never a later one (Codex's second review of #1599).
+ */
+
+const { createDocument, createElement } = require('../../../../test/helpers/fake-dom.js');
+
+const originalWindow = global.window;
+const originalDocument = global.document;
+
+const flush = async () => {
+  for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+afterEach(() => {
+  global.window = originalWindow;
+  global.document = originalDocument;
+  jest.dontMock('./wallet-state.js');
+  jest.useRealTimers();
+});
+
+async function load() {
+  jest.resetModules();
+  jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+  const elements = {
+    'sidebar-publisher-identity-create': createElement('div', { classes: ['hidden'] }),
+    'publisher-identity-create-back': createElement('button'),
+    'publisher-identity-create-cancel': createElement('button'),
+    'publisher-identity-create-save': createElement('button'),
+    'publisher-identity-create-origin': createElement('span'),
+    'publisher-identity-create-label': createElement('input'),
+    'publisher-identity-create-error': createElement('div', { classes: ['hidden'] }),
+  };
+  global.document = createDocument({ elementsById: elements });
+  const created = [];
+  global.window = {
+    swarmFeedStore: {
+      createAppScopedIdentity: jest.fn(
+        (origin, options) => new Promise((resolve) => created.push(() => resolve({ origin, label: options.label })))
+      ),
+    },
+  };
+  jest.doMock('./wallet-state.js', () => ({
+    registerScreenHider: jest.fn(),
+    takeSidebar: jest.fn(() => true),
+  }));
+  const mod = await import('./publisher-identity-create.js');
+  mod.initPublisherIdentityCreate();
+  const save = async (label) => {
+    elements['publisher-identity-create-label'].value = label;
+    elements['publisher-identity-create-save'].dispatch('click');
+    await flush();
+  };
+  return { mod, elements, created, save };
+}
+
+test("A saved, cancelled, then B opened: A's creation answering late leaves B's screen up and B unanswered", async () => {
+  const { mod, elements, created, save } = await load();
+  const a = mod.showPublisherIdentityCreate('https://a.example');
+  await save('A');
+  elements['publisher-identity-create-cancel'].dispatch('click');
+  await expect(a).resolves.toBeNull();
+  let bAnswer = 'unanswered';
+  mod.showPublisherIdentityCreate('https://b.example').then((value) => (bAnswer = value));
+  expect(elements['publisher-identity-create-origin'].textContent).toBe('https://b.example');
+  created[0]();
+  await flush();
+  expect(bAnswer).toBe('unanswered');
+  expect(elements['sidebar-publisher-identity-create'].classList.contains('hidden')).toBe(false);
+  expect(elements['publisher-identity-create-save'].disabled).toBe(false);
+  // B's own Save answers B, for B's site.
+  await save('B');
+  created[1]();
+  await flush();
+  expect(bAnswer).toEqual({ origin: 'https://b.example', label: 'B' });
+  expect(elements['sidebar-publisher-identity-create'].classList.contains('hidden')).toBe(true);
+});
+
+test('a Save answering on its own screen closes it and answers its request', async () => {
+  const { mod, elements, created, save } = await load();
+  const a = mod.showPublisherIdentityCreate('https://a.example');
+  await save('A');
+  created[0]();
+  await expect(a).resolves.toEqual({ origin: 'https://a.example', label: 'A' });
+  expect(elements['sidebar-publisher-identity-create'].classList.contains('hidden')).toBe(true);
+});

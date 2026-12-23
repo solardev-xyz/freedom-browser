@@ -8,7 +8,7 @@
 import { walletState } from './wallet-state.js';
 import { openSend } from './send.js';
 import { openReceive } from './receive.js';
-import { balancesKnown } from './balance-display.js';
+import { balancesKnown, refreshBalances } from './balance-display.js';
 import { GNOSIS_CHAIN_ID } from './wallet-utils.js';
 
 export { GNOSIS_CHAIN_ID };
@@ -74,6 +74,9 @@ export async function topUpXdai(setupState) {
     return { error: "Freedom is still setting up this node's wallet." };
   }
   if (!balancesKnown()) {
+    // Read now, so "Try again" finds them: the Wallet tab's own reads wait
+    // for it to show (#1599).
+    void refreshBalances();
     return { error: "Your wallet's balances are still loading. Try again in a moment." };
   }
 

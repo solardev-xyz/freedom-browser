@@ -8,7 +8,7 @@
 import { showOnboarding } from './onboarding.js';
 import { open as openSidebarPanel, isFeatureEnabled as isSidebarFeatureEnabled } from './sidebar.js';
 import { isPrivateWindow } from './private-mode.js';
-import { walletState, takeSidebar, hideAllSubscreens } from './wallet/wallet-state.js';
+import { walletState, takeSidebar, hideAllSubscreens, startNavigation, promptClaimPending } from './wallet/wallet-state.js';
 import { isSignatureInFlight, onSignatureFlightChange } from './wallet/signature-flight.js';
 import { truncateAddress, timeAgo } from './wallet/wallet-utils.js';
 import { describeRadicleIdentity } from './wallet/radicle-identity.js';
@@ -268,8 +268,13 @@ export async function updateIdentityState() {
     return;
   }
 
+  // Each status read, numbered: only the latest one's answer changes the
+  // view, so an older read answering last (a locked status from before an
+  // unlock, say) never closes a newer visit (#1599).
+  const read = ++statusReads;
   try {
     const status = await window.identity.getStatus();
+    if (read !== statusReads) return;
     // The identity folder couldn't be read (say, it is a symbolic link,
     // which Freedom refuses, K-3): say why here rather than only offering
     // a setup that would fail on the same folder.
@@ -291,10 +296,12 @@ export async function updateIdentityState() {
 
   } catch (err) {
     console.error('[WalletUI] Failed to update identity state:', err);
+    if (read !== statusReads) return;
     showSetupError(null);
     showView('setup');
   }
 }
+let statusReads = 0;
 
 /**
  * Show why the identity folder can't be used, or clear it. While a reason is
@@ -318,7 +325,7 @@ function sidebarScreenUp() {
  * unlock, SIWE, an x402 card), which covers the tabs and the close button.
  */
 function sidebarPromptUp() {
-  return Boolean(document.querySelector('#sidebar .sidebar-modal:not(.hidden)'));
+  return Boolean(document.querySelector('#sidebar .sidebar-modal:not(.hidden)')) || promptClaimPending();
 }
 
 // A view switch away from the identity that waited for a device
@@ -361,7 +368,8 @@ function showView(view) {
     closeAllSubscreens();
     // The prompts a page waits on (vault unlock, SIWE, an x402 card) stay up
     // through a tab change, but can't be answered without the identity:
-    // their hiders answer them now.
+    // their hiders take them down now. The vault unlock and an x402 card
+    // are answered; a SIWE sign-in is parked, and comes back with its tab.
     hideAllSubscreens();
     takeSidebar();
   }
@@ -582,7 +590,9 @@ function resumePendingPublishSetup() {
   // the destination is kept, and opens once the home shows again, rather
   // than switching tabs under the prompt (#1599). A sidebar close or a
   // dismissed onboarding still drops it.
-  if (sidebarPromptUp() || isSignatureInFlight()) {
+  // Another screen up (a Send the user started) is theirs too: the
+  // destination waits for the home as well.
+  if (sidebarPromptUp() || isSignatureInFlight() || sidebarScreenUp()) {
     whenHomeShown(resumePendingPublishSetup);
     return;
   }
@@ -697,6 +707,10 @@ function closeAllSubscreens() {
     console.warn('[WalletUI] Sub-screens not closed: a signature is in flight');
     return;
   }
+  // A dismissal: an opener still reading (Publisher Identities, a
+  // permission screen, a list) shows nothing over the tab picked, and
+  // reopens no closed sidebar (#1599).
+  startNavigation();
 
   closeExportMnemonic();
   closeExportAccounts();

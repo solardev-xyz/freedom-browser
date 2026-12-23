@@ -5,7 +5,7 @@
  * publisher identity.
  */
 
-import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight, isSignatureInFlight } from './signature-flight.js';
 import { escapeHtml } from './wallet-utils.js';
 import { showVaultUnlock } from './vault-unlock.js';
@@ -62,9 +62,10 @@ export function initPublisherIdentities() {
 
 export async function openPublisherIdentities() {
   if (refuseSubscreenWhileInFlight('Publisher identities screen')) return;
-  // The list is read first: a screen that took the sidebar meanwhile (a
-  // Send the user started, say) keeps it, and this opens nothing (#1599).
-  const turn = currentSidebarTurn();
+  // The list is read first: a newer request, a dismissal (a tab picked) or
+  // a screen that took the sidebar meanwhile (a Send the user started, say)
+  // wins, and this opens nothing (#1599).
+  const turn = startNavigation();
 
   await reloadEntries();
   if (turn !== currentSidebarTurn()) return;
@@ -150,7 +151,7 @@ function showPublisherIdentityList() {
 async function openOriginIdentityDetail(origin, note = '') {
   // After the unlock (its own prompt excepted), only if no screen took the
   // sidebar meanwhile.
-  const turn = await ensurePublisherIdentityUnlocked(origin, currentSidebarTurn());
+  const turn = await ensurePublisherIdentityUnlocked(origin, startNavigation());
   if (turn === null || turn !== currentSidebarTurn()) return;
 
   activeDetailOrigin = origin;
@@ -164,8 +165,13 @@ async function openOriginIdentityDetail(origin, note = '') {
 }
 
 async function refreshDetail(note = '') {
-  if (!activeDetailOrigin) return;
-  activeDetailState = await loadOrCreateIdentityState(activeDetailOrigin);
+  // The site this read is for: written only while its detail is still the
+  // one up, never under another site's (#1599).
+  const origin = activeDetailOrigin;
+  if (!origin) return;
+  const state = await loadOrCreateIdentityState(origin);
+  if (activeDetailOrigin !== origin) return;
+  activeDetailState = state;
   renderIdentityDetail(note);
 }
 
@@ -211,18 +217,23 @@ async function ensurePublisherIdentityUnlocked(origin, turn) {
 }
 
 async function activateIdentityForDetail(identity) {
-  if (!activeDetailOrigin || !identity) return;
+  // The site this activation is for, kept through its follow-ups: the
+  // auto-approve turned off is its own, and the detail is written only
+  // while it is still that site's (#1599).
+  const origin = activeDetailOrigin;
+  if (!origin || !identity) return;
   if (identity.id === activeDetailState?.activeIdentityId) return;
 
-  if (identity.id === BEE_WALLET_IDENTITY_ID) {
-    activeDetailState = await window.swarmFeedStore.ensureAntWalletIdentity(activeDetailOrigin, { activate: true });
-  } else {
-    activeDetailState = await window.swarmFeedStore.activateFeedIdentity(activeDetailOrigin, identity.id);
-  }
+  const state =
+    identity.id === BEE_WALLET_IDENTITY_ID
+      ? await window.swarmFeedStore.ensureAntWalletIdentity(origin, { activate: true })
+      : await window.swarmFeedStore.activateFeedIdentity(origin, identity.id);
+  if (activeDetailOrigin === origin) activeDetailState = state;
 
-  await disableFeedAutoApprove(activeDetailOrigin);
+  await disableFeedAutoApprove(origin);
   await reloadEntries();
-  renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(activeDetailState))} is now active. Feed auto-approve was turned off.`);
+  if (activeDetailOrigin !== origin) return;
+  renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(state))} is now active. Feed auto-approve was turned off.`);
 }
 
 async function createAppScopedIdentityForDetail() {

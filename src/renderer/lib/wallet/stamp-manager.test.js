@@ -151,10 +151,13 @@ async function load({ state, stamps = [], node = {} }) {
   };
   jest.doMock('./wallet-state.js', () => {
     const walletState = { identityView: new FakeElement() };
+    // The sidebar's turn: one more each time a screen takes it.
+    let turn = 0;
     return {
       walletState,
       registerScreenHider: jest.fn(),
-      takeSidebar: jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; }),
+      currentSidebarTurn: jest.fn(() => turn),
+      takeSidebar: jest.fn(() => { turn += 1; walletState.identityView.classList.add('hidden'); return true; }),
     };
   });
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
@@ -2195,6 +2198,27 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     for (const fn of elements['stamp-deposit-topup'].listeners.click) fn({ type: 'click' });
     await flush();
     expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', acknowledged: [openTopUp.id] });
+  });
+
+  // Codex's second review of #1599: the operation's start answers after a
+  // wait; a screen that took the sidebar meanwhile (a Send) keeps it.
+  test.each([
+    ['with the screen still up: Setup opens to follow it', false, 1],
+    ['after another screen took the sidebar: nothing closes or opens', true, 0],
+  ])('a top-up started and answered %s', async (_label, takenMeanwhile, setupOpens) => {
+    const { elements, emit } = await load({ state: dry({ payments: payments({ open: [openTopUp] }) }), stamps: [BATCH] });
+    await emit(dry({ payments: payments({ open: [openTopUp] }) }));
+    let armed;
+    window.publishSetup.arm = jest.fn(() => new Promise((resolve) => (armed = resolve)));
+    for (const fn of elements['stamp-deposit-topup'].listeners.click) fn({ type: 'click' });
+    await flush();
+    const walletState = await import('./wallet-state.js');
+    if (takenMeanwhile) walletState.takeSidebar();
+    armed({ ok: true });
+    await flush();
+    const { openPublishSetup } = await import('./publish-setup.js');
+    expect(openPublishSetup).toHaveBeenCalledTimes(setupOpens);
+    expect(elements['sidebar-stamp-manager'].classList.contains('hidden')).toBe(!takenMeanwhile);
   });
 
   test('a swap that may still land: listed too, the same acknowledgement', async () => {

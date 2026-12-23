@@ -77,18 +77,23 @@ async function handleSave() {
     return;
   }
 
+  // This request, taken at the press: a later one (Cancel, then another
+  // creation) is never closed or answered with this one's result (#1599).
+  const request = pending;
   if (saveBtn) saveBtn.disabled = true;
   try {
-    const state = await window.swarmFeedStore.createAppScopedIdentity(pending.origin, {
+    const state = await window.swarmFeedStore.createAppScopedIdentity(request.origin, {
       label,
       activate: true,
     });
-    const { resolve } = pending;
+    // That request was answered already (cancelled, or superseded): the
+    // identity is created all the same, and the newer screen stays.
+    if (pending !== request) return;
     pending = null;
     closePublisherIdentityCreate();
-    resolve(state);
+    request.resolve(state);
   } catch (err) {
-    showError(err.message || 'Failed to create publisher identity.');
+    if (pending === request) showError(err.message || 'Failed to create publisher identity.');
   } finally {
     if (saveBtn) saveBtn.disabled = false;
   }

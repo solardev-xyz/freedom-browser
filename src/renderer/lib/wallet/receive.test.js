@@ -158,6 +158,23 @@ describe('Copy, and a change of account', () => {
     expect(label(elements)).toBe('Copy Address');
   });
 
+  // Codex's second review of #1599: a new press clears the confirmation of
+  // the one before, so its failure leaves no "Copied!" standing.
+  test('a press that fails after one that succeeded leaves no "Copied!"', async () => {
+    const { mod, elements } = await withLabel();
+    window.electronAPI.copyText = jest.fn().mockResolvedValueOnce({ success: true }).mockResolvedValueOnce({ success: false, error: 'Clipboard busy' });
+    void mod.openReceive();
+    elements['receive-copy-btn'].dispatch('click');
+    await flush();
+    expect(label(elements)).toBe('Copied!');
+    elements['receive-copy-btn'].dispatch('click');
+    await flush();
+    expect(label(elements)).toBe('Copy Address');
+    expect(elements['receive-copy-btn'].classList.contains('copied')).toBe(false);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(label(elements)).toBe('Copy Address');
+  });
+
   test('another account active while Receive is up closes it: no address of the account before stays on offer', async () => {
     const { mod, state, elements } = await withLabel();
     void mod.openReceive();

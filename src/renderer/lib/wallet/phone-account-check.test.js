@@ -68,6 +68,7 @@ describe('Wallet Settings phone check', () => {
 
     return {
       mod,
+      elements,
       checkAccount,
       loadDerivedWallets,
       section: elements['wallet-settings-phone-check'],
@@ -126,6 +127,28 @@ describe('Wallet Settings phone check', () => {
     expect(wallet.addressCheck).toBe('unchecked');
     expect(loadDerivedWallets).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false);
+  });
+
+  // Codex's second review of #1599: the check's answer belongs to the visit
+  // it was pressed in.
+  test.each([
+    ['a match', { success: true, wallet: { ...PHONE, addressCheck: 'matched' } }],
+    ['a failure', { success: false, error: 'Your phone did not respond in time.' }],
+  ])('%s answered after Settings was closed and reopened writes nothing on the new visit', async (_label, reply) => {
+    const wallet = { ...PHONE, addressCheck: 'unchecked' };
+    const { mod, elements, checkAccount, text, button, error } = await loadSettings(wallet);
+    let answer;
+    checkAccount.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    button.dispatch('click');
+    await flushMicrotasks();
+    mod.closeWalletSettings();
+    elements['wallet-settings-btn'].dispatch('click');
+    const shown = text.textContent;
+    answer(reply);
+    await flushMicrotasks();
+    expect(text.textContent).toBe(shown);
+    expect(error.classList.contains('hidden')).toBe(true);
+    expect(button.classList.contains('hidden')).toBe(false);
   });
 
   test('a matched phone account and other accounts show no check', async () => {

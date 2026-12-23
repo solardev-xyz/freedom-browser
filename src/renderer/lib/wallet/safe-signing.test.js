@@ -161,7 +161,12 @@ describe('safe signing board — main runs it in the approvals panel (0011 APS-3
     await flushMicrotasks();
     expect(env.screen.classList.contains('hidden')).toBe(true);
     expect(env.hideAllSubscreens).not.toHaveBeenCalled();
-    expect(events()).toEqual([['wallet:safe-executed', { safeIndex: 5, safeTxHash: '0xsafetx', hash: '0xexec' }]]);
+    // With no summary to close, the pending row still hears the board is
+    // done (#1599), as it does from a summary's close.
+    expect(events()).toEqual([
+      ['wallet:safe-executed', { safeIndex: 5, safeTxHash: '0xsafetx', hash: '0xexec' }],
+      ['wallet:safe-signing-closed', undefined],
+    ]);
   });
 
   test('executed while a device confirmation owns the sidebar: no summary, no throw, the event all the same', async () => {
@@ -173,7 +178,10 @@ describe('safe signing board — main runs it in the approvals panel (0011 APS-3
     await flushMicrotasks();
     expect(env.screen.classList.contains('hidden')).toBe(true);
     expect(env.hideAllSubscreens).not.toHaveBeenCalled();
-    expect(events()).toEqual([['wallet:safe-executed', { safeIndex: 5, safeTxHash: '0xsafetx', hash: '0xexec' }]]);
+    expect(events()).toEqual([
+      ['wallet:safe-executed', { safeIndex: 5, safeTxHash: '0xsafetx', hash: '0xexec' }],
+      ['wallet:safe-signing-closed', undefined],
+    ]);
     env.flight.endSignatureFlight(token);
   });
 

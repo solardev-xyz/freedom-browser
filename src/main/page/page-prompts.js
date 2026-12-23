@@ -243,6 +243,15 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
     if (!want) return;
     state.shown = want;
     markShown(want);
+    if (!want.shownOnce && want.onShown) {
+      const told = want.onShown;
+      want.onShown = null;
+      try {
+        told();
+      } catch {
+        // The listener's own failure changes nothing shown.
+      }
+    }
     want.shownOnce = true;
     tell(windowId, CHANNELS.PROMPT, {
       handle: want.handle,
@@ -355,6 +364,7 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
     rejectChoices,
     released,
     charge,
+    onShown,
   }) {
     const taken = charge || admit(windowId, { view });
     if (!taken) return null;
@@ -378,6 +388,8 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
       shownOnce: false,
       decided: null,
       released: released instanceof Promise ? released : null,
+      // Told once, the first time the prompt is the one shown (#1599).
+      onShown: typeof onShown === 'function' ? onShown : null,
       settle,
       decision,
     };
