@@ -199,9 +199,12 @@ export async function disconnectSwarmApp(permissionKey = null) {
   } catch (err) {
     console.error('[SwarmConnect] Failed to disconnect:', err);
     noteDisconnect(key);
-    // Said on the site's banner, its Disconnect there to try again (#1599).
+    // Said on the site's banner, its Disconnect there to try again. The site
+    // in front with no banner up (gone back to it while the Disconnect ran,
+    // its read set aside by this answer) is read again, and shows it (#1599).
     failedDisconnects.add(key);
     if (key === currentBannerPermissionKey) paintLabel(key);
+    else if (key === getPermissionKey(getActivePageUrl())) void updateSwarmConnectionBanner();
     return false;
   }
 }

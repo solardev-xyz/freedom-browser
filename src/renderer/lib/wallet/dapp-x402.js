@@ -1447,6 +1447,12 @@ async function rereadCard(request, { reason = 'account' } = {}) {
   if (backBtn) backBtn.disabled = false;
   await checkUnlockState(() => pending === request);
   if (pending !== request) return;
+  // Ended while its unlock state was read (its wait expired): the reason
+  // stays, never "Press Pay again" over it (#1599).
+  if (request.ended) {
+    showEnded(request);
+    return;
+  }
   const payer = request.account?.address ? truncateAddress(request.account.address) : null;
   if (reason === 'unlocked' && !payerChanged) return;
   if (payerChanged && payer) {

@@ -4,7 +4,7 @@
  * Full send flow: input, chain/asset selectors, review, confirm.
  */
 
-import { walletState, registerScreenHider, registerSendSessionEnder, takeSidebar, activeAccountKey, startNavigation, currentSidebarTurn } from './wallet-state.js';
+import { walletState, registerScreenHider, registerSendSessionEnder, takeSidebar, activeAccountKey, startNavigation, currentSidebarTurn, holdSidebar } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -565,10 +565,16 @@ export async function openSend(options = {}) {
   const safe = activeSafeWallet();
   if (safe) {
     let pending;
+    // Held while it reads, before anything shows: a payment a signature held
+    // back waits for it, as for any screen that has taken the sidebar
+    // (#1599).
+    const releaseRead = holdSidebar();
     try {
       pending = await window.wallet.safeState(safe.index);
     } catch (err) {
       pending = { success: false, error: err?.message };
+    } finally {
+      releaseRead();
     }
     if (superseded()) return { opened: false, superseded: true, reason: 'Another screen opened meanwhile.' };
     // Only a read that succeeded says no transaction waits: a failed one,

@@ -2165,6 +2165,23 @@ describe('round 17, A: one Send session', () => {
     expect(elements['send-amount'].value).toBe('2');
   });
 
+  // Codex's eleventh review of #1599: a Safe Send still reading its waiting
+  // transaction holds the sidebar, so a payment held back waits for it.
+  test('a Safe opening holds the sidebar while it reads its waiting transaction, and lets go after', async () => {
+    const { mod, state } = await loadSendScreen();
+    state.walletState.derivedWallets = [{ index: 7, type: 'safe', deployed: { 100: true } }];
+    state.walletState.activeWalletIndex = 7;
+    const answer = deferred();
+    window.wallet.safeState = jest.fn(() => answer.promise);
+    const opening = mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    await flush();
+    expect(window.wallet.safeState).toHaveBeenCalled();
+    expect(state.sidebarClaimPending()).toBe(true);
+    answer.resolve({ success: false, error: 'node away' });
+    await opening;
+    expect(state.sidebarClaimPending()).toBe(false);
+  });
+
   test.each([
     ['Receive', async () => { const receive = await import('./receive.js'); receive.openReceive().catch(() => {}); }],
     ['Wallet Settings', async (_mod, state) => state.endSendSession()],

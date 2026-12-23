@@ -185,8 +185,7 @@ export async function disconnectDapp(permissionKey = null) {
     noteDisconnect(key);
     if (!revoked) {
       console.error('[WalletUI] Disconnecting the dApp was refused:', key);
-      failedDisconnects.add(key);
-      if (key === currentBannerPermissionKey && dappConnectionWallet) dappConnectionWallet.textContent = DISCONNECT_FAILED_TEXT;
+      noteFailedDisconnect(key);
       return false;
     }
     failedDisconnects.delete(key);
@@ -207,9 +206,20 @@ export async function disconnectDapp(permissionKey = null) {
   } catch (err) {
     console.error('[WalletUI] Failed to disconnect:', err);
     noteDisconnect(key);
-    failedDisconnects.add(key);
-    if (key === currentBannerPermissionKey && dappConnectionWallet) dappConnectionWallet.textContent = DISCONNECT_FAILED_TEXT;
+    noteFailedDisconnect(key);
     return false;
+  }
+}
+
+// A Disconnect main didn't confirm: said on its site's banner. The site in
+// front with no banner up (gone back to it while the Disconnect ran, its
+// read set aside by this answer) is read again, and shows it (#1599).
+function noteFailedDisconnect(key) {
+  failedDisconnects.add(key);
+  if (key === currentBannerPermissionKey) {
+    if (dappConnectionWallet) dappConnectionWallet.textContent = DISCONNECT_FAILED_TEXT;
+  } else if (key === getPermissionKey(getActiveDisplayUrl())) {
+    void updateConnectionBanner();
   }
 }
 

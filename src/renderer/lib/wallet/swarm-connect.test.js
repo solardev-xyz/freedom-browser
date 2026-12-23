@@ -364,6 +364,32 @@ describe('the Swarm banner', () => {
     expect(ctx.manage.showSwarmPermissions).not.toHaveBeenCalledWith('bzz://aaaa');
   });
 
+  // Codex's eleventh review of #1599: back on A before A's Disconnect fails,
+  // A's fresh read set aside by that answer: A is read again, and says so.
+  test("A → B → A, A's Disconnect failing after the return: A's banner comes back, saying so", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const ctx = await onSite('bzz://aaaa');
+    let revokeA;
+    global.window.swarmPermissions.revokePermission = jest.fn(() => new Promise((resolve) => (revokeA = resolve)));
+    ctx.elements['swarm-connection-disconnect'].listeners.get('click')[0]();
+    ctx.provider.getActivePageUrl.mockReturnValue('bzz://bbbb');
+    await ctx.mod.updateSwarmConnectionBanner();
+    expect(ctx.elements['swarm-connection-site'].textContent).toBe('bzz://bbbb');
+    ctx.provider.getActivePageUrl.mockReturnValue('bzz://aaaa');
+    const reads = [];
+    global.window.swarmPermissions.readPermission = jest.fn(() => new Promise((resolve) => reads.push(resolve)));
+    const refreshing = ctx.mod.updateSwarmConnectionBanner();
+    expect(ctx.banner.classList.contains('hidden')).toBe(true);
+    revokeA(false);
+    await flush();
+    for (const resolve of reads) resolve({ read: true, permission: { autoApprove: {} } });
+    await refreshing;
+    await flush();
+    expect(ctx.banner.classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['swarm-connection-site'].textContent).toBe('bzz://aaaa');
+    expect(ctx.label.textContent).toBe("Couldn't disconnect. Try again.");
+  });
+
   test("a Manage that couldn't read the site: its banner says so until one can", async () => {
     const ctx = await onSite();
     ctx.mod.noteSwarmManageRead('bzz://visible', false);

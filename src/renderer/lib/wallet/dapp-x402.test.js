@@ -1316,6 +1316,45 @@ describe('dapp-x402 approval card lifecycle', () => {
     }
   });
 
+  // Codex's eleventh review of #1599: an opener holding the sidebar through
+  // a long first read (Safe Send's waiting transaction, Swarm's vault status)
+  // keeps it across more than one retry.
+  test("B held behind a Send result; Done, then an opener holding the sidebar through two retries: B waits, then comes once it lets go (real claims)", async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      const ctx = await loadDappX402({ realWalletState: true });
+      const state = await import('./wallet-state.js');
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      ctx.electronAPI.x402GetDetails = jest.fn(async (input) => detailsFor7(input, 'image'));
+      const flight = await import('./signature-flight.js');
+      const send = {};
+      flight.beginSignatureFlight(send);
+      await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'held-b', url: 'https://pay.example/held-b', resourceType: 'image' });
+      const result = screenUp();
+      flight.endSignatureFlight(send);
+      await settleAll();
+      result.up = false;
+      // The opener takes the sidebar and holds it while it reads.
+      state.startNavigation();
+      const release = state.holdSidebar();
+      for (let tick = 0; tick < 3; tick += 1) {
+        jest.advanceTimersByTime(600);
+        await settleAll();
+      }
+      expect(ctx.electronAPI.x402GetDetails).not.toHaveBeenCalled();
+      // Its read failed: it lets go, showing nothing.
+      release();
+      for (let tick = 0; tick < 2; tick += 1) {
+        jest.advanceTimersByTime(600);
+        await settleAll();
+      }
+      expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledWith(expect.objectContaining({ detectionId: 'held-b' }));
+      expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/held-b');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("a held A paid while B's 402 was held back: B is offered once A's card closes", async () => {
     const ctx = await loadDappX402();
     ctx.electronAPI.x402GetDetails = jest.fn(async (input) => detailsFor7(input, 'image'));
@@ -1601,6 +1640,31 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.elements['x402-approval-grant-toggle'].checked).toBe(false);
     await ctx.elements['x402-approval-approve'].fire('click');
     expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.objectContaining({ acceptIndex: selected, grant: null }), expect.any(Object));
+  });
+
+  // Codex's eleventh review of #1599: a card read again for another payer
+  // whose wait expires while its unlock state is read keeps the expiry's
+  // reason, never "Press Pay again" over it.
+  test('read again for another payer, the wait expiring while its unlock state is read: the expiry stands, Pay off', async () => {
+    const ctx = await loadDappX402();
+    ctx.electronAPI.x402GetDetails = jest
+      .fn()
+      .mockImplementationOnce(async (input) => ({ ...detailsFor(input), account: A }))
+      .mockImplementation(async (input) => ({ ...detailsFor(input), account: B }));
+    ctx.wallet.confirmSigning = jest.fn().mockResolvedValueOnce({ success: false, code: 'ACCOUNT_CHANGED', error: 'changed' });
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'det-a', url: 'https://pay.example/det-a', resourceType: 'image' });
+    await settleAll();
+    let status;
+    global.window.identity.getStatus = jest.fn(() => new Promise((resolve) => (status = resolve)));
+    const paying = ctx.elements['x402-approval-approve'].fire('click');
+    for (let i = 0; i < 4 && typeof status !== 'function'; i += 1) await settleAll();
+    expect(typeof status).toBe('function');
+    ctx.approvalResultHandlers[0]({ detectionId: 'det-a', success: false, error: 'Approval expired. Reload the resource to retry.', code: 'X402_EXPIRED' });
+    status({ isUnlocked: true });
+    await paying;
+    await settleAll();
+    expect(ctx.elements['x402-approval-error'].textContent).toBe('Approval expired. Reload the resource to retry.');
+    expect(ctx.elements['x402-approval-approve'].disabled).toBe(true);
   });
 
   // Codex's third review of #1599, 3: Pay names the account the card was

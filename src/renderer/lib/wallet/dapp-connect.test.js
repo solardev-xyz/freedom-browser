@@ -238,6 +238,39 @@ describe('dApp connection banner', () => {
     expect(api.revokePermission).not.toHaveBeenCalledWith('a.eth');
   });
 
+  // Codex's eleventh review of #1599: back on A before A's Disconnect fails,
+  // A's fresh read set aside by that answer: A is read again, and its banner
+  // says the Disconnect failed.
+  test.each([
+    ['refused', async () => false],
+    ['thrown', async () => { throw new Error('core away'); }],
+  ])("A → B → A, A's Disconnect %s after the return: A's banner comes back, saying so", async (_label, outcome) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const ctx = await loadDappConnect({ activeDisplayUrl: 'a.eth', activeWebview: {} });
+    const api = global.window.dappPermissions;
+    const banner = ctx.elements['dapp-connection-banner'];
+    await ctx.mod.updateConnectionBanner();
+    let revokeA;
+    api.revokePermission = jest.fn(() => new Promise((resolve, reject) => (revokeA = () => outcome().then(resolve, reject))));
+    ctx.elements['dapp-connection-disconnect'].click();
+    ctx.provider.getActiveDisplayUrl.mockReturnValue('b.eth');
+    await ctx.mod.updateConnectionBanner();
+    expect(ctx.elements['dapp-connection-site'].textContent).toBe('b.eth');
+    ctx.provider.getActiveDisplayUrl.mockReturnValue('a.eth');
+    const reads = [];
+    api.readPermission = jest.fn(() => new Promise((resolve) => reads.push(resolve)));
+    const refreshing = ctx.mod.updateConnectionBanner();
+    expect(banner.classList.contains('hidden')).toBe(true);
+    revokeA();
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const resolve of reads) resolve({ read: true, permission: { walletIndex: 0, autoApprove: {} } });
+    await refreshing;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(banner.classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['dapp-connection-site'].textContent).toBe('a.eth');
+    expect(ctx.elements['dapp-connection-wallet'].textContent).toBe("Couldn't disconnect. Try again.");
+  });
+
   test("a banner still showing A when B is in front acts on nothing, and is read again for B", async () => {
     const ctx = await loadDappConnect({ activeDisplayUrl: 'a.eth', activeWebview: {} });
     const api = global.window.dappPermissions;
