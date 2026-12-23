@@ -340,6 +340,7 @@ export async function openSend(options = {}) {
   sendScreen?.classList.remove('hidden');
 
   showSendInputView();
+  void refreshAvailableBalance();
   setTimeout(() => {
     if (options.recipient) {
       sendAmountInput?.focus();
@@ -749,6 +750,32 @@ function selectSendAsset(token) {
 
   updateSendBalanceHint();
   updateSendContinueButton();
+}
+
+/**
+ * Read the balances afresh for the screen just opened. Those in hand can
+ * predate the last payment: the Wallet tab refreshes them only while it is
+ * on screen, and main answers from a 30-second cache, so a Send opened from
+ * elsewhere (a storage top-up) said "Available" with money already spent
+ * (#1585).
+ */
+async function refreshAvailableBalance() {
+  await refreshBalances(true);
+  if (!sendScreen || sendScreen.classList.contains('hidden')) return;
+  updateSendBalanceHint();
+}
+
+/**
+ * Refresh the balances once a sent transaction is mined. A fixed delay could
+ * read them before it was, and that reading would then be cached as fresh.
+ */
+async function refreshBalancesOnceMined(hash, chainId) {
+  try {
+    await window.wallet.waitForTransaction(hash, chainId);
+  } catch (err) {
+    console.warn('[WalletUI] Could not follow the transaction:', err?.message || err);
+  }
+  await refreshBalances(true);
 }
 
 function updateSendBalanceHint() {
@@ -1476,7 +1503,7 @@ async function handleSendConfirm() {
         },
       })
     );
-    setTimeout(() => refreshBalances(), 3000);
+    void refreshBalancesOnceMined(result.hash, sendTxState.chainId);
   } catch (err) {
     console.error('[WalletUI] Transaction failed:', err);
     showSendErrorView(err.message || 'Transaction failed');

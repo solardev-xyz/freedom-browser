@@ -49,6 +49,17 @@ const CHAIN_FIXTURE = {
   },
 };
 
+// Send reads the balances afresh when it opens (#1585): answer with the
+// fixture's, so the chain list is the one this spec sets up.
+function stubBalances(electronApp) {
+  return electronApp.evaluate(({ ipcMain }, balances) => {
+    ipcMain.removeHandler('wallet:get-balances');
+    ipcMain.handle('wallet:get-balances', () => ({ success: true, balances }));
+    ipcMain.removeHandler('wallet:clear-balance-cache');
+    ipcMain.handle('wallet:clear-balance-cache', () => ({ success: true }));
+  }, CHAIN_FIXTURE.currentBalances);
+}
+
 async function openSendOn(window, wallet) {
   await window.evaluate(async ({ account, fixture }) => {
     const { walletState } = await import('./lib/wallet/wallet-state.js');
@@ -72,7 +83,8 @@ async function openSendOn(window, wallet) {
   await expect(window.locator('#sidebar-send')).toBeVisible();
 }
 
-test('a Safe send is pinned to Gnosis and offers no other chain', async ({ window }) => {
+test('a Safe send is pinned to Gnosis and offers no other chain', async ({ window, electronApp }) => {
+  await stubBalances(electronApp);
   await openSendOn(window, SAFE);
 
   // The screen opens on Gnosis even though the wallet view is on Ethereum.
@@ -95,7 +107,8 @@ test('a Safe send is pinned to Gnosis and offers no other chain', async ({ windo
   await expect(window.locator('#send-chain-name')).toHaveText('Gnosis');
 });
 
-test('a regular account still gets the full chain list', async ({ window }) => {
+test('a regular account still gets the full chain list', async ({ window, electronApp }) => {
+  await stubBalances(electronApp);
   await openSendOn(window, MNEMONIC);
 
   await expect(window.locator('#send-chain-name')).toHaveText('Ethereum');
