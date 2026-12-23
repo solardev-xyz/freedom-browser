@@ -12,7 +12,7 @@
  * (safe-signing.js).
  */
 
-import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, endSendSession, startNavigation } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, endSendSession, startNavigation, holdSidebar } from './wallet-state.js';
 import { escapeHtml, walletRecord, timeAgo } from './wallet-utils.js';
 import { openSafeSigningBoard, summaryLine } from './safe-signing.js';
 
@@ -100,7 +100,15 @@ let openRequest = 0;
 export async function openSafePendingList() {
   const request = ++openRequest;
   const turn = startNavigation();
-  const result = await window.wallet.safePendingList();
+  // Held while the list is read, before anything shows: a site payment a
+  // signature held back waits for it (#1599).
+  const releaseRead = holdSidebar();
+  let result;
+  try {
+    result = await window.wallet.safePendingList();
+  } finally {
+    releaseRead();
+  }
   if (!result.success) return;
   if (request !== openRequest || turn !== currentSidebarTurn()) return;
   if (walletState.identityView?.classList.contains('hidden')) return;

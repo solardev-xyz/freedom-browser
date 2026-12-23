@@ -490,6 +490,18 @@ export function closeDappPerms() {
   dappPermsKey = null;
 }
 
+/**
+ * Whether a Manage screen's Disconnect answer is still its screen's to show
+ * (#1599): the sidebar's turn unchanged, or moved with no screen taking
+ * over (a site payment's read that took the turn and failed), its visit
+ * still up and showing. A screen that took over, or a child screen up over
+ * it (creating a publisher identity), keeps the sidebar.
+ */
+function disconnectAnswerIsOurs(turn, current, screenEl) {
+  if (turn === currentSidebarTurn()) return true;
+  return current() && Boolean(screenEl) && !screenEl.classList.contains('hidden');
+}
+
 async function handleDappDisconnect() {
   if (!dappPermsKey) return;
   // A screen that took the sidebar while the disconnect ran keeps it: the
@@ -497,7 +509,7 @@ async function handleDappDisconnect() {
   const turn = currentSidebarTurn();
   const current = dappVisitOf(dappPermsKey);
   const disconnected = await disconnectDapp(dappPermsKey);
-  if (turn !== currentSidebarTurn()) return;
+  if (!disconnectAnswerIsOurs(turn, current, dappPermsScreen)) return;
   if (!disconnected) {
     // Not confirmed: the site may still be connected, so its screen stays,
     // and says so (#1599).
@@ -876,7 +888,7 @@ async function handleSwarmDisconnect() {
   const turn = currentSidebarTurn();
   const current = swarmVisitOf(swarmPermsKey);
   const disconnected = await disconnectSwarmApp(swarmPermsKey);
-  if (turn !== currentSidebarTurn()) return;
+  if (!disconnectAnswerIsOurs(turn, current, swarmPermsScreen)) return;
   if (!disconnected) {
     // Not confirmed: the site may still be connected; its screen stays, and
     // says so (#1599).
@@ -1496,7 +1508,7 @@ async function handleX402RevokeAll() {
   const turn = currentSidebarTurn();
   const current = x402VisitOf(x402PermsKey);
   const disconnected = await disconnectX402(x402PermsKey);
-  if (turn !== currentSidebarTurn()) return;
+  if (!disconnectAnswerIsOurs(turn, current, x402PermsScreen)) return;
   if (!disconnected) {
     // Not confirmed: the site's caps may still stand, so the screen stays,
     // says so, and shows them as main reads them now (#1599).

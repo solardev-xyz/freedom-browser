@@ -17,10 +17,10 @@
   - An auto-pay waiting for an unlock asks you again if another wallet is active by then
   - An auto-pay waiting for a busy Ledger pays nothing if the account changed meanwhile, another one at the same place in the list included
   - A payment card whose request expired says so and offers no Pay
-  - Disconnecting a site, or turning off one of its rules or grants, says so on the screen or banner where you pressed it when main doesn't confirm it, and keeps that control there to try again while it is up; one rule's failure stays until that rule's own outcome
+  - Disconnecting a site from the dApp, Swarm, x402 or Radicle banner or from a wallet Manage screen, or turning off one of its rules or grants there, says so where you pressed it when Freedom can't confirm it, and keeps that control there to try again while it is up; one rule's failure stays until that rule's own outcome
   - A site's auto-pay allowances that Manage can't read show as unknown, with Try again, never as none or as an earlier visit's list
   - A Swarm site's permission screen shows what a read of that site finds, and none of another site's manifest decisions; Manage on a site that can't be read opens nothing, and the site's banner says so
-  - A site's connection banners act only on the site in front, and a Disconnect on another site no longer stops them updating
+  - The dApp, Swarm, x402 and Radicle banners act only on the site in front, and a Disconnect on one site no longer stops another site's banner updating
   - After deleting the wallet shown, the home says it is reading your wallets, with a retry if that fails
   - A site's payment card read while the vault was locked can be paid once you unlock
   - Activating a Safe after unlocking the vault activates that Safe, not one selected meanwhile

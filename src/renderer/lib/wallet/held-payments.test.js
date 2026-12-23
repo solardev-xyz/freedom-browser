@@ -200,6 +200,21 @@ describe('payments waiting: the row and the list', () => {
   });
 });
 
+// Codex's twelfth review of #1599: the list holds the sidebar while it is
+// read, before anything shows, so a site payment held back waits for it.
+test('the list holds the sidebar while it is read, and lets go after', async () => {
+  const { mod } = await load([held()]);
+  const state = await import('./wallet-state.js');
+  let answer;
+  window.wallet.intentsList = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+  const opening = mod.openHeldPayments();
+  await Promise.resolve();
+  expect(state.sidebarClaimPending()).toBe(true);
+  answer({ success: true, intents: [held()] });
+  await opening;
+  expect(state.sidebarClaimPending()).toBe(false);
+});
+
 describe('payments waiting: Send again', () => {
   test("the user's own payment is sent again at the press, as the held payment", async () => {
     const payment = held();

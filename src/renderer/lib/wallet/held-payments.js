@@ -32,7 +32,7 @@
  * (D11).
  */
 
-import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation, holdSidebar } from './wallet-state.js';
 import {
   escapeHtml,
   timeAgo,
@@ -182,7 +182,14 @@ export async function openHeldPayments() {
   openRequest += 1;
   const request = openRequest;
   const turn = startNavigation();
-  await refreshHeldPayments();
+  // Held while the list is read, before anything shows: a site payment a
+  // signature held back waits for it (#1599).
+  const releaseRead = holdSidebar();
+  try {
+    await refreshHeldPayments();
+  } finally {
+    releaseRead();
+  }
   if (request !== openRequest || turn !== currentSidebarTurn() || isSignatureInFlight()) return;
   if (walletState.identityView?.classList.contains('hidden')) return;
   if (!takeSidebar()) return;

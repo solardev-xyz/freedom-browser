@@ -38,7 +38,14 @@ let bannerSite;
 let bannerBadge;
 let bannerManage;
 let bannerDisconnect;
+let bannerLabel;
 let currentBannerKey = null;
+
+const BANNER_LABEL = 'Using your Radicle node';
+const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
+// Sites whose Disconnect Freedom couldn't confirm: the banner says so in
+// place of its label while they stay connected (#1599).
+const failedDisconnects = new Set();
 
 let permsScreen;
 let permsBack;
@@ -54,6 +61,7 @@ export function initRadicleConnection() {
   bannerBadge = document.getElementById('radicle-auto-approve-badge');
   bannerManage = document.getElementById('radicle-connection-manage');
   bannerDisconnect = document.getElementById('radicle-connection-disconnect');
+  bannerLabel = document.getElementById('radicle-connection-label');
 
   permsScreen = document.getElementById('sidebar-radicle-permissions');
   permsBack = document.getElementById('radicle-perms-back');
@@ -62,10 +70,17 @@ export function initRadicleConnection() {
   permsWritesNote = document.getElementById('radicle-perms-writes-note');
   permsDisconnect = document.getElementById('radicle-perms-disconnect');
 
+  // The banner's buttons act on the site it shows only while that site is
+  // still the one in front: a banner left from a tab switched away from
+  // acts on nothing, and is read again for the site now in front (#1599).
   bannerManage?.addEventListener('click', () => {
-    if (currentBannerKey) return showRadiclePermissions(currentBannerKey);
+    const key = bannerKeyInFront();
+    if (key) return showRadiclePermissions(key);
   });
-  bannerDisconnect?.addEventListener('click', () => disconnect(currentBannerKey));
+  bannerDisconnect?.addEventListener('click', () => {
+    const key = bannerKeyInFront();
+    if (key) return disconnect(key);
+  });
 
   permsBack?.addEventListener('click', closeRadiclePerms);
   permsDisconnect?.addEventListener('click', async () => {
@@ -93,6 +108,16 @@ export function initRadicleConnection() {
 export async function refreshRadicleConnection() {
   await updateRadicleConnectionBanner();
   if (permsKey) await refreshPermsScreen(permsKey);
+}
+
+// The banner's site, while it is the visible tab's; otherwise none, and the
+// banner is read again for the site in front (#1599).
+function bannerKeyInFront() {
+  const key = currentBannerKey;
+  if (!key) return null;
+  if (key === getPermissionKey(getActiveDisplayUrl())) return key;
+  void updateRadicleConnectionBanner();
+  return null;
 }
 
 async function readWritesRule(key) {
@@ -131,10 +156,12 @@ export async function updateRadicleConnectionBanner(permissionKey = null) {
   if (getPermissionKey(getActiveDisplayUrl()) !== activeKey) return;
 
   if (!permission) {
+    failedDisconnects.delete(activeKey);
     hide();
     return;
   }
   if (bannerSite) bannerSite.textContent = activeKey;
+  if (bannerLabel) bannerLabel.textContent = failedDisconnects.has(activeKey) ? DISCONNECT_FAILED_TEXT : BANNER_LABEL;
   const autoOn = permission.autoApprove?.signing === true || permission.autoApprove?.node === true;
   bannerBadge?.classList.toggle('hidden', !autoOn);
   currentBannerKey = activeKey;
@@ -234,14 +261,25 @@ async function turnWritesRuleOff() {
   updateRadicleConnectionBanner(key);
 }
 
+// Resolves true once main confirms the site disconnected. One Freedom
+// can't confirm (refused, or failed) is said on the site's banner, its
+// Disconnect there to try again (#1599).
 async function disconnect(key) {
-  if (!key) return;
+  if (!key) return false;
+  let revoked = false;
   try {
     // Main tells every open page of the site (freedom-core design 0011,
     // "Events").
-    await window.radiclePermissions.revokePermission(key);
+    revoked = (await window.radiclePermissions.revokePermission(key)) === true;
   } catch (err) {
     console.error(`[RadicleConnection] Failed to disconnect ${key}:`, err);
   }
-  updateRadicleConnectionBanner(key);
+  if (revoked) failedDisconnects.delete(key);
+  else {
+    console.error(`[RadicleConnection] Disconnecting ${key} wasn't confirmed`);
+    failedDisconnects.add(key);
+    if (key === currentBannerKey && bannerLabel) bannerLabel.textContent = DISCONNECT_FAILED_TEXT;
+  }
+  await updateRadicleConnectionBanner(key);
+  return revoked;
 }

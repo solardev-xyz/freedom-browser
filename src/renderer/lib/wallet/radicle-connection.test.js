@@ -23,6 +23,7 @@ const ELEMENT_IDS = [
   'radicle-auto-approve-badge',
   'radicle-connection-manage',
   'radicle-connection-disconnect',
+  'radicle-connection-label',
   'sidebar-radicle-permissions',
   'radicle-perms-back',
   'radicle-perms-site',
@@ -286,4 +287,47 @@ describe('Radicle Permissions screen', () => {
     expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(true);
   });
 
+});
+
+// Codex's twelfth review of #1599: the Radicle banner, like its siblings,
+// acts only on the site in front and says when a Disconnect fails.
+describe('the Radicle banner and the site in front', () => {
+  test("a banner still showing A when B is in front: Manage and × act on nothing, and it is read again for B", async () => {
+    const t = await load();
+    await t.fireDocument('sidebar-opened');
+    expect(t.el('radicle-connection-site').textContent).toBe(ORIGIN);
+    t.store['https://other.example'] = { origin: 'https://other.example', signing: true, autoApprove: { node: false, signing: false } };
+    t.state.activeUrl = 'https://other.example';
+    const opens = window.radiclePermissions.getPermission.mock.calls.length;
+    t.el('radicle-connection-disconnect').dispatch('click');
+    t.el('radicle-connection-manage').dispatch('click');
+    await flush();
+    expect(t.revokePermission).not.toHaveBeenCalled();
+    expect(t.el('sidebar-radicle-permissions').classList.contains('hidden')).toBe(true);
+    expect(window.radiclePermissions.getPermission.mock.calls.length).toBeGreaterThan(opens);
+    expect(window.radiclePermissions.getPermission).toHaveBeenLastCalledWith('https://other.example');
+    expect(t.el('radicle-connection-site').textContent).toBe('https://other.example');
+  });
+
+  test.each([
+    ['refused', async () => false],
+    ['thrown', async () => { throw new Error('core away'); }],
+  ])("its × %s: the banner stays and says so, until one goes through", async (_label, revoke) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const t = await load();
+    await t.fireDocument('sidebar-opened');
+    const real = window.radiclePermissions.revokePermission;
+    window.radiclePermissions.revokePermission = jest.fn(revoke);
+    t.el('radicle-connection-disconnect').dispatch('click');
+    await flush();
+    expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(false);
+    expect(t.el('radicle-connection-label').textContent).toBe("Couldn't disconnect. Try again.");
+    // Read again, still connected: the note stays.
+    await t.mod.updateRadicleConnectionBanner();
+    expect(t.el('radicle-connection-label').textContent).toBe("Couldn't disconnect. Try again.");
+    window.radiclePermissions.revokePermission = real;
+    t.el('radicle-connection-disconnect').dispatch('click');
+    await flush();
+    expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(true);
+  });
 });

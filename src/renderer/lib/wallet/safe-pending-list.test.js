@@ -20,7 +20,12 @@ const state = (safeIndex, overrides = {}) => ({
   ...overrides,
 });
 
+// The sidebar holds taken (wallet-state's holdSidebar), as the mock records them.
+const holds = [];
+const held = () => holds.filter((hold) => !hold.released).length;
+
 async function loadList(states) {
+  holds.length = 0;
   jest.resetModules();
   const listEl = createElement('div');
   const elementsById = {
@@ -44,6 +49,12 @@ async function loadList(states) {
       currentSidebarTurn: jest.fn(() => 0),
       startNavigation: jest.fn(() => 0),
       endSendSession: jest.fn(),
+      // Each hold's release, recorded: `held()` counts those not let go.
+      holdSidebar: jest.fn(() => {
+        const hold = { released: false };
+        holds.push(hold);
+        return () => { hold.released = true; };
+      }),
     };
   });
   jest.doMock('./wallet-utils.js', () => ({
@@ -192,4 +203,18 @@ test("of two row reads, only the later one's count and notice are painted", asyn
   answers[0]({ success: true, states: [state(5)] });
   await older;
   expect(elementsById['safe-pending-count'].textContent).toBe('2');
+});
+
+// Codex's twelfth review of #1599: the list holds the sidebar while it is
+// read, before anything shows, so a site payment held back waits for it.
+test('the list holds the sidebar while it is read, and lets go after', async () => {
+  const { mod } = await loadList([state(5), state(6)]);
+  let answer;
+  window.wallet.safePendingList = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+  const opening = mod.openSafePendingList();
+  await Promise.resolve();
+  expect(held()).toBe(1);
+  answer({ success: false, error: 'node away' });
+  await opening;
+  expect(held()).toBe(0);
 });

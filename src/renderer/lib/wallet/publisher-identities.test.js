@@ -23,8 +23,13 @@ afterEach(() => {
   }
 });
 
+// The sidebar holds taken (wallet-state's holdSidebar), as the mock records them.
+const holds = [];
+const held = () => holds.filter((hold) => !hold.released).length;
+
 async function load({ createModule = () => ({ showPublisherIdentityCreate: jest.fn() }) } = {}) {
   jest.resetModules();
+  holds.length = 0;
   const elements = Object.fromEntries(
     [
       'sidebar-publisher-identities',
@@ -58,6 +63,11 @@ async function load({ createModule = () => ({ showPublisherIdentityCreate: jest.
     takeSidebar: jest.fn(() => ++turn > 0),
     currentSidebarTurn: jest.fn(() => turn),
     startNavigation: jest.fn(() => ++turn),
+    holdSidebar: jest.fn(() => {
+      const hold = { released: false };
+      holds.push(hold);
+      return () => { hold.released = true; };
+    }),
   }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false, isSignatureInFlight: () => false }));
   jest.doMock('./vault-unlock.js', () => ({ showVaultUnlock: jest.fn() }));
@@ -269,4 +279,18 @@ describe("the Publisher screen's feed rule note", () => {
     expect(window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith(A, 'feeds', false);
     expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(note);
   });
+});
+
+// Codex's twelfth review of #1599: the list holds the sidebar while it is
+// read, before anything shows, so a site payment held back waits for it.
+test('the list holds the sidebar while it is read, and lets go after', async () => {
+  const ctx = await load();
+  let answer;
+  window.swarmFeedStore.getAllOrigins = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+  const opening = ctx.mod.openPublisherIdentities();
+  await Promise.resolve();
+  expect(held()).toBe(1);
+  answer([]);
+  await opening;
+  expect(held()).toBe(0);
 });

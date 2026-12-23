@@ -390,6 +390,23 @@ describe('the Swarm banner', () => {
     expect(ctx.label.textContent).toBe("Couldn't disconnect. Try again.");
   });
 
+  // Codex's twelfth review of #1599: two failures on one banner: the most
+  // recent is the one said.
+  test('a failed Disconnect, then a Manage that couldn\'t read the site, then another failed Disconnect: the banner says the latest each time', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const ctx = await onSite();
+    global.window.swarmPermissions.revokePermission = jest.fn().mockResolvedValue(false);
+    await ctx.mod.disconnectSwarmApp('bzz://visible');
+    expect(ctx.label.textContent).toBe("Couldn't disconnect. Try again.");
+    ctx.mod.noteSwarmManageRead('bzz://visible', false);
+    expect(ctx.label.textContent).toBe("Couldn't read this site's permissions. Try again.");
+    await ctx.mod.disconnectSwarmApp('bzz://visible');
+    expect(ctx.label.textContent).toBe("Couldn't disconnect. Try again.");
+    // A Manage that reads it again: the Disconnect's failure still stands.
+    ctx.mod.noteSwarmManageRead('bzz://visible', true);
+    expect(ctx.label.textContent).toBe("Couldn't disconnect. Try again.");
+  });
+
   test("a Manage that couldn't read the site: its banner says so until one can", async () => {
     const ctx = await onSite();
     ctx.mod.noteSwarmManageRead('bzz://visible', false);

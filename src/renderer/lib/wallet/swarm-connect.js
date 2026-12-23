@@ -22,11 +22,12 @@ let currentBannerPermissionKey = null;
 const BANNER_LABEL = 'Publishing via Swarm';
 const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
 const MANAGE_UNREAD_TEXT = "Couldn't read this site's permissions. Try again.";
-// Sites whose Disconnect main didn't confirm, and sites whose Manage
-// couldn't read them: each banner says so in place of its label while it
-// stands (#1599).
-const failedDisconnects = new Set();
-const unreadManages = new Set();
+// Sites whose Disconnect Freedom couldn't confirm, and sites whose Manage
+// couldn't read them, each with when it happened: the banner says the most
+// recent in place of its label while it stands (#1599).
+const failedDisconnects = new Map();
+const unreadManages = new Map();
+let failures = 0;
 
 export function initSwarmConnect() {
   swarmConnectionBanner = document.getElementById('swarm-connection-banner');
@@ -90,9 +91,10 @@ function hideBanner() {
 
 function paintLabel(key) {
   if (!swarmConnectionLabel) return;
-  if (failedDisconnects.has(key)) swarmConnectionLabel.textContent = DISCONNECT_FAILED_TEXT;
-  else if (unreadManages.has(key)) swarmConnectionLabel.textContent = MANAGE_UNREAD_TEXT;
-  else swarmConnectionLabel.textContent = BANNER_LABEL;
+  const disconnect = failedDisconnects.get(key) ?? 0;
+  const manage = unreadManages.get(key) ?? 0;
+  if (!disconnect && !manage) swarmConnectionLabel.textContent = BANNER_LABEL;
+  else swarmConnectionLabel.textContent = disconnect > manage ? DISCONNECT_FAILED_TEXT : MANAGE_UNREAD_TEXT;
 }
 
 /**
@@ -102,7 +104,7 @@ function paintLabel(key) {
 export function noteSwarmManageRead(key, read) {
   if (!key) return;
   if (read) unreadManages.delete(key);
-  else unreadManages.add(key);
+  else unreadManages.set(key, ++failures);
   if (key === currentBannerPermissionKey) paintLabel(key);
 }
 
@@ -202,7 +204,7 @@ export async function disconnectSwarmApp(permissionKey = null) {
     // Said on the site's banner, its Disconnect there to try again. The site
     // in front with no banner up (gone back to it while the Disconnect ran,
     // its read set aside by this answer) is read again, and shows it (#1599).
-    failedDisconnects.add(key);
+    failedDisconnects.set(key, ++failures);
     if (key === currentBannerPermissionKey) paintLabel(key);
     else if (key === getPermissionKey(getActivePageUrl())) void updateSwarmConnectionBanner();
     return false;

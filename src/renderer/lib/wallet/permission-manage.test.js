@@ -333,6 +333,7 @@ async function loadPermissionManage(options = {}) {
     updateX402ConnectionBanner,
     disconnectX402,
     disconnectDapp,
+    disconnectSwarmApp,
     noteSwarmManageRead,
     electronAPI: global.window.electronAPI,
     wallet: global.window.wallet,
@@ -510,7 +511,10 @@ describe('permission-manage x402 subscreen', () => {
     let done;
     ctx.disconnectX402.mockImplementation(() => new Promise((resolve) => (done = resolve)));
     const revoking = ctx.elements['x402-perms-revoke-all'].fire('click');
-    ctx.sidebar.turn += 1; // a Send the user opened
+    // A Send the user opened: its takeover runs the screen hiders, then
+    // hides the home under the Send.
+    ctx.sidebar.turn += 1;
+    ctx.mod.closeX402Perms();
     ctx.identityView.classList.add('hidden');
     // A Disconnect that went through, late: it closes nothing of the new screen.
     done(true);
@@ -2117,5 +2121,100 @@ describe('permission screens hold the sidebar while they read', () => {
     answer(null);
     await opening;
     expect(released).toHaveBeenCalled();
+  });
+});
+
+// Codex's twelfth review of #1599: a site payment's read that takes the
+// sidebar's turn and fails leaves the Manage screen up; a Disconnect
+// answering then is still that screen's. A real takeover keeps the sidebar.
+describe("a Manage Disconnect answering after the sidebar's turn moved", () => {
+  afterEach(() => {
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const SCREENS = [
+    [
+      'dApp',
+      'sidebar-dapp-permissions',
+      'dapp-perms-disconnect',
+      'dapp-perms-error',
+      (ctx) => ctx.disconnectDapp,
+      async (ctx) => {
+        global.window.dappPermissions.getPermission.mockResolvedValue({ walletIndex: 0, autoApprove: { signing: false, transactions: [] } });
+        await ctx.mod.showDappPermissions('https://app.example');
+      },
+      (ctx) => ctx.mod.closeDappPerms(),
+    ],
+    [
+      'Swarm',
+      'sidebar-swarm-permissions',
+      'swarm-perms-disconnect',
+      'swarm-perms-error',
+      (ctx) => ctx.disconnectSwarmApp,
+      async (ctx) => {
+        Object.assign(global.window.swarmPermissions, { getPermission: jest.fn(async (origin) => ({ origin, autoApprove: {} })) });
+        global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+        global.window.swarmFeedStore = { getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities: [] }) };
+        await ctx.mod.showSwarmPermissions('bzz://aaaa');
+      },
+      (ctx) => ctx.mod.closeSwarmPerms(),
+    ],
+    [
+      'x402',
+      'sidebar-x402-permissions',
+      'x402-perms-revoke-all',
+      'x402-perms-error',
+      (ctx) => ctx.disconnectX402,
+      async (ctx) => {
+        await ctx.mod.showX402Permissions('https://pay.example');
+      },
+      (ctx) => ctx.mod.closeX402Perms(),
+    ],
+  ];
+
+  test.each(SCREENS)("%s: a card read took the turn and failed, the screen still up: the answer is the screen's, both ways", async (_label, screenId, buttonId, errorId, disconnectOf, open) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    for (const outcome of [false, true]) {
+      const ctx = await loadPermissionManage();
+      await open(ctx);
+      expect(ctx.elements[screenId].classList.contains('hidden')).toBe(false);
+      let answer;
+      disconnectOf(ctx).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      const pressing = ctx.elements[buttonId].fire('click');
+      ctx.sidebar.turn += 1; // the card's read: its turn taken, then nothing shown
+      answer(outcome);
+      await pressing;
+      await flush();
+      if (outcome) {
+        expect(ctx.elements[screenId].classList.contains('hidden')).toBe(true);
+        expect(ctx.identityView.classList.contains('hidden')).toBe(false);
+      } else {
+        expect(ctx.elements[screenId].classList.contains('hidden')).toBe(false);
+        expect(ctx.elements[errorId].textContent).toMatch(/Couldn't disconnect this site/);
+      }
+    }
+  });
+
+  test.each(SCREENS)('%s: a screen took over meanwhile: the answer changes nothing of it', async (_label, screenId, buttonId, errorId, disconnectOf, open, close) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    for (const outcome of [false, true]) {
+      const ctx = await loadPermissionManage();
+      await open(ctx);
+      let answer;
+      disconnectOf(ctx).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      const pressing = ctx.elements[buttonId].fire('click');
+      // A Send the user opened: the hiders run, the home goes under it.
+      ctx.sidebar.turn += 1;
+      close(ctx);
+      ctx.identityView.classList.add('hidden');
+      answer(outcome);
+      await pressing;
+      await flush();
+      expect(ctx.elements[screenId].classList.contains('hidden')).toBe(true);
+      expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+      expect(ctx.elements[errorId].textContent).toBe('');
+    }
   });
 });

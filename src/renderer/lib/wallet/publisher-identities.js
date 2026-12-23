@@ -5,7 +5,7 @@
  * publisher identity.
  */
 
-import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation, showHomeIfUnowned } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation, showHomeIfUnowned, holdSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight, isSignatureInFlight } from './signature-flight.js';
 import { escapeHtml } from './wallet-utils.js';
 import { showVaultUnlock } from './vault-unlock.js';
@@ -70,7 +70,15 @@ export async function openPublisherIdentities() {
   // wins, and this opens nothing (#1599).
   const turn = startNavigation();
 
-  const entries = await reloadEntries();
+  // Held while the list is read, before anything shows: a site payment a
+  // signature held back waits for it (#1599).
+  const releaseRead = holdSidebar();
+  let entries;
+  try {
+    entries = await reloadEntries();
+  } finally {
+    releaseRead();
+  }
   if (turn !== currentSidebarTurn()) return;
   // The list's cache only from the read that shows it (#1599).
   cachedEntries = entries;
