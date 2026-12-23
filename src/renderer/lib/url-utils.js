@@ -271,7 +271,65 @@ export const isOnionAddress = (input) => {
   return /^[a-z0-9.-]+\.onion$/.test(host);
 };
 
-export const formatBzzUrl = (input, bzzRoutePrefix) => {
+// `host:port`, optionally followed by a path, query or fragment: what a user
+// types for a local dev server (`localhost:8000/`) or a LAN service
+// (`192.168.1.10:8080`, `[::1]:3000`, `nas.lan:5000`). `new URL()` reads the
+// host of most of these as a *scheme* (`localhost:` with path `8000`), so
+// without this the address bar treated them as app links (#1582).
+const HOST_PORT_INPUT =
+  /^(\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?):(\d{1,5})(?=[/?#]|$)\S*$/i;
+const IPV4_HOST = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+
+/**
+ * The `http://` URL for typed `host:port` input, or null when `input` is not
+ * that shape. Opens as http://, since a typed port is almost always a local
+ * or LAN server without TLS.
+ *
+ * `localhost`, an IPv4 address and a bracketed IPv6 address can never be a
+ * URL scheme, so they always qualify. Any other name followed by digits
+ * (`myhost:3000`, `nas.lan:5000`) has the same shape as an app link such as
+ * `tel:12345`, so it only qualifies with `allowSchemeLikeHost` — which the
+ * address bar sets once main has declined to open the input as an app link
+ * (no OS handler registered for that "scheme").
+ *
+ * @param {string} input
+ * @param {{ allowSchemeLikeHost?: boolean }} [options]
+ * @returns {string|null}
+ */
+export const hostPortAddressUrl = (input, { allowSchemeLikeHost = false } = {}) => {
+  const raw = String(input ?? '').trim();
+  const match = raw.match(HOST_PORT_INPUT);
+  if (!match) return null;
+  const host = match[1].toLowerCase();
+  const port = Number(match[2]);
+  if (port < 1 || port > 65535) return null;
+  const bareHost = host.replace(/\.$/, '');
+  const isIpv6 = host.startsWith('[');
+  const isIpv4 = IPV4_HOST.test(bareHost);
+  if (isIpv4 && bareHost.split('.').some((octet) => Number(octet) > 255)) return null;
+  // An all-numeric name that isn't a dotted quad (`1234:80`, `1.2:80`) is not
+  // something a user means as a host.
+  if (!isIpv4 && !isIpv6 && /^[\d.]+$/.test(bareHost)) return null;
+  const unambiguous = isIpv6 || isIpv4 || bareHost === 'localhost';
+  if (!unambiguous && !allowSchemeLikeHost) return null;
+
+  const url = `http://${raw}`;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  // The parsed URL must name exactly the host and port that were typed:
+  // nothing in the rest of the input may move the authority elsewhere.
+  if (parsed.username || parsed.password) return null;
+  if (parsed.port !== (port === 80 ? '' : String(port))) return null;
+  if (!isIpv6 && parsed.hostname !== bareHost && parsed.hostname !== host) return null;
+  if (isIpv6 && !parsed.hostname.startsWith('[')) return null;
+  return url;
+};
+
+export const formatBzzUrl = (input, bzzRoutePrefix, { allowSchemeLikeHost = false } = {}) => {
   const raw = (input || '').trim();
   if (!raw) {
     return null;
@@ -284,6 +342,13 @@ export const formatBzzUrl = (input, bzzRoutePrefix) => {
   if (isOnionAddress(raw) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
     const urlWithProtocol = `http://${raw}`;
     return { targetUrl: urlWithProtocol, displayValue: urlWithProtocol, baseUrl: null };
+  }
+
+  // `localhost:8000/path` and friends (see hostPortAddressUrl): ahead of
+  // `new URL()`, which would read the host as a scheme (#1582).
+  const hostPortUrl = hostPortAddressUrl(raw, { allowSchemeLikeHost });
+  if (hostPortUrl) {
+    return { targetUrl: hostPortUrl, displayValue: hostPortUrl, baseUrl: null };
   }
 
   try {
@@ -874,7 +939,7 @@ export const deriveIpfsBaseFromUrl = (input) => {
  * @param {string} ipfsRoutePrefix - Gateway prefix like "http://127.0.0.1:8080/ipfs/"
  * @returns {object|null} Object with targetUrl, displayValue, baseUrl, protocol
  */
-export const formatIpfsUrl = (input, ipfsRoutePrefix) => {
+export const formatIpfsUrl = (input, ipfsRoutePrefix, { allowSchemeLikeHost = false } = {}) => {
   const raw = (input || '').trim();
   if (!raw) {
     return null;
@@ -901,8 +966,14 @@ export const formatIpfsUrl = (input, ipfsRoutePrefix) => {
     };
   }
 
+  // A scheme-less gateway address (`127.0.0.1:8080/ipfs/<cid>`) is the same
+  // gateway URL as its `http://` spelling, so read it as that (#1582).
+  // Without this `new URL()` throws on it, or reads `localhost:` as a scheme,
+  // and `formatBzzUrl` would load it as a plain http page.
+  const hostPortUrl = hostPortAddressUrl(raw, { allowSchemeLikeHost });
+
   try {
-    const asUrl = new URL(raw);
+    const asUrl = new URL(hostPortUrl || raw);
 
     // Check if it's already a gateway URL
     const derivedBase = deriveIpfsBaseFromUrl(asUrl);
