@@ -450,20 +450,25 @@ test('a 402 paid from the panel: main\'s view, the chrome refused, the panel\'s 
     const unlocked = await win.evaluate((password) => window.identity.unlock(password), VAULT_PASSWORD);
     expect(unlocked, JSON.stringify(unlocked)).toMatchObject({ success: true });
     let account = null;
+    let accountIndex = null;
     await expect
       .poll(async () => {
-        account = (await win.evaluate(() => window.wallet.getDerivedWallets()))?.wallets?.[0]?.address ?? null;
+        const first = (await win.evaluate(() => window.wallet.getDerivedWallets()))?.wallets?.[0];
+        account = first?.address ?? null;
+        accountIndex = first?.index ?? null;
         return account;
       })
       .toMatch(/^0x[0-9a-fA-F]{40}$/);
     // The card's balances, which would need the network, are replaced; the
     // detection, the confirmation, the approval and the signature are main's.
-    await electronApp.evaluate(({ ipcMain }, { accept, url }) => {
+    await electronApp.evaluate(({ ipcMain }, { accept, url, payer }) => {
       ipcMain.removeHandler('x402:get-details');
       ipcMain.handle('x402:get-details', (_event, args) => ({
         success: true,
         url,
         detectionId: args.detectionId,
+        // The payer main read the card for, as main's own handler says (#1599).
+        account: payer,
         accepts: [
           {
             accept,
@@ -477,7 +482,7 @@ test('a 402 paid from the panel: main\'s view, the chrome refused, the panel\'s 
         ],
         initialSelectionIndex: 0,
       }));
-    }, { accept: ACCEPT, url: paywall.url });
+    }, { accept: ACCEPT, url: paywall.url, payer: { index: accountIndex, address: account } });
 
     // The page's 402 opens the payment card in the sidebar: the tab opens
     // on the site first, so the tab switch is over when the 402 comes.

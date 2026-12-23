@@ -331,6 +331,8 @@ async function loadDappX402(options = {}) {
 
   // The sidebar's turn: one more each time a screen takes it.
   const sidebar = { turn: 0 };
+  // Each card claim's release (holdPromptClaim).
+  const claims = [];
   jest.doMock('./wallet-state.js', () => ({
     walletState: {
       identityView,
@@ -341,7 +343,12 @@ async function loadDappX402(options = {}) {
     hideAllSubscreens,
     currentSidebarTurn: jest.fn(() => sidebar.turn),
     startNavigation: jest.fn(() => ++sidebar.turn),
-    holdPromptClaim: jest.fn(() => () => {}),
+    holdPromptClaim: jest.fn(() => {
+      const release = jest.fn();
+      claims.push(release);
+      return release;
+    }),
+    showHomeIfUnowned: jest.fn(),
     takeSidebar: jest.fn(() => { sidebar.turn += 1; identityView.classList.add('hidden'); return true; }),
   }));
   jest.doMock('../sidebar.js', () => ({
@@ -365,6 +372,7 @@ async function loadDappX402(options = {}) {
   return {
     mod,
     sidebar,
+    claims,
     document,
     elements: document.elements,
     electronAPI,
@@ -493,6 +501,131 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/newer');
   });
 
+  // Codex's third review of #1599, 2: an older card on the same tab never
+  // cancels the newer one's page. Two page (mainFrame) 402s on one tab, the
+  // real hiders run by hideAllSubscreens, in both orders.
+  const sameTabCards = async (ctx) => {
+    ctx.hideAllSubscreens.mockImplementation(() => ctx.screenHiders.forEach((hide) => hide()));
+    const webview = { getWebContentsId: () => 7, canGoBack: jest.fn(() => true), goBack: jest.fn() };
+    ctx.document.querySelectorAll.mockImplementation((selector) => (selector === 'webview' ? [webview] : []));
+    const details = {};
+    ctx.electronAPI.x402GetDetails = jest.fn(
+      (input) => new Promise((resolve) => (details[input.detectionId] = () => resolve(detailsFor(input))))
+    );
+    let olderStatus;
+    global.window.identity.getStatus = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (olderStatus = resolve)))
+      .mockResolvedValue({ isUnlocked: true });
+    const older = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'older', url: 'https://pay.example/older', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    details.older();
+    await settleAll();
+    expect(global.window.identity.getStatus).toHaveBeenCalledTimes(1);
+    const newer = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'newer', url: 'https://pay.example/newer', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    return { older, newer, details, webview, olderStatus: (answer) => olderStatus(answer) };
+  };
+  const newerPayable = async (ctx, webview) => {
+    expect(ctx.electronAPI.x402Cancel).not.toHaveBeenCalled();
+    expect(webview.goBack).not.toHaveBeenCalled();
+    expect(ctx.electronAPI.x402Reject).not.toHaveBeenCalled();
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/newer');
+    expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
+    await ctx.elements['x402-approval-approve'].fire('click');
+    expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith(expect.objectContaining({ webContentsId: 7, detectionId: 'newer' }));
+  };
+
+  test("the same tab's newer page 402 whose details land first: the older card's hider steps nothing back, and the newer card is payable", async () => {
+    const ctx = await loadDappX402();
+    const { older, newer, details, webview, olderStatus } = await sameTabCards(ctx);
+    details.newer();
+    await newer;
+    await settleAll();
+    olderStatus({ isUnlocked: false });
+    await older;
+    await settleAll();
+    await newerPayable(ctx, webview);
+  });
+
+  test("the same tab's older card's unlock read answering first, the newer page 402 still reading: nothing stepped back, and the newer card is payable", async () => {
+    const ctx = await loadDappX402();
+    const { older, newer, details, webview, olderStatus } = await sameTabCards(ctx);
+    olderStatus({ isUnlocked: true });
+    await older;
+    await settleAll();
+    expect(ctx.electronAPI.x402Cancel).not.toHaveBeenCalled();
+    details.newer();
+    await newer;
+    await settleAll();
+    await newerPayable(ctx, webview);
+  });
+
+  test("a card still reading its unlock state when a hider takes it down releases its claim then, not when the read ends", async () => {
+    const ctx = await loadDappX402();
+    let status;
+    global.window.identity.getStatus = jest.fn(() => new Promise((resolve) => (status = resolve)));
+    const opening = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'image' });
+    await settleAll();
+    expect(ctx.claims).toHaveLength(1);
+    expect(ctx.claims[0]).not.toHaveBeenCalled();
+    ctx.screenHiders.forEach((hide) => hide());
+    expect(ctx.claims[0]).toHaveBeenCalled();
+    status({ isUnlocked: true });
+    await opening;
+  });
+
+  // Codex's third review of #1599, 3: Pay names the account the card was
+  // read for; main refusing it (another account active) asks for nothing,
+  // and the card is read again for the account active now.
+  test("a card read for A, with B active by Pay: nothing asked for B, the card read again for B, and B's own Pay goes through", async () => {
+    const ctx = await loadDappX402();
+    const A = { index: 0, address: '0x' + 'a1'.repeat(20) };
+    const B = { index: 1, address: '0x' + 'b1'.repeat(20) };
+    let active = A;
+    ctx.electronAPI.x402GetDetails = jest.fn(async (input) => ({ ...detailsFor(input), account: active }));
+    const asked = [];
+    ctx.wallet.confirmSigning = jest.fn(async (kind, _index, _payload, options) => {
+      if (options?.expectAccount?.index !== active.index) {
+        return { success: false, code: 'ACCOUNT_CHANGED', error: 'The active account changed.' };
+      }
+      asked.push(active.index);
+      return { success: true, token: 'x402-token-1', expiresAt: 1 };
+    });
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'det-a', url: 'https://pay.example/det-a', resourceType: 'image' });
+    await settleAll();
+    // Another window selects B.
+    active = B;
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    expect(asked).toEqual([]);
+    expect(ctx.electronAPI.x402Approve).not.toHaveBeenCalled();
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(2);
+    expect(ctx.elements['x402-approval-error'].textContent).toMatch(/active account changed/);
+    expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.any(Object), { expectAccount: B });
+    expect(asked).toEqual([B.index]);
+    expect(ctx.electronAPI.x402Approve).toHaveBeenCalledTimes(1);
+  });
+
+  test("balances read for another account than the card's are not applied to it", async () => {
+    const ctx = await loadDappX402();
+    const A = { index: 0, address: '0x' + 'a1'.repeat(20) };
+    ctx.electronAPI.x402GetDetails = jest.fn(async (input) => ({ ...detailsFor(input), account: A }));
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'det-a', url: 'https://pay.example/det-a', resourceType: 'image' });
+    await settleAll();
+    const before = ctx.elements['x402-approval-approve'].disabled;
+    ctx.balancesUpdatedHandlers[0]({ webContentsId: 7, address: '0x' + 'b1'.repeat(20), balances: {} });
+    expect(ctx.elements['x402-approval-approve'].disabled).toBe(before);
+    expect(ctx.elements['x402-approval-insufficient'].classList.contains('hidden')).toBe(true);
+    // A's own empty balances do apply.
+    ctx.balancesUpdatedHandlers[0]({ webContentsId: 7, address: A.address.toUpperCase().replace('0X', '0x'), balances: {} });
+    expect(ctx.elements['x402-approval-insufficient'].classList.contains('hidden')).toBe(false);
+  });
+
   test('renders an approval card from the approval-needed event and submits the selected grant', async () => {
     const ctx = await loadDappX402();
 
@@ -535,7 +668,7 @@ describe('dapp-x402 approval card lifecycle', () => {
         capAmount: '10000000',
         windowSeconds: 30 * 24 * 60 * 60,
       },
-    });
+    }, { expectAccount: null });
     // …and hands it to the approval.
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith({
       webContentsId: 7,
@@ -571,7 +704,8 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.wallet.confirmSigning).toHaveBeenCalledWith(
       'x402-payment',
       null,
-      expect.objectContaining({ detectionId: 'det-1', acceptIndex: 0, grant: null })
+      expect.objectContaining({ detectionId: 'det-1', acceptIndex: 0, grant: null }),
+      { expectAccount: null }
     );
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith({
       webContentsId: 7,
@@ -638,7 +772,8 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.wallet.confirmSigning).toHaveBeenCalledWith(
       'x402-payment',
       null,
-      expect.objectContaining({ acceptIndex: 1, accept: dai.accept })
+      expect.objectContaining({ acceptIndex: 1, accept: dai.accept }),
+      { expectAccount: null }
     );
     expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith(
       expect.objectContaining({ selectedAcceptIndex: 1, confirmation: 'x402-token-1' })
@@ -956,23 +1091,33 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(flight.isSignatureInFlight()).toBe(false);
   });
 
-  // Once idle again the hider keeps its original meaning: an unanswered
-  // card being replaced by another screen is a cancel.
-  test('a screen hider fired on an unsigned card still cancels the payment', async () => {
+  // Once idle again the hider takes the card down as displaced (#1599):
+  // answered on its own detection, never by the tab. A subresource's 402 is
+  // refused by its detection id; a page's own 402 stays with main, with no
+  // cancel and no Back, since a newer detection on that tab may be up.
+  test.each([
+    ['a subresource', 'image', (ctx) => {
+      expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'det-1' });
+    }],
+    ['a page', 'mainFrame', (ctx) => {
+      expect(ctx.electronAPI.x402Reject).not.toHaveBeenCalled();
+    }],
+  ])("a screen hider fired on %s's unsigned card answers it on its own detection, never by the tab", async (_label, resourceType, answered) => {
     const ctx = await loadDappX402();
 
     await ctx.approvalNeededHandlers[0]({
       webContentsId: 7,
       detectionId: 'event-det',
       url: 'https://pay.example/article',
-      resourceType: 'mainFrame',
+      resourceType,
     });
     await flushMicrotasks();
 
     ctx.screenHiders.forEach((hide) => hide());
     await flushMicrotasks();
 
-    expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith({ webContentsId: 7 });
+    expect(ctx.electronAPI.x402Cancel).not.toHaveBeenCalled();
+    answered(ctx);
     expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(true);
   });
 

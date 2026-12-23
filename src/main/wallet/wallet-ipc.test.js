@@ -794,6 +794,25 @@ describe('signing handlers require a main-side confirmation', () => {
     expect(await payWith(again, 4)).toBe('paid');
   });
 
+  // Codex's third review of #1599: an x402 card names the account it was
+  // read for; main asks for nothing on another one, or for a card read with
+  // none.
+  test('an x402-payment confirmation for a card read on another account, or on none, is refused before anything is asked', async () => {
+    guest(42, 'https://api.example/article');
+    getActiveWalletIndex.mockReturnValue(4);
+    const asked = () => mockApprovals.calls.filter(({ method }) => method === 'approval.issue').length;
+    const before = asked();
+    for (const expectAccount of [{ index: 0, address: '0x' + '0a'.repeat(20) }, null]) {
+      const result = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', null, X402_PAYMENT, { expectAccount });
+      expect(result).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
+    }
+    expect(asked()).toBe(before);
+    // The card read for main's account is asked as before.
+    const same = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', null, X402_PAYMENT, { expectAccount: { index: 4 } });
+    expect(same.success).toBe(true);
+    expect(asked()).toBe(before + 1);
+  });
+
   test("an x402-payment confirmation is minted only by the window hosting the payment's tab", async () => {
     const refusal = { success: false, error: 'This payment is not on a tab of this window' };
     // Another window's tab.

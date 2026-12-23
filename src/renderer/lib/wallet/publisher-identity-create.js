@@ -42,6 +42,9 @@ export function showPublisherIdentityCreate(origin) {
     pending = { origin, resolve, reject };
     if (originEl) originEl.textContent = origin;
     if (labelInput) labelInput.value = '';
+    // This request's own Save: never one an earlier request's press left
+    // disabled (#1599).
+    if (saveBtn) saveBtn.disabled = false;
     hideError();
 
     // Refused while a signature owns the sidebar: the request ends there.
@@ -69,7 +72,8 @@ export function closePublisherIdentityCreate(options = {}) {
 }
 
 async function handleSave() {
-  if (!pending) return;
+  // One save per request: Enter and the button together create one identity.
+  if (!pending || pending.saving) return;
 
   const label = labelInput?.value?.trim() || '';
   if (!label) {
@@ -80,6 +84,7 @@ async function handleSave() {
   // This request, taken at the press: a later one (Cancel, then another
   // creation) is never closed or answered with this one's result (#1599).
   const request = pending;
+  request.saving = true;
   if (saveBtn) saveBtn.disabled = true;
   try {
     const state = await window.swarmFeedStore.createAppScopedIdentity(request.origin, {
@@ -95,7 +100,9 @@ async function handleSave() {
   } catch (err) {
     if (pending === request) showError(err.message || 'Failed to create publisher identity.');
   } finally {
-    if (saveBtn) saveBtn.disabled = false;
+    request.saving = false;
+    // Freed for this request (still up, or done); a newer one set its own.
+    if (saveBtn && (pending === request || pending === null)) saveBtn.disabled = false;
   }
 }
 

@@ -204,7 +204,7 @@ function fakeSession() {
   return ses;
 }
 
-function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'unavailable' }), onLost = () => {} } = {}) {
+function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'unavailable' }), onLost = () => {}, onShown = () => {} } = {}) {
   let clock = 0;
   // The panel's notice timers, fired by the test.
   const timers = [];
@@ -255,6 +255,7 @@ function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'u
     onThemeChange: (listener) => themeListeners.push(listener),
     onTrace: (entry) => trace.push(entry),
     onLost,
+    onShown,
     log: { warn: () => {} },
   });
   const ipc = { on: jest.fn(), handle: jest.fn() };
@@ -1182,7 +1183,9 @@ class Guest extends EventEmitter {
 }
 
 function withPageRequests({ testPrompts = true, dispatch = null, unlockVault = null, promptBudgets = null, randomHex = null, timers = false } = {}) {
-  const env = setup();
+  // The panel's on-screen report goes to page-requests, as in the app.
+  let requestsRef = null;
+  const env = setup({ onShown: (windowId, handle) => requestsRef?.promptShown(windowId, handle) });
   const guests = new Map();
   const toChrome = [];
   const contexts = [];
@@ -1224,6 +1227,7 @@ function withPageRequests({ testPrompts = true, dispatch = null, unlockVault = n
     ...(promptBudgets ? { promptBudgets } : {}),
     ...(randomHex ? { randomHex } : {}),
   });
+  requestsRef = requests;
   env.decide.mockImplementation((windowId, payload) => requests.decideInWindow(windowId, payload));
 
   function tab(window = 1) {
@@ -2919,5 +2923,109 @@ describe('rearm: another view came over the panel or went', () => {
     expect(await env.docs.decide(eventFrom(contents), { handle: HANDLE, approve: true })).toEqual({ ok: false, reason: 'too-soon' });
     env.advance(INPUT_DELAY_MS);
     expect(await env.docs.decide(eventFrom(contents), { handle: HANDLE, approve: true })).toEqual({ ok: true });
+  });
+});
+
+// Codex's third review of #1599, D: a wallet board is open when the window's
+// panel reports one of its prompts on screen (`approvals:shown`), never when
+// the queue merely picks it: a prompt held behind a device, or promoted as
+// the panel goes, opens nothing, for the opener or a request that shares its
+// opening.
+describe("the wallet board opens when the panel reports its prompt on screen", () => {
+  const BOARD_HASH = '0x' + 'cd'.repeat(32);
+  const BOARD_TO = '0x2222222222222222222222222222222222222222';
+  const boardOwner = (index, signed) => ({ index, address: '0x' + (index === 0 ? '0a' : '0b').repeat(20), type: 'mnemonic', signed });
+  const awaiting = {
+    safeIndex: 5,
+    chainId: 100,
+    safeTxHash: BOARD_HASH,
+    threshold: 2,
+    collected: 1,
+    owners: [boardOwner(0, true), boardOwner(1, false)],
+    executorIndex: 0,
+    display: { toAddress: BOARD_TO, amount: '5' },
+    call: { to: BOARD_TO, value: '5', data: '0x' },
+    createdAt: 1,
+    status: 'awaiting',
+  };
+  function boardsOn(env) {
+    const { createSafeBoards } = require('./safe-boards');
+    return createSafeBoards({
+      getDerivedWallets: async () => [],
+      sends: {
+        refresh: async () => {},
+        state: () => awaiting,
+        tx: (_index, hash) => (hash === BOARD_HASH ? awaiting.call : null),
+        sign: async () => awaiting,
+        execute: jest.fn(),
+        cancel: jest.fn(),
+        call: () => null,
+      },
+      messages: {},
+      walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
+      walletUnlock: async () => ({ approve: false }),
+      confirmExecutorFee: async () => null,
+      watchWindow: () => () => {},
+    });
+  }
+
+  test("queued behind a page's prompt, then the panel goes (the front prompt closed first): neither the opener nor a second request is told it opened", async () => {
+    const env = withPageRequests();
+    attached(env);
+    const asked = env.tab().ask(VIEW);
+    await flush();
+    const boards = boardsOn(env);
+    const opener = jest.fn();
+    const duplicate = jest.fn();
+    const first = boards.openWalletBoard(1, 5, { onOpened: opener });
+    const second = boards.openWalletBoard(1, 5, { onOpened: duplicate });
+    await flush();
+    expect(env.requests.promptState()[1].open).toHaveLength(2);
+    env.requests.panelGone(1);
+    await expect(first).resolves.toMatchObject({ outcome: 'closed' });
+    await expect(second).resolves.toMatchObject({ outcome: 'closed' });
+    await expect(asked).resolves.toMatchObject({ error: { code: 4001 } });
+    expect(opener).not.toHaveBeenCalled();
+    expect(duplicate).not.toHaveBeenCalled();
+  });
+
+  test('held behind a device wait and dropped as the panel goes: not opened', async () => {
+    const env = withPageRequests();
+    attached(env);
+    env.docs.holdForDeviceWait(1);
+    const opener = jest.fn();
+    const run = boardsOn(env).openWalletBoard(1, 5, { onOpened: opener });
+    await flush();
+    expect(env.docs.state()[1].queued).toEqual(expect.any(String));
+    env.requests.panelGone(1);
+    await expect(run).resolves.toMatchObject({ outcome: 'closed' });
+    expect(opener).not.toHaveBeenCalled();
+  });
+
+  test('held behind a device wait, then displayed: opened only once the panel reports it, and a second request then gets `open`', async () => {
+    const env = withPageRequests();
+    const { contents } = attached(env);
+    const release = env.docs.holdForDeviceWait(1);
+    const boards = boardsOn(env);
+    const opener = jest.fn();
+    const run = boards.openWalletBoard(1, 5, { onOpened: opener });
+    await flush();
+    release();
+    await flush();
+    const [channel, delivered] = contents.sent.at(-1);
+    expect(channel).toBe(CHANNELS.PROMPT);
+    expect(delivered.kind).toBe('wallet.safe_board');
+    // Delivered, not yet reported on screen.
+    expect(opener).not.toHaveBeenCalled();
+    env.docs.shown(eventFrom(contents), { handle: delivered.handle, revision: sentRevision(contents) });
+    expect(opener).toHaveBeenCalledTimes(1);
+    // Reported again: told once only.
+    env.docs.shown(eventFrom(contents), { handle: delivered.handle, revision: sentRevision(contents) });
+    expect(opener).toHaveBeenCalledTimes(1);
+    const duplicate = jest.fn();
+    await expect(boards.openWalletBoard(1, 5, { onOpened: duplicate })).resolves.toEqual({ outcome: 'open' });
+    expect(duplicate).toHaveBeenCalledTimes(1);
+    env.requests.panelGone(1);
+    await run;
   });
 });

@@ -295,6 +295,26 @@ test.each([
   expect(openPublishSetup).toHaveBeenCalledTimes(setupOpens);
 });
 
+test("a top-up answered after the screen was closed and opened again leaves the new visit's button as that visit set it", async () => {
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state({ payments: payments({ open: [openTopUp()] }) }));
+  await opening;
+  let armed;
+  window.publishSetup.arm.mockImplementation(() => new Promise((resolve) => (armed = resolve)));
+  screen.elements['chequebook-deposit-btn'].dispatch('click');
+  await flush();
+  expect(screen.elements['chequebook-deposit-btn'].disabled).toBe(true);
+  screen.mod.closeChequebookDeposit();
+  void screen.mod.openChequebookDeposit();
+  await flush();
+  // The new visit still checking: its button as it set it.
+  screen.elements['chequebook-deposit-btn'].disabled = true;
+  armed({ ok: true });
+  await flush();
+  expect(screen.elements['chequebook-deposit-btn'].disabled).toBe(true);
+});
+
 test('the same on a full book and on a node that takes an amount: the list, and the picked amount goes with the acknowledgement', async () => {
   const screen = await load({ depositAmount: true });
   const opening = screen.mod.openChequebookDeposit();

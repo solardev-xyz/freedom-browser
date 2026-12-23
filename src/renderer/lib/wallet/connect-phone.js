@@ -189,6 +189,9 @@ function renderAccountList() {
     selectedAddress: selectedAccount,
     existingAddresses,
     onSelect: ({ address }) => {
+      // An add on its way keeps Add off: the account it adds is the one
+      // picked when it was pressed (#1599).
+      if (adding) return;
       selectedAccount = address;
       if (submitBtn) submitBtn.disabled = false;
       renderAccountList();
@@ -200,8 +203,11 @@ function renderAccountList() {
   }
 }
 
+// An add pressed and not yet answered.
+let adding = false;
+
 async function handleAddAccount() {
-  if (!selectedAccount) return;
+  if (!selectedAccount || adding) return;
   // This visit, and no selection since: what may select the account added.
   const visit = openVisit;
   const since = selectionMark();
@@ -211,6 +217,7 @@ async function handleAddAccount() {
     submitBtn.textContent = 'Adding…';
   }
   hideInlineError(errorEl);
+  adding = true;
 
   try {
     const result = await window.remoteSigner.addAccount(
@@ -242,5 +249,7 @@ async function handleAddAccount() {
       submitBtn.disabled = false;
       submitBtn.textContent = 'Add Account';
     }
+  } finally {
+    adding = false;
   }
 }

@@ -230,8 +230,13 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
     return out;
   }
 
+  // Windows whose prompts are being closed all together (closeWindow):
+  // nothing is promoted while they drain (#1599).
+  const draining = new Set();
+
   // Show what the window should show: changed here first, then told.
   function arrange(windowId) {
+    if (draining.has(windowId)) return;
     const state = windowState(windowId);
     const want = oldestInFront(windowId, state.front);
     if (state.shown === want) return;
@@ -243,15 +248,6 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
     if (!want) return;
     state.shown = want;
     markShown(want);
-    if (!want.shownOnce && want.onShown) {
-      const told = want.onShown;
-      want.onShown = null;
-      try {
-        told();
-      } catch {
-        // The listener's own failure changes nothing shown.
-      }
-    }
     want.shownOnce = true;
     tell(windowId, CHANNELS.PROMPT, {
       handle: want.handle,
@@ -388,7 +384,8 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
       shownOnce: false,
       decided: null,
       released: released instanceof Promise ? released : null,
-      // Told once, the first time the prompt is the one shown (#1599).
+      // Told once, when the window's panel first reports the prompt on
+      // screen (reportShown, #1599).
       onShown: typeof onShown === 'function' ? onShown : null,
       settle,
       decision,
@@ -507,9 +504,36 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
    * as cancelled now instead of waiting for a decision that cannot come.
    */
   function closeWindow(windowId) {
-    for (const entry of [...open.values()]) {
-      if (entry.window === windowId) closed(entry.handle, 'cancelled');
+    draining.add(windowId);
+    try {
+      for (const entry of [...open.values()]) {
+        if (entry.window === windowId) closed(entry.handle, 'cancelled');
+      }
+    } finally {
+      draining.delete(windowId);
     }
+  }
+
+  /**
+   * The window's panel reports `handle` on screen (approvals-document.js,
+   * `approvals:shown`, for the revision it rendered): the prompt's owner is
+   * told, once (`onShown`, #1599). A prompt the queue picked but the panel
+   * never displayed (held behind a device, or dropped as the panel went)
+   * tells nothing. Only the prompt the window shows now counts.
+   */
+  function reportShown(windowId, handle) {
+    const entry = open.get(handle);
+    if (!entry || entry.window !== windowId) return false;
+    if (windows.get(windowId)?.shown !== entry) return false;
+    const told = entry.onShown;
+    if (!told) return false;
+    entry.onShown = null;
+    try {
+      told();
+    } catch {
+      // The listener's own failure changes nothing shown.
+    }
+    return true;
   }
 
   function forgetWindow(windowId) {
@@ -532,7 +556,7 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
     return out;
   }
 
-  return { admit, release, add, update, closed, foreground, decide, kindOf, walletPromptOpen, forgetWindow, closeWindow, state, usage, eligible };
+  return { admit, release, add, update, closed, foreground, decide, kindOf, walletPromptOpen, forgetWindow, closeWindow, reportShown, state, usage, eligible };
 }
 
 module.exports = {

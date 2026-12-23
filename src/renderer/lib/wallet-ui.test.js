@@ -277,3 +277,55 @@ test('of two identity status reads, the older one answering last changes nothing
   await first;
   expect(state.walletState.viewMode).toBe('identity');
 });
+
+// Codex's third review of #1599, 4: a page's card claim released with the
+// home already showing still lets a queued destination go, and a link too.
+test("a page's request queued behind a card's claim goes once the claim is released, the home already showing", async () => {
+  const { ui, state, init } = await loadWalletUi();
+  await init(identityStatus);
+  const openStampManager = (stubs['./wallet/stamp-manager.js'].openStampManager = jest.fn());
+  stubs['./sidebar.js'].isFeatureEnabled = jest.fn(() => true);
+  state.walletState.identityView.classList.remove('hidden');
+  const release = state.holdPromptClaim();
+  expect(ui.openPublishSetupFromPage('storage')).toBe(true);
+  expect(openStampManager).not.toHaveBeenCalled();
+  expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_BUSY);
+  // The card is displaced (a tab picked): its claim goes, the home stays.
+  release();
+  expect(openStampManager).toHaveBeenCalledTimes(1);
+  expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_OK);
+});
+
+test('closing the sidebar in the setup view moves the turn on too: an opener reading there (Radicle Manage) reopens nothing', async () => {
+  const { state, init, documentListeners } = await loadWalletUi();
+  await init({ hasVault: false });
+  expect(state.walletState.viewMode).toBe('setup');
+  const turn = state.currentSidebarTurn();
+  documentListeners['sidebar-closed']();
+  expect(state.currentSidebarTurn()).not.toBe(turn);
+});
+
+test("a site's automatic route to Setup waits while a page's card has claimed the sidebar and is still reading", async () => {
+  const { ui, state, init } = await loadWalletUi();
+  await init(identityStatus);
+  const openPublishSetup = (stubs['./wallet/publish-setup.js'].openPublishSetup = jest.fn(() => true));
+  const release = state.holdPromptClaim();
+  expect(ui.routeToPublishSetup('https://site.example')).toBe(false);
+  expect(openPublishSetup).not.toHaveBeenCalled();
+  release();
+});
+
+test("a page's request queued before the identity was ready, then the user picks a tab: it no longer moves them", async () => {
+  const tab = createElement('button', { dataset: { tab: 'wallet' } });
+  const { ui, state, init, documentListeners, mutate } = await loadWalletUi({ tabs: [tab] });
+  await init({ hasVault: false });
+  expect(ui.openPublishSetupFromPage('storage')).toBe(true);
+  const openStampManager = (stubs['./wallet/stamp-manager.js'].openStampManager = jest.fn());
+  window.identity.getStatus.mockResolvedValue(identityStatus);
+  state.walletState.viewMode = 'identity';
+  tab.dispatch('click');
+  await documentListeners['identity-ready']();
+  state.walletState.identityView.classList.remove('hidden');
+  mutate();
+  expect(openStampManager).not.toHaveBeenCalled();
+});

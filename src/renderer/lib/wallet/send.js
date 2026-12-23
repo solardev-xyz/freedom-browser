@@ -14,7 +14,7 @@ import { escapeHtml, accountType, walletRecord, bypassUnlockGateForDevice, rende
 import { openSafeSigningBoard } from './safe-signing.js';
 import { confirmSigning } from './signing-confirmation.js';
 import { FeeConfirmation } from './fee-check.js';
-import { refreshBalances, getTokensWithBalance, getChainsWithBalance, sortTokens, balancesKnown, onBalancesShown } from './balance-display.js';
+import { refreshBalances, getTokensWithBalance, getChainsWithBalance, sortTokens, balancesKnown, onBalancesShown, onBalancesFailed } from './balance-display.js';
 import {
   getTrustStatusSentence,
   describeUnverifiedForward,
@@ -181,6 +181,8 @@ registerSendSessionEnder(endSendSession);
 
 /** Another screen has the sidebar: this one goes, and its opener hears it handed off. */
 function retireSendScreen() {
+  // Its result goes with it: a resend answering later paints nothing.
+  sendResult = null;
   sendScreen?.classList.add('hidden');
   const onClose = sendCloseCallback;
   sendCloseCallback = null;
@@ -261,6 +263,8 @@ let sendOwnKey = null;
 // picks its chain, asset and amount again when they arrive, each only where
 // untouched (#1599): a typed recipient keeps the asset coming.
 let sendOpenOptions = null;
+// The asset the opener named by its key (applySendOpenOptions).
+let sendRequestedAsset = null;
 const UNTOUCHED = Object.freeze({ recipient: false, amount: false, asset: false });
 let sendTouched = UNTOUCHED;
 function touchSendField(field) {
@@ -350,6 +354,7 @@ export function initSend() {
   // The account's balances arriving: an untouched form opened before them
   // picks its chain, asset and amount with them.
   onBalancesShown(refreshUntouchedForm);
+  onBalancesFailed?.(retryBalancesForForm);
 }
 
 /** Say on the wallet home why Send didn't open, or nothing (null). */
@@ -615,6 +620,7 @@ export async function openSend(options = {}) {
   // The account's balances not read yet: read now, wherever the sidebar is
   // (the Wallet tab's own reads wait for it to show), so the form doesn't
   // say "Loading…" for the whole visit (#1599).
+  sendBalanceRetries = 0;
   if (!balancesKnown()) void refreshBalances();
   sendCloseCallback = typeof options.onClose === 'function' ? options.onClose : null;
   sendOwnKey =
@@ -714,6 +720,7 @@ function resetSendState() {
   sendAccountChanged = false;
   sendSafeScreen = false;
   sendOpenOptions = null;
+  sendRequestedAsset = null;
   sendTxState = {
     selectedToken: null,
     recipient: '',
@@ -1100,7 +1107,9 @@ function populateSendChainSelector() {
 export function openLinkSend({ recipient, chainId, amount } = {}) {
   if (activeSafeWallet()) {
     if (Number.isInteger(chainId) && chainId !== GNOSIS_CHAIN_ID) {
-      return openSendFromWallet({ recipient, ...(amount ? { linkChainMismatch: chainId } : {}) });
+      // Said with or without an amount: the address may be another
+      // contract on Gnosis than the one the link meant (#1599).
+      return openSendFromWallet({ recipient, linkChainMismatch: chainId, linkHadAmount: Boolean(amount) });
     }
     return openSendFromWallet({ recipient, amount, ...(amount ? { tokenKey: `${GNOSIS_CHAIN_ID}:native` } : {}) });
   }
@@ -1120,6 +1129,10 @@ function applySendOpenOptions(options = {}) {
   // A link's amount on the chain chosen here: that chain's own coin.
   if (options.nativeAmount && sendTxState.chainId) options = { ...options, tokenKey: `${sendTxState.chainId}:native` };
   const assetNamed = Boolean(options.tokenKey || options.tokenSymbol);
+  // The asset the opener asked for, by its key: an amount, the opener's or
+  // one the user types, reaches review only on it, or on one the user
+  // picked (#1599).
+  sendRequestedAsset = options.tokenKey ? { key: options.tokenKey, symbol: options.tokenSymbol || null } : null;
   const preferredToken = assetNamed ? resolvePreferredSendToken(options) : null;
   if (preferredToken) {
     selectSendAsset(preferredToken);
@@ -1136,14 +1149,20 @@ function applySendOpenOptions(options = {}) {
   // A link for another chain than the Safe's own: its amount stays out.
   if (Number.isInteger(options.linkChainMismatch)) {
     const asked = walletState.registeredChains[options.linkChainMismatch]?.name || `chain ${options.linkChainMismatch}`;
-    showSendError('amount', `This link asks for a payment on ${asked}. This Safe pays on Gnosis Chain only, so no amount was filled in.`);
+    showSendError(
+      'amount',
+      options.linkHadAmount
+        ? `This link asks for a payment on ${asked}. This Safe pays on Gnosis Chain only, so no amount was filled in.`
+        : `This link is for ${asked}. This Safe pays on Gnosis Chain only: check the recipient is meant for Gnosis Chain.`
+    );
   }
 
   // An amount is in the asset it was named in. With that asset not on this
   // account (none of it here, #1571), none is filled in, and the screen says
   // why, rather than the figure going to another asset. While the account's
   // balances are still loading nothing is known yet: the amount waits for
-  // them (refreshUntouchedForm).
+  // them (refreshUntouchedForm). An amount the user typed meanwhile is
+  // told the same (#1599).
   if (options.amount && sendAmountInput) {
     if (!assetNamed || amountAsset) {
       sendAmountInput.value = options.amount;
@@ -1152,7 +1171,20 @@ function applySendOpenOptions(options = {}) {
       const named = options.tokenSymbol || 'The asset asked for';
       showSendError('amount', `${named} isn't available on this account, so no amount was filled in.`);
     }
+  } else if (assetNamed && !amountAsset && balancesKnown() && sendAmountInput?.value) {
+    showSendError('amount', requestedAssetMissingText());
   }
+}
+
+/** Whether the opener's asset isn't the one selected, and the user didn't pick it (#1599). */
+function requestedAssetMissing() {
+  if (!sendRequestedAsset || sendTouched.asset) return false;
+  return sendTxState.selectedToken?.key !== sendRequestedAsset.key;
+}
+
+function requestedAssetMissingText() {
+  const named = sendRequestedAsset?.symbol || 'The asset asked for';
+  return `${named} isn't available on this account. Pick the asset to send.`;
 }
 
 /**
@@ -1160,6 +1192,26 @@ function applySendOpenOptions(options = {}) {
  * a form opened before they did, and untouched since, picks its chain, asset
  * and amount again from its opener's options, as it would have with them.
  */
+// A read of the balances that failed while a form waits on them: read
+// again a few times, saying so, rather than "Loading…" for the whole visit
+// (the Wallet tab's own reads wait for it to show, #1599).
+const BALANCE_RETRY_MS = 4000;
+const BALANCE_RETRIES = 3;
+let sendBalanceRetries = 0;
+function retryBalancesForForm() {
+  if (!sendScreen || sendScreen.classList.contains('hidden') || balancesKnown()) return;
+  const screen = sendEpoch;
+  if (sendBalanceRetries >= BALANCE_RETRIES) {
+    if (sendBalanceHint) sendBalanceHint.textContent = "Your balances couldn't be read. Close Send and open it again to try once more.";
+    return;
+  }
+  sendBalanceRetries += 1;
+  if (sendBalanceHint) sendBalanceHint.textContent = "Your balances couldn't be read yet. Trying again…";
+  setTimeout(() => {
+    if (screen === sendEpoch && !balancesKnown()) void refreshBalances();
+  }, BALANCE_RETRY_MS);
+}
+
 function refreshUntouchedForm() {
   updateSendBalanceHint();
   // An asset or chain the user picked is theirs, and an opener's amount is
@@ -1183,9 +1235,10 @@ function resolvePreferredSendToken(options = {}) {
   // named), then the opener's.
   const candidateTokens = sortTokens(getTokensWithBalance(sendTxState.chainId || options.chainId));
 
+  // An asset named by its key is that asset: another one with its symbol
+  // (a custom token also called xDAI) is never taken in its place (#1599).
   if (options.tokenKey) {
-    const byKey = candidateTokens.find((token) => token.key === options.tokenKey);
-    if (byKey) return byKey;
+    return candidateTokens.find((token) => token.key === options.tokenKey) || null;
   }
 
   if (options.tokenSymbol) {
@@ -1360,11 +1413,16 @@ function renderSendAssetList() {
 // The user's pick in the asset list. The asset already selected changes
 // nothing: a preparation or MAX on its way for it goes on.
 function pickSendAsset(token) {
+  // Picked by hand: the user's asset now, whatever the opener named.
+  const missing = requestedAssetMissing();
+  touchSendField('asset');
   if (token.key === sendTxState.selectedToken?.key) {
+    // The same asset changes nothing on its way; picking it is still the
+    // user's choice of it over the one asked for (#1599).
+    if (missing) clearSendError('amount');
     closeSendAssetDropdown();
     return;
   }
-  touchSendField('asset');
   selectSendAsset(token);
 }
 
@@ -1542,6 +1600,14 @@ function validateAmount() {
   // that — enforce it where the validation belongs.)
   if (!sendTxState.selectedToken) {
     showSendError('amount', 'Select an asset to send');
+    return false;
+  }
+
+  // The opener named an asset this account doesn't hold: whatever was
+  // selected in its place (the chain's first asset) gets no amount unless
+  // the user picked it (#1599).
+  if (requestedAssetMissing()) {
+    showSendError('amount', requestedAssetMissingText());
     return false;
   }
 

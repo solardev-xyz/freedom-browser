@@ -19,7 +19,7 @@
  * entirely in main — the approval card never fires for that case.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn, startNavigation, holdPromptClaim } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn, startNavigation, holdPromptClaim, showHomeIfUnowned } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -151,11 +151,16 @@ export function initDappX402() {
     // flight; this is the second line of defence for a direct hider call.
     if (pending?.signing) return;
     if (pending) {
-      reject().catch((err) => console.error('[x402] hide reject failed:', err));
+      // Displaced (a screen took the sidebar, or a newer card, maybe on the
+      // same tab): answered on its own detection, never by the tab, whose
+      // newer detection a cancel would end and whose page it would step
+      // back (#1599). The screen taking over keeps the sidebar.
+      displace(pending);
     } else {
       screen?.classList.add('hidden');
       resetGrantEditor();
     }
+    releaseCardClaim();
   });
   wireButtons();
   wireBanner();
@@ -206,8 +211,11 @@ export function initDappX402() {
   // user's pick. If their selected row flips from fundable to
   // unfundable mid-flow, the inline "Balance changed" error at Pay
   // click is the safety net; we don't auto-flip.
-  window.electronAPI?.onX402BalancesUpdated?.(({ balances, webContentsId } = {}) => {
+  window.electronAPI?.onX402BalancesUpdated?.(({ balances, webContentsId, address } = {}) => {
     if (!pending || pending.webContentsId !== webContentsId) return;
+    // Only the card's own payer's balances (#1599): a card read for A takes
+    // nothing read for B.
+    if (!sameAccountAddress(pending.account?.address, address)) return;
     applyFreshBalances(balances || {});
   });
 
@@ -388,13 +396,40 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   // screen starts from the home meanwhile (#1599).
   if (!takeSidebar()) return;
   const claim = currentSidebarTurn();
-  // Up for a link's busy check while it reads, before it shows.
-  const releaseClaim = holdPromptClaim();
+  // Up for a link's busy check while it reads, before it shows; released
+  // as soon as it shows, is displaced, or is hidden.
+  releaseCardClaim();
+  const release = holdPromptClaim();
+  cardClaim = release;
   try {
     await showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details });
   } finally {
-    releaseClaim();
+    release();
+    if (cardClaim === release) cardClaim = null;
   }
+}
+
+// The claim of the card still reading before it shows (holdPromptClaim).
+let cardClaim = null;
+function releaseCardClaim() {
+  const release = cardClaim;
+  cardClaim = null;
+  release?.();
+}
+
+const sameAccountAddress = (a, b) =>
+  typeof a === 'string' && typeof b === 'string' && a.length > 0 && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * A card taken off the sidebar by something else (a screen, a newer card,
+ * a lost turn): cleared, and answered on its own detection (settleDisplaced).
+ * The sidebar is left to whoever has it; with nobody, the home comes back.
+ */
+function displace(card) {
+  if (!card || pending !== card) return;
+  closeAndReset({ restoreHome: false });
+  settleDisplaced({ detectionId: card.detectionId, resourceType: card.resourceType });
+  showHomeIfUnowned();
 }
 
 async function showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details }) {
@@ -410,6 +445,9 @@ async function showClaimedCard(claim, { webContentsId, detectionId, url, resourc
     // opaque — fundability recomputation uses balanceKey directly.
     accepts: details.accepts ?? [],
     selectedAcceptIndex: details.initialSelectionIndex ?? 0,
+    // The payer main read the card for: Pay names it, and main asks for
+    // nothing on another account (#1599). Null when it read none.
+    account: details.account ?? null,
     signing: false,
   };
   pending = card;
@@ -426,12 +464,13 @@ async function showClaimedCard(claim, { webContentsId, detectionId, url, resourc
     pending = null;
     return;
   }
-  // Another screen took the sidebar meanwhile: it keeps it, and this card
-  // is answered as its screen hider would have answered it.
+  // Its turn lost meanwhile (a screen took the sidebar, a newer card came,
+  // the account changed): displaced, as its screen hider would have done.
   if (claim !== currentSidebarTurn()) {
-    reject({ restoreHome: false }).catch((err) => console.error('[x402] superseded reject failed:', err));
+    displace(card);
     return;
   }
+  releaseCardClaim();
   screen?.classList.remove('hidden');
   openSidebarPanel();
 }
@@ -844,14 +883,19 @@ async function checkUnlockState(isCurrent = () => true) {
   }
 }
 
+// The unlocks answer for the card they were pressed on: a newer card's
+// field, Pay or error is never theirs to change (#1599).
 async function handleTouchIdUnlock() {
+  const card = pending;
+  const current = () => pending === card;
   try {
     const result = await window.quickUnlock.unlock();
     if (!result?.success) throw new Error(result?.error || 'Touch ID failed');
+    if (!current()) return;
     hideUnlockError();
-    await checkUnlockState();
+    await checkUnlockState(current);
   } catch (err) {
-    if (err?.message !== 'Touch ID cancelled') {
+    if (current() && err?.message !== 'Touch ID cancelled') {
       showUnlockError(err?.message || 'Touch ID failed');
     }
   }
@@ -860,14 +904,17 @@ async function handleTouchIdUnlock() {
 async function handlePasswordUnlock() {
   const password = passwordInput?.value;
   if (!password) return;
+  const card = pending;
+  const current = () => pending === card;
   try {
     const result = await window.identity.unlock(password);
     if (!result?.success) throw new Error(result?.error || 'Incorrect password');
+    if (!current()) return;
     if (passwordInput) passwordInput.value = '';
     hideUnlockError();
-    await checkUnlockState();
+    await checkUnlockState(current);
   } catch (err) {
-    showUnlockError(err?.message || 'Failed to unlock');
+    if (current()) showUnlockError(err?.message || 'Failed to unlock');
   }
 }
 
@@ -895,14 +942,21 @@ async function approve() {
     // the card shows it — the tab and detection, the chosen entry, the
     // account and the allowance granted with it.
     const acceptIndex = request.selectedAcceptIndex ?? 0;
-    const { confirmation } = await confirmSigning('x402-payment', null, {
-      webContentsId: request.webContentsId,
-      detectionId: request.detectionId,
-      url: request.url,
-      acceptIndex,
-      accept: request.accepts?.[acceptIndex]?.accept,
-      grant: grant ?? null,
-    });
+    const { confirmation } = await confirmSigning(
+      'x402-payment',
+      null,
+      {
+        webContentsId: request.webContentsId,
+        detectionId: request.detectionId,
+        url: request.url,
+        acceptIndex,
+        accept: request.accepts?.[acceptIndex]?.accept,
+        grant: grant ?? null,
+      },
+      // The payer this card was read for (null when it read none): main
+      // asks for nothing on another account (#1599).
+      { expectAccount: request.account }
+    );
     result = await window.electronAPI.x402Approve({
       webContentsId: request.webContentsId,
       detectionId: request.detectionId,
@@ -911,6 +965,11 @@ async function approve() {
       confirmation,
     });
   } catch (err) {
+    if (err?.code === 'ACCOUNT_CHANGED') {
+      settleFlight(request);
+      await rereadCard(request);
+      return;
+    }
     restoreCardWithError(request, err?.message || 'Payment approval failed.');
     return;
   }
@@ -978,8 +1037,42 @@ function restoreCardWithError(request, error) {
   if (backBtn) backBtn.disabled = false;
   showError(error || 'Payment failed.');
   if (/locked/i.test(error || '')) {
-    checkUnlockState();
+    checkUnlockState(() => pending === request);
   }
+}
+
+const ACCOUNT_CHANGED_TEXT =
+  'The active account changed since this card was read. It now shows the account selected now: check it, then press Pay again.';
+
+/**
+ * Main refused Pay: the card was read for another account than its active
+ * one (or none). The card is read again, for the account active now, and
+ * says so; nothing was asked or paid (#1599).
+ */
+async function rereadCard(request) {
+  let details = null;
+  try {
+    details = await window.electronAPI.x402GetDetails({
+      webContentsId: request.webContentsId,
+      detectionId: request.detectionId,
+    });
+  } catch (err) {
+    console.error('[x402] reading the card again failed:', err);
+  }
+  if (pending !== request) return;
+  if (!details?.success) {
+    restoreCardWithError(request, ACCOUNT_CHANGED_TEXT);
+    return;
+  }
+  request.accepts = details.accepts ?? [];
+  request.selectedAcceptIndex = details.initialSelectionIndex ?? 0;
+  request.account = details.account ?? null;
+  approveBtn.textContent = 'Pay';
+  renderCard();
+  rejectBtn.disabled = false;
+  if (backBtn) backBtn.disabled = false;
+  await checkUnlockState(() => pending === request);
+  if (pending === request) showError(ACCOUNT_CHANGED_TEXT);
 }
 
 // Finalises the subresource "Signing..." state when the detector's

@@ -240,6 +240,11 @@ async function loadPermissionManage(options = {}) {
     registerScreenHider,
     currentSidebarTurn: jest.fn(() => sidebar.turn),
     startNavigation: jest.fn(() => ++sidebar.turn),
+    // As wallet-state's: the home again unless a screen took the sidebar
+    // (`sidebar.successor`, set by a test's takeover).
+    showHomeIfUnowned: jest.fn(() => {
+      if (!sidebar.successor) identityView.classList.remove('hidden');
+    }),
     takeSidebar: jest.fn(() => { sidebar.turn += 1; identityView.classList.add('hidden'); return true; }),
   }));
   jest.doMock('../sidebar.js', () => ({ open: openSidebarPanel }));
@@ -666,10 +671,44 @@ describe('permission screens that load before they show', () => {
     const opening = ctx.mod.showX402Permissions('https://pay.example');
     expect(ctx.identityView.classList.contains('hidden')).toBe(true);
     ctx.sidebar.turn += 1;
+    ctx.sidebar.successor = true;
     answer({ success: true, permissions: [] });
     await opening;
     expect(visible(ctx, 'sidebar-x402-permissions')).toBe(false);
     expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+  });
+
+  // Codex's third review of #1599, 4: a turn lost to something that took
+  // no screen (an account committed during the read) leaves the sidebar
+  // usable, not empty.
+  test.each([
+    ['x402 caps', (ctx) => {
+      let answer;
+      ctx.electronAPI.x402GetAllPermissions = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+      return { opening: ctx.mod.showX402Permissions('https://pay.example'), finish: () => answer({ success: true, permissions: [] }), id: 'sidebar-x402-permissions' };
+    }],
+    ['Swarm permissions', (ctx) => {
+      let grant;
+      Object.assign(global.window.swarmPermissions, {
+        getPermission: jest.fn(async (origin) => ({ origin, autoApprove: {} })),
+        hasMessagingGrant: jest.fn(() => new Promise((resolve) => (grant = resolve))),
+      });
+      global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+      global.window.swarmFeedStore = { getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities: [] }) };
+      return { opening: ctx.mod.showSwarmPermissions('bzz://aaaa'), finish: () => grant(false), id: 'sidebar-swarm-permissions', waits: true };
+    }],
+  ])('%s whose turn is lost to an account change mid-load give the home back', async (_label, start) => {
+    const ctx = await loadPermissionManage();
+    ctx.elements['sidebar-x402-permissions'].classList.add('hidden');
+    ctx.elements['sidebar-swarm-permissions'].classList.add('hidden');
+    const { opening, finish, id, waits } = start(ctx);
+    if (waits) for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+    ctx.sidebar.turn += 1; // the account committed: no screen took over
+    finish();
+    await opening;
+    expect(visible(ctx, id)).toBe(false);
+    expect(ctx.identityView.classList.contains('hidden')).toBe(false);
   });
 
   test('x402 caps that fail to load, the claim still standing, give the home back rather than an empty sidebar', async () => {
@@ -751,5 +790,59 @@ describe('back from creating a publisher identity', () => {
     await ctx.creating;
     expect(ctx.sidebar.turn).toBe(turn + 1);
     expect(ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden')).toBe(false);
+  });
+});
+
+// Codex's third review of #1599, 7: a Swarm screen's follow-up acts for the
+// site it started on: activating an identity on A turns off A's feed rule,
+// never the rule of B, whose screen opened meanwhile, and paints nothing on
+// B's screen.
+describe("a Swarm identity follow-up keeps to its own site", () => {
+  afterEach(() => {
+    jest.dontMock('./publisher-identity-selector.js');
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+
+  test("A's activation answering after B's screen opened: A's rule turned off, B's left, and B's screen shows B", async () => {
+    const renders = [];
+    jest.doMock('./publisher-identity-selector.js', () => ({
+      BEE_WALLET_IDENTITY_ID: 'bee',
+      getActivePublisherIdentity: jest.fn((state) => state?.identities?.[0] ?? null),
+      identityLabel: jest.fn(() => 'Identity'),
+      renderPublisherIdentitySelector: jest.fn((_el, state, options) => renders.push({ state, options })),
+    }));
+    const ctx = await loadPermissionManage();
+    const feedsFor = { 'bzz://aaaa': true, 'bzz://bbbb': true };
+    Object.assign(global.window.swarmPermissions, {
+      getPermission: jest.fn(async (origin) => ({ origin, autoApprove: { feeds: feedsFor[origin] } })),
+      hasMessagingGrant: jest.fn().mockResolvedValue(false),
+      setAutoApprove: jest.fn(async (origin, type, enabled) => {
+        if (type === 'feeds') feedsFor[origin] = enabled;
+        return true;
+      }),
+    });
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    let activated;
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest.fn(async (origin) => ({ origin, activeIdentityId: 'x', identities: [{ id: 'x', mode: 'app-scoped', stored: true }] })),
+      activateFeedIdentity: jest.fn(() => new Promise((resolve) => (activated = resolve))),
+    };
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    const onA = renders.at(-1).options;
+    const activating = onA.onSelect({ id: 'y' });
+    await ctx.mod.showSwarmPermissions('bzz://bbbb');
+    const rendersBefore = renders.length;
+    expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(true);
+    activated({ origin: 'bzz://aaaa', activeIdentityId: 'y', identities: [{ id: 'y', mode: 'app-scoped', stored: true }] });
+    await activating;
+    expect(window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('bzz://aaaa', 'feeds', false);
+    expect(window.swarmPermissions.setAutoApprove).not.toHaveBeenCalledWith('bzz://bbbb', expect.anything(), expect.anything());
+    expect(feedsFor['bzz://bbbb']).toBe(true);
+    // B's screen: B's site, B's toggle, nothing rendered for A.
+    expect(ctx.elements['swarm-perms-site'].textContent).toBe('bzz://bbbb');
+    expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(true);
+    expect(renders.length).toBe(rendersBefore);
   });
 });

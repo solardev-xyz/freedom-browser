@@ -388,6 +388,7 @@ async function loadSendScreen({
   balancesKnown = true,
 } = {}) {
   const balanceListeners = [];
+  const failureListeners = [];
   jest.resetModules();
   // The screen arms focus/balance-refresh timers we don't care about here;
   // faking them keeps no handles alive past the test.
@@ -443,6 +444,7 @@ async function loadSendScreen({
     forgetBalances: jest.fn(),
     balancesKnown: jest.fn(() => balancesKnown),
     onBalancesShown: jest.fn((fn) => balanceListeners.push(fn)),
+    onBalancesFailed: jest.fn((fn) => failureListeners.push(fn)),
     getTokensWithBalance: jest.fn(() => tokens || [token]),
     getChainsWithBalance: jest.fn(() => chains),
     sortTokens: jest.fn((tokens) => tokens),
@@ -465,7 +467,7 @@ async function loadSendScreen({
   const mod = await import('./send.js');
   mod.initSend();
 
-  return { mod, state, flight, elements, send, balanceListeners };
+  return { mod, state, flight, elements, send, balanceListeners, failureListeners };
 }
 
 describe('send screen sidebar ownership', () => {
@@ -2959,6 +2961,23 @@ describe('round 19: one account per Send, from open to result', () => {
     expect(balances.refreshBalances).toHaveBeenCalled();
   });
 
+  test("a form waiting on balances whose read fails says so and reads again, a few times, then says to reopen", async () => {
+    const { mod, elements, failureListeners } = await loadSendScreen({ balancesKnown: false, tokens: [] });
+    const balances = await import('./balance-display.js');
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    expect(balances.refreshBalances).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 3; i += 1) {
+      failureListeners.forEach((fn) => fn());
+      expect(elements['send-balance-hint'].textContent).toBe("Your balances couldn't be read yet. Trying again…");
+      jest.advanceTimersByTime(4000);
+      expect(balances.refreshBalances).toHaveBeenCalledTimes(2 + i);
+    }
+    failureListeners.forEach((fn) => fn());
+    expect(elements['send-balance-hint'].textContent).toBe("Your balances couldn't be read. Close Send and open it again to try once more.");
+    jest.advanceTimersByTime(4000);
+    expect(balances.refreshBalances).toHaveBeenCalledTimes(4);
+  });
+
   test('a recipient typed before the balances arrived: the recipient stays, and the asset and amount still come', async () => {
     const { mod, state, elements, balanceListeners } = await loadSendScreen({ balancesKnown: false, tokens: [] });
     await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
@@ -2988,6 +3007,40 @@ describe('round 19: one account per Send, from open to result', () => {
     await arriveBalances(state, balanceListeners);
     expect(elements['send-amount'].value).toBe('2');
     expect(elements['send-asset-name'].textContent).toBe('xDAI');
+  });
+
+  // Codex's third review of #1599, 8: an amount typed while the balances
+  // load reaches review only on the asset the opener asked for, or on one
+  // the user picks: never on the chain's first funded asset, nor on a
+  // custom token that shares the asked-for symbol.
+  test.each([
+    ['only an ERC-20 funded', { key: 'gnosis-xbzz', symbol: 'xBZZ', decimals: 16, address: '0x' + 'db'.repeat(20), chainId: 100 }],
+    ['a custom token also called xDAI', { key: 'gnosis-fake', symbol: 'xDAI', decimals: 18, address: '0x' + 'fa'.repeat(20), chainId: 100 }],
+  ])("Setup's xDAI asked for, an amount typed while loading, then %s: Continue refused and says why; the asset picked by hand goes on", async (_label, other) => {
+    const { mod, state, elements, balanceListeners } = await loadSendScreen({ balancesKnown: false, tokens: [] });
+    await mod.openSend({ chainId: 100, tokenKey: '100:native', tokenSymbol: 'xDAI', recipient: ADDRESS, amount: '0.45', ownKey: true });
+    elements['send-amount'].value = '2';
+    elements['send-amount'].dispatch('input');
+    const balances = await import('./balance-display.js');
+    balances.balancesKnown.mockReturnValue(true);
+    balances.getTokensWithBalance.mockReturnValue([other]);
+    state.walletState.currentBalances = { [other.key]: BALANCE };
+    balanceListeners.forEach((fn) => fn());
+    expect(elements['send-amount'].value).toBe('2');
+    expect(elements['send-amount-error'].textContent).toBe("xDAI isn't available on this account. Pick the asset to send.");
+    elements['send-continue-btn'].dispatch('click');
+    await settle();
+    expect(shown(elements, 'send-review-view')).toBe(false);
+    expect(window.wallet.parseAmount).not.toHaveBeenCalled();
+    expect(elements['send-amount-error'].textContent).toBe("xDAI isn't available on this account. Pick the asset to send.");
+    // The user picks that asset by hand: Continue goes on with it.
+    elements['send-asset-btn'].dispatch('click');
+    // (The fake DOM keeps earlier renders' rows: the last one is this one's.)
+    elements['send-asset-list'].children.at(-1).dispatch('click');
+    expect(elements['send-amount-error'].classList.contains('hidden')).toBe(true);
+    window.wallet.buildErc20Data = jest.fn().mockResolvedValue({ success: true, data: '0xa9059cbb' });
+    await continueToReview(elements);
+    expect(elements['send-review-amount'].textContent).toBe(`2 ${other.symbol}`);
   });
 
   test("no asset on a new form: no figure from the form or account before", async () => {
@@ -3324,6 +3377,24 @@ describe('round 19: one account per Send, from open to result', () => {
       `This link asks for a payment on ${named}. This Safe pays on Gnosis Chain only, so no amount was filled in.`
     );
     expect(elements['send-recipient'].value).toBe(ADDRESS);
+  });
+
+  test("an ethereum: link for another chain with no amount, for a Safe: the recipient comes with a warning to check it is meant for Gnosis Chain", async () => {
+    const { mod, elements } = await safeLinkScreen();
+    await mod.openLinkSend({ chainId: 1, recipient: ADDRESS });
+    expect(elements['send-amount'].value).toBe('');
+    expect(elements['send-amount-error'].textContent).toBe(
+      'This link is for Ethereum. This Safe pays on Gnosis Chain only: check the recipient is meant for Gnosis Chain.'
+    );
+  });
+
+  test("a held payment's resend answering after another screen took Send's sidebar paints nothing on the hidden screen", async () => {
+    const ctx = await resendAcrossSwitch();
+    ctx.state.takeSidebar();
+    ctx.resend.resolve({ success: true, outcome: 'sent', resent: true, explorerUrl: 'https://ex/0xcd' });
+    await settle(3);
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(false);
+    expect(shown(ctx.elements, 'send-success-view')).toBe(false);
   });
 
   test("an ethereum: link for a Safe with no chain named is the default chain's (1): no amount is filled in", async () => {

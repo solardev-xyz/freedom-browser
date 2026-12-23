@@ -5,7 +5,7 @@
  * Accessible by clicking the connection banner info area.
  */
 
-import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation } from './wallet-state.js';
+import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation, showHomeIfUnowned } from './wallet-state.js';
 import { isSignatureInFlight } from './signature-flight.js';
 import { open as openSidebarPanel } from '../sidebar.js';
 import { updateConnectionBanner, disconnectDapp } from './dapp-connect.js';
@@ -344,6 +344,7 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
   const claim = currentSidebarTurn();
   let shown = false;
   try {
+    swarmVisit += 1;
     swarmPermsKey = permissionKey;
     if (swarmPermsSite) swarmPermsSite.textContent = permissionKey;
 
@@ -376,7 +377,13 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
   } finally {
     // A load that failed, its claim still standing: back to the home rather
     // than an empty sidebar.
-    if (!shown && claim === currentSidebarTurn() && !isSignatureInFlight()) closeSwarmPerms();
+    if (!shown && !isSignatureInFlight()) {
+      if (claim === currentSidebarTurn()) closeSwarmPerms();
+      // Its turn lost to something that took no screen (an account change,
+      // a request that failed): the home again, rather than an empty
+      // sidebar (#1599). A screen that took over keeps it.
+      else showHomeIfUnowned();
+    }
   }
 }
 
@@ -461,9 +468,11 @@ async function renderManifestGrant(origin, isCurrent = () => swarmPermsKey === o
       button.className = 'perms-tx-remove';
       button.textContent = 'Ask each time';
       button.addEventListener('click', async () => {
+        const current = swarmVisitOf(origin);
         await window.swarmManifest.useIndividual(origin, capability);
+        if (!current()) return;
         await refreshSwarmPermissionControls(origin);
-        await renderManifestGrant(origin);
+        await renderManifestGrant(origin, current);
       });
       row.appendChild(button);
     }
@@ -478,19 +487,25 @@ async function renderManifestGrant(origin, isCurrent = () => swarmPermsKey === o
   }
 }
 
+// The screen's controls read again for `origin`: each read written only
+// while that site's visit is still up (#1599).
 async function refreshSwarmPermissionControls(origin) {
+  const current = swarmVisitOf(origin);
   const permission = await window.swarmPermissions.getPermission(origin);
+  if (!current()) return;
   if (swarmPermsPublishToggle) swarmPermsPublishToggle.checked = permission?.autoApprove?.publish === true;
   if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = permission?.autoApprove?.feeds === true;
   if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = permission?.autoApprove?.signing === true;
   syncSwarmRuleToggles();
   if (swarmPermsMessagingToggle) {
-    swarmPermsMessagingToggle.checked = await window.swarmPermissions.hasMessagingGrant(origin);
+    const messaging = await window.swarmPermissions.hasMessagingGrant(origin);
+    if (!current()) return;
+    swarmPermsMessagingToggle.checked = messaging;
     syncSwarmMessagingToggle();
   }
-  await refreshSwarmStorageToggle(origin);
-  await renderActGrants(origin);
-  updateSwarmConnectionBanner(origin);
+  await refreshSwarmStorageToggle(origin, current);
+  await renderActGrants(origin, current);
+  if (current()) updateSwarmConnectionBanner(origin);
 }
 
 async function refreshSwarmStorageToggle(origin, isCurrent = () => swarmPermsKey === origin) {
@@ -533,6 +548,7 @@ function syncSwarmRuleToggles() {
 }
 
 export function closeSwarmPerms() {
+  swarmVisit += 1;
   swarmPermsScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
   swarmPermsKey = null;
@@ -610,52 +626,76 @@ function renderSwarmIdentitySection(note) {
   }
 }
 
-async function disableFeedAutoApprove() {
-  if (!swarmPermsKey) return;
-  await window.swarmPermissions.setAutoApprove(swarmPermsKey, 'feeds', false);
+// Each Swarm permission screen's site, as one visit: one more each time it
+// opens for a site or closes. A follow-up (an identity activated, one
+// created) acts for the site it started on, and writes the screen only on
+// that visit (#1599).
+let swarmVisit = 0;
+const swarmVisitOf = (origin) => {
+  const visit = swarmVisit;
+  return () => swarmVisit === visit && swarmPermsKey === origin;
+};
+
+// Turn feed auto-approve off for `origin`, the site the identity changed
+// on, whatever screen is up by then; its controls written only while
+// `isCurrent`.
+async function disableFeedAutoApprove(origin, isCurrent) {
+  if (!origin) return;
+  await window.swarmPermissions.setAutoApprove(origin, 'feeds', false);
+  if (!isCurrent()) return;
   if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = false;
   syncSwarmRuleToggles();
-  updateSwarmConnectionBanner(swarmPermsKey);
+  updateSwarmConnectionBanner(origin);
 }
 
 async function activateSwarmIdentity(identity) {
-  if (!swarmPermsKey || !identity) return;
+  const origin = swarmPermsKey;
+  if (!origin || !identity) return;
   if (identity.id === swarmPermsIdentityState?.activeIdentityId) return;
+  const current = swarmVisitOf(origin);
 
-  if (identity.id === BEE_WALLET_IDENTITY_ID) {
-    swarmPermsIdentityState = await window.swarmFeedStore.ensureAntWalletIdentity(swarmPermsKey, { activate: true });
-  } else {
-    swarmPermsIdentityState = await window.swarmFeedStore.activateFeedIdentity(swarmPermsKey, identity.id);
-  }
-  await disableFeedAutoApprove();
-  renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(swarmPermsIdentityState))} is now active. Feed auto-approve was turned off.`);
+  const state =
+    identity.id === BEE_WALLET_IDENTITY_ID
+      ? await window.swarmFeedStore.ensureAntWalletIdentity(origin, { activate: true })
+      : await window.swarmFeedStore.activateFeedIdentity(origin, identity.id);
+  if (current()) swarmPermsIdentityState = state;
+  await disableFeedAutoApprove(origin, current);
+  if (!current()) return;
+  renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} is now active. Feed auto-approve was turned off.`);
 }
 
 async function createSwarmAppScopedIdentity() {
-  if (!swarmPermsKey) return;
+  const origin = swarmPermsKey;
+  if (!origin) return;
   swarmPermsScreen?.classList.add('hidden');
-  const creating = showPublisherIdentityCreate(swarmPermsKey);
+  const creating = showPublisherIdentityCreate(origin);
   // The creation screen's turn: one after it is another screen's, which
   // keeps the sidebar whether the creation ends saved or dismissed.
   const turn = currentSidebarTurn();
+  const ours = () => swarmPermsKey === origin;
   try {
     const state = await creating;
-    if (turn !== currentSidebarTurn() || !takeSidebar()) {
-      swarmPermsKey = null;
+    if (turn !== currentSidebarTurn() || !ours() || !takeSidebar()) {
+      if (ours()) swarmPermsKey = null;
       return;
     }
+    // Back on this site's screen: its visit from here on.
+    const current = swarmVisitOf(origin);
     swarmPermsScreen?.classList.remove('hidden');
     if (state) {
       swarmPermsIdentityState = state;
-      await disableFeedAutoApprove();
+      await disableFeedAutoApprove(origin, current);
+      if (!current()) return;
       renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. Feed auto-approve was turned off.`);
     } else {
-      await refreshSwarmIdentitySection();
+      await refreshSwarmIdentitySection('', current);
     }
   } catch (err) {
     console.error('[PermissionManage] Publisher identity creation dismissed:', err);
     // A tab change or the sidebar closing dismissed it: the home is back.
     // Another screen took the sidebar: it keeps it, home stays hidden.
+    // Another site's screen up by then is that site's.
+    if (!ours()) return;
     if (turn === currentSidebarTurn() && !isSignatureInFlight()) closeSwarmPerms();
     else swarmPermsKey = null;
   }
@@ -682,7 +722,13 @@ export async function showX402Permissions(originKey) {
     shown = true;
     openSidebarPanel();
   } finally {
-    if (!shown && claim === currentSidebarTurn() && !isSignatureInFlight()) closeX402Perms();
+    if (!shown && !isSignatureInFlight()) {
+      if (claim === currentSidebarTurn()) closeX402Perms();
+      // Its turn lost to something that took no screen (an account change,
+      // a request that failed): the home again, rather than an empty
+      // sidebar (#1599). A screen that took over keeps it.
+      else showHomeIfUnowned();
+    }
   }
 }
 

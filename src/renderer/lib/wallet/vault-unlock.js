@@ -88,9 +88,13 @@ export function showVaultUnlock(permissionKey) {
       return;
     }
 
-    if (pending) {
-      pending.reject({ code: 4001, message: 'Superseded by new unlock request' });
-    }
+    // The request before is answered first, and the screens hidden before
+    // this one is installed: this screen's own hider (run by
+    // hideAllSubscreens) never rejects the new request (#1599).
+    const previous = pending;
+    pending = null;
+    previous?.reject({ code: 4001, message: 'Superseded by new unlock request' });
+    hideAllSubscreens();
     pending = { resolve, reject };
 
     if (siteLabel) siteLabel.textContent = permissionKey || 'Unknown';
@@ -98,7 +102,6 @@ export function showVaultUnlock(permissionKey) {
     hideError();
     if (passwordInput) passwordInput.value = '';
 
-    hideAllSubscreens();
     takeSidebar();
     screen?.classList.remove('hidden');
 

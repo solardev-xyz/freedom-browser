@@ -16,7 +16,7 @@
  * that tab is active; a challenge from a background tab waits for it.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -151,8 +151,13 @@ function onChallenge(challenge) {
     else closeCard();
   }
   waiting.set(challenge.webContentsId, challenge);
+  newestFor.set(challenge.webContentsId, challenge.id);
   tryShow();
 }
+
+// Each tab's newest challenge id: an older one answering late never takes
+// its place (#1599).
+const newestFor = new Map();
 
 function onChallengeClosed({ id } = {}) {
   for (const [guestId, challenge] of waiting) {
@@ -220,15 +225,25 @@ async function tryShow() {
     return;
   }
   waiting.delete(guestId);
+  // The sidebar's turn as it reads: a screen the user opened meanwhile (a
+  // Send), or a dismissal (the sidebar closed), keeps the sidebar (#1599).
+  const turn = currentSidebarTurn();
 
   // Main's view, freshly: the challenge may have expired while it waited.
   const challenge = await window.electronAPI.siweGetChallenge({ id: queued.id });
   if (!challenge) return;
-  if (current || isSignatureInFlight() || isDappPromptShowing() || activeGuestId() !== guestId) {
-    waiting.set(guestId, challenge);
-    scheduleRetry();
+  const overtaken = turn !== currentSidebarTurn();
+  if (overtaken || current || isSignatureInFlight() || isDappPromptShowing() || activeGuestId() !== guestId) {
+    // Parked again, never over a newer challenge for its tab. Overtaken, it
+    // comes back at the next eligible return (its tab shown again, a
+    // signature ending, a new challenge); otherwise it is tried again soon.
+    const newest = !newestFor.has(guestId) || newestFor.get(guestId) === challenge.id;
+    if (newest && !waiting.has(guestId)) waiting.set(guestId, challenge);
+    if (!overtaken) scheduleRetry();
     return;
   }
+  // A newer challenge for the tab came while this one was read: it goes.
+  if (newestFor.has(guestId) && newestFor.get(guestId) !== challenge.id) return;
   await show(challenge);
 }
 

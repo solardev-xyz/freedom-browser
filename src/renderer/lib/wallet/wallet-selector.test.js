@@ -61,7 +61,9 @@ test('a wallet:records-changed broadcast reloads the stored wallet list (#1065)'
 test('a wallet switch ends the Send session, so an opening for the account before opens nothing (#1571)', async () => {
   jest.resetModules();
   const endSendSession = jest.fn();
-  const walletState = { derivedWallets: [{ index: 1, address: '0x1' }], activeWalletIndex: 0, fullAddresses: {} };
+  // Account 0 shown, then a switch to 1 (the first account installed ends
+  // nothing: no screen was opened for one before it, #1599).
+  const walletState = { derivedWallets: [{ index: 0, address: '0x0' }, { index: 1, address: '0x1' }], activeWalletIndex: 0, fullAddresses: { wallet: '0x0' } };
   global.document = createDocument();
   global.window = { addEventListener: jest.fn(), wallet: { setActiveWallet: jest.fn(async () => ({ success: true })) } };
   jest.doMock('./wallet-state.js', () => ({ walletState, endSendSession, noteAccountChange: () => endSendSession({ account: true }), accountKeyOf: (index, address) => `${index}:${address || ''}`, activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}` }));
@@ -71,6 +73,22 @@ test('a wallet switch ends the Send session, so an opening for the account befor
   const mod = await import('./wallet-selector.js');
   await mod.selectWallet(1);
   expect(endSendSession).toHaveBeenCalled();
+});
+
+test('the first account installed ends no Send session and moves no sidebar turn (#1599)', async () => {
+  jest.resetModules();
+  const noteAccountChange = jest.fn();
+  const walletState = { derivedWallets: [{ index: 1, address: '0x1' }], activeWalletIndex: 0, fullAddresses: {} };
+  global.document = createDocument();
+  global.window = { addEventListener: jest.fn(), wallet: { setActiveWallet: jest.fn(async () => ({ success: true })) } };
+  jest.doMock('./wallet-state.js', () => ({ walletState, noteAccountChange, accountKeyOf: (index, address) => `${index}:${address || ''}`, activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}` }));
+  jest.doMock('./wallet-utils.js', () => ({ escapeHtml: (text) => String(text), truncateAddress: (a) => a }));
+  jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn(), forgetBalances: jest.fn() }));
+  jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard: jest.fn() }));
+  const mod = await import('./wallet-selector.js');
+  await mod.selectWallet(1);
+  expect(walletState.fullAddresses.wallet).toBe('0x1');
+  expect(noteAccountChange).not.toHaveBeenCalled();
 });
 
 // Codex round 18 on #1571: only a real change of account ends the Send
@@ -275,6 +293,17 @@ describe('the active account, set in one place', () => {
     await reload;
     expect(walletState.derivedWallets).toContainEqual(ADDED);
     expect(walletState.activeWalletIndex).toBe(A.index);
+  });
+
+  test("a reload whose active record has no address installs neither the list nor the account", async () => {
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod } = await load(walletState);
+    const blank = { index: 9, name: 'No address' };
+    window.wallet.getDerivedWallets = jest.fn(async () => ({ success: true, wallets: [A, B, blank] }));
+    window.wallet.getActiveIndex = jest.fn(async () => ({ success: true, index: 9 }));
+    await mod.loadDerivedWallets();
+    expect(walletState.derivedWallets).toEqual([A, B]);
+    expect(walletState.activeWalletIndex).toBe(0);
   });
 
   test('an added record with no address is neither listed nor activated: main is not asked', async () => {

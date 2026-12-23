@@ -45,6 +45,13 @@ export function onBalancesShown(fn) {
   balanceListeners.push(fn);
 }
 
+const failureListeners = [];
+/** Run `fn` each time a read of the active account's balances fails (#1599). */
+export function onBalancesFailed(fn) {
+  failureListeners.push(fn);
+}
+const balancesFailed = () => failureListeners.forEach((fn) => fn());
+
 /**
  * Forget the balances shown: the active account changed. Until the new
  * account's own are read, nothing (an asset list, Send's MAX or its balance
@@ -81,11 +88,13 @@ export async function refreshBalances(forceRefresh = false) {
 
     if (userResult?.success) {
       displayUserBalances(read, userAddress, userResult.balances);
-    } else if (userResult) {
-      console.error('[WalletUI] Failed to fetch user balances:', userResult.error);
+    } else {
+      console.error('[WalletUI] Failed to fetch user balances:', userResult?.error);
+      if (sameAddress(userAddress, walletState.fullAddresses.wallet)) balancesFailed();
     }
   } catch (err) {
     console.error('[WalletUI] Failed to refresh balances:', err);
+    if (sameAddress(userAddress, walletState.fullAddresses.wallet)) balancesFailed();
   }
 }
 
@@ -106,6 +115,9 @@ export async function loadChainRegistry() {
     if (tokensResult.success) {
       walletState.registeredTokens = tokensResult.tokens;
     }
+    // The assets known now: what waited on them with the balances already
+    // shown (a Send form's asset) picks again (#1599).
+    if (balancesKnown()) balanceListeners.forEach((fn) => fn());
   } catch (err) {
     console.error('[WalletUI] Failed to load chain registry:', err);
   }

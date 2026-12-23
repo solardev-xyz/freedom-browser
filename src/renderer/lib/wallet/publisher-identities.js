@@ -47,6 +47,9 @@ export function initPublisherIdentities() {
   registerScreenHider(() => closePublisherIdentities());
 
   backBtn?.addEventListener('click', () => {
+    // A dismissal: a detail (or its unlock) still on its way opens nothing
+    // over the list, or over the home Back brings back (#1599).
+    startNavigation();
     if (activeDetailOrigin) {
       showPublisherIdentityList();
     } else {
@@ -67,8 +70,10 @@ export async function openPublisherIdentities() {
   // wins, and this opens nothing (#1599).
   const turn = startNavigation();
 
-  await reloadEntries();
+  const entries = await reloadEntries();
   if (turn !== currentSidebarTurn()) return;
+  // The list's cache only from the read that shows it (#1599).
+  cachedEntries = entries;
   if (filterInput) filterInput.value = '';
   showPublisherIdentityList();
 
@@ -179,7 +184,7 @@ async function loadOrCreateIdentityState(origin) {
   let state = await window.swarmFeedStore.getOriginIdentities(origin);
   if (!state?.activeIdentityId) {
     state = await window.swarmFeedStore.createAppScopedIdentity(origin);
-    await reloadEntries();
+    cachedEntries = await reloadEntries();
   }
   return state;
 }
@@ -231,32 +236,40 @@ async function activateIdentityForDetail(identity) {
   if (activeDetailOrigin === origin) activeDetailState = state;
 
   await disableFeedAutoApprove(origin);
-  await reloadEntries();
+  cachedEntries = await reloadEntries();
   if (activeDetailOrigin !== origin) return;
   renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(state))} is now active. Feed auto-approve was turned off.`);
 }
 
 async function createAppScopedIdentityForDetail() {
-  if (!activeDetailOrigin) return;
+  // The site this creation is for, kept through its follow-ups: the
+  // auto-approve turned off is its own, and the detail is written only
+  // while it is still that site's, on this return's turn (#1599).
+  const origin = activeDetailOrigin;
+  if (!origin) return;
   screen?.classList.add('hidden');
-  const creating = showPublisherIdentityCreate(activeDetailOrigin);
+  const creating = showPublisherIdentityCreate(origin);
   // The creation screen's turn: one after it is another screen's, which
   // keeps the sidebar whether the creation ends saved or dismissed.
   const turn = currentSidebarTurn();
+  const ours = () => activeDetailOrigin === origin;
   try {
     const state = await creating;
-    if (turn !== currentSidebarTurn() || !takeSidebar()) {
-      resetDetailState();
+    if (turn !== currentSidebarTurn() || !ours() || !takeSidebar()) {
+      if (ours()) resetDetailState();
       return;
     }
+    const back = currentSidebarTurn();
+    const current = () => ours() && back === currentSidebarTurn();
     screen?.classList.remove('hidden');
     detailView?.classList.remove('hidden');
     listView?.classList.add('hidden');
 
     if (state) {
       activeDetailState = state;
-      await disableFeedAutoApprove(activeDetailOrigin);
-      await reloadEntries();
+      await disableFeedAutoApprove(origin);
+      cachedEntries = await reloadEntries();
+      if (!current()) return;
       renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. Feed auto-approve was turned off.`);
     } else {
       await refreshDetail();
@@ -266,6 +279,8 @@ async function createAppScopedIdentityForDetail() {
     // A tab change or the sidebar closing dismissed it (the coordinator
     // closes this screen too): the home is back. Another screen dismissed it
     // by taking the sidebar: that screen keeps it, home stays hidden.
+    // Another site's detail up by then is that site's.
+    if (!ours()) return;
     if (turn === currentSidebarTurn() && !isSignatureInFlight()) closePublisherIdentities();
     else resetDetailState();
   }
@@ -276,11 +291,13 @@ async function disableFeedAutoApprove(origin) {
 }
 
 async function reloadEntries() {
+  let entries;
   try {
-    cachedEntries = await window.swarmFeedStore?.getAllOrigins?.() || [];
+    entries = (await window.swarmFeedStore?.getAllOrigins?.()) || [];
   } catch {
-    cachedEntries = [];
+    entries = [];
   }
+  return entries;
 }
 
 function resetDetailState() {

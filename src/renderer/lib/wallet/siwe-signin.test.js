@@ -147,11 +147,15 @@ async function loadCard({ activeGuestId = 7, unlocked = true, wallets } = {}) {
     identityView: createElement('div'),
   };
   const hiders = [];
+  // The sidebar's turn: one more each time a screen takes it or the user
+  // dismisses the screens.
+  const sidebar = { turn: 0 };
   jest.doMock('./wallet-state.js', () => ({
     walletState,
     registerScreenHider: (fn) => hiders.push(fn),
     hideAllSubscreens: jest.fn(() => hiders.forEach((fn) => fn())),
-    takeSidebar: jest.fn(() => { walletState.identityView?.classList.add('hidden'); return true; }),
+    takeSidebar: jest.fn(() => { sidebar.turn += 1; walletState.identityView?.classList.add('hidden'); return true; }),
+    currentSidebarTurn: jest.fn(() => sidebar.turn),
   }));
   jest.doMock('../sidebar.js', () => ({ open: jest.fn() }));
   const recordFor = (index) => (wallets || defaultWallets).find((w) => w.index === index);
@@ -180,6 +184,8 @@ async function loadCard({ activeGuestId = 7, unlocked = true, wallets } = {}) {
 
   const card = elements['sidebar-siwe-signin'];
   return {
+    sidebar,
+    hiders,
     elements,
     electronAPI,
     confirmSigning,
@@ -558,5 +564,49 @@ describe('SIWE sign-in card', () => {
     await ctx.arrive(challenge({ id: 'c2', statement: 'Again' }));
     expect(ctx.shown()).toBe(true);
     expect(ctx.electronAPI.siwePrepare).toHaveBeenLastCalledWith({ id: 'c2', walletIndex: 2 });
+  });
+});
+
+// Codex's third review of #1599, 4: a challenge read that answers after the
+// user opened another screen (a Send) or closed the sidebar shows nothing
+// over it; parked, it comes back at the next eligible return.
+describe('a challenge read overtaken', () => {
+  test.each([
+    ['a Send opened meanwhile', (ctx) => (ctx.sidebar.turn += 1)],
+    ['the sidebar closed meanwhile', (ctx) => (ctx.sidebar.turn += 1)],
+  ])('%s: no screen hidden, no card; it comes back when its tab is shown again', async (_label, meanwhile) => {
+    const ctx = await loadCard();
+    let reply;
+    ctx.electronAPI.siweGetChallenge.mockImplementationOnce(() => new Promise((resolve) => (reply = resolve)));
+    const hider = jest.fn();
+    ctx.hiders.push(hider);
+    await ctx.arrive(challenge());
+    meanwhile(ctx);
+    reply(challenge());
+    await settle();
+    expect(hider).not.toHaveBeenCalled();
+    expect(ctx.shown()).toBe(false);
+    await ctx.switchTo(3);
+    await ctx.switchTo(7);
+    expect(ctx.shown()).toBe(true);
+  });
+
+  test("parked again, it never takes the place of a newer challenge for its tab", async () => {
+    const ctx = await loadCard();
+    let reply;
+    ctx.electronAPI.siweGetChallenge.mockImplementationOnce(() => new Promise((resolve) => (reply = resolve)));
+    await ctx.arrive(challenge());
+    ctx.sidebar.turn += 1;
+    // A newer 401 on the same tab, queued while the first was read.
+    const newer = { ...challenge(), id: 'c2' };
+    ctx.electronAPI.siweGetChallenge.mockImplementationOnce(() => new Promise(() => {}));
+    await ctx.arrive(newer);
+    reply(challenge());
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    ctx.electronAPI.siweGetChallenge.mockImplementation(async ({ id }) => (id === 'c2' ? newer : challenge()));
+    await ctx.switchTo(3);
+    await ctx.switchTo(7);
+    expect(ctx.electronAPI.siweGetChallenge).toHaveBeenLastCalledWith({ id: 'c2' });
   });
 });

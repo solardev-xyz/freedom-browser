@@ -192,12 +192,17 @@ export async function openCreateWallet() {
 
   resetCreateWalletState();
 
+  // Its first step only on its own visit: a reopened screen is a new
+  // visit's (#1599).
+  const visit = openVisit;
   const status = await window.identity.getStatus();
+  if (visit !== openVisit) return;
 
   if (status.isUnlocked) {
     showCreateWalletStep('name');
   } else {
-    await configureCreateWalletUnlockUI();
+    await configureCreateWalletUnlockUI(visit);
+    if (visit !== openVisit) return;
     showCreateWalletStep('unlock');
   }
 }
@@ -247,13 +252,14 @@ function showCreateWalletStep(step) {
   }
 }
 
-async function configureCreateWalletUnlockUI() {
+async function configureCreateWalletUnlockUI(visit = openVisit) {
   try {
     const canUseTouchId = await window.quickUnlock.canUseTouchId();
     const touchIdEnabled = await window.quickUnlock.isEnabled();
 
     const vaultMeta = await window.identity.getVaultMeta();
     const userKnowsPassword = vaultMeta?.userKnowsPassword ?? true;
+    if (visit !== openVisit) return;
 
     if (createWalletTouchIdBtn) {
       createWalletTouchIdBtn.classList.toggle('hidden', !(canUseTouchId && touchIdEnabled));
@@ -264,7 +270,9 @@ async function configureCreateWalletUnlockUI() {
     }
 
     if (canUseTouchId && touchIdEnabled) {
-      setTimeout(() => handleCreateWalletTouchIdUnlock(), 100);
+      setTimeout(() => {
+        if (visit === openVisit) handleCreateWalletTouchIdUnlock();
+      }, 100);
     }
   } catch (err) {
     console.error('[WalletUI] Failed to configure create wallet unlock UI:', err);
@@ -272,16 +280,17 @@ async function configureCreateWalletUnlockUI() {
 }
 
 async function handleCreateWalletTouchIdUnlock() {
+  const visit = openVisit;
   try {
     const result = await window.quickUnlock.unlock();
     if (!result.success) {
       throw new Error(result.error || 'Touch ID cancelled');
     }
 
-    showCreateWalletStep('name');
+    if (visit === openVisit) showCreateWalletStep('name');
   } catch (err) {
     console.error('[WalletUI] Touch ID unlock failed:', err);
-    if (err.message !== 'Touch ID cancelled') {
+    if (visit === openVisit && err.message !== 'Touch ID cancelled') {
       showCreateWalletUnlockError(err.message);
     }
   }
@@ -294,16 +303,17 @@ async function handleCreateWalletPasswordUnlock() {
     return;
   }
 
+  const visit = openVisit;
   try {
     const result = await window.identity.unlock(password);
     if (!result.success) {
       throw new Error(result.error || 'Incorrect password');
     }
 
-    showCreateWalletStep('name');
+    if (visit === openVisit) showCreateWalletStep('name');
   } catch (err) {
     console.error('[WalletUI] Password unlock failed:', err);
-    showCreateWalletUnlockError(err.message);
+    if (visit === openVisit) showCreateWalletUnlockError(err.message);
   }
 }
 
@@ -375,8 +385,9 @@ async function handleCreateWalletSubmit() {
     if (visit === openVisit) showCreateWalletStep('success');
   } catch (err) {
     console.error('[WalletUI] Failed to create wallet:', err);
-    creatingWallet = false;
+    // The busy flag and the form are this visit's: a newer visit has its own.
     if (visit !== openVisit) return;
+    creatingWallet = false;
     showCreateWalletNameError(err.message || 'Failed to create wallet');
     syncCreateWalletSubmit();
     if (createWalletSubmitBtn) createWalletSubmitBtn.textContent = 'Create Wallet';

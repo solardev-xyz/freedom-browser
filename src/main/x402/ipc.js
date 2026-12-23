@@ -352,9 +352,13 @@ function registerX402Ipc() {
     // fields come back as null and the renderer paints a "balance
     // unknown" state until the post-paint refresh lands.
     const origin = originKeyForUrl(detected.url);
+    // The payer the card is enriched for, said with the answer: Pay names it
+    // to main, which asks for nothing on another account (#1599).
+    const index = getActiveWalletIndex();
     let address = null;
     try { address = await getActiveWalletAddress(); }
     catch (err) { log.warn(`[x402:get-details] active address lookup failed: ${err.message}`); }
+    const account = Number.isInteger(index) && typeof address === 'string' && address ? { index, address } : null;
 
     let balances = {};
     if (address) {
@@ -394,6 +398,7 @@ function registerX402Ipc() {
       detectionId: detected.detectionId ?? detectionId ?? null,
       accepts,
       initialSelectionIndex: initialSelectionIndex(accepts),
+      account,
       asset: head?.asset ?? null,
       autoPay: head?.autoPay ?? { kind: 'none' },
     };

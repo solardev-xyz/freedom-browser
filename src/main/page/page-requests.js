@@ -1440,6 +1440,12 @@ function createPageRequests({
   const panelLost = new Set();
 
   /** Window `windowId`'s panel is gone (approvals-document.js `onLost`). */
+  /** The window's panel reports `handle` on screen (#1599). */
+  function promptShown(windowId, handle) {
+    if (!Number.isInteger(windowId) || typeof handle !== 'string') return false;
+    return prompts.reportShown(windowId, handle);
+  }
+
   function panelGone(windowId) {
     if (!Number.isInteger(windowId)) return;
     panelLost.add(windowId);
@@ -1737,6 +1743,7 @@ function createPageRequests({
     cancelInWindow,
     walletPrompt,
     panelGone,
+    promptShown,
     walletUnlock,
     foreground,
     holdForDeviceWait,

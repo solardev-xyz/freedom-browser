@@ -127,7 +127,7 @@ const loadScreen = async () => {
 
   nameInput.value = 'Imported';
 
-  return { elements, wallet, submit, nameInput, choose, typePath, activateAddedWallet };
+  return { mod, elements, wallet, submit, nameInput, choose, typePath, activateAddedWallet };
 };
 
 describe('create wallet — derivation path form', () => {
@@ -291,5 +291,35 @@ describe('create wallet — derivation path form', () => {
     submit.dispatch('click');
     await flushMicrotasks();
     expect(wallet.createDerivedWallet).toHaveBeenCalledWith('Imported');
+  });
+});
+
+// Codex's third review of #1599: a visit's first vault read answers only
+// for that visit.
+describe('create wallet — a reopened screen', () => {
+  beforeEach(() => jest.spyOn(console, 'error').mockImplementation(() => {}));
+  afterEach(() => {
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+
+  test("reopened while its first vault read is on its way: the old answer (locked) leaves the new visit's name step", async () => {
+    const ctx = await loadScreen();
+    let first;
+    window.identity.getStatus = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (first = resolve)))
+      .mockResolvedValue({ isUnlocked: true });
+    await ctx.mod.closeCreateWallet();
+    const older = ctx.mod.openCreateWallet();
+    await ctx.mod.closeCreateWallet();
+    await ctx.mod.openCreateWallet();
+    expect(ctx.elements['create-wallet-name-step'].classList.contains('hidden')).toBe(false);
+    first({ isUnlocked: false });
+    await older;
+    await flushMicrotasks();
+    expect(ctx.elements['create-wallet-name-step'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['create-wallet-unlock'].classList.contains('hidden')).toBe(true);
   });
 });

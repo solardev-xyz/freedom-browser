@@ -56,10 +56,18 @@ async function loadSettings(wallet, { deleteWallet = jest.fn(async () => ({ succ
     registerScreenHider: jest.fn(),
     onAccountChange: jest.fn(),
     takeSidebar,
+    currentSidebarTurn: () => 0,
     activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}`,
   }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: jest.fn(() => false) }));
-  jest.doMock('./wallet-selector.js', () => ({ selectWallet, loadDerivedWallets: jest.fn(async () => {}) }));
+  jest.doMock('./wallet-selector.js', () => ({
+    selectWallet,
+    loadDerivedWallets: jest.fn(async () => {}),
+    selectionMark: () => 0,
+    removeRecord: (index) => {
+      walletState.derivedWallets = walletState.derivedWallets.filter((w) => w.index !== index);
+    },
+  }));
   const mod = await import('./wallet-settings.js');
   mod.initWalletSettings(jest.fn());
   elements['wallet-settings-btn'].dispatch('click');
@@ -122,4 +130,145 @@ test.each([
   // Deleted from the list either way.
   expect(walletState.derivedWallets.map((w) => w.index)).toEqual([0, 2]);
   expect(walletState.activeWalletIndex).toBe(movedOn ? 2 : 1);
+});
+
+// Codex's third review of #1599, 5: a deletion's answer, with the real
+// selector: never over a selection asked for since (answered or not), nor
+// another window's choice in main; its list write orders with reloads; and
+// its screen and tab completion stay with its own visit.
+describe('a deletion answered late, with the real selector', () => {
+  const A = { index: 1, name: 'Spare', address: '0x' + 'a1'.repeat(20), type: 'mnemonic' };
+  const B = { index: 2, name: 'Other', address: '0x' + 'b2'.repeat(20), type: 'mnemonic' };
+  const MAIN = { index: 0, name: 'Main Wallet', address: '0x' + '01'.repeat(20), type: 'mnemonic' };
+
+  async function withSelector() {
+    jest.resetModules();
+    jest.dontMock('./wallet-selector.js');
+    const elements = {
+      'sidebar-wallet-settings': createElement('div', { classes: ['hidden'] }),
+      'wallet-settings-back': createElement('button'),
+      'wallet-settings-name': createElement('div'),
+      'wallet-settings-address': createElement('code'),
+      'wallet-settings-delete': createElement('button'),
+      'wallet-settings-btn': createElement('button'),
+      'wallet-settings-phone-check': createElement('div', { classes: ['hidden'] }),
+      'wallet-settings-phone-check-text': createElement('p'),
+      'wallet-settings-phone-check-btn': createElement('button'),
+      'wallet-settings-phone-check-error': createElement('div', { classes: ['hidden'] }),
+    };
+    let deleted;
+    const main = { active: A.index, list: [MAIN, A, B] };
+    global.window = {
+      addEventListener: jest.fn(),
+      wallet: {
+        deleteWallet: jest.fn(() => new Promise((resolve) => (deleted = resolve))),
+        safeState: jest.fn(async () => ({ state: null })),
+        setActiveWallet: jest.fn(async (index) => {
+          main.active = index;
+          return { success: true };
+        }),
+        getActiveIndex: jest.fn(async () => ({ success: true, index: main.active })),
+        getDerivedWallets: jest.fn(async () => ({ success: true, wallets: main.list })),
+      },
+      remoteSigner: { checkAccount: jest.fn() },
+    };
+    global.document = createDocument({ elementsById: elements });
+    global.alert = jest.fn();
+    const walletState = {
+      identityView: createElement('div'),
+      derivedWallets: [MAIN, A, B],
+      activeWalletIndex: A.index,
+      fullAddresses: { wallet: A.address },
+    };
+    const sidebar = { turn: 0 };
+    jest.doMock('./wallet-state.js', () => ({
+      walletState,
+      registerScreenHider: jest.fn(),
+      onAccountChange: jest.fn(),
+      noteAccountChange: jest.fn(),
+      takeSidebar: jest.fn(() => { sidebar.turn += 1; walletState.identityView.classList.add('hidden'); return true; }),
+      currentSidebarTurn: () => sidebar.turn,
+      accountKeyOf: (index, address) => `${index}:${address || ''}`,
+      activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}`,
+    }));
+    jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: jest.fn(() => false) }));
+    jest.doMock('./wallet-utils.js', () => ({ escapeHtml: (text) => String(text), truncateAddress: (a) => a }));
+    jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn(), forgetBalances: jest.fn() }));
+    jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard: jest.fn() }));
+    const selector = await import('./wallet-selector.js');
+    const mod = await import('./wallet-settings.js');
+    const switchTab = jest.fn();
+    mod.initWalletSettings(switchTab);
+    elements['wallet-settings-btn'].dispatch('click');
+    const press = async () => {
+      elements['wallet-settings-delete'].dispatch('click');
+      await flushMicrotasks();
+    };
+    const answer = async () => {
+      main.list = main.list.filter((w) => w.index !== A.index);
+      deleted({ success: true });
+      for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    };
+    return { mod, selector, elements, walletState, main, sidebar, switchTab, press, answer };
+  }
+  afterEach(() => {
+    for (const spec of ['./wallet-state.js', './signature-flight.js', './wallet-utils.js', './balance-display.js', './safe-status.js']) jest.dontMock(spec);
+  });
+
+  test('B asked for while the deletion waits, its reply still pending: the deletion forces nothing, and B stands', async () => {
+    const ctx = await withSelector();
+    await ctx.press();
+    let toB;
+    window.wallet.setActiveWallet.mockImplementationOnce(() => new Promise((resolve) => (toB = resolve)));
+    const selecting = ctx.selector.selectWallet(B.index);
+    await ctx.answer();
+    toB({ success: true });
+    ctx.main.active = B.index;
+    await selecting;
+    for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(window.wallet.setActiveWallet.mock.calls).toEqual([[B.index]]);
+    expect(ctx.walletState.activeWalletIndex).toBe(B.index);
+    expect(ctx.walletState.derivedWallets.map((w) => w.index)).toEqual([0, 2]);
+  });
+
+  test("another window's choice in main (B) survives: read back, not forced to the default", async () => {
+    const ctx = await withSelector();
+    await ctx.press();
+    ctx.main.active = B.index;
+    await ctx.answer();
+    expect(window.wallet.setActiveWallet).not.toHaveBeenCalled();
+    expect(ctx.walletState.activeWalletIndex).toBe(B.index);
+    expect(ctx.walletState.fullAddresses.wallet).toBe(B.address);
+  });
+
+  test('a reload read before the deletion answered never brings the account back', async () => {
+    const ctx = await withSelector();
+    await ctx.press();
+    let olderList;
+    window.wallet.getDerivedWallets.mockImplementationOnce(() => new Promise((resolve) => (olderList = resolve)));
+    const reload = ctx.selector.loadDerivedWallets();
+    await ctx.answer();
+    olderList({ success: true, wallets: [MAIN, A, B] });
+    await reload;
+    for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(ctx.walletState.derivedWallets.map((w) => w.index)).not.toContain(A.index);
+  });
+
+  test('the deleted account still active, the default selected; a tab picked meanwhile keeps its tab and screen', async () => {
+    const ctx = await withSelector();
+    await ctx.press();
+    ctx.sidebar.turn += 1; // a tab picked, the account unchanged
+    await ctx.answer();
+    expect(window.wallet.setActiveWallet.mock.calls).toEqual([[0]]);
+    expect(ctx.switchTab).not.toHaveBeenCalled();
+  });
+
+  test('the deleted account still active and nothing else done: the default selected, Settings closed and the Wallet tab shown', async () => {
+    const ctx = await withSelector();
+    await ctx.press();
+    await ctx.answer();
+    expect(window.wallet.setActiveWallet.mock.calls).toEqual([[0]]);
+    expect(ctx.switchTab).toHaveBeenCalledWith('wallet');
+    expect(ctx.elements['sidebar-wallet-settings'].classList.contains('hidden')).toBe(true);
+  });
 });

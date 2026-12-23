@@ -96,3 +96,19 @@ test("A's identities answering after the user went back and opened B's detail ar
   expect(renderPublisherIdentitySelector).toHaveBeenCalledTimes(1);
   expect(elements['publisher-identity-detail-origin'].textContent).toBe(B);
 });
+
+test("Back pressed while a site's detail reads its vault state: no detail, no unlock, the list stays closed", async () => {
+  const { elements, row } = await load();
+  let status;
+  window.identity.getStatus = jest.fn(() => new Promise((resolve) => (status = resolve)));
+  const { showVaultUnlock } = await import('./vault-unlock.js');
+  row(A).dispatch('click');
+  await flush();
+  elements['publisher-identities-back'].dispatch('click');
+  expect(elements['sidebar-publisher-identities'].classList.contains('hidden')).toBe(true);
+  status({ isUnlocked: false });
+  await flush();
+  expect(showVaultUnlock).not.toHaveBeenCalled();
+  expect(elements['sidebar-publisher-identities'].classList.contains('hidden')).toBe(true);
+  expect(window.swarmFeedStore.getOriginIdentities).not.toHaveBeenCalled();
+});

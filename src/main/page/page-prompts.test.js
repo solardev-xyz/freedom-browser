@@ -550,37 +550,50 @@ describe('update', () => {
     expect(api.update('h2', { n: 5 })).toBe(false);
   });
 
-  // #1599: a prompt's owner is told once, when the prompt is first the one
-  // shown: never for one that waited and closed unseen, nor again when it
-  // shows once more.
-  test('onShown: once, at the first show; never for a prompt closed while it waited', () => {
+  // #1599: a prompt's owner is told once, when the window's panel reports it
+  // on screen (reportShown), never when the queue merely picks it, and never
+  // for one that waited and closed unseen.
+  test('onShown: on the panel\'s report for the prompt shown, once; never for a prompt picked but unreported', () => {
     const { api } = prompts();
     const firstShown = jest.fn();
     const waitingShown = jest.fn();
     api.foreground(1, 10);
     api.add({ handle: 'h1', record: {}, window: 1, guest: 10, document: '10:1', kind: 'eth.sign', site, view: {}, onShown: firstShown });
     api.add({ handle: 'h2', record: {}, window: 1, guest: 10, document: '10:2', kind: 'eth.sign', site, view: {}, onShown: waitingShown });
+    // Picked and sent, not yet reported.
+    expect(firstShown).not.toHaveBeenCalled();
+    // A report for a prompt the window doesn't show counts for nothing.
+    expect(api.reportShown(1, 'h2')).toBe(false);
+    expect(api.reportShown(2, 'h1')).toBe(false);
+    expect(api.reportShown(1, 'h1')).toBe(true);
     expect(firstShown).toHaveBeenCalledTimes(1);
-    expect(waitingShown).not.toHaveBeenCalled();
-    // Shown again after another tab: not told again.
-    api.foreground(1, 11);
-    api.foreground(1, 10);
+    expect(api.reportShown(1, 'h1')).toBe(false);
     expect(firstShown).toHaveBeenCalledTimes(1);
-    // The waiting one closes unseen, then the first: nobody else is told.
     api.closed('h2', 'cancelled');
     api.closed('h1', 'decided');
     expect(waitingShown).not.toHaveBeenCalled();
   });
 
-  test('onShown: a prompt that waited behind another is told when it comes up', () => {
+  test('onShown: a prompt that waited behind another is told once it comes up and is reported', () => {
     const { api } = prompts();
     const waitingShown = jest.fn();
     api.foreground(1, 10);
     api.add({ handle: 'h1', record: {}, window: 1, guest: 10, document: '10:1', kind: 'eth.sign', site, view: {} });
     api.add({ handle: 'h2', record: {}, window: 1, guest: 10, document: '10:2', kind: 'eth.sign', site, view: {}, onShown: waitingShown });
-    expect(waitingShown).not.toHaveBeenCalled();
     api.closed('h1', 'decided');
+    expect(waitingShown).not.toHaveBeenCalled();
+    api.reportShown(1, 'h2');
     expect(waitingShown).toHaveBeenCalledTimes(1);
+  });
+
+  test('a window drained all together promotes nothing: the prompt behind the front one is never sent', () => {
+    const { api, sent } = prompts();
+    api.foreground(1, 10);
+    api.add({ handle: 'h1', record: {}, window: 1, guest: 10, document: '10:1', kind: 'eth.sign', site, view: {} });
+    api.add({ handle: 'h2', record: {}, window: 1, guest: 10, document: '10:2', kind: 'eth.sign', site, view: {} });
+    sent.length = 0;
+    api.closeWindow(1);
+    expect(sent.filter(([, channel]) => channel === 'page:prompt')).toEqual([]);
   });
 
   test('the harness\'s kind is no production kind and no wallet kind', () => {

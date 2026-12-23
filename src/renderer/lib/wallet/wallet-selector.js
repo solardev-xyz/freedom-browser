@@ -274,6 +274,17 @@ let reloads = 0;
 let listWrites = 0;
 
 /** Put an added account's record in the list (once), as a write reloads yield to. */
+/**
+ * Take account `index` out of the list, as a list write: a reload read
+ * before it reads again rather than bring it back (#1599).
+ */
+export function removeRecord(index) {
+  if (walletState.derivedWallets.some((w) => w.index === index)) {
+    walletState.derivedWallets = walletState.derivedWallets.filter((w) => w.index !== index);
+  }
+  listWrites += 1;
+}
+
 function insertRecord(wallet) {
   if (!walletState.derivedWallets.some((w) => w.index === wallet.index)) {
     walletState.derivedWallets = [...walletState.derivedWallets, wallet];
@@ -335,8 +346,10 @@ export function setActiveAccount(index, wallet) {
   accountCommits += 1;
   const shown = Boolean(walletState.fullAddresses.wallet);
   const changed = accountKeyOf(index, wallet.address) !== activeAccountKey();
-  // The account before is done with before the new one is installed.
-  if (changed) noteAccountChange();
+  // The account before is done with before the new one is installed. The
+  // first account installed ends nothing, and moves no sidebar turn: no
+  // screen was opened for an account before it (#1599).
+  if (changed && shown) noteAccountChange();
   walletState.activeWalletIndex = index;
   walletState.fullAddresses.wallet = wallet.address || '';
   updateWalletSelectorDisplay(wallet);
@@ -424,7 +437,9 @@ export async function loadDerivedWallets() {
     const wallets = walletsResult?.success ? walletsResult.wallets : walletState.derivedWallets;
     const index = activeResult?.success ? activeResult.index : walletState.activeWalletIndex;
     const record = wallets.find((w) => w.index === index);
-    if (!record) continue;
+    // A record this window can publish, its address with it: the list goes
+    // in only with an account it can show (#1599).
+    if (!record || typeof record.address !== 'string' || !record.address) continue;
 
     if (walletsResult?.success) walletState.derivedWallets = walletsResult.wallets;
     // Main's active account: a change reads its balances again.

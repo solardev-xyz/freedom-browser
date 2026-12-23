@@ -1,4 +1,4 @@
-import { startBalanceRefresh, loadCachedBalances, refreshBalances, forgetBalances, balancesKnown, onBalancesShown } from './balance-display.js';
+import { startBalanceRefresh, loadCachedBalances, refreshBalances, forgetBalances, balancesKnown, onBalancesShown, onBalancesFailed, loadChainRegistry } from './balance-display.js';
 import { walletState } from './wallet-state.js';
 
 beforeEach(() => jest.useFakeTimers());
@@ -152,5 +152,42 @@ describe('cached answers, and whose balances are shown', () => {
     expect(balancesKnown()).toBe(true);
     forgetBalances();
     expect(balancesKnown()).toBe(false);
+  });
+});
+
+// Codex's third review of #1599: a failed read is told, so a form waiting
+// on it can read again; and the registry landing after the balances lets a
+// form pick its asset again.
+describe('reads that fail, and the registry arriving last', () => {
+  const A = '0x' + 'a'.repeat(40);
+  beforeEach(() => {
+    global.document = { hidden: false, getElementById: () => null };
+    walletState.fullAddresses = { wallet: A, swarm: null };
+  });
+
+  test.each([
+    ['answered as a failure', async () => ({ success: false, error: 'rpc down' })],
+    ['thrown', async () => { throw new Error('ipc gone'); }],
+  ])('a read %s tells its listeners', async (_label, getBalances) => {
+    global.window = { wallet: { getBalances: jest.fn(getBalances) } };
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const failed = jest.fn();
+    onBalancesFailed(failed);
+    await refreshBalances();
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+
+  test('the registry arriving after the balances were shown: the listeners hear it, to pick their asset again', async () => {
+    global.window = {
+      wallet: { getBalances: jest.fn(async () => ({ success: true, balances: {} })) },
+      networks: { getChains: jest.fn(async () => ({ success: true, chains: { 100: { name: 'Gnosis' } } })) },
+      tokens: { getTokens: jest.fn(async () => ({ success: true, tokens: {} })) },
+    };
+    await refreshBalances();
+    expect(balancesKnown()).toBe(true);
+    const shown = jest.fn();
+    onBalancesShown(shown);
+    await loadChainRegistry();
+    expect(shown).toHaveBeenCalledTimes(1);
   });
 });

@@ -8,7 +8,7 @@
 import { showOnboarding } from './onboarding.js';
 import { open as openSidebarPanel, isFeatureEnabled as isSidebarFeatureEnabled } from './sidebar.js';
 import { isPrivateWindow } from './private-mode.js';
-import { walletState, takeSidebar, hideAllSubscreens, startNavigation, promptClaimPending } from './wallet/wallet-state.js';
+import { walletState, takeSidebar, hideAllSubscreens, startNavigation, promptClaimPending, onPromptClaimsReleased } from './wallet/wallet-state.js';
 import { isSignatureInFlight, onSignatureFlightChange } from './wallet/signature-flight.js';
 import { truncateAddress, timeAgo } from './wallet/wallet-utils.js';
 import { describeRadicleIdentity } from './wallet/radicle-identity.js';
@@ -178,14 +178,19 @@ export function initWalletUi() {
   });
 
   document.addEventListener('sidebar-closed', () => {
+    // A dismissal in every view (setup's Radicle Manage included): an
+    // opener still reading reopens nothing (#1599).
+    startNavigation();
     pendingPublishSetupTarget = null;
     // An unlock typed or on its way ends with the sidebar.
     sidebarUnlock?.end();
     closeAllSubscreens();
   });
 
-  // Initial state check
-  updateIdentityState();
+  // Initial state check: a page's request queued before it (the setup
+  // view) goes once it finds an identity, as after an identity-ready event
+  // (#1599).
+  void updateIdentityState().then(() => resumePendingPublishSetup());
 
   // The Radicle DID shown is the running node's, which a start, a restart
   // or a stop changes (freedom-core design 0008, Main's side): shown again
@@ -244,6 +249,9 @@ function setupCoordinatorListeners() {
   document.querySelectorAll('.sidebar-tab').forEach(tab => {
     tab.addEventListener('click', () => {
       const tabName = tab.dataset.tab;
+      // The user's own tab pick: a page's request still queued doesn't move
+      // them to another tab after it (#1599).
+      pendingPublishSetupTarget = null;
       switchTab(tabName);
       if ((tabName === 'wallet' || tabName === 'nodes') && (walletState.fullAddresses.wallet || walletState.fullAddresses.swarm)) {
         refreshBalances();
@@ -254,6 +262,8 @@ function setupCoordinatorListeners() {
     });
   });
 }
+
+let identityDataReads = 0;
 
 /**
  * Update identity state - called on init and after state changes
@@ -339,14 +349,26 @@ function whenHomeShown(fn) {
   const home = walletState.identityView;
   if (!home || typeof MutationObserver !== 'function') return;
   homeWaiter?.disconnect();
-  homeWaiter = new MutationObserver(() => {
-    if (home.classList.contains('hidden')) return;
+  homeClaimWaiter?.();
+  const done = () => {
     homeWaiter?.disconnect();
     homeWaiter = null;
+    homeClaimWaiter?.();
+    homeClaimWaiter = null;
     fn();
+  };
+  homeWaiter = new MutationObserver(() => {
+    if (home.classList.contains('hidden')) return;
+    done();
   });
   homeWaiter.observe(home, { attributes: true, attributeFilter: ['class'] });
+  // A prompt's claim released with the home already showing changes no
+  // class: its release says so instead (#1599).
+  homeClaimWaiter = onPromptClaimsReleased(() => {
+    if (!home.classList.contains('hidden')) done();
+  });
 }
+let homeClaimWaiter = null;
 
 /**
  * Show a specific view. Leaving the identity view hands the sidebar over:
@@ -368,8 +390,9 @@ function showView(view) {
     closeAllSubscreens();
     // The prompts a page waits on (vault unlock, SIWE, an x402 card) stay up
     // through a tab change, but can't be answered without the identity:
-    // their hiders take them down now. The vault unlock and an x402 card
-    // are answered; a SIWE sign-in is parked, and comes back with its tab.
+    // their hiders take them down now. The vault unlock is answered; an
+    // x402 card is settled on its own detection (a page's own 402 stays
+    // with main); a SIWE sign-in is parked, and comes back with its tab.
     hideAllSubscreens();
     takeSidebar();
   }
@@ -389,12 +412,16 @@ function showView(view) {
  * Load and display identity data
  */
 async function loadIdentityData() {
+  // Each read, numbered: an older one answering last writes nothing (#1599).
+  const read = ++identityDataReads;
   try {
     const status = await window.identity.getStatus();
+    if (read !== identityDataReads) return;
     walletState.identityData = status;
 
     // Load derived wallets (multi-wallet support)
     await loadDerivedWallets();
+    if (read !== identityDataReads) return;
 
     // Display Swarm/Bee address
     if (status.addresses?.beeWallet) {
@@ -616,7 +643,9 @@ const publishSetupRoutedAt = new Map();
  */
 export function routeToPublishSetup(origin, reason = null) {
   if (isSignatureInFlight()) return false;
-  if (sidebarScreenUp()) return false;
+  // A screen up, or a page's card that has claimed the sidebar and is still
+  // reading before it shows (#1599), keeps it.
+  if (sidebarScreenUp() || promptClaimPending()) return false;
   const now = Date.now();
   const last = publishSetupRoutedAt.get(origin);
   if (last !== undefined && now - last < PUBLISH_SETUP_ROUTE_INTERVAL_MS) return false;

@@ -29,7 +29,7 @@
  * fee, and the panel shows it, twice for a fee above the threshold.
  */
 
-import { walletState } from './wallet-state.js';
+import { walletState, activeAccountKey, accountKeyOf, currentSidebarTurn } from './wallet-state.js';
 import {
   escapeHtml,
   truncateAddress,
@@ -308,9 +308,16 @@ function renderStatus(status, index) {
     ?.addEventListener('click', () => handleActivate());
 }
 
-async function handleActivate() {
-  const wallet = walletRecord();
+// `target`: the Safe a locked activation retries for, after its unlock:
+// never a record read again (#1599).
+async function handleActivate(target = null) {
+  const wallet = target || walletRecord();
   if (!wallet) return;
+  // This press's Safe and turn: a late answer acts only while that Safe is
+  // still the active account and no screen took the sidebar since.
+  const account = accountKeyOf(wallet.index, wallet.address);
+  const turn = currentSidebarTurn();
+  const stillOurs = () => activeAccountKey() === account;
 
   const button = document.getElementById('safe-status-activate');
   if (button) {
@@ -326,9 +333,15 @@ async function handleActivate() {
   // a step in the flow, not a failure — walk the user through the
   // standard unlock and retry.
   if (!result.success && result.code === 'VAULT_LOCKED') {
+    // The unlock only for this Safe, still active, with the sidebar still
+    // as it was: another Safe selected or a Send opened meanwhile keeps
+    // it, and nothing is asked for that Safe (#1599).
+    if (!stillOurs() || turn !== currentSidebarTurn()) return;
     try {
       await showVaultUnlock('Activate your multi-owner account');
-      return handleActivate();
+      // Retried for this Safe, only while it is still the active account.
+      if (!stillOurs()) return;
+      return handleActivate(wallet);
     } catch {
       // user cancelled — fall through to the re-rendered card
     }

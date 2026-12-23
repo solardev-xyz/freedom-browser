@@ -84,3 +84,26 @@ test('a Save answering on its own screen closes it and answers its request', asy
   await expect(a).resolves.toEqual({ origin: 'https://a.example', label: 'A' });
   expect(elements['sidebar-publisher-identity-create'].classList.contains('hidden')).toBe(true);
 });
+
+test("Save pressed twice (Enter and the button): one identity; and a newer request's Save is never left disabled by the older press", async () => {
+  const { mod, elements, created } = await load();
+  void mod.showPublisherIdentityCreate('https://a.example');
+  elements['publisher-identity-create-label'].value = 'A';
+  elements['publisher-identity-create-save'].dispatch('click');
+  elements['publisher-identity-create-save'].dispatch('click');
+  await flush();
+  expect(window.swarmFeedStore.createAppScopedIdentity).toHaveBeenCalledTimes(1);
+  expect(elements['publisher-identity-create-save'].disabled).toBe(true);
+  // Cancelled, then B opened while A's creation still runs.
+  elements['publisher-identity-create-cancel'].dispatch('click');
+  void mod.showPublisherIdentityCreate('https://b.example');
+  expect(elements['publisher-identity-create-save'].disabled).toBe(false);
+  elements['publisher-identity-create-label'].value = 'B';
+  elements['publisher-identity-create-save'].dispatch('click');
+  await flush();
+  expect(window.swarmFeedStore.createAppScopedIdentity).toHaveBeenCalledTimes(2);
+  // A finishing doesn't free B's Save while B's own save runs.
+  created[0]();
+  await flush();
+  expect(elements['publisher-identity-create-save'].disabled).toBe(true);
+});

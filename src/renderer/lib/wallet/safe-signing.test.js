@@ -55,9 +55,10 @@ const loadBoard = async () => {
   // The sidebar's turn: one more each time a screen takes it.
   const sidebar = { turn: 0 };
   const hideAllSubscreens = jest.fn();
+  const hiders = [];
   jest.doMock('./wallet-state.js', () => ({
     walletState: { identityView },
-    registerScreenHider: jest.fn(),
+    registerScreenHider: jest.fn((fn) => hiders.push(fn)),
     hideAllSubscreens,
     currentSidebarTurn: jest.fn(() => sidebar.turn),
     takeSidebar: jest.fn(() => { sidebar.turn += 1; identityView.classList.add('hidden'); return true; }),
@@ -76,7 +77,7 @@ const loadBoard = async () => {
   mod.initSafeSigning();
 
   const flight = await import('./signature-flight.js');
-  return { mod, screen, identityView, walletMocks, sidebar, hideAllSubscreens, flight, ledger: global.window.ledger };
+  return { mod, screen, identityView, walletMocks, sidebar, hideAllSubscreens, hiders, flight, ledger: global.window.ledger };
 };
 
 // Design 0005, A, and design 0016 (SAFE-3, the plan's point 8): the core
@@ -152,6 +153,30 @@ describe('safe signing board — main runs it in the approvals panel (0011 APS-3
       executed: { hash: '0xexec', explorerUrl: 'https://gnosisscan.io/tx/0xexec' },
     },
   };
+
+  // Codex's third review of #1599: a summary shown, then taken down by
+  // another screen, still does its close's work.
+  test("an executed summary taken down by another screen: the pending row hears it, and the balances are read again", async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      const env = await loadPanelBoard();
+      await env.mod.openSafeSigningBoard(5);
+      env.reply.resolve(EXECUTED);
+      await flushMicrotasks();
+      expect(env.screen.classList.contains('hidden')).toBe(false);
+      global.window.dispatchEvent.mockClear();
+      env.hiders.forEach((hide) => hide());
+      expect(env.screen.classList.contains('hidden')).toBe(true);
+      expect(events()).toEqual([['wallet:safe-signing-closed', undefined]]);
+      const { refreshBalances } = await import('./balance-display.js');
+      jest.advanceTimersByTime(3000);
+      expect(refreshBalances).toHaveBeenCalled();
+      // The home stays hidden behind the screen that took over.
+      expect(env.identityView.classList.contains('hidden')).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   test('executed after another screen took the sidebar: no summary over it, the event all the same', async () => {
     const env = await loadPanelBoard();

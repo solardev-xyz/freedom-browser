@@ -135,7 +135,13 @@ export function takeSidebar() {
 // so a link doesn't open Send under one about to appear (#1599).
 let promptClaims = 0;
 
-/** Hold a prompt's claim until the returned release is called (once). */
+const claimListeners = new Set();
+
+/**
+ * Hold a prompt's claim until the returned release is called (once). The
+ * last release tells `onPromptClaimsReleased` listeners: a link or a page's
+ * request waiting on it goes ahead, the home already showing or not.
+ */
 export function holdPromptClaim() {
   promptClaims += 1;
   let released = false;
@@ -143,7 +149,27 @@ export function holdPromptClaim() {
     if (released) return;
     released = true;
     promptClaims -= 1;
+    if (promptClaims === 0) claimListeners.forEach((fn) => fn());
   };
+}
+
+/** Called each time the last prompt claim is released. Returns the unsubscriber. */
+export function onPromptClaimsReleased(fn) {
+  claimListeners.add(fn);
+  return () => claimListeners.delete(fn);
+}
+
+/**
+ * The wallet home again, when nothing has the sidebar: an opener that lost
+ * its turn to something that took no screen (an account change, a request
+ * that failed) leaves the sidebar usable rather than empty (#1599).
+ * Whatever screen is up keeps it.
+ */
+export function showHomeIfUnowned() {
+  if (walletState.viewMode !== 'identity' || !walletState.identityView) return false;
+  if (typeof document !== 'undefined' && document.querySelector?.('#sidebar .sidebar-subscreen:not(.hidden)')) return false;
+  walletState.identityView.classList.remove('hidden');
+  return true;
 }
 
 export function promptClaimPending() {

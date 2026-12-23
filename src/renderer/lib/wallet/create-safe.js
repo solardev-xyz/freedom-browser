@@ -116,6 +116,8 @@ function resetFlowState() {
   lastCheckedName = null;
   if (nameInput) nameInput.value = '';
   hideInlineError(errorEl);
+  // A new visit's button: never an earlier visit's "Creating…" (#1599).
+  if (submitBtn) submitBtn.textContent = 'Create Account';
   selectPreset(presetButtons[0]);
 }
 
@@ -283,8 +285,11 @@ function renderOwnerList() {
  * here, for the owners as the core's file has them now. False (the core's
  * own message shows) if none of the selected owners reads unchecked.
  */
-async function offerPhoneCheck() {
+async function offerPhoneCheck(visit = openVisit) {
   await loadDerivedWallets();
+  // Offered only on the visit the refusal came for (#1599): a reopened
+  // screen is a new visit's, and hears nothing of it.
+  if (visit !== openVisit) return true;
   if (uncheckedPhoneOwners().length === 0) return false;
   phoneCheckOffered = true;
   lastCheckedName = null;
@@ -325,7 +330,7 @@ async function handleCreate() {
       threshold
     );
     if (!result.success) {
-      if (result.code === 'REMOTE_ACCOUNT_UNCHECKED' && (await offerPhoneCheck())) return;
+      if (result.code === 'REMOTE_ACCOUNT_UNCHECKED' && (await offerPhoneCheck(visit))) return;
       throw new Error(result.error);
     }
 

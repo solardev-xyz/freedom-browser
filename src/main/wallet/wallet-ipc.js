@@ -677,12 +677,17 @@ function registerWalletIpc() {
           : kind === CONFIRM_KINDS.INTENT_REPLACE
             ? await intentAccount(payload?.intentId)
             : accountIndex;
-      // A wallet send reviewed on one account (the chrome's expectation,
-      // never its choice: main's active account decides): asked for only
-      // while that is still main's account. Another window can switch it
-      // without this one hearing yet, and nothing is asked for another
-      // payer (#1599).
-      if (kind === CONFIRM_KINDS.WALLET_SEND && options?.expectAccount && !isExpectedAccount(index, options.expectAccount)) {
+      // A wallet send, or an x402 payment, reviewed on one account (the
+      // chrome's expectation, never its choice: main's active account
+      // decides): asked for only while that is still main's account.
+      // Another window can switch it without this one hearing yet, and
+      // nothing is asked for another payer (#1599). An x402 card always
+      // names the account it was read for; one read with none (a locked
+      // vault) names none, and is read again.
+      const expectsAccount =
+        (kind === CONFIRM_KINDS.WALLET_SEND && options?.expectAccount) ||
+        (kind === CONFIRM_KINDS.X402_PAYMENT && options && 'expectAccount' in options);
+      if (expectsAccount && !isExpectedAccount(index, options.expectAccount)) {
         return { success: false, error: ACCOUNT_CHANGED_ERROR, code: ACCOUNT_CHANGED };
       }
       // A phone account's send: the phone picks its fee, so the core's fee

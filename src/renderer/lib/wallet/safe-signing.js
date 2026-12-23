@@ -33,7 +33,12 @@ export function initSafeSigning() {
   content = document.getElementById('safe-signing-content');
 
   registerScreenHider(() => {
+    const shown = screen && !screen.classList.contains('hidden');
     screen?.classList.add('hidden');
+    // A summary taken down by another screen: what its close does happens
+    // all the same (the pending row and the balances follow the executed
+    // send), the home staying hidden behind that screen (#1599).
+    if (shown) settleSummaryClosed();
   });
   backBtn?.addEventListener('click', closeSafeSigning);
 }
@@ -114,6 +119,10 @@ export function closeSafeSigning() {
   if (!screen || screen.classList.contains('hidden')) return;
   screen.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
+  settleSummaryClosed();
+}
+
+function settleSummaryClosed() {
   window.dispatchEvent(new CustomEvent('wallet:safe-signing-closed'));
   if (executed) {
     executed = null;

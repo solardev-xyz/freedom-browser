@@ -369,7 +369,8 @@ async function handleTopUp() {
   } catch (err) {
     error = err?.message || 'Could not start the top-up.';
   } finally {
-    if (depositBtn) depositBtn.disabled = false;
+    // The shared button is this visit's to free: a newer visit set its own.
+    if (depositBtn && visit === openVisit) depositBtn.disabled = false;
   }
   // Only while this visit still has the sidebar: a screen that took it
   // meanwhile (a Send) keeps it, and Setup shows the top-up when it is

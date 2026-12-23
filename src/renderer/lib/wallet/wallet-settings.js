@@ -5,9 +5,9 @@
  * for a phone account its phone hasn't shown it holds (#1078).
  */
 
-import { walletState, registerScreenHider, takeSidebar, onAccountChange, activeAccountKey } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, onAccountChange, activeAccountKey, currentSidebarTurn } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
-import { selectWallet, loadDerivedWallets } from './wallet-selector.js';
+import { selectWallet, loadDerivedWallets, selectionMark, removeRecord } from './wallet-selector.js';
 
 // DOM references
 let walletSettingsScreen;
@@ -63,7 +63,10 @@ export function initWalletSettings(switchTab) {
   switchTabFn = switchTab;
 
   // Register screen hider
-  registerScreenHider(() => walletSettingsScreen?.classList.add('hidden'));
+  registerScreenHider(() => {
+    settingsVisit += 1;
+    walletSettingsScreen?.classList.add('hidden');
+  });
   // Another account active: this screen showed, and Delete and Check on
   // Phone would act on, the one before, so it closes (#1599).
   onAccountChange(() => {
@@ -177,15 +180,23 @@ async function handleWalletSettingsDelete() {
   if (!activeWallet || activeWallet.index === 0) {
     return;
   }
-  // The account this press is for: another one selected meanwhile is the
-  // user's, and the deletion's answer changes neither it nor the tab (#1599).
+  // What this press is for, and when (#1599): the account (another one
+  // selected meanwhile, here or in another window, is the user's), the
+  // selections asked for so far (one asked for since, even one main hasn't
+  // answered yet, is the user's too), and this screen's visit and the
+  // sidebar's turn (a screen or tab opened since keeps the sidebar).
   const account = activeAccountKey();
+  const since = selectionMark();
+  const visit = settingsVisit;
+  const turn = currentSidebarTurn();
+  const stillHere = () => visit === settingsVisit && turn === currentSidebarTurn();
 
   // Main refuses to delete an account whose Safe work is waiting (a
   // half-signed transaction, a signature request): it is finished or
   // discarded on its own board first. Said before asking, when it's known.
   if (activeWallet.type === 'safe') {
     const pending = await window.wallet.safeState(activeWallet.index).catch(() => null);
+    if (!stillHere()) return;
     if (pending?.state) {
       alert(PENDING_SAFE_TX);
       return;
@@ -205,11 +216,31 @@ async function handleWalletSettingsDelete() {
       throw new Error(result.error);
     }
 
-    walletState.derivedWallets = walletState.derivedWallets.filter(w => w.index !== activeWallet.index);
-    if (account !== activeAccountKey()) return;
+    // Out of the list as a list write, so a reload read before it can't
+    // bring the account back.
+    removeRecord(activeWallet.index);
+    // Another account chosen meanwhile (here, asked for or done): main's
+    // active account and list are read again, after it, never forced back
+    // to the default.
+    const chosenSince = () => account !== activeAccountKey() || selectionMark() !== since;
+    if (chosenSince()) {
+      void loadDerivedWallets();
+      return;
+    }
+    // Main's own active account: one another window chose is kept; only a
+    // deleted active account falls back to the default.
+    const mainActive = await window.wallet.getActiveIndex?.().catch(() => null);
+    if (chosenSince()) {
+      void loadDerivedWallets();
+      return;
+    }
+    if (mainActive?.success && Number.isInteger(mainActive.index) && mainActive.index !== activeWallet.index) {
+      await loadDerivedWallets();
+    } else {
+      await selectWallet(0);
+    }
 
-    await selectWallet(0);
-
+    if (!stillHere()) return;
     closeWalletSettings();
     if (switchTabFn) switchTabFn('wallet');
   } catch (err) {
