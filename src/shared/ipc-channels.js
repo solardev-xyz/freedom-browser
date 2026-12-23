@@ -502,6 +502,7 @@ module.exports = {
 
   // Swarm Provider Permissions
   SWARM_GET_PERMISSION: 'swarm:get-permission',
+  SWARM_READ_PERMISSION: 'swarm:read-permission',
   SWARM_GRANT_PERMISSION: 'swarm:grant-permission',
   SWARM_REVOKE_PERMISSION: 'swarm:revoke-permission',
   SWARM_GET_ALL_PERMISSIONS: 'swarm:get-all-permissions',

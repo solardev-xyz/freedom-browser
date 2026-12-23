@@ -9,7 +9,7 @@ import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, star
 import { refuseSubscreenWhileInFlight, isSignatureInFlight } from './signature-flight.js';
 import { escapeHtml } from './wallet-utils.js';
 import { showVaultUnlock } from './vault-unlock.js';
-import { showPublisherIdentityCreate } from './publisher-identity-create.js';
+import { showPublisherIdentityCreate, turnOffFeedAutoApprove, feedAutoApproveNote } from './publisher-identity-create.js';
 import {
   BEE_WALLET_IDENTITY_ID,
   getActivePublisherIdentity,
@@ -248,11 +248,14 @@ async function activateIdentityForDetail(identity) {
       : await window.swarmFeedStore.activateFeedIdentity(origin, identity.id);
   if (current()) activeDetailState = state;
 
-  await disableFeedAutoApprove(origin);
+  // Read back as for a creation: said off only when it is (#1599).
+  const rule = await turnOffFeedAutoApprove(origin);
   const entries = await reloadEntries();
   if (!current()) return;
   cachedEntries = entries;
-  renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(state))} is now active. Feed auto-approve was turned off.`);
+  renderIdentityDetail(
+    `${identityLabel(getActivePublisherIdentity(state))} is now active. ${feedAutoApproveNote(rule, IN_SWARM_PERMISSIONS)}`
+  );
 }
 
 async function createAppScopedIdentityForDetail() {
@@ -289,11 +292,7 @@ async function createAppScopedIdentityForDetail() {
       if (!current()) return;
       cachedEntries = entries;
       const label = identityLabel(getActivePublisherIdentity(state));
-      renderIdentityDetail(
-        state.feedAutoApproveOff !== false
-          ? `${label} was created and selected. Feed auto-approve was turned off.`
-          : `${label} was created and selected. Feed auto-approve could not be turned off: turn it off in this site's Swarm permissions.`
-      );
+      renderIdentityDetail(`${label} was created and selected. ${feedAutoApproveNote(state.feedAutoApprove, IN_SWARM_PERMISSIONS)}`);
     } else {
       await refreshDetail();
     }
@@ -315,9 +314,9 @@ async function createAppScopedIdentityForDetail() {
   }
 }
 
-async function disableFeedAutoApprove(origin) {
-  await window.swarmPermissions?.setAutoApprove?.(origin, 'feeds', false);
-}
+// Where the Publisher screen sends the user to turn a site's feed
+// auto-approve off when it couldn't be turned off, or checked, here.
+const IN_SWARM_PERMISSIONS = "in this site's Swarm permissions";
 
 async function reloadEntries() {
   let entries;

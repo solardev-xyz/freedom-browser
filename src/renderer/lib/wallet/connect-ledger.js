@@ -206,20 +206,22 @@ function setDetectFailure(message, code) {
 // --- Step 2: account selection ----------------------------------------
 
 // Each scheme change's reload, numbered: only the latest one's answer, on
-// its own visit, is the screen's (#1599).
+// its own visit, is the screen's, and so is a page of any kind (the first,
+// or Load More's) only when asked for under the scheme shown now (#1599).
 let schemeReloads = 0;
 
 async function reloadAccounts() {
   if (adding) return;
-  const visit = openVisit;
-  const request = ++schemeReloads;
+  // A page asked for under the scheme before (Load More's, the reload
+  // before) is no longer the screen's (`loadAccountsPage`).
+  schemeReloads += 1;
   discoveredAccounts = [];
   selectedAccount = null;
   if (submitBtn) submitBtn.disabled = true;
   if (accountList) accountList.innerHTML = '<div class="connect-ledger-loading">Reading accounts…</div>';
   hideError();
 
-  const loaded = await loadAccountsPage(true, showError, () => visit === openVisit && request === schemeReloads);
+  const loaded = await loadAccountsPage(true, showError);
   // An answer for a visit or scheme since replaced: neither a failure of the
   // device nor anything of the screen's now.
   if (loaded === null) return;
@@ -242,10 +244,15 @@ async function reloadAccounts() {
  *   accounts step: error box)
  * @returns {Promise<boolean>} whether the page loaded
  */
-async function loadAccountsPage(replace, onFailure = showError, isCurrent = null) {
+async function loadAccountsPage(replace, onFailure = showError) {
   if (adding) return true;
+  // This visit's, under this scheme: a page answering for an earlier
+  // visit, or a scheme the user has changed since (a Load More under Live
+  // answering after Legacy was picked), writes nothing, not its rows, its
+  // error, nor Load More's state (#1599).
   const visit = openVisit;
-  const current = isCurrent || (() => visit === openVisit);
+  const scheme = schemeReloads;
+  const current = () => visit === openVisit && scheme === schemeReloads;
   if (loadMoreBtn) loadMoreBtn.disabled = true;
   try {
     const result = await window.ledger.getAccounts({
@@ -265,6 +272,12 @@ async function loadAccountsPage(replace, onFailure = showError, isCurrent = null
       return false;
     }
     discoveredAccounts = replace ? result.accounts : [...discoveredAccounts, ...result.accounts];
+    // A choice stays only while its row is still listed: Add never names a
+    // row the list no longer shows.
+    if (selectedAccount && !discoveredAccounts.some((account) => sameRow(account, selectedAccount))) {
+      selectedAccount = null;
+      if (submitBtn) submitBtn.disabled = true;
+    }
     renderAccountList();
     if (replace && result.mismatched?.length) {
       // The core checked the wallet's unchecked Ledger accounts against this
@@ -289,6 +302,9 @@ async function loadAccountsPage(replace, onFailure = showError, isCurrent = null
     if (loadMoreBtn && current()) loadMoreBtn.disabled = adding;
   }
 }
+
+// A row as the add names it (`accountToAdd`): its scheme and index.
+const sameRow = (a, b) => a.scheme === b.scheme && a.index === b.index;
 
 /** The notice for wallet Ledger accounts the connected device doesn't hold. */
 export function mismatchNotice(mismatched) {
@@ -348,6 +364,8 @@ function setDiscoveryControlsDisabled(disabled) {
 
 async function handleAddAccount() {
   if (!selectedAccount || adding) return;
+  // Only a row the list shows now (#1599).
+  if (!discoveredAccounts.some((account) => sameRow(account, selectedAccount))) return;
 
   // The add can wait minutes on the device (the core shows the address
   // there to confirm), and the core answers discovery LEDGER_BUSY

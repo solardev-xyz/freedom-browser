@@ -152,6 +152,16 @@ function onChallenge(challenge) {
   }
   waiting.set(challenge.webContentsId, challenge);
   newestFor.set(challenge.webContentsId, challenge.id);
+  // One that can't show as it comes (its tab in the background, another
+  // tab's card up, a signature or another prompt holding the sidebar) is
+  // deferred from the start: it comes back only onto a free sidebar, never
+  // over a draft or a dismissal the user made meanwhile. One that can show
+  // is not, whatever an older challenge of its tab was (#1599).
+  if (activeGuestId() !== challenge.webContentsId || current || isSignatureInFlight() || isDappPromptShowing()) {
+    defer(challenge.webContentsId, challenge);
+  } else {
+    deferred.delete(challenge.webContentsId);
+  }
   tryShow();
 }
 
@@ -162,6 +172,9 @@ const newestFor = new Map();
 function onChallengeClosed({ id } = {}) {
   for (const [guestId, challenge] of waiting) {
     if (challenge.id === id) waiting.delete(guestId);
+  }
+  for (const [guestId, deferredId] of deferred) {
+    if (deferredId === id) deferred.delete(guestId);
   }
   if (current?.challenge.id !== id) return;
   if (current.signing) {
@@ -203,15 +216,23 @@ function park() {
   if (!current) return;
   const tabId = current.challenge.webContentsId;
   if (!current.dead && !waiting.has(tabId)) waiting.set(tabId, current.challenge);
-  parkedTabs.add(tabId);
+  defer(tabId, current.challenge);
   current = null;
   closeDropdown();
 }
 
-// Tabs whose challenge was parked because the user moved on (another
-// screen, a dismissal): it comes back only onto a free sidebar, never over
-// the screen the user opened (#1599).
-const parkedTabs = new Set();
+// The challenge of each tab that was deferred (it couldn't show as it came,
+// or was parked or put off since), by tab, as its id: it comes back only
+// onto a free sidebar, never over the screen the user opened or a
+// dismissal (#1599). Tied to the challenge: a newer one for the tab is
+// judged as it comes, and one that expires goes.
+const deferred = new Map();
+
+function defer(tabId, challenge) {
+  deferred.set(tabId, challenge.id);
+}
+
+const isDeferred = (tabId, challenge) => Boolean(challenge) && deferred.get(tabId) === challenge.id;
 
 // Whether a deferred challenge must wait: the sidebar closed (a dismissal,
 // kept until the user opens it again), or another screen, or a screen still
@@ -236,9 +257,9 @@ async function tryShow() {
   const guestId = activeGuestId();
   const queued = guestId === null ? null : waiting.get(guestId);
   if (!queued) return;
-  if (isSignatureInFlight() || isDappPromptShowing() || (parkedTabs.has(guestId) && sidebarTaken())) {
+  if (isSignatureInFlight() || isDappPromptShowing() || (isDeferred(guestId, queued) && sidebarTaken())) {
     // Deferred: it comes back only onto a free sidebar (#1599).
-    parkedTabs.add(guestId);
+    defer(guestId, queued);
     scheduleRetry();
     return;
   }
@@ -260,16 +281,16 @@ async function tryShow() {
     // Deferred, for whatever reason (a screen or dismissal since, another
     // tab, a signature, another prompt): parked until the sidebar is free
     // again, checked every time it is tried again (#1599).
-    parkedTabs.add(guestId);
+    if (newest) defer(guestId, challenge);
     scheduleRetry();
     return;
   }
-  if (parkedTabs.has(guestId) && sidebarTaken()) {
+  if (isDeferred(guestId, challenge) && sidebarTaken()) {
     if (!waiting.has(guestId)) waiting.set(guestId, challenge);
     scheduleRetry();
     return;
   }
-  parkedTabs.delete(guestId);
+  if (isDeferred(guestId, challenge)) deferred.delete(guestId);
   // A newer challenge for the tab came while this one was read: it goes.
   if (newestFor.has(guestId) && newestFor.get(guestId) !== challenge.id) return;
   await show(challenge);

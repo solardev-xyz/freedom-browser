@@ -433,11 +433,8 @@ function setupSendScreen() {
   }
 
   if (sendMaxBtn) {
-    sendMaxBtn.addEventListener('click', () => {
-      // MAX writes an amount only with an asset to take it from.
-      if (sendTxState.selectedToken) touchSendField('amount');
-      handleSendMax();
-    });
+    // MAX counts as the user's amount only once it is taken (handleSendMax).
+    sendMaxBtn.addEventListener('click', () => handleSendMax());
   }
 
   if (sendContinueBtn) {
@@ -1518,6 +1515,10 @@ async function handleSendMax() {
   const balance = walletState.currentBalances[tokenKey];
 
   if (balance && balance.formatted) {
+    // Taken: the amount is the user's from now on. A MAX refused above, or
+    // with no balance to take it from, leaves an opener's amount to come
+    // and its notice to clear when the asked-for asset arrives (#1599).
+    touchSendField('amount');
     // MAX edits the amount, so it ends a preparation on its way, as typing
     // does: Review shows only what a Continue took from the form.
     abandonSendPrep();

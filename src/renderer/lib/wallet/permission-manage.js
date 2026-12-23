@@ -11,7 +11,7 @@ import { open as openSidebarPanel } from '../sidebar.js';
 import { updateConnectionBanner, disconnectDapp } from './dapp-connect.js';
 import { updateSwarmConnectionBanner, disconnectSwarmApp } from './swarm-connect.js';
 import { showVaultUnlock } from './vault-unlock.js';
-import { showPublisherIdentityCreate } from './publisher-identity-create.js';
+import { showPublisherIdentityCreate, turnOffFeedAutoApprove, feedAutoApproveNote } from './publisher-identity-create.js';
 import {
   BEE_WALLET_IDENTITY_ID,
   getActivePublisherIdentity,
@@ -130,13 +130,21 @@ export function initPermissionManage() {
         syncSwarmRuleToggles();
         return;
       }
+      const origin = swarmPermsKey;
+      const current = swarmVisitOf(origin);
+      let off = false;
       try {
-        await window.swarmPermissions.setAutoApprove(swarmPermsKey, type, false);
+        off = (await window.swarmPermissions.setAutoApprove(origin, type, false)) === true;
       } catch (err) {
         console.error(`[WalletUI] Turning off Swarm ${type} auto-approve failed:`, err);
       }
+      if (!current()) return;
+      // Not turned off (refused, or main couldn't write it): the rule may
+      // still be on, so its box stays on to try again (#1599).
+      if (!off) toggle.checked = true;
       syncSwarmRuleToggles();
-      updateSwarmConnectionBanner(swarmPermsKey);
+      if (!off) toggle.title = "Couldn't turn this off. Try again.";
+      updateSwarmConnectionBanner(origin);
     });
   }
   // Messaging is granted only from a messaging prompt main shows (freedom-
@@ -662,17 +670,26 @@ const swarmVisitOf = (origin) => {
   return () => swarmVisit === visit && swarmPermsKey === origin;
 };
 
-// Turn feed auto-approve off for `origin`, the site the identity changed
-// on, whatever screen is up by then; its controls written only while
-// `isCurrent`.
-async function disableFeedAutoApprove(origin, isCurrent) {
-  if (!origin) return;
-  await window.swarmPermissions.setAutoApprove(origin, 'feeds', false);
+// Show the site's feed auto-approve as read back after turning it off
+// (`turnOffFeedAutoApprove`), only while `isCurrent`: off as off; still on,
+// or unknown, as possibly on, its toggle there to turn it off again, a
+// failed read of the other controls notwithstanding (#1599).
+async function showFeedRule(origin, rule, isCurrent) {
+  if (rule !== 'off') {
+    try {
+      await refreshSwarmPermissionControls(origin);
+    } catch (err) {
+      console.error('[PermissionManage] Reading the Swarm rules again failed:', err);
+    }
+  }
   if (!isCurrent()) return;
-  if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = false;
+  if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = rule !== 'off';
   syncSwarmRuleToggles();
   updateSwarmConnectionBanner(origin);
 }
+
+// Where this screen sends the user to turn the rule off again.
+const ABOVE = 'above';
 
 async function activateSwarmIdentity(identity) {
   const origin = swarmPermsKey;
@@ -685,9 +702,12 @@ async function activateSwarmIdentity(identity) {
       ? await window.swarmFeedStore.ensureAntWalletIdentity(origin, { activate: true })
       : await window.swarmFeedStore.activateFeedIdentity(origin, identity.id);
   if (current()) swarmPermsIdentityState = state;
-  await disableFeedAutoApprove(origin, current);
+  // Turned off for `origin`, whatever screen is up by then, and read back:
+  // said off only when it is (#1599).
+  const rule = await turnOffFeedAutoApprove(origin);
+  await showFeedRule(origin, rule, current);
   if (!current()) return;
-  renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} is now active. Feed auto-approve was turned off.`);
+  renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} is now active. ${feedAutoApproveNote(rule, ABOVE)}`);
 }
 
 async function createSwarmAppScopedIdentity() {
@@ -718,21 +738,10 @@ async function createSwarmAppScopedIdentity() {
       // (publisher-identity-create.js), and read it back: the screen says
       // what is so, and shows the rule as read (#1599).
       swarmPermsIdentityState = state;
-      const off = state.feedAutoApproveOff !== false;
-      if (off) {
-        if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = false;
-        syncSwarmRuleToggles();
-      } else {
-        await refreshSwarmPermissionControls(origin);
-        if (!current()) return;
-      }
-      updateSwarmConnectionBanner(origin);
+      await showFeedRule(origin, state.feedAutoApprove, current);
+      if (!current()) return;
       const label = identityLabel(getActivePublisherIdentity(state));
-      renderSwarmIdentitySection(
-        off
-          ? `${label} was created and selected. Feed auto-approve was turned off.`
-          : `${label} was created and selected. Feed auto-approve could not be turned off: turn it off above.`
-      );
+      renderSwarmIdentitySection(`${label} was created and selected. ${feedAutoApproveNote(state.feedAutoApprove, ABOVE)}`);
     } else {
       await refreshSwarmIdentitySection('', current);
     }

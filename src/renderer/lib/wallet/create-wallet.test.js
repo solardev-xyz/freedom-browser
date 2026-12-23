@@ -350,3 +350,107 @@ describe('create wallet — the delayed Touch ID prompt', () => {
     expect(window.quickUnlock.unlock).not.toHaveBeenCalled();
   });
 });
+
+// Codex's fifth and sixth reviews of #1599: another screen hiding Create
+// Wallet ends its visit, so nothing of its unlock (the automatic Touch ID
+// prompt, a submitted password, a Touch ID answer, the unlock step itself)
+// opens or writes over what is up now.
+describe('create wallet — hidden by another screen while it unlocks', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+
+  const visible = (ctx, id) => !ctx.elements[id].classList.contains('hidden');
+
+  async function lockedScreen({ touchId = true } = {}) {
+    const ctx = await loadScreen();
+    await ctx.mod.closeCreateWallet();
+    window.identity.getStatus = jest.fn(async () => ({ isUnlocked: false }));
+    window.identity.getVaultMeta = jest.fn(async () => ({ userKnowsPassword: true }));
+    window.identity.unlock = jest.fn(async () => ({ success: true }));
+    window.quickUnlock = {
+      canUseTouchId: jest.fn(async () => touchId),
+      isEnabled: jest.fn(async () => touchId),
+      unlock: jest.fn(async () => ({ success: true })),
+    };
+    const { registerScreenHider } = await import('./wallet-state.js');
+    const hide = () => registerScreenHider.mock.calls.forEach(([fn]) => fn());
+    return { ...ctx, hide };
+  }
+
+  test('hidden before the automatic Touch ID prompt: no prompt', async () => {
+    const ctx = await lockedScreen();
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    ctx.hide();
+    jest.advanceTimersByTime(200);
+    await flushMicrotasks();
+    expect(window.quickUnlock.unlock).not.toHaveBeenCalled();
+  });
+
+  test('hidden while its unlock options are read: no unlock step, and no prompt', async () => {
+    const ctx = await lockedScreen();
+    let meta;
+    window.identity.getVaultMeta = jest.fn(() => new Promise((resolve) => (meta = resolve)));
+    const opening = ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    ctx.hide();
+    meta({ userKnowsPassword: true });
+    await opening;
+    jest.advanceTimersByTime(200);
+    await flushMicrotasks();
+    expect(visible(ctx, 'create-wallet-unlock')).toBe(false);
+    expect(window.quickUnlock.unlock).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a password unlocking', async (ctx) => {
+      ctx.elements['create-wallet-password'].value = 'pw';
+      ctx.elements['create-wallet-password-submit'].dispatch('click');
+    }, (answer) => (window.identity.unlock = jest.fn(() => answer))],
+    ['a Touch ID unlocking', async (ctx) => {
+      ctx.elements['create-wallet-touchid-btn'].dispatch('click');
+    }, (answer) => (window.quickUnlock.unlock = jest.fn(() => answer))],
+  ])('%s answered after the screen was hidden and opened again: the new visit stays on its own step', async (_label, press, wire) => {
+    const ctx = await lockedScreen({ touchId: false });
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    expect(visible(ctx, 'create-wallet-unlock')).toBe(true);
+    let answer;
+    wire(new Promise((resolve) => (answer = resolve)));
+    await press(ctx);
+    await flushMicrotasks();
+    ctx.hide();
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    expect(visible(ctx, 'create-wallet-unlock')).toBe(true);
+    answer({ success: true });
+    await flushMicrotasks();
+    expect(visible(ctx, 'create-wallet-name-step')).toBe(false);
+    expect(visible(ctx, 'create-wallet-unlock')).toBe(true);
+  });
+
+  test('a password refused after the screen was hidden and opened again: no error on the new visit', async () => {
+    const ctx = await lockedScreen({ touchId: false });
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    let answer;
+    window.identity.unlock = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    ctx.elements['create-wallet-password'].value = 'wrong';
+    ctx.elements['create-wallet-password-submit'].dispatch('click');
+    await flushMicrotasks();
+    ctx.hide();
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    answer({ success: false, error: 'Incorrect password' });
+    await flushMicrotasks();
+    expect(visible(ctx, 'create-wallet-unlock-error')).toBe(false);
+  });
+});

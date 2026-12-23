@@ -38,7 +38,7 @@ import {
 } from './wallet-utils.js';
 import { getPermissionKey } from '../origin-utils.js';
 import { getActivePageUrl } from '../dapp-provider.js';
-import { goBackInHistory } from '../history-traversal.js';
+import { markHistoryTraversal } from '../history-traversal.js';
 import { refreshBalances } from './balance-display.js';
 import { showX402Permissions } from './permission-manage.js';
 import { showVaultUnlock } from './vault-unlock.js';
@@ -349,7 +349,11 @@ function wireButtons() {
   });
 }
 
-async function showApproval({ webContentsId, detectionId, url, resourceType }) {
+// `successorOf`: the detection of a card whose payment its tab no longer
+// holds as its own (its page left, or another 402 replacing it): the tab's
+// own payment now is read (no detection named) and offered only if it is
+// another one (#1599).
+async function showApproval({ webContentsId, detectionId, url, resourceType, successorOf }) {
   // The sidebar is a single shared surface and an in-flight signature owns
   // it: the device prompt it produced cannot be recalled, so a second 402
   // must not overwrite `pending` and re-enable Pay/Reject/Back underneath
@@ -372,21 +376,35 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   // This request's turn, taken before its first read: a newer one (another
   // card, a screen the user opened, a dismissal) overtakes it, checked
   // before any screen is hidden (#1599).
+  // A successor's first read included: it takes its turn and the
+  // reservation before it reads.
   const turn = startNavigation();
   // Reserved from the start of its read: an older screen giving the home
   // back meanwhile, or a page's queued destination, doesn't take the
   // sidebar in between. Released on every way out (#1599).
   const reserve = holdPromptClaim();
+  // A read that ends without a card, still on its turn: the home comes
+  // back if nothing else has the sidebar. An older card displaced while
+  // this one read left it to this one, and a page's queued destination
+  // waits for the home (#1599).
+  const ended = () => {
+    reserve();
+    if (turn === currentSidebarTurn()) showHomeIfUnowned();
+  };
   let details;
   try {
     details = await window.electronAPI.x402GetDetails({ webContentsId, detectionId });
-  } finally {
-    reserve();
+  } catch (err) {
+    ended();
+    throw err;
   }
-  if (!details?.success) {
-    console.warn('[x402] approval-needed event for an unknown tab:', details?.error);
+  const isSuccessor = successorOf !== undefined;
+  if (!details?.success || (isSuccessor && (!details.detectionId || details.detectionId === successorOf))) {
+    if (!isSuccessor) console.warn('[x402] approval-needed event for an unknown tab:', details?.error);
+    ended();
     return;
   }
+  reserve();
   if (turn !== currentSidebarTurn()) {
     settleDisplaced({ detectionId: details.detectionId ?? detectionId, resourceType: details.resourceType ?? resourceType });
     return;
@@ -448,7 +466,9 @@ async function showClaimedCard(claim, { webContentsId, detectionId, url, resourc
   const card = {
     webContentsId,
     detectionId: details.detectionId ?? detectionId ?? null,
-    resourceType: resourceType ?? null,
+    // The detection's own kind, as main read it (a successor's is known only
+    // from its read).
+    resourceType: details.resourceType ?? resourceType ?? null,
     url: details.url ?? url,
     // Enriched per-accept rows from main: {accept, tuple, balanceKey,
     // asset, balance, fundable, autoPay}. Renderer treats `tuple` as
@@ -996,6 +1016,11 @@ async function approve() {
       await rereadCard(request, { reason: 'account' });
       return;
     }
+    // Refused at the approvals panel as at Pay: the same handover (below).
+    if (HANDOFF_CODES.has(err?.code) && pending === request) {
+      handOver(request);
+      return;
+    }
     restoreCardWithError(request, err?.message || 'Payment approval failed.');
     return;
   }
@@ -1018,13 +1043,13 @@ async function approve() {
     return;
   }
 
-  // The tab moved on to another page while the payment was signed: nothing
-  // was paid or loaded (main, #1599). This card is the old page's; the
-  // tab's own 402 now, ignored while the device signed, is offered instead.
-  if (result?.code === 'X402_STALE_AUTO_PAY' && pending === request) {
-    settleFlight(request);
-    closeAndReset();
-    offerSuccessor(request).catch((err) => console.error('[x402] offering the tab\'s newer payment failed:', err));
+  // The tab moved on to another page before or while the payment was
+  // signed, or another 402 replaced this one before it was: nothing was
+  // paid or loaded (main, #1599). This card is the old one; the tab's own
+  // payment now, ignored while this card's signature was in flight, is
+  // offered instead, and a held request is never left waiting unseen.
+  if (HANDOFF_CODES.has(result?.code) && pending === request) {
+    handOver(request);
     return;
   }
   restoreCardWithError(request, result?.error);
@@ -1036,14 +1061,21 @@ async function approve() {
  * (a page's 402, or a held subresource's) (#1599).
  */
 async function offerSuccessor(request) {
-  const details = await window.electronAPI.x402GetDetails({ webContentsId: request.webContentsId, detectionId: null });
-  if (!details?.success || !details.detectionId || details.detectionId === request.detectionId) return;
-  await showApproval({
-    webContentsId: request.webContentsId,
-    detectionId: details.detectionId,
-    url: details.url ?? null,
-    resourceType: details.resourceType ?? null,
-  });
+  // Its first read on a turn of its own, like any card's: overtaken while it
+  // reads (a dismissal, a screen, another tab's card), a held successor is
+  // settled and the sidebar left to whoever has it (`showApproval`).
+  await showApproval({ webContentsId: request.webContentsId, detectionId: null, url: null, resourceType: null, successorOf: request.detectionId ?? null });
+}
+
+// Main's word that a card's payment is no longer its tab's to pay: its page
+// was left, or another 402 replaced it before it was signed (x402/ipc.js,
+// #1599). The card hands over to the tab's own payment now.
+const HANDOFF_CODES = new Set(['X402_STALE_AUTO_PAY', 'X402_SUPERSEDED']);
+
+function handOver(request) {
+  settleFlight(request);
+  closeAndReset();
+  offerSuccessor(request).catch((err) => console.error('[x402] offering the tab\'s newer payment failed:', err));
 }
 
 // The card's controls while a device confirmation is live: no way in and
@@ -1160,8 +1192,14 @@ async function rereadCard(request, { reason = 'account' } = {}) {
 // Finalises the subresource "Signing..." state when the detector's
 // async sign completes. detectionId-match guards against a stale event
 // for a previously-rendered card.
-function handleApprovalResult({ detectionId, success, error, cancelled }) {
+function handleApprovalResult({ detectionId, success, error, cancelled, code }) {
   if (!pending || pending.detectionId !== detectionId) return;
+  // A held request decided after its page was left: it ends unpaid (main),
+  // and the card hands over as a page's does (#1599).
+  if (!success && HANDOFF_CODES.has(code)) {
+    handOver(pending);
+    return;
+  }
   if (success) {
     closeAndReset();
     updateX402ConnectionBanner().catch(() => {});
@@ -1200,30 +1238,25 @@ async function reject({ restoreHome = true } = {}) {
       await window.electronAPI.x402Reject({ detectionId });
     } else {
       // mainFrame paywall page: clear the detection and step the webview
-      // back (or to about:blank if there is no history). The Back is
-      // driven from here, through `goBackInHistory`, whenever the guest
-      // can be found and has somewhere to go: a `goBack()` issued by main
-      // is invisible to the renderer's traversal count, so the gateway
-      // offer (#70) would take the restored gateway page for a fresh
-      // visit and, with "Always open without gateway" on, redirect it
-      // straight back off the page the user asked to return to. Main
-      // keeps the navigation only as the fallback (no history, or no
-      // matching guest in this window).
-      // Named by its detection: main ends it only while the tab's
-      // detection is still this card's, and the Back runs only after that,
-      // with the page still the one it was (no newer 402 or navigation on
-      // the tab since, #1599).
+      // back (or to about:blank if there is no history). Named by its
+      // detection: main ends it only while the tab's detection is still
+      // this card's, and runs the Back only while the tab is still on the
+      // page that asked (no newer 402, and no navigation started or
+      // committed since), checked in the same step as the Back itself, so
+      // nothing landing after its check is stepped back from (#1599).
+      //
+      // The Back is marked here first, through `markHistoryTraversal`: a
+      // `goBack()` main issues is otherwise invisible to the renderer's
+      // traversal count, and the gateway offer (#70) would take the
+      // restored gateway page for a fresh visit and, with "Always open
+      // without gateway" on, redirect it straight back off the page the
+      // user asked to return to. A tab already on another page than the
+      // card's has its detection cleared and is never stepped back.
       const webview = findWebviewByWebContentsId(id);
-      if (webview?.canGoBack?.()) {
-        const page = webviewUrl(webview);
-        const cancelled = await window.electronAPI.x402Cancel({ webContentsId: id, detectionId, navigate: false });
-        // Main's word that the tab is still on the card's page, the URL
-        // unchanged since too: a reload answering 200, or an entry the page
-        // replaced, is never stepped back from (#1599).
-        if (cancelled?.success && cancelled.current === true && webviewUrl(webview) === page && samePage(page, cardPage)) {
-          goBackInHistory(webview);
-        }
+      if (webview && !samePage(webviewUrl(webview), cardPage)) {
+        await window.electronAPI.x402Cancel({ webContentsId: id, detectionId, navigate: false });
       } else {
+        if (webview?.canGoBack?.()) markHistoryTraversal(webview);
         await window.electronAPI.x402Cancel({ webContentsId: id, detectionId });
       }
     }
@@ -1424,6 +1457,10 @@ export async function disconnectX402(originKey) {
       bannerEl?.classList.add('hidden');
       currentBannerKey = null;
     }
+    // A banner read for this site still answering from before the revoke
+    // landed can't bring the banner back: it is no longer the latest
+    // (#1599). The next read is the revoked site's as it is now.
+    if (key === getPermissionKey(getActivePageUrl())) bannerReads += 1;
   } catch (err) {
     console.error('[x402] revoke-all failed:', err);
   }

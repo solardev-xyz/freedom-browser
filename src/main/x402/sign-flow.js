@@ -349,18 +349,43 @@ async function waitOutLedgerSend(webContentsId, opts) {
   return { ...opts, walletIndex };
 }
 
+/**
+ * Whether tab `webContentsId` has left the page payment `detected` is for:
+ * a navigation started or committed since its 402 (intercept.js
+ * `navigatedAwaySince`), or, for a page's own 402, another page's 402
+ * having taken the tab's record (at its headers, before its commit counts).
+ * Read from the record, any change of it is that; from a snapshot (an
+ * auto-pay, an unlock's resume), only another page's 402 is: a subresource's
+ * on the same page leaves it the page's (#1599).
+ */
+function pageLeft(webContentsId, detected, pageMark, opts) {
+  if (navigatedAwaySince(webContentsId, detected, pageMark)) return true;
+  if (detected.resourceType !== 'mainFrame') return false;
+  const current = getDetectedPayment(webContentsId);
+  if (!opts.detection) return current !== detected;
+  const chargeOf = (record) => record?.chargeId ?? record?.detectionId ?? null;
+  return Boolean(current) && current.resourceType === 'mainFrame' && chargeOf(current) !== chargeOf(detected);
+}
+
 async function authorizeAndStash(webContentsId, given, held, presenting) {
   // Only a device's auto-pay yields here: anything else reads its detection
   // in this same turn, as ever (x402/ipc.js relies on it).
   const opts = waitsForLedger(given) ? await waitOutLedgerSend(webContentsId, given) : given;
   const detected = opts.detection ?? getDetectedPayment(webContentsId);
   if (!detected) throw new Error('No pending x402 payment for this tab');
-  // The page that asked: its mark from the 402 when the record has one,
-  // else the tab's commits now, read in this same turn as the Pay (a
-  // manual payment's record carries none). A tab that moves on while the
+  // The page that asked: its mark from the 402 (every record and snapshot
+  // the detector makes carries one), else the tab's commits now, read in
+  // this same turn as the Pay. A tab that moves on before or while the
   // payment is signed gets neither the header nor the old page reloaded
   // over the new one (#1599).
   const pageMark = Number.isInteger(detected.navigationMark) ? detected.navigationMark : navigationMark(webContentsId);
+  // Left already (an unlock's resume, a held request decided late): nothing
+  // is asked of the core, so a cap's refusal can't reload the old page
+  // either (x402/ipc.js `x402:resume-unlock`).
+  if (pageLeft(webContentsId, detected, pageMark, opts)) {
+    if (!opts.detection && getDetectedPayment(webContentsId) === detected) clearDetectedPayment(webContentsId);
+    throw Object.assign(new Error('Not paid: the tab left the page that asked for this payment'), { code: STALE_AUTO_PAY });
+  }
   // A slot for its history record, reserved in this turn, before the core
   // is asked: with none left, nothing is charged, signed or spent.
   held.historySlot = reserveHistorySlot();
@@ -492,11 +517,7 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // And whether the tab is still on the navigation that asked: one that
   // moved on while the device signed gets neither the header nor a reload
   // of the old page, and the charge goes back (withheld, by the caller).
-  // A page's own payment read from the tab's record: another page's 402
-  // having taken that record meanwhile (at its headers, before its commit
-  // counts) is a page left too (#1599).
-  const replaced = !opts.detection && detected.resourceType === 'mainFrame' && getDetectedPayment(webContentsId) !== detected;
-  if (replaced || navigatedAwaySince(webContentsId, detected, pageMark)) {
+  if (pageLeft(webContentsId, detected, pageMark, opts)) {
     // The old page's detection goes with it, while it is still the tab's:
     // it is offered to nobody again (#1599).
     if (!opts.detection && getDetectedPayment(webContentsId) === detected) clearDetectedPayment(webContentsId);

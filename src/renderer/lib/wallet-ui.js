@@ -265,6 +265,13 @@ function setupCoordinatorListeners() {
 
 let identityDataReads = 0;
 
+// The status fields both the full identity load and a Radicle refresh write
+// (the identity data, the Radicle DID), as one sequence: neither an older
+// load nor an older refresh writes over a newer one's, and leaving the
+// identity view ends both, so one from before it never writes over the
+// view's next load (#1599).
+let statusWrites = 0;
+
 /**
  * Update identity state - called on init and after state changes
  */
@@ -391,9 +398,10 @@ function showView(view) {
       deferredView = view;
       return;
     }
-    // Leaving the identity: an identity data read still on its way writes
-    // nothing (#1599).
+    // Leaving the identity: an identity data read, or a Radicle refresh,
+    // still on its way writes nothing (#1599).
     identityDataReads += 1;
+    statusWrites += 1;
     closeAllSubscreens();
     // The prompts a page waits on (vault unlock, SIWE, an x402 card) stay up
     // through a tab change, but can't be answered without the identity:
@@ -423,10 +431,13 @@ function showView(view) {
 async function loadIdentityData() {
   // Each read, numbered: an older one answering last writes nothing (#1599).
   const read = ++identityDataReads;
+  // Its place among the status writes (`statusWrites`): a Radicle refresh
+  // started after it has the newer status.
+  const writes = ++statusWrites;
   try {
     const status = await window.identity.getStatus();
     if (read !== identityDataReads) return;
-    walletState.identityData = status;
+    if (writes === statusWrites) walletState.identityData = status;
 
     // Load derived wallets (multi-wallet support)
     await loadDerivedWallets();
@@ -471,8 +482,9 @@ async function loadIdentityData() {
       }
     }
 
-    // Display Radicle DID
-    renderRadicleIdentity(status);
+    // Display Radicle DID, unless a Radicle refresh since has a newer one
+    // (a selector load waited on above, say).
+    if (writes === statusWrites) renderRadicleIdentity(status);
 
     // Update security status
     await updateSecurityStatus(() => read === identityDataReads);
@@ -508,15 +520,11 @@ function renderRadicleIdentity(status) {
   radicleNextGroup?.classList.toggle('hidden', !view.next);
 }
 
-let radicleReads = 0;
-
 async function refreshRadicleIdentity() {
-  // Numbered: an older one, or one answering after the identity view was
-  // left, writes nothing (#1599).
-  const read = ++radicleReads;
+  const writes = ++statusWrites;
   try {
     const status = await window.identity.getStatus();
-    if (read !== radicleReads || walletState.viewMode !== 'identity') return;
+    if (writes !== statusWrites || walletState.viewMode !== 'identity') return;
     walletState.identityData = status;
     renderRadicleIdentity(status);
   } catch (err) {

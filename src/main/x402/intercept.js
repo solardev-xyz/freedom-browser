@@ -352,10 +352,36 @@ function expirePendingPayment(entry) {
 // that asked (`navigatedAwaySince`).
 const commitCounts = new Map(); // webContentsId -> count
 const lastCommits = new Map(); // webContentsId -> { url, status }
+// And each tab's main-frame navigation starts (cross-document only): a
+// commit count alone can't tell a page still idle from one whose next
+// navigation has started and not committed yet. A payment carries the
+// count from when its 402 came too (`startMark`), its own navigation's
+// start already in it (#1599).
+const startCounts = new Map(); // webContentsId -> count
 
 /** Tab `webContentsId`'s main-frame commits so far: a payment's mark. */
 function navigationMark(webContentsId) {
   return commitCounts.get(webContentsId) ?? 0;
+}
+
+/** Tab `webContentsId`'s main-frame navigation starts so far: a payment's `startMark`. */
+function navigationStarts(webContentsId) {
+  return startCounts.get(webContentsId) ?? 0;
+}
+
+/**
+ * A main-frame cross-document navigation of a tab started
+ * (`did-start-navigation`, wired in webcontents-setup.js): whatever
+ * payment the tab's page asked for before it is no longer that page's to
+ * pay, or to step back from, even before the new page commits.
+ */
+function noteNavigationStart(webContentsId) {
+  startCounts.set(webContentsId, navigationStarts(webContentsId) + 1);
+}
+
+/** Where tab `webContentsId`'s navigations stand: the marks a payment carries from its 402. */
+function pageMarks(webContentsId) {
+  return { navigationMark: navigationMark(webContentsId), startMark: navigationStarts(webContentsId) };
 }
 
 /**
@@ -368,6 +394,9 @@ function navigationMark(webContentsId) {
  * the page's. A subresource's page is left by any commit.
  */
 function navigatedAwaySince(webContentsId, detection, mark) {
+  // A navigation started since its 402, committed or not: the page is being
+  // left (a reload under way, a link followed).
+  if (Number.isInteger(detection?.startMark) && navigationStarts(webContentsId) > detection.startMark) return true;
   if (!Number.isInteger(mark)) return false;
   const since = navigationMark(webContentsId) - mark;
   if (since <= 0) return false;
@@ -878,6 +907,7 @@ function notifyApprovalCardsCancelled(webContentsId, error) {
 
 function cleanupWebContents(webContentsId) {
   commitCounts.delete(webContentsId);
+  startCounts.delete(webContentsId);
   lastCommits.delete(webContentsId);
   notifyApprovalCardsCancelled(webContentsId, 'The tab that requested this payment was closed.');
   detectedPayments.delete(webContentsId);
@@ -1062,6 +1092,10 @@ const hostWindows = new Map();
 // tab left the page, or the account it was for is no longer the active one
 // (sign-flow.js `waitOutLedgerSend`). Nothing is paid or reloaded.
 const STALE_AUTO_PAY = 'X402_STALE_AUTO_PAY';
+// A card's payment that another 402 on its tab replaced before it was
+// signed (x402/ipc.js): refused, at the approvals panel or at Pay, so the
+// card hands over to the tab's own payment now (#1599).
+const SUPERSEDED_PAYMENT = 'X402_SUPERSEDED';
 
 function hostWindowIdOf(webviewWebContentsId) {
   const live = resolveHost(webviewWebContentsId);
@@ -1211,6 +1245,7 @@ async function detectPaymentRequiredHandler(details) {
   // alone (subresource fetches — wc.loadURL would yank the user off the
   // page that initiated the fetch). See sign-flow.js for the gate.
   const detectionId = mintDetectionId(details);
+  const marks = pageMarks(details.webContentsId);
   // `chargeId` names this charge on the tab's record from the start; its
   // `detectionId` goes on only with its card (below), so that a charge the
   // cap pays, which no card shows, can't be approved through one.
@@ -1224,7 +1259,7 @@ async function detectPaymentRequiredHandler(details) {
     // Where the tab's navigations stood when this 402 came: a manual
     // payment, or a cancel's Back, acts only while the tab is still on the
     // page that asked (`navigatedAwaySince`, #1599).
-    navigationMark: navigationMark(details.webContentsId),
+    ...marks,
   });
   log.info(
     `[x402:detect] v${requirements.x402Version} payment required for ${sanitizeUrlForLog(details.url)}`
@@ -1307,9 +1342,9 @@ async function detectPaymentRequiredHandler(details) {
       requirements,
       resourceType: details.resourceType,
       requestShape,
-      // Where the tab's navigations stood: a payment that waits learns
-      // whether its page was left meanwhile (`navigatedAwaySince`).
-      navigationMark: navigationMark(id),
+      // Where the tab's navigations stood at its 402: a payment that waits
+      // learns whether its page was left meanwhile (`navigatedAwaySince`).
+      ...marks,
     };
 
     let overCap = false;
@@ -1338,6 +1373,13 @@ async function detectPaymentRequiredHandler(details) {
             responseHeaders: { Location: [url] },
           };
         } catch (err) {
+          // The page that asked was left (before or while it was signed, an
+          // unlock waited on included): nothing was paid, and the request
+          // ends unpaid (#1599).
+          if (err?.code === STALE_AUTO_PAY) {
+            log.info(`[x402:auto-pay] not paid: ${err.message} (${sanitizeUrlForLog(url)})`);
+            return null;
+          }
           const custodyChanged = isCustodyChangedError(err);
           // A newer charge has the tab's card already.
           if (custodyChanged && getDetectedPayment(id)?.chargeId !== detectionId) return null;
@@ -1417,7 +1459,7 @@ async function detectPaymentRequiredHandler(details) {
       return null;
     }
     // Over the cap after all: the tab's detection is this one, untagged,
-    // for the card below.
+    // for the card below, still marked from its 402 (#1599).
     detectedPayments.set(id, {
       chargeId: detectionId,
       url,
@@ -1425,6 +1467,7 @@ async function detectPaymentRequiredHandler(details) {
       resourceType: details.resourceType,
       requestShape,
       detectedAt: Date.now(),
+      ...marks,
     });
   }
 
@@ -1522,8 +1565,10 @@ async function detectPaymentRequiredHandler(details) {
       // x402:approve settles only after checking the user's confirmation
       // token against this entry, account and grant (ipc.js); the
       // account rides on the decision so the signature uses it.
+      // The snapshot keeps its 402's marks: a page left while the user
+      // decided, or while it is signed, is paid nothing (#1599).
       await signAndQueueRetry(details.webContentsId, {
-        detection: { url: details.url, requirements, detectionId, resourceType: details.resourceType, requestShape },
+        detection: { url: details.url, requirements, detectionId, resourceType: details.resourceType, requestShape, ...marks },
         authorizedBy: AUTHORIZED_BY.MANUAL,
         confirmation: decision.confirmation,
         walletIndex: decision.walletIndex,
@@ -1543,6 +1588,14 @@ async function detectPaymentRequiredHandler(details) {
       // claim on it, in this same turn as the re-arm below, so the user's
       // next Pay can approve it again.
       releaseApprovalClaim(detectionId);
+      // The page that asked was left (`navigatedAwaySince`): nothing was
+      // paid, and nothing is offered again. Its card hands over to the tab's
+      // own payment now (dapp-x402.js), and the request ends (#1599).
+      if (err?.code === STALE_AUTO_PAY) {
+        log.info(`[x402:approval] not paid: ${err.message} (${sanitizeUrlForLog(details.url)})`);
+        notifyHost('x402:approval-result', { detectionId, success: false, error: err.message, code: STALE_AUTO_PAY });
+        return null;
+      }
       // Vault auto-locked between render and click is the expected
       // recoverable case — the retry loop re-arms pendingApproval so
       // the user can unlock + retry. Anything else is likely a real
@@ -1809,8 +1862,11 @@ module.exports = {
   setPendingPayment,
   settlePendingPaymentsOnNavigation,
   navigationMark,
+  navigationStarts,
+  noteNavigationStart,
   navigatedAwaySince,
   STALE_AUTO_PAY,
+  SUPERSEDED_PAYMENT,
   getDetectedPayment,
   clearDetectedPayment,
   clearAllPendingPayments,

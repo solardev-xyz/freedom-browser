@@ -335,7 +335,17 @@ async function loadDappX402(options = {}) {
   const sidebar = { turn: 0 };
   // Each card claim's release (holdPromptClaim).
   const claims = [];
-  jest.doMock('./wallet-state.js', () => ({
+  // `realWalletState`: the real sidebar turns, claims and home (#1599).
+  if (options.realWalletState) {
+    jest.dontMock('./wallet-state.js');
+    const real = await import('./wallet-state.js');
+    Object.assign(real.walletState, {
+      identityView,
+      viewMode: 'identity',
+      registeredChains: { 8453: { name: 'Base' } },
+      ...(options.walletState || {}),
+    });
+  } else jest.doMock('./wallet-state.js', () => ({
     walletState: {
       identityView,
       registeredChains: { 8453: { name: 'Base' } },
@@ -387,6 +397,7 @@ async function loadDappX402(options = {}) {
     screenHiders,
     openSidebarPanel,
     refreshBalances,
+    updatePermissionSubscreen,
   };
 }
 
@@ -424,6 +435,56 @@ describe('the x402 connection banner', () => {
     await reading;
     expect(ctx.elements['x402-connection-site'].textContent).toBe('https://b.example');
     expect(ctx.elements['x402-connection-remaining'].textContent).toBe(remainingB);
+    // The key its buttons act on is B's too (Codex's sixth review).
+    await ctx.elements['x402-connection-manage'].fire('click');
+    expect(ctx.updatePermissionSubscreen).toHaveBeenCalledWith('https://b.example');
+    await ctx.elements['x402-connection-disconnect'].fire('click', { stopPropagation: () => {} });
+    expect(ctx.electronAPI.x402RevokeAllForOrigin).toHaveBeenCalledWith({ origin: 'https://b.example' });
+  });
+
+  // Codex's sixth review of #1599: an older read failing after a newer
+  // banner was drawn leaves it; a read from before a Disconnect can't bring
+  // the banner back.
+  const perm = (origin) => ({ origin, chainId: 8453, asset: '0xAAA', capAmount: '10000000', spentAmount: '0' });
+
+  test("A's read failing after B's banner was drawn: B's banner and key stay", async () => {
+    const ctx = await loadDappX402();
+    const provider = await import('../dapp-provider.js');
+    let failA;
+    ctx.electronAPI.x402GetAllPermissions = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (failA = reject)))
+      .mockResolvedValue({ success: true, permissions: [perm('https://b.example')] });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    provider.getActivePageUrl.mockReturnValue('https://a.example/page');
+    const reading = ctx.mod.updateX402ConnectionBanner();
+    provider.getActivePageUrl.mockReturnValue('https://b.example/page');
+    await ctx.mod.updateX402ConnectionBanner();
+    failA(new Error('ipc gone'));
+    await reading;
+    expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['x402-connection-site'].textContent).toBe('https://b.example');
+    await ctx.elements['x402-connection-disconnect'].fire('click', { stopPropagation: () => {} });
+    expect(ctx.electronAPI.x402RevokeAllForOrigin).toHaveBeenCalledWith({ origin: 'https://b.example' });
+  });
+
+  test('a read from before a Disconnect, answering after it, leaves the banner hidden', async () => {
+    const ctx = await loadDappX402();
+    const provider = await import('../dapp-provider.js');
+    provider.getActivePageUrl.mockReturnValue('https://a.example/page');
+    ctx.electronAPI.x402GetAllPermissions = jest.fn().mockResolvedValue({ success: true, permissions: [perm('https://a.example')] });
+    await ctx.mod.updateX402ConnectionBanner();
+    expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(false);
+    let before;
+    ctx.electronAPI.x402GetAllPermissions = jest.fn(() => new Promise((resolve) => (before = resolve)));
+    const reading = ctx.mod.updateX402ConnectionBanner();
+    await ctx.elements['x402-connection-disconnect'].fire('click', { stopPropagation: () => {} });
+    await flushMicrotasks();
+    expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(true);
+    before({ success: true, permissions: [perm('https://a.example')] });
+    await reading;
+    await flushMicrotasks();
+    expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(true);
   });
 });
 
@@ -645,10 +706,21 @@ describe('dapp-x402 approval card lifecycle', () => {
     await opening;
   });
 
+  // Refused at Pay because the page was left, or (Codex's sixth review)
+  // because another 402 replaced it before it was signed, at Pay or at the
+  // approvals panel: the tab's own payment is offered, read once, as itself.
+  const refusals = {
+    'left while it was signed': (ctx) =>
+      ctx.electronAPI.x402Approve.mockResolvedValueOnce({ success: false, code: 'X402_STALE_AUTO_PAY', error: 'Not paid: the tab left the page while the payment was signed' }),
+    'replaced before it was signed, at Pay': (ctx) =>
+      ctx.electronAPI.x402Approve.mockResolvedValueOnce({ success: false, code: 'X402_SUPERSEDED', error: 'Approval is stale — the detection has been superseded' }),
+    'replaced before it was signed, at the approvals panel': (ctx) =>
+      ctx.wallet.confirmSigning.mockResolvedValueOnce({ success: false, code: 'X402_SUPERSEDED', error: 'Approval is stale — the detection has been superseded' }),
+  };
   test.each([
     ["a page's", 'mainFrame', (ctx) => expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith(expect.objectContaining({ detectionId: 'newer' }))],
     ["a held subresource's", 'image', (ctx) => expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'newer' })],
-  ])("a page payment refused because the tab moved on while it was signed: the tab's own newer 402 (%s) is offered as itself", async (_label, kind, answered) => {
+  ].flatMap((row) => Object.keys(refusals).map((why) => [why, ...row])))("a payment refused, %s: the tab's own newer 402 (%s) is offered as itself", async (why, _label, kind, answered) => {
     const ctx = await loadDappX402();
     ctx.electronAPI.x402GetDetails = jest.fn(async (input) =>
       input.detectionId === null
@@ -657,16 +729,108 @@ describe('dapp-x402 approval card lifecycle', () => {
     );
     await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'older', url: 'https://pay.example/older', resourceType: 'mainFrame' });
     await settleAll();
-    ctx.electronAPI.x402Approve.mockResolvedValueOnce({ success: false, code: 'X402_STALE_AUTO_PAY', error: 'Not paid: the tab left the page while the payment was signed' });
+    refusals[why](ctx);
     await ctx.elements['x402-approval-approve'].fire('click');
     await settleAll();
-    expect(ctx.electronAPI.x402GetDetails).toHaveBeenLastCalledWith({ webContentsId: 7, detectionId: 'newer' });
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(2);
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenLastCalledWith({ webContentsId: 7, detectionId: null });
+    expect(ctx.elements['x402-approval-error'].classList.contains('hidden')).toBe(true);
     expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/newer');
     expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
     // Its Reject answers it as its own kind.
     await ctx.elements['x402-approval-reject'].fire('click');
     await settleAll();
     answered(ctx);
+  });
+
+  // Codex's sixth review of #1599, adjacent follow-up: a held request decided
+  // after its page was left ends unpaid in main; its card isn't offered Pay
+  // again, and hands over to the tab's own payment.
+  test("a held request's result saying its page was left: the card hands over rather than offering Pay again", async () => {
+    const ctx = await loadDappX402();
+    ctx.electronAPI.x402GetDetails = jest.fn(async (input) =>
+      input.detectionId === null
+        ? { success: false, error: 'No pending x402 payment for this tab' }
+        : { ...detailsFor(input), resourceType: 'image' }
+    );
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'held', url: 'https://pay.example/held', resourceType: 'image' });
+    await settleAll();
+    ctx.electronAPI.x402Approve.mockResolvedValueOnce({ success: true, pending: true });
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    ctx.approvalResultHandlers[0]({ detectionId: 'held', success: false, error: 'Not paid: the tab left the page', code: 'X402_STALE_AUTO_PAY' });
+    await settleAll();
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(true);
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenLastCalledWith({ webContentsId: 7, detectionId: null });
+    expect(ctx.identityView.classList.contains('hidden')).toBe(false);
+  });
+
+  // Codex's sixth review of #1599, §4: the successor's first read has a turn
+  // of its own. Overtaken while it reads, nothing opens: a held successor is
+  // answered, and the sidebar is left as the user left it.
+  test.each([
+    ['the sidebar dismissed', (ctx) => { ctx.sidebar.turn += 1; }],
+    ['a Send draft opened', (ctx) => { ctx.sidebar.turn += 1; ctx.identityView.classList.add('hidden'); }],
+    ["another tab's card shown", async (ctx) => {
+      await ctx.approvalNeededHandlers[0]({ webContentsId: 8, detectionId: 'other', url: 'https://pay.example/other', resourceType: 'mainFrame' });
+    }],
+  ])("the tab's own payment read after a refused Pay, %s meanwhile: no card opens, and a held successor is answered", async (_label, overtake) => {
+    const ctx = await loadDappX402();
+    let probe;
+    ctx.electronAPI.x402GetDetails = jest.fn((input) =>
+      input.detectionId === null
+        ? new Promise((resolve) => (probe = () => resolve({ ...detailsFor({ detectionId: 'newer' }), resourceType: 'image' })))
+        : Promise.resolve({ ...detailsFor(input), resourceType: 'mainFrame' })
+    );
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'older', url: 'https://pay.example/older', resourceType: 'mainFrame' });
+    await settleAll();
+    ctx.electronAPI.x402Approve.mockResolvedValueOnce({ success: false, code: 'X402_STALE_AUTO_PAY', error: 'Not paid' });
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(true);
+    await overtake(ctx);
+    await settleAll();
+    const opened = ctx.openSidebarPanel.mock.calls.length;
+    const shown = ctx.elements['x402-approval-url'].textContent;
+    probe();
+    await settleAll();
+    expect(ctx.openSidebarPanel).toHaveBeenCalledTimes(opened);
+    expect(ctx.elements['x402-approval-url'].textContent).toBe(shown);
+    expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'newer' });
+  });
+
+  // Codex's sixth review of #1599, §4: a card displaced by a newer one whose
+  // own read then ends without a card leaves the home, not an empty sidebar.
+  test.each([
+    ['fails', async () => ({ success: false, error: 'No pending x402 payment for this detectionId' })],
+    ['throws', async () => { throw new Error('ipc gone'); }],
+  ])("an older card displaced while a newer card read its details, the newer read then %s: the home comes back (real claims)", async (_label, newerDetails) => {
+    const ctx = await loadDappX402({ realWalletState: true });
+    const state = await import('./wallet-state.js');
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    let status;
+    global.window.identity.getStatus = jest.fn(() => new Promise((resolve) => (status = resolve)));
+    const older = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'older', url: 'https://pay.example/older', resourceType: 'image' });
+    await settleAll();
+    // The older card has taken the sidebar and reads its unlock state.
+    expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+    let readNewer;
+    ctx.electronAPI.x402GetDetails = jest.fn(() => new Promise((resolve, reject) => (readNewer = () => newerDetails().then(resolve, reject))));
+    const newer = Promise.resolve(
+      ctx.approvalNeededHandlers[0]({ webContentsId: 8, detectionId: 'newer', url: 'https://pay.example/newer', resourceType: 'image' })
+    ).catch(() => {});
+    await flushMicrotasks();
+    status({ isUnlocked: true });
+    await older;
+    await settleAll();
+    // Displaced, with the newer read holding the sidebar: no home yet.
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(true);
+    expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+    readNewer();
+    await newer;
+    await settleAll();
+    expect(state.sidebarClaimPending()).toBe(false);
+    expect(ctx.identityView.classList.contains('hidden')).toBe(false);
   });
 
   test.each([
@@ -1381,9 +1545,10 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(true);
   });
 
-  // A mainFrame Cancel must step back through goBackInHistory, not a
-  // main-process goBack(): the gateway offer (#70) reads the traversal
-  // count to keep a gateway page reached by Back where it is.
+  // A mainFrame Cancel's Back is main's, run in the same step as its last
+  // check (#1599), and marked as a history traversal here before main is
+  // asked: the gateway offer (#70) reads the traversal count to keep a
+  // gateway page reached by Back where it is.
   const fakeWebview = (webContentsId, { canGoBack = true, url = 'https://pay.example/article' } = {}) => ({
     getWebContentsId: () => webContentsId,
     canGoBack: jest.fn(() => canGoBack),
@@ -1406,7 +1571,7 @@ describe('dapp-x402 approval card lifecycle', () => {
     await flushMicrotasks();
   };
 
-  test('Cancel on a mainFrame card goes back through the traversal helper', async () => {
+  test("Cancel on a mainFrame card marks the paying guest's traversal, then has main run the Back", async () => {
     const other = fakeWebview(3);
     const paying = fakeWebview(7);
     const unattached = {
@@ -1416,27 +1581,50 @@ describe('dapp-x402 approval card lifecycle', () => {
     };
     const ctx = await loadDappX402({ webviews: [unattached, other, paying] });
     const traversal = await import('../history-traversal.js');
-
-    await cancelMainFrameCard(ctx);
-
-    expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith({
-      webContentsId: 7,
-      detectionId: 'det-1',
-      navigate: false,
+    let markedWhenAsked = null;
+    ctx.electronAPI.x402Cancel.mockImplementation(async () => {
+      markedWhenAsked = traversal.historyTraversalRequestCount(paying);
+      return { success: true, current: true };
     });
-    expect(paying.goBack).toHaveBeenCalledTimes(1);
-    expect(other.goBack).not.toHaveBeenCalled();
-    expect(traversal.historyTraversalRequestCount(paying)).toBe(1);
-    expect(traversal.consumeHistoryTraversal(paying)).toBe(true);
-  });
-
-  test('Cancel leaves the navigation to main when the guest has no history', async () => {
-    const paying = fakeWebview(7, { canGoBack: false });
-    const ctx = await loadDappX402({ webviews: [paying] });
 
     await cancelMainFrameCard(ctx);
 
     expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith({ webContentsId: 7, detectionId: 'det-1' });
+    expect(markedWhenAsked).toBe(1);
+    expect(paying.goBack).not.toHaveBeenCalled();
+    expect(other.goBack).not.toHaveBeenCalled();
+    expect(traversal.historyTraversalRequestCount(other)).toBe(0);
+    expect(traversal.consumeHistoryTraversal(paying)).toBe(true);
+  });
+
+  test('Cancel leaves the navigation to main when the guest has no history, marking nothing', async () => {
+    const paying = fakeWebview(7, { canGoBack: false });
+    const ctx = await loadDappX402({ webviews: [paying] });
+    const traversal = await import('../history-traversal.js');
+
+    await cancelMainFrameCard(ctx);
+
+    expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith({ webContentsId: 7, detectionId: 'det-1' });
+    expect(paying.goBack).not.toHaveBeenCalled();
+    expect(traversal.historyTraversalRequestCount(paying)).toBe(0);
+  });
+
+  // Codex's sixth review of #1599, §2: main's check and the Back are one
+  // step. A reload of the same URL committing after main answered can't be
+  // stepped back from by the renderer acting on that answer.
+  test("Reject: main's answer that the tab is still on the page runs no Back here, so a reload landing after it stays", async () => {
+    const paying = fakeWebview(7, { canGoBack: true });
+    const ctx = await loadDappX402({ webviews: [paying] });
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    let answer;
+    ctx.electronAPI.x402Cancel.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const rejecting = ctx.elements['x402-approval-reject'].fire('click');
+    await flushMicrotasks();
+    // Main checked and answered; the same URL reloads, answering 200.
+    answer({ success: true, current: true });
+    await rejecting;
+    await flushMicrotasks();
     expect(paying.goBack).not.toHaveBeenCalled();
   });
 
@@ -1476,14 +1664,17 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(paying.goBack).not.toHaveBeenCalled();
   });
 
-  test("Reject while the tab is already on another page than the card's: no Back", async () => {
+  test("Reject while the tab is already on another page than the card's: no Back, and none asked of main", async () => {
     const paying = fakeWebview(7, { canGoBack: true, url: 'https://elsewhere.example/' });
     const ctx = await loadDappX402({ webviews: [paying] });
+    const traversal = await import('../history-traversal.js');
     await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
     await flushMicrotasks();
     await ctx.elements['x402-approval-reject'].fire('click');
     await flushMicrotasks();
     expect(paying.goBack).not.toHaveBeenCalled();
+    expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith({ webContentsId: 7, detectionId: 'det-1', navigate: false });
+    expect(traversal.historyTraversalRequestCount(paying)).toBe(0);
   });
 
   test('Reject whose cancel answers after the page navigated: no Back over the new page', async () => {

@@ -33,7 +33,7 @@ const stubModule = (spec) => {
   );
 };
 
-async function loadWalletUi({ screenUp = false, promptUp = false, tabs = [] } = {}) {
+async function loadWalletUi({ screenUp = false, promptUp = false, tabs = [], elements = [] } = {}) {
   jest.resetModules();
   const source = fs.readFileSync(path.join(__dirname, 'wallet-ui.js'), 'utf8');
   const specs = [...new Set([...source.matchAll(/from '(\.[^']+)'/g)].map((match) => match[1]))];
@@ -45,8 +45,10 @@ async function loadWalletUi({ screenUp = false, promptUp = false, tabs = [] } = 
   const tabBar = createElement('div', { classes: ['hidden'] });
   const documentListeners = {};
   const home = createElement('div', { classes: ['hidden'] });
+  // The home's own elements a test reads, by id (none otherwise).
+  const els = Object.fromEntries(elements.map((id) => [id, createElement('div')]));
   global.document = {
-    getElementById: (id) => (id === 'sidebar-identity' ? home : null),
+    getElementById: (id) => (id === 'sidebar-identity' ? home : els[id] ?? null),
     querySelector: (selector) => {
       if (selector === SCREEN_UP) return screen.classList.contains('hidden') ? null : screen;
       if (selector === PROMPT_UP) return prompt.classList.contains('hidden') ? null : prompt;
@@ -87,7 +89,7 @@ async function loadWalletUi({ screenUp = false, promptUp = false, tabs = [] } = 
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
   };
   const mutate = () => observers.filter((observer) => observer.live).forEach((observer) => observer.callback([]));
-  return { ui, state, flight, screen, prompt, tabBar, init, documentListeners, mutate };
+  return { ui, state, flight, screen, prompt, tabBar, init, documentListeners, mutate, els };
 }
 
 beforeEach(() => {
@@ -417,4 +419,84 @@ test("a hold ending with the home showing under a page's prompt: the queued dest
   expect(openStampManager).toHaveBeenCalledTimes(1);
   mutate();
   expect(openStampManager).toHaveBeenCalledTimes(1);
+});
+
+// Codex's fifth and sixth reviews of #1599, identity: a security status read,
+// and the Radicle DID, are written only by the latest of the reads that
+// write them.
+describe("the identity view's status writes", () => {
+  const flushAll = async () => {
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  };
+  const withDid = (did) => ({ ...identityStatus, radicle: { did } });
+
+  async function identityView() {
+    const ctx = await loadWalletUi({ elements: ['sidebar-radicle-id', 'sidebar-touchid-value', 'sidebar-ipfs-id', 'sidebar-swarm-id'] });
+    stubs['./wallet/wallet-selector.js'].loadDerivedWallets = jest.fn(async () => {});
+    stubs['./wallet/radicle-identity.js'].describeRadicleIdentity = jest.fn((status) => ({
+      did: status?.radicle?.did ?? null,
+      text: status?.radicle?.did ?? '--',
+      title: '',
+    }));
+    let radicleStatus = null;
+    window.radicle = { onStatusUpdate: jest.fn((fn) => (radicleStatus = fn)) };
+    window.quickUnlock = { canUseTouchId: jest.fn(async () => true), isEnabled: jest.fn(async () => true) };
+    await ctx.init(withDid('did:key:first'));
+    await flushAll();
+    return { ...ctx, radicleStatus: () => radicleStatus() };
+  }
+
+  test("an older load's Touch ID read failing after a newer load wrote it: the newer answer stays", async () => {
+    const ctx = await identityView();
+    let failOlder;
+    window.quickUnlock.canUseTouchId = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (failOlder = reject)))
+      .mockResolvedValue(true);
+    const older = ctx.ui.updateIdentityState();
+    await flushAll();
+    await ctx.ui.updateIdentityState();
+    await flushAll();
+    expect(ctx.els['sidebar-touchid-value'].textContent).toBe('Enabled');
+    failOlder(new Error('quick unlock gone'));
+    await older;
+    await flushAll();
+    expect(ctx.els['sidebar-touchid-value'].textContent).toBe('Enabled');
+  });
+
+  test("a Radicle refresh from before the view was left answering after its next load: the next load's DID stays", async () => {
+    const ctx = await identityView();
+    let oldStatus;
+    window.identity.getStatus.mockImplementationOnce(() => new Promise((resolve) => (oldStatus = resolve)));
+    void ctx.radicleStatus();
+    // Left (the vault locked), then back, the view's load finished.
+    window.identity.getStatus.mockResolvedValue(lockedLegacyStatus);
+    await ctx.ui.updateIdentityState();
+    expect(ctx.state.walletState.viewMode).toBe('unlock');
+    window.identity.getStatus.mockResolvedValue(withDid('did:key:next'));
+    await ctx.ui.updateIdentityState();
+    await flushAll();
+    expect(ctx.els['sidebar-radicle-id'].textContent).toBe('did:key:next');
+    oldStatus(withDid('did:key:old'));
+    await flushAll();
+    expect(ctx.els['sidebar-radicle-id'].textContent).toBe('did:key:next');
+    expect(ctx.state.walletState.identityData.radicle.did).toBe('did:key:next');
+  });
+
+  test("a full load waiting on the account list, a Radicle refresh answering meanwhile: the load doesn't paint its older DID over it", async () => {
+    const ctx = await identityView();
+    let listed;
+    stubs['./wallet/wallet-selector.js'].loadDerivedWallets = jest.fn(() => new Promise((resolve) => (listed = resolve)));
+    window.identity.getStatus.mockResolvedValue(withDid('did:key:older'));
+    const loading = ctx.ui.updateIdentityState();
+    await flushAll();
+    window.identity.getStatus.mockResolvedValue(withDid('did:key:newer'));
+    await ctx.radicleStatus();
+    await flushAll();
+    expect(ctx.els['sidebar-radicle-id'].textContent).toBe('did:key:newer');
+    listed();
+    await loading;
+    await flushAll();
+    expect(ctx.els['sidebar-radicle-id'].textContent).toBe('did:key:newer');
+  });
 });

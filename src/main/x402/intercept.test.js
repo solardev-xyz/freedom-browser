@@ -75,6 +75,8 @@ const {
   setPendingPayment,
   settlePendingPaymentsOnNavigation,
   navigationMark,
+  navigationStarts,
+  noteNavigationStart,
   navigatedAwaySince,
   getDetectedPayment,
   clearDetectedPayment,
@@ -502,6 +504,22 @@ describe('detectPaymentRequiredHandler', () => {
     }
   });
 
+  // Codex's sixth review of #1599: an auto-paid subresource whose page was
+  // left while the vault was unlocked ends unpaid, quietly, without a card.
+  test('subresource cap-covered locked-vault: the page left while it waited, the retry refused as stale: null, no card, no error logged', async () => {
+    await coverWithCap();
+    mockSignAndQueueRetry.mockReset()
+      .mockRejectedValueOnce(new Error(VAULT_LOCKED_MESSAGE))
+      .mockRejectedValueOnce(Object.assign(new Error('Not paid: the tab left the page'), { code: 'X402_STALE_AUTO_PAY' }));
+    const handlerPromise = detectPaymentRequiredHandler(detail({ resourceType: 'xhr' }));
+    await flushRetryMicrotasks();
+    settlePendingUnlockWait(7);
+    await expect(handlerPromise).resolves.toBeNull();
+    expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(2);
+    expect(mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:approval-needed')).toEqual([]);
+    expect(log.error.mock.calls.filter(([line]) => String(line).includes('[x402:auto-pay] sign failed'))).toEqual([]);
+  });
+
   test('subresource cap-covered: non-vault-locked sign failure returns null without entering the retry loop', async () => {
     await coverWithCap();
     mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(new Error('signTypedData reverted'));
@@ -675,6 +693,36 @@ describe('detectPaymentRequiredHandler', () => {
     expect(navigatedAwaySince(tab, { resourceType: 'xhr', url: 'https://api.example/data' }, after)).toBe(true);
     cleanupWebContents(tab);
     expect(navigationMark(tab)).toBe(0);
+  });
+
+  // Codex's sixth review of #1599: a navigation that has started and not
+  // committed yet leaves the page too, for the page's own 402 and a
+  // subresource's alike; the start of the 402's own navigation is in its mark.
+  test("a tab's start count: any main-frame start since the 402 leaves its page, before it commits", () => {
+    const tab = 9124;
+    noteNavigationStart(tab); // the 402's own navigation
+    const page = { resourceType: 'mainFrame', url: 'https://api.example/article', startMark: navigationStarts(tab) };
+    const fetch = { resourceType: 'xhr', url: 'https://api.example/data', startMark: navigationStarts(tab) };
+    const mark = navigationMark(tab);
+    settlePendingPaymentsOnNavigation(tab, 'https://api.example/article', 402);
+    expect(navigatedAwaySince(tab, page, mark)).toBe(false);
+    noteNavigationStart(tab);
+    expect(navigatedAwaySince(tab, page, mark)).toBe(true);
+    expect(navigatedAwaySince(tab, fetch, navigationMark(tab))).toBe(true);
+    // A detection without a start mark is judged by its commits alone.
+    expect(navigatedAwaySince(tab, { ...page, startMark: undefined }, mark)).toBe(false);
+    cleanupWebContents(tab);
+    expect(navigationStarts(tab)).toBe(0);
+  });
+
+  test('a detection carries both marks from its 402, the over-cap record and the held request included', async () => {
+    const tab = 7;
+    noteNavigationStart(tab);
+    noteNavigationStart(tab);
+    settlePendingPaymentsOnNavigation(tab, 'https://elsewhere.example/', 200);
+    void detectPaymentRequiredHandler(detail({ id: 4101, url: 'https://api.example/segment/9' }));
+    expect(getDetectedPayment(tab)).toMatchObject({ navigationMark: navigationMark(tab), startMark: navigationStarts(tab) });
+    cleanupWebContents(tab);
   });
 
   test('consumePendingUnlockResume returns null past the TTL', async () => {
@@ -1123,6 +1171,9 @@ describe('approval-card subresource path (await user decision, then 307)', () =>
         detectionId: 'req-1001',
         resourceType: 'xhr',
         requestShape: { method: 'GET', range: null },
+        // Its 402's marks: a page left meanwhile is paid nothing (#1599).
+        navigationMark: 0,
+        startMark: 0,
       },
       authorizedBy: 'manual',
       confirmation,

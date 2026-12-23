@@ -5,6 +5,7 @@ const { activeBzzBases } = require('./state');
 const {
   cleanupWebContents: cleanupX402WebContents,
   settlePendingPaymentsOnNavigation: settleX402PaymentsOnNavigation,
+  noteNavigationStart: noteX402NavigationStart,
 } = require('./x402/intercept');
 const { cleanupAdblockWebContents } = require('./adblock/service');
 const {
@@ -235,8 +236,11 @@ function registerWebContentsHandlers({ isManagedPage, openAgentPopup } = {}) {
     // still the tab's latest navigation (tor-held-loads.js; #473, #1248).
     trackTabNavigation(contents);
     let previousRtcPolicy;
-    contents.on('did-start-navigation', (_event, url, _inPlace, isMainFrame) => {
+    contents.on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
       if (!isMainFrame) return;
+      // The page an x402 payment asked from is being left: a payment, or a
+      // card's Back, no longer acts for it (x402/intercept.js, #1599).
+      if (!inPlace) noteX402NavigationStart(contents.id);
       if (url.startsWith('freedom-preview://')) {
         previousRtcPolicy ??= contents.getWebRTCIPHandlingPolicy?.() || 'default';
         contents.setWebRTCIPHandlingPolicy?.('disable_non_proxied_udp');

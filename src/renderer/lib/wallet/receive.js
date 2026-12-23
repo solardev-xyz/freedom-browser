@@ -43,6 +43,11 @@ export function initReceive() {
   onAccountChange(() => {
     if (receiveScreen && !receiveScreen.classList.contains('hidden')) closeReceive();
   });
+  // The account shown removed (a deletion main answered): its address and
+  // QR go at once, whether or not main's account can be read back (#1599).
+  window.addEventListener?.('wallet:active-record-removed', () => {
+    if (receiveScreen && !receiveScreen.classList.contains('hidden')) closeReceive();
+  });
 
   setupReceiveScreen();
 }

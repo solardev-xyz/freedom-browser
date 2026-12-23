@@ -233,6 +233,45 @@ describe('the active account, set in one place', () => {
     expect(walletState.activeWalletIndex).toBe(B.index);
   });
 
+  // Codex's sixth review of #1599, §5: the account shown removed is said at
+  // once, for a screen showing its address; another account's removal isn't.
+  test('removing the active record says so to the window; removing another says nothing', async () => {
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: 1, fullAddresses: { wallet: B.address } };
+    const { mod } = await load(walletState);
+    global.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init?.detail; } };
+    window.dispatchEvent = jest.fn();
+    try {
+      mod.removeRecord(A.index);
+      expect(window.dispatchEvent).not.toHaveBeenCalled();
+      mod.removeRecord(B.index);
+      expect(window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'wallet:active-record-removed', detail: { index: 1 } }));
+    } finally {
+      delete global.CustomEvent;
+    }
+  });
+
+  // Codex's sixth review of #1599, §5: an older reload whose read rejects
+  // after a newer one answered stops there: no retry, nothing applied.
+  test('an older reload rejecting after a newer one applied: it reads nothing again, and the newer answer stays', async () => {
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod } = await load(walletState);
+    const older = deferred();
+    window.wallet.getActiveIndex = jest
+      .fn()
+      .mockImplementationOnce(() => older.promise.then(() => { throw new Error('core busy'); }))
+      .mockResolvedValueOnce({ success: true, index: B.index })
+      .mockResolvedValue({ success: true, index: A.index });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const first = mod.loadDerivedWallets();
+    await mod.loadDerivedWallets();
+    expect(walletState.activeWalletIndex).toBe(B.index);
+    const reads = window.wallet.getActiveIndex.mock.calls.length;
+    older.resolve();
+    await first;
+    expect(window.wallet.getActiveIndex.mock.calls.length).toBe(reads);
+    expect(walletState.activeWalletIndex).toBe(B.index);
+  });
+
   // Finding 4: an added account selects itself only while still wanted.
   test('an added account is kept but selects nothing once its add screen is left, or another selection was asked for since the add began', async () => {
     const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };

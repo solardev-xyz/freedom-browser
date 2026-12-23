@@ -1255,6 +1255,9 @@ contextBridge.exposeInMainWorld('dappPermissions', {
 
 contextBridge.exposeInMainWorld('swarmPermissions', {
   getPermission: (origin) => ipcRenderer.invoke('swarm:get-permission', origin),
+  // Read from the core: `{ read, permission }`, `read` false when it can't
+  // be (#1599).
+  readPermission: (origin) => ipcRenderer.invoke('swarm:read-permission', origin),
   revokePermission: (origin) => ipcRenderer.invoke('swarm:revoke-permission', origin),
   getAllPermissions: () => ipcRenderer.invoke('swarm:get-all-permissions'),
   setAutoApprove: (origin, type, enabled) =>

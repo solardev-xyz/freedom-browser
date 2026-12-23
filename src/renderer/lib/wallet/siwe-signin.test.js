@@ -158,7 +158,8 @@ async function loadCard({ activeGuestId = 7, unlocked = true, wallets } = {}) {
     currentSidebarTurn: jest.fn(() => sidebar.turn),
     sidebarClaimPending: jest.fn(() => false),
   }));
-  jest.doMock('../sidebar.js', () => ({ open: jest.fn(), isVisible: () => sidebar.visible }));
+  const openSidebarPanel = jest.fn();
+  jest.doMock('../sidebar.js', () => ({ open: openSidebarPanel, isVisible: () => sidebar.visible }));
   const recordFor = (index) => (wallets || defaultWallets).find((w) => w.index === index);
   jest.doMock('./wallet-utils.js', () => ({
     escapeHtml: (text) => String(text),
@@ -187,6 +188,7 @@ async function loadCard({ activeGuestId = 7, unlocked = true, wallets } = {}) {
   return {
     sidebar,
     hiders,
+    openSidebarPanel,
     elements,
     electronAPI,
     confirmSigning,
@@ -711,5 +713,89 @@ describe('a deferred challenge', () => {
     jest.advanceTimersByTime(1000);
     await settle();
     expect(ctx.shown()).toBe(true);
+  });
+
+  // Codex's sixth review of #1599, §4: a challenge first received in a
+  // background tab is deferred from the start, so switching to its tab
+  // after the user opened a draft, or dismissed the sidebar, opens nothing
+  // over them.
+  test('received in a background tab, a draft then opened: on its tab it waits for the draft to go', async () => {
+    const ctx = await loadCard({ activeGuestId: 3 });
+    await ctx.arrive(challenge());
+    expect(ctx.shown()).toBe(false);
+    const send = sendUpWhile();
+    await ctx.switchTo(7);
+    jest.advanceTimersByTime(3000);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    expect(ctx.openSidebarPanel).not.toHaveBeenCalled();
+    send.up = false;
+    jest.advanceTimersByTime(1000);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+  });
+
+  test('received in a background tab, the sidebar then dismissed: on its tab it stays closed until the sidebar is opened again', async () => {
+    const ctx = await loadCard({ activeGuestId: 3 });
+    await ctx.arrive(challenge());
+    ctx.sidebar.turn += 1;
+    ctx.sidebar.visible = false;
+    await ctx.switchTo(7);
+    jest.advanceTimersByTime(3000);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    expect(ctx.openSidebarPanel).not.toHaveBeenCalled();
+    ctx.sidebar.visible = true;
+    jest.advanceTimersByTime(1000);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+  });
+
+  test("received while another tab's card was up: on its tab, after that card went and a draft opened, it waits for the draft", async () => {
+    const ctx = await loadCard({ activeGuestId: 3 });
+    await ctx.arrive({ ...challenge(), id: 'c3', webContentsId: 3, domain: 'three.example' });
+    expect(ctx.shown()).toBe(true);
+    await ctx.arrive(challenge());
+    await ctx.click('siwe-signin-cancel');
+    const send = sendUpWhile();
+    await ctx.switchTo(7);
+    jest.advanceTimersByTime(3000);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    send.up = false;
+    jest.advanceTimersByTime(1000);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+  });
+
+  test("a deferred challenge's tab doesn't hold back a fresh challenge of that tab received while it is shown", async () => {
+    const ctx = await loadCard({ activeGuestId: 3 });
+    await ctx.arrive(challenge());
+    const send = sendUpWhile();
+    await ctx.switchTo(7);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    const fresh = { ...challenge(), id: 'c-fresh' };
+    await ctx.arrive(fresh);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+    expect(ctx.electronAPI.siweGetChallenge).toHaveBeenLastCalledWith({ id: 'c-fresh' });
+    send.up = false;
+  });
+
+  test('a deferred challenge that expires is forgotten: a later one of its tab, received on it, opens', async () => {
+    const ctx = await loadCard({ activeGuestId: 3 });
+    const first = challenge();
+    await ctx.arrive(first);
+    await ctx.closed(first.id);
+    await ctx.switchTo(7);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    const later = { ...challenge(), id: 'c-later' };
+    const send = sendUpWhile();
+    await ctx.arrive(later);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+    send.up = false;
   });
 });

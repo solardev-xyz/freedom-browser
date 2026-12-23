@@ -34,7 +34,11 @@ async function load() {
   global.document = createDocument({ elementsById: elements });
   const created = [];
   global.window = {
-    swarmPermissions: { setAutoApprove: jest.fn(async () => true) },
+    swarmPermissions: {
+      setAutoApprove: jest.fn(async () => true),
+      // Main's read from the core: the rule off.
+      readPermission: jest.fn(async () => ({ read: true, permission: { autoApprove: { feeds: false } } })),
+    },
     swarmFeedStore: {
       createAppScopedIdentity: jest.fn(
         (origin, options) => new Promise((resolve) => created.push(() => resolve({ origin, label: options.label })))
@@ -73,7 +77,7 @@ test("A saved, cancelled, then B opened: A's creation answering late leaves B's 
   await save('B');
   created[1]();
   await flush();
-  expect(bAnswer).toEqual({ origin: 'https://b.example', label: 'B', feedAutoApproveOff: true });
+  expect(bAnswer).toEqual({ origin: 'https://b.example', label: 'B', feedAutoApprove: 'off' });
   expect(elements['sidebar-publisher-identity-create'].classList.contains('hidden')).toBe(true);
 });
 
@@ -82,7 +86,7 @@ test('a Save answering on its own screen closes it and answers its request', asy
   const a = mod.showPublisherIdentityCreate('https://a.example');
   await save('A');
   created[0]();
-  await expect(a).resolves.toEqual({ origin: 'https://a.example', label: 'A', feedAutoApproveOff: true });
+  await expect(a).resolves.toEqual({ origin: 'https://a.example', label: 'A', feedAutoApprove: 'off' });
   expect(elements['sidebar-publisher-identity-create'].classList.contains('hidden')).toBe(true);
 });
 
@@ -124,18 +128,31 @@ test("a Save cancelled while it ran, B's creation screen up by its end: A's feed
   expect(window.swarmPermissions.setAutoApprove).not.toHaveBeenCalledWith('https://b.example', expect.anything(), expect.anything());
 });
 
-// Codex's fifth review of #1599, §7: the creation says whether the site's
-// feed auto-approve is known to be off, as read back after the revoke.
+// Codex's fifth and sixth reviews of #1599, §7: the creation says what the
+// site's feed auto-approve is, as main read it back from the core after the
+// revoke: off only on a read that succeeded showing it off, whatever the
+// write answered; a read that couldn't be made is unknown, never off.
+const failed = () => { throw new Error('main busy'); };
 test.each([
-  ['the revoke failed, the rule still on', () => { throw new Error('main busy'); }, { autoApprove: { feeds: true } }, false],
-  ['the revoke went through', async () => true, { autoApprove: { feeds: false } }, true],
-])('%s: the answer says so', async (_label, revoke, readBack, off) => {
+  ['the revoke failed, the rule still on', failed, { read: true, permission: { autoApprove: { feeds: true } } }, 'on'],
+  ['the revoke went through', async () => true, { read: true, permission: { autoApprove: { feeds: false } } }, 'off'],
+  ['the revoke failed, the read shows it off', failed, { read: true, permission: { autoApprove: { feeds: false } } }, 'off'],
+  ['the revoke went through, the read shows it still on', async () => true, { read: true, permission: { autoApprove: { feeds: true } } }, 'on'],
+  ['the revoke failed and the rule could not be read (the core away)', failed, { read: false }, 'unknown'],
+  ['the revoke wrote nothing and the rule could not be read', async () => false, { read: false }, 'unknown'],
+  ['the read itself rejected', async () => true, Promise.reject(new Error('ipc gone')), 'unknown'],
+  ['the site has no connection, read from the core', async () => false, { read: true, permission: null }, 'off'],
+])('%s: the answer says so', async (_label, revoke, readBack, rule) => {
   const { mod, created, save } = await load();
   window.swarmPermissions.setAutoApprove = jest.fn(revoke);
-  window.swarmPermissions.getPermission = jest.fn(async () => readBack);
+  if (readBack instanceof Promise) readBack.catch(() => {});
+  window.swarmPermissions.readPermission = jest.fn(() => (readBack instanceof Promise ? readBack : Promise.resolve(readBack)));
+  // The mirror's own answer counts for nothing: empty, as when the core went away.
+  window.swarmPermissions.getPermission = jest.fn(async () => null);
   jest.spyOn(console, 'error').mockImplementation(() => {});
   const a = mod.showPublisherIdentityCreate('https://a.example');
   await save('A');
   created[0]();
-  await expect(a).resolves.toMatchObject({ feedAutoApproveOff: off });
+  await expect(a).resolves.toMatchObject({ feedAutoApprove: rule });
+  expect(window.swarmPermissions.readPermission).toHaveBeenCalledWith('https://a.example');
 });

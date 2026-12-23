@@ -232,6 +232,12 @@ async function openPaymentCard(electronApp, window, ledger, { id = 4101, entries
       return typeof guestId;
     })
     .toBe('number');
+  // The tab's own page loaded first: the 402 stands in for that page's, so
+  // no commit after it leaves the page (main refuses a payment whose page
+  // was left, at the panel as at Pay, #1599).
+  await expect
+    .poll(() => electronApp.evaluate(({ webContents }, id) => webContents.fromId(id)?.isLoading() ?? true, guestId))
+    .toBe(false);
   await detect402(electronApp, { guestId, id, entries });
   return guestId;
 }

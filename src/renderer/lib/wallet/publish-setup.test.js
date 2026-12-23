@@ -1092,6 +1092,36 @@ describe('the pay step, round 15', () => {
     expect(ctx.elements['publish-pay-copy'].classList.contains('copied')).toBe(false);
   });
 
+  // Codex's sixth review of #1599: a push changing the address to pay in the
+  // same visit takes down a Copy confirmed, or still on its way, for the
+  // address before.
+  test.each([
+    ['answering after the change', false],
+    ['confirmed before the change', true],
+  ])('a Copy %s: no confirmation for the new address', async (_label, answerFirst) => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    let copied;
+    window.electronAPI = { copyText: jest.fn(() => new Promise((resolve) => (copied = resolve))) };
+    ctx.elements['publish-pay-copy'].dispatch('click');
+    await flush();
+    if (answerFirst) {
+      copied({ success: true });
+      await flush();
+      expect(ctx.elements['publish-pay-copy'].classList.contains('copied')).toBe(true);
+    }
+    const other = '0x' + '77'.repeat(20);
+    const push = window.publishSetup.onState.mock.calls[0][0];
+    push({ ...state, operation: { ...state.operation, quote: { ...state.operation.quote, walletAddress: other } } });
+    await flush();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe(other);
+    if (!answerFirst) copied({ success: true });
+    await flush();
+    expect(ctx.elements['publish-pay-copy'].classList.contains('copied')).toBe(false);
+  });
+
   test('the ways to pay show as one group for a payable figure, with the node wallet\'s balance and where to check a payment already sent', async () => {
     const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
     const ctx = await load({ state });

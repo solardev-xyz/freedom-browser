@@ -23,7 +23,7 @@ afterEach(() => {
   }
 });
 
-async function load() {
+async function load({ createModule = () => ({ showPublisherIdentityCreate: jest.fn() }) } = {}) {
   jest.resetModules();
   const elements = Object.fromEntries(
     [
@@ -61,7 +61,7 @@ async function load() {
   }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false, isSignatureInFlight: () => false }));
   jest.doMock('./vault-unlock.js', () => ({ showVaultUnlock: jest.fn() }));
-  jest.doMock('./publisher-identity-create.js', () => ({ showPublisherIdentityCreate: jest.fn() }));
+  jest.doMock('./publisher-identity-create.js', createModule);
   const renderPublisherIdentitySelector = jest.fn();
   jest.doMock('./publisher-identity-selector.js', () => ({
     BEE_WALLET_IDENTITY_ID: 'bee',
@@ -111,4 +111,52 @@ test("Back pressed while a site's detail reads its vault state: no detail, no un
   expect(showVaultUnlock).not.toHaveBeenCalled();
   expect(elements['sidebar-publisher-identities'].classList.contains('hidden')).toBe(true);
   expect(window.swarmFeedStore.getOriginIdentities).not.toHaveBeenCalled();
+});
+
+// Codex's sixth review of #1599, §7: the Publisher screen says the site's
+// feed rule as the creation, or an activation, read it back: off only when
+// a read showed it off; still on, or unknown, pointing to where it is
+// turned off.
+describe("the Publisher screen's feed rule note", () => {
+  async function onDetail(createWith) {
+    const ctx = await load({
+      createModule: () => ({
+        ...jest.requireActual('./publisher-identity-create.js'),
+        showPublisherIdentityCreate: jest.fn(async (origin) => createWith(origin)),
+      }),
+    });
+    ctx.row(A).dispatch('click');
+    await flush();
+    ctx.reads[A]({ activeIdentityId: 'a1', origin: A });
+    await flush();
+    return { ...ctx, options: () => ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[2] };
+  }
+
+  test.each([
+    ['off', /was created and selected\. Feed auto-approve was turned off\./],
+    ['on', /Feed auto-approve could not be turned off: turn it off in this site's Swarm permissions\./],
+    ['unknown', /Feed auto-approve couldn't be checked, so it may still be on: turn it off in this site's Swarm permissions\./],
+  ])('a creation reading the rule back %s says so', async (rule, note) => {
+    const ctx = await onDetail((origin) => ({ origin, activeIdentityId: 'a2', feedAutoApprove: rule }));
+    await ctx.options().onCreateAppScoped();
+    await flush();
+    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(note);
+  });
+
+  test.each([
+    ['read back off', { read: true, permission: { autoApprove: { feeds: false } } }, /is now active\. Feed auto-approve was turned off\./],
+    ['unreadable (the core away)', { read: false }, /is now active\. Feed auto-approve couldn't be checked/],
+    ['still on', { read: true, permission: { autoApprove: { feeds: true } } }, /is now active\. Feed auto-approve could not be turned off/],
+  ])('an activation, the rule %s: the note says so', async (_label, readBack, note) => {
+    const ctx = await onDetail(() => null);
+    window.swarmPermissions = {
+      setAutoApprove: jest.fn(async () => readBack.read === true),
+      readPermission: jest.fn(async () => readBack),
+    };
+    window.swarmFeedStore.activateFeedIdentity = jest.fn(async (origin, id) => ({ origin, activeIdentityId: id }));
+    await ctx.options().onSelect({ id: 'a3' });
+    await flush();
+    expect(window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith(A, 'feeds', false);
+    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(note);
+  });
 });

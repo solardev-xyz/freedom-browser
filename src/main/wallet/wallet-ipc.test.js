@@ -919,6 +919,21 @@ describe('signing handlers require a main-side confirmation', () => {
       expect(outstanding()).toBe(0);
     });
 
+    // #1599: x402's refusal codes ride through, so the card hands over to
+    // the tab's own payment; another error's code does not.
+    test.each([
+      ['X402_SUPERSEDED', { code: 'X402_SUPERSEDED' }],
+      ['X402_STALE_AUTO_PAY', { code: 'X402_STALE_AUTO_PAY' }],
+      ['something else', {}],
+    ])("main's refusal of the payment (%s) says its code to the card when it is x402's", async (code, expected) => {
+      mockX402Record.build = () => {
+        throw Object.assign(new Error('Not this payment'), { code: code === 'something else' ? 'EOTHER' : code });
+      };
+      const result = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', 0, X402_PAYMENT);
+      expect(result).toEqual({ success: false, error: 'Not this payment', ...expected });
+      expect(asked).toEqual([]);
+    });
+
     test('a cap\'s edit is refused before the panel is asked (X402-2)', async () => {
       const edit = { origin: 'https://pay.example', chainId: 8453, asset: '0xabc', capAmount: '20000000' };
       expect(await handlers['wallet:confirm-signing'](AUTO, 'x402-cap-update', null, edit)).toMatchObject({

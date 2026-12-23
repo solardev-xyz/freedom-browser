@@ -707,6 +707,62 @@ describe('connect ledger: the screen alone', () => {
     expect(ctx.listed().map((a) => a.address)).toEqual(['0x' + 'bb'.repeat(20)]);
   });
 
+  // Codex's sixth review of #1599: a page asked for under the scheme before
+  // (Load More's under Live, the user then picking Legacy) writes nothing:
+  // not its rows, its error, nor Load More's state; and Add is never bound
+  // to a row no longer shown.
+  const row = (scheme, index, byte) => ({ scheme, index, address: '0x' + byte.repeat(20), path: `44'/60'/${index}'/0/0` });
+  async function loadMoreThenLegacy(ctx, liveAnswer) {
+    ctx.getAccounts.mockResolvedValue({ success: true, accounts: [row('live', 0, 'aa')] });
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    const held = [];
+    ctx.getAccounts.mockImplementation(() => new Promise((resolve, reject) => held.push({ resolve, reject })));
+    ctx.loadMoreBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(ctx.loadMoreBtn.disabled).toBe(true);
+    ctx.schemeSelect.value = 'legacy';
+    ctx.schemeSelect.dispatch('change');
+    await flushMicrotasks();
+    const listedBefore = ctx.listed();
+    liveAnswer(held[0]);
+    await flushMicrotasks();
+    return { held, listedBefore };
+  }
+
+  test.each([
+    ['answered', (page) => page.resolve({ success: true, accounts: [row('live', 1, 'bb')] })],
+    ['refused', (page) => page.resolve({ success: false, error: 'Ledger busy' })],
+    ['thrown', (page) => page.reject(new Error('Ledger unplugged'))],
+  ])("Load More under the scheme before, %s after a scheme change: nothing written, and the new scheme's page is the list", async (_label, liveAnswer) => {
+    const ctx = await loadScreen();
+    const { held, listedBefore } = await loadMoreThenLegacy(ctx, liveAnswer);
+    // Still reading Legacy: no Live rows, no error, Load More still off.
+    expect(ctx.listed()).toBe(listedBefore);
+    expect(ctx.showInlineError).not.toHaveBeenCalled();
+    expect(ctx.loadMoreBtn.disabled).toBe(true);
+    expect(ctx.submitBtn.disabled).toBe(true);
+    held[1].resolve({ success: true, accounts: [row('legacy', 0, 'cc')] });
+    await flushMicrotasks();
+    expect(ctx.listed().map((a) => a.address)).toEqual(['0x' + 'cc'.repeat(20)]);
+    expect(ctx.loadMoreBtn.disabled).toBe(false);
+  });
+
+  test("a row chosen while the scheme's page was read, the new page not listing it: Add is off, and names nothing", async () => {
+    const ctx = await loadScreen();
+    const { held } = await loadMoreThenLegacy(ctx, (page) => page.resolve({ success: true, accounts: [row('live', 1, 'bb')] }));
+    // A Live row picked in that interval, as the user could from a list
+    // still on screen.
+    ctx.choose(row('live', 1, 'bb'));
+    held[1].resolve({ success: true, accounts: [row('legacy', 0, 'cc')] });
+    await flushMicrotasks();
+    expect(ctx.submitBtn.disabled).toBe(true);
+    ctx.submitBtn.disabled = false;
+    ctx.submitBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(ctx.addAccount).not.toHaveBeenCalled();
+  });
+
   test('several accounts are named together', async () => {
     const { mod } = await loadScreen();
     expect(mod.mismatchNotice([{ name: 'A' }, { name: 'B' }])).toBe(

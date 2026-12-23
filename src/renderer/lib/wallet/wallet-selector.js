@@ -283,6 +283,11 @@ export function removeRecord(index) {
     walletState.derivedWallets = walletState.derivedWallets.filter((w) => w.index !== index);
   }
   listWrites += 1;
+  // The account shown is gone: a screen offering its address (Receive's QR)
+  // takes it down now, before main's account is read back (#1599).
+  if (index === walletState.activeWalletIndex) {
+    window.dispatchEvent?.(new CustomEvent('wallet:active-record-removed', { detail: { index } }));
+  }
 }
 
 function insertRecord(wallet) {
@@ -428,8 +433,10 @@ export async function loadDerivedWallets() {
         window.wallet.getActiveIndex(),
       ]);
     } catch (err) {
-      // Read again, as for an answer that doesn't agree (#1599).
       console.error('[WalletUI] Failed to load derived wallets:', err);
+      // A newer reload answers instead: this one stops, retrying nothing.
+      if (reload !== reloads) return activeRecord();
+      // Read again, as for an answer that doesn't agree (#1599).
       continue;
     }
     if (reload !== reloads) return activeRecord();

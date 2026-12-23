@@ -43,6 +43,11 @@ const {
 } = require('./fee-check');
 const { guestHostedBy } = require('./agent-tab-custody');
 
+// x402's refusals of a payment its card can't pay any more, at the
+// approvals panel as at Pay (x402/intercept.js `STALE_AUTO_PAY`,
+// `SUPERSEDED_PAYMENT`): the card hands over on them (#1599).
+const X402_HANDOFF_CODES = new Set(['X402_STALE_AUTO_PAY', 'X402_SUPERSEDED']);
+
 // The renderer's context is display data for the history row. An intent
 // key in it would name a held intent to send again, outside this request's
 // authorization: keys come only from main's own callers (Safe execution and
@@ -733,7 +738,11 @@ function registerWalletIpc() {
       if (err?.code === FEE_CHECK_ASK_AGAIN) {
         return { success: false, error: err.message, code: err.code, feeCheck: err.feeCheck };
       }
-      return { success: false, error: err.message, ...(err?.code === NOT_CONFIRMED ? { code: NOT_CONFIRMED } : {}) };
+      // An x402 payment main no longer holds as the card's (another 402
+      // replaced it, its page was left): said with x402's code, so the card
+      // hands over to the tab's own payment (x402/ipc.js, #1599).
+      const x402Refusal = kind === CONFIRM_KINDS.X402_PAYMENT && X402_HANDOFF_CODES.has(err?.code);
+      return { success: false, error: err.message, ...(err?.code === NOT_CONFIRMED || x402Refusal ? { code: err.code } : {}) };
     }
   });
 

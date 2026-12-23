@@ -24,13 +24,13 @@
  *
  *   x402:cancel({webContentsId, detectionId?, navigate?}) — discard the
  *     detected payment and step the webview back one history entry (or
- *     about:blank if no back stack). `navigate: false` only discards:
- *     the renderer then runs the Back itself so it is counted as a
- *     history traversal. With `detectionId`, never while the tab holds
- *     another detection: a newer one (another page's 402 on the tab) is
- *     left, nothing navigates, and the answer says `stale`. Main navigates
- *     only while the tab is still on the page that asked, and says so as
- *     `current` (the renderer's own Back needs it too).
+ *     about:blank if no back stack). `navigate: false` only discards.
+ *     With `detectionId`, never while the tab holds another detection: a
+ *     newer one (another page's 402 on the tab) is left, nothing
+ *     navigates, and the answer says `stale`. Main navigates only while
+ *     the tab is still on the page that asked, checked in the same step
+ *     as the Back itself, and says so as `current`. The renderer marks the
+ *     Back as a history traversal before it asks (dapp-x402.js `reject`).
  *
  *   x402:get-receipts({limit?}) — recent payments for the Payments tab.
  *
@@ -58,6 +58,7 @@ const {
   clearDetectedPayment,
   navigatedAwaySince,
   STALE_AUTO_PAY,
+  SUPERSEDED_PAYMENT,
   consumePendingUnlockResume,
   hasPendingUnlockWait,
   settlePendingUnlockWait,
@@ -251,6 +252,23 @@ function approvalRecord(webContentsId, detectionId) {
   return { awaiting: null, record: null };
 }
 
+const PAGE_LEFT_ERROR = 'Not paid: the tab left the page that asked for this payment';
+const SUPERSEDED_ERROR = 'Approval is stale — the detection has been superseded';
+
+/**
+ * A page's own payment (its tab-keyed record) whose tab has left that page
+ * since its 402 (`navigatedAwaySince`): no longer the page's to pay. Its
+ * record goes, while it is still the tab's, so it is offered to nobody
+ * again (#1599).
+ */
+function pageLeftBy(webContentsId, stored) {
+  if (!stored || stored.resourceType !== 'mainFrame' || !navigatedAwaySince(webContentsId, stored, stored.navigationMark)) {
+    return false;
+  }
+  if (getDetectedPayment(webContentsId) === stored) clearDetectedPayment(webContentsId);
+  return true;
+}
+
 /** An allowance granted with a payment, as the panel shows it: none, or a whole cap and window. */
 function grantOf(grant) {
   if (grant === undefined || grant === null) return null;
@@ -283,9 +301,15 @@ function grantOf(grant) {
  */
 function paymentApprovalRequest(sender, payload = {}) {
   const detectionId = payload?.detectionId;
-  const { record } = approvalRecord(payload?.webContentsId, detectionId);
+  const { record, stored } = approvalRecord(payload?.webContentsId, detectionId);
+  // Refused as `x402:approve` refuses them, with its codes: the card hands
+  // over to the tab's own payment now (dapp-x402.js, #1599).
+  if (pageLeftBy(payload?.webContentsId, stored)) {
+    throw Object.assign(new Error(PAGE_LEFT_ERROR), { code: STALE_AUTO_PAY });
+  }
   if (!record) {
-    throw new Error(detectionId ? 'Approval is stale — the detection has been superseded' : 'No pending x402 payment to approve');
+    if (detectionId) throw Object.assign(new Error(SUPERSEDED_ERROR), { code: SUPERSEDED_PAYMENT });
+    throw new Error('No pending x402 payment to approve');
   }
   if (!guestHostedBy(sender, record.webContentsId)) throw new Error(NOT_THIS_WINDOW);
   if (isApprovalClaimed(detectionId)) throw new Error('This payment has already been approved');
@@ -442,22 +466,23 @@ function registerX402Ipc() {
     // the WP7.1 subresource path's awaiting detection, or the mainFrame
     // card's tab-keyed one, never a stale detection's successor.
     const { awaiting, record, stored } = approvalRecord(id, detectionId);
-    // A page's own payment whose tab has left that page (a commit since the
-    // 402, the panel up meanwhile): nothing is asked or signed, and the old
-    // detection goes, so it isn't offered again (#1599).
-    if (stored && stored.resourceType === 'mainFrame' && navigatedAwaySince(id, stored, stored.navigationMark)) {
+    // A page's own payment whose tab has left that page (a navigation
+    // started or committed since the 402, the panel up meanwhile): nothing
+    // is asked or signed, and the old detection goes, so it isn't offered
+    // again (#1599).
+    if (pageLeftBy(id, stored)) {
       discardConfirmation(confirmation);
-      if (getDetectedPayment(id) === stored) clearDetectedPayment(id);
-      return { success: false, code: STALE_AUTO_PAY, error: 'Not paid: the tab left the page that asked for this payment' };
+      return { success: false, code: STALE_AUTO_PAY, error: PAGE_LEFT_ERROR };
     }
     if (!record) {
       discardConfirmation(confirmation);
-      return {
-        success: false,
-        error: detectionId
-          ? 'Approval is stale — the detection has been superseded'
-          : 'No pending x402 payment to approve',
-      };
+      // Another 402 on its tab replaced it before it was signed (or it
+      // ended): said with its code, so the card hands over to the tab's own
+      // payment now rather than offering Pay again on one that can't be
+      // paid (#1599).
+      return detectionId
+        ? { success: false, code: SUPERSEDED_PAYMENT, error: SUPERSEDED_ERROR }
+        : { success: false, error: 'No pending x402 payment to approve' };
     }
     if (!guestHostedBy(event.sender, record.webContentsId)) {
       discardConfirmation(confirmation);
@@ -610,10 +635,19 @@ function registerX402Ipc() {
       });
       return { success: true };
     } catch (err) {
-      // The tab left the user's custody while the vault was locked: nothing
-      // was charged or signed, and the card asks for this very charge (a
-      // reload could pay it from the cap once the user has the tab back).
-      if (isCustodyChangedError(err) && resume) {
+      // The tab left the page that asked while the vault was locked (a
+      // navigation started or committed since its 402, another page's 402):
+      // nothing was paid, and nothing is asked or reloaded over the page it
+      // is on now, whatever the core answered (#1599).
+      const left =
+        err?.code === STALE_AUTO_PAY ||
+        (resume && navigatedAwaySince(id, resume.detection, resume.detection?.navigationMark));
+      if (left) {
+        log.info(`[x402:resume-unlock] not paid: the tab left the page (${err?.message || 'navigated'})`);
+      } else if (isCustodyChangedError(err) && resume) {
+        // The tab left the user's custody while the vault was locked: nothing
+        // was charged or signed, and the card asks for this very charge (a
+        // reload could pay it from the cap once the user has the tab back).
         requestManualApprovalForAutoPay(id, resume.detection);
       } else if (isCapNotCoveredError(err) && resume?.detection?.url) {
         // The cap no longer covers it (spent while the vault was locked).
@@ -675,9 +709,10 @@ function registerX402Ipc() {
     const onItsPage =
       Boolean(current) && current.resourceType === 'mainFrame' && !navigatedAwaySince(id, current, current.navigationMark);
     clearDetectedPayment(id);
-    // The renderer drives the Back itself when it can (through
-    // `goBackInHistory`, so the commit is counted as a traversal — see
-    // dapp-x402.js `reject`) and asks main only to clear the detection.
+    // The check above and the Back below are one step: nothing awaits in
+    // between, so no commit or start can land after the check and have the
+    // Back leave it (#1599). The renderer counted the Back as a history
+    // traversal before it asked (dapp-x402.js `reject`).
     if (args.navigate === false) return { success: true, current: onItsPage };
     if (!onItsPage) return { success: true, current: false };
     const wc = webContents.fromId(id);

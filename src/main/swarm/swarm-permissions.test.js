@@ -415,6 +415,31 @@ describe('swarm-permissions', () => {
       expect(result.origin).toBe('ipc-test.eth');
     });
 
+    // #1599: a read that says whether it succeeded, so a rule is said to be
+    // off only on positive evidence, never on an empty mirror.
+    test('read-permission: the grant read from the core, a site with none included', async () => {
+      await grantPermission('read-test.eth', page('read-test.eth'));
+      expect(await ipcHandlers['swarm:read-permission']({}, 'read-test.eth')).toEqual({
+        read: true,
+        permission: expect.objectContaining({ origin: 'read-test.eth', autoApprove: expect.objectContaining({ feeds: false }) }),
+      });
+      expect(await ipcHandlers['swarm:read-permission']({}, 'never-connected.eth')).toEqual({ read: true, permission: null });
+    });
+
+    test("read-permission: a read the core can't answer says so, rather than no grant", async () => {
+      await grantPermission('unread-test.eth', page('unread-test.eth'));
+      const grants = core.grants;
+      core.grants = async (params) => {
+        if (params.key !== undefined) throw new Error('the core went away');
+        return grants(params);
+      };
+      try {
+        expect(await ipcHandlers['swarm:read-permission']({}, 'unread-test.eth')).toEqual({ read: false });
+      } finally {
+        core.grants = grants;
+      }
+    });
+
     // #1416: the chrome reads and narrows the storage grant, never widens it;
     // main describes a batch for its own add prompt, so the chrome has no
     // describe channel.

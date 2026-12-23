@@ -3195,6 +3195,28 @@ describe('round 19: one account per Send, from open to result', () => {
     expect(elements['send-amount'].value).toBe('');
   });
 
+  // Codex's sixth review of #1599, §8 nit: a refused MAX isn't the user's
+  // amount. A link's own amount still comes with the coin it names, and the
+  // refusal's notice goes once that coin is there.
+  test("a link for the coin with an amount, only an ERC-20 funded at first: a refused MAX leaves the link's amount to come, and its notice goes", async () => {
+    const xbzz = { key: 'gnosis-xbzz', symbol: 'xBZZ', decimals: 16, address: '0x' + 'db'.repeat(20), chainId: 100 };
+    const native = { key: '100:native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, state, elements, balanceListeners } = await loadSendScreen({ tokens: [xbzz] });
+    state.walletState.currentBalances = { [xbzz.key]: { formatted: '2', raw: '20000000000000000' } };
+    await mod.openLinkSend({ chainId: 100, recipient: ADDRESS, amount: '0.5' });
+    elements['send-max-btn'].dispatch('click');
+    await settle();
+    expect(elements['send-amount'].value).toBe('');
+    expect(shown(elements, 'send-amount-error')).toBe(true);
+    const balances = await import('./balance-display.js');
+    balances.getTokensWithBalance.mockReturnValue([native, xbzz]);
+    state.walletState.currentBalances = { [xbzz.key]: { formatted: '2', raw: '20000000000000000' }, [native.key]: BALANCE };
+    balanceListeners.forEach((fn) => fn());
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+    expect(elements['send-amount'].value).toBe('0.5');
+    expect(shown(elements, 'send-amount-error')).toBe(false);
+  });
+
   test("a MAX of one asset, then the selection changed without a pick: the amount goes with its asset", async () => {
     const xbzz = { key: 'gnosis-xbzz', symbol: 'xBZZ', decimals: 16, address: '0x' + 'db'.repeat(20), chainId: 100 };
     const native = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };

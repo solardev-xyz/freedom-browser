@@ -23,6 +23,7 @@ async function loadReceive() {
   global.getComputedStyle = () => ({ getPropertyValue: () => '#3c3c3c' });
   // Each draw waits for its test to answer it.
   const draws = [];
+  const windowListeners = {};
   global.window = {
     wallet: {
       generateQR: jest.fn(
@@ -31,13 +32,14 @@ async function loadReceive() {
       ),
     },
     electronAPI: { copyText: jest.fn().mockResolvedValue() },
+    addEventListener: jest.fn((type, fn) => (windowListeners[type] = fn)),
   };
   const state = await import('./wallet-state.js');
   state.walletState.identityView = createElement('div');
   state.walletState.fullAddresses.wallet = A;
   const mod = await import('./receive.js');
   mod.initReceive();
-  return { mod, state, elements, draws };
+  return { mod, state, elements, draws, windowListeners };
 }
 
 afterEach(() => {
@@ -205,4 +207,17 @@ test("the account shown removed, main's not read back yet: no address, no QR, an
   } finally {
     delete global.CustomEvent;
   }
+});
+
+// Codex's sixth review of #1599, §5: the account shown removed while Receive
+// is up: its address and QR go at once, before main's account is read back.
+test('the account shown removed while Receive is up: the screen and its code go at once', async () => {
+  const { mod, state, elements, draws, windowListeners } = await loadReceive();
+  const opening = mod.openReceive();
+  draws[0].answer();
+  await opening;
+  expect(elements['receive-qr-image'].src).toBe(`data:qr,${A}`);
+  windowListeners['wallet:active-record-removed']();
+  expect(elements['sidebar-receive'].classList.contains('hidden')).toBe(true);
+  expect(state.walletState.identityView.classList.contains('hidden')).toBe(false);
 });

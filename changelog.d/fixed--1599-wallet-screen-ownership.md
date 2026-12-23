@@ -9,6 +9,10 @@
   - A Safe opened from an `ethereum:` link for another network fills in no amount, and says why
   - A Safe transaction saved whose signing board didn't open says where to pick it up
   - An older payment card on a tab no longer cancels, steps back or reloads over a newer page on that tab
+  - A payment card whose request the page replaced hands over to the page's newer request instead of offering Pay again
+  - A sign-in request from a background tab waits for a free sidebar instead of opening over a draft or a closed sidebar
+  - Creating or switching a site's publisher identity says when feed auto-approve couldn't be confirmed off, and its switch stays there to try again
+  - Changing the Ledger account type while more accounts load lists only the new type's accounts
   - A site's payment card read while the vault was locked can be paid once you unlock
   - Activating a Safe after unlocking the vault activates that Safe, not one selected meanwhile
   - Deleting a wallet never picks another for you over one you or another window chose

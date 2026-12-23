@@ -897,6 +897,12 @@ function renderPay(state, op) {
   const uri = quote ? buildPaymentUri(quote.walletAddress, quote.send.wei) : null;
   if (uri !== renderedQrUri) clearPaymentRequest();
   if (payAddress) payAddress.textContent = quote?.walletAddress || '';
+  // Another address to pay (a push in the same visit): a Copy confirmed, or
+  // still on its way, for the one before goes (#1599).
+  if ((quote?.walletAddress || '') !== payCopyAddress) {
+    payCopyAddress = quote?.walletAddress || '';
+    resetPayCopy();
+  }
   if (uri && uri !== renderedQrUri) {
     renderedQrUri = uri;
     generateThemedQr(uri).then((dataUrl) => {
@@ -1177,6 +1183,8 @@ function isWalletHomeShown() {
 // confirms, and its timer clears only its own confirmation (#1599).
 let payCopyPress = 0;
 let payCopyTimer = null;
+// The address the pay step shows, which a Copy press confirms for.
+let payCopyAddress = '';
 
 function resetPayCopy() {
   payCopyPress += 1;

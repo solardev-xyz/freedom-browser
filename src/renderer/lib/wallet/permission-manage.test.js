@@ -703,6 +703,28 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
     expect(global.window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('bzz://aaaa', type, false);
     expect(toggle.disabled).toBe(true);
   });
+
+  // Codex's sixth review of #1599, §7: the retry the screens point to works:
+  // a turn-off that fails, or writes nothing, leaves the box on to try again.
+  test.each([
+    ['refused', async () => { throw new Error('main busy'); }],
+    ['writing nothing', async () => false],
+  ])('feeds: a turn-off %s leaves the box on and usable, and a retry that goes through turns it off', async (_label, fail) => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true, 'feeds');
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    global.window.swarmPermissions.setAutoApprove = jest.fn(fail);
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect(toggle.checked).toBe(true);
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.title).toMatch(/try again/i);
+    global.window.swarmPermissions.setAutoApprove = jest.fn(async () => true);
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(true);
+  });
 });
 
 // Codex round 19 on #1599, finding 8: a permission screen whose data comes
@@ -808,6 +830,7 @@ describe('back from creating a publisher identity', () => {
     }));
     let sidebar = null;
     jest.doMock('./publisher-identity-create.js', () => ({
+      ...jest.requireActual('./publisher-identity-create.js'),
       // The creation screen takes the sidebar, as the real one does.
       showPublisherIdentityCreate: jest.fn(() => {
         sidebar.turn += 1;
@@ -841,15 +864,31 @@ describe('back from creating a publisher identity', () => {
     expect(ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden')).toBe(true);
   });
 
-  // Codex's fifth review of #1599, §7: a creation whose feed rule could
-  // not be confirmed off says so, and the toggle shows the rule as read.
-  test('saved, the feed rule not confirmed off: the screen says so, and the toggle shows the rule as it is', async () => {
+  // Codex's fifth and sixth reviews of #1599, §7: a creation says what its
+  // feed rule is as read back. Still on, or unknown (the core away), the
+  // toggle is there to turn it off again, even when the other controls'
+  // read comes back empty or fails.
+  const created = (feedAutoApprove) => ({ activeIdentityId: 'b', identities: [{ id: 'b', mode: 'app-scoped', stored: true }], feedAutoApprove });
+  test.each([
+    ['still on', 'on', async () => ({ origin: 'bzz://aaaa', autoApprove: { feeds: true } }), /could not be turned off: turn it off above/],
+    ['unknown, the mirror empty', 'unknown', async () => null, /couldn't be checked, so it may still be on: turn it off above/],
+    ['unknown, the controls read failing', 'unknown', async () => { throw new Error('ipc gone'); }, /couldn't be checked/],
+  ])('saved, the feed rule %s: the screen says so, and the toggle offers turning it off', async (_label, rule, read, note) => {
     const ctx = await openSwarmWithCreate();
-    global.window.swarmPermissions.getPermission = jest.fn().mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { feeds: true } });
-    ctx.child().resolve({ activeIdentityId: 'b', identities: [{ id: 'b', mode: 'app-scoped', stored: true }], feedAutoApproveOff: false });
+    global.window.swarmPermissions.getPermission = jest.fn(read);
+    ctx.child().resolve(created(rule));
     await ctx.creating;
     expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(true);
-    expect(ctx.elements['swarm-perms-identity-note'].textContent).toMatch(/could not be turned off/);
+    expect(ctx.elements['swarm-perms-feeds-toggle'].disabled).toBe(false);
+    expect(ctx.elements['swarm-perms-identity-note'].textContent).toMatch(note);
+  });
+
+  test('saved, the feed rule read back off: the screen says it was turned off', async () => {
+    const ctx = await openSwarmWithCreate();
+    ctx.child().resolve(created('off'));
+    await ctx.creating;
+    expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(false);
+    expect(ctx.elements['swarm-perms-identity-note'].textContent).toMatch(/Feed auto-approve was turned off\./);
   });
 
   // Codex's fourth review of #1599, §7: the account changed while the
@@ -907,6 +946,7 @@ describe("a Swarm identity follow-up keeps to its own site", () => {
     const feedsFor = { 'bzz://aaaa': true, 'bzz://bbbb': true };
     Object.assign(global.window.swarmPermissions, {
       getPermission: jest.fn(async (origin) => ({ origin, autoApprove: { feeds: feedsFor[origin] } })),
+      readPermission: jest.fn(async (origin) => ({ read: true, permission: { origin, autoApprove: { feeds: feedsFor[origin] } } })),
       hasMessagingGrant: jest.fn().mockResolvedValue(false),
       setAutoApprove: jest.fn(async (origin, type, enabled) => {
         if (type === 'feeds') feedsFor[origin] = enabled;
@@ -934,5 +974,37 @@ describe("a Swarm identity follow-up keeps to its own site", () => {
     expect(ctx.elements['swarm-perms-site'].textContent).toBe('bzz://bbbb');
     expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(true);
     expect(renders.length).toBe(rendersBefore);
+  });
+
+  // Codex's sixth review of #1599, §7: an activation says its feed rule as
+  // read back too: one the core couldn't read is never said to be off.
+  test.each([
+    ['read back off', { read: true, permission: { autoApprove: { feeds: false } } }, false, /is now active\. Feed auto-approve was turned off\./],
+    ["unreadable (the core away)", { read: false }, true, /couldn't be checked, so it may still be on: turn it off above/],
+  ])('an activation on its own screen, the rule %s: the note and the toggle say so', async (_label, readBack, checked, note) => {
+    const renders = [];
+    jest.doMock('./publisher-identity-selector.js', () => ({
+      BEE_WALLET_IDENTITY_ID: 'bee',
+      getActivePublisherIdentity: jest.fn((state) => state?.identities?.[0] ?? null),
+      identityLabel: jest.fn(() => 'Identity'),
+      renderPublisherIdentitySelector: jest.fn((_el, state, options) => renders.push({ state, options })),
+    }));
+    const ctx = await loadPermissionManage();
+    Object.assign(global.window.swarmPermissions, {
+      getPermission: jest.fn(async (origin) => ({ origin, autoApprove: { feeds: true } })),
+      readPermission: jest.fn(async () => readBack),
+      hasMessagingGrant: jest.fn().mockResolvedValue(false),
+      setAutoApprove: jest.fn(async () => readBack.read),
+    });
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest.fn(async (origin) => ({ origin, activeIdentityId: 'x', identities: [{ id: 'x', mode: 'app-scoped', stored: true }] })),
+      activateFeedIdentity: jest.fn(async (origin) => ({ origin, activeIdentityId: 'y', identities: [{ id: 'y', mode: 'app-scoped', stored: true }] })),
+    };
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    await renders.at(-1).options.onSelect({ id: 'y' });
+    expect(ctx.elements['swarm-perms-feeds-toggle'].checked).toBe(checked);
+    expect(ctx.elements['swarm-perms-feeds-toggle'].disabled).toBe(!checked);
+    expect(ctx.elements['swarm-perms-identity-note'].textContent).toMatch(note);
   });
 });

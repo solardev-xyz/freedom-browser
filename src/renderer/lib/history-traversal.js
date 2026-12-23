@@ -13,7 +13,8 @@
 // `navigationState`: `page-context-menu.js` is one of the four renderer
 // routes into a traversal — the toolbar's back/forward buttons and the
 // `interstitial:go-back` handler, both in `navigation.js`, and the x402
-// card's Cancel (`wallet/dapp-x402.js`) are the others — and it
+// card's Cancel (`wallet/dapp-x402.js`, which marks the Back here and has
+// main run it, `markHistoryTraversal`) are the others — and it
 // deliberately does not import `tabs.js` (it resolves the active
 // guest off the DOM), while `tabs.js` already imports `page-context-menu.js`,
 // so putting the setter there would close an import cycle.
@@ -75,6 +76,24 @@ export const goBackInHistory = (webview) => {
   if (!webview?.canGoBack?.()) return false;
   markTraversalPending(webview);
   webview.goBack();
+  return true;
+};
+
+/**
+ * Mark a Back that main runs for `webview` as a history traversal, before
+ * main is asked to run it: the x402 card's Cancel (wallet/dapp-x402.js),
+ * whose Back main runs in the same step as its last check that the tab is
+ * still on the card's page (x402/ipc.js `x402:cancel`, #1599). A Back main
+ * declines leaves this mark standing, the bounded surplus described above:
+ * at worst a redundant re-resolution, or a gateway page left in place with
+ * its pill showing (gateway-offer-ui.js, `seenTraversals`).
+ *
+ * @param {object|null} webview - guest `<webview>` element
+ * @returns {boolean} true when the mark was made
+ */
+export const markHistoryTraversal = (webview) => {
+  if (!webview) return false;
+  markTraversalPending(webview);
   return true;
 };
 

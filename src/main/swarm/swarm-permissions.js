@@ -47,6 +47,7 @@ const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const { withOriginLock } = require('./origin-mutation-lock');
 const { grantStore } = require('../core/grants');
+const { watchdogMs } = require('../core/core-deadlines');
 const { normalizeActPublisher } = require('./act-publisher');
 const { validateActRequest } = require('./act-request');
 
@@ -433,6 +434,10 @@ function registerSwarmPermissionsIpc() {
     return getPermission(origin);
   });
 
+  // The grant read from the core, said whether the read succeeded
+  // (`readPermission`).
+  ipcMain.handle(IPC.SWARM_READ_PERMISSION, (_event, origin) => readPermission(origin));
+
   // Refused for every site (freedom-core design 0011, "Grants"; PRQ-7b): a
   // Swarm connection is written by main itself, for the key it attested,
   // from the user's decision on the prompt it issued. The chrome named the
@@ -527,9 +532,35 @@ function readBack(origin) {
   return store().readBack(normalizeOrigin(origin));
 }
 
+/**
+ * The origin's grant read from the core now: `{ read: true, permission }`
+ * (`permission` null for no grant) once main's mirror holds the core's
+ * answer for the key, or `{ read: false }` when that read failed or ran past
+ * a grant read's watchdog. The mirror's own answer (getPermission) can't
+ * tell an absent grant from one it couldn't read: a rule turned off is said
+ * to be off only on a read that succeeded (#1599).
+ * @param {string} origin
+ * @returns {Promise<{ read: true, permission: Object|null } | { read: false }>}
+ */
+async function readPermission(origin) {
+  let timer = null;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), watchdogMs('approval.grants'));
+  });
+  try {
+    const read = await Promise.race([readBack(origin), late]);
+    return read ? { read: true, permission: getPermission(origin) } : { read: false };
+  } catch {
+    return { read: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 module.exports = {
   getPermission,
   readBack,
+  readPermission,
   grantPermission,
   revokePermission,
   getAllPermissions,
