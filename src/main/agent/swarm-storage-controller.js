@@ -69,7 +69,16 @@ function ownNodeUp(node) {
 function summary(op, node = null) {
   if (!op) return { state: 'none' };
   const base = { operationId: op.id, kind: op.kind, phase: op.phase };
-  if (op.phase === 'done') return { ...base, state: 'done', result: op.result ?? null };
+  // The words main composed from the operation's facts as it was read
+  // (spendNote, retryNote): taken as they are, never written here.
+  if (op.phase === 'done') {
+    return {
+      ...base,
+      state: 'done',
+      result: op.result ?? null,
+      ...(op.spendNote ? { spend: op.spend, spendNote: op.spendNote } : {}),
+    };
+  }
   if (op.phase === 'failed') {
     // What it is known to have spent, and what to check, beside its reason.
     const spend = op.spend ?? 'maybe';
@@ -79,9 +88,9 @@ function summary(op, node = null) {
       error: op.error ?? null,
       uncertain: op.uncertain === true,
       spend,
-      ...(spend !== 'none' ? { spendNote: describeSpend(spend) } : {}),
+      ...(spend !== 'none' ? { spendNote: op.spendNote ?? describeSpend(spend) } : {}),
       check: op.check ?? null,
-      ...(op.retryRefused === true ? { retryRefused: true } : {}),
+      ...(op.retryRefused === true ? { retryRefused: true, retryNote: op.retryNote ?? null } : {}),
     };
   }
   // Held: Freedom isn't asking for a payment (the node's wallet isn't the

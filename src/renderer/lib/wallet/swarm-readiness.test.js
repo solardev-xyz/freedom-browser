@@ -345,3 +345,25 @@ describe('swarm-readiness view helpers', () => {
     }
   });
 });
+
+// Codex round 23 (#1571): the words come from what main composed from the
+// facts as it was read.
+describe('a Try Again and its payments, as main composed them', () => {
+  let describeDone;
+  beforeAll(async () => {
+    ({ describeDone } = await import('./swarm-readiness.js'));
+  });
+  const deposit = (result, extra = {}) => ({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result, ...extra });
+  test('two verified payments are said as two, on a stopped retry and on a retry whose own payment landed', () => {
+    expect(describeDone(deposit({ deposit: true, supersededBy: 1, first: true, othersMayHavePaid: false, verifiedPayments: 2 }))).toBe(
+      '2 payments of this top-up are verified on Gnosis Chain, so Freedom stopped this retry.'
+    );
+    expect(describeDone(deposit({ deposit: true, verifiedPayments: 2 }))).toMatch(/Added 0\.1 xBZZ to the chequebook deposit\..* 2 payments of this top-up are verified on Gnosis Chain, so the deposit got more than one/);
+    expect(describeDone(deposit({ deposit: true, verifiedPayments: 1 }))).not.toMatch(/payments of this top-up/);
+  });
+
+  test("a stopped retry's own verified swap is said beside the attempt that verified", () => {
+    const text = describeDone(deposit({ deposit: true, supersededBy: 1, first: true, othersMayHavePaid: false, verifiedPayments: 1 }, { spendNote: 'A swap of xDAI for xBZZ for this purchase is verified on Gnosis Chain; its xBZZ went to your node wallet.' }));
+    expect(text).toBe('The first attempt of this top-up is verified on Gnosis Chain, so Freedom stopped this retry. A swap of xDAI for xBZZ for this purchase is verified on Gnosis Chain; its xBZZ went to your node wallet.');
+  });
+});
