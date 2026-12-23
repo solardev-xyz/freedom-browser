@@ -15,6 +15,24 @@ const READ_METHODS = new Set([
 const MAX_BODY = 256 * 1024;
 const MAX_RESPONSE = 16 * 1024 * 1024;
 const MAX_ACTIVE = 8;
+// Requests past MAX_ACTIVE wait here, first come first served, rather than
+// being refused at once (#1587). Ant reads one quote's chain values one after
+// another, about seven reads per quote (ant v0.5.81 `quote_extend`), so the
+// Make Bigger and Keep Longer lists' 13 parallel quotes need about 13 slots
+// for a moment, plus Ant's own background reads. A refusal reaches Ant as
+// "unknown RPC error" and fails the whole quote, with no retry. The queue is
+// bounded in length and in time so a runaway client still meets a refusal
+// instead of piling up: the wait is well inside Ant's 30 s request timeout
+// (`RPC_REQUEST_TIMEOUT`), leaving the read itself the rest of it.
+const MAX_QUEUED = 16;
+const QUEUE_WAIT_MS = 10000;
+// Every request holds its own connection (each answer closes it), so the
+// connection cap leaves room for the active and queued ones plus a few to
+// carry refusals. Past it Node drops the socket with no answer at all.
+const MAX_CONNECTIONS = MAX_ACTIVE + MAX_QUEUED + 8;
+// Refusals are logged at most once per window, with a count, so a runaway
+// client cannot flood main.log (#511).
+const REFUSAL_LOG_INTERVAL_MS = 10000;
 const MAX_LOG_LINE = 64 * 1024;
 const MAX_ERROR_MESSAGE = 500;
 // A wide log scan gets a longer quorum and Direct budget than an interactive
@@ -333,11 +351,79 @@ async function startAntChainBridge({
   log = require('../logger'),
   timeoutMs = 120000,
   receiptGraceMs = RECEIPT_GRACE_MS,
+  queueWaitMs = QUEUE_WAIT_MS,
   now = Date.now,
 } = {}) {
   const token = randomBytes(32).toString('hex');
   const route = `/ant-chain/${token}`;
   const active = new Set();
+  // Requests waiting for a slot, oldest first: { controller, admit }.
+  const queue = [];
+  // Refusals not yet logged; the first of a burst is logged at once, the rest
+  // as one line with their count when the window ends.
+  let refusals = { count: 0, reason: null, loggedAt: -Infinity };
+  let refusalTimer = null;
+  function logRefusals() {
+    refusalTimer = null;
+    if (refusals.count === 0) return;
+    log.warn(
+      `[Ant chain] Refused ${refusals.count} request${refusals.count === 1 ? '' : 's'}: ` +
+        `${refusals.reason} (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`
+    );
+    refusals = { count: 0, reason: null, loggedAt: now() };
+  }
+  function noteRefusal(reason) {
+    refusals.count += 1;
+    refusals.reason = reason;
+    if (refusalTimer) return;
+    const wait = refusals.loggedAt + REFUSAL_LOG_INTERVAL_MS - now();
+    if (wait <= 0) {
+      logRefusals();
+      return;
+    }
+    refusalTimer = setTimeout(logRefusals, wait);
+    refusalTimer.unref?.();
+  }
+  // Resolves true once the request holds one of the MAX_ACTIVE slots, false
+  // when it must be refused (queue full, waited too long) or is gone
+  // (client closed, bridge closing). A slot only frees once its work has
+  // settled (the `finally` below), and is handed straight to the oldest
+  // waiter, so a new arrival can never overtake the queue.
+  function acquireSlot(controller) {
+    if (active.size < MAX_ACTIVE && queue.length === 0) {
+      active.add(controller);
+      return Promise.resolve(true);
+    }
+    if (queue.length >= MAX_QUEUED) {
+      noteRefusal('queue full');
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      const entry = { controller, admit };
+      const leave = (admitted) => {
+        clearTimeout(waitTimer);
+        controller.signal.removeEventListener('abort', onAbort);
+        const at = queue.indexOf(entry);
+        if (at >= 0) queue.splice(at, 1);
+        resolve(admitted);
+      };
+      function admit() {
+        active.add(controller);
+        leave(true);
+      }
+      const onAbort = () => leave(false);
+      const waitTimer = setTimeout(() => {
+        noteRefusal(`waited ${queueWaitMs} ms for a slot`);
+        leave(false);
+      }, queueWaitMs);
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+      queue.push(entry);
+    });
+  }
+  function releaseSlot(controller) {
+    if (!active.delete(controller)) return;
+    if (!closed && queue.length > 0 && active.size < MAX_ACTIVE) queue[0].admit();
+  }
   let closed = false;
   let closePromise;
   let warnedNoLogQuorum = false;
@@ -409,12 +495,17 @@ async function startAntChainBridge({
       send(res, 415, { error: 'JSON POST required' });
       return;
     }
-    if (active.size >= MAX_ACTIVE) {
-      send(res, 503, { error: 'Chain bridge busy' });
+    const controller = new AbortController();
+    // Before waiting, so a client that gives up while queued leaves the queue.
+    res.on('close', () => controller.abort());
+    if (!(await acquireSlot(controller))) {
+      if (!controller.signal.aborted) send(res, 503, { error: 'Chain bridge busy' });
       return;
     }
-    const controller = new AbortController();
-    active.add(controller);
+    if (closed || controller.signal.aborted) {
+      releaseSlot(controller);
+      return;
+    }
     let id = null;
     let receiptHash = null;
     let receiptWait = null;
@@ -436,7 +527,6 @@ async function startAntChainBridge({
       req.destroy();
     }, timeoutMs);
     controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
-    res.on('close', () => controller.abort());
     try {
       const chunks = [];
       let length = 0;
@@ -587,7 +677,7 @@ async function startAntChainBridge({
       }
     } finally {
       clearTimeout(timer);
-      active.delete(controller);
+      releaseSlot(controller);
       // The gap to Ant's next poll counts from this answer, not from the ask:
       // a slow lookup must not make the next poll look like a new wait.
       if (receiptWait) {
@@ -598,7 +688,7 @@ async function startAntChainBridge({
   });
   server.requestTimeout = timeoutMs;
   server.headersTimeout = Math.min(10000, timeoutMs);
-  server.maxConnections = 16;
+  server.maxConnections = MAX_CONNECTIONS;
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -608,6 +698,8 @@ async function startAntChainBridge({
     });
   });
   server.on('error', () => log.warn('[Ant chain] Local transport error'));
+  // A connection past MAX_CONNECTIONS is closed unanswered; say so, throttled.
+  server.on('drop', () => noteRefusal('too many connections'));
   return {
     url: `http://${authority}${route}`,
     // Buffer child output by line before redacting, so chunk boundaries cannot
@@ -658,6 +750,12 @@ async function startAntChainBridge({
       if (!closePromise) {
         closed = true;
         for (const controller of active) controller.abort();
+        // Waiters leave the queue on abort; copy, since that empties it.
+        for (const { controller } of [...queue]) controller.abort();
+        if (refusalTimer) {
+          clearTimeout(refusalTimer);
+          logRefusals();
+        }
         closePromise = new Promise((resolve) => {
           server.close(resolve);
           server.closeAllConnections();
@@ -670,6 +768,8 @@ async function startAntChainBridge({
 
 module.exports = {
   startAntChainBridge,
+  MAX_ACTIVE,
+  MAX_QUEUED,
   antShrinksLogScanOn,
   rankLogScanError,
   logScanRangeCap,
