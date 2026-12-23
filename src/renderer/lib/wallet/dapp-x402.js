@@ -324,17 +324,27 @@ function wireChooser() {
   });
 }
 
+// The banner's site while it is still the visible tab's; otherwise none,
+// and the banner is read again for the site in front: a banner left from a
+// tab switched away from acts on nothing while the new site's read is on
+// its way (#1599).
+function bannerKeyInFront() {
+  const key = currentBannerKey;
+  if (!key) return null;
+  if (key === getPermissionKey(getActivePageUrl())) return key;
+  void updateX402ConnectionBanner();
+  return null;
+}
+
 function wireBanner() {
   bannerInfoEl?.addEventListener('click', () => {
-    if (currentBannerKey) {
-      showX402Permissions(currentBannerKey);
-    }
+    const key = bannerKeyInFront();
+    if (key) showX402Permissions(key);
   });
   bannerDisconnectBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (currentBannerKey) {
-      disconnectX402(currentBannerKey);
-    }
+    const key = bannerKeyInFront();
+    if (key) disconnectX402(key);
   });
 
   // Refresh on sidebar open + after navigations finish, same as the
@@ -408,6 +418,9 @@ async function showApproval({ webContentsId, detectionId, url, resourceType, suc
     await lookUpAndShow(lookup, { webContentsId, detectionId, url, resourceType, successorOf, seq });
   } finally {
     lookups.delete(lookup);
+    // Gone, however it ended (shown, refused, failed or thrown): a refusal
+    // held while it might have named that request is decided now (#1599).
+    settleDeclines();
   }
 }
 
@@ -434,13 +447,13 @@ async function lookUpAndShow(lookup, { webContentsId, detectionId, url, resource
     details = await window.electronAPI.x402GetDetails({ webContentsId, detectionId });
   } catch (err) {
     ended();
-    if (ownHeld) decline({ webContentsId, detectionId, resourceType }, lookup);
+    if (ownHeld) refuse({ webContentsId, detectionId, resourceType }, lookup);
     throw err;
   }
   if (!details?.success || (isSuccessor && (!details.detectionId || details.detectionId === successorOf))) {
     if (!isSuccessor) console.warn('[x402] approval-needed event for an unknown tab:', details?.error);
     ended();
-    if (ownHeld) decline({ webContentsId, detectionId, resourceType }, lookup);
+    if (ownHeld) refuse({ webContentsId, detectionId, resourceType }, lookup);
     settleDeclines();
     return;
   }
@@ -454,11 +467,11 @@ async function lookUpAndShow(lookup, { webContentsId, detectionId, url, resource
     seq,
   };
   // A read it waited on now names its request: a refusal held for it is
-  // decided (`decline`).
+  // decided (`refuse`).
   settleDeclines();
   if (turn !== currentSidebarTurn()) {
     // Answered only if nothing newer offers this same request.
-    decline(request, lookup);
+    refuse(request, lookup);
     return;
   }
 
@@ -481,7 +494,7 @@ async function lookUpAndShow(lookup, { webContentsId, detectionId, url, resource
   // The one arbiter: a newer request on screen, or held back, wins over this
   // one, which is answered as displaced instead of displacing it (#1599).
   if (newerThan(seq)) {
-    decline(request, lookup);
+    refuse(request, lookup);
     queueMicrotask(() => offerNext());
     return;
   }
@@ -552,17 +565,28 @@ const unresolvedFor = (request, by) =>
   [...lookups].some((other) => other !== by && other.turn > by.turn && other.detectionId === null && other.webContentsId === request.webContentsId);
 
 /**
- * Answer `request` as displaced, read `by` having lost to something newer,
- * unless something newer offers that same request; and not while a later
- * read of its tab hasn't named its request yet: decided once it has
- * (`settleDeclines`), so an older reader never refuses what a newer one
- * then offers (#1599).
+ * The one way a request is refused (#1599): a read that lost to something
+ * newer (`by`), the queue's older requests, a card displaced, and the
+ * user's Reject all come here.
+ *
+ * A read that lost refuses its request only if nothing newer offers that
+ * same request, and not while a later read of its tab hasn't named its
+ * request yet: decided once it has, or has gone (`settleDeclines`), so an
+ * older reader never refuses what a newer one then offers. Once refused, a
+ * request leaves the queue and any refusal still held for it: nothing
+ * offers or refuses it again.
  */
-function decline(request, by) {
-  if (stillWanted(request.detectionId, by)) return;
-  if (unresolvedFor(request, by)) {
-    pendingDeclines.push({ request, by });
-    return;
+function refuse(request, by = null) {
+  if (by) {
+    if (stillWanted(request.detectionId, by)) return;
+    if (unresolvedFor(request, by)) {
+      pendingDeclines.push({ request, by });
+      return;
+    }
+  }
+  if (request.detectionId) {
+    missed = missed.filter((entry) => entry.detectionId !== request.detectionId);
+    pendingDeclines = pendingDeclines.filter((held) => held.request.detectionId !== request.detectionId);
   }
   settleDisplaced(request);
 }
@@ -571,7 +595,7 @@ function settleDeclines() {
   if (!pendingDeclines.length) return;
   const waiting = pendingDeclines;
   pendingDeclines = [];
-  for (const { request, by } of waiting) decline(request, by);
+  for (const { request, by } of waiting) refuse(request, by);
 }
 
 // Whether something newer than arrival `seq` has the card, or is held back
@@ -593,11 +617,16 @@ function sidebarHeldElsewhere() {
   return false;
 }
 
+// Checked again a moment later, against the sidebar's turn now: a screen
+// that takes the sidebar meanwhile, even one still reading before it shows
+// (dApp Manage, say), holds it, and the request waits another moment
+// (#1599).
 function scheduleOfferRetry() {
   if (offerRetry) return;
+  const since = currentSidebarTurn();
   offerRetry = setTimeout(() => {
     offerRetry = null;
-    offerNext();
+    offerNext({ since });
   }, OFFER_RETRY_MS);
 }
 
@@ -626,7 +655,7 @@ function offerNext({ since } = {}) {
     successorWanted = null;
     for (const entry of candidates) {
       const covered = pending?.detectionId === entry.detectionId || live.some((read) => read.detectionId && read.detectionId === entry.detectionId);
-      if (!covered) settleDisplaced(entry);
+      if (!covered) refuse(entry);
     }
     return;
   }
@@ -639,7 +668,7 @@ function offerNext({ since } = {}) {
   successorWanted = null;
   if (newest) {
     for (const entry of candidates.slice(0, -1)) {
-      if (entry.detectionId !== newest.detectionId) settleDisplaced(entry);
+      if (entry.detectionId !== newest.detectionId) refuse(entry);
     }
     showApproval(newest).catch((err) => console.error('[x402] offering a request held back by a signature failed:', err));
     return;
@@ -668,7 +697,7 @@ const sameAccountAddress = (a, b) =>
 function displace(card) {
   if (!card || pending !== card) return;
   closeAndReset({ restoreHome: false });
-  settleDisplaced({ detectionId: card.detectionId, resourceType: card.resourceType });
+  refuse({ detectionId: card.detectionId, resourceType: card.resourceType });
   showHomeIfUnowned();
 }
 
@@ -749,6 +778,13 @@ function settleDisplaced({ detectionId, resourceType }) {
 // unfundable mid-flow, the row stays selected, the chooser marks it as
 // such, Pay is disabled, and an inline notice prompts a re-pick.
 function renderCard() {
+  paintCard();
+  // A request main has ended (its wait ran out): no repaint gives it Pay
+  // again (#1599).
+  if (pending?.ended) showEnded(pending);
+}
+
+function paintCard() {
   const accepts = pending.accepts || [];
   const fundableCount = accepts.filter((e) => e.fundable).length;
 
@@ -1185,7 +1221,7 @@ async function approve() {
   // (the chooser's `change` handler re-renders the card, which re-enables
   // Pay) would start a second, concurrent device signature and let
   // whichever finishes first settle the other one's flight.
-  if (!pending || pending.signing) return;
+  if (!pending || pending.signing || pending.ended) return;
 
   const request = pending;
   request.signing = true;
@@ -1325,6 +1361,11 @@ function restoreCardWithError(request, error) {
     console.warn('[x402] ignoring result for a card that is no longer shown:', error);
     return;
   }
+  // Ended in main: no error after it gives Pay back (#1599).
+  if (request?.ended) {
+    showEnded(request);
+    return;
+  }
   approveBtn.textContent = 'Pay';
   approveBtn.disabled = false;
   rejectBtn.disabled = false;
@@ -1333,6 +1374,25 @@ function restoreCardWithError(request, error) {
   if (/locked/i.test(error || '')) {
     checkUnlockState(() => pending === request);
   }
+}
+
+const EXPIRED_CODE = 'X402_EXPIRED';
+
+// A card whose request main has ended (`EXPIRED_CODE`): its flight settled,
+// the reason shown, and Pay off for good; Reject or Back closes it (#1599).
+function endCard(request, error) {
+  settleFlight(request);
+  if (pending !== request) return;
+  request.ended = error || 'This payment is no longer pending.';
+  showEnded(request);
+}
+
+function showEnded(card) {
+  approveBtn.textContent = 'Pay';
+  approveBtn.disabled = true;
+  rejectBtn.disabled = false;
+  if (backBtn) backBtn.disabled = false;
+  showError(card.ended);
 }
 
 // The account a card pays from: the one main read it for, else the
@@ -1405,6 +1465,12 @@ async function rereadCard(request, { reason = 'account' } = {}) {
 // for a previously-rendered card.
 function handleApprovalResult({ detectionId, success, error, cancelled, code }) {
   if (!pending || pending.detectionId !== detectionId) return;
+  // Its wait ran out in main: the request has ended, unpaid. The card says
+  // so and offers no Pay; Reject or Back closes it (#1599).
+  if (!success && code === EXPIRED_CODE) {
+    endCard(pending, error);
+    return;
+  }
   // A held request decided after its page was left: it ends unpaid (main),
   // and the card hands over as a page's does (#1599).
   if (!success && HANDOFF_CODES.has(code)) {
@@ -1438,6 +1504,7 @@ async function reject({ restoreHome = true } = {}) {
   const id = pending.webContentsId;
   const detectionId = pending.detectionId;
   const cardPage = pending.url;
+  const pendingResourceType = pending.resourceType;
   const isSubresource = pending.resourceType && pending.resourceType !== 'mainFrame';
   closeAndReset({ restoreHome });
   try {
@@ -1445,8 +1512,9 @@ async function reject({ restoreHome = true } = {}) {
       // Subresource flow: settle the pending approval Promise so the
       // detector returns null and the page sees the 402. No webview
       // navigation — the user is still on whatever page initiated the
-      // subresource fetch.
-      await window.electronAPI.x402Reject({ detectionId });
+      // subresource fetch. Through the one refusal (`refuse`), so nothing
+      // offers it again (#1599).
+      refuse({ detectionId, resourceType: pendingResourceType });
     } else {
       // mainFrame paywall page: clear the detection and step the webview
       // back (or to about:blank if there is no history). Named by its

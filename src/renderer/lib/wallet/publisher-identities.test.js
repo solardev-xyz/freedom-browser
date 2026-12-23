@@ -170,6 +170,33 @@ describe("the Publisher screen's feed rule note", () => {
     expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: 'z' });
   });
 
+  // Codex's tenth review of #1599: Cancel reads nothing new of the feed rule,
+  // so Y's warning stays while Y is still the active identity.
+  test.each([
+    ['Y still active', 'y', /^y is now active\. Feed auto-approve couldn't be checked, so it may still be on/],
+    ['another identity active since', 'q', /^$/],
+  ])("Y selected, its feed rule unknown, then a creation cancelled (%s): the warning stays only with Y", async (_label, activeAfter, note) => {
+    const ctx = await onDetail(() => null);
+    window.swarmPermissions = {
+      setAutoApprove: jest.fn(async () => false),
+      readPermission: jest.fn(async () => ({ read: false })),
+    };
+    const { identityLabel, getActivePublisherIdentity } = await import('./publisher-identity-selector.js');
+    getActivePublisherIdentity.mockImplementation((state) => ({ id: state?.activeIdentityId }));
+    identityLabel.mockImplementation((identity) => identity?.id ?? 'Identity');
+    window.swarmFeedStore.activateFeedIdentity = jest.fn(async (origin, id) => ({ origin, activeIdentityId: id }));
+    await ctx.options().onSelect({ id: 'y' });
+    await flush();
+    const noteEl = ctx.elements['publisher-identity-detail-note'];
+    expect(noteEl.textContent).toMatch(/^y is now active\. Feed auto-approve couldn't be checked/);
+    window.swarmFeedStore.getOriginIdentities = jest.fn(async () => ({ activeIdentityId: activeAfter, origin: A }));
+    await ctx.options().onCreateAppScoped();
+    await flush();
+    expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: activeAfter });
+    expect(noteEl.textContent).toMatch(note);
+    expect(noteEl.classList.contains('hidden')).toBe(activeAfter !== 'y');
+  });
+
   // Codex's eighth review of #1599: an activation of X still reading its list
   // when Y is created and selected on the same detail writes nothing of X's.
   test("an activation's list read answering after a creation on the same detail: the creation's note and list stay", async () => {

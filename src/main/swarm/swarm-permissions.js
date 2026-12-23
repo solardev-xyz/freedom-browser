@@ -377,7 +377,12 @@ function hasActGrant(origin, publisher) {
  * @returns {{ publicKey: string, address: string, grantedAt: number }[]}
  */
 function getActGrants(origin) {
-  const grants = getPermission(origin)?.act;
+  return actGrantsOf(getPermission(origin));
+}
+
+// A grant record's ACT publishers, as getActGrants lists them (#1599).
+function actGrantsOf(permission) {
+  const grants = permission?.act;
   if (!grants || typeof grants !== 'object') return [];
   const out = [];
   for (const [publicKey, entry] of Object.entries(grants)) {
@@ -533,8 +538,10 @@ function readBack(origin) {
 }
 
 /**
- * The origin's grant read from the core now: `{ read: true, permission }`
- * (`permission` null for no grant) once main's mirror holds the core's
+ * The origin's grant read from the core now: `{ read: true, permission,
+ * actGrants }` (`permission` null for no grant; `actGrants` its ACT
+ * publishers as getActGrants lists them, from the same record, so a screen
+ * draws every control from this one read) once main's mirror holds the core's
  * answer for the key, with no write for it in flight, or `{ read: false }`
  * when that read failed, ran past a grant read's watchdog, or a write for
  * the site was still running (which hides the key). The mirror's own answer
@@ -543,7 +550,7 @@ function readBack(origin) {
  * succeeded and saw it so (#1599). The chrome's call waits for the site's
  * own changes first (`withOriginLock`, the IPC below).
  * @param {string} origin
- * @returns {Promise<{ read: true, permission: Object|null } | { read: false }>}
+ * @returns {Promise<{ read: true, permission: Object|null, actGrants: Object[] } | { read: false }>}
  */
 async function readPermission(origin) {
   let timer = null;
@@ -552,7 +559,9 @@ async function readPermission(origin) {
   });
   try {
     const answer = await Promise.race([store().readStable(normalizeOrigin(origin)), late]);
-    return answer?.read === true ? { read: true, permission: answer.record } : { read: false };
+    return answer?.read === true
+      ? { read: true, permission: answer.record, actGrants: actGrantsOf(answer.record) }
+      : { read: false };
   } catch {
     return { read: false };
   } finally {

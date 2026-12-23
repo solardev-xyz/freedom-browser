@@ -16,7 +16,17 @@ let swarmConnectionSite;
 let swarmConnectionDisconnect;
 let swarmAutoApproveBadge;
 let swarmConnectionManage;
+let swarmConnectionLabel;
 let currentBannerPermissionKey = null;
+
+const BANNER_LABEL = 'Publishing via Swarm';
+const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
+const MANAGE_UNREAD_TEXT = "Couldn't read this site's permissions. Try again.";
+// Sites whose Disconnect main didn't confirm, and sites whose Manage
+// couldn't read them: each banner says so in place of its label while it
+// stands (#1599).
+const failedDisconnects = new Set();
+const unreadManages = new Set();
 
 export function initSwarmConnect() {
   swarmConnectionBanner = document.getElementById('swarm-connection-banner');
@@ -24,16 +34,21 @@ export function initSwarmConnect() {
   swarmConnectionDisconnect = document.getElementById('swarm-connection-disconnect');
   swarmAutoApproveBadge = document.getElementById('swarm-auto-approve-badge');
   swarmConnectionManage = document.getElementById('swarm-connection-manage');
+  swarmConnectionLabel = document.getElementById('swarm-connection-label');
 
+  // The banner's buttons act on the site it shows only while that site is
+  // still the one in front (#1599).
   if (swarmConnectionDisconnect) {
-    swarmConnectionDisconnect.addEventListener('click', () => disconnectSwarmApp());
+    swarmConnectionDisconnect.addEventListener('click', () => {
+      const key = bannerKeyInFront();
+      if (key) void disconnectSwarmApp(key);
+    });
   }
 
   if (swarmConnectionManage) {
     swarmConnectionManage.addEventListener('click', () => {
-      if (currentBannerPermissionKey) {
-        showSwarmPermissions(currentBannerPermissionKey);
-      }
+      const key = bannerKeyInFront();
+      if (key) showSwarmPermissions(key);
     });
   }
 
@@ -48,6 +63,49 @@ export function initSwarmConnect() {
   });
 }
 
+// Counts banner updates: only the latest one paints.
+let bannerUpdate = 0;
+
+// The banner's site, while it is the visible tab's; otherwise none, and the
+// banner is read again for the site in front (#1599).
+function bannerKeyInFront() {
+  const key = currentBannerPermissionKey;
+  if (!key) return null;
+  if (key === getPermissionKey(getActivePageUrl())) return key;
+  void updateSwarmConnectionBanner();
+  return null;
+}
+
+// Counts each site's Disconnects, as they start and as they answer: a
+// banner read for that site from before one paints nothing over it, and
+// another site's read goes on (#1599).
+const siteDisconnects = new Map();
+const disconnectsOf = (key) => siteDisconnects.get(key) || 0;
+const noteDisconnect = (key) => siteDisconnects.set(key, disconnectsOf(key) + 1);
+
+function hideBanner() {
+  swarmConnectionBanner?.classList.add('hidden');
+  currentBannerPermissionKey = null;
+}
+
+function paintLabel(key) {
+  if (!swarmConnectionLabel) return;
+  if (failedDisconnects.has(key)) swarmConnectionLabel.textContent = DISCONNECT_FAILED_TEXT;
+  else if (unreadManages.has(key)) swarmConnectionLabel.textContent = MANAGE_UNREAD_TEXT;
+  else swarmConnectionLabel.textContent = BANNER_LABEL;
+}
+
+/**
+ * Whether the site's Manage could read it (permission-manage.js): one that
+ * couldn't opens nothing, and its banner says so until one can (#1599).
+ */
+export function noteSwarmManageRead(key, read) {
+  if (!key) return;
+  if (read) unreadManages.delete(key);
+  else unreadManages.add(key);
+  if (key === currentBannerPermissionKey) paintLabel(key);
+}
+
 /**
  * Update the Swarm connection banner for the current tab. *
  * The banner always describes the visible tab's committed page, never the
@@ -55,6 +113,12 @@ export function initSwarmConnect() {
  * on screen: a caller's `permissionKey` names the site whose state just
  * changed — a grant made for a background tab's request, say (#764) — and
  * is only a refresh hint, ignored unless it is the visible tab's own key.
+ *
+ * The site's grant comes from a read that says whether it could be made
+ * (`readPermission`): main's mirror drops a site while a write for it runs
+ * or a read fails, which says nothing of what the core holds. One that
+ * can't be made leaves the site's banner as it is; another site's banner
+ * goes as soon as that site isn't in front (#1599).
  */
 export async function updateSwarmConnectionBanner(permissionKey = null) {
   if (!swarmConnectionBanner) return;
@@ -62,38 +126,45 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
   const activeKey = getPermissionKey(getActivePageUrl());
   if (permissionKey && permissionKey !== activeKey) return;
   permissionKey = activeKey;
+  const update = ++bannerUpdate;
+  const disconnects = disconnectsOf(permissionKey);
+  const current = () =>
+    update === bannerUpdate &&
+    getPermissionKey(getActivePageUrl()) === permissionKey &&
+    disconnectsOf(permissionKey) === disconnects;
 
-  if (!permissionKey) {
-    swarmConnectionBanner.classList.add('hidden');
-    currentBannerPermissionKey = null;
-    return;
-  }
+  if (currentBannerPermissionKey !== permissionKey) hideBanner();
+  if (!permissionKey) return;
 
+  let answer = null;
   try {
-    const permission = await window.swarmPermissions.getPermission(permissionKey);
-
-    if (permission) {
-      if (swarmConnectionSite) {
-        swarmConnectionSite.textContent = permissionKey;
-      }
-      const hasAutoApprove =
-        permission.autoApprove?.publish ||
-        permission.autoApprove?.feeds ||
-        permission.autoApprove?.signing ||
-        Object.keys(permission.act || {}).length > 0;
-      swarmAutoApproveBadge?.classList.toggle('hidden', !hasAutoApprove);
-
-      currentBannerPermissionKey = permissionKey;
-      swarmConnectionBanner.classList.remove('hidden');
-    } else {
-      swarmConnectionBanner.classList.add('hidden');
-      currentBannerPermissionKey = null;
-    }
+    answer = await window.swarmPermissions.readPermission(permissionKey);
   } catch (err) {
     console.error('[SwarmConnect] Failed to check connection:', err);
-    swarmConnectionBanner.classList.add('hidden');
-    currentBannerPermissionKey = null;
   }
+  if (!current()) return;
+  // Can't tell: the banner stays as it is for this site.
+  if (answer?.read !== true) return;
+  const permission = answer.permission;
+  if (!permission) {
+    failedDisconnects.delete(permissionKey);
+    unreadManages.delete(permissionKey);
+    hideBanner();
+    return;
+  }
+  if (swarmConnectionSite) {
+    swarmConnectionSite.textContent = permissionKey;
+  }
+  const hasAutoApprove =
+    permission.autoApprove?.publish ||
+    permission.autoApprove?.feeds ||
+    permission.autoApprove?.signing ||
+    Object.keys(permission.act || {}).length > 0;
+  swarmAutoApproveBadge?.classList.toggle('hidden', !hasAutoApprove);
+  paintLabel(permissionKey);
+
+  currentBannerPermissionKey = permissionKey;
+  swarmConnectionBanner.classList.remove('hidden');
 }
 
 /**
@@ -105,25 +176,32 @@ export async function disconnectSwarmApp(permissionKey = null) {
   const key = permissionKey || currentBannerPermissionKey;
   if (!key) return false;
 
+  // A banner read of this site from before this answer paints nothing over
+  // it (#1599).
+  noteDisconnect(key);
   try {
     if (window.swarmManifest?.disconnect) await window.swarmManifest.disconnect(key);
     else {
       if ((await window.swarmPermissions.revokePermission(key)) === false) throw new Error('The site could not be disconnected');
       await window.swarmFeedStore?.revokeFeedAccess?.(key);
     }
+    noteDisconnect(key);
+    failedDisconnects.delete(key);
+    unreadManages.delete(key);
     console.log('[SwarmConnect] Disconnected:', key);
     // Main tells every open page of the site (freedom-core design 0011,
     // "Events"; PRQ-7b).
 
     // Only the banner of the site that was revoked: a key from the
     // permissions list can name a site in another tab.
-    if (key === currentBannerPermissionKey) {
-      swarmConnectionBanner?.classList.add('hidden');
-      currentBannerPermissionKey = null;
-    }
+    if (key === currentBannerPermissionKey) hideBanner();
     return true;
   } catch (err) {
     console.error('[SwarmConnect] Failed to disconnect:', err);
+    noteDisconnect(key);
+    // Said on the site's banner, its Disconnect there to try again (#1599).
+    failedDisconnects.add(key);
+    if (key === currentBannerPermissionKey) paintLabel(key);
     return false;
   }
 }

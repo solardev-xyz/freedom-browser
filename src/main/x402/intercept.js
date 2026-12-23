@@ -761,6 +761,7 @@ function expirePendingApproval(detectionId) {
     detectionId,
     success: false,
     error: 'Approval expired. Reload the resource to retry.',
+    code: EXPIRED_PAYMENT,
   });
   return true;
 }
@@ -1121,6 +1122,9 @@ const STALE_AUTO_PAY = 'X402_STALE_AUTO_PAY';
 // signed (x402/ipc.js): refused, at the approvals panel or at Pay, so the
 // card hands over to the tab's own payment now (#1599).
 const SUPERSEDED_PAYMENT = 'X402_SUPERSEDED';
+// A held request whose wait ran out: it has ended, unpaid, and nothing can
+// pay it now, so its card offers no Pay (dapp-x402.js, #1599).
+const EXPIRED_PAYMENT = 'X402_EXPIRED';
 
 function hostWindowIdOf(webviewWebContentsId) {
   const live = resolveHost(webviewWebContentsId);
@@ -1931,6 +1935,7 @@ module.exports = {
   pageSnapshotLeft,
   STALE_AUTO_PAY,
   SUPERSEDED_PAYMENT,
+  EXPIRED_PAYMENT,
   getDetectedPayment,
   clearDetectedPayment,
   clearAllPendingPayments,

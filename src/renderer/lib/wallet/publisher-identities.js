@@ -180,7 +180,9 @@ const detailVisitOf = (origin) => {
 };
 
 // `isCurrent`: the caller's own check (a cancelled creation's), else the
-// detail's visit.
+// detail's visit. `note` null: the note a selection wrote on this visit
+// stays, its feed outcome with it, while that identity is still the active
+// one (a cancelled creation reads nothing new of the rule, #1599).
 async function refreshDetail(note = '', isCurrent = null) {
   // The site this read is for: written only while its detail visit is
   // still the one up, never under another site's or a newer visit (#1599).
@@ -191,7 +193,23 @@ async function refreshDetail(note = '', isCurrent = null) {
   const state = await loadOrCreateIdentityState(origin, current);
   if (!current()) return;
   activeDetailState = state;
+  if (note === null) {
+    const kept = selectionNote.visit === detailVisit && selectionNote.identity && state?.activeIdentityId === selectionNote.identity;
+    renderIdentityDetail(kept ? selectionNote.text : '');
+    return;
+  }
   renderIdentityDetail(note);
+}
+
+// The note the latest selection wrote on a detail visit, and the identity
+// it names (#1599).
+const selectionNote = { visit: null, identity: null, text: '' };
+
+function noteSelection(state, text) {
+  selectionNote.visit = detailVisit;
+  selectionNote.identity = state?.activeIdentityId ?? null;
+  selectionNote.text = text;
+  renderIdentityDetail(text);
 }
 
 async function loadOrCreateIdentityState(origin, current = () => true) {
@@ -260,9 +278,7 @@ async function activateIdentityForDetail(identity) {
   const entries = await reloadEntries();
   if (!current()) return;
   cachedEntries = entries;
-  renderIdentityDetail(
-    `${identityLabel(getActivePublisherIdentity(state))} is now active. ${feedAutoApproveNote(rule, IN_SWARM_PERMISSIONS)}`
-  );
+  noteSelection(state, `${identityLabel(getActivePublisherIdentity(state))} is now active. ${feedAutoApproveNote(rule, IN_SWARM_PERMISSIONS)}`);
 }
 
 // Each change of a site's detail by an identity action, numbered: an
@@ -310,9 +326,10 @@ async function createAppScopedIdentityForDetail() {
       if (!current()) return;
       cachedEntries = entries;
       const label = identityLabel(getActivePublisherIdentity(state));
-      renderIdentityDetail(`${label} was created and selected. ${feedAutoApproveNote(state.feedAutoApprove, IN_SWARM_PERMISSIONS)}`);
+      noteSelection(state, `${label} was created and selected. ${feedAutoApproveNote(state.feedAutoApprove, IN_SWARM_PERMISSIONS)}`);
     } else {
-      await refreshDetail('', current);
+      // Cancelled: the note an earlier selection wrote stays (#1599).
+      await refreshDetail(null, current);
     }
   } catch (err) {
     console.error('[PublisherIdentities] Publisher identity creation dismissed:', err);

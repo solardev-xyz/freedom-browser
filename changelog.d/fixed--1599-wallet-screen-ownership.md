@@ -15,7 +15,12 @@
   - Changing the Ledger account type while more accounts load lists only the new type's accounts
   - A site payment held back while you confirmed another is offered once that confirmation ends and nothing else has the sidebar, newest first; a newer payment card on screen is never refused for an older one, and a payment you refused is never offered again
   - An auto-pay waiting for an unlock asks you again if another wallet is active by then
-  - Disconnecting a site, or turning off one of its rules or grants, says so when it fails and keeps the control there to try again; a site's auto-pay allowances that can't be read show as unknown, with Try again, never as none
+  - An auto-pay waiting for a busy Ledger pays nothing if the account changed meanwhile, another one at the same place in the list included
+  - A payment card whose request expired says so and offers no Pay
+  - Disconnecting a site, or turning off one of its rules or grants, says so when it isn't confirmed and keeps the control there to try again; one rule's failure stays until that rule's own outcome
+  - A site's auto-pay allowances that Manage can't read show as unknown, with Try again, never as none or as an earlier visit's list
+  - A Swarm site's permission screen and banner show what a read of the site finds; a site that can't be read opens no screen, and its banner says so
+  - A site's connection banners act only on the site in front, and a Disconnect on another site no longer stops them updating
   - After deleting the wallet shown, the home says it is reading your wallets, with a retry if that fails
   - A site's payment card read while the vault was locked can be paid once you unlock
   - Activating a Safe after unlocking the vault activates that Safe, not one selected meanwhile

@@ -51,14 +51,18 @@ const mockDeviceKey = new MockWallet('0x59c6995e998f97a5a0044966f0945389dc9e86da
 const mockOtherKey = new MockWallet('0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a');
 // The active account: the vault's (0) unless a test picks another.
 const mockActiveIndex = { value: 0 };
+// A record a test puts at an index in place of the usual one.
+const mockRecordAt = {};
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => mockActiveIndex.value,
   getWalletRecord: (index) =>
+    mockRecordAt[index] ??
     ({
       100: { index, type: 'ledger', address: mockDeviceKey.address },
       101: { index, type: 'remote', address: mockDeviceKey.address },
       102: { index, type: 'safe', address: '0x' + '5a'.repeat(20) },
-    })[index] ?? null,
+    })[index] ??
+    null,
   isHardwareWalletIndex: (index) => index >= 100,
   hasVaultKey: (index, record) =>
     (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
@@ -785,6 +789,23 @@ describe('signAndQueueRetry — device accounts', () => {
       expect(corePayments()).toEqual([]);
       expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
       expect(mockLoadURL).not.toHaveBeenCalled();
+    });
+
+    // Codex's tenth review of #1599: the wait before the first authorization
+    // checks the account as index and address, so another record at the
+    // same index is another account.
+    test('another account at the same index after the wait: nothing paid from it, unasked', async () => {
+      const { paying, endHold } = await deferred();
+      mockRecordAt[101] = { index: 101, type: 'remote', address: mockOtherKey.address };
+      try {
+        endHold();
+        await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
+        expect(corePayments()).toEqual([]);
+        expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+        expect(mockLoadURL).not.toHaveBeenCalled();
+      } finally {
+        delete mockRecordAt[101];
+      }
     });
 
     test("a subresource's page left by any commit: nothing paid", async () => {

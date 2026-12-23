@@ -1088,6 +1088,8 @@ describe('approval-card subresource path (await user decision, then 307)', () =>
         detectionId: 'req-1001',
         success: false,
         error: 'Approval expired. Reload the resource to retry.',
+        // Ended: its card offers no Pay (#1599).
+        code: 'X402_EXPIRED',
       });
       await expect(handlerPromise).resolves.toBeNull();
     } finally {

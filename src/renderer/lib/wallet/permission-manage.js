@@ -9,7 +9,7 @@ import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar, curre
 import { isSignatureInFlight } from './signature-flight.js';
 import { open as openSidebarPanel } from '../sidebar.js';
 import { updateConnectionBanner, disconnectDapp } from './dapp-connect.js';
-import { updateSwarmConnectionBanner, disconnectSwarmApp } from './swarm-connect.js';
+import { updateSwarmConnectionBanner, disconnectSwarmApp, noteSwarmManageRead } from './swarm-connect.js';
 import { showVaultUnlock } from './vault-unlock.js';
 import { showPublisherIdentityCreate, turnOffFeedAutoApprove, feedAutoApproveNote } from './publisher-identity-create.js';
 import {
@@ -166,6 +166,13 @@ export function initPermissionManage() {
         console.error(`[WalletUI] Turning off Swarm ${type} auto-approve failed:`, err);
       }
       if (!current()) return;
+      if (type === 'feeds') {
+        // The feed rule's switch, title, error and note sentence, as one
+        // outcome (#1599).
+        applyFeedOutcome(off ? 'off' : 'unknown', { attempt: true, failed: !off });
+        updateSwarmConnectionBanner(origin);
+        return;
+      }
       // Not turned off (refused, or main couldn't write it): the rule may
       // still be on, so its box stays on to try again (#1599).
       if (!off) toggle.checked = true;
@@ -173,14 +180,6 @@ export function initPermissionManage() {
       else swarmToggleNotes.set(toggle, "Couldn't turn this off. Try again.");
       syncSwarmRuleToggles();
       setSwarmPermsError(type, off ? '' : `Couldn't turn the ${type} rule off: it may still be on. Try again.`);
-      // A note that the feed rule may still be on says what is so now.
-      if (off && type === 'feeds') {
-        swarmFeedText = feedAutoApproveNote('off', ABOVE);
-        if (swarmFeedNote) {
-          swarmFeedNote = false;
-          if (swarmPermsIdentityNote) swarmPermsIdentityNote.textContent = swarmFeedText;
-        }
-      }
       updateSwarmConnectionBanner(origin);
     });
   }
@@ -269,7 +268,15 @@ export async function showDappPermissions(permissionKey) {
   // sidebar meanwhile wins, and this shows nothing (#1599).
   const turn = startNavigation();
 
-  const permission = await window.dappPermissions.getPermission(permissionKey);
+  // Held while it reads: a request a signature held back waits for it, as
+  // for any screen that has taken the sidebar (#1599).
+  const releaseRead = holdSidebar();
+  let permission;
+  try {
+    permission = await window.dappPermissions.getPermission(permissionKey);
+  } finally {
+    releaseRead();
+  }
   if (!permission || turn !== currentSidebarTurn()) return;
 
   if (signatureInFlightBlocks('dapp permissions')) return;
@@ -381,16 +388,18 @@ function renderTxRules(rules) {
         console.error('[WalletUI] Reading the contract rules again failed:', err);
       }
       if (!current()) return;
+      // Its own error, by the rule: another rule's outcome leaves it (#1599).
+      const errorKey = `rule ${txRuleKey(rule)}`;
       if (answer?.read === true) {
         const rules = txRulesOf(answer.permission);
         renderTxRules(rules);
         const stands = rules.some((r) => sameTxRule(r, rule));
-        setDappPermsError('rule', stands ? "Couldn't remove that contract rule: it still stands. Try again." : '');
+        setDappPermsError(errorKey, stands ? "Couldn't remove that contract rule: it still stands. Try again." : '');
       } else if (removed) {
         renderTxRules(drawnTxRules.filter((r) => !sameTxRule(r, rule)));
-        setDappPermsError('rule', "That contract rule was removed, but the list couldn't be read again.");
+        setDappPermsError(errorKey, "That contract rule was removed, but the list couldn't be read again.");
       } else {
-        setDappPermsError('rule', "Couldn't remove that contract rule: it may still stand. Try again.");
+        setDappPermsError(errorKey, "Couldn't remove that contract rule: it may still stand. Try again.");
       }
       updateConnectionBanner(origin);
     });
@@ -401,10 +410,9 @@ function renderTxRules(rules) {
   }
 }
 
-const sameTxRule = (a, b) =>
-  String(a.to).toLowerCase() === String(b.to).toLowerCase() &&
-  String(a.selector).toLowerCase() === String(b.selector).toLowerCase() &&
-  Number(a.chainId) === Number(b.chainId);
+// A contract rule's call, as one value: its destination, selector and chain.
+const txRuleKey = (rule) => `${String(rule.to).toLowerCase()} ${String(rule.selector).toLowerCase()} ${Number(rule.chainId)}`;
+const sameTxRule = (a, b) => txRuleKey(a) === txRuleKey(b);
 
 // The signing switch: on or off, its title for off (only a signing prompt
 // turns it on) unless `note` says why it is on (#1599).
@@ -451,8 +459,9 @@ function resetDappErrors() {
 function resetSwarmErrors() {
   swarmErrors.clear();
   swarmToggleNotes.clear();
-  swarmFeedNote = false;
   swarmFeedText = '';
+  swarmNoteLead = '';
+  swarmNoteIdentity = null;
   showErrors(swarmPermsError, swarmErrors);
 }
 
@@ -494,7 +503,23 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
   // sidebar meanwhile (its own unlock prompt aside) wins (#1599).
   const turn = startNavigation();
 
-  const permission = await window.swarmPermissions.getPermission(permissionKey);
+  // Every control from one read of the site that says whether it could be
+  // made (`readPermission`), never main's mirror, which drops a site while
+  // a write for it runs or a read fails. One that can't be made opens
+  // nothing, and the site's banner says so (#1599). Held while it reads: a
+  // request a signature held back waits for it.
+  const releaseRead = holdSidebar();
+  let answer = null;
+  try {
+    answer = await window.swarmPermissions.readPermission(permissionKey);
+  } catch (err) {
+    console.error('[PermissionManage] Reading the Swarm site failed:', err);
+  } finally {
+    releaseRead();
+  }
+  noteSwarmManageRead(permissionKey, answer?.read === true);
+  if (answer?.read !== true) return;
+  const permission = answer.permission;
   if (!permission) return;
 
   const unlockedTurn = await ensurePublisherIdentityUnlocked(permissionKey, turn);
@@ -516,23 +541,12 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
     resetSwarmErrors();
     if (swarmPermsSite) swarmPermsSite.textContent = permissionKey;
 
-    if (swarmPermsPublishToggle) swarmPermsPublishToggle.checked = permission.autoApprove?.publish === true;
-    if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = permission.autoApprove?.feeds === true;
-    if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = permission.autoApprove?.signing === true;
-    syncSwarmRuleToggles();
+    drawSwarmControls(permissionKey, answer);
     // Each read is written only while this load is still the screen's: a
     // newer request or a screen taken meanwhile writes nothing of it.
     const loading = () => claim === currentSidebarTurn() && swarmPermsKey === permissionKey;
-    if (swarmPermsMessagingToggle) {
-      const messaging = await window.swarmPermissions.hasMessagingGrant(permissionKey);
-      if (!loading()) return;
-      swarmPermsMessagingToggle.checked = messaging;
-      syncSwarmMessagingToggle();
-    }
-    await refreshSwarmStorageToggle(permissionKey, loading);
-    await renderActGrants(permissionKey, loading);
     await renderManifestGrant(permissionKey, loading);
-    await refreshSwarmIdentitySection('', loading);
+    await refreshSwarmIdentitySection(loading);
 
     if (claim !== currentSidebarTurn() || isSignatureInFlight()) return;
     swarmPermsScreen?.classList.remove('hidden');
@@ -557,33 +571,37 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
 }
 
 /**
- * The publishers this site may open ACT shares from without asking (#648),
- * each with its own Remove: the rule is per publisher, so is its revocation.
- * Only the site's own ACT prompt allows one; here one only goes.
+ * Every Swarm control as one read of the site found it (`readPermission`):
+ * its publish, feed and signing rules, messaging, storage and the ACT
+ * publishers, drawn together, never one from main's mirror (#1599).
+ * `feeds`: whether the feed switch is still this read's to write (no newer
+ * change of the feed rule since it started).
  */
-// `isCurrent`: whether what was read is still for the screen up. The
-// screen's own opener passes its load's (#1599); a refresh from the screen
-// checks its site.
-async function renderActGrants(origin, isCurrent = () => swarmPermsKey === origin) {
-  if (!swarmPermsActList) return true;
-  let grants;
-  try {
-    grants = (await window.swarmPermissions.getActGrants(origin)) || [];
-  } catch (err) {
-    console.error('[PermissionManage] Failed to load ACT rules:', err);
-    // Not read: the list stays as drawn, never emptied (#1599).
-    if (isCurrent()) setSwarmPermsError('act-list', "Couldn't read the publishers allowed without asking.");
-    return false;
+function drawSwarmControls(origin, answer, feeds = () => true) {
+  const permission = answer.permission;
+  if (swarmPermsPublishToggle) swarmPermsPublishToggle.checked = permission?.autoApprove?.publish === true;
+  if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = permission?.autoApprove?.signing === true;
+  if (feeds()) applyFeedOutcome(permission?.autoApprove?.feeds === true ? 'on' : 'off');
+  syncSwarmRuleToggles();
+  if (swarmPermsMessagingToggle) {
+    swarmPermsMessagingToggle.checked = Boolean(permission?.messaging);
+    syncSwarmMessagingToggle();
   }
-  if (!isCurrent()) return true;
-  setSwarmPermsError('act-list', '');
-  drawActGrants(origin, grants);
-  return true;
+  if (swarmPermsStorageToggle) {
+    swarmPermsStorageToggle.checked = Boolean(permission?.storage?.grantedAt);
+    syncSwarmStorageToggle();
+  }
+  if (swarmPermsActList) drawActGrants(origin, Array.isArray(answer.actGrants) ? answer.actGrants : []);
 }
 
 // The ACT publishers as last drawn.
 let drawnActGrants = [];
 
+/**
+ * The publishers this site may open ACT shares from without asking (#648),
+ * each with its own Remove: the rule is per publisher, so is its revocation.
+ * Only the site's own ACT prompt allows one; here one only goes.
+ */
 function drawActGrants(origin, grants) {
   drawnActGrants = grants;
 
@@ -627,22 +645,27 @@ function drawActGrants(origin, grants) {
       } catch (err) {
         console.error('[PermissionManage] Removing an ACT publisher failed:', err);
       }
-      // Reconciled against the grant as a read could tell (#1599).
+      // Reconciled against one read of the site: the rows and what the
+      // screen says of this publisher both from it. Its own error, by the
+      // publisher: another one's outcome leaves it (#1599).
       let answer = null;
       try {
-        answer = await window.swarmPermissions.readPermission?.(origin);
+        answer = await window.swarmPermissions.readPermission(origin);
       } catch (err) {
         console.error('[PermissionManage] Reading the site again failed:', err);
       }
       if (!current()) return;
+      const errorKey = `act ${grant.publicKey}`;
       if (answer?.read === true) {
-        await renderActGrants(origin, current);
-        if (!current()) return;
-        const stands = Boolean(answer.permission?.act && Object.hasOwn(answer.permission.act, grant.publicKey));
-        setSwarmPermsError('act', stands ? "Couldn't remove that publisher: it is still allowed. Try again." : '');
+        const grants = Array.isArray(answer.actGrants) ? answer.actGrants : [];
+        drawActGrants(origin, grants);
+        const stands = grants.some((g) => g.publicKey === grant.publicKey);
+        setSwarmPermsError(errorKey, stands ? "Couldn't remove that publisher: it is still allowed. Try again." : '');
+      } else if (removed) {
+        drawActGrants(origin, drawnActGrants.filter((g) => g.publicKey !== grant.publicKey));
+        setSwarmPermsError(errorKey, "That publisher was removed, but the list couldn't be read again.");
       } else {
-        setSwarmPermsError('act', removed ? '' : "Couldn't remove that publisher: it may still be allowed. Try again.");
-        if (removed) drawActGrants(origin, drawnActGrants.filter((g) => g.publicKey !== grant.publicKey));
+        setSwarmPermsError(errorKey, "Couldn't remove that publisher: it may still be allowed. Try again.");
       }
       updateSwarmConnectionBanner(origin);
     });
@@ -653,10 +676,21 @@ function drawActGrants(origin, grants) {
   }
 }
 
+// The site's manifest decisions, read: `{ read: true, record }`, or
+// `{ read: false }` when the read failed, which leaves the rows as drawn and
+// says so (#1599).
 async function renderManifestGrant(origin, isCurrent = () => swarmPermsKey === origin) {
-  if (!swarmPermsManifestSection || !swarmPermsManifestList) return;
-  const record = await window.swarmManifest?.get?.(origin);
-  if (!isCurrent()) return;
+  if (!swarmPermsManifestSection || !swarmPermsManifestList) return { read: false };
+  let record;
+  try {
+    record = await window.swarmManifest?.get?.(origin);
+  } catch (err) {
+    console.error("[PermissionManage] Reading the site's manifest failed:", err);
+    if (isCurrent()) setSwarmPermsError('manifest-list', "Couldn't read this site's manifest decisions.");
+    return { read: false };
+  }
+  if (!isCurrent()) return { read: true, record };
+  setSwarmPermsError('manifest-list', '');
   const entries = Object.entries(record?.acknowledged || {});
   swarmPermsManifestSection.classList.toggle('hidden', entries.length === 0);
   swarmPermsManifestList.innerHTML = '';
@@ -674,18 +708,32 @@ async function renderManifestGrant(origin, isCurrent = () => swarmPermsKey === o
       button.textContent = 'Ask each time';
       button.addEventListener('click', async () => {
         const current = swarmVisitOf(origin);
-        let done = true;
+        let done = false;
         try {
-          await window.swarmManifest.useIndividual(origin, capability);
+          done = (await window.swarmManifest.useIndividual(origin, capability)) !== false;
         } catch (err) {
-          done = false;
           console.error('[PermissionManage] Asking each time failed:', err);
         }
         if (!current()) return;
-        setSwarmPermsError('manifest', done ? '' : `Couldn't switch ${capability} to asking each time. Try again.`);
-        await refreshSwarmPermissionControls(origin, current);
+        // Reconciled against the manifest read again: still managed, it says
+        // so; read and not managed, it asks each time, whatever the write
+        // answered. One that can't be read says what the write answered.
+        // Its own error, by the capability (#1599).
+        const errorKey = `manifest ${capability}`;
+        const reread = await renderManifestGrant(origin, current);
         if (!current()) return;
-        await renderManifestGrant(origin, current);
+        if (reread.read) {
+          const still = reread.record?.acknowledged?.[capability]?.decision === 'managed';
+          setSwarmPermsError(errorKey, still ? `Couldn't switch ${capability} to asking each time: the manifest still allows it. Try again.` : '');
+        } else {
+          setSwarmPermsError(
+            errorKey,
+            done
+              ? `${capability} was switched to asking each time, but the manifest couldn't be read again.`
+              : `Couldn't switch ${capability} to asking each time: the manifest may still allow it. Try again.`
+          );
+        }
+        await refreshSwarmPermissionControls(origin, current);
       });
       row.appendChild(button);
     }
@@ -698,19 +746,22 @@ async function renderManifestGrant(origin, isCurrent = () => swarmPermsKey === o
     receipt.textContent = `Last batch decision: ${latestReceipt.outcome} · ${new Date(latestReceipt.decidedAt).toLocaleString()}`;
     swarmPermsManifestList.appendChild(receipt);
   }
+  return { read: true, record };
 }
 
-// The screen's controls read again for `origin`: each read written only
-// while that site's visit is still up (#1599).
+// The screen's controls read again for `origin`, all from one read, written
+// only while that site's visit is still up (#1599). One that can't be made,
+// or a write for the site still hiding its grant, leaves every control as
+// drawn. The feed switch is this read's only while no newer change of the
+// feed rule came since it started.
 // `isCurrent`: the caller's own visit (a follow-up that started on it), else
 // the visit as it is now.
 async function refreshSwarmPermissionControls(origin, isCurrent = null) {
   const current = isCurrent || swarmVisitOf(origin);
-  // The rules from a read that could be made (#1599): one that can't, or a
-  // write for the site still hiding its grant, leaves every switch as drawn.
+  const feedOp = swarmFeedOps;
   let answer = null;
   try {
-    answer = await window.swarmPermissions.readPermission?.(origin);
+    answer = await window.swarmPermissions.readPermission(origin);
   } catch (err) {
     console.error('[PermissionManage] Reading the Swarm rules failed:', err);
   }
@@ -720,28 +771,8 @@ async function refreshSwarmPermissionControls(origin, isCurrent = null) {
     return;
   }
   setSwarmPermsError('controls', '');
-  const permission = answer.permission;
-  if (swarmPermsPublishToggle) swarmPermsPublishToggle.checked = permission?.autoApprove?.publish === true;
-  if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = permission?.autoApprove?.feeds === true;
-  if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = permission?.autoApprove?.signing === true;
-  syncSwarmRuleToggles();
-  if (swarmPermsMessagingToggle) {
-    const messaging = await window.swarmPermissions.hasMessagingGrant(origin);
-    if (!current()) return;
-    swarmPermsMessagingToggle.checked = messaging;
-    syncSwarmMessagingToggle();
-  }
-  await refreshSwarmStorageToggle(origin, current);
-  await renderActGrants(origin, current);
-  if (current()) updateSwarmConnectionBanner(origin);
-}
-
-async function refreshSwarmStorageToggle(origin, isCurrent = () => swarmPermsKey === origin) {
-  if (!swarmPermsStorageToggle) return;
-  const granted = (await window.swarmPermissions.hasStorageGrant?.(origin)) === true;
-  if (!isCurrent()) return;
-  swarmPermsStorageToggle.checked = granted;
-  syncSwarmStorageToggle();
+  drawSwarmControls(origin, answer, () => feedOp === swarmFeedOps);
+  updateSwarmConnectionBanner(origin);
 }
 
 // Off can't be turned on here: only from a storage prompt.
@@ -826,7 +857,7 @@ async function ensurePublisherIdentityUnlocked(permissionKey, turn) {
   }
 }
 
-async function refreshSwarmIdentitySection(note = '', isCurrent = null) {
+async function refreshSwarmIdentitySection(isCurrent = null) {
   const origin = swarmPermsKey;
   if (!origin) return;
   const current = isCurrent || (() => swarmPermsKey === origin);
@@ -839,7 +870,15 @@ async function refreshSwarmIdentitySection(note = '', isCurrent = null) {
   }
   if (!current()) return;
   swarmPermsIdentityState = state;
-  renderSwarmIdentitySection(note);
+  // The note's selection, and the feed outcome with it, stand while that
+  // identity is still the active one; another one active since drops both
+  // (#1599).
+  if (swarmNoteIdentity && state?.activeIdentityId !== swarmNoteIdentity) {
+    swarmNoteLead = '';
+    swarmNoteIdentity = null;
+    swarmFeedText = '';
+  }
+  renderSwarmIdentitySection();
 }
 
 async function loadOrCreateIdentityState(origin) {
@@ -850,16 +889,21 @@ async function loadOrCreateIdentityState(origin) {
   return state;
 }
 
-function renderSwarmIdentitySection(note) {
+function renderSwarmIdentitySection() {
   renderPublisherIdentitySelector(swarmPermsIdentitySelector, swarmPermsIdentityState, {
     onSelect: (identity) => activateSwarmIdentity(identity),
     onCreateAppScoped: () => createSwarmAppScopedIdentity(),
   });
+  renderSwarmNote();
+}
 
-  if (swarmPermsIdentityNote) {
-    swarmPermsIdentityNote.textContent = note;
-    swarmPermsIdentityNote.classList.toggle('hidden', !note);
-  }
+// The identity note: the latest selection's sentence, then the feed rule's
+// as it last came out; nothing without a selection on this visit (#1599).
+function renderSwarmNote() {
+  if (!swarmPermsIdentityNote) return;
+  const text = swarmNoteLead ? `${swarmNoteLead} ${swarmFeedText}`.trim() : '';
+  swarmPermsIdentityNote.textContent = text;
+  swarmPermsIdentityNote.classList.toggle('hidden', !text);
 }
 
 // Each Swarm permission screen's site, as one visit: one more each time it
@@ -872,16 +916,31 @@ const swarmVisitOf = (origin) => {
   return () => swarmVisit === visit && swarmPermsKey === origin;
 };
 
-// Show the site's feed auto-approve as read back after turning it off
-// (`turnOffFeedAutoApprove`), only while `isCurrent`: off as off; still on,
-// or unknown, as possibly on, its switch there to turn it off again. Only
-// the feed switch: the site's other rules weren't read here, and stay as
-// drawn, an unreadable grant never showing them off (#1599).
-function showFeedRule(origin, rule, isCurrent) {
-  if (!isCurrent()) return;
-  if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = rule !== 'off';
+/**
+ * One outcome of the site's feed rule (#1599): its switch, the switch's
+ * title, its error and the note's feed sentence, written together from one
+ * answer, so none of them says otherwise. `rule`: 'off', 'on' or 'unknown'
+ * (read back as off only when it is). `attempt`: the outcome of turning it
+ * off (an activation, a creation, the switch itself), whose sentence the
+ * note gives; a plain read of the site changes the sentence only where it
+ * no longer holds. `failed`: the switch's own press, main not confirming it.
+ * Only the feed switch: the site's other rules weren't read here.
+ */
+function applyFeedOutcome(rule, { attempt = false, failed = false } = {}) {
+  const off = rule === 'off';
+  if (swarmPermsFeedsToggle) {
+    swarmPermsFeedsToggle.checked = !off;
+    if (off) swarmToggleNotes.delete(swarmPermsFeedsToggle);
+    else if (failed) swarmToggleNotes.set(swarmPermsFeedsToggle, "Couldn't turn this off. Try again.");
+  }
+  if (off) setSwarmPermsError('feeds', '');
+  else if (failed) setSwarmPermsError('feeds', "Couldn't turn the feeds rule off: it may still be on. Try again.");
   syncSwarmRuleToggles();
-  updateSwarmConnectionBanner(origin);
+  const offText = feedAutoApproveNote('off', ABOVE);
+  if (attempt) swarmFeedText = feedAutoApproveNote(rule, ABOVE);
+  else if (off && swarmFeedText) swarmFeedText = offText;
+  else if (!off && swarmFeedText === offText) swarmFeedText = '';
+  renderSwarmNote();
 }
 
 // Each change of the feed rule's display on the Swarm screen, numbered: an
@@ -892,10 +951,11 @@ let swarmFeedOps = 0;
 // a creation's saved return. Only the latest renders the selector and its
 // note; a feed switch press meanwhile doesn't hold it back (#1599).
 let swarmSelectionOps = 0;
-// The identity note says the feed rule may still be on.
-let swarmFeedNote = false;
-// The latest feed outcome's sentence, for a newer selection's note.
+// The latest feed outcome's sentence, for the note.
 let swarmFeedText = '';
+// The latest selection's sentence on this visit, and the identity it names.
+let swarmNoteLead = '';
+let swarmNoteIdentity = null;
 
 // Where this screen sends the user to turn the rule off again.
 const ABOVE = 'above';
@@ -922,13 +982,14 @@ async function activateSwarmIdentity(identity) {
   // Turned off for `origin`, whatever screen is up by then, and read back:
   // said off only when it is (#1599).
   const rule = await turnOffFeedAutoApprove(origin);
-  showFeedRule(origin, rule, feedCurrent);
   if (feedCurrent()) {
-    swarmFeedNote = rule !== 'off';
-    swarmFeedText = feedAutoApproveNote(rule, ABOVE);
+    applyFeedOutcome(rule, { attempt: true });
+    updateSwarmConnectionBanner(origin);
   }
   if (!selected()) return;
-  renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} is now active. ${swarmFeedText}`.trim());
+  swarmNoteLead = `${identityLabel(getActivePublisherIdentity(state))} is now active.`;
+  swarmNoteIdentity = state?.activeIdentityId ?? null;
+  renderSwarmIdentitySection();
 }
 
 async function createSwarmAppScopedIdentity() {
@@ -964,16 +1025,18 @@ async function createSwarmAppScopedIdentity() {
       ++swarmSelectionOps;
       ++swarmFeedOps;
       swarmPermsIdentityState = state;
-      showFeedRule(origin, state.feedAutoApprove, visit);
-      swarmFeedNote = state.feedAutoApprove !== 'off';
-      swarmFeedText = feedAutoApproveNote(state.feedAutoApprove, ABOVE);
-      const label = identityLabel(getActivePublisherIdentity(state));
-      renderSwarmIdentitySection(`${label} was created and selected. ${swarmFeedText}`);
+      applyFeedOutcome(state.feedAutoApprove, { attempt: true });
+      updateSwarmConnectionBanner(origin);
+      swarmNoteLead = `${identityLabel(getActivePublisherIdentity(state))} was created and selected.`;
+      swarmNoteIdentity = state.activeIdentityId ?? null;
+      renderSwarmIdentitySection();
     } else {
       // Cancelled: nothing selected, so no number moves; its read of the
-      // identities writes only if no selection came while it read (#1599).
+      // identities writes only if no selection came while it read, and the
+      // note (a selection's, its feed outcome with it) stays while that
+      // identity is still the active one (#1599).
       const selection = swarmSelectionOps;
-      await refreshSwarmIdentitySection('', () => visit() && selection === swarmSelectionOps);
+      await refreshSwarmIdentitySection(() => visit() && selection === swarmSelectionOps);
     }
   } catch (err) {
     console.error('[PermissionManage] Publisher identity creation dismissed:', err);
@@ -1005,8 +1068,9 @@ export async function showX402Permissions(originKey) {
   try {
     x402Visit += 1;
     x402PermsKey = originKey;
-    // Another site's rows are never kept for this one.
-    if (x402ListDrawnFor !== originKey) x402ListDrawnFor = null;
+    // Nothing drawn on an earlier visit is shown on this one, the same
+    // site's included: the list is what this visit's read finds (#1599).
+    if (x402PermsList) x402PermsList.innerHTML = '';
     if (x402PermsSite) x402PermsSite.textContent = originKey;
     setX402PermsError('');
 
@@ -1032,12 +1096,17 @@ export async function showX402Permissions(originKey) {
 // The site's caps come from a read that says whether it could be made
 // (`x402ReadPermissions`): main's mirror drops a site's caps while a
 // revoke runs or a read fails, which says nothing of what the core holds.
-// One that can't be made never shows "no caps": the rows drawn for this
-// site stay, or the list says it can't tell, with Try again (#1599).
+// A read that can't be made shows only that: "Couldn't read", with Try
+// again. No rows or "no caps" drawn by an earlier read stay, and no field
+// keeps a value the user typed (#1599). Only the latest read draws: an
+// earlier one (an edit's refresh, a retry) answering after it draws nothing.
 async function renderX402Permissions(isCurrent = null) {
   const origin = x402PermsKey;
   if (!x402PermsList || !origin) return;
-  const current = isCurrent || (() => x402PermsKey === origin);
+  const visit = isCurrent || (() => x402PermsKey === origin);
+  if (!visit()) return;
+  const read = ++x402ListReads;
+  const current = () => read === x402ListReads && visit();
 
   let answer = null;
   try {
@@ -1047,14 +1116,12 @@ async function renderX402Permissions(isCurrent = null) {
   }
   if (!current()) return;
   if (answer?.read !== true) {
-    if (x402ListDrawnFor !== origin) renderX402Unknown(origin, current);
+    renderX402Unknown(visit);
     return;
   }
   const perms = answer.permissions || [];
-  if (!current()) return;
   if (perms.length === 0) {
     x402PermsList.innerHTML = '<div class="perms-empty">No active auto-pay caps for this site</div>';
-    x402ListDrawnFor = origin;
     return;
   }
 
@@ -1074,15 +1141,14 @@ async function renderX402Permissions(isCurrent = null) {
   if (!current()) return;
   x402PermsList.innerHTML = '';
   for (const block of blocks) x402PermsList.appendChild(block);
-  x402ListDrawnFor = origin;
 }
 
-// The site whose caps the list shows as read (none while it can't tell).
-let x402ListDrawnFor = null;
+// One more for each list read; only the latest draws (#1599).
+let x402ListReads = 0;
 
 // The list for a site whose caps can't be read: said so, with Try again.
-function renderX402Unknown(origin, current) {
-  x402ListDrawnFor = null;
+// `visit`: the screen's visit, which the retry reads for.
+function renderX402Unknown(visit) {
   x402PermsList.innerHTML = '';
   const note = document.createElement('div');
   note.className = 'perms-empty';
@@ -1092,7 +1158,7 @@ function renderX402Unknown(origin, current) {
   retry.className = 'perms-tx-remove';
   retry.textContent = 'Try again';
   retry.addEventListener('click', () => {
-    if (current()) void renderX402Permissions(current);
+    if (visit()) void renderX402Permissions(visit);
   });
   x402PermsList.appendChild(note);
   x402PermsList.appendChild(retry);
@@ -1365,6 +1431,8 @@ function setX402PermsError(message) {
 
 export function closeX402Perms() {
   x402Visit += 1;
+  // What this visit drew goes with it (#1599).
+  if (x402PermsList) x402PermsList.innerHTML = '';
   x402PermsScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
   x402PermsKey = null;

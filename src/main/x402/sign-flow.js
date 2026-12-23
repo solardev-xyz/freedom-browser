@@ -368,14 +368,30 @@ function waitsForLedger(opts) {
 
 async function waitOutLedgerSend(webContentsId, opts) {
   const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
+  // The account as one value: its index and its record's address. Another
+  // record at the same index after the wait (an account removed and another
+  // added) is another account too (#1599).
+  const address = recordAddress(walletIndex);
   const detection = opts.detection ?? getDetectedPayment(webContentsId);
   const mark = Number.isInteger(detection?.navigationMark) ? detection.navigationMark : navigationMark(webContentsId);
   await require('../approvals/approvals-document').whenLedgerHoldEnds(hostWindowIdOf(webContentsId));
   const stale = (why) =>
     Object.assign(new Error(`Not paid: ${why} while the payment waited for your Ledger`), { code: STALE_AUTO_PAY });
   if (navigatedAwaySince(webContentsId, detection, mark)) throw stale('the tab left the page');
-  if ((opts.walletIndex ?? getActiveWalletIndex()) !== walletIndex) throw stale('the active account changed');
+  if ((opts.walletIndex ?? getActiveWalletIndex()) !== walletIndex || recordAddress(walletIndex) !== address) {
+    throw stale('the active account changed');
+  }
   return { ...opts, walletIndex };
+}
+
+// The address of the account at `walletIndex`, lowercased; null for none.
+function recordAddress(walletIndex) {
+  try {
+    const address = getWalletRecord(walletIndex)?.address;
+    return typeof address === 'string' ? address.toLowerCase() : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

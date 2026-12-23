@@ -422,8 +422,9 @@ describe('swarm-permissions', () => {
       expect(await ipcHandlers['swarm:read-permission']({}, 'read-test.eth')).toEqual({
         read: true,
         permission: expect.objectContaining({ origin: 'read-test.eth', autoApprove: expect.objectContaining({ feeds: false }) }),
+        actGrants: [],
       });
-      expect(await ipcHandlers['swarm:read-permission']({}, 'never-connected.eth')).toEqual({ read: true, permission: null });
+      expect(await ipcHandlers['swarm:read-permission']({}, 'never-connected.eth')).toEqual({ read: true, permission: null, actGrants: [] });
     });
 
     // Codex's seventh review of #1599, §3: a write for the site still in
@@ -450,6 +451,7 @@ describe('swarm-permissions', () => {
         expect(await reading).toEqual({
           read: true,
           permission: expect.objectContaining({ autoApprove: expect.objectContaining({ feeds: true, publish: false }) }),
+          actGrants: [],
         });
       } finally {
         core.revoke = revoke;
@@ -601,5 +603,19 @@ describe('ACT grants per publisher (#1187)', () => {
     expect(ipcHandlers['swarm:get-act-grants']({}, SITE)).toHaveLength(1);
     expect(await ipcHandlers['swarm:revoke-act']({}, SITE, KEY)).toBe(true);
     expect(ipcHandlers['swarm:get-act-grants']({}, SITE)).toEqual([]);
+  });
+
+  // Codex's tenth review of #1599: the site's screen draws its publishers
+  // from the same read as its switches, as getActGrants lists them.
+  test("the site's read carries its publishers, normalized, from the same record", async () => {
+    registerSwarmPermissionsIpc();
+    await grantPermission(SITE, page(SITE));
+    await grantActPublisher(SITE, WHOLE, page(SITE));
+    const answer = await ipcHandlers['swarm:read-permission']({}, SITE);
+    expect(answer.read).toBe(true);
+    expect(answer.actGrants).toEqual([
+      { publicKey: KEY, address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf', grantedAt: expect.any(Number) },
+    ]);
+    expect(Object.keys(answer.permission.act)).toEqual([KEY]);
   });
 });

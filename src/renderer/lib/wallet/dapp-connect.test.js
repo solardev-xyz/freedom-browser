@@ -37,9 +37,16 @@ class FakeElement {
   constructor() {
     this.classList = new FakeClassList();
     this.textContent = '';
+    this.listeners = [];
   }
 
-  addEventListener() {}
+  addEventListener(type, listener) {
+    this.listeners.push([type, listener]);
+  }
+
+  click() {
+    for (const [type, listener] of this.listeners) if (type === 'click') listener();
+  }
 }
 
 const elementIds = [
@@ -88,11 +95,12 @@ async function loadDappConnect({ activeDisplayUrl = '', activeWebview = null } =
   }));
   jest.doMock('../sidebar.js', () => ({ open: jest.fn(), isVisible: jest.fn(() => true) }));
   jest.doMock('../dapp-provider.js', () => provider);
-  jest.doMock('./permission-manage.js', () => ({ showDappPermissions: jest.fn() }));
+  const manage = { showDappPermissions: jest.fn() };
+  jest.doMock('./permission-manage.js', () => manage);
 
   const mod = await import('./dapp-connect.js');
   mod.initDappConnect();
-  return { mod, elements, provider, sent };
+  return { mod, elements, provider, sent, manage };
 }
 
 describe('dApp connection banner', () => {
@@ -175,6 +183,85 @@ describe('dApp connection banner', () => {
     expect(ctx.elements['dapp-connection-banner'].classList.contains('hidden')).toBe(true);
     wallets({ success: true, wallets: [{ index: 0, name: 'Main' }] });
     await reading;
+    expect(ctx.elements['dapp-connection-banner'].classList.contains('hidden')).toBe(true);
+  });
+
+  // Codex's tenth review of #1599, blocker 2: A's Disconnect answering
+  // while B's banner read is on its way leaves B's read alone, and no
+  // button acts on A once B is in front.
+  test.each([
+    ['refused', async () => false],
+    ['thrown', async () => { throw new Error('core away'); }],
+    ['confirmed', async () => true],
+  ])("A's Disconnect %s while B's banner read is on its way: B's banner, and its buttons act on B", async (_label, outcome) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const ctx = await loadDappConnect({ activeDisplayUrl: 'a.eth', activeWebview: {} });
+    const banner = ctx.elements['dapp-connection-banner'];
+    const api = global.window.dappPermissions;
+    global.window.wallet.getDerivedWallets = jest.fn(async () => ({
+      success: true,
+      wallets: [{ index: 0, name: 'Main' }, { index: 1, name: 'Second' }],
+    }));
+    await ctx.mod.updateConnectionBanner();
+    expect(ctx.elements['dapp-connection-site'].textContent).toBe('a.eth');
+
+    let revokeA;
+    api.revokePermission = jest.fn(() => new Promise((resolve, reject) => (revokeA = () => outcome().then(resolve, reject))));
+    ctx.elements['dapp-connection-disconnect'].click();
+    expect(api.revokePermission).toHaveBeenCalledWith('a.eth');
+
+    // The user switches to B; its read waits on main.
+    ctx.provider.getActiveDisplayUrl.mockReturnValue('b.eth');
+    let readB;
+    api.readPermission = jest.fn(() => new Promise((resolve) => (readB = resolve)));
+    const refreshing = ctx.mod.updateConnectionBanner();
+    // A's banner went with A: neither button acts on A meanwhile.
+    expect(banner.classList.contains('hidden')).toBe(true);
+    ctx.elements['dapp-connection-manage'].click();
+    expect(ctx.manage.showDappPermissions).not.toHaveBeenCalled();
+
+    revokeA();
+    await new Promise((resolve) => setImmediate(resolve));
+    readB({ read: true, permission: { walletIndex: 1, autoApprove: {} } });
+    await refreshing;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(banner.classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['dapp-connection-site'].textContent).toBe('b.eth');
+    expect(ctx.elements['dapp-connection-wallet'].textContent).toBe('Second');
+    ctx.elements['dapp-connection-manage'].click();
+    expect(ctx.manage.showDappPermissions).toHaveBeenCalledWith('b.eth');
+    api.revokePermission = jest.fn(async () => true);
+    ctx.elements['dapp-connection-disconnect'].click();
+    expect(api.revokePermission).toHaveBeenCalledWith('b.eth');
+    expect(api.revokePermission).not.toHaveBeenCalledWith('a.eth');
+  });
+
+  test("a banner still showing A when B is in front acts on nothing, and is read again for B", async () => {
+    const ctx = await loadDappConnect({ activeDisplayUrl: 'a.eth', activeWebview: {} });
+    const api = global.window.dappPermissions;
+    await ctx.mod.updateConnectionBanner();
+    // B in front, its refresh not yet run.
+    ctx.provider.getActiveDisplayUrl.mockReturnValue('b.eth');
+    ctx.elements['dapp-connection-manage'].click();
+    ctx.elements['dapp-connection-disconnect'].click();
+    expect(ctx.manage.showDappPermissions).not.toHaveBeenCalled();
+    expect(api.revokePermission).not.toHaveBeenCalled();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(api.readPermission).toHaveBeenLastCalledWith('b.eth');
+    expect(ctx.elements['dapp-connection-site'].textContent).toBe('b.eth');
+  });
+
+  // Codex's tenth review of #1599: the banner goes by the read that says
+  // whether it could be made, not the plain getter.
+  test('the plain getter still answering a connection the site read finds gone: the banner goes', async () => {
+    const ctx = await loadDappConnect({ activeDisplayUrl: 'visible.eth', activeWebview: {} });
+    await ctx.mod.updateConnectionBanner();
+    expect(ctx.elements['dapp-connection-banner'].classList.contains('hidden')).toBe(false);
+    global.window.dappPermissions.readPermission = jest.fn(async () => ({ read: true, permission: null }));
+    await ctx.mod.updateConnectionBanner();
+    expect(global.window.dappPermissions.readPermission).toHaveBeenCalledWith('visible.eth');
     expect(ctx.elements['dapp-connection-banner'].classList.contains('hidden')).toBe(true);
   });
 
