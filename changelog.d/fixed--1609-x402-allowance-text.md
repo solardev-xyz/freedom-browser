@@ -1,0 +1,1 @@
+- The x402 payment card says correctly what paying more than a site's remaining allowance does to it ([#1609](https://github.com/solardev-xyz/freedom-browser/issues/1609))

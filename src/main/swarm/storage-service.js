@@ -248,6 +248,26 @@ async function readBatch(batchId) {
 }
 
 /**
+ * swarm_addBatch's params on their own, before anything is read: the batch
+ * id and relay, and no other keys. describeAddBatch runs this first; the
+ * chrome runs it before the storage prompts too.
+ * @returns {{ ok: true, value: { batchId: string, relay: string|null } } | Object}
+ */
+function checkAddBatchParams(params) {
+  const p = params || {};
+  for (const key of Object.keys(p)) {
+    if (key !== 'batchId' && key !== 'relay') {
+      return { ...invalid('unsupported_option', `unknown parameter "${key}"`), option: key };
+    }
+  }
+  const batchId = normalizeBatchId(p.batchId);
+  if (!batchId) return invalid('invalid_batch_id', 'batchId must be 64 hex characters');
+  const relay = validateRelay(p.relay);
+  if (!relay.ok) return relay;
+  return { ok: true, value: { batchId, relay: relay.value } };
+}
+
+/**
  * What swarm_addBatch would do, checked against the chain: main's own
  * reading of the batch, which is all the prompt shows. Run again before
  * the batch is handed to the node.
@@ -260,16 +280,9 @@ async function describeAddBatch(params, { origin, claimedBy } = {}) {
   if (typeof origin !== 'string' || !origin || typeof claimedBy !== 'function') {
     throw new TypeError('describeAddBatch needs the requesting origin and a claimedBy lookup');
   }
-  const p = params || {};
-  for (const key of Object.keys(p)) {
-    if (key !== 'batchId' && key !== 'relay') {
-      return { ...invalid('unsupported_option', `unknown parameter "${key}"`), option: key };
-    }
-  }
-  const batchId = normalizeBatchId(p.batchId);
-  if (!batchId) return invalid('invalid_batch_id', 'batchId must be 64 hex characters');
-  const relay = validateRelay(p.relay);
-  if (!relay.ok) return relay;
+  const checked = checkAddBatchParams(params);
+  if (!checked.ok) return checked;
+  const { batchId, relay } = checked.value;
   const owner = await getStorageOwner();
   if (!owner.ok) return owner;
 
@@ -298,8 +311,8 @@ async function describeAddBatch(params, { origin, claimedBy } = {}) {
       // screen shows it.
       capacityBytes: usableBytesForDepth(batch.depth) || 0,
       expiresAt: batch.expiresAt,
-      relay: relay.value,
-      relayHost: relay.value ? new URL(relay.value).host : null,
+      relay,
+      relayHost: relay ? new URL(relay).host : null,
       verified: batch.verified,
       // This origin added the batch before (a new relay, a retry). Only such
       // a re-add may run on the storage auto-approve: a batch's first add is
@@ -397,11 +410,13 @@ function storageStatus(added, stamps, owner) {
 }
 
 /**
- * The sign-in message for `pageUrl`, signed with the storage-owner key.
- * Only web origins (https, http on loopback) sign in: a server checks the
- * message's domain and URI against its own.
+ * A swarm_signIn request checked on its own, before anything is read: its
+ * params (nonce, expirationTime, no other keys) and the asking page. Only
+ * web origins (https, http on loopback) sign in: a server checks the
+ * message's domain and URI against its own. signIn runs this first; the
+ * chrome runs it before the storage prompts too.
  */
-async function signIn(pageUrl, params) {
+function checkSignInRequest(pageUrl, params) {
   const p = params || {};
   for (const key of Object.keys(p)) {
     if (key !== 'nonce' && key !== 'expirationTime') {
@@ -428,6 +443,16 @@ async function signIn(pageUrl, params) {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) {
     return invalid('unsupported_origin', 'Only https pages can sign in');
   }
+  return { ok: true, value: { url, nonce: p.nonce, expirationTime: p.expirationTime } };
+}
+
+/**
+ * The sign-in message for `pageUrl`, signed with the storage-owner key.
+ */
+async function signIn(pageUrl, params) {
+  const checked = checkSignInRequest(pageUrl, params);
+  if (!checked.ok) return checked;
+  const { url, nonce, expirationTime } = checked.value;
   // The owner check awaits the node; the key is read again after it, and
   // must be the same vault session's (epoch) and the same address the
   // message states (a re-unlock into another identity swaps the keys
@@ -452,10 +477,10 @@ async function signIn(pageUrl, params) {
     uri: url.origin,
     version: '1',
     chainId: GNOSIS_CHAIN_ID,
-    nonce: p.nonce,
+    nonce,
     // Whole seconds, as in the SWIP's test vector.
     issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    expirationTime: p.expirationTime,
+    expirationTime,
     resources: [SIGN_IN_RESOURCE],
   });
   const signature = await signer.signMessage(message);
@@ -472,8 +497,10 @@ module.exports = {
   validateRelay,
   normalizeBatchId,
   readBatch,
+  checkAddBatchParams,
   describeAddBatch,
   connectBatch,
   storageStatus,
+  checkSignInRequest,
   signIn,
 };

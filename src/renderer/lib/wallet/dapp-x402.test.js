@@ -556,6 +556,77 @@ describe('dapp-x402 approval card lifecycle', () => {
     });
   });
 
+  // #1609: the over-allowance text says what Pay does, for the box as it is.
+  // Unticked, Pay sends no grant and the stored allowance is untouched (the
+  // charge does not fit, so nothing is counted against it); ticked, the
+  // grant replaces it and the charge is counted against the new one.
+  describe('over the remaining allowance', () => {
+    const overCapDetails = {
+      success: true,
+      detectionId: 'det-1',
+      url: 'https://pay.example/article',
+      accepts: [
+        createAccept({
+          autoPay: { kind: 'over-cap', remaining: '1000000', capAmount: '2000000', expiresAt: 1_900_000_000 },
+        }),
+      ],
+      initialSelectionIndex: 0,
+    };
+
+    async function openCard(details = overCapDetails) {
+      const ctx = await loadDappX402({ details });
+      await ctx.approvalNeededHandlers[0]({
+        webContentsId: 7,
+        detectionId: 'event-det',
+        url: 'https://pay.example/article',
+        resourceType: 'mainFrame',
+      });
+      await flushMicrotasks();
+      return ctx;
+    }
+
+    const warning = (ctx) => ({
+      shown: !ctx.elements['x402-approval-warning'].classList.contains('hidden'),
+      text: ctx.elements['x402-approval-warning-text'].textContent,
+    });
+
+    test('with Auto-pay unticked, says the allowance stays as it is', async () => {
+      const ctx = await openCard();
+      expect(warning(ctx)).toEqual({
+        shown: true,
+        text: 'This charge is more than your remaining allowance for this site. Paying covers this charge only; your allowance stays as it is.',
+      });
+      expect(warning(ctx).text).not.toMatch(/reset|30 days/);
+
+      await ctx.elements['x402-approval-approve'].fire('click');
+      expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith(expect.objectContaining({ grant: undefined }));
+    });
+
+    test('ticking Auto-pay rewords it to the new allowance, and unticking back', async () => {
+      const ctx = await openCard();
+      ctx.elements['x402-approval-grant-toggle'].checked = true;
+      await ctx.elements['x402-approval-grant-toggle'].fire('change');
+      expect(warning(ctx)).toEqual({
+        shown: true,
+        text: 'This charge is more than your remaining allowance for this site. Paying replaces that allowance with the spend cap below, starting now, and counts this charge against it.',
+      });
+
+      ctx.elements['x402-approval-grant-toggle'].checked = false;
+      await ctx.elements['x402-approval-grant-toggle'].fire('change');
+      expect(warning(ctx).text).toMatch(/covers this charge only/);
+    });
+
+    test('no warning when the charge fits, or there is no allowance', async () => {
+      for (const autoPay of [{ kind: 'cover' }, { kind: 'none' }]) {
+        const ctx = await openCard({ ...overCapDetails, accepts: [createAccept({ autoPay })] });
+        expect(warning(ctx).shown).toBe(false);
+        ctx.elements['x402-approval-grant-toggle'].checked = true;
+        await ctx.elements['x402-approval-grant-toggle'].fire('change');
+        expect(warning(ctx).shown).toBe(false);
+      }
+    });
+  });
+
   test('keeps subresource approvals open while signing and restores the card on async failure', async () => {
     const ctx = await loadDappX402({
       approveResult: { success: true, pending: true },
