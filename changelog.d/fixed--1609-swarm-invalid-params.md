@@ -1,0 +1,1 @@
+- A site's Swarm request with invalid parameters is refused without asking you first ([#1609](https://github.com/solardev-xyz/freedom-browser/issues/1609))

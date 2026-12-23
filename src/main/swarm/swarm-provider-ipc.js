@@ -5,9 +5,12 @@
  * The renderer shows prompts and provides fast UX feedback, but this
  * module re-validates everything before executing.
  *
- * Single IPC handler: swarm:provider-execute
+ * IPC handler: swarm:provider-execute
  *   Receives { method, params, origin } from renderer.
  *   Checks permissions, validates params, runs pre-flight, dispatches.
+ * IPC handler: swarm:provider-check-params
+ *   The same param checks alone (PARAM_CHECKS), asked by the renderer before
+ *   it prompts.
  *
  * Trust model for origin:
  *   The main process trusts the origin string from the renderer because:
@@ -56,7 +59,14 @@ function isPrivateSender(event) {
   return require('../private/private-sender').isPrivateSender(event);
 }
 const { publishData, publishFilesFromContent, getUploadStatus } = require('./publish-service');
-const { createFeed, updateFeed, writeFeedPayload, readFeedPayload, buildTopicString } = require('./feed-service');
+const {
+  createFeed,
+  updateFeed,
+  writeFeedPayload,
+  readFeedPayload,
+  buildTopicString,
+  unwritablePayloadError,
+} = require('./feed-service');
 const { Topic } = require('@ethersphere/bee-js');
 const { SigningKey } = require('ethers');
 const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
@@ -77,6 +87,7 @@ const {
   readData,
   writeSingleOwnerChunk,
   publishSignedSingleOwnerChunk,
+  signedSingleOwnerChunkError,
   readSingleOwnerChunk,
   getSignerAddress,
 } = require('./chunk-service');
@@ -848,9 +859,10 @@ async function handleSignIn(params, origin) {
 }
 
 /**
- * Handle swarm_publishData: validate, enforce limits, publish via publish-service.
+ * swarm_publishData's params, checked before anything reads state (see
+ * PARAM_CHECKS). Returns an error result, or `{ value }` with the payload.
  */
-async function handlePublishData(params, origin) {
+function checkPublishDataParams(params) {
   if (!params || typeof params !== 'object') {
     return { error: { ...ERRORS.INVALID_PARAMS, message: 'params is required', data: { reason: 'invalid_params' } } };
   }
@@ -886,6 +898,17 @@ async function handlePublishData(params, origin) {
       },
     };
   }
+
+  return { value: { payload, size, contentType, name } };
+}
+
+/**
+ * Handle swarm_publishData: validate, enforce limits, publish via publish-service.
+ */
+async function handlePublishData(params, origin) {
+  const checked = checkPublishDataParams(params);
+  if (checked.error) return checked;
+  const { payload, size, contentType, name } = checked.value;
 
   // Pre-flight check
   const preFlight = await checkSwarmPreFlight();
@@ -1001,9 +1024,10 @@ function normalizeBytes(bytes) {
 }
 
 /**
- * Handle swarm_publishFiles: validate, enforce limits, publish the files as a collection.
+ * swarm_publishFiles's params (see PARAM_CHECKS). Returns an error result, or
+ * `{ value }` with the normalized files.
  */
-async function handlePublishFiles(params, origin) {
+function checkPublishFilesParams(params) {
   if (!params || typeof params !== 'object') {
     return { error: { ...ERRORS.INVALID_PARAMS, message: 'params is required', data: { reason: 'invalid_params' } } };
   }
@@ -1067,6 +1091,17 @@ async function handlePublishFiles(params, origin) {
     }
   }
 
+  return { value: { normalizedFiles, totalSize, indexDocument } };
+}
+
+/**
+ * Handle swarm_publishFiles: validate, enforce limits, publish the files as a collection.
+ */
+async function handlePublishFiles(params, origin) {
+  const checked = checkPublishFilesParams(params);
+  if (checked.error) return checked;
+  const { normalizedFiles, totalSize, indexDocument } = checked.value;
+
   const preFlight = await checkSwarmPreFlight();
   if (!preFlight.ok) {
     return { error: { ...ERRORS.NODE_UNAVAILABLE, message: `Node not available: ${preFlight.reason}`, data: { reason: preFlight.reason } } };
@@ -1098,10 +1133,8 @@ async function handlePublishFiles(params, origin) {
   }
 }
 
-/**
- * Handle swarm_getUploadStatus: origin-scoped tag progress query.
- */
-async function handleGetUploadStatus(params, origin) {
+/** swarm_getUploadStatus's params (see PARAM_CHECKS). */
+function checkGetUploadStatusParams(params) {
   if (!params || typeof params !== 'object') {
     return { error: { ...ERRORS.INVALID_PARAMS, message: 'params is required', data: { reason: 'invalid_params' } } };
   }
@@ -1111,6 +1144,16 @@ async function handleGetUploadStatus(params, origin) {
   if (typeof tagUid !== 'number' || !Number.isInteger(tagUid) || tagUid <= 0) {
     return { error: { ...ERRORS.INVALID_PARAMS, message: 'tagUid must be a positive integer', data: { reason: 'invalid_params' } } };
   }
+  return { value: { tagUid } };
+}
+
+/**
+ * Handle swarm_getUploadStatus: origin-scoped tag progress query.
+ */
+async function handleGetUploadStatus(params, origin) {
+  const checked = checkGetUploadStatusParams(params);
+  if (checked.error) return checked;
+  const { tagUid } = checked.value;
 
   const owner = tagOwnership.get(tagUid);
   if (!owner || owner !== origin) {
@@ -1139,10 +1182,8 @@ function mapChunkReadError(err) {
   return { error: { ...ERRORS.INTERNAL_ERROR, message: err.message } };
 }
 
-/**
- * Handle swarm_publishChunk: validate one CAC payload and publish it.
- */
-async function handlePublishChunk(params, origin) {
+/** swarm_publishChunk's params (see PARAM_CHECKS). */
+function checkPublishChunkParams(params) {
   if (!params || typeof params !== 'object') {
     return invalidParams('params is required');
   }
@@ -1157,6 +1198,16 @@ async function handlePublishChunk(params, origin) {
   if (!span.ok) {
     return invalidParams('span must be a non-negative unsigned 64-bit integer', 'invalid_span');
   }
+  return { value: { payload, span } };
+}
+
+/**
+ * Handle swarm_publishChunk: validate one CAC payload and publish it.
+ */
+async function handlePublishChunk(params, origin) {
+  const checked = checkPublishChunkParams(params);
+  if (checked.error) return checked;
+  const { payload, span } = checked.value;
 
   const preFlight = await checkSwarmPreFlight();
   if (!preFlight.ok) {
@@ -1290,10 +1341,8 @@ async function handleReadData(params, origin) {
   }
 }
 
-/**
- * Handle swarm_writeSingleOwnerChunk: sign and publish an SOC.
- */
-async function handleWriteSingleOwnerChunk(params, origin) {
+/** swarm_writeSingleOwnerChunk's params (see PARAM_CHECKS). */
+function checkWriteSingleOwnerChunkParams(params) {
   if (!params || typeof params !== 'object') {
     return invalidParams('params is required');
   }
@@ -1311,6 +1360,16 @@ async function handleWriteSingleOwnerChunk(params, origin) {
   if (!span.ok) {
     return invalidParams('span must be a non-negative unsigned 64-bit integer', 'invalid_span');
   }
+  return { value: { payload, span } };
+}
+
+/**
+ * Handle swarm_writeSingleOwnerChunk: sign and publish an SOC.
+ */
+async function handleWriteSingleOwnerChunk(params, origin) {
+  const checked = checkWriteSingleOwnerChunkParams(params);
+  if (checked.error) return checked;
+  const { payload, span } = checked.value;
 
   if (!hasFeedGrant(origin)) {
     return feedNotGranted();
@@ -1381,22 +1440,10 @@ async function handleWriteSingleOwnerChunk(params, origin) {
   }
 }
 
-/**
- * Handle swarm_publishSingleOwnerChunk: publish a Single Owner Chunk the page
- * signed itself, stamped by the node (#647). Connection tier, like
- * swarm_publishChunk: no Freedom key is used, so the feed/signing grant is
- * not needed. The signature must recover to `owner` for this identifier and
- * chunk before anything is stamped.
- *
- * An owner that is one of Freedom's own signing addresses (the Ant node key,
- * a wallet account) is refused (SW-1, #950): a page can ask a wallet account
- * for a `personal_sign` of 32 bytes, which is exactly a SOC signature, and
- * would then write raw SOCs, another site's feed entries included, as that
- * shared owner. App-scoped publisher keys sign only Freedom's own writes, so
- * under one a page can publish only a chunk already signed for the network.
- */
-async function handlePublishSingleOwnerChunk(params, origin) {
+/** swarm_publishSingleOwnerChunk's params (see PARAM_CHECKS). */
+function checkPublishSingleOwnerChunkParams(params) {
   if (!params || typeof params !== 'object') {
+
     return invalidParams('params is required');
   }
 
@@ -1423,6 +1470,29 @@ async function handlePublishSingleOwnerChunk(params, origin) {
   if (!span.ok) {
     return invalidParams('span must be a non-negative unsigned 64-bit integer', 'invalid_span');
   }
+
+
+  return { value: { owner, payload, span } };
+}
+
+/**
+ * Handle swarm_publishSingleOwnerChunk: publish a Single Owner Chunk the page
+ * signed itself, stamped by the node (#647). Connection tier, like
+ * swarm_publishChunk: no Freedom key is used, so the feed/signing grant is
+ * not needed. The signature must recover to `owner` for this identifier and
+ * chunk before anything is stamped.
+ *
+ * An owner that is one of Freedom's own signing addresses (the Ant node key,
+ * a wallet account) is refused (SW-1, #950): a page can ask a wallet account
+ * for a `personal_sign` of 32 bytes, which is exactly a SOC signature, and
+ * would then write raw SOCs, another site's feed entries included, as that
+ * shared owner. App-scoped publisher keys sign only Freedom's own writes, so
+ * under one a page can publish only a chunk already signed for the network.
+ */
+async function handlePublishSingleOwnerChunk(params, origin) {
+  const checked = checkPublishSingleOwnerChunkParams(params);
+  if (checked.error) return checked;
+  const { owner, payload, span } = checked.value;
 
   let held;
   try {
@@ -1835,19 +1905,26 @@ async function handleDeriveSharedSecrets(params, origin) {
   return { result: { sharedSecrets } };
 }
 
-/**
- * Handle swarm_createFeed: validate, check capability, create feed + manifest.
- */
-async function handleCreateFeed(params, origin) {
+/** swarm_createFeed's params (see PARAM_CHECKS). */
+function checkCreateFeedParams(params) {
   if (!params || typeof params !== 'object') {
     return { error: { ...ERRORS.INVALID_PARAMS, message: 'params is required', data: { reason: 'invalid_params' } } };
   }
 
-  const { name } = params;
-  const nameResult = validateFeedName(name);
+  const nameResult = validateFeedName(params.name);
   if (!nameResult.valid) {
     return { error: { ...ERRORS.INVALID_PARAMS, message: nameResult.message, data: { reason: 'invalid_feed_name' } } };
   }
+  return { value: { name: params.name } };
+}
+
+/**
+ * Handle swarm_createFeed: validate, check capability, create feed + manifest.
+ */
+async function handleCreateFeed(params, origin) {
+  const checked = checkCreateFeedParams(params);
+  if (checked.error) return checked;
+  const { name } = checked.value;
 
   // Feed capability = connection permission (already checked by caller) + active feed grant
   if (!hasFeedGrant(origin)) {
@@ -1927,10 +2004,8 @@ async function handleCreateFeed(params, origin) {
   }
 }
 
-/**
- * Handle swarm_updateFeed: validate, check capability, update feed reference.
- */
-async function handleUpdateFeed(params, origin) {
+/** swarm_updateFeed's params (see PARAM_CHECKS). */
+function checkUpdateFeedParams(params) {
   if (!params || typeof params !== 'object') {
     return { error: { ...ERRORS.INVALID_PARAMS, message: 'params is required', data: { reason: 'invalid_params' } } };
   }
@@ -1944,6 +2019,16 @@ async function handleUpdateFeed(params, origin) {
   if (!reference || typeof reference !== 'string' || !/^[0-9a-fA-F]{64}$/.test(reference)) {
     return { error: { ...ERRORS.INVALID_PARAMS, message: 'reference must be a 64-character hex string', data: { reason: 'invalid_reference' } } };
   }
+  return { value: { feedId, reference } };
+}
+
+/**
+ * Handle swarm_updateFeed: validate, check capability, update feed reference.
+ */
+async function handleUpdateFeed(params, origin) {
+  const checked = checkUpdateFeedParams(params);
+  if (checked.error) return checked;
+  const { feedId, reference } = checked.value;
 
   if (!hasFeedGrant(origin)) {
     return feedNotGranted();
@@ -2003,10 +2088,8 @@ async function handleUpdateFeed(params, origin) {
   }
 }
 
-/**
- * Handle swarm_writeFeedEntry: validate, check capability, write payload to feed.
- */
-async function handleWriteFeedEntry(params, origin) {
+/** swarm_writeFeedEntry's params (see PARAM_CHECKS). */
+function checkWriteFeedEntryParams(params) {
   if (!params || typeof params !== 'object') {
     return { error: { ...ERRORS.INVALID_PARAMS, message: 'params is required', data: { reason: 'invalid_params' } } };
   }
@@ -2050,6 +2133,16 @@ async function handleWriteFeedEntry(params, origin) {
       return { error: { ...ERRORS.INVALID_PARAMS, message: 'index must be a non-negative integer', data: { reason: 'invalid_params' } } };
     }
   }
+  return { value: { name, payload, index, size } };
+}
+
+/**
+ * Handle swarm_writeFeedEntry: validate, check capability, write payload to feed.
+ */
+async function handleWriteFeedEntry(params, origin) {
+  const checked = checkWriteFeedEntryParams(params);
+  if (checked.error) return checked;
+  const { name, payload, index } = checked.value;
 
   if (!hasFeedGrant(origin)) {
     return feedNotGranted();
@@ -2337,10 +2430,8 @@ async function handleGetMessagingIdentity(origin) {
   }
 }
 
-/**
- * Handle swarm_sendPss: encrypted point-to-point message.
- */
-async function handleSendPss(params, origin) {
+/** swarm_sendPss's params (see PARAM_CHECKS). */
+function checkSendPssParams(params) {
   if (!params || typeof params !== 'object') {
     return invalidParams('params is required');
   }
@@ -2384,6 +2475,16 @@ async function handleSendPss(params, origin) {
     allowEmpty: true,
   });
   if (error) return { error };
+  return { value: { recipient, targets, payload } };
+}
+
+/**
+ * Handle swarm_sendPss: encrypted point-to-point message.
+ */
+async function handleSendPss(params, origin) {
+  const checked = checkSendPssParams(params);
+  if (checked.error) return checked;
+  const { recipient, targets, payload } = checked.value;
 
   if (!hasMessagingGrant(origin)) {
     return messagingNotGranted();
@@ -2429,15 +2530,8 @@ function gsocDerivationError(err) {
   return null;
 }
 
-/**
- * Handle swarm_sendGsoc: topic broadcast.
- *
- * Raw-address sends are rejected: a GSOC write is a signed SOC, and the
- * signing key is derived by mining from the topic — an address alone
- * carries no key, so there is nothing to sign with. Cross-provider
- * senders must share the topic (or use the feed/SOC layer).
- */
-async function handleSendGsoc(params, origin) {
+/** swarm_sendGsoc's params (see PARAM_CHECKS). */
+function checkSendGsocParams(params) {
   if (!params || typeof params !== 'object') {
     return invalidParams('params is required');
   }
@@ -2461,6 +2555,21 @@ async function handleSendGsoc(params, origin) {
     emptyReason: 'invalid_payload',
   });
   if (error) return { error };
+  return { value: { payload } };
+}
+
+/**
+ * Handle swarm_sendGsoc: topic broadcast.
+ *
+ * Raw-address sends are rejected: a GSOC write is a signed SOC, and the
+ * signing key is derived by mining from the topic — an address alone
+ * carries no key, so there is nothing to sign with. Cross-provider
+ * senders must share the topic (or use the feed/SOC layer).
+ */
+async function handleSendGsoc(params, origin) {
+  const checked = checkSendGsocParams(params);
+  if (checked.error) return checked;
+  const { payload } = checked.value;
 
   if (!hasMessagingGrant(origin)) {
     return messagingNotGranted();
@@ -2577,9 +2686,10 @@ function deliverSubscriptionMessage(subscription, payload) {
 }
 
 /**
- * Handle swarm_subscribe: open a long-lived GSOC/PSS subscription.
+ * swarm_subscribe's params (see PARAM_CHECKS). The node-has-no-mailbox
+ * refusal for `history` is here too, in the order main has always run it.
  */
-async function handleSubscribe(params, origin, meta) {
+function checkSubscribeParams(params) {
   if (!params || typeof params !== 'object') {
     return invalidParams('params is required');
   }
@@ -2603,8 +2713,9 @@ async function handleSubscribe(params, origin, meta) {
   // reused or external node may be Bee or an older Ant, which would ignore
   // `?history=true` without a word: refuse it there, as the SWIP asks. A node
   // known to be someone else's is refused here, before any prompt; one still
-  // starting is checked again below, once checkBeeReachable has waited for
-  // Ant to settle on spawning its own antd or reusing the one on the port.
+  // starting is checked again in handleSubscribe, once checkBeeReachable has
+  // waited for Ant to settle on spawning its own antd or reusing the one on
+  // the port.
   if (history && !nodeMayHaveMailbox()) {
     return historyUnsupported();
   }
@@ -2635,6 +2746,17 @@ async function handleSubscribe(params, origin, meta) {
     const topicError = validateMessagingTopic(params.topic);
     if (topicError) return topicError;
   }
+  return { value: { kind, history, key } };
+}
+
+/**
+ * Handle swarm_subscribe: open a long-lived GSOC/PSS subscription.
+ */
+async function handleSubscribe(params, origin, meta) {
+  const checked = checkSubscribeParams(params);
+  if (checked.error) return checked;
+  const { kind, history } = checked.value;
+  let { key } = checked.value;
 
   const webContentsId = meta?.webContentsId;
   if (!Number.isInteger(webContentsId) || webContentsId <= 0) {
@@ -2893,8 +3015,95 @@ function notifyChromeOfDisconnect(origin) {
   }
 }
 
+// Each method's check of its own params, for every method that can open a
+// prompt or sheet, run by its handler before anything that reads state
+// (grants, the vault, the node, the chain). Two entries add a check their
+// handler runs later, at write time: the SOC signature and the empty feed
+// entry.
+// The chrome asks for the same check (swarm:provider-check-params) before it
+// shows a connect, grant, approval or unlock prompt, so a request main would
+// refuse with -32602 is refused before the user is asked, by these rules and
+// no copy of them. Main still runs them on execute: the chrome's check is UX,
+// not the boundary. Methods that prompt but take no params
+// (swarm_requestAccess, swarm_getSigningIdentity, swarm_getEncryptionKey,
+// swarm_getMessagingIdentity, swarm_getStorageOwner, swarm_getStorageStatus)
+// have nothing to check.
+const PARAM_CHECKS = {
+  swarm_publishData: checkPublishDataParams,
+  swarm_publishFiles: checkPublishFilesParams,
+  // No prompt of its own, but the permission-manifest sheet can open first.
+  swarm_getUploadStatus: checkGetUploadStatusParams,
+  swarm_publishChunk: checkPublishChunkParams,
+  // Plus the signature itself (chunk-service.js), which the publish checks
+  // again after the owner and node checks.
+  swarm_publishSingleOwnerChunk: (params) => {
+    const checked = checkPublishSingleOwnerChunkParams(params);
+    if (checked.error) return checked;
+    const { owner, payload, span } = checked.value;
+    const signedError = signedSingleOwnerChunkError({
+      owner,
+      identifier: params.identifier,
+      signature: params.signature,
+      data: payload,
+      span: span.value,
+    });
+    return signedError ? invalidParams(signedError.message, 'invalid_signature') : checked;
+  },
+  swarm_createFeed: checkCreateFeedParams,
+  swarm_updateFeed: checkUpdateFeedParams,
+  // Plus the empty payload, which feed-service refuses at write time.
+  swarm_writeFeedEntry: (params) => {
+    const checked = checkWriteFeedEntryParams(params);
+    if (checked.error) return checked;
+    return checked.value.size === 0
+      ? invalidParams(unwritablePayloadError().message, 'payload_too_large')
+      : checked;
+  },
+  swarm_writeSingleOwnerChunk: checkWriteSingleOwnerChunkParams,
+  swarm_deriveSharedSecrets: (params) => {
+    const checked = validateSharedSecretsRequest(params);
+    return checked.ok ? { value: checked.value } : invalidParams(checked.message, checked.reason, checked.data);
+  },
+  swarm_sendPss: checkSendPssParams,
+  swarm_sendGsoc: checkSendGsocParams,
+  swarm_subscribe: checkSubscribeParams,
+  swarm_openAct: (params) => {
+    const checked = validateActRequest(params);
+    return checked.ok
+      ? { value: checked.value }
+      : invalidParams(checked.message, checked.reason, checked.option ? { option: checked.option } : {});
+  },
+  swarm_addBatch: (params) => {
+    const checked = storageService.checkAddBatchParams(params);
+    return checked.ok ? { value: checked.value } : storageError(checked);
+  },
+  swarm_signIn: (params, origin) => {
+    const checked = storageService.checkSignInRequest(origin, params);
+    return checked.ok ? { value: checked.value } : storageError(checked);
+  },
+};
+
 /**
- * Register the swarm:provider-execute IPC handler.
+ * The error main would answer `method` with for these params alone, or null
+ * (valid, a method with no params, or one this check does not know: execute
+ * then decides). Only the error leaves, never a normalized value.
+ * @returns {{ code: number, message: string, data?: Object } | null}
+ */
+function checkSwarmRequestParams(method, params, origin) {
+  const check = typeof method === 'string' && Object.hasOwn(PARAM_CHECKS, method) ? PARAM_CHECKS[method] : null;
+  if (!check) return null;
+  try {
+    const checked = check(params, normalizeOrigin(origin));
+    return checked?.error || null;
+  } catch (err) {
+    log.warn(`[SwarmProvider] param check for ${method} failed:`, err.message);
+    return null;
+  }
+}
+
+/**
+ * Register the swarm:provider-execute and swarm:provider-check-params IPC
+ * handlers.
  */
 function registerSwarmProviderIpc() {
   subscriptionRegistry.configure({
@@ -2918,12 +3127,20 @@ function registerSwarmProviderIpc() {
       executeSwarmMethod(method, params, origin, meta, { sender: event?.sender });
   });
 
+  ipcMain.handle(IPC.SWARM_PROVIDER_CHECK_PARAMS, (_event, args) => {
+    const { method, params, origin } = args || {};
+    return checkSwarmRequestParams(method, params, origin);
+  });
+
   log.info('[SwarmProvider] IPC handler registered');
 }
 
 module.exports = {
   registerSwarmProviderIpc,
   executeSwarmMethod,
+  checkSwarmRequestParams,
+  PARAM_CHECKS,
+  KNOWN_METHODS,
   checkSwarmPreFlight,
   checkBeeReachable,
   validateVirtualPath,

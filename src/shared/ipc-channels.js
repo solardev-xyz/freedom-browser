@@ -526,6 +526,7 @@ module.exports = {
 
   // Swarm Provider (main-process authority)
   SWARM_PROVIDER_EXECUTE: 'swarm:provider-execute',
+  SWARM_PROVIDER_CHECK_PARAMS: 'swarm:provider-check-params',
   SWARM_PROVIDER_EVENT: 'swarm:provider-event',
   SWARM_ORIGIN_DISCONNECTED: 'swarm:origin-disconnected',
 

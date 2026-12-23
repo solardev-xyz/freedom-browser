@@ -743,6 +743,7 @@ module.exports = {
   updateFeed,
   writeFeedPayload,
   readFeedPayload,
+  unwritablePayloadError,
   withWriteLock,
   feedIndexToNumber,
   isNotFoundError,

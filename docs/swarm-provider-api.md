@@ -248,6 +248,13 @@ Notes:
   the per-call approval for that call.
 - Every rejected prompt is `4001`. No node write happens before the user
   approves.
+- From a connected origin, a request whose params would be refused
+  (`-32602`: a missing nonce, a `0x` identifier, a malformed signature, …) is
+  refused before any prompt, permission-manifest sheet or vault unlock, with
+  the same error the method would answer with. An origin that is not
+  connected goes on as before and gets `4100`. Refusals that depend on stored
+  state or the node (a feed that does not exist, a batch the chain does not
+  know, a signature for an owner Freedom holds) still come after the prompt.
 - The main process re-checks every grant; the chrome's prompts are UX, not the
   security boundary.
 - ACT consent is per **(site, publisher)** pair, never per site: the node's
