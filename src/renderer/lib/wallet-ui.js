@@ -8,7 +8,7 @@
 import { showOnboarding } from './onboarding.js';
 import { open as openSidebarPanel, isFeatureEnabled as isSidebarFeatureEnabled } from './sidebar.js';
 import { isPrivateWindow } from './private-mode.js';
-import { walletState } from './wallet/wallet-state.js';
+import { walletState, takeSidebar } from './wallet/wallet-state.js';
 import { isSignatureInFlight, onSignatureFlightChange } from './wallet/signature-flight.js';
 import { truncateAddress, timeAgo } from './wallet/wallet-utils.js';
 import { describeRadicleIdentity } from './wallet/radicle-identity.js';
@@ -293,15 +293,30 @@ function showSetupError(message) {
   if (setupBtnEl) setupBtnEl.disabled = Boolean(message);
 }
 
+/** Whether a sub-screen has the sidebar now. */
+function sidebarScreenUp() {
+  return Boolean(document.querySelector('#sidebar .sidebar-subscreen:not(.hidden)'));
+}
+
 /**
- * Show a specific view
+ * Show a specific view. Leaving the identity view hands the sidebar over:
+ * the identity's screens close (none stays up over the setup or unlock
+ * step) and takeSidebar() ends the Send session, so a Send still opening
+ * opens nothing there. Entering it shows the wallet home only if no screen
+ * took the sidebar meanwhile (a site's prompt during the setup or unlock
+ * step, say): that screen keeps it, and closing it brings the home back
+ * (#1599).
  */
 function showView(view) {
+  if (walletState.viewMode === 'identity' && view !== 'identity') {
+    closeAllSubscreens();
+    takeSidebar();
+  }
   walletState.viewMode = view;
   setupCta?.classList.toggle('hidden', view !== 'setup');
   unlockCta?.classList.toggle('hidden', view !== 'unlock');
   privateNotice?.classList.toggle('hidden', view !== 'private');
-  walletState.identityView?.classList.toggle('hidden', view !== 'identity');
+  walletState.identityView?.classList.toggle('hidden', view !== 'identity' || sidebarScreenUp());
 
   // Only the identity view has tabs to switch between.
   const tabBar = document.querySelector('.sidebar-tabs');
@@ -521,7 +536,7 @@ const publishSetupRoutedAt = new Map();
  */
 export function routeToPublishSetup(origin, reason = null) {
   if (isSignatureInFlight()) return false;
-  if (document.querySelector('#sidebar .sidebar-subscreen:not(.hidden)')) return false;
+  if (sidebarScreenUp()) return false;
   const now = Date.now();
   const last = publishSetupRoutedAt.get(origin);
   if (last !== undefined && now - last < PUBLISH_SETUP_ROUTE_INTERVAL_MS) return false;

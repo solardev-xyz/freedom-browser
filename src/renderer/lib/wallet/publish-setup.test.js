@@ -597,6 +597,19 @@ describe('paying from the Freedom wallet', () => {
     expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
   });
 
+  // #1599 follow-up: a Safe state read that failed outright now ends the
+  // opening with `failed` rather than an exception; Setup comes back with why.
+  test('a Send open that failed (its Safe state unreadable) brings Setup back, saying why', async () => {
+    const reason = "Couldn't check whether this Safe has a transaction waiting for signatures. Try again.";
+    const ctx = await load({ state: payState(), openSendResult: { opened: false, failed: true, reason } });
+    await ctx.mod.openPublishSetup();
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(true);
+    expect(ctx.visible('publish-pay-wallet-error')).toBe(true);
+    expect(ctx.elements['publish-pay-wallet-error'].textContent).toBe(reason);
+  });
+
   test('Setup takes the sidebar through the one handoff, which ends a Send still opening', async () => {
     const ctx = await load({ state: payState() });
     await ctx.mod.openPublishSetup();

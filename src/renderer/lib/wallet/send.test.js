@@ -2480,6 +2480,28 @@ describe('round 18: one sidebar handoff, one review at a time', () => {
     expect(safeBoard).toHaveBeenCalledWith(SAFE_A.index);
   });
 
+  // A Safe state read that fails outright (#1599 follow-up): the opening
+  // ends with an answer, never an exception its opener can't handle.
+  test("a Safe opening whose state read is rejected resolves `failed`, saying why: no form, no board", async () => {
+    const { mod, elements, safeBoard, lookup } = await onSafeA();
+    elements['send-recipient'].value = 'untouched';
+    const opening = mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    lookup.reject(new Error('IPC channel closed'));
+    await expect(opening).resolves.toMatchObject({ opened: false, failed: true, reason: expect.stringContaining('Try again') });
+    expect(safeBoard).not.toHaveBeenCalled();
+    expect(elements['send-recipient'].value).toBe('untouched');
+    expect(elements['sidebar-send'].classList.contains('hidden')).toBe(true);
+  });
+
+  test('a rejected Safe state read after another screen took the sidebar resolves `superseded`', async () => {
+    const { mod, state, lookup } = await onSafeA();
+    const opening = mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    // A site's prompt hides every screen, as its own takes the sidebar.
+    state.hideAllSubscreens();
+    lookup.reject(new Error('IPC channel closed'));
+    await expect(opening).resolves.toMatchObject({ opened: false, superseded: true });
+  });
+
   // 6 · One review identity per review, retired on Edit
   test.each(['refused', 'accepted', 'failed'])('a password answer %s for a review left by Edit writes nothing on the next review', async (outcome) => {
     const { elements } = await lockedReview();

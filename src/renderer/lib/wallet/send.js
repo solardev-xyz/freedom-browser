@@ -410,8 +410,10 @@ export function updateSendAvailability() {
  * closes again (closeSend). Resolves `{ opened: true }`, or `{ opened: false,
  * reason }` when Send is not available, so a programmatic opener can say why
  * instead of the click doing nothing; with `superseded` when another screen
- * or account took over while it opened, and `board` when a Safe's waiting
- * transaction went to its board in the approvals panel instead.
+ * or account took over while it opened, `board` when a Safe's waiting
+ * transaction went to its board in the approvals panel instead, and
+ * `failed` when that Safe's state couldn't be read at all (a rejected read
+ * resolves so too, rather than throwing).
  */
 export async function openSend(options = {}) {
   if (!walletState.fullAddresses.wallet) {
@@ -438,7 +440,20 @@ export async function openSend(options = {}) {
   // Send routes to its board instead of starting a second one.
   const safe = activeSafeWallet();
   if (safe) {
-    const pending = await window.wallet.safeState(safe.index);
+    let pending;
+    try {
+      pending = await window.wallet.safeState(safe.index);
+    } catch (err) {
+      // A read that failed outright ends the opening as an answer would:
+      // nothing opens, and the opener hears why rather than an exception.
+      if (superseded()) return { opened: false, superseded: true, reason: 'Another screen opened meanwhile.' };
+      console.error("[WalletUI] Couldn't read the Safe's waiting transaction:", err);
+      return {
+        opened: false,
+        failed: true,
+        reason: "Couldn't check whether this Safe has a transaction waiting for signatures. Try again.",
+      };
+    }
     if (superseded()) return { opened: false, superseded: true, reason: 'Another screen opened meanwhile.' };
     if (pending.success && pending.state) {
       openSafeSigningBoard(safe.index);
