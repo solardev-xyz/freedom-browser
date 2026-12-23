@@ -4935,6 +4935,8 @@ function createPublishSetupService({
         return;
       case 'chequebookAddress':
         if (data) recordBookAddress(read.seq, data);
+        // A failed address read (round 46): not the node's word on its book.
+        else if (!antStorageApi.isStorageRouteMissing(answer)) recordAddressFailure(read.seq);
         return;
       case 'chequebookBalance':
         recordBookBalance(read.seq, data);
@@ -5093,6 +5095,19 @@ function createPublishSetupService({
     // p x q1 in [low1, high1 + 1) and p x q2 in [low2, high2 + 1).
     return low1 * q2 < (high2 + 1n) * q1 && low2 * q1 < (high1 + 1n) * q2;
   }
+  // A resize that adds days (Ant v0.5.81 funding.rs): its amount per chunk
+  // is (F - 1) x balance left + F x days x 17,280 x rate, F = 2^(depth
+  // added); at the rate it was priced on, the balance left. Null where it
+  // fits no whole balance above zero (Codex round 46).
+  function mixedRemaining(current, data) {
+    const baseline = current.rateAtDispatch;
+    const perChunk = toBigInt(decimal(data?.amountPerChunk) ?? null);
+    if (!baseline || baseline.failed || perChunk === null || !Number.isInteger(current.batchDepth) || !(current.params.depth > current.batchDepth)) return null;
+    const factor = 2n ** BigInt(current.params.depth - current.batchDepth);
+    const days = factor * BigInt(current.params.days) * BLOCKS_PER_DAY * BigInt(baseline.value);
+    if (perChunk <= days || (perChunk - days) % (factor - 1n) !== 0n) return null;
+    return ((perChunk - days) / (factor - 1n)).toString();
+  }
   // What a resize's price says of its batch (Ant v0.5.81 funding.rs): the
   // plan cost is the amount per chunk times 2^depth at the batch's depth
   // now, and with no added days the amount per chunk is the balance left
@@ -5162,7 +5177,11 @@ function createPublishSetupService({
     const kept = planDeposits.get(wallet);
     if (!kept || kept.run !== nodeRun || kept.seq < seq) planDeposits.set(wallet, { seq, run: nodeRun, deposit });
     if (deposit > 0n) reconcilePlanDeposit(seq, wallet, deposit);
-    else challengeShortfall(wallet);
+    // A newer zero kept, against the shortfall this plan or any read set
+    // (round 46: also a positive plan answering after it), and a book read
+    // absent that a positive deposit other than the target contradicts.
+    challengeShortfall(wallet);
+    challengeAbsence(wallet);
   }
   function reconcilePlanDeposit(seq, wallet, deposit) {
     if (bookBasis?.run !== nodeRun || bookBasis.wallet !== wallet) return;
@@ -5179,6 +5198,39 @@ function createPublishSetupService({
   }
   // The newest plan deposit of each payer in this node run.
   const planDeposits = new Map();
+  // The newest deposit read of this node run that found no book for a
+  // payer Ant manages one for, with the target it gave (Codex round 46): a
+  // buy then deploys one for exactly that target. A newer address read
+  // naming a book, or a positive plan deposit other than the target (a
+  // managed book Ant read, short by less), says a book is there after all:
+  // that payer's book and its policy are unconfirmed from then, until a
+  // deposit read names it.
+  let bookAbsent = null;
+  function challengeAbsence(wallet) {
+    if (bookAbsent?.run !== nodeRun || bookAbsent.wallet !== wallet) return;
+    const since = [];
+    if (bookAddressRead?.run === nodeRun && bookAddressRead.address) since.push(bookAddressRead.seq);
+    const planned = planDeposits.get(wallet);
+    if (planned?.run === nodeRun && planned.deposit > 0n && planned.deposit !== toBigInt(bookAbsent.targetPlur)) since.push(planned.seq);
+    for (const seq of since) {
+      if (seq <= bookAbsent.seq) continue;
+      observe(`book:${wallet}`, seq, undefined, { check: false });
+      observe(`bookpolicy:${wallet}`, seq, undefined, { check: false });
+    }
+  }
+  // The newest failed read of the chequebook's address in this node run
+  // (Codex round 46): the book every top-up and a buy's deposit go to is
+  // unconfirmed from then, for the payer known and any named later.
+  let addressFailure = null;
+  function recordAddressFailure(seq) {
+    if (!addressFailure || addressFailure.run !== nodeRun || addressFailure.seq < seq) addressFailure = { seq, run: nodeRun };
+    const wallets = [establishedPayer(), bookBasis?.run === nodeRun ? bookBasis.wallet : null, bookAbsent?.run === nodeRun ? bookAbsent.wallet : null];
+    for (const wallet of new Set(wallets.filter(Boolean))) {
+      observe(`book:${wallet}`, seq, undefined, { check: false });
+      observe(`bookpolicy:${wallet}`, seq, undefined, { check: false });
+    }
+    checkAsk();
+  }
   function observeWallet(seq, walletAddress, xdaiWei, bzzPlur) {
     if (!isAddress(walletAddress)) return;
     const wallet = walletAddress.toLowerCase();
@@ -5230,11 +5282,13 @@ function createPublishSetupService({
       observeWallet(seq, wallet, data.walletXdaiWei, data.walletBzzPlur);
       observe(`book:${wallet}`, seq, bookPolicy(data), { check: false });
       observe(`bookpolicy:${wallet}`, seq, bookEligibility(data), { check: false });
-      // A failed deposit read from before this payer was known (Codex round
-      // 44): its book is unconfirmed from then, if that is newer.
-      if (depositFailure?.run === nodeRun) {
-        observe(`book:${wallet}`, depositFailure.seq, undefined, { check: false });
-        observe(`bookpolicy:${wallet}`, depositFailure.seq, undefined, { check: false });
+      // A failed deposit read, or address read (round 46), from before this
+      // payer was known (Codex round 44): its book is unconfirmed from then,
+      // if that is newer.
+      for (const failure of [depositFailure, addressFailure]) {
+        if (failure?.run !== nodeRun) continue;
+        observe(`book:${wallet}`, failure.seq, undefined, { check: false });
+        observe(`bookpolicy:${wallet}`, failure.seq, undefined, { check: false });
       }
       const present = chequebookStateOf(data.chequebook, 'deposit') === 'present';
       if (!bookBasis || bookBasis.run !== nodeRun || bookBasis.seq < seq) {
@@ -5251,6 +5305,11 @@ function createPublishSetupService({
         const planned = planDeposits.get(wallet);
         if (bookBasis && planned?.run === nodeRun && planned.deposit > 0n) reconcilePlanDeposit(planned.seq, wallet, planned.deposit);
       }
+      // No book, managed: kept with its target (round 46); a newer read
+      // naming one ends it.
+      const absent = chequebookStateOf(data.chequebook, 'deposit') === 'absent' && data.managed !== false;
+      if (!bookAbsent || bookAbsent.run !== nodeRun || bookAbsent.seq < seq) bookAbsent = absent ? { seq, run: nodeRun, wallet, targetPlur: decimal(data.targetPlur) ?? null } : null;
+      challengeAbsence(wallet);
       // And a newer zero, against the shortfall this read gives (round 45).
       challengeShortfall(wallet);
     }
@@ -5280,8 +5339,11 @@ function createPublishSetupService({
     const address = state === 'present' ? data.chequebookAddress.toLowerCase() : null;
     if (!bookAddressRead || bookAddressRead.run !== nodeRun || bookAddressRead.seq < seq) bookAddressRead = { seq, run: nodeRun, address };
     if (bookBasis?.run === nodeRun && bookBasis.seq < seq && bookBasis.chequebook !== address) {
-      observe(`book:${bookBasis.wallet}`, seq, undefined, { check });
+      observe(`book:${bookBasis.wallet}`, seq, undefined, { check: false });
     }
+    // A book named where the last deposit read found none (round 46).
+    if (bookAbsent?.run === nodeRun) challengeAbsence(bookAbsent.wallet);
+    if (check) checkAsk();
   }
   // The chequebook's balance: its total is the balance Ant prices a deposit
   // on, so a newer total of the same book on the same node, against the
@@ -5358,6 +5420,10 @@ function createPublishSetupService({
       else if (current.kind === 'extend' && depth != null && Number(days) > 0) {
         const baseline = current.rateAtDispatch;
         entries.push(baseline && !baseline.failed ? { key: 'rate', seq: baseline.seq, value: baseline.value } : { key: 'rate', seq: -1, value: null });
+        // And the balance left its amount is made of at that rate, which any
+        // countdown or zero-day price of the batch can contradict (Codex
+        // round 46).
+        entries.push({ key: `remaining:${batchId}`, seq: priceSeq, value: mixedRemaining(current, data), own: true });
       }
       // A resize with no added days: the batch's balance left, which its
       // amount is made of and any other size's price of the batch says too
@@ -5758,7 +5824,7 @@ function createPublishSetupService({
     }
     // A resize with no added days whose figures fit no balance left (Ant
     // v0.5.81 prices one as exactly that): no price (Codex round 44).
-    if (built.entries.some((entry) => entry.own && entry.key.startsWith('remaining:') && entry.value === null)) {
+    if (!(Number(current.params?.days) > 0) && built.entries.some((entry) => entry.own && entry.key.startsWith('remaining:') && entry.value === null)) {
       unreadable();
       return;
     }
@@ -5805,6 +5871,25 @@ function createPublishSetupService({
           scheduleQuote(current);
           return;
         }
+        // Above it, the balance left it implies at that rate (Codex round
+        // 46): one that fits no whole balance is read again the same way;
+        // one that does is observed at this price's request id, so a newer
+        // countdown or zero-day price that contradicts it prices it again.
+        const left = mixedRemaining(current, res.data);
+        if (left === null) {
+          if (current.finalCheck) {
+            refuseApproval(current);
+            return;
+          }
+          withdrawFigure(current);
+          current.notice = { kind: 'resize-unconfirmed' };
+          emit();
+          void fetchQuote({ kind: 'extend', params: { batchId: current.params.batchId, days: current.params.days, depth: null } }).catch(() => {});
+          scheduleQuote(current);
+          return;
+        }
+        observe(`remaining:${current.params.batchId}`, priceSeq, left, { check: false });
+        checkRemaining(current.params.batchId);
       }
     }
     if (built.confirm) {

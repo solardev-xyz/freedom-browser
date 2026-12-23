@@ -602,3 +602,60 @@ describe('settlement scope, carried (round 9 on #1565)', () => {
     expect(await policy.screen(await tx.transfer(1n))).toEqual(refused('No refill was approved'));
   });
 });
+
+// Codex round 46: several settlements of one wallet open, no write. The one
+// that can pay a transfer is charged, chosen after the last lookup, never
+// lost to one that retired during it, and never two together.
+describe('several settlements open (Codex rounds 45, 46)', () => {
+  const DEP = 10n ** 13n;
+  const NEW_BOOK = '0x' + 'd1'.repeat(20);
+  const THEIRS = '0x' + 'd2'.repeat(20);
+  const issuers = new Map([[NEW_BOOK, node.address], [THEIRS, other.address]]);
+  // The factory and issuer lookups, counted; `onCall(n)` runs at each.
+  const lookups = (onCall = () => {}) => {
+    let calls = 0;
+    const ethCall = async ({ to, data }) => {
+      calls += 1;
+      onCall(calls);
+      if (data.startsWith(`0x${SELECTORS.issuer}`)) return `0x${'0'.repeat(24)}${issuers.get(to.toLowerCase()).slice(2).toLowerCase()}`;
+      return issuers.has(`0x${data.slice(-40)}`) ? `0x${'0'.repeat(63)}1` : `0x${'0'.repeat(64)}`;
+    };
+    return { ethCall, calls: () => calls };
+  };
+  const GAS = 10n ** 15n;
+
+  test("an unbound first settlement and a second bound to the book: the transfer goes against the second, whatever a lookup meanwhile retires", async () => {
+    let policy = null;
+    // From a third lookup on, the first settlement's time is up.
+    const counted = lookups((n) => n > 2 && policy.close('settle:1'));
+    policy = createNodeSpendPolicy({ ethCall: counted.ethCall });
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: GAS });
+    policy.openSettlement('settle:2', { wallet: node.address, chequebook: NEW_BOOK, depositPlur: DEP, gasWei: GAS });
+    expect(await policy.screen(await tx.transfer(DEP, NEW_BOOK))).toEqual(ok);
+    expect(policy.spent('settle:2')).toMatchObject({ depositPlur: DEP });
+    expect(policy.spent('settle:1')?.depositPlur ?? 0n).toBe(0n);
+  });
+
+  test('two unbound settlements: one lookup for the request, and the one still open after it is charged', async () => {
+    let policy = null;
+    // The first settlement's time is up during the lookup itself.
+    const counted = lookups((n) => n === 2 && policy.close('settle:1'));
+    policy = createNodeSpendPolicy({ ethCall: counted.ethCall });
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: GAS });
+    policy.openSettlement('settle:2', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: GAS });
+    expect(await policy.screen(await tx.transfer(DEP, NEW_BOOK))).toEqual(ok);
+    expect(counted.calls()).toBe(2);
+    expect(policy.spent('settle:2')).toMatchObject({ depositPlur: DEP });
+  });
+
+  test('a destination no lookup confirms, and a transfer only both together would cover, are refused', async () => {
+    const counted = lookups();
+    const policy = createNodeSpendPolicy({ ethCall: counted.ethCall });
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: GAS });
+    policy.openSettlement('settle:2', { wallet: node.address, chequebook: NEW_BOOK, depositPlur: DEP, gasWei: GAS });
+    expect(await policy.screen(await tx.transfer(DEP, THEIRS))).toEqual(refused('goes somewhere else'));
+    expect(await policy.screen(await tx.transfer(2n * DEP, NEW_BOOK))).toEqual(refused('above what was approved'));
+    expect(policy.spent('settle:1')?.depositPlur ?? 0n).toBe(0n);
+    expect(policy.spent('settle:2')).toMatchObject({ depositPlur: 0n });
+  });
+});

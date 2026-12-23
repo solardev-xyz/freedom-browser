@@ -399,18 +399,38 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return { spend };
   }
 
-  async function screenInOperation(op, tx, what) {
+  // `ops`: the budgets that may pay `tx`, in the order preferred (a write's
+  // own; or the settlements with deposit left, one bound to the recipient
+  // first). One is charged, never two together (Codex rounds 45, 46).
+  async function screenInOperation(ops, tx, what) {
     // Checked before the factory is asked, so nothing is looked up for a
     // request that can't pass anyway, and again right before the charge.
-    const early = decideInOperation(op, tx, what, undefined);
-    if (early.refusal) return refuse(early.refusal);
+    const early = ops.map((op) => decideInOperation(op, tx, what, undefined));
+    if (early.every((decision) => decision.refusal)) return refuse(early[0].refusal);
     let factory;
     // With no address bound (a first buy's book, not deployed yet when it
     // was approved), only a book the factory deployed for this wallet: its
     // issuer is the wallet (rounds 39, 41), during the write as after it.
-    if (what.kind === 'transfer' && !op.chequebook) factory = await isPayersChequebook(what.recipient, op.wallet);
-    const decision = decideInOperation(op, tx, what, factory);
-    if (decision.refusal) return refuse(decision.refusal);
+    // Asked once for the request, and only when no budget bound to the
+    // recipient can pay it already.
+    const bound = ops.some((op, i) => !early[i].refusal && op.chequebook && what.kind === 'transfer' && op.chequebook === what.recipient);
+    if (what.kind === 'transfer' && !bound && ops.some((op, i) => !early[i].refusal && !op.chequebook)) factory = await isPayersChequebook(what.recipient, ops[0].wallet);
+    // After the last await: the first budget still able to pay it, charged
+    // at once, so one that retired meanwhile gives way to the next.
+    // (A budget bound to the recipient that could pay comes first, so an
+    // unbound one is only reached with the lookup made.)
+    let op = null;
+    let decision = null;
+    for (const candidate of ops) {
+      const verdict = decideInOperation(candidate, tx, what, factory);
+      if (!verdict.refusal) {
+        op = candidate;
+        decision = verdict;
+        break;
+      }
+      decision ??= verdict;
+    }
+    if (!op) return refuse(decision.refusal);
     const { spend } = decision;
     // A first buy's settlement, its book found: that book only from now on.
     if (op.settlement && what.kind === 'transfer' && !op.chequebook) op.chequebook = lower(what.recipient);
@@ -458,24 +478,6 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return { ok: true, release, markUncertain, markSent };
   }
 
-  // Of several open settlements, the first that alone covers `tx`: its
-  // deposit, fee and destination (for a book none is bound to yet, a
-  // factory book this wallet issues, looked up once). Null when none does
-  // or there is just one: that one decides, refusing what it doesn't cover.
-  async function coveringSettlement(settlements, tx, what) {
-    if (settlements.length < 2) return null;
-    let factory;
-    for (const op of settlements) {
-      if (decideInOperation(op, tx, what, undefined).refusal) continue;
-      if (what.kind === 'transfer' && !op.chequebook) {
-        if (factory === undefined) factory = await isPayersChequebook(what.recipient, op.wallet);
-        if (decideInOperation(op, tx, what, factory).refusal) continue;
-      }
-      return op;
-    }
-    return null;
-  }
-
   /**
    * Whether the bridge may broadcast `tx` (an ethers `Transaction`, signed),
    * `{ ok: true }` or `{ ok: false, message }`. What it lets through counts
@@ -492,12 +494,18 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     // spent one stays only for a live release, and blocks nothing): the one
     // that covers this whole transaction, its destination and fee included,
     // when more than one is open (Codex round 45). Never two together.
-    const settlements = candidates.filter((candidate) => candidate.settlement && candidate.spent.depositPlur < candidate.depositPlur);
-    const op = candidates.find((candidate) => !candidate.settlement) ?? (await coveringSettlement(settlements, tx, what)) ?? settlements[0];
+    // A budget bound to the recipient goes before one still unbound (round
+    // 46), so no lookup can make an approved transfer miss it.
+    const recipient = what.kind === 'transfer' ? what.recipient : null;
+    const settlements = candidates
+      .filter((candidate) => candidate.settlement && candidate.spent.depositPlur < candidate.depositPlur)
+      .sort((a, b) => Number(Boolean(recipient) && b.chequebook === recipient) - Number(Boolean(recipient) && a.chequebook === recipient));
+    const write = candidates.find((candidate) => !candidate.settlement);
+    const op = write ?? settlements[0];
     // A settlement pays its deposit; a first buy's book deployed meanwhile is
     // what it is with no budget open (its fee bounded on its own), whatever
     // fees the settlement has left (Codex round 39).
-    if (op && !(op.settlement && what.kind === 'chequebook-deploy')) return screenInOperation(op, tx, what);
+    if (op && !(op.settlement && what.kind === 'chequebook-deploy')) return screenInOperation(write ? [write] : settlements, tx, what);
     if (feeOf(tx) > MAX_FREE_FEE_WEI) return refuse('The network fee is too high');
     switch (what.kind) {
       case 'chequebook-deploy':
