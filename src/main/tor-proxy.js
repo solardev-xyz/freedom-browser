@@ -16,8 +16,9 @@
  * ERR_MANDATORY_PROXY_CONFIGURATION_FAILED. With `--no-zygote` the same
  * request works, and the zygote is started without Electron's
  * `--standard-schemes`; so, it seems, the resolver forked from it cannot
- * decode the dweb top-frame site it is handed with each request. A fixed
- * proxy with a bypass list needs no resolver process.
+ * decode the dweb top-frame site it is handed with each request. Upstream:
+ * https://github.com/electron/electron/issues/53887. A fixed proxy with a
+ * bypass list needs no resolver process.
  */
 
 const log = require('./logger');
