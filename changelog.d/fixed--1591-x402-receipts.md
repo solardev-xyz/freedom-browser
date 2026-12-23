@@ -1,1 +1,0 @@
-- Settled x402 payments show as settled on the Payments page, with a link to the transaction ([#1591](https://github.com/solardev-xyz/freedom-browser/issues/1591))
