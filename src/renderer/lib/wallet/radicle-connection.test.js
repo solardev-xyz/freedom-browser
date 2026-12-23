@@ -330,4 +330,54 @@ describe('the Radicle banner and the site in front', () => {
     await flush();
     expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(true);
   });
+
+  // Codex's thirteenth review of #1599: a failed × followed by a read that
+  // can't tell keeps the warning and the ×; only an answer of none after
+  // that, or a × that goes through, clears it.
+  test.each([
+    ['rejected', async () => { throw new Error('core away'); }],
+    ['answering none', async () => null],
+  ])("its × refused, then its read %s: the banner stays, warning and ×, until a later read finds it gone", async (_label, read) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const t = await load();
+    await t.fireDocument('sidebar-opened');
+    const getPermission = window.radiclePermissions.getPermission;
+    window.radiclePermissions.revokePermission = jest.fn(async () => false);
+    window.radiclePermissions.getPermission = jest.fn(read);
+    t.el('radicle-connection-disconnect').dispatch('click');
+    await flush();
+    expect(window.radiclePermissions.getPermission).toHaveBeenCalledWith(ORIGIN);
+    expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(false);
+    expect(t.el('radicle-connection-label').textContent).toBe("Couldn't disconnect. Try again.");
+    // The × still there: a retry that goes through clears it.
+    window.radiclePermissions.getPermission = getPermission;
+    window.radiclePermissions.revokePermission = t.revokePermission;
+    t.el('radicle-connection-disconnect').dispatch('click');
+    await flush();
+    expect(t.revokePermission).toHaveBeenCalledWith(ORIGIN);
+    expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(true);
+  });
+
+  test('its × refused, then a read that can\'t tell, then a later read finding the site gone: the banner goes', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const t = await load();
+    await t.fireDocument('sidebar-opened');
+    window.radiclePermissions.revokePermission = jest.fn(async () => false);
+    window.radiclePermissions.getPermission = jest.fn(async () => null);
+    t.el('radicle-connection-disconnect').dispatch('click');
+    await flush();
+    expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(false);
+    await t.mod.updateRadicleConnectionBanner();
+    expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(true);
+  });
+
+  test("a read that fails for another site than the banner's: that banner goes", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const t = await load();
+    await t.fireDocument('sidebar-opened');
+    t.state.activeUrl = 'https://other.example';
+    window.radiclePermissions.getPermission = jest.fn(async () => { throw new Error('core away'); });
+    await t.mod.updateRadicleConnectionBanner();
+    expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(true);
+  });
 });

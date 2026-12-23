@@ -46,6 +46,10 @@ const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
 // Sites whose Disconnect Freedom couldn't confirm: the banner says so in
 // place of its label while they stay connected (#1599).
 const failedDisconnects = new Set();
+// Of those, sites whose next read can't tell: main's answer right after a
+// failed write may lack the site for now, which says nothing of whether it
+// is still connected (#1599).
+const readAfterFailure = new Set();
 
 let permsScreen;
 let permsBack;
@@ -147,14 +151,25 @@ export async function updateRadicleConnectionBanner(permissionKey = null) {
   }
 
   let permission = null;
+  let read = true;
   try {
     permission = await window.radiclePermissions.getPermission(activeKey);
   } catch (err) {
+    read = false;
     console.error('[RadicleConnection] Failed to check connection:', err);
   }
   // The visible tab may have changed while main answered.
   if (getPermissionKey(getActiveDisplayUrl()) !== activeKey) return;
 
+  // A read that can't tell (it failed, or it answered none right after a
+  // failed Disconnect) leaves the site's banner as it is, its warning and
+  // its × there to try again; another site's banner goes (#1599). Only a
+  // later answer of none, or a Disconnect that goes through, clears it.
+  const afterFailure = readAfterFailure.delete(activeKey);
+  if (!read || (!permission && afterFailure)) {
+    if (currentBannerKey !== activeKey) hide();
+    return;
+  }
   if (!permission) {
     failedDisconnects.delete(activeKey);
     hide();
@@ -274,10 +289,13 @@ async function disconnect(key) {
   } catch (err) {
     console.error(`[RadicleConnection] Failed to disconnect ${key}:`, err);
   }
-  if (revoked) failedDisconnects.delete(key);
-  else {
+  if (revoked) {
+    failedDisconnects.delete(key);
+    readAfterFailure.delete(key);
+  } else {
     console.error(`[RadicleConnection] Disconnecting ${key} wasn't confirmed`);
     failedDisconnects.add(key);
+    readAfterFailure.add(key);
     if (key === currentBannerKey && bannerLabel) bannerLabel.textContent = DISCONNECT_FAILED_TEXT;
   }
   await updateRadicleConnectionBanner(key);
