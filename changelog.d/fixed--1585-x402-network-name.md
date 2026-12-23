@@ -1,0 +1,1 @@
+- The x402 payment card names the network ("Base") instead of showing its chain ID ([#1585](https://github.com/solardev-xyz/freedom-browser/issues/1585))

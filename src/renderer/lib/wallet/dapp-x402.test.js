@@ -222,6 +222,7 @@ const dappX402ElementIds = [
   'x402-approval-grant-toggle',
   'x402-approval-grant-cap-input',
   'x402-approval-grant-cap-symbol',
+  'x402-approval-grant-cap-error',
   'x402-approval-grant-window-select',
   'x402-approval-reject',
   'x402-approval-approve',
@@ -390,7 +391,8 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.elements['x402-approval-site'].textContent).toBe('https://pay.example');
     expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/article');
     expect(ctx.elements['x402-approval-amount'].textContent).toBe('2.5 USDC');
-    expect(ctx.elements['x402-approval-network'].textContent).toBe('base');
+    // #1585: the chain's name, not the raw network id.
+    expect(ctx.elements['x402-approval-network'].textContent).toBe('Base');
     expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
 
     ctx.elements['x402-approval-grant-toggle'].checked = true;
@@ -411,6 +413,147 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(true);
     expect(ctx.identityView.classList.contains('hidden')).toBe(false);
     expect(ctx.elements['x402-approval-approve'].textContent).toBe('Pay');
+  });
+
+  // #1589. In the browser, clicking Pay first blurs the cap field, which
+  // fires `change`; the tests fire it too so a listener that rewrites the
+  // field on the way to Pay is exercised.
+  describe('spend cap', () => {
+    const cheapDetails = {
+      success: true,
+      detectionId: 'det-1',
+      url: 'https://pay.example/article',
+      accepts: [
+        createAccept({
+          accept: {
+            amount: '10000',
+            asset: '0xUSDC',
+            network: 'eip155:8453',
+            payTo: '0x1111111111111111111111111111111111111111',
+          },
+          tuple: { amount: '10000', chainId: 8453 },
+        }),
+      ],
+      initialSelectionIndex: 0,
+    };
+
+    async function openCard() {
+      const ctx = await loadDappX402({ details: cheapDetails });
+      await ctx.approvalNeededHandlers[0]({
+        webContentsId: 7,
+        detectionId: 'event-det',
+        url: 'https://pay.example/article',
+        resourceType: 'mainFrame',
+      });
+      await flushMicrotasks();
+      return ctx;
+    }
+
+    async function typeCap(ctx, value) {
+      ctx.elements['x402-approval-grant-cap-input'].value = value;
+      await ctx.elements['x402-approval-grant-cap-input'].fire('input');
+    }
+
+    async function tickAutoPay(ctx) {
+      ctx.elements['x402-approval-grant-toggle'].checked = true;
+      await ctx.elements['x402-approval-grant-toggle'].fire('change');
+    }
+
+    test('a cap below one token is stored exactly as typed', async () => {
+      const ctx = await openCard();
+      await tickAutoPay(ctx);
+      await typeCap(ctx, '0.02');
+
+      expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
+      expect(ctx.elements['x402-approval-grant-cap-error'].classList.contains('hidden')).toBe(true);
+
+      await ctx.elements['x402-approval-grant-cap-input'].fire('change');
+      expect(ctx.elements['x402-approval-grant-cap-input'].value).toBe('0.02');
+      await ctx.elements['x402-approval-approve'].fire('click');
+
+      expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith({
+        webContentsId: 7,
+        detectionId: 'det-1',
+        selectedAcceptIndex: 0,
+        grant: { capAmount: '20000', windowSeconds: 30 * 24 * 60 * 60 },
+      });
+    });
+
+    test.each([
+      ['0', /more than 0/],
+      ['', /Enter a spend cap/],
+      ['abc', /at most 6 decimals/],
+      ['0.0000001', /at most 6 decimals/],
+      ['1e3', /at most 6 decimals/],
+      ['-1', /at most 6 decimals/],
+      ['0.005', /cover this payment \(0\.01 USDC\)/],
+    ])('an invalid cap %p keeps Pay disabled with a visible message', async (typed, message) => {
+      const ctx = await openCard();
+      await tickAutoPay(ctx);
+      await typeCap(ctx, typed);
+      await ctx.elements['x402-approval-grant-cap-input'].fire('change');
+
+      const errorEl = ctx.elements['x402-approval-grant-cap-error'];
+      expect(ctx.elements['x402-approval-approve'].disabled).toBe(true);
+      expect(errorEl.classList.contains('hidden')).toBe(false);
+      expect(errorEl.textContent).toMatch(message);
+      expect(ctx.elements['x402-approval-grant-cap-input'].value).toBe(typed);
+
+      // A click that reaches the handler anyway is refused too.
+      await ctx.elements['x402-approval-approve'].fire('click');
+      expect(ctx.electronAPI.x402Approve).not.toHaveBeenCalled();
+
+      // Fixing the value re-enables Pay and clears the message.
+      await typeCap(ctx, '0.5');
+      expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
+      expect(errorEl.classList.contains('hidden')).toBe(true);
+    });
+
+    test('the card names the chain instead of its CAIP-2 id (#1585)', async () => {
+      const ctx = await openCard();
+      expect(ctx.elements['x402-approval-network'].textContent).toBe('Base');
+    });
+
+    test('the cap only gates Pay while auto-pay is ticked', async () => {
+      const ctx = await openCard();
+      await typeCap(ctx, 'abc');
+      expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
+
+      await tickAutoPay(ctx);
+      expect(ctx.elements['x402-approval-approve'].disabled).toBe(true);
+
+      ctx.elements['x402-approval-grant-toggle'].checked = false;
+      await ctx.elements['x402-approval-grant-toggle'].fire('change');
+      expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
+
+      await ctx.elements['x402-approval-approve'].fire('click');
+      expect(ctx.electronAPI.x402Approve).toHaveBeenCalledWith(
+        expect.objectContaining({ grant: undefined })
+      );
+    });
+
+    test('a failed payment does not re-enable Pay over an invalid cap', async () => {
+      const ctx = await loadDappX402({
+        details: cheapDetails,
+        approveResult: { success: true, pending: true },
+      });
+      await ctx.approvalNeededHandlers[0]({
+        webContentsId: 7,
+        detectionId: 'event-det',
+        url: 'https://pay.example/article',
+        resourceType: 'image',
+      });
+      await flushMicrotasks();
+      await tickAutoPay(ctx);
+      await typeCap(ctx, '1');
+      await ctx.elements['x402-approval-approve'].fire('click');
+
+      ctx.elements['x402-approval-grant-cap-input'].value = '0';
+      ctx.approvalResultHandlers[0]({ detectionId: 'det-1', success: false, error: 'Payment failed.' });
+
+      expect(ctx.elements['x402-approval-approve'].disabled).toBe(true);
+      expect(ctx.elements['x402-approval-grant-cap-error'].textContent).toMatch(/more than 0/);
+    });
   });
 
   test('keeps subresource approvals open while signing and restores the card on async failure', async () => {

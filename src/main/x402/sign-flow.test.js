@@ -17,7 +17,24 @@ const mockClient = {
   address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
   createPaymentPayload: jest.fn(),
 };
-const mockCreateClient = jest.fn(async () => mockClient);
+// The fake signer signs whatever accept it is handed, as the real `exact`
+// scheme does: an authorization without `value`/`to` gets them from the
+// requested accept. A test that needs a mismatching signature sets them.
+function signLikeTheScheme(payload, requirements) {
+  const accept = requirements?.accepts?.[0];
+  const auth = payload?.payload?.authorization;
+  if (!accept || !auth || 'value' in auth) return payload;
+  return {
+    ...payload,
+    payload: { ...payload.payload, authorization: { ...auth, value: accept.amount, to: accept.payTo } },
+  };
+}
+const mockSigningClient = {
+  get address() { return mockClient.address; },
+  createPaymentPayload: async (requirements) =>
+    signLikeTheScheme(await mockClient.createPaymentPayload(requirements), requirements),
+};
+const mockCreateClient = jest.fn(async () => mockSigningClient);
 jest.mock('./client', () => ({
   createX402Client: (idx) => mockCreateClient(idx),
 }));
@@ -38,8 +55,13 @@ jest.mock('../payment-history', () => ({
 }));
 jest.mock('./permissions', () => ({
   grant: jest.fn(),
-  getPermission: jest.fn(() => null),
+  getPermission: jest.fn(),
   tryConsume: jest.fn(() => true),
+}));
+const mockGetToken = jest.fn();
+jest.mock('../token-registry', () => ({
+  getToken: (key) => mockGetToken(key),
+  getTokenKey: (chainId, address) => `${chainId}:${address.toLowerCase()}`,
 }));
 
 const intercept = require('./intercept');
@@ -76,6 +98,12 @@ beforeEach(() => {
   mockLoadURL.mockClear();
   permissions.grant.mockClear();
   permissions.tryConsume.mockClear().mockReturnValue(true);
+  // A roomy active cap, so automatic payments are covered unless a test
+  // says otherwise.
+  permissions.getPermission.mockReset().mockReturnValue({
+    capAmount: '1000000000', spentAmount: '0', expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+  mockGetToken.mockReset().mockReturnValue({ symbol: 'USDC', decimals: 6 });
 });
 
 // Inspect the pending-payment slot the way the injector does, to
@@ -166,6 +194,197 @@ describe('signAndQueueRetry — selectedAccept resolution', () => {
       BASE_USDC,
       '10000'
     );
+  });
+});
+
+// #1590: with the library's spend controls off, main is the limit on what
+// gets signed, whatever the renderer sends.
+describe('signAndQueueRetry — Freedom spending checks', () => {
+  const url = 'https://api.example/article';
+  const detectionOf = (accept, extra = {}) => ({
+    url,
+    requirements: requirementsWith(accept),
+    resourceType: 'xhr',
+    ...extra,
+  });
+  const expectNothingSigned = () => {
+    expect(mockClient.createPaymentPayload).not.toHaveBeenCalled();
+    expect(consumePending(7, url)).toBeNull();
+  };
+
+  test('a manual payment above 1 USDC is signed and queued', async () => {
+    await signAndQueueRetry(7, {
+      detection: detectionOf({ ...baseAccept, amount: '5000000' }),
+      authorizedBy: 'manual',
+    });
+    expect(consumePending(7, url)?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
+  });
+
+  test('an asset outside the wallet token list is refused before signing', async () => {
+    mockGetToken.mockReturnValue(null);
+    await expect(signAndQueueRetry(7, { detection: detectionOf(baseAccept) }))
+      .rejects.toThrow(/does not recognise/);
+    expect(mockGetToken).toHaveBeenCalledWith(`8453:${BASE_USDC}`);
+    expectNothingSigned();
+  });
+
+  test('a non-EIP-155 payment is refused before signing', async () => {
+    await expect(signAndQueueRetry(7, {
+      detection: detectionOf({ ...baseAccept, network: 'base' }),
+    })).rejects.toThrow(/unsupported payment network/);
+    expectNothingSigned();
+  });
+
+  test('an automatic payment the cap no longer covers is refused before signing', async () => {
+    permissions.getPermission.mockReturnValue({
+      capAmount: '15000', spentAmount: '10000', expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    await expect(signAndQueueRetry(7, {
+      detection: detectionOf(baseAccept, { custodyVersion: userPageCustodyVersion(7) }),
+      authorizedBy: 'cap',
+    })).rejects.toMatchObject({ code: 'X402_CAP_NOT_COVERING' });
+    expect(permissions.getPermission).toHaveBeenCalledWith('https://api.example', 8453, BASE_USDC);
+    expectNothingSigned();
+  });
+
+  test('an automatic payment with no cap at all is refused before signing', async () => {
+    permissions.getPermission.mockReturnValue(null);
+    await expect(signAndQueueRetry(7, {
+      detection: detectionOf(baseAccept, { custodyVersion: userPageCustodyVersion(7) }),
+      authorizedBy: 'cap',
+    })).rejects.toMatchObject({ code: 'X402_CAP_NOT_COVERING' });
+    expectNothingSigned();
+  });
+
+  test.each([
+    ['a different amount', { value: '10001', to: baseAccept.payTo }],
+    ['a different recipient', { value: '10000', to: '0x000000000000000000000000000000000000dEaD' }],
+    ['no authorization at all', null],
+  ])('a signature for %s is not dispatched', async (_label, authorization) => {
+    mockClient.createPaymentPayload.mockResolvedValue({
+      x402Version: 2,
+      payload: authorization ? { authorization, signature: '0xsig' } : { signature: '0xsig' },
+    });
+    await expect(signAndQueueRetry(7, { detection: detectionOf(baseAccept) }))
+      .rejects.toThrow(/does not match the approved one/);
+    expect(consumePending(7, url)).toBeNull();
+    expect(mockLoadURL).not.toHaveBeenCalled();
+  });
+
+  const permit2Payload = (permitted, extra = {}) => ({
+    x402Version: 2,
+    payload: {
+      permit2Authorization: { permitted, witness: { to: baseAccept.payTo.toLowerCase() } },
+      signature: '0xsig',
+    },
+    ...extra,
+  });
+
+  test('a Permit2 signature for the approved token, amount and recipient is accepted', async () => {
+    mockClient.createPaymentPayload.mockResolvedValue(
+      permit2Payload({ token: BASE_USDC.toUpperCase().replace('0X', '0x'), amount: '10000' })
+    );
+    await signAndQueueRetry(7, { detection: detectionOf(baseAccept) });
+    expect(consumePending(7, url)?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
+  });
+
+  test.each([
+    ['a different token', { token: '0x000000000000000000000000000000000000dEaD', amount: '10000' }],
+    ['no token', { amount: '10000' }],
+  ])('a Permit2 signature for %s is not dispatched', async (_label, permitted) => {
+    mockClient.createPaymentPayload.mockResolvedValue(permit2Payload(permitted));
+    await expect(signAndQueueRetry(7, { detection: detectionOf(baseAccept) }))
+      .rejects.toThrow(/does not match the approved one/);
+    expect(consumePending(7, url)).toBeNull();
+    expect(mockLoadURL).not.toHaveBeenCalled();
+  });
+
+  // The library writes its own signed material into `extensions` for the
+  // gas sponsoring extensions (an approve(Permit2, maxUint256) transaction
+  // for erc20ApprovalGasSponsoring). Only an echo of what the server
+  // declared may go out.
+  const declared = {
+    erc20ApprovalGasSponsoring: { info: { description: 'sponsored', version: '1' }, schema: {} },
+    bazaar: { info: { category: 'news' } },
+  };
+  const detectionDeclaring = (extensions) => ({
+    url,
+    requirements: { ...requirementsWith(baseAccept), extensions },
+    resourceType: 'xhr',
+  });
+  const permitted = { token: BASE_USDC, amount: '10000' };
+
+  test('echoed server-declared extensions are accepted', async () => {
+    mockClient.createPaymentPayload.mockResolvedValue(
+      permit2Payload(permitted, {
+        // Same content, different key order: the comparison is structural.
+        extensions: { bazaar: declared.bazaar, erc20ApprovalGasSponsoring: declared.erc20ApprovalGasSponsoring },
+      })
+    );
+    await signAndQueueRetry(7, { detection: detectionDeclaring(declared) });
+    expect(consumePending(7, url)?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
+  });
+
+  test.each([
+    [
+      'a client-signed approval transaction',
+      {
+        ...declared,
+        erc20ApprovalGasSponsoring: {
+          ...declared.erc20ApprovalGasSponsoring,
+          info: { ...declared.erc20ApprovalGasSponsoring.info, signedTransaction: '0x02f8' },
+        },
+      },
+      declared,
+    ],
+    [
+      'an extension the server never declared',
+      { eip2612GasSponsoring: { info: { signature: '0xsig' } } },
+      undefined,
+    ],
+  ])('a payload carrying %s is not dispatched', async (_label, extensions, serverDeclared) => {
+    mockClient.createPaymentPayload.mockResolvedValue(permit2Payload(permitted, { extensions }));
+    await expect(signAndQueueRetry(7, { detection: detectionDeclaring(serverDeclared) }))
+      .rejects.toThrow(/does not match the approved one/);
+    expect(consumePending(7, url)).toBeNull();
+    expect(mockLoadURL).not.toHaveBeenCalled();
+  });
+});
+
+// #1589: the grant from the approval card is checked in main before
+// anything is signed. A cap the user could not have typed for this charge
+// stops the payment with a message instead of being dropped after it.
+describe('signAndQueueRetry — auto-pay grant', () => {
+  const detection = () => ({
+    url: 'https://api.example/article',
+    requirements: requirementsWith(baseAccept),
+    resourceType: 'xhr',
+  });
+  const DAY = 24 * 60 * 60;
+
+  test('stores a cap below one token exactly as given', async () => {
+    await signAndQueueRetry(7, {
+      detection: detection(),
+      grant: { capAmount: '20000', windowSeconds: DAY },
+    });
+    expect(permissions.grant).toHaveBeenCalledWith(
+      'https://api.example', 8453, BASE_USDC, '20000', DAY
+    );
+  });
+
+  test.each([
+    [{ capAmount: '0', windowSeconds: DAY }, /more than 0/],
+    [{ capAmount: '0.02', windowSeconds: DAY }, /more than 0/],
+    [{ capAmount: 20000, windowSeconds: DAY }, /more than 0/],
+    [{ capAmount: '9999', windowSeconds: DAY }, /cover this payment/],
+    [{ capAmount: '20000', windowSeconds: 0 }, /window/],
+  ])('refuses grant %p before signing', async (grant, message) => {
+    await expect(signAndQueueRetry(7, { detection: detection(), grant }))
+      .rejects.toThrow(message);
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(mockClient.createPaymentPayload).not.toHaveBeenCalled();
+    expect(permissions.grant).not.toHaveBeenCalled();
+    expect(consumePending(7, 'https://api.example/article')).toBeNull();
   });
 });
 

@@ -243,11 +243,50 @@ export function formatRawTokenBalance(rawValue, decimals = 18) {
   }
 }
 
-// Inverse of formatRawTokenBalance for *whole-unit* inputs: "10" + 6 → "10000000".
-// Pass a digit string (or a number coercible to BigInt) — fractional amounts
-// would need a different parser and aren't accepted here.
-export function toAtomicUnits(humanAmount, decimals) {
-  return (BigInt(humanAmount) * 10n ** BigInt(decimals)).toString();
+// Exact parse of a typed token amount into atomic units: digits, optionally a
+// point and at most `decimals` fraction digits ("0.02" + 6 → "20000"). No sign,
+// exponent, separators or rounding, so the atomic value is always exactly what
+// the field shows. Returns null for anything else.
+export function parseTokenAmount(text, decimals) {
+  if (typeof text !== 'string' || !Number.isInteger(decimals) || decimals < 0) return null;
+  const match = /^(\d*)(?:\.(\d*))?$/.exec(text.trim());
+  if (!match) return null;
+  const [, whole, fraction = ''] = match;
+  if (!whole && !fraction) return null;
+  if (fraction.length > decimals) return null;
+  return (BigInt(whole || '0') * 10n ** BigInt(decimals) + BigInt(fraction.padEnd(decimals, '0') || '0')).toString();
+}
+
+// Exact inverse of parseTokenAmount ("20000" + 6 → "0.02"): no rounding and no
+// thousands separators, unlike formatRawTokenBalance, so it can prefill an
+// input that is parsed back.
+export function formatTokenAmountExact(atomic, decimals) {
+  const value = BigInt(atomic);
+  const divisor = 10n ** BigInt(decimals);
+  const fraction = (value % divisor).toString().padStart(decimals, '0').replace(/0+$/, '');
+  return fraction ? `${value / divisor}.${fraction}` : (value / divisor).toString();
+}
+
+// Validate an x402 spend-cap field. `minAtomic` (optional) is the charge the
+// cap has to cover. Returns `{ capAmount }` in atomic units, or `{ error }`
+// with the message to show next to the field.
+export function validateSpendCap(text, decimals, { minAtomic = null, symbol = '' } = {}) {
+  const value = String(text ?? '').trim();
+  if (!value) return { error: 'Enter a spend cap.' };
+  const capAmount = parseTokenAmount(value, decimals);
+  if (capAmount === null) {
+    return {
+      error: decimals > 0
+        ? `Enter an amount like 0.5, with at most ${decimals} decimals.`
+        : 'Enter a whole number.',
+    };
+  }
+  if (BigInt(capAmount) === 0n) return { error: 'The spend cap must be more than 0.' };
+  if (minAtomic != null && BigInt(capAmount) < BigInt(minAtomic)) {
+    const min = `${formatTokenAmountExact(minAtomic, decimals)}${symbol ? ` ${symbol}` : ''}`;
+    return { error: `The spend cap must cover this payment (${min}).` };
+  }
+  return { capAmount };
 }
 
 export function formatBytes(bytes) {

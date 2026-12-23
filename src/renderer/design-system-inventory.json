@@ -174,7 +174,7 @@
       "export-pk-copy-btn",
       "export-pk-touchid-btn",
       "input",
-      "input[type=\"number\"]",
+      "input[type=\"text\"]",
       "node-card",
       "node-card-chevron",
       "node-card-content",

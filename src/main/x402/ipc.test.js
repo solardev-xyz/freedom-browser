@@ -21,7 +21,24 @@ jest.mock('electron', () => ({
 const mockClient = {
   createPaymentPayload: jest.fn(),
 };
-const mockCreateClient = jest.fn(async () => mockClient);
+// The fake signer signs whatever accept it is handed, as the real `exact`
+// scheme does: an authorization without `value`/`to` gets them from the
+// requested accept. A test that needs a mismatching signature sets them.
+function signLikeTheScheme(payload, requirements) {
+  const accept = requirements?.accepts?.[0];
+  const auth = payload?.payload?.authorization;
+  if (!accept || !auth || 'value' in auth) return payload;
+  return {
+    ...payload,
+    payload: { ...payload.payload, authorization: { ...auth, value: accept.amount, to: accept.payTo } },
+  };
+}
+const mockSigningClient = {
+  get address() { return mockClient.address; },
+  createPaymentPayload: async (requirements) =>
+    signLikeTheScheme(await mockClient.createPaymentPayload(requirements), requirements),
+};
+const mockCreateClient = jest.fn(async () => mockSigningClient);
 jest.mock('./client', () => ({
   createX402Client: (idx) => mockCreateClient(idx),
 }));
@@ -111,13 +128,13 @@ beforeEach(() => {
   intercept.clearAllPendingUnlockResume();
   intercept.clearAllPendingUnlockWaits();
   mockClient.createPaymentPayload.mockReset();
-  mockCreateClient.mockReset().mockResolvedValue(mockClient);
+  mockCreateClient.mockReset().mockResolvedValue(mockSigningClient);
   mockGetActiveWalletIndex.mockReturnValue(0);
   webContents.fromId.mockReset();
   mockGetBalancesWithCache.mockReset().mockResolvedValue({ balances: {}, fromCache: true });
   mockGetAllBalances.mockReset().mockResolvedValue({});
   mockClearBalanceCache.mockReset();
-  mockGetToken.mockReset();
+  mockGetToken.mockReset().mockReturnValue({ symbol: 'USDC', decimals: 6 });
   mockGrant.mockReset();
   mockGetPermission.mockReset().mockReturnValue(null);
   mockTryConsume.mockReset().mockReturnValue(false);
@@ -482,6 +499,10 @@ describe('x402:approve', () => {
   });
 
   test('cap-authorized inject (snapshot path) stamps authorizedBy=cap so a raced-over cap withholds the signature', async () => {
+    // The automatic payment signs only while the cap still covers it.
+    mockGetPermission.mockReturnValue({
+      capAmount: '1000000000', spentAmount: '0', createdAt: 1, expiresAt: 9999999999,
+    });
     const snapshot = {
       url: 'https://api.example/article',
       requirements: v2Detected().requirements,
@@ -508,6 +529,10 @@ describe('x402:approve', () => {
   });
 
   test('IPC approve on a cap-tagged detection (vault-unlock resume path) signs with cap authorization', async () => {
+    // The automatic payment signs only while the cap still covers it.
+    mockGetPermission.mockReturnValue({
+      capAmount: '1000000000', spentAmount: '0', createdAt: 1, expiresAt: 9999999999,
+    });
     // Auto-pay was blocked by a locked vault. The detector tagged the
     // detection authorizedBy=cap (covered by an intercept.test.js test);
     // here we simulate the end state and verify that x402:approve reads
@@ -537,6 +562,10 @@ describe('x402:approve', () => {
   });
 
   test('vault-unlock resume: x402:resume-unlock uses the stashed snapshot, even if a NEWER 402 replaced the map detection', async () => {
+    // The automatic payment signs only while the cap still covers it.
+    mockGetPermission.mockReturnValue({
+      capAmount: '1000000000', spentAmount: '0', createdAt: 1, expiresAt: 9999999999,
+    });
     // Full reproduction of the reviewer's bad-interleaving scenario:
     //   1. Cap-covered A 402s; vault is locked; resume token captured.
     //   2. Newer B 402s and replaces detectedPayments[id].
@@ -581,7 +610,7 @@ describe('x402:approve', () => {
     expect(intercept.getDetectedPayment(42)?.url).toBe(urlB);
 
     // (3) User unlocks. Renderer fires the dedicated resume IPC.
-    mockCreateClient.mockResolvedValueOnce(mockClient);
+    mockCreateClient.mockResolvedValueOnce(mockSigningClient);
     Object.assign(webContents.fromId(42), { loadURL: jest.fn().mockResolvedValue() });
     mockClient.createPaymentPayload.mockResolvedValue({
       x402Version: 2,
@@ -607,6 +636,10 @@ describe('x402:approve', () => {
   });
 
   test('x402:approve does NOT consume an unrelated resume token (source-mixing fix)', async () => {
+    // The automatic payment signs only while the cap still covers it.
+    mockGetPermission.mockReturnValue({
+      capAmount: '1000000000', spentAmount: '0', createdAt: 1, expiresAt: 9999999999,
+    });
     // Scenario: A is cap-covered + vault locked → resume token stashed.
     // Before unlock, B 402s and the sidebar shows a manual approval card.
     // The user clicks Pay for B. The resume token for A must survive —
@@ -635,6 +668,7 @@ describe('x402:approve', () => {
       responseHeaders: { 'PAYMENT-REQUIRED': [requirementsB64] },
     });
     await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+    mockGetPermission.mockReturnValue(null);
 
     // (2) B → not cap-covered → approval card path → map has B.
     detectPagePayment({
@@ -645,7 +679,7 @@ describe('x402:approve', () => {
     });
 
     // (3) User clicks Pay on B's manual approval card.
-    mockCreateClient.mockResolvedValueOnce(mockClient);
+    mockCreateClient.mockResolvedValueOnce(mockSigningClient);
     webContents.fromId.mockReturnValue({ loadURL: jest.fn().mockResolvedValue() });
     mockClient.createPaymentPayload.mockResolvedValue({
       x402Version: 2,
@@ -843,16 +877,24 @@ describe('x402:approve permission interactions', () => {
     expect(mockTryConsume).not.toHaveBeenCalled();
   });
 
-  test('a failed grant does not block the sign / pay flow', async () => {
+  test('a grant the store fails to save does not block the sign / pay flow', async () => {
     mockGrant.mockImplementation(() => {
-      throw new Error('windowSeconds must be positive');
+      throw new Error('origin could not be normalised');
     });
+    const result = await ipcHandlers['x402:approve'](senderEvent(42), {
+      grant: { capAmount: '10000000', windowSeconds: 30 * 24 * 60 * 60 },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  // #1589: a grant that is not a valid cap for this charge refuses the
+  // payment, with the reason on the card, before anything is signed.
+  test('an invalid grant refuses the payment before signing', async () => {
     const result = await ipcHandlers['x402:approve'](senderEvent(42), {
       grant: { capAmount: '10000000', windowSeconds: -1 },
     });
-    expect(result.success).toBe(true);
-    // Sign-flow no longer calls tryConsume; the failed grant still
-    // doesn't break the approve flow.
+    expect(result).toEqual({ success: false, error: expect.stringMatching(/window/) });
+    expect(mockGrant).not.toHaveBeenCalled();
   });
 });
 
@@ -1281,7 +1323,7 @@ test.each(['navigated', 'newer charge'])(
     let url = v2Detected().url;
     const guest = { getURL: () => url, hostWebContents: { send }, loadURL: jest.fn() };
     webContents.fromId.mockReturnValue(guest);
-    mockGetPermission.mockReturnValueOnce({
+    mockGetPermission.mockReturnValue({
       capAmount: '20000',
       spentAmount: '0',
       createdAt: 1,
@@ -1355,6 +1397,42 @@ test('a subresource custody change during unlocked signing falls back to exact a
   await expect(pending).resolves.toBeNull();
 });
 
+// #1590: an automatic payment that fails after the unlock (anything but the
+// vault locking again) is handed to the approval card, not just logged.
+test('a failed automatic payment after unlock falls back to the approval card', async () => {
+  const send = jest.fn();
+  const guest = { getURL: () => v2Detected().url, hostWebContents: { send }, loadURL: jest.fn() };
+  webContents.fromId.mockReturnValue(guest);
+  mockGetPermission.mockReturnValue({
+    capAmount: '20000', spentAmount: '0', createdAt: 1, expiresAt: 9999999999,
+  });
+  mockCreateClient.mockRejectedValueOnce(new Error(VAULT_LOCKED_MESSAGE));
+  await detectPagePayment({
+    webContentsId: 42,
+    url: v2Detected().url,
+    statusLine: 'HTTP/1.1 402 Payment Required',
+    resourceType: 'mainFrame',
+    responseHeaders: {
+      'PAYMENT-REQUIRED': [
+        Buffer.from(JSON.stringify(v2Detected().requirements)).toString('base64'),
+      ],
+    },
+  });
+  await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+  send.mockClear();
+  mockClient.createPaymentPayload.mockRejectedValueOnce(new Error('device disconnected'));
+
+  const result = await ipcHandlers['x402:resume-unlock'](senderEvent(42));
+
+  expect(result).toEqual({ success: false, error: 'device disconnected' });
+  expect(send).toHaveBeenCalledWith(
+    'x402:approval-needed',
+    expect.objectContaining({ url: v2Detected().url })
+  );
+  expect(intercept.getDetectedPayment(42).authorizedBy).toBe('manual');
+  expect(guest.loadURL).not.toHaveBeenCalled();
+});
+
 test('an unlock custody fallback still shows the card when the paywalled page carries a #fragment', async () => {
   const send = jest.fn();
   const guest = {
@@ -1363,7 +1441,7 @@ test('an unlock custody fallback still shows the card when the paywalled page ca
     loadURL: jest.fn(),
   };
   webContents.fromId.mockReturnValue(guest);
-  mockGetPermission.mockReturnValueOnce({
+  mockGetPermission.mockReturnValue({
     capAmount: '20000',
     spentAmount: '0',
     createdAt: 1,
