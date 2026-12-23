@@ -5202,6 +5202,238 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   });
 
   // ---------------------------------------------------------------------------
+  // Round 40.
+  // ---------------------------------------------------------------------------
+  const LIVE_A = { batchID: BATCH_A, usable: true, propagating: false, exists: true, depth: 20, bucketDepth: 16, utilization: 0, immutableFlag: true, amount: '100000000000', batchTTL: 2_000_000 };
+  async function standingExtension({ funded: isFunded = false, spendPolicy = undefined } = {}) {
+    const ctx = setup(spendPolicy ? { spendPolicy } : {});
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [LIVE_A] }));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(isFunded ? funded(EXTEND_DAYS_QUOTE) : quoteBody({ ...EXTEND_DAYS_QUOTE, walletXdaiWei: '400000000000000000' })));
+    return ctx;
+  }
+
+  // Blocker 3: Keep Longer prices other durations of the same batch; Ant's
+  // own 404 for one of them ("batch not found on chain") is the chain's
+  // word on that batch. The request goes on the first push and the batch is
+  // read again (reversible: a lagging chain backend says so too). Another
+  // batch's 404, a missing route and a generic failure are the controls.
+  test.each([
+    ["Ant's own 404 for the batch", BATCH_A, () => fail(404, 'batch not found on chain'), false],
+    ["another batch's 404", BATCH_B, () => fail(404, 'batch not found on chain'), true],
+    ['a missing route', BATCH_A, () => fail(404, 'Not Found'), true],
+    ['a generic failure', BATCH_A, () => fail(502, 'rpc: error sending request'), true],
+  ])('round 40: a different duration\'s price failing with %s', async (_label, id, answer, stays) => {
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    const from = ctx.published.length;
+    otherRead(`/v0/storage/quote?batchId=${id}&days=90`, { url: NODE_URL }).answer(answer().data, answer().status);
+    if (stays) {
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+      return;
+    }
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+    expect(ctx.service.getState().operation.phase).not.toBe('failed');
+    // Read again: the list and the batch's own price say it is there.
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  test("round 40: a different duration's 404 for the batch during the payer wait opens nothing", async () => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const ctx = await standingExtension({ funded: true, spendPolicy });
+    let answerPayer = null;
+    ctx.api.getAddresses.mockImplementationOnce(() => new Promise((resolve) => (answerPayer = resolve)));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(answerPayer).not.toBeNull();
+    ctx.askSpend.mockResolvedValue({ approved: false, code: 'USER_REJECTED' });
+    otherRead(`/v0/storage/quote?batchId=${BATCH_A}&days=90`, { url: NODE_URL }).answer({ code: 404, message: 'batch not found on chain' }, 404);
+    answerPayer(ok({ ethereum: WALLET }));
+    await settle();
+    expect(opened).not.toHaveBeenCalled();
+    expect(ctx.api.extendStorage).not.toHaveBeenCalled();
+  });
+
+  // Blocker 4: a failed read of the rate, or of the extension's batch on the
+  // chain (a 500 or 504), leaves that input unconfirmed: the figure goes on
+  // the first push, an open card stays, and a readable price or batch is
+  // needed again. A missing route, another batch and another node are the
+  // controls.
+  test.each([
+    ['a failed chain state', () => otherRead('/chainstate', { url: NODE_URL }).answer({ code: 502, message: 'rpc' }, 502), false],
+    ['a missing chain-state route', () => otherRead('/chainstate', { url: NODE_URL }).answer({ code: 404, message: 'Not Found' }, 404), true],
+    ["another node's failed chain state", () => otherRead('/chainstate', { url: 'http://192.168.1.20:1633' }).answer({ code: 502, message: 'rpc' }, 502), true],
+  ])('round 40: a short buy, %s', async (_label, read, stays) => {
+    const ctx = setup();
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    const from = ctx.published.length;
+    read();
+    if (stays) {
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+      return;
+    }
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+    // Its next price reads the rate again.
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  test.each([
+    ['its batch lookup failing with a 500', BATCH_A, 500, false],
+    ['its batch lookup failing with a 504', BATCH_A, 504, false],
+    ["another batch's lookup failing", BATCH_B, 500, true],
+  ])('round 40: a short extension, %s', async (_label, id, status, stays) => {
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    const from = ctx.published.length;
+    otherRead(`/batches/${id}`, { url: NODE_URL }).answer({ code: status, message: 'rpc' }, status);
+    if (stays) {
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+      return;
+    }
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  test('round 40: a failed rate read keeps an open card open, and withdraws nothing it shows', async () => {
+    const { asks, askSpend } = abortablePanel();
+    const ctx = setup({ askSpend });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(asks).toHaveLength(1);
+    otherRead('/chainstate', { url: NODE_URL }).answer({ code: 502, message: 'rpc' }, 502);
+    expect(asks[0].request.signal.aborted).toBe(false);
+  });
+
+  // Nit: a plain extension's price gives the batch's depth on the chain,
+  // whatever its duration. Another duration's at another depth withdraws a
+  // standing extension; its own price at another depth than its list asks
+  // nothing and pays nothing until they agree.
+  test("round 40: another duration's price at another depth withdraws a standing extension; the same depth leaves it", async () => {
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    otherRead(`/v0/storage/quote?batchId=${BATCH_A}&days=90`, { url: NODE_URL }).answer(quoteBody({ ...EXTEND_DAYS_QUOTE, days: 90, amountPerChunk: String(126n * 17_280n * 90n), walletXdaiWei: '400000000000000000' }));
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    otherRead(`/v0/storage/quote?batchId=${BATCH_A}&days=90`, { url: NODE_URL }).answer(quoteBody({ ...EXTEND_DAYS_QUOTE, depth: 21, days: 90, amountPerChunk: String(126n * 17_280n * 90n), walletXdaiWei: '400000000000000000' }));
+    expect(ctx.service.getState().operation).toMatchObject({ payable: false });
+  });
+
+  test("round 40: an extension whose own price gives another depth than its list asks nothing and pays nothing", async () => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const ctx = await standingExtension({ funded: true, spendPolicy });
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded({ ...EXTEND_DAYS_QUOTE, depth: 21 })));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.askSpend).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'quoting', payable: false, notice: "Your Swarm node's price and its list show this batch at different sizes just now, so Freedom asks nothing until they agree." });
+    // Read again at the usual pace, never in a fast loop.
+    const priced = ctx.api.getStorageQuote.mock.calls.length;
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.api.getStorageQuote.mock.calls.length - priced).toBeLessThanOrEqual(1);
+    expect(ctx.askSpend).not.toHaveBeenCalled();
+  });
+
+  // Nit: Ant trims a parameter and reads one value; a plan priced with a
+  // trailing space, or the same days twice, is still that plan, so its
+  // deposit due counts.
+  test.each([
+    ['/v0/storage/quote?depth=21&days=180%20'],
+    ['/v0/storage/quote?depth=21&days=180&days=180'],
+  ])("round 40: another plan priced as %s still shows its deposit due", async (path) => {
+    const { ctx, opened, release } = await heldBeforeTheWrite();
+    otherRead(path, { url: NODE_URL }).answer(funded({ depth: 21, days: 180, amountPerChunk: String(126n * 17_280n * 180n), settlementDepositPlur: '4000000000000' }));
+    await release();
+    expect(opened).not.toHaveBeenCalled();
+    expect(ctx.api.buyStorage).not.toHaveBeenCalled();
+  });
+
+  test("round 40: a batch named with 0X is that batch", async () => {
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    otherRead(`/batches/0X${BATCH_A.toUpperCase()}`, { url: NODE_URL }).answer({ code: 500, message: 'rpc' }, 500);
+    expect(ctx.service.getState().operation).toMatchObject({ payable: false });
+  });
+
+  // Nit: a suffixed release may read a query on its list: not taken in full.
+  test.each([
+    ['antd/0.5.81', true],
+    ['antd/0.5.81-rc1', false],
+  ])("round 40: a list with a query on %s", async (version, whole) => {
+    const ctx = setup();
+    ctx.api.getHealth.mockResolvedValue(ok({ status: 'ok', chainReady: true, version }));
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [FULL_A] }));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    await ctx.service.refresh();
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    otherRead('/stamps?limit=1').answer({ stamps: [FULL_A] });
+    expect(ctx.service.getState().operation.payable).toBe(whole);
+  });
+
+  // Nit: room a subset shows is room for what the approval card says, also
+  // when an older full list answers after it.
+  test("round 40: room a subset shows before the card counts in what the card says", async () => {
+    const { asks, askSpend } = abortablePanel();
+    const ctx = setup({ askSpend });
+    ctx.api.getHealth.mockResolvedValue(ok({ status: 'ok', chainReady: true, version: 'antd/0.5.90' }));
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [FULL_A] }));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    await ctx.service.refresh();
+    let answerList = null;
+    ctx.api.getStamps.mockImplementation(() => new Promise((resolve) => (answerList = resolve)));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(answerList).not.toBeNull();
+    otherRead('/stamps?limit=1').answer({ stamps: [ROOMY_B] });
+    answerList(ok({ stamps: [FULL_A] }));
+    await settle();
+    expect(asks[0]?.request).toMatchObject({ noRoomListed: false });
+  });
+
+  // Nit: the core's answer to a site's add arriving after a restart on the
+  // same URL is the old run's; a list read dispatched after the core's
+  // request wins over its answer.
+  test("round 40: a core batch answer across a restart, or older than a later list, changes nothing", async () => {
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    // Dispatched, then a later list answers first: the older answer loses.
+    const early = nodeReads.beginBatch({ id: BATCH_A, backend: { url: NODE_URL } });
+    otherRead('/stamps', { url: NODE_URL }).answer({ stamps: [LIVE_A] });
+    nodeReads.settle(early, { ok: true, status: 200, data: { verdict: 'expired' } });
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    // Dispatched before a restart on the same URL: the old run's.
+    const stale = nodeReads.beginBatch({ id: BATCH_A, backend: { url: NODE_URL } });
+    ctx.node.startedAt = 2;
+    ctx.node.status = 'stopped';
+    ctx.service.handleNodeStatus();
+    ctx.node.status = 'running';
+    ctx.service.handleNodeStatus();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    const before = ctx.service.getState().operation;
+    nodeReads.settle(stale, { ok: true, status: 200, data: { verdict: 'expired' } });
+    expect(ctx.service.getState().operation).toEqual(before);
+  });
+
+  // ---------------------------------------------------------------------------
   // Round 39, held findings, within the current design.
   // ---------------------------------------------------------------------------
   const UNCONFIRMED = "Freedom couldn't read your node's wallet again just now, so it shows no amount to send until it can.";
@@ -5248,7 +5480,9 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ["the agent's diagnostic GET, a changed raw rate", async () => diagnose('/chainstate', { block: 1, chainTip: 1, totalAmount: '1', currentPrice: '130' }), false],
     ['another plan\'s price showing a deposit due', async () => otherRead('/v0/storage/quote?depth=21&days=180', { url: NODE_URL }).answer(funded({ depth: 21, days: 180, amountPerChunk: String(126n * 17_280n * 180n), settlementDepositPlur: '4000000000000' })), false],
     ['the same raw rate, below the agent\'s floor', async () => diagnose('/chainstate', { block: 1, chainTip: 1, totalAmount: '1', currentPrice: '126' }), true],
-    ['a failed rate read', async () => diagnose('/chainstate', { code: 502, message: 'rpc' }, { status: 502 }), true],
+    // A failed read of the rate leaves it unconfirmed: nothing opens until a
+    // readable price or chain state (round 40).
+    ['a failed rate read', async () => diagnose('/chainstate', { code: 502, message: 'rpc' }, { status: 502 }), false],
     ['a failed price of another plan', async () => otherRead('/v0/storage/quote?depth=21&days=180', { url: NODE_URL }).answer({ code: 502, message: 'rpc' }, 502), true],
   ])('round 39, shared evidence: during the payer wait, %s', async (_label, read, opens) => {
     const { ctx, opened, release } = await heldBeforeTheWrite();
@@ -5312,10 +5546,12 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
     await settle();
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
-    // Shows no room: withheld, never "no room"; the full list is read again.
+    // Shows no room: withheld, never "no room", in the very first new state
+    // (round 40); the full list is read again.
     const lists = ctx.api.getStamps.mock.calls.length;
+    const from = ctx.published.length;
     otherRead('/stamps?limit=1').answer({ stamps: [FULL_A] });
-    expect(ctx.service.getState().operation).toMatchObject({ payable: false });
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
     await settle();
     expect(ctx.api.getStamps.mock.calls.length).toBeGreaterThan(lists);
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
@@ -5359,14 +5595,36 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   // A failed list leaves a buy's room unconfirmed: the figure is withheld,
   // and the list, which no price reads, is read again, so a readable one
   // brings the figure back with no screen watching.
-  test('round 39, failed reads: a failed list withholds a buy\'s figure until the list, read again, answers', async () => {
+  // Round 40: the approved snapshot holds the buy's room, the figure's
+  // doesn't; its failure withdraws the amount, published at once (the very
+  // first new state, before any timer, sibling read or recovery), through a
+  // read at the boundary, the agent's diagnostic, and the watch's own list
+  // timing out.
+  test.each([
+    ['at the boundary', 0, async () => otherRead('/stamps', { url: NODE_URL }).answer({ code: 503, message: 'busy' }, 503)],
+    ["through the agent's diagnostic", 0, async () => diagnose('/stamps', { code: 504, message: 'listing timed out' }, { status: 504 })],
+    ["the watch's list timing out", 1, async (ctx) => {
+      ctx.api.getStamps.mockResolvedValueOnce({ ok: false, status: 0, data: null, message: null, timedOut: true });
+      // Its siblings never answer: only the list's own answer can publish.
+      ctx.api.getNode.mockImplementationOnce(() => new Promise(() => {}));
+      void ctx.service.refresh();
+      await settle();
+    }],
+  ])('round 39, failed reads: a failed list withholds a buy\'s figure at once, %s, until the list, read again, answers', async (_label, lists, fail) => {
     const ctx = setup();
+    ctx.api.currentNodeUrl = () => NODE_URL;
     ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
     ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
     await settle();
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
-    otherRead('/stamps').answer({ code: 503, message: 'busy' }, 503);
+    const from = ctx.published.length;
+    const listed = ctx.api.getStamps.mock.calls.length;
+    await fail(ctx);
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
     expect(ctx.service.getState().operation).toMatchObject({ payable: false });
+    // The list is read again at once, before any timer (round 40).
+    await settle();
+    expect(ctx.api.getStamps.mock.calls.length - listed).toBeGreaterThanOrEqual(lists + 1);
     await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
   });
@@ -5772,11 +6030,12 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   });
 
   // Finding 4: Keep Longer in another window while a 30-day extension waits
-  // for funds. Its 30-day price fails (a 404 batch-not-found, as Ant maps a
-  // failed RPC); the other options are held. The first push withdraws the
-  // request; nothing opens while it is unconfirmed; no fact about the batch
-  // is kept, so a readable price brings it back. A failed price for another
-  // duration leaves it alone.
+  // for funds. Its 30-day price fails (a 502, as Ant maps a failed RPC); the
+  // other options are held. The first push withdraws the request; nothing
+  // opens while it is unconfirmed; no fact about the batch is kept, so a
+  // readable price brings it back. A failed price for another duration
+  // leaves it alone. (Ant's own 404 for the batch is the chain's word on
+  // the batch, whatever the duration: round 40's tests.)
   test('round 38, finding 4: a failed picker price for the same extension withdraws its request; another duration\'s failure doesn\'t', async () => {
     const live = { batchID: BATCH_A, usable: true, propagating: false, exists: true, depth: 20, bucketDepth: 16, utilization: 0, immutableFlag: true, amount: '100000000000', batchTTL: 2_000_000 };
     const spendPolicy = quietPolicy();
@@ -5791,7 +6050,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ctx.api.getStorageQuote.mockImplementation(async ({ days }) => (days === 90 ? fail(502, 'rpc: error sending request') : ok(short)));
     await ctx.service.quote({ kind: 'extend', batchId: BATCH_A, days: 90 });
     expect(ctx.service.getState().operation).toMatchObject({ payable: true });
-    ctx.api.getStorageQuote.mockImplementation(({ days, depth }) => (days === 30 && depth === undefined ? Promise.resolve(fail(404, 'batch not found')) : new Promise(() => {})));
+    ctx.api.getStorageQuote.mockImplementation(({ days, depth }) => (days === 30 && depth === undefined ? Promise.resolve(fail(502, 'rpc: error sending request')) : new Promise(() => {})));
     const from = ctx.published.length;
     void ctx.service.getExtendOptions(BATCH_A, 20);
     await settle();

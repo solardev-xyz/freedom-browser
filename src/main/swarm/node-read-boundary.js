@@ -58,19 +58,23 @@ const PATHS = Object.freeze({
   chainState: '/chainstate',
 });
 
-const BATCH_SEGMENT = /^(?:0x)?([0-9a-fA-F]{64})$/;
+// Ant reads a batch ID with or without `0x`, in either case (round 40).
+const BATCH_SEGMENT = /^(?:0[xX])?([0-9a-fA-F]{64})$/;
 const INTEGER = /^\d{1,9}$/;
 const DECIMAL = /^\d{1,78}$/;
 
 /**
- * `path`'s query as Ant reads it (Codex round 39): the `named` keys, each at
- * most once; any other key is ignored, as Ant ignores it. Null when a named
- * key is repeated (which one Ant reads isn't Freedom's to guess).
+ * `path`'s query as Ant reads it (Codex rounds 39, 40): the `named` keys,
+ * trimmed, each with one value; any other key is ignored, as Ant ignores it.
+ * Null when a named key has two different values (which one Ant reads isn't
+ * Freedom's to guess).
  */
 function namedQuery(params, named) {
   const out = {};
   for (const key of named) {
-    const values = params.getAll(key);
+    // Ant trims a parameter's value; the same value repeated is one value
+    // (round 40).
+    const values = [...new Set(params.getAll(key).map((value) => value.trim()))];
     if (values.length > 1) return null;
     if (values.length === 1) out[key] = values[0];
   }

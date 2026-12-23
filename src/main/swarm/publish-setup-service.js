@@ -221,6 +221,10 @@ const FIGURES_UNCONFIRMED_MESSAGE = "Freedom couldn't read your node's wallet ag
 // Ant's placeholder for the batch an extension targets (its balance lookup
 // failed): nothing asked until a read confirms the batch (Codex round 36).
 const BATCH_UNCONFIRMED_MESSAGE = "Your Swarm node couldn't read this batch's balance just now, so Freedom asks nothing until it can.";
+// An extension whose price gives the batch another depth than the node's
+// list (a resize mined, its registration missed): nothing asked until they
+// agree (Codex round 40).
+const BATCH_DEPTH_UNCONFIRMED_MESSAGE = "Your Swarm node's price and its list show this batch at different sizes just now, so Freedom asks nothing until they agree.";
 // A buy priced with no chequebook deposit while the deposit read says the
 // book is short of its target (Ant prices the plan alone when it couldn't
 // read that book): nothing asked until they agree (Codex round 37).
@@ -3279,12 +3283,18 @@ function createPublishSetupService({
       if (known?.[0] === 'unmanaged') return { state: 'withheld' };
       if (!known || known[1] === 'none') return { state: 'open', chequebook: null, depositPlur: remainingDeposit, gasWei: remainingGas };
     }
-    // A book that was there when approved, which Freedom can't read now (a
-    // failed read during the buy): opened for that book only, within what
-    // is left of the approval, rather than lost while the node sends its
-    // deposit (round 39). A read that says otherwise still decides.
-    if (op.approvalBook && (!policy || policy.failed) && (!book || book.failed)) {
-      return { state: 'open', chequebook: op.approvalBook, depositPlur: remainingDeposit, gasWei: remainingGas };
+    // A book that was there when approved: only positive evidence decides
+    // against it (another book, or one Ant no longer manages; a refill shows
+    // as nothing due below). A total or a read that is only unavailable (a
+    // failed deposit read, or the balance RPC alone failing) opens for that
+    // book only, within what is left of the approval, rather than lose the
+    // one transfer the node sends right after its answer (rounds 39, 40).
+    if (op.approvalBook) {
+      const known = policy && !policy.failed ? policy.value.split('|') : null;
+      if (known && (known[0] !== 'managed' || known[1] !== op.approvalBook)) return { state: 'withheld' };
+      if (!book || book.failed || !book.value.startsWith('managed:')) {
+        return { state: 'open', chequebook: op.approvalBook, depositPlur: remainingDeposit, gasWei: remainingGas };
+      }
     }
     if (!policy || policy.failed || !book || book.failed) return { state: 'unresolved' };
     const [management, address] = policy.value.split('|');
@@ -3704,6 +3714,7 @@ function createPublishSetupService({
     if (notice.kind === 'figures-changed') return FIGURES_CHANGED_MESSAGE;
     if (notice.kind === 'figures-unconfirmed') return FIGURES_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'batch-unconfirmed') return BATCH_UNCONFIRMED_MESSAGE;
+    if (notice.kind === 'batch-depth-unconfirmed') return BATCH_DEPTH_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'deposit-unconfirmed') return DEPOSIT_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'room-unconfirmed') return ROOM_UNCONFIRMED_MESSAGE;
     return null;
@@ -4694,7 +4705,7 @@ function createPublishSetupService({
   // batch (its stamps.rs). Any other node, or another release, may answer a
   // subset.
   function ignoresListQuery() {
-    return node.registryMode === 'bundled' && /^antd\/v?0\.5\.81(?![0-9])/.test(typeof probe?.version === 'string' ? probe.version.trim() : '');
+    return node.registryMode === 'bundled' && /^antd\/v?0\.5\.81$/.test(typeof probe?.version === 'string' ? probe.version.trim() : '');
   }
   // A list that may be a subset (round 39): what it shows counts (the
   // batches listed; room, if one of them has it), never what it leaves out.
@@ -4711,6 +4722,8 @@ function createPublishSetupService({
     }
     const roomShown = Boolean(stamps) && listHasRoom(stamps);
     observe('room', seq, roomShown ? true : undefined, { check: false });
+    // Room it shows is room for what the approval card says (round 40).
+    if (roomShown) recordInventory(seq, now(), true, nodeNow());
     const targetShown = Boolean(stamps) && Boolean(target) && stamps.some((stamp) => normalizeBatchId(stamp?.batchID) === target);
     if (target && !targetShown) observe(`batch:${target}`, seq, undefined, { check: false });
     checkAsk();
@@ -4795,12 +4808,19 @@ function createPublishSetupService({
         return;
       case 'chainBatch':
         if (data) recordChainBatch(read.seq, route.id, data);
-        // The batch named isn't on the chain (Ant's own 404, not a missing
-        // route): withdrawn and read again, never a drain (round 39).
-        else if (answer.status === 404 && !antStorageApi.isStorageRouteMissing(answer)) observe(`batch:${route.id}`, read.seq, 'chain-absent');
+        else if (!antStorageApi.isStorageRouteMissing(answer)) {
+          // The batch named isn't on the chain (Ant's own 404): withdrawn and
+          // read again, never a drain (round 39). Any other failure (a 500 or
+          // 504 of the lookup) leaves that batch unconfirmed until a readable
+          // read (round 40).
+          observe(`batch:${route.id}`, read.seq, answer.status === 404 ? 'chain-absent' : undefined);
+        }
         return;
       case 'chainState':
+        // A failed read of the rate leaves it unconfirmed until a readable
+        // price or chain state (round 40).
         if (data) recordRate(read.seq, data.currentPrice);
+        else if (!antStorageApi.isStorageRouteMissing(answer)) observe('rate', read.seq, undefined);
         return;
       case 'coreBatch':
         if (data) recordCoreBatch(read.seq, route.id, data);
@@ -4864,7 +4884,16 @@ function createPublishSetupService({
   function recordPrice(seq, query, answer) {
     const key = query ? quoteKey(query) : null;
     if (!answer.ok || !answer.data) {
-      if (key && !antStorageApi.isStorageRouteMissing(answer)) observe(key, seq, undefined);
+      if (!key || antStorageApi.isStorageRouteMissing(answer)) return;
+      // An extension's price that the node refuses because the chain has no
+      // such batch (Ant's own 404, "batch not found on chain") is the
+      // chain's word on that batch, whatever duration was asked: the ask
+      // that stands on it is withdrawn and the batch read again, never
+      // refused, as a lagging chain backend can say so too (round 40). Any
+      // other failure is that price's alone.
+      observe(key, seq, undefined, { check: false });
+      if (query.batchId && answer.status === 404) observe(`batch:${query.batchId}`, seq, 'chain-absent', { check: false });
+      checkAsk();
       return;
     }
     const { data } = answer;
@@ -4873,6 +4902,11 @@ function createPublishSetupService({
       const rate = rateOf(query, data);
       if (rate !== undefined) observe('rate', seq, rate, { check: false });
       if (!query.batchId) observePlanDeposit(seq, data);
+      // A plain extension's price gives the batch's depth on the chain, any
+      // duration's (a resize's gives the depth asked for): one that differs
+      // from the list withdraws the ask on that batch, which is read again
+      // (round 40).
+      if (query.batchId && query.depth === null && Number.isInteger(data.depth)) observe(`batch:${query.batchId}`, seq, `live|${data.depth}`, { check: false });
     }
     observeWallet(seq, data.walletAddress, data.walletXdaiWei, data.walletBzzPlur);
     checkAsk();
@@ -5157,12 +5191,19 @@ function createPublishSetupService({
     }
     if (!current.snapshot) return;
     const state = askState(current);
-    if (state === 'valid') return;
-    if (state === 'failed') {
+    // A failed input of either snapshot: the approved one holds what the
+    // figure doesn't (a buy's room), so its failure counts the same (round
+    // 40). The figure goes at once, published at once, while an open card
+    // stays open; the list, if it is that, is read again.
+    const authorizationFailed = Boolean(current.approval && current.approvedSnapshot) && askState(current, 'authorization') === 'failed';
+    if (state === 'valid' && !authorizationFailed) return;
+    if (state === 'failed' || state === 'valid') {
       if (current.phase !== 'awaiting-funds') return;
+      const roomUnread = Boolean(observations.get('room')?.failed) && [...(current.approvedSnapshot ?? []), ...current.snapshot].some((entry) => entry.key === 'room');
       withdrawFigure(current);
       current.notice = { kind: 'figures-unconfirmed' };
       emit();
+      if (roomUnread) void readInventory().catch(() => {});
       scheduleQuote(current);
       return;
     }
@@ -5329,6 +5370,21 @@ function createPublishSetupService({
     // whatever any other read says: said so, with nothing asked or shown.
     if (built.entries.some((entry) => entry.own && entry.key.startsWith('xbzz:') && entry.value === null)) {
       unreadable();
+      return;
+    }
+    // A plain extension's price gives the batch's depth on the chain: one
+    // that differs from the depth its own list read (a resize mined but not
+    // registered) asks nothing, and pays nothing, until the two agree
+    // (round 40). Read again at the usual pace.
+    if (current.kind === 'extend' && current.params.depth == null && Number.isInteger(res.data?.depth) && res.data.depth !== current.batchDepth) {
+      if (current.finalCheck) {
+        refuseApproval(current);
+        return;
+      }
+      withdrawFigure(current);
+      current.notice = { kind: 'batch-depth-unconfirmed' };
+      emit();
+      scheduleQuote(current);
       return;
     }
     if (built.confirm) {

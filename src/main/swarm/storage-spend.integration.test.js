@@ -473,6 +473,44 @@ test('a buy on an existing book whose account read fails during the write: the d
   }
 });
 
+// Codex round 40: an existing book, and only its balance read fails during
+// the write (the Nodes card's browsing credit), its address and policy still
+// read. The read after the answer is held, so the node's one managed
+// top-up comes first: it goes in, to the approved book.
+test("a buy on an existing book whose balance read alone fails during the write: the node's one top-up after the answer goes in", async () => {
+  let settlement;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    const buy = w.ant.buyStorage.getMockImplementation();
+    const list = w.ant.getStamps.getMockImplementation();
+    let releaseList = null;
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      await require('./node-read-boundary').over({ getChequebookBalance: async () => fail(502, 'rpc: error sending request'), currentNodeUrl: () => 'http://127.0.0.1:1633' }).getChequebookBalance();
+      // Every list read from here waits: the probe a held settlement asks for too.
+      w.ant.getStamps.mockImplementation(() => new Promise((resolve) => {
+        const previous = releaseList;
+        releaseList = () => {
+          previous?.();
+          resolve(list());
+        };
+      }));
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['confirming', 'done', 'failed'].includes(phase(w)));
+    expect(why(w)).toBeNull();
+    await w.settle();
+    expect(settlement.error).toBeUndefined();
+    expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(1);
+    expect(w.deposit()).toBe(DEPOSIT);
+    w.ant.getStamps.mockImplementation(list);
+    releaseList?.();
+  } finally {
+    await w.done();
+  }
+});
+
 test('an approved extension tops up the batch at its depth; another batch is refused', async () => {
   const w = await world();
   try {
