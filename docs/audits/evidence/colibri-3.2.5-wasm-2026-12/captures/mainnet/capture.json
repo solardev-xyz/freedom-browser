@@ -1,0 +1,38 @@
+{
+  "startedAt": "2026-12-23T12:09:37.203Z",
+  "elapsedMs": 1813,
+  "offline": null,
+  "colibriVersion": "3.2.5",
+  "clientVersion": 197125,
+  "wasmSha256": "c9c0413333bfed65c7ae91e9816d1b7c213a67656b5c43df582f1bea60250212",
+  "proofRequest": {
+    "method": "eth_getBlockByNumber",
+    "params": [
+      "latest",
+      false
+    ],
+    "version": 197125,
+    "zk_proof": true
+  },
+  "proofSha256": "a711de0a3ad80f8de1cf328de15b40409a78683d22882d81231e83f39d27f750",
+  "diagnostics": [
+    {
+      "source": "https://beaconstate-mainnet.chainsafe.io",
+      "slot": 15933568,
+      "elapsedMs": 279,
+      "outcome": "vote"
+    },
+    {
+      "source": "https://beaconstate.ethstaker.cc",
+      "slot": 15933568,
+      "elapsedMs": 447,
+      "outcome": "vote"
+    },
+    {
+      "source": "https://mainnet.checkpoint.sigp.io",
+      "slot": 15933568,
+      "elapsedMs": 972,
+      "outcome": "vote"
+    }
+  ]
+}

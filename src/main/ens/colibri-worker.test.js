@@ -87,6 +87,10 @@ describe('colibri worker service', () => {
       privacy_mode: 'basic',
       proofStrategy: VerifiedOnly,
       max_latest_age_seconds: 60,
+      // No beacon-API fork-schedule refresh (3.2.5): the fork table stays
+      // built in. colibri-no-local-proving.test.js shows the real client
+      // then asks the prover first and nothing else.
+      skip_fork_schedule: true,
     });
     expect(instances[0].request).toHaveBeenCalledWith({
       method: 'eth_getBalance', params: ['0xabc', 'latest'],

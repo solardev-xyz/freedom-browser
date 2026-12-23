@@ -57,11 +57,26 @@ describe('colibri-runtime disables the native addon before the package loads', (
     delete process.env.C4_DISABLE_NATIVE;
     expect(loadWithEnvProbe()).toBe('1');
     expect(process.env.C4_DISABLE_NATIVE).toBe('1');
-    expect(require('./colibri-runtime').clientVersion).toBe(196611);
+    expect(require('./colibri-runtime').clientVersion).toBe(197125);
   });
 
+  // The prover routes on this number: since 2026-12-16 it sends the ZK sync
+  // proof only to 3.2.5 or later (#1541). So it has to be what the shipped WASM
+  // itself reports, read here in a fresh process from its own export.
+  test("advertises the shipped c4w.wasm's own version number", () => {
+    const script = `
+      require(${JSON.stringify(path.join(PKG_DIR, 'cjs', 'wasm.js'))}).getC4w().then(
+        (c4w) => console.log(JSON.stringify({ wasm: c4w._c4w_get_current_version_number() })),
+        (err) => { console.error(err); process.exit(1); });
+    `;
+    const out = execFileSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 30_000 });
+    const { wasm } = JSON.parse(out.trim().split('\n').at(-1));
+    expect(wasm).toBe(197125);
+    expect(require('./colibri-runtime').clientVersion).toBe(wasm);
+  }, 40_000);
+
   test('refuses to encode a client version outside the upstream three-byte shape', () => {
-    // 196611 above is the installed 3.0.3 build's own
+    // 197125 above is the installed 3.2.5 build's own
     // `_c4w_get_current_version_number()`; the encoding only reproduces it for
     // `<major>.<minor>.<patch>` with every part <= 255. Any other shape must
     // fail closed (the checkpoint worker rejects a non-integer clientVersion)

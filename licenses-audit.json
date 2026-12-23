@@ -451,7 +451,7 @@
     },
     {
       "name": "@corpus-core/colibri-stateless",
-      "version": "3.0.3",
+      "version": "3.2.5",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/corpus-core/c4" },
@@ -467,7 +467,7 @@
       "issues": [
         {
           "kind": "note",
-          "details": "Up to 3.0.2 the shipped c4w.wasm compiled in src/chains/op/verifier/op_zstd.{c,h}, which carried a PolyForm-Noncommercial-1.0.0 header despite the package's MIT licence (corpus-core/colibri-stateless#401). 3.0.3 relicenses that wrapper to MIT (#403), so everything in the package is MIT. Its LICENSE now names corpus.core GmbH instead of the .NET Foundation template line.",
+          "details": "Up to 3.0.2 the shipped c4w.wasm compiled in src/chains/op/verifier/op_zstd.{c,h}, which carried a PolyForm-Noncommercial-1.0.0 header despite the package's MIT licence (corpus-core/colibri-stateless#401). 3.0.3 relicenses that wrapper to MIT (#403), so everything in the package is MIT. Its LICENSE now names corpus.core GmbH instead of the .NET Foundation template line. 3.2.5 (2026-12-23, #1541): the LICENSE is byte-identical to 3.0.3's and no file in the package mentions PolyForm. Upstream's tree labels src/server/ and the server/ directories of the eth, arb and eez chain modules PolyForm-Noncommercial-1.0.0; c4w.wasm links the MIT verifier and prover of those chains, but none of the server sources' distinctive string literals is in it (only method and SSZ field names they share with the verifier), as for 3.0.3.",
           "recommended_fix": null
         }
       ]

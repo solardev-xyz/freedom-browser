@@ -55,8 +55,9 @@ process.env.C4_DISABLE_NATIVE = '1';
 // local fork) ends in "memory access out of bounds". In the app that was a
 // main-process SIGSEGV on the first receipt poll after a send. (Still so in
 // 3.0.2, re-checked 2026-10-19 against the mainnet prover, after 4-10 s of
-// verifier CPU; since #750 the chain-data router asks Colibri only about
-// transactions an RPC already reports as mined.)
+// verifier CPU, and in 3.2.5, re-checked 2026-12-23 the same way, after 5 s;
+// since #750 the chain-data router asks Colibri only about transactions an
+// RPC already reports as mined.)
 //
 // `--wasm-enforce-bounds-checks` makes V8 compile explicit checks even though a
 // trap handler is available, so the trap is thrown as a `RuntimeError` and the
@@ -144,11 +145,11 @@ function resetPoisonedRuntime(runtime, err) {
 // freedom-core's design 0014). Freedom runs Colibri in remote-prover mode: the
 // configured prover builds each proof and this process only verifies it. But
 // when that first prover request fails (an HTTP error, every prover down),
-// 3.0.3's RPC context proves the read itself instead
-// (`rpc_handle_remote_proof`, `src/api/colibri_common.c:504-511`; `c4w.wasm`
-// links the prover). Its prover asks the package's built-in public beacon API
-// and RPC hosts, which the user never configured, for the read's account and
-// block data, and the proving runs in Colibri's worker. The answer is still
+// the RPC context proves the read itself instead (`rpc_handle_remote_proof`,
+// 3.2.5's `src/api/colibri_common.c:816-830`; `c4w.wasm` still links the
+// prover). Its prover asks the package's built-in public beacon API and RPC
+// hosts, which the user never configured, for the read's account and block
+// data, and the proving runs in Colibri's worker. The answer is still
 // verified; what changes is who learns what the user reads, and where the work
 // runs.
 //
@@ -168,9 +169,21 @@ function resetPoisonedRuntime(runtime, err) {
 // other request passes through untouched, including the prover requests the
 // verifier makes itself (a contract call's proof, a transaction lookup's
 // cache), whose failures the verifier handles on its own.
+//
+// 3.2.5's C core has a stop of its own, `VERIFY_FLAG_NO_LOCAL_FALLBACK`
+// (bit 14, `src/verifier/verify.h`): with it, a failed remote proof ends the
+// context with this same error. The JS client never sets it, so the stop sets
+// it on every remote and proxy context. It covers what the first-execute rule
+// above can't see: 3.2.5's RPC context may first ask a beacon API for the
+// fork schedule (`/eth/v1/config/fork_schedule`) and only then for the proof,
+// and the rule then tracks nothing. Freedom's clients skip that fetch
+// (`skip_fork_schedule`, colibri-worker.js), so the rule still sees the proof
+// first; the flag keeps the stop if a context ever asks for something else
+// first.
 const PROVER_MODE_REMOTE = 1; // C4_PROVER_MODE_REMOTE (colibri_common.h)
 const PROVER_MODE_PROXY = 3; // C4_PROVER_MODE_PROXY
 const METHOD_PROOFABLE = 1; // MethodType.PROOFABLE (types.js)
+const VERIFY_FLAG_NO_LOCAL_FALLBACK = 1 << 14;
 const NO_LOCAL_PROVING_ERROR = 'remote proof failed (no local proving)';
 
 function refuseLocalProving(runtime) {
@@ -188,17 +201,18 @@ function refuseLocalProving(runtime) {
   return {
     ...runtime,
     createRpcCtx(method, paramsJson, chainId, proverFlags, verifyFlags, proverMode) {
+      const remote = proverMode === PROVER_MODE_REMOTE || proverMode === PROVER_MODE_PROXY;
       const ctx = runtime.createRpcCtx(
         method,
         paramsJson,
         chainId,
         proverFlags,
-        verifyFlags,
+        remote ? verifyFlags | VERIFY_FLAG_NO_LOCAL_FALLBACK : verifyFlags,
         proverMode
       );
       if (
         ctx &&
-        (proverMode === PROVER_MODE_REMOTE || proverMode === PROVER_MODE_PROXY) &&
+        remote &&
         runtime.getMethodType(chainId, method, paramsJson, verifyFlags) === METHOD_PROOFABLE
       ) {
         forget(ctx);
@@ -297,9 +311,13 @@ upstreamRuntime.setRuntimeProvider(provideRuntime);
 // Manual proof requests must advertise the installed verifier's version, too.
 // Upstream packs that number as three single-byte fields
 // (major << 16 | minor << 8 | patch): the installed build's own
-// `_c4w_get_current_version_number()` returns 196611 for 3.0.3 (verified
-// 2026-10-30 by calling that export on the shipped `c4w.wasm`; 3.0.2 gave
-// 196610), which is what the encoding below produces. A version outside that shape — a pre-release
+// `_c4w_get_current_version_number()` returns 197125 for 3.2.5 (verified
+// 2026-12-23 by calling that export on the shipped `c4w.wasm`; 3.0.3 gave
+// 196611), which is what the encoding below produces. The number also decides
+// what the prover sends: since 2026-12-16 the hosted provers send the ZK sync
+// proof only to clients at 3.2.5 or later (corpus-core/colibri-stateless#496),
+// and Myotis's checkpoint check can't verify a checkpoint without it (#1541).
+// A version outside that shape — a pre-release
 // tag, a part >= 256, a 2- or 4-part version — has no representation here, and
 // guessing one would hand the prover a wrong but plausible integer that passes
 // the worker's `Number.isSafeInteger` guard. Refuse instead: `null` fails that

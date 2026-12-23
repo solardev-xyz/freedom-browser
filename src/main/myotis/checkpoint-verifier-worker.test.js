@@ -133,6 +133,10 @@ describe('checkpoint proof/finality policy', () => {
         zk_proof: true,
       });
       expect(f.clientConfig).toMatchObject({
+        // Accepts the ZK sync proof (3.2.5 sets VERIFY_FLAG_ACCEPT_ZK_PROOF
+        // from it) and leaves 3.2.5's fork-schedule refresh off.
+        zk_proof: true,
+        skip_fork_schedule: true,
         checkpointz: [f.config.source],
         beacon_apis: [],
         prover: [],
@@ -651,13 +655,17 @@ describe('bounded HTTP bodies', () => {
 // and the clock is restored to capture time so this test is deterministic/offline.
 // Each authority's actual response is replayed separately. These tests make no
 // network requests; the capture script records the live quorum observations.
+// The captures are 3.2.5's (docs/audits/evidence/colibri-3.2.5-wasm-2026-12):
+// the 3.0.x ones carry ZK sync proofs from the provers' retired guest
+// program, which 3.2.5 refuses, so they are rejection controls here.
+const CAPTURES = path.resolve(__dirname, '../../../docs/audits/evidence/colibri-3.2.5-wasm-2026-12');
 describe('captured proofs with the real Colibri WASM', () => {
   beforeAll(() => {
     // These captures qualify this exact verifier/API, not a semver-compatible build.
-    expect(require('@corpus-core/colibri-stateless/package.json').version).toBe('3.0.3');
+    expect(require('@corpus-core/colibri-stateless/package.json').version).toBe('3.2.5');
   });
   test('real Gnosis proof requires PublicNode historical finality when Gnosis Checkpointz is offline', () => {
-    const dir = path.resolve(__dirname, '../../../docs/audits/evidence/gnosis-recovery-2026-09/capture');
+    const dir = path.join(CAPTURES, 'gnosis-outage');
     const script = `
       const fs = require('node:fs');
       const path = require('node:path');
@@ -696,9 +704,11 @@ describe('captured proofs with the real Colibri WASM', () => {
     expect(result.corrupt).toBe('CHECKPOINT_MISMATCH');
   }, 40000);
   test.each(['mainnet', 'gnosis'])(
-    '%s proof verifies; corruption, wrong chain, stale and legacy proofs reject',
+    '%s proof verifies; corruption, wrong chain, stale, retired-guest and legacy proofs reject',
     (network) => {
-      const dir = path.resolve(
+      const dir = path.join(CAPTURES, 'captures', network);
+      // The same check's 3.0.0 capture: its proof, quorum answers and clock.
+      const retiredDir = path.resolve(
         __dirname,
         '../../../docs/audits/evidence/colibri-v3-2026-09/captures/' + network
       );
@@ -749,7 +759,24 @@ describe('captured proofs with the real Colibri WASM', () => {
         try { await verifyCheckpoint(original.chainId, {fetch: async () => new Response(legacyProof)}); } catch(e) { legacy=e.code; }
         Date.now = () => original.verifiedAt + 120000;
         try { await verifyCheckpoint(original.chainId, {fetch}); } catch(e) { stale=e.code; }
-        console.log(JSON.stringify({good, corrupt, wrongChain, stale, legacy, malformed}));
+        // The retired guest's capture, replayed whole: its own proof, answers
+        // and capture time, which 3.0.x verified.
+        let retired;
+        const retiredDir = ${JSON.stringify(retiredDir)};
+        const retiredCheckpoint = JSON.parse(fs.readFileSync(path.join(retiredDir, 'verified-checkpoint.json')));
+        const retiredProof = fs.readFileSync(path.join(retiredDir, 'proof.ssz'));
+        const retiredResponses = JSON.parse(fs.readFileSync(path.join(retiredDir, 'responses.json')));
+        Date.now = () => retiredCheckpoint.verifiedAt;
+        try {
+          await verifyCheckpoint(original.chainId, {fetch: async (url) => {
+            if (url === prover) return new Response(retiredProof);
+            const response = retiredResponses[url];
+            if (!response) throw new Error('Uncaptured request: ' + url);
+            return new Response(response.body, {status: response.status});
+          }});
+          retired = 'verified';
+        } catch(e) { retired = e.code; }
+        console.log(JSON.stringify({good, corrupt, wrongChain, stale, legacy, retired, malformed}));
       })().catch(e => { console.error(e); process.exitCode=1; });
     `;
       const result = JSON.parse(
@@ -764,6 +791,7 @@ describe('captured proofs with the real Colibri WASM', () => {
       expect(result.corrupt).toBe('CHECKPOINT_MISMATCH');
       expect(result.stale).toBe('CHECKPOINT_STALE');
       expect(result.legacy).toBe('CHECKPOINT_UNAVAILABLE');
+      expect(result.retired).toBe('CHECKPOINT_MISMATCH');
       expect(result.malformed).toEqual(Array(3).fill('CHECKPOINT_UNAVAILABLE'));
       // Wrong-network metadata may fail the quorum clock check before the proof check.
       expect(['CHECKPOINT_MISMATCH', 'CHECKPOINT_CLOCK']).toContain(result.wrongChain);

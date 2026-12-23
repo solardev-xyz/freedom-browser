@@ -14,6 +14,16 @@ const { isMainThread, parentPort, threadId, workerData } = require('node:worker_
 // threat model legible.
 const PRIVACY_MODE = 'basic';
 const MAX_LATEST_AGE_SECONDS = 60;
+// Colibri 3.2.5 refreshes the fork schedule from a beacon API
+// (`/eth/v1/config/fork_schedule`, cached a while) before a proofable or
+// local read, and overlays what it gets on the built-in fork table the
+// verifier checks signatures against. Here that would be the package's
+// built-in public beacon APIs, unverified. Skipping it keeps the table
+// built in, as it was with 3.0.3 (freedom-colibrid on integration/rust-core
+// skips it too, #1560), and keeps the remote proof a context's first request,
+// which colibri-runtime.js's no-local-proving stop watches for. A fork this
+// build doesn't know about then needs a Colibri bump, as before.
+const SKIP_FORK_SCHEDULE = true;
 const MAX_ERROR_MESSAGE = 2000;
 // colibri-runtime.js's refusal on an instance retired after a trap.
 const RETIRED_RUNTIME_ERROR = /Colibri WASM runtime was retired after a trap/;
@@ -216,6 +226,7 @@ function createColibriService({ runtime, storageDir, post }) {
         privacy_mode: PRIVACY_MODE,
         proofStrategy: Strategy.VerifiedOnly,
         max_latest_age_seconds: MAX_LATEST_AGE_SECONDS,
+        skip_fork_schedule: SKIP_FORK_SCHEDULE,
       });
       clients.set(clientId, client);
     }

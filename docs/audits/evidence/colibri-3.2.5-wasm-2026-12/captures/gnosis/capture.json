@@ -1,0 +1,38 @@
+{
+  "startedAt": "2026-12-23T12:09:39.055Z",
+  "elapsedMs": 1129,
+  "offline": null,
+  "colibriVersion": "3.2.5",
+  "clientVersion": 197125,
+  "wasmSha256": "c9c0413333bfed65c7ae91e9816d1b7c213a67656b5c43df582f1bea60250212",
+  "proofRequest": {
+    "method": "eth_getBlockByNumber",
+    "params": [
+      "latest",
+      false
+    ],
+    "version": 197125,
+    "zk_proof": true
+  },
+  "proofSha256": "188a065cc8d8fc642b07040303e36878f7e0336b39fea207672cacccf6765398",
+  "diagnostics": [
+    {
+      "source": "https://checkpoint.gnosischain.com",
+      "slot": 31806848,
+      "elapsedMs": 179,
+      "outcome": "vote"
+    },
+    {
+      "source": "https://gnosis-beacon-api.publicnode.com",
+      "slot": 31806848,
+      "elapsedMs": 259,
+      "outcome": "vote"
+    },
+    {
+      "source": "https://checkpoint-sync-gnosis.dappnode.net",
+      "slot": 31806848,
+      "elapsedMs": 301,
+      "outcome": "vote"
+    }
+  ]
+}

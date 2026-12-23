@@ -290,10 +290,16 @@ async function verifyCheckpoint(chainId, dependencies = {}) {
     });
     client = new Colibri({
       chainId,
+      // Asks for the ZK sync proof and, since 3.2.5, sets
+      // VERIFY_FLAG_ACCEPT_ZK_PROOF, without which the verifier refuses it.
       zk_proof: true,
       proofStrategy: Strategy.VerifiedOnly,
       privacy_mode: 'basic',
       max_latest_age_seconds: 60,
+      // 3.2.5's beacon-API fork-schedule refresh stays off, as in
+      // colibri-worker.js: the fork table stays built in, and the fetch below
+      // admits nothing new.
+      skip_fork_schedule: true,
       checkpointz: [config.source],
       beacon_apis: [],
       prover: [],
