@@ -585,6 +585,12 @@
   color: var(--muted);
 }
 
+/* Touch ID is a Mac feature. Elsewhere the row could only ever say "Not
+   available", so it is left out (#1585). A Mac without the sensor keeps it. */
+html:not([data-platform='darwin']) #sidebar-touchid-status {
+  display: none;
+}
+
 .security-value {
   font-size: 12px;
   font-weight: 500;
@@ -831,6 +837,13 @@
 .section-divider span {
   font-size: 12px;
   color: var(--muted);
+}
+
+/* "or enter password" only reads right under the Touch ID button it is an
+   alternative to; with that button hidden the password field stands alone
+   (#1585). */
+.unlock-touchid-btn.hidden + .password-section .section-divider {
+  display: none;
 }
 
 .password-section {
@@ -3421,7 +3434,10 @@
 .swarm-publish-row {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  /* A long value (an owner address) wraps: the label keeps its width and a
+     gap from it, and sits on the value's first line (#1585). */
+  align-items: baseline;
+  gap: 12px;
   padding: 6px 0;
 }
 
@@ -3430,6 +3446,7 @@
 }
 
 .swarm-publish-label {
+  flex-shrink: 0;
   font-size: 13px;
   color: var(--muted);
 }

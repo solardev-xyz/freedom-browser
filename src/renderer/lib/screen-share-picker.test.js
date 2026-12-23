@@ -280,6 +280,67 @@ describe('screen-share picker', () => {
     expect(icons).toEqual([GEAR, null, null]);
   });
 
+  // #1585: cancelling GNOME's own screen picker showed a red "Freedom could
+  // not list your screens". A dismissed system picker is no failure.
+  const showPane = async (kind, result) => {
+    api.listSources.mockImplementation((_id, k) =>
+      Promise.resolve(k === kind ? result : { sources: [] })
+    );
+    open({ id: 1, guestId: 1, origin: 'https://a.example' });
+    await Promise.resolve();
+    dialog()
+      .querySelectorAll('[role="tab"][data-kind]')
+      .find((button) => button.dataset.kind === kind)
+      .dispatch('click');
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    return els['screen-share-pane'];
+  };
+
+  test('a dismissed system picker says nothing was chosen, not that listing failed', async () => {
+    const pane = await showPane('screen', { kind: 'screen', sources: [], dismissed: true });
+    expect(pane.querySelector('.ui-callout--danger')).toBeNull();
+    expect(pane.querySelector('.ui-empty-state__title').textContent).toBe('No screen chosen');
+    expect(pane.querySelectorAll('.ui-empty-state__text').map((p) => p.textContent)).toEqual([
+      'Switch panes and back to choose again, or share a tab.',
+      'If no system dialog appeared, this desktop cannot share screens with Freedom.',
+    ]);
+  });
+
+  // A slow portal failure also arrives as dismissed; the pane says what to
+  // suspect when no dialog showed.
+  test('a dismissed window pane names windows in both lines', async () => {
+    const pane = await showPane('window', { kind: 'window', sources: [], dismissed: true });
+    expect(pane.querySelector('.ui-empty-state__title').textContent).toBe('No window chosen');
+    expect(pane.querySelectorAll('.ui-empty-state__text').map((p) => p.textContent)).toEqual([
+      'Switch panes and back to choose again, or share a tab.',
+      'If no system dialog appeared, this desktop cannot share windows with Freedom.',
+    ]);
+  });
+
+  test('a real listing failure still shows the error', async () => {
+    // The fake DOM has appendChild only; the callout appends its text.
+    const proto = Object.getPrototypeOf(createElement('div'));
+    const hadAppend = Object.prototype.hasOwnProperty.call(proto, 'append');
+    if (!hadAppend) {
+      proto.append = function append(...nodes) {
+        for (const node of nodes) {
+          this.appendChild(
+            typeof node === 'string' ? createElement('span', { textContent: node }) : node
+          );
+        }
+      };
+    }
+    try {
+      const pane = await showPane('window', { kind: 'window', sources: [], error: true });
+      expect(pane.querySelector('.ui-empty-state')).toBeNull();
+      expect(pane.querySelector('.ui-callout__title').textContent).toBe(
+        'Freedom could not list your windows'
+      );
+    } finally {
+      if (!hadAppend) delete proto.append;
+    }
+  });
+
   test('a picker main withdraws is dropped, held or shown, unanswered', () => {
     open({ id: 1, guestId: 1, origin: 'https://a.example' });
     open({ id: 2, guestId: 2, origin: 'https://b.example' });

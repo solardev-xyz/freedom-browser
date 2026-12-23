@@ -24,8 +24,18 @@ const KINDS = ['tab', 'window', 'screen'];
 
 const COPY = {
   tab: { list: 'Tabs', none: 'No tabs to share', loading: 'Looking for tabs…' },
-  window: { list: 'Windows', none: 'No windows to share', loading: 'Looking for windows…' },
-  screen: { list: 'Screens', none: 'No screens to share', loading: 'Looking for screens…' },
+  window: {
+    list: 'Windows',
+    none: 'No windows to share',
+    loading: 'Looking for windows…',
+    dismissed: 'No window chosen',
+  },
+  screen: {
+    list: 'Screens',
+    none: 'No screens to share',
+    loading: 'Looking for screens…',
+    dismissed: 'No screen chosen',
+  },
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -369,6 +379,24 @@ async function showKind(kind, { focusTab = false } = {}) {
   }
   if (result.blocked === 'screen-recording') {
     paneEl.appendChild(renderScreenRecordingBlocked());
+    return;
+  }
+  // The desktop's own picker (Wayland) was closed without a choice. Usually
+  // the user cancelled, but a slow portal failure looks the same to Freedom,
+  // so the text says what it means when no dialog appeared (#1585).
+  if (result.dismissed) {
+    const empty = renderEmpty(
+      COPY[kind].dismissed,
+      'Switch panes and back to choose again, or share a tab.'
+    );
+    empty.appendChild(
+      el(
+        'p',
+        'ui-empty-state__text',
+        `If no system dialog appeared, this desktop cannot share ${COPY[kind].list.toLowerCase()} with Freedom.`
+      )
+    );
+    paneEl.appendChild(empty);
     return;
   }
   if (result.error) {

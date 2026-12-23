@@ -766,6 +766,29 @@ describe('menu', () => {
     }
   });
 
+  // #1585: F5 reloads like Ctrl+R on Windows and Linux, and macOS keeps
+  // only Cmd+R.
+  test('F5 is a hidden Reload row on Windows and Linux only', () => {
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      const send = jest.fn();
+      const { capturedTemplate } = loadMenuModule(platform, {
+        targetWindow: { webContents: { send } },
+      });
+      const view = findTopLabel(capturedTemplate, 'View');
+      const rows = view.submenu.filter((entry) => entry.label === 'Reload This Page');
+      const hidden = rows.filter((row) => row.visible === false);
+      expect(rows.filter((row) => row.visible !== false)).toHaveLength(1);
+      if (platform === 'darwin') {
+        expect(hidden).toEqual([]);
+        expect(JSON.stringify(capturedTemplate)).not.toContain('"F5"');
+        continue;
+      }
+      expect(hidden.map((row) => row.accelerator)).toEqual(['F5']);
+      hidden[0].click();
+      expect(send).toHaveBeenCalledWith('page:reload');
+    }
+  });
+
   test('zoom accelerators follow a user remap', () => {
     const { capturedTemplate } = loadMenuModule('linux', {
       shortcutOverrides: { 'page.zoomIn': 'Ctrl+Shift+Up' },

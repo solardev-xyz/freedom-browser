@@ -30,6 +30,8 @@ const deferred = () => {
 
 // [processId, routingId] of the guest's main frame and of a sub-frame.
 const MAIN_FRAME = [7, 4];
+// A repository ID main accepts (validateAndNormalizeRid).
+const RID = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
 const SUB_FRAME = [8, 5];
 
 const loadProvider = async (options = {}) => {
@@ -570,10 +572,10 @@ describe('radicle-provider', () => {
     });
 
     test.each([
-      ['radicle_createIssue', { rid: 'rad:zExample', title: 'Bug', description: 'Steps' }],
-      ['radicle_commentIssue', { rid: 'rad:zExample', issueId: 'a1b2c3', body: 'Same here' }],
-      ['radicle_editIssueState', { rid: 'rad:zExample', issueId: 'a1b2c3', state: 'closed' }],
-      ['radicle_commentPatch', { rid: 'rad:zExample', patchId: 'd4e5f6', body: 'LGTM' }],
+      ['radicle_createIssue', { rid: RID, title: 'Bug', description: 'Steps' }],
+      ['radicle_commentIssue', { rid: RID, issueId: 'a1b2c3', body: 'Same here' }],
+      ['radicle_editIssueState', { rid: RID, issueId: 'a1b2c3', state: 'closed' }],
+      ['radicle_commentPatch', { rid: RID, patchId: 'd4e5f6', body: 'LGTM' }],
     ])(
       '%s from a tab in Agent custody needs a per-write prompt despite the grant',
       async (method, params) => {
@@ -765,7 +767,7 @@ describe('radicle-provider', () => {
       });
       consentMocks.showRadicleSeedApproval.mockReturnValue(approval.promise);
 
-      sendRequest({ id: 6, method: 'radicle_seed', params: { rid: 'rad:zExample' } });
+      sendRequest({ id: 6, method: 'radicle_seed', params: { rid: RID } });
       await flushMicrotasks();
       expect(consentMocks.showRadicleSeedApproval).toHaveBeenCalled();
 
@@ -895,17 +897,17 @@ describe('radicle-provider', () => {
         permission: { origin: 'https://app.example' },
       });
 
-      sendRequest({ id: 20, method: 'radicle_unseed', params: { rid: 'rad:zExample' } });
+      sendRequest({ id: 20, method: 'radicle_unseed', params: { rid: RID } });
       await flushMicrotasks();
 
       expect(consentMocks.showRadicleUnseedApproval).toHaveBeenCalledWith(
         'https://app.example',
-        'rad:zExample',
+        RID,
         webview
       );
       expect(execute).toHaveBeenCalledWith(
         'radicle_unseed',
-        { rid: 'rad:zExample' },
+        { rid: RID },
         'https://app.example',
         { webContentsId: 41, approval: 'user' }
       );
@@ -920,7 +922,7 @@ describe('radicle-provider', () => {
         message: 'User rejected the request',
       });
 
-      sendRequest({ id: 21, method: 'radicle_unseed', params: { rid: 'rad:zExample' } });
+      sendRequest({ id: 21, method: 'radicle_unseed', params: { rid: RID } });
       await flushMicrotasks();
 
       expect(execute).not.toHaveBeenCalled();
@@ -943,7 +945,7 @@ describe('radicle-provider', () => {
       });
       consentMocks.showRadicleUnseedApproval.mockReturnValue(approval.promise);
 
-      sendRequest({ id: 22, method: 'radicle_unseed', params: { rid: 'rad:zExample' } });
+      sendRequest({ id: 22, method: 'radicle_unseed', params: { rid: RID } });
       await flushMicrotasks();
       webview.dispatch('did-navigate', { url: 'https://evil.example' });
       approval.resolve();
@@ -959,8 +961,8 @@ describe('radicle-provider', () => {
         autoApprove: true,
       });
 
-      sendRequest({ id: 23, method: 'radicle_unseed', params: { rid: 'rad:zExample' } });
-      sendRequest({ id: 24, method: 'radicle_seed', params: { rid: 'rad:zExample' } });
+      sendRequest({ id: 23, method: 'radicle_unseed', params: { rid: RID } });
+      sendRequest({ id: 24, method: 'radicle_seed', params: { rid: RID } });
       await flushMicrotasks();
 
       expect(consentMocks.showRadicleUnseedApproval).not.toHaveBeenCalled();
@@ -968,7 +970,7 @@ describe('radicle-provider', () => {
       expect(execute).toHaveBeenCalledTimes(2);
       expect(execute).toHaveBeenCalledWith(
         'radicle_seed',
-        { rid: 'rad:zExample' },
+        { rid: RID },
         'https://app.example',
         { webContentsId: 41, approval: 'auto' }
       );
@@ -981,20 +983,68 @@ describe('radicle-provider', () => {
         agentOwnedTabId: 3,
       });
 
-      sendRequest({ id: 26, method: 'radicle_seed', params: { rid: 'rad:zExample' } });
+      sendRequest({ id: 26, method: 'radicle_seed', params: { rid: RID } });
       await flushMicrotasks();
 
       expect(consentMocks.showRadicleSeedApproval).toHaveBeenCalledWith(
         'https://app.example',
-        'rad:zExample',
+        RID,
         webview
       );
       expect(execute).toHaveBeenCalledWith(
         'radicle_seed',
-        { rid: 'rad:zExample' },
+        { rid: RID },
         'https://app.example',
         { webContentsId: 41, approval: 'user' }
       );
+    });
+
+    // #1585: `radicle.seed({ rid: '../../etc' })` asked the user first and
+    // was refused by main only afterwards.
+    test.each([
+      ['radicle_seed', '../../etc', false],
+      ['radicle_unseed', '../../etc', false],
+      ['radicle_seed', 'rad:z0bad', false],
+      ['radicle_seed', undefined, false],
+      ['radicle_seed', 42, false],
+      ['radicle_seed', '../../etc', true],
+    ])('%s refuses rid %p before any prompt (auto-approve %s)', async (method, rid, auto) => {
+      const { webview, sendRequest, consentMocks, permissions, execute } = await loadProvider({
+        permission: { origin: 'https://app.example' },
+        autoApprove: auto,
+      });
+
+      sendRequest({ id: 40, method, params: { rid } });
+      await flushMicrotasks();
+
+      expect(consentMocks.showRadicleSeedApproval).not.toHaveBeenCalled();
+      expect(consentMocks.showRadicleUnseedApproval).not.toHaveBeenCalled();
+      expect(permissions.getAutoApprove).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect(responsesSentTo(webview)).toEqual([
+        [
+          'radicle:provider-response',
+          {
+            id: 40,
+            result: null,
+            error: {
+              code: -32602,
+              message: 'Invalid Radicle repository ID',
+              data: { reason: 'invalid_rid' },
+            },
+          },
+        ],
+      ]);
+    });
+
+    test('an unconnected site still gets 4100, not the rid refusal', async () => {
+      const { webview, sendRequest, consentMocks } = await loadProvider({ permission: null });
+
+      sendRequest({ id: 41, method: 'radicle_seed', params: { rid: '../../etc' } });
+      await flushMicrotasks();
+
+      expect(consentMocks.showRadicleSeedApproval).not.toHaveBeenCalled();
+      expect(responsesSentTo(webview)[0][1].error.code).toBe(4100);
     });
 
     test('sync stays promptless — main gates it on an existing seeding policy', async () => {
@@ -1002,14 +1052,14 @@ describe('radicle-provider', () => {
         permission: { origin: 'https://app.example' },
       });
 
-      sendRequest({ id: 25, method: 'radicle_sync', params: { rid: 'rad:zExample' } });
+      sendRequest({ id: 25, method: 'radicle_sync', params: { rid: RID } });
       await flushMicrotasks();
 
       expect(consentMocks.showRadicleUnseedApproval).not.toHaveBeenCalled();
       expect(consentMocks.showRadicleSeedApproval).not.toHaveBeenCalled();
       expect(execute).toHaveBeenCalledWith(
         'radicle_sync',
-        { rid: 'rad:zExample' },
+        { rid: RID },
         'https://app.example'
       );
     });
@@ -1024,7 +1074,7 @@ describe('radicle-provider', () => {
         autoApprove: true,
       });
 
-      sendRequest({ id: 30, method: 'radicle_seed', params: { rid: 'rad:zExample' } }, SUB_FRAME);
+      sendRequest({ id: 30, method: 'radicle_seed', params: { rid: RID } }, SUB_FRAME);
       await flushMicrotasks();
 
       expect(permissions.getPermission).not.toHaveBeenCalled();
@@ -1075,5 +1125,38 @@ describe('radicle-provider', () => {
         ['radicle:provider-response', { id: 35, result: 'ok', error: null }],
       ]);
     });
+  });
+});
+
+// The renderer's pre-prompt check must accept exactly what main accepts, or
+// a valid repository would be refused before main ever saw it.
+describe('isValidRid', () => {
+  test.each([
+    [RID, true],
+    ['z3gqcJUoA1n9HaHKufZs5FCSGazv5', true],
+    ['rad://z3gqcJUoA1n9HaHKufZs5FCSGazv5', true],
+    ['rad:z0bad', false],
+    ['rad:z3gqcJUoA1n9HaHKufZs5FCSGazv0', false],
+    ['../../etc', false],
+    ['', false],
+    [null, false],
+    [{ rid: RID }, false],
+  ])('%p -> %p', async (rid, valid) => {
+    const { isValidRid } = await import('./radicle-provider.js');
+    expect(isValidRid(rid)).toBe(valid);
+  });
+
+  test('uses the same pattern as main', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const pattern = (file) =>
+      fs
+        .readFileSync(path.join(__dirname, file), 'utf8')
+        .match(/\/\^z\[1-9A-HJ-NP-Za-km-z\]\{\d+,\d+\}\$\//g);
+    const renderer = pattern('radicle-provider.js');
+    const main = pattern('../../main/radicle-manager.js');
+    expect(renderer).toHaveLength(1);
+    expect(main).toHaveLength(1);
+    expect(renderer[0]).toBe(main[0]);
   });
 });

@@ -353,13 +353,20 @@ describe('dapp-sign approval lifecycle', () => {
     ['empty hex', '0x'],
     ['odd-length hex', '0xabc'],
     ['non-hex characters', '0xdeadZZbeef'],
+    // Not text at all (#1585): this used to throw `message.startsWith is
+    // not a function`, which the page saw as an internal error.
+    ['a number', 42],
+    ['an object', { text: 'hi' }],
+    ['bytes', new Uint8Array([1, 2, 3])],
   ])('refuses %s without showing an approval', async (_label, message) => {
     const { mod, elements, executeSign } = await loadDappSign();
     await expect(
       mod.showDappSignApproval({}, 'https://app.example', 'personal_sign', [message, '0xledger'])
     ).rejects.toMatchObject({
       code: -32602,
-      message: expect.stringMatching(/Empty messages cannot be signed|Invalid hex message/),
+      message: expect.stringMatching(
+        /Empty messages cannot be signed|Invalid hex message|Message must be text/
+      ),
     });
     expect(elements['sidebar-dapp-sign'].classList.contains('hidden')).toBe(true);
     expect(elements['dapp-sign-message'].textContent).toBeFalsy();

@@ -249,6 +249,13 @@ async function stubWalletIpc({ app }) {
       chainId: 8453,
     }));
     replace('dapp:add-transaction-auto-approve', () => ({ success: true }));
+    // Send reads the balances afresh when it opens (#1585): answer with the
+    // ones sendForm seeds.
+    replace('wallet:get-balances', () => ({
+      success: true,
+      balances: { 'base-native': { formatted: '1.0', symbol: 'ETH' } },
+    }));
+    replace('wallet:clear-balance-cache', () => ({ success: true }));
     globalThis.__resolveLedgerSend = null;
     const pending = () => new Promise((r) => (globalThis.__resolveLedgerSend = r));
     replace('wallet:send-transaction', pending);
