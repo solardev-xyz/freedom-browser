@@ -328,6 +328,16 @@ describe('views', () => {
 });
 
 describe('the pay step offers a payment only while the wallet is short now', () => {
+  // Round 33: the deposit a price includes is said as included, never as
+  // something that happens once.
+  test("a price's chequebook deposit is said as what it includes", async () => {
+    const state = payState();
+    state.operation = { ...state.operation, quote: { ...state.operation.quote, depositXbzz: '0.001' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-pay-deposit-text'].textContent).toBe("Includes 0.001 xBZZ for your node's chequebook deposit, which pays other nodes for your uploads' bandwidth. It stays yours until it is spent.");
+  });
+
   test.each([
     ['quoting', { phase: 'quoting' }],
     ['a quote whose wallet holds enough', { quote: { ...payState().operation.quote, sufficientFunds: true, xdaiToSendWei: '0' } }],

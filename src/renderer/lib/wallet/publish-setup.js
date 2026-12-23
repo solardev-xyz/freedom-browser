@@ -952,7 +952,8 @@ function renderPay(state, op) {
 
   show(payDeposit, Boolean(quote?.depositXbzz) && op.request.kind !== 'deposit');
   if (payDepositText && quote?.depositXbzz) {
-    payDepositText.textContent = `Includes a one-time ${quote.depositXbzz} xBZZ chequebook deposit, which pays other nodes for your uploads' bandwidth. It stays yours until it is spent.`;
+    // What this price includes, never that it happens once (round 33).
+    payDepositText.textContent = `Includes ${quote.depositXbzz} xBZZ for your node's chequebook deposit, which pays other nodes for your uploads' bandwidth. It stays yours until it is spent.`;
   }
 
   if (payWalletBtn) payWalletBtn.disabled = !quote;

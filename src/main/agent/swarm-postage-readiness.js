@@ -140,11 +140,13 @@ class SwarmPostageReadiness {
       this.postage.stamp(batchId), this.postage.globalBatch(batchId), this.postage.chainState(),
     ]);
     if (!Number.isSafeInteger(chain.block) || chain.block < 1) throw new Error('Chain height is unavailable');
-    // Ant answers -1 when its price read failed, whatever the batch's
-    // remaining balance (Codex round 32): with a balance left, that is no
-    // confirmed countdown, never an expiry. A TTL of 0, or -1 with nothing
-    // left, is expired.
-    const unconfirmed = chainBatch.batchTTL < 0 && /^[1-9]\d*$/.test(String(chainBatch.value ?? ''));
+    // Ant answers -1 when its price read failed (Codex round 32): no
+    // confirmed countdown, not an expiry, while the node's own read still
+    // calls the batch usable (it marks a known drained one unusable). The
+    // chain read's `value` can't tell: Ant reports the remaining balance
+    // plus the total outpayment there (round 33). A TTL of 0, or -1 on a
+    // batch the node doesn't call usable, is expired.
+    const unconfirmed = chainBatch.batchTTL < 0 && local.usable === true;
     if (!Number.isFinite(chainBatch.batchTTL) || (chainBatch.batchTTL <= 0 && !unconfirmed)) {
       throw Object.assign(new Error('The postage batch has expired. Inspect postage before publishing.'), { code: 'POSTAGE_UNAVAILABLE', permanent: true });
     }

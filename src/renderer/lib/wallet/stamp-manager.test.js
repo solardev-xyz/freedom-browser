@@ -1206,7 +1206,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     expect(rowValue(card, 'Stored')).toBeUndefined();
   });
 
-  test('Pay to Keep Longer says it comes on top of what the site pays', async () => {
+  test('Pay to Keep Longer names who pays this time, never who paid before', async () => {
     const { elements } = await load({ state: withWallet(ready()), stamps: [SITE_BATCH] });
     global.window.publishSetup.getExtendOptions = jest.fn().mockResolvedValue({
       durations: [{ days: 30, quote: { price: { display: '0.5' } } }],
@@ -1215,7 +1215,8 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     buttons(card, '.stamp-batch-self-extend')[0].listeners.click[0]();
     await flush();
     expect(card.querySelectorAll('.stamp-extend-cost')[0].textContent).toBe(
-      'You pay in xDAI from your node wallet. This adds time on top of what storage.example pays for.'
+      // Round 33: no claim that the site pays.
+      'You pay in xDAI from your node wallet to extend the batch storage.example added.'
     );
   });
 
@@ -1235,7 +1236,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
       "the node's batch",
       null,
       // Before this device's uploads are read: what only it pays for (round 32).
-      'Expires in 3 days. After that, what only this batch pays for stops being kept on Swarm. You can keep it longer.',
+      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then. You can keep it longer.",
     ],
     [
       "a site's batch",
@@ -1304,9 +1305,19 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     expect(warnings(own)).toEqual([
       'Nearly full: once it is, Freedom stores nothing more with it. Your other storage still has room.',
     ]);
+    // Nor does the site's batch point at its site over the room beside it
+    // (round 33).
     expect(warnings(site)).toEqual([
-      'Nearly full: once it is, Freedom stores nothing more with it. storage.example may offer more space.',
+      'Nearly full: once it is, Freedom stores nothing more with it. Your other storage still has room.',
     ]);
+    // A full site batch beside room main lists: the same.
+    const fullSite = await load({ state: sized(), stamps: [{ ...SITE_BATCH, fullness: 1, full: true, publishable: false, takesNewStamps: false }, { ...BATCH, fundedBy: null }] });
+    await fullSite.emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    expect(warnings(cards(fullSite.elements)[0])).toEqual(['Full: Freedom stores nothing more with this batch. Your other storage still has room.']);
+    // A site batch alone points at its site.
+    const siteAlone = await load({ state: sized(), stamps: [{ ...SITE_BATCH, fullness: 0.75 }] });
+    await siteAlone.emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    expect(warnings(cards(siteAlone.elements)[0])).toEqual(['Nearly full: once it is, Freedom stores nothing more with it. storage.example may offer more space.']);
     // Alone, it offers Make Bigger and a purchase.
     const alone = await load({ state: sized(), stamps: [{ ...BATCH, fundedBy: null, fullness: 0.8 }] });
     await alone.emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
@@ -1409,7 +1420,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
       'Keep Longer',
     ]);
     expect(warnings(card)).toEqual([
-      'Expires in 3 days. After that, what only this batch pays for stops being kept on Swarm. You can keep it longer.',
+      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then. You can keep it longer.",
       'Nearly full: once it is, Freedom stores nothing more with it. Buy more storage to store more.',
     ]);
 
@@ -1419,7 +1430,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     [card] = cards(loaded.elements);
     expect(buttons(card, '.stamp-batch-action-btn')).toHaveLength(0);
     expect(warnings(card)).toEqual([
-      'Expires in 3 days. After that, what only this batch pays for stops being kept on Swarm.',
+      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then.",
       'Nearly full: once it is, Freedom stores nothing more with it.',
     ]);
   });
@@ -2099,22 +2110,23 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(button(card, 'Move').disabled).toBe(false);
   });
 
-  // Round 32, blocker 3: the expiring card's advice follows which uploads
-  // only it keeps. With its only upload on this device moved to a longer
-  // batch, only its own coverage ends and keeping it longer is optional;
-  // before the move, keeping it longer keeps that upload.
-  test('round 32: an expiring batch whose only upload moved says only its own coverage ends', async () => {
-    const warn = () => cards(screen.elements)[0].querySelectorAll('.ui-callout__body').map((body) => body.textContent).filter((text) => text.startsWith('Expires'));
-    // Before: the upload is stamped by the expiring batch alone.
-    await open({ state: state(), stamps: [EXPIRING, LONGER], node: node([upload('1', [EXPIRING])]) });
-    expect(warn()).toEqual(['Expires in 3 days. Keep it longer, or the upload on this device that only it keeps stops being kept on Swarm.']);
-    screen.mod.closeStampManager();
-    // After a move that succeeded: every chunk stamped and delivered by the
-    // longer batch too.
-    await open({ state: state(), stamps: [EXPIRING, LONGER], node: node([upload('1', [EXPIRING, LONGER], { undelivered: [] })]) });
-    expect(warn()).toEqual(["Expires in 3 days. No upload on this device relies on it alone, so only this batch's own coverage ends. Keeping it longer is optional."]);
-    // Keep Longer stays offered.
-    expect(button(cards(screen.elements)[0], 'Keep Longer')).toBeDefined();
+  // Round 33, blocker 1: the expiring card states what is observed (when
+  // its coverage ends, and that uploads no other storage pays for stop being
+  // kept then), never which uploads rely on it alone, either way: not after
+  // a move to a batch whose countdown isn't confirmed, not after a move that
+  // left undelivered stamps, not when a pin's stamp walk failed. Keep
+  // Longer stays a choice; the move offer stays as conservative as before.
+  test.each([
+    ['a move that succeeded to a batch with no confirmed countdown', () => [{ ...LONGER, ttlSeconds: 0, ttlKnown: false }], () => [upload('1', [EXPIRING, LONGER], { undelivered: [] })]],
+    ['a move that failed, leaving undelivered stamps', () => [LONGER], () => [upload('1', [EXPIRING, LONGER], { undelivered: [LONGER.batchId] })]],
+    ["a pin whose stamp walk failed", () => [LONGER], () => [upload('1', [], { chunks: null, unstamped: null, publishedWith: EXPIRING.batchId })]],
+  ])('round 33: the expiring card says only when its coverage ends: %s', async (_label, others, uploads) => {
+    await open({ state: state(), stamps: [EXPIRING, ...others()], node: node(uploads()) });
+    const card = cards(screen.elements)[0];
+    const advice = card.querySelectorAll('.ui-callout__body').map((body) => body.textContent).filter((text) => text.includes('coverage ends'));
+    expect(advice).toEqual(["This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then. You can keep it longer."]);
+    expect(card.textContent ?? '').not.toMatch(/only it keeps|relies on it alone/);
+    expect(button(card, 'Keep Longer')).toBeDefined();
   });
 
   test('no offer without a batch that outlives it', async () => {

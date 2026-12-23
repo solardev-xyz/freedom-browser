@@ -32,19 +32,22 @@ test('uses a genuine creation block and refuses expired or insufficient postage'
   await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ code: 'POSTAGE_CAPACITY_INSUFFICIENT' });
 });
 
-// Round 32: the chain batch read after a failed price read: TTL -1 with a
-// balance left is no confirmed countdown, never an expiry; -1 with nothing
-// left, and 0, stay expired.
-test('a chain batch with TTL -1 and a balance left is not expired; with none, or at 0, it is', async () => {
-  const { readiness, global } = fixture();
+// Rounds 32 and 33: the chain batch read after a failed price read: TTL -1
+// on a batch the node's own read calls usable is no confirmed countdown,
+// never an expiry, whatever the chain's `value` (the remaining balance plus
+// the total outpayment); -1 on one it doesn't call usable, and 0, stay
+// expired.
+test('a chain batch with TTL -1 is expired only when the node no longer calls it usable; 0 is expired', async () => {
+  const { readiness, global, local } = fixture();
   global.start = 80;
   global.batchTTL = -1;
+  // A positive value with nothing left: the outpayment alone.
   global.value = '24000000000';
   expect(await readiness.inspect(ID, 10)).toMatchObject({ ready: true });
-  global.value = '0';
+  local.usable = false;
   await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
+  local.usable = true;
   global.batchTTL = 0;
-  global.value = '24000000000';
   await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
 });
 

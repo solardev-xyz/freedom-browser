@@ -114,6 +114,23 @@ function hasUnconfirmedTtl(batch) {
 }
 
 /**
+ * Whether the node's raw `/stamps` entry is expired or gone from the chain:
+ * not usable, not on its way, and gone (`exists: false`) or drained (a TTL
+ * of 0 or below with a confirmed countdown). Ant v0.5.81 can't top up such
+ * a batch, so nothing is paid to extend it (Codex round 33); a present
+ * batch with no confirmed countdown (hasUnconfirmedTtl) is not this.
+ */
+function isExpiredStamp(raw) {
+  // A batch the node says is on its way isn't expired, whatever else it says.
+  if (!raw || raw.usable === true || raw.propagating === true) return false;
+  if (raw.exists === false) return true;
+  // Present with no confirmed countdown (a failed price read): not expired.
+  if (hasUnconfirmedTtl(raw)) return false;
+  const ttl = Number(raw.batchTTL);
+  return raw.batchTTL !== null && raw.batchTTL !== undefined && Number.isFinite(ttl) && ttl <= 0;
+}
+
+/**
  * The key a batch ID is compared by: lower-case hex without a `0x` prefix.
  * The node's raw JSON may carry either form, so every comparison of batch
  * IDs from different answers goes through this (restamp-service.js).
@@ -131,6 +148,7 @@ module.exports = {
   isPendingStamp,
   isPropagatingStamp,
   hasUnconfirmedTtl,
+  isExpiredStamp,
   isFullStamp,
   batchIsFull,
   canPublishWith,

@@ -645,8 +645,6 @@ function cardSignature(batch) {
     batch.ttlKnown === false,
     // A full batch's advice follows whether other storage has room (round 31).
     isFull(batch) ? setupState?.readiness?.roomListed === true : null,
-    // An expiring batch's advice follows which uploads only it keeps (round 32).
-    ttl > 0 && ttl < TTL_WARN_SECONDS ? (pinnedUploads ? keptOnlyBy(batch).length : null) : null,
     formatDuration(ttl),
     ttl > 0 && ttl < TTL_CRITICAL_SECONDS
       ? 'critical'
@@ -778,9 +776,10 @@ function createCard(batch) {
   card.appendChild(idRow);
 
   if (site) {
-    // The site sells and renews this storage, so its card leads there. A
-    // user who wants to add time themselves still can, from their node
-    // wallet; growing it would change the batch the site manages.
+    // The site that added this storage, as the core records it: its card
+    // links there, with no claim that the site pays or renews it (round 33).
+    // A user who wants to add time themselves still can, from their node
+    // wallet; growing it would change the batch the site added.
     const actions = document.createElement('div');
     actions.className = 'stamp-batch-actions';
     const manageBtn = document.createElement('button');
@@ -832,12 +831,12 @@ function createCard(batch) {
   return card;
 }
 
-// The origin a site-funded batch came from, as the card names it: the host
+// The origin that added a batch, as the card names it: the host
 // of a web origin, any other origin (an ENS name, bzz://myapp.eth) as it is,
 // and a content-hash origin (bzz://<64 hex>, ipfs://bafy…) by the ends of its
 // hash, the way the card shows its batch ID: whole, it would run past the
-// card in the Paid by row, the Manage button and the warnings. The button's
-// tooltip keeps the full origin. Null for a batch the node bought itself.
+// card in the Added by row, the Open button and the warnings. The button's
+// tooltip keeps the full origin. Null when no site is recorded.
 const HASH_HOST_MIN = 24;
 function siteLabel(origin) {
   if (!origin) return null;
@@ -894,7 +893,7 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
   const ttl = batch.ttlSeconds;
   if (ttl > 0 && ttl < TTL_WARN_SECONDS) {
     const left = formatDuration(ttl);
-    warnings.push(site ? `Expires in ${left}. ${site} added it: check there whether it renews it.` : expiryAdvice(batch, left, canKeepLonger));
+    warnings.push(site ? `Expires in ${left}. ${site} added it: check there whether it renews it.` : expiryAdvice(left, canKeepLonger));
   }
   if (batch.fullness >= NEARLY_FULL || isFull(batch)) {
     // A mutable batch keeps taking uploads, each over an earlier stamp in a
@@ -910,19 +909,19 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
       : batch.isMutable === true
         ? 'Nearly full: once it is, Freedom publishes nothing more with it.'
         : 'Nearly full: once it is, Freedom stores nothing more with it.';
+    // Other storage that can take uploads comes first, a site's batch's
+    // included (rounds 31 to 33): a full one by main's word on room, a
+    // nearly full one by the batches listed beside it.
+    const roomElsewhere = isFull(batch)
+      ? setupState?.readiness?.roomListed === true
+      : shownBatches.some((b) => b !== batch && b.batchId !== batch.batchId && takesNewStamps(b));
     let next = '';
-    if (site) next = ` ${site} may offer more space.`;
-    else if (isFull(batch) && setupState?.readiness?.roomListed === true) {
-      // Another batch the node lists has room: no purchase to suggest.
-      next = ' Your other storage still has room.';
-    } else if (isFull(batch) && (canMakeBigger || canBuy)) {
+    if (roomElsewhere) next = ' Your other storage still has room.';
+    else if (site) next = ` ${site} may offer more space.`;
+    else if (isFull(batch) && (canMakeBigger || canBuy)) {
       // No batch listed has room (or main hasn't said): a site's storage can
       // still appear, said before any purchase (main's caveat, round 31).
       next = ` ${SITE_STORAGE_CAVEAT} If none does, ${canMakeBigger ? 'make it bigger, or buy more storage' : 'buy more storage to store more'}.`;
-    } else if (shownBatches.some((b) => b !== batch && b.batchId !== batch.batchId && takesNewStamps(b))) {
-      // Nearly full beside another batch that can take uploads: no purchase
-      // to suggest (Codex round 32).
-      next = ' Your other storage still has room.';
     } else if (canMakeBigger) next = ' Make it bigger, or buy more storage.';
     else if (canBuy) next = ' Buy more storage to store more.';
     warnings.push(full + next);
@@ -930,22 +929,14 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
   return warnings;
 }
 
-// What an expiring batch's end means for this device's uploads (Codex
-// round 32): only those it alone keeps stop being kept (keptOnlyBy); with
-// none, only its own coverage ends, and keeping it longer is optional.
-// Before the uploads are read, said of what only it pays for.
-function expiryAdvice(batch, left, canKeepLonger) {
-  if (!pinnedUploads) {
-    return `Expires in ${left}. After that, what only this batch pays for stops being kept on Swarm.${canKeepLonger ? ' You can keep it longer.' : ''}`;
-  }
-  const alone = keptOnlyBy(batch).length;
-  if (alone === 0) {
-    return `Expires in ${left}. No upload on this device relies on it alone, so only this batch's own coverage ends.${canKeepLonger ? ' Keeping it longer is optional.' : ''}`;
-  }
-  const them = alone === 1 ? 'the upload on this device that only it keeps stops' : `the ${alone} uploads on this device that only it keeps stop`;
-  return canKeepLonger
-    ? `Expires in ${left}. Keep it longer, or ${them} being kept on Swarm.`
-    : `Expires in ${left}. After that, ${them} being kept on Swarm.`;
+// What an expiring batch's end means, as observed (Codex round 33): when
+// its own coverage ends, and that uploads no other storage pays for stop
+// being kept then. Never which uploads rely on it alone, either way: the
+// node's counts can't prove that (a countdown not confirmed, a move not
+// delivered, a stamp walk that failed). Keeping it longer is offered, as a
+// choice.
+function expiryAdvice(left, canKeepLonger) {
+  return `This batch's coverage ends in ${left}. Uploads no other storage pays for stop being kept on Swarm then.${canKeepLonger ? ' You can keep it longer.' : ''}`;
 }
 
 function warningCallout(text, kind = 'warning') {
@@ -1131,10 +1122,7 @@ async function loadUploads() {
   renderUploadsError(
     result && !result.success ? result.error || 'Open this screen again to retry.' : null
   );
-  // The cards drawn again where the uploads change them (an expiring card's
-  // advice, round 32); renderBatchList renders the offers either way.
-  if (renderedSignature !== null && batchCount !== null) renderBatchList(shownBatches, { stale: !listFresh });
-  else renderUploads();
+  renderUploads();
 }
 
 function renderUploadsError(message) {
@@ -1863,7 +1851,8 @@ async function loadExtensionOptions(form, presetRow, statusEl, batch, type) {
   statusEl.textContent =
     error ||
     (site
-      ? `You pay in xDAI from your node wallet. This adds time on top of what ${site} pays for.`
+      // Who pays this time, and nothing of who paid before (round 33).
+      ? `You pay in xDAI from your node wallet to extend the batch ${site} added.`
       : 'You pay in xDAI, the same way as for a new plan.');
 }
 

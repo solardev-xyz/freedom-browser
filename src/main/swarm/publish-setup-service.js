@@ -58,6 +58,7 @@ const {
   isPendingStamp,
   isPropagatingStamp,
   isFullStamp,
+  isExpiredStamp,
   canPublishWith,
 } = require('./swarm-service');
 
@@ -280,6 +281,9 @@ const REASON_TEXT = Object.freeze({
   'not-own-batch': "This storage isn't one of your Swarm node's batches, so Freedom won't pay for it.",
   'batch-depth-unknown': "Your Swarm node lists this storage without its size, so Freedom can't check the extension.",
   'size-not-larger': 'Choose a larger size than this storage has now.',
+  // Present, not usable, not on its way, drained: Ant v0.5.81 can't top it
+  // up (Codex round 33).
+  'batch-expired': 'Your Swarm node reports this storage expired, so it can no longer be extended.',
   'no-chequebook': 'Your node reports no chequebook yet. Buying storage normally sets one up.',
   'deposit-self-managed': 'This node manages its chequebook deposit through its own configuration.',
   'managed-outside': MANAGED_OUTSIDE_MESSAGE,
@@ -3403,7 +3407,8 @@ function createPublishSetupService({
     const chequebook = account?.chequebook?.address ?? null;
     const list = deposits
       .open({ wallet: quote.walletAddress.toLowerCase(), chequebook })
-      .filter((entry) => !acknowledged.has(deposits.idOf(entry)))
+      // A note the user dismissed isn't brought back (round 33).
+      .filter((entry) => !acknowledged.has(deposits.idOf(entry)) && entry.dismissed !== true)
       .map((entry) => approvalEntry('deposit', entry))
       .sort((a, b) => a.at - b.at);
     return list.length ? list : null;
@@ -3655,7 +3660,10 @@ function createPublishSetupService({
     // list just read, else the readiness probe; no read, or a failed one, is
     // unknown, said as such with the caveat kept.
     const probeRoom = probe?.stamps?.known === true ? probe.stamps.usable > 0 || probe.stamps.propagating > 0 : null;
-    const roomNow = current.kind === 'extend' && typeof current.listRoom === 'boolean' ? current.listRoom : probeRoom;
+    // The resize's own list is read for each price; when it and the probe
+    // disagree, no categorical sentence (Codex round 33).
+    const listRoom = current.kind === 'extend' && typeof current.listRoom === 'boolean' ? current.listRoom : null;
+    const roomNow = listRoom === null ? probeRoom : probeRoom === null || probeRoom === listRoom ? listRoom : null;
     let answer = null;
     try {
       answer = await askSpend({
@@ -3813,6 +3821,11 @@ function createPublishSetupService({
       }
       if (!batch || batch.depth !== current.batchDepth) {
         failOperation(current, 'batch-changed');
+        return;
+      }
+      // Expired since it was priced: never paid for (Codex round 33).
+      if (isExpiredStamp(batch)) {
+        failOperation(current, 'batch-expired');
         return;
       }
     }
@@ -4207,8 +4220,9 @@ function createPublishSetupService({
    * operation ended or waits for the next try.
    */
   async function knowExtendedBatch(current, gen = current.readGen, owns = () => true) {
-    // Read again on another node run: another node's list says nothing of this one.
-    if (current.kind !== 'extend' || (current.batchDepth != null && sameNode(current.batchNode))) return true;
+    // Read for every price (Codex round 33): the batch may have expired, or
+    // the inventory gained room, since the last one.
+    if (current.kind !== 'extend') return true;
     // The run it asks, not the one it answers in.
     const run = nodeRun;
     const askedOf = nodeNow();
@@ -4228,6 +4242,8 @@ function createPublishSetupService({
       return false;
     }
     if (!res.ok || !Array.isArray(res.data?.stamps)) {
+      // No figure stands on a read that didn't answer (Codex round 33).
+      withdrawFigure(current);
       current.notice = { kind: 'node', res: answerFacts(res), label: 'Reading your storage' };
       emit();
       scheduleQuote(current);
@@ -4236,6 +4252,10 @@ function createPublishSetupService({
     const batch = res.data.stamps.find((s) => normalizeBatchId(s?.batchID) === current.params.batchId);
     if (!batch) {
       failOperation(current, 'not-own-batch');
+      return false;
+    }
+    if (isExpiredStamp(batch)) {
+      failOperation(current, 'batch-expired');
       return false;
     }
     if (!Number.isInteger(batch.depth)) {
@@ -4253,6 +4273,12 @@ function createPublishSetupService({
     // only what was read (Codex round 32).
     current.listRoom = res.data.stamps.some((s) => hasRoom(s) || (isPropagatingStamp(s) && !isFullStamp(s)));
     return true;
+  }
+
+  // The figure up for a price goes, and a pay step with it: back to quoting.
+  function withdrawFigure(current) {
+    current.quote = null;
+    if (current.phase === 'awaiting-funds') current.phase = 'quoting';
   }
 
   async function requote(current) {
@@ -4307,6 +4333,10 @@ function createPublishSetupService({
         failOperation(current, { reason: 'node', res: answerFacts(res), label: actionLabel(current.kind), read: true });
         return;
       }
+      // A price that didn't come withdraws the one before (Codex round 33):
+      // the wallet may hold enough by now, so nothing asks for an amount, a
+      // QR or a Send until a readable price says what is missing.
+      withdrawFigure(current);
       current.notice = { kind: 'node', res: answerFacts(res), label: 'Getting a price' };
       emit();
       scheduleQuote(current);

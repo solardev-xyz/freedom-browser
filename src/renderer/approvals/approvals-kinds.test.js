@@ -1143,7 +1143,7 @@ describe('the wallet\'s own kinds', () => {
     expect(checkMessage(message('wallet.swarm_storage', besideOpen)).valid).toBe(true);
     const besideText = render('wallet.swarm_storage', besideOpen).body.textContent;
     expect(besideText).toContain('A top-up of 0.1 xBZZ started at 14:05 and sent');
-    expect(besideText).toContain("This purchase adds to your node's chequebook deposit: if these still land, it is paid on top of them.");
+    expect(besideText).toContain("This purchase adds to your node's chequebook deposit: if these still land, it may be paid on top of them.");
     // A top-up's card says what Freedom's lists cover (round 32).
     const topUpText = render('wallet.swarm_storage', { ...WALLET['wallet.swarm_storage'], action: 'deposit', size: null, days: null, price: null, immutable: null, deposit: '5000000000000000' }).body.textContent;
     expect(topUpText).toContain("Freedom lists the top-ups and swaps it starts. Your node's automatic refills and a storage purchase's own deposit aren't among them.");

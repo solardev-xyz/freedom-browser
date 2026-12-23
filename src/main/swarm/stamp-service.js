@@ -23,7 +23,7 @@
  */
 
 const { ipcMain } = require('electron');
-const { isPendingStamp, isPropagatingStamp, batchIsFull, canPublishWith, takesNewStamps, hasUnconfirmedTtl } = require('./swarm-service');
+const { isPendingStamp, isPropagatingStamp, batchIsFull, canPublishWith, takesNewStamps, hasUnconfirmedTtl, isExpiredStamp } = require('./swarm-service');
 const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
 
@@ -37,17 +37,6 @@ function relayHost(relay) {
   } catch {
     return null;
   }
-}
-
-/** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
-function isExpiredStamp(raw) {
-  // A batch the node says is on its way isn't expired, whatever else it says.
-  if (!raw || raw.usable === true || raw.propagating === true) return false;
-  if (raw.exists === false) return true;
-  // Present with no confirmed countdown (a failed price read): not expired.
-  if (hasUnconfirmedTtl(raw)) return false;
-  const ttl = Number(raw.batchTTL);
-  return raw.batchTTL !== null && raw.batchTTL !== undefined && Number.isFinite(ttl) && ttl <= 0;
 }
 
 /**

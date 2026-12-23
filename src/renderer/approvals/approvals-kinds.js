@@ -1570,7 +1570,7 @@
       }
       appendOpenPayments(view.open, ui, body, 'You said you checked these: if they still land, this is paid on top of them.');
       if (view.action === 'buy') {
-        appendOpenPayments(view.besideOpen, ui, body, "This purchase adds to your node's chequebook deposit: if these still land, it is paid on top of them.");
+        appendOpenPayments(view.besideOpen, ui, body, "This purchase adds to your node's chequebook deposit: if these still land, it may be paid on top of them.");
       }
       if (view.action === 'deposit') {
         // What Freedom's lists cover (Codex round 32).
