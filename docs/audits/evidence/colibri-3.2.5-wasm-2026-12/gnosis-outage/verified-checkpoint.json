@@ -2,12 +2,12 @@
   "schemaVersion": 2,
   "chainId": 100,
   "network": "gnosis",
-  "root": "0x6a78adbdf6c6c020f84d1afa5a8752fa4f480fcc06919dced9e0059937d4c041",
-  "slot": 31806848,
-  "verifiedAt": 1798027781204,
+  "root": "0x74953952bb921615ad7b2b9e071b3ce835f13dd4abbe23d4e1f5c6a60fa236fb",
+  "slot": 31807743,
+  "verifiedAt": 1798032303296,
   "sources": [
     "https://checkpoint-sync-gnosis.dappnode.net",
     "https://gnosis-beacon-api.publicnode.com"
   ],
-  "finalizedEpoch": 1987928
+  "finalizedEpoch": 1987984
 }

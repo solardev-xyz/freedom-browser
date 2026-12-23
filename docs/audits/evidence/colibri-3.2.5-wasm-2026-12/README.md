@@ -22,23 +22,31 @@ WASM (`c4w.wasm` sha256 `c9c04133…`), advertising client version 197125:
 | --- | --- | --- | --- |
 | `captures/mainnet` | 15933568 | `0xc05ca99b…7bdb808f` | sigp, ethstaker, chainsafe |
 | `captures/gnosis` | 31806848 | `0x6a78adbd…7d4c041` | Gnosis Checkpointz, DAppNode, PublicNode |
-| `gnosis-outage` | 31806848 | `0x6a78adbd…7d4c041` | DAppNode, PublicNode (Gnosis Checkpointz offline) |
+| `gnosis-outage` | 31807743 | `0x74953952…0fa236fb` | DAppNode, PublicNode (Gnosis Checkpointz offline) |
 
 Each holds the prover's `proof.ssz`, every quorum answer by URL
 (`responses.json`), the checkpoint the worker verified
 (`verified-checkpoint.json`), and `capture.json` (when, which source was off,
 the package and WASM, the proof request and its SHA-256, the diagnostics).
 `gnosis-outage` injects Gnosis Checkpointz's transport failure (source 0), so
-PublicNode's vote rests on its block root's `finalized` flag, as
-`gnosis-recovery-2026-09` captured it for 3.0.x.
+the quorum is DAppNode and PublicNode. PublicNode's head had already finalized
+the next epoch (1987985, another root) when it answered, so its vote rests on
+the requested block root's own `finalized` flag: the worker's historical
+branch, as `gnosis-recovery-2026-09` captured it for 3.0.x. (DAppNode's head
+was still at the requested checkpoint, so its slots history isn't asked for;
+unit tests cover that path.) It took ten tries 20 seconds apart to catch a head
+one epoch ahead; most captures see the same epoch at every source.
 
 `checkpoint-verifier-worker.test.js` replays them offline with the real WASM
-and the capture clock: each verifies, and corrupted, wrong-chain, stale,
-legacy v2 and malformed proofs are refused. They replace
-`colibri-v3-2026-09/captures/` and `gnosis-recovery-2026-09/capture/` there:
-those carry ZK sync proofs from the provers' retired guest program, which 3.2.5
-refuses (`CHECKPOINT_MISMATCH`; 3.0.3 still verifies them), so the test now
-uses them as rejection controls.
+and the capture clock: each verifies, the worker asks the prover exactly as
+`capture.json` recorded, and corrupted, wrong-chain, stale, legacy v2 and
+malformed proofs are refused. They replace the 3.0.x captures there. Only the
+two ordinary September captures, `colibri-v3-2026-09/captures/mainnet` and
+`gnosis`, are still replayed, as rejection controls: they carry ZK sync proofs
+from the provers' retired guest program, which 3.2.5 refuses
+(`CHECKPOINT_MISMATCH`; 3.0.3 still verifies them). The September outage
+capture, `gnosis-recovery-2026-09/capture/`, is replaced by `gnosis-outage` and
+no longer replayed.
 
 To capture again, from the repository root, into new directories:
 
