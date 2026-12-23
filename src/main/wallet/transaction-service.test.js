@@ -711,36 +711,49 @@ describe('capability-aware transaction routing', () => {
   });
 });
 
-// #1608: an OP-stack chain also charges an L1 data fee outside gasLimit x fee,
-// which the sequencer checks against the balance up front.
+// #1608: an OP-stack chain also charges an L1 data fee and an operator fee
+// outside gasLimit x fee, which the sequencer checks against the balance.
 describe('estimateGas L1 data fee', () => {
+  const { Interface } = require('ethers');
   const ORACLE = '0x420000000000000000000000000000000000000F';
+  const oracle = new Interface([
+    'function getL1FeeUpperBound(uint256 _unsignedTxSize) view returns (uint256)',
+    'function getOperatorFee(uint256 _gasUsed) view returns (uint256)',
+  ]);
   const tx = { from: testWallet.address, to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C', value: '1' };
+  const word = (n) => '0x' + BigInt(n).toString(16).padStart(64, '0');
+  let oracleCalls;
 
   beforeEach(() => {
+    oracleCalls = [];
     mockChainRequest.mockReset().mockImplementation(async (_chainId, method, params) => {
       if (method === 'eth_estimateGas') return { result: '0x5208' };
-      if (method === 'eth_call' && params[0].to === ORACLE) {
-        // getL1Fee(bytes) answers 1,000,000 wei.
-        return { result: '0x' + (1_000_000).toString(16).padStart(64, '0') };
+      if (method === 'eth_call' && params[0].to === ORACLE && params[1] === 'latest') {
+        const call = oracle.parseTransaction({ data: params[0].data });
+        oracleCalls.push([call.name, call.args[0]]);
+        if (call.name === 'getL1FeeUpperBound') return { result: word(1_000_000) };
+        // Grows with the gas limit, like Isthmus's scalar x gas + constant.
+        return { result: word(call.args[0] * 2n + 7n) };
       }
       throw new Error(`unexpected ${method}`);
     });
   });
 
-  test('reports the oracle fee with headroom on Base when asked', async () => {
+  test('reserves the L1 fee bound with headroom plus the operator fee on Base', async () => {
     const estimate = await estimateGas({ ...tx, chainId: 8453, includeL1Fee: true });
-    expect(estimate).toEqual({ gasLimit: '25200', l1Fee: '3000000' });
-    const call = mockChainRequest.mock.calls.find(([, method]) => method === 'eth_call');
-    // getL1Fee(bytes) of an unsigned type-2 transaction to the recipient.
-    expect(call[2][0].data.startsWith('0x49948e0e')).toBe(true);
-    expect(call[2][1]).toBe('latest');
+    // 3 x 1,000,000 + (25,200 x 2 + 7)
+    expect(estimate).toEqual({ gasLimit: '25200', l1Fee: String(3_000_000 + 50_407) });
+    // Sized for the largest field values, so never below the real transaction,
+    // and the operator fee for the limit actually sent.
+    expect(oracleCalls).toEqual(
+      expect.arrayContaining([['getL1FeeUpperBound', 145n], ['getOperatorFee', 25200n]])
+    );
   });
 
   test('is zero on a chain without an L1 data fee, and not read unless asked', async () => {
     expect(await estimateGas({ ...tx, chainId: 100, includeL1Fee: true })).toEqual({ gasLimit: '25200', l1Fee: '0' });
     expect(await estimateGas({ ...tx, chainId: 8453 })).toEqual({ gasLimit: '25200' });
-    expect(mockChainRequest.mock.calls.some(([, method]) => method === 'eth_call')).toBe(false);
+    expect(oracleCalls).toEqual([]);
   });
 
   test('fails rather than reporting a fee it could not read as free', async () => {

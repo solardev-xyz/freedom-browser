@@ -1226,8 +1226,9 @@ function liveMaxIntent() {
 
 /**
  * Fix a native MAX amount from the gas limit and fee this transaction is
- * signed with: balance - gasLimit x (maxFeePerGas or gasPrice) - L1 data
- * fee, so the sum never exceeds the balance (#1608). The result replaces
+ * signed with: balance - gasLimit x (maxFeePerGas or gasPrice) - the
+ * OP-stack L1 data and operator fee, so the sum never exceeds the balance
+ * (#1608). The result replaces
  * the amount the review shows and Confirm sends, and the amount field.
  */
 async function applyMaxIntent(intent, estimateParams, l1FeeWei) {
@@ -1243,17 +1244,16 @@ async function applyMaxIntent(intent, estimateParams, l1FeeWei) {
   if (maxWei > 0n && maxWei.toString() !== String(estimateParams.value)) {
     // Estimated for a different value: ask again for the one that is sent
     // (a contract recipient can use more gas for it) and keep the larger.
-    const again = await window.wallet.estimateGas({
-      ...estimateParams,
-      value: maxWei.toString(),
-      includeL1Fee: false,
-    });
+    const again = await window.wallet.estimateGas({ ...estimateParams, value: maxWei.toString() });
     if (!again.success) throw new Error(again.error || 'Gas estimation failed');
     if (BigInt(again.gasLimit) > gasLimit) {
       gasLimit = BigInt(again.gasLimit);
       sendTxState.gasLimit = again.gasLimit;
-      maxWei = maxNativeSendWei(balanceWei, gasLimit, feePerGas, l1FeeWei);
     }
+    // An OP-stack operator fee grows with the gas limit.
+    const againL1FeeWei = BigInt(again.l1Fee || '0');
+    if (againL1FeeWei > l1FeeWei) l1FeeWei = againL1FeeWei;
+    maxWei = maxNativeSendWei(balanceWei, gasLimit, feePerGas, l1FeeWei);
   }
   if (maxWei <= 0n) {
     throw new Error(`Not enough ${token.symbol || 'balance'} to pay the network fee`);
