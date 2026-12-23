@@ -806,6 +806,48 @@ describe('send MAX of a native coin', () => {
     expect(window.wallet.estimateGas).not.toHaveBeenCalledWith(expect.objectContaining({ includeL1Fee: true }));
   });
 
+  test.each([false, true])(
+    'MAX to a name: typing while it resolves refuses the stale MAX amount (typed: %s)',
+    async (typed) => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const { elements } = await openMaxScreen();
+      const resolving = deferred();
+      window.electronAPI.resolveEnsAddress = jest.fn(() => resolving.promise);
+      await clickMax(elements);
+      const maxAmount = elements['send-amount'].value;
+      // The fee rises before Continue, so a fixed MAX differs from MAX's.
+      window.wallet.getGasPrice.mockResolvedValue(eip1559(FEE * 3n));
+
+      elements['send-recipient'].value = 'vitalik.eth';
+      elements['send-continue-btn'].dispatch('click');
+      await flush();
+      expect(window.electronAPI.resolveEnsAddress).toHaveBeenCalled();
+      if (typed) {
+        elements['send-amount'].value = '0.5';
+        elements['send-amount'].dispatch('input');
+      }
+      resolving.resolve({ success: true, name: 'vitalik.eth', address: ADDRESS });
+      await flush();
+      await flush();
+
+      if (typed) {
+        expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+        expect(elements['send-general-error'].textContent).toBe(
+          'The amount changed. Press Continue again.'
+        );
+        expect(elements['send-amount'].value).toBe('0.5');
+        expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+        return;
+      }
+      expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
+      expect(elements['send-amount'].value).not.toBe(maxAmount);
+      elements['send-confirm-btn'].dispatch('click');
+      await flush();
+      const tx = window.wallet.sendTransaction.mock.calls[0][0];
+      expect(BigInt(tx.value) + feeOf(tx)).toBe(BALANCE);
+    },
+  );
+
   test('a balance the fee has outgrown by review never reaches review', async () => {
     const { elements } = await openMaxScreen({ balance: { formatted: '0.000001', raw: '1000000000000' } });
     window.wallet.getGasPrice.mockResolvedValueOnce(eip1559(1n));

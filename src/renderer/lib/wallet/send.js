@@ -1007,6 +1007,10 @@ async function handleSendContinue() {
   if (!recipientClass.ok || !validateAmount()) {
     return;
   }
+  // Read MAX's intent together with the amount it belongs to, before any
+  // await: typing during name resolution clears it, and applyMaxIntent then
+  // refuses the stale amount instead of reviewing it unfixed.
+  const maxIntent = liveMaxIntent();
 
   if (sendContinueBtn) {
     sendContinueBtn.disabled = true;
@@ -1043,7 +1047,7 @@ async function handleSendContinue() {
     if (sendContinueBtn) sendContinueBtn.textContent = 'Loading…';
     // Safe sends: the executor pays the (execTransaction) fee, quoted
     // after signatures exist — there is no meaningful estimate here.
-    const gasEstimate = activeSafeWallet() ? Promise.resolve() : estimateTransactionGas();
+    const gasEstimate = activeSafeWallet() ? Promise.resolve() : estimateTransactionGas(maxIntent);
     const [, reverseResult] = await Promise.all([gasEstimate, reverseLookup]);
     if (resolutionChainId !== sendTxState.chainId) {
       showSendError('general', 'Network changed. Prepare the transaction again.');
@@ -1147,14 +1151,17 @@ async function resolveRecipientEns(name) {
 }
 
 
-async function estimateTransactionGas() {
+/**
+ * @param {object|null} maxIntent MAX's intent as read when Continue was
+ *   pressed (see handleSendContinue), not re-read here after its awaits.
+ */
+async function estimateTransactionGas(maxIntent) {
   const token = sendTxState.selectedToken;
   if (!token) throw new Error('No token selected');
 
   const from = walletState.fullAddresses.wallet;
   const to = sendTxState.recipient;
   const chainId = sendTxState.chainId;
-  const maxIntent = liveMaxIntent();
 
   const amountResult = await window.wallet.parseAmount(sendTxState.amount, token.decimals);
   if (!amountResult.success) {
