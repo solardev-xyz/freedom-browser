@@ -55,7 +55,7 @@
     },
     {
       "name": "electron",
-      "version": "45.8.1",
+      "version": "45.8.2",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/electron/electron" },
@@ -399,7 +399,7 @@
     },
     {
       "name": "ethers",
-      "version": "6.17.0",
+      "version": "6.18.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/ethers-io/ethers.js" },
@@ -476,7 +476,7 @@
     },
     {
       "name": "@ensdomains/content-hash",
-      "version": "3.2.0",
+      "version": "3.2.1",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/ensdomains/content-hash" },
@@ -578,7 +578,7 @@
     },
     {
       "name": "@safe-global/protocol-kit",
-      "version": "8.0.13",
+      "version": "9.0.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/safe-global/safe-core-sdk" },
@@ -612,7 +612,7 @@
     },
     {
       "name": "@x402/core",
-      "version": "2.34.0",
+      "version": "2.35.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/x402-foundation/x402" },
@@ -635,7 +635,7 @@
     },
     {
       "name": "@x402/evm",
-      "version": "2.34.0",
+      "version": "2.35.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/x402-foundation/x402" },
@@ -869,7 +869,7 @@
     },
     {
       "name": "@earendil-works/pi-coding-agent",
-      "version": "1.10.0",
+      "version": "1.11.0",
       "type": "direct",
       "scope": "runtime",
       "source": {
@@ -890,7 +890,7 @@
       "issues": [
         {
           "kind": "note",
-          "details": "Exact pin at the qualified version. The package ships no licence file of its own; its package.json declares MIT, as do its @earendil-works/* siblings (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-schema, pi-telemetry, pi-tui), all 1.10.0; pi-mcp and pi-schema carry the MIT texts of the code they vendor in THIRD_PARTY_NOTICES/ (pi-schema: TypeBox). dist/core/export-html/vendor/ carries highlight.js 11.9.0 (BSD-3-Clause), marked 18.0.11 and marked-cjk-friendly 0.1.2 (MIT), each with its licence banner. examples/, which holds a doomgeneric WebAssembly build, is a top-level example directory electron-builder never packs. It pulls in the model provider SDKs openai and @google/genai (Apache-2.0), @anthropic-ai/sdk (MIT) and @aws-sdk/client-bedrock-runtime with its @aws-sdk/* and @smithy/* helpers (Apache-2.0), and the terminal Mermaid renderer lovely-mermaid (Apache-2.0); none ships a NOTICE file. package.json overrides its exact minimatch pin to ^11.0.13.",
+          "details": "Exact pin at the qualified version. The package ships no licence file of its own; its package.json declares MIT, as do its @earendil-works/* siblings (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-schema, pi-telemetry, pi-tui), all 1.11.0; pi-mcp and pi-schema carry the MIT texts of the code they vendor in THIRD_PARTY_NOTICES/ (pi-schema: TypeBox). dist/core/export-html/vendor/ carries highlight.js 11.9.0 (BSD-3-Clause), marked 18.0.11 and marked-cjk-friendly 0.1.2 (MIT), each with its licence banner. examples/, which holds a doomgeneric WebAssembly build, is a top-level example directory electron-builder never packs. It pulls in the model provider SDKs openai and @google/genai (Apache-2.0), @anthropic-ai/sdk (MIT) and @aws-sdk/client-bedrock-runtime with its @aws-sdk/* and @smithy/* helpers (Apache-2.0), and the terminal Mermaid renderer lovely-mermaid (Apache-2.0); none ships a NOTICE file.",
           "recommended_fix": null
         }
       ]
@@ -969,7 +969,7 @@
     }
   ],
   "production_license_distribution": {
-    "unique_packages": 381,
+    "unique_packages": 380,
     "counts": {
       "MIT": 247,
       "Apache-2.0": 59,
@@ -978,7 +978,7 @@
       "MPL-2.0": 13,
       "LGPL-3.0-only": 4,
       "LGPL-3.0": 1,
-      "Apache-2.0 OR MIT": 3,
+      "Apache-2.0 OR MIT": 2,
       "BlueOak-1.0.0": 4,
       "0BSD": 3,
       "(MIT OR X11)": 1,
@@ -987,7 +987,7 @@
       "(Zlib OR MIT OR Apache-2.0)": 1,
       "Python-2.0": 1
     },
-    "method": "walk of package.json `dependencies` and `optionalDependencies` plus their transitive `dependencies`, `optionalDependencies` and `peerDependencies` in the installed tree, deduplicated by name@version. npm installs optional and auto-installed peer dependencies on a production install, so they ship in app.asar too: eight packages (@peculiar/*, asn1js, pvtsutils, pvutils, webcrypto-core, reached through gun's optional @peculiar/webcrypto) appear in no `dependencies` chain at all. Counted on a Linux x64 install, leaving out @napi-rs/canvas and its platform package, which npm installs but build.files excludes. Counts follow each package's declared licence field, so files a package bundles under another licence (pdfjs-dist's fonts, libusb in usb's addon, hidapi in node-hid's) are recorded on its dependencies entry instead. Re-derived for 0.8.9-rc.1 from an npm ci with Node 24.24.0 and npm 11.21.3; the same walk over a v0.8.8 install gives 388, the count 0.8.8 recorded. That walk gave 383 on the rc.1 tree; the Pi 1.10.0 move takes it to 381 (fast-sha256, the only Unlicense package, and @stablelib/base64 leave; grok-mermaid becomes lovely-mermaid)"
+    "method": "walk of package.json `dependencies` and `optionalDependencies` plus their transitive `dependencies`, `optionalDependencies` and `peerDependencies` in the installed tree, deduplicated by name@version. npm installs optional and auto-installed peer dependencies on a production install, so they ship in app.asar too: eight packages (@peculiar/*, asn1js, pvtsutils, pvutils, webcrypto-core, reached through gun's optional @peculiar/webcrypto) appear in no `dependencies` chain at all. Counted on a Linux x64 install, leaving out @napi-rs/canvas and its platform package, which npm installs but build.files excludes. Counts follow each package's declared licence field, so files a package bundles under another licence (pdfjs-dist's fonts, libusb in usb's addon, hidapi in node-hid's) are recorded on its dependencies entry instead. Re-derived for 0.8.9-rc.1 from an npm ci with Node 24.24.0 and npm 11.21.3; the same walk over a v0.8.8 install gives 388, the count 0.8.8 recorded. That walk gave 383 on the rc.1 tree; the Pi 1.10.0 move takes it to 381 (fast-sha256, the only Unlicense package, and @stablelib/base64 leave; grok-mermaid becomes lovely-mermaid), and the 2026-12-23 dependency refresh to 380 (the two multiformats versions become one)"
   },
   "dev_dependencies_summary": {
     "risk_assessment": "Dev dependencies are not shipped with the application and do not affect the license of the distributed product. Notable: caniuse-lite is CC-BY-4.0 but is never distributed.",
@@ -1163,7 +1163,7 @@
     },
     {
       "kind": "notice",
-      "component": "@x402/core and @x402/evm NOTICE files (2.29.0 in 0.8.8, 2.34.0 now)",
+      "component": "@x402/core and @x402/evm NOTICE files (2.29.0 in 0.8.8, 2.35.0 now)",
       "details": "Both packages ship an Apache-2.0 NOTICE file, packed into app.asar, that NOTICES never reproduced. The 0.8.8 re-derivation looked for NOTICE files only in packages new to that release, and x402 was not.",
       "resolution": "NOTICES reproduces both texts since the 0.8.9-rc.1 re-derivation, which read every production package directory for NOTICE files; these two are the only ones."
     }
