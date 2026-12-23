@@ -23,7 +23,7 @@
  */
 
 const { ipcMain } = require('electron');
-const { isPendingStamp, isPropagatingStamp, isFullStamp } = require('./swarm-service');
+const { isPendingStamp, isPropagatingStamp, batchIsFull, canPublishWith, takesNewStamps } = require('./swarm-service');
 const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
 
@@ -73,6 +73,12 @@ function normalizeBatch(batch, raw = null) {
     : plainNumber(batch.remainingSize);
   const ttlSeconds = plainNumber(batch.duration);
   const batchId = typeof batch.batchID === 'string' ? batch.batchID : '';
+  // The batch as the predicates read it: the node's own figures, with the
+  // core's usability and kind. Whether it is full, can be published with or
+  // can take new stamps is swarm-service.js's one answer each, never worked
+  // out here or on a screen (Codex round 28).
+  const facts = { ...(raw ?? {}), usable: batch.usable === true, immutableFlag: batch.immutableFlag };
+  const full = batchIsFull(facts, usageRaw);
 
   return {
     batchId,
@@ -107,8 +113,9 @@ function normalizeBatch(batch, raw = null) {
     // so whether it can take new stamps without overwriting any: the one
     // reading the card, its key, the move picker and main's move check
     // share (Codex round 27 on #1571).
-    full: raw ? isFullStamp(raw) : usageRaw >= 1,
-    takesNewStamps: batch.usable === true && !(raw ? isFullStamp(raw) : usageRaw >= 1),
+    full,
+    publishable: canPublishWith(facts, { usage: usageRaw }),
+    takesNewStamps: takesNewStamps(facts, { usage: usageRaw }),
     // How many chunks the node stamped with the batch, each once (Ant's
     // `stampedChunks`, freedom-hq/pinnow#17), or null when the node
     // doesn't say. A mutable batch undercounts once a bucket fills: the

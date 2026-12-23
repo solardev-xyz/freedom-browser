@@ -56,8 +56,12 @@ export function paymentTime(at, now = Date.now()) {
   return `${date.toLocaleString('en-US', { month: 'short' })} ${date.getDate()}, ${time}`;
 }
 
-/** One payment in words: what, how much, when, and its hash if known. */
-export function describePayment(payment, now = Date.now()) {
+/**
+ * One payment in words: what, how much, when, and its hash if known; with
+ * `account`, the wallet a swap is from or the chequebook a top-up goes to,
+ * where a screen lists it beside another that reads the account now.
+ */
+export function describePayment(payment, now = Date.now(), { account = false } = {}) {
   // As the chain bridge saw it: a top-up's xBZZ, a swap's xDAI.
   const what =
     payment.kind === 'swap'
@@ -72,14 +76,15 @@ export function describePayment(payment, now = Date.now()) {
   // word that it was (`sent`): an admission alone may still be refused or
   // handed back.
   const started = at ? ` started at ${at}` : '';
-  return `${what}${started}${payment.sent === true ? `${started ? ' and' : ','} sent` : ''}${hash}`;
+  const of = !account ? '' : payment.kind === 'swap' ? (shortAddress(payment.wallet) ? ` from ${shortAddress(payment.wallet)}` : '') : shortAddress(payment.chequebook) ? ` into chequebook ${shortAddress(payment.chequebook)}` : '';
+  return `${what}${of}${started}${payment.sent === true ? `${started ? ' and' : ','} sent` : ''}${hash}`;
 }
 
-/** The open payments in words, each "waiting for confirmation". */
-export function describeOpenPayments(payments, now = Date.now()) {
+/** The open payments in words, each "waiting for confirmation"; `account` as describePayment. */
+export function describeOpenPayments(payments, now = Date.now(), { account = false } = {}) {
   if (payments.length === 0) return '';
   const lines = payments.map(
-    (payment) => `${describePayment(payment, now)}, waiting for confirmation`
+    (payment) => `${describePayment(payment, now, { account })}, waiting for confirmation`
   );
   const them = payments.length > 1 ? 'they' : 'it';
   return `${lines.join('. ')}. The balance can't tell whether ${them} went through: check it before you pay again.`;
@@ -107,7 +112,7 @@ export function describePaymentNotes(notes, now = Date.now()) {
   if (notes.length === 0) return '';
   // One a shown result points to stays listed, said on its line in place of
   // a Dismiss that would do nothing (`kept`, Codex round 27).
-  const lines = notes.map((payment) => `${describePayment(payment, now)}${payment.kept === true ? ' (kept while its purchase’s result is shown)' : ''}`);
+  const lines = notes.map((payment) => `${describePayment(payment, now)}${payment.kept === true ? ' (kept while its purchase is among the recent results)' : ''}`);
   return `Never confirmed: ${lines.join('; ')}. ${notes.length > 1 ? 'They no longer hold' : 'It no longer holds'} back a top-up.`;
 }
 

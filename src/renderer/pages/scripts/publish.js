@@ -75,7 +75,7 @@ function init() {
   publishAnotherBtn?.addEventListener('click', resetToActions);
   errorRetryBtn?.addEventListener('click', resetToActions);
   errorSetupBtn?.addEventListener('click', () => {
-    window.freedomAPI?.openPublishSetup?.('setup').catch(() => {});
+    window.freedomAPI?.openPublishSetup?.(errorTarget).catch(() => {});
   });
   copyUrlBtn?.addEventListener('click', () => copyToClipboard(lastResult?.bzzUrl));
   copyRefBtn?.addEventListener('click', () => copyToClipboard(lastResult?.reference));
@@ -153,10 +153,12 @@ async function ensurePublishReady() {
     const state = await window.freedomAPI?.getPublishSetupState?.();
     const readiness = state?.readiness;
     if (!readiness || readiness.ok) return true;
-    // Storage that is still reaching the network needs a moment, not setup.
-    showError(readiness.message || 'Publishing is not set up.', {
-      offerSetup: readiness.key !== 'storage-pending',
-    });
+    // Where to go, as main decided it (`action`, Codex round 28): storage
+    // that exists (a batch not usable yet, or one that can't take uploads)
+    // is Storage's, never a plan's.
+    // settings-publishing.js, loaded before this script.
+    // eslint-disable-next-line no-undef
+    showError(readiness.message || 'Publishing is not set up.', { offerSetup: true, target: publishingRoute(readiness) });
     return false;
   } catch {
     // Can't check — let the publish attempt proceed and fail if needed
@@ -314,9 +316,14 @@ function showResult(result) {
   }
 }
 
-function showError(message, { offerSetup = false } = {}) {
+// The screen the error's button opens, and its label with it.
+let errorTarget = 'setup';
+
+function showError(message, { offerSetup = false, target = 'setup' } = {}) {
   showView('error');
   if (errorText) errorText.textContent = message;
+  errorTarget = target;
+  if (errorSetupBtn) errorSetupBtn.textContent = target === 'storage' ? 'Manage Storage' : 'Set Up Publishing';
   errorSetupBtn?.classList.toggle('hidden', !offerSetup);
   if (offerSetup) void explainSetupWithoutWallet(message);
 }

@@ -476,12 +476,20 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     return ends.length ? Math.min(...ends) : null;
   }
 
+  /** Every record of transaction `hash` (its copies, one per admission). */
+  function copiesOf(hash) {
+    const key = typeof hash === 'string' ? hash.toLowerCase() : null;
+    return key ? [...records.values()].filter((record) => record.hash === key) : [];
+  }
+
   function publicRecord(record) {
     // `sent`: the bridge said it sent it; before that it was only admitted.
     // `kept`: a result on screen points to it, so it stays listed and can't
     // be dismissed until that result is gone: the screens say so in place
     // of a Dismiss that would do nothing (Codex round 27).
-    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, at: record.at, hash: record.hash, sent: record.sent === true, kept: kept(record) };
+    // `wallet` and `chequebook`: the account it is of, so a screen listing it
+    // can say so beside the list another screen reads for the account now.
+    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, at: record.at, hash: record.hash, sent: record.sent === true, kept: kept(record), wallet: record.wallet ?? null, chequebook: kind === 'deposit' ? (record.chequebook ?? null) : null };
   }
 
   load();
@@ -499,6 +507,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     open,
     blocking,
     holds,
+    copiesOf,
     notes,
     landed,
     byId,

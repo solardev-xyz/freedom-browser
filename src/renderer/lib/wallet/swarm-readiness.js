@@ -8,7 +8,7 @@
  * state the same way.
  */
 
-import { formatXbzz } from './browsing-credit.js';
+import { formatXbzz, creditTier } from './browsing-credit.js';
 
 const FUND_ETHSWARM_URL = 'https://fund.ethswarm.org/';
 const GNOSIS_CHAIN_ID = 100;
@@ -195,7 +195,7 @@ export function describeDone(operation, state = null) {
     // or peers are paid, is for the figures and settings that say so.
     return amount
       ? `Freedom verified a credit of ${amount} xBZZ to the chequebook deposit.`
-      : "Freedom verified the top-up's credit to the chequebook deposit. Check Deposit shows the balance.";
+      : "Freedom verified the top-up's credit to the chequebook deposit. Check Deposit shows the balance of the account read now: match its chequebook with this result's.";
   }
   if (kind === 'extend') return 'Your storage is extended.';
   // Bought on its own answer: what the node last reported of it, or that
@@ -282,6 +282,11 @@ export function describePublishCta(state, credit = null) {
   if (op?.withheld) {
     return cta('Publishing Setup', WITHHELD_HINTS[op.withheld] ?? WITHHELD_HINTS.unavailable);
   }
+  // A purchase still being priced says so, never a fresh buy hint in its
+  // place (Codex round 28).
+  if (op?.phase === 'quoting' || op?.phase === 'awaiting-funds') {
+    return cta('Publishing Setup', 'Freedom is getting a price for the purchase');
+  }
   // An ended purchase that may have sent a payment says so, whatever else
   // is ready; one that sent nothing gives way to storage that works.
   if ((op?.phase === 'failed' || op?.phase === 'cancelled') && op.outcome !== 'nothing-sent') {
@@ -297,11 +302,16 @@ export function describePublishCta(state, credit = null) {
   }
 
   switch (state.readiness?.key) {
-    case 'ready':
-      if (credit?.support === 'supported' && credit.swapEnable === false) {
+    case 'ready': {
+      // The credit's tier as the card decides it (creditTier), never the
+      // raw switch: a switch still changing says nothing yet, and one that
+      // reads off beside a paying report is no tier (Codex round 28).
+      const tier = credit && !credit.toggle?.inProgress ? creditTier(credit, { level: 'none', balanceCurrent: false }) : null;
+      if (tier?.reason === 'switch-off') {
         return cta('Manage Storage', 'Paying peers is off, so large uploads can stall', 'storage');
       }
       return cta('Manage Storage', 'View and extend your storage', 'storage');
+    }
     case 'storage-pending':
       // The node's report: a batch still propagating takes uploads (ok); one
       // without the flag may be new or rejected, so neither is said.

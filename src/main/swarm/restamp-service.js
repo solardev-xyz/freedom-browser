@@ -574,13 +574,15 @@ async function startMove({ references, batchId, seenMove } = {}) {
   const batch = (Array.isArray(stamps.data?.stamps) ? stamps.data.stamps : []).find(
     (entry) => batchIdKey(entry?.batchID) === target
   );
+  // Either way the screen's list is out of date: it reads it again
+  // (`batchesChanged`, Codex round 28).
   if (!batch || !isUsableStamp(batch)) {
-    return { ok: false, error: 'That batch is not usable. Pick another one.' };
+    return { ok: false, error: 'That batch is not usable. Pick another one.', batchesChanged: true };
   }
   // On this fresh read, by the picker's own rule: a full batch takes no new
   // stamp without overwriting (swarm-service.js takesNewStamps).
   if (!takesNewStamps(batch)) {
-    return { ok: false, error: 'That batch has no room left. Pick another one.' };
+    return { ok: false, error: 'That batch has no room left. Pick another one.', batchesChanged: true };
   }
   const list = readPinList(pins);
   if (!list) return { ok: false, error: PIN_LIST_UNREADABLE };

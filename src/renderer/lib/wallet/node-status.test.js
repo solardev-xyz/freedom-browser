@@ -170,6 +170,9 @@ test('with no chequebook, the chequebook row still opens Check Deposit while a p
   elements['swarm-topup-chequebook'].click();
   const { openChequebookDeposit } = await import('./chequebook-deposit.js');
   expect(openChequebookDeposit).toHaveBeenCalledTimes(1);
+  // A note alone keeps it too (round 28).
+  push({ ...held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: false, chequebookState: 'absent', chequebook: null }), payments: { open: [], notes: [{ id: 'deposit|n', kind: 'deposit', at: 1, hash: null }], settled: [], landed: null } });
+  expect(visible('swarm-chequebook-group')).toBe(true);
   // A settled one keeps it too; nothing listed, no chequebook: hidden.
   push({ ...held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: false, chequebook: null }), payments: { open: [], notes: [], settled: [{ id: 'swap|x', kind: 'swap', at: 1, hash: null, outcome: 'landed' }], landed: null } });
   expect(visible('swarm-chequebook-group')).toBe(true);

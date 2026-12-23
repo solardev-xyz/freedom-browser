@@ -386,7 +386,8 @@ function renderScanStatus() {
     scanStatus.classList.toggle('hidden', !hold);
   }
   // The search gave up (30 minutes without progress): the hold is released,
-  // so the empty state is back, under the same warning setup shows.
+  // and the warning setup shows says why the list may be incomplete; no
+  // "you have no storage" beside it (Codex round 28).
   const readiness = setupState?.readiness;
   const stalled = !hold && readiness?.scanStalled === true;
   scanWarning?.classList.toggle('hidden', !stalled);
@@ -395,11 +396,13 @@ function renderScanStatus() {
 }
 
 function renderEmptyText() {
-  // Until the list lands nothing says "no storage": a wallet with batches
-  // would read that, beside the buy button, for as long as /stamps takes.
+  // "You have no storage yet" only on a list read now that is empty and a
+  // search for this wallet's storage that finished: never while /stamps
+  // loads, after a read that failed (the stale notice says that), during
+  // the search, or after it gave up (Codex round 28).
   emptyText?.classList.toggle(
     'hidden',
-    batchCount === null || batchCount > 0 || scanHold() !== null
+    batchCount !== 0 || !listFresh || scanHold() !== null || setupState?.readiness?.scanStalled === true
   );
 }
 
@@ -449,12 +452,20 @@ function renderLoadingStatus() {
         : 'Checking for changes…';
   }
   // Cached cards left after a refresh that failed: they may be out of date
-  // (a batch expired or topped up since), and their actions are off.
+  // (a batch expired or topped up since), and their actions are off. With
+  // no cards to show, the read failed and says so: never "no storage".
+  const unreadEmpty = batchCount === 0 && !listFresh;
   staleNotice?.classList.toggle(
     'hidden',
-    !(isOpen && !refreshing && (listStale || failedBeforeWallet === 'unknown'))
+    !(isOpen && !refreshing && (listStale || unreadEmpty || failedBeforeWallet === 'unknown'))
   );
+  if (staleNotice) staleNotice.textContent = listStale ? STALE_LIST_TEXT : UNREAD_LIST_TEXT;
 }
+
+const STALE_LIST_TEXT =
+  "Couldn't check your storage for changes, so this list may be out of date. Keep Longer and Make Bigger come back once it loads: open this screen again to retry.";
+const UNREAD_LIST_TEXT =
+  "Freedom couldn't read your storage list, so it can't say what this wallet owns. Open this screen again to retry.";
 
 async function loadBatchList() {
   const requestId = ++loadRequestId;
@@ -591,7 +602,7 @@ function createCard(batch) {
   card.className = 'stamp-batch-card';
   // Full and immutable: nothing more can be stored with it, so not usable
   // to publish (readiness's own test, `canPublishWith`, #1571).
-  const fullImmutable = batch.usable && batch.isMutable === false && isFull(batch);
+  const fullImmutable = batch.usable && batch.publishable === false;
   const status = fullImmutable ? 'full' : batch.usable ? 'usable' : batch.pending ? 'pending' : 'unusable';
   if (status === 'unusable' || status === 'full') card.classList.add('unusable');
 
@@ -601,7 +612,11 @@ function createCard(batch) {
   statusBadge.textContent =
     status === 'unusable' && batch.expired === true
       ? 'Expired'
-      : { usable: 'Usable', full: 'Full', pending: 'Confirming', unusable: 'Not usable' }[status];
+      : status === 'pending' && batch.propagating !== true
+        // A node without Ant's flag can't tell a new batch from a rejected
+        // one: said as not usable yet, never as being confirmed (round 28).
+        ? 'Not usable yet'
+        : { usable: 'Usable', full: 'Full', pending: 'Confirming', unusable: 'Not usable' }[status];
   card.appendChild(statusBadge);
 
   // Who pays for it (#1406): the site that added it, or the node itself.
@@ -840,7 +855,9 @@ function setActionsLive(live) {
     const moving = btn.dataset.move === 'true' && moveRunning();
     // A move form from an out-of-date list stays off (#1522).
     const stale = btn.dataset.stale === 'true';
-    btn.disabled = !live || moving || stale;
+    // A move form whose pick is no longer offered waits for a new pick.
+    const unpicked = btn.dataset.unpicked === 'true';
+    btn.disabled = !live || moving || stale || unpicked;
     btn.title = stale
       ? 'This list is out of date: cancel to see what is still offered.'
       : !live
@@ -1075,17 +1092,14 @@ function maybePaid(upload) {
   );
 }
 
-// Whether a batch's fullest bucket is full, by main's one reading
-// (stamp-service.js `full`; the fullness figure for a batch drawn without
-// it).
+// Whether a batch is full, can be published with, or can take new stamps:
+// main's one answer each (swarm-service.js, carried on the batch by
+// stamp-service.js), never worked out here (Codex round 28).
 function isFull(batch) {
-  return typeof batch.full === 'boolean' ? batch.full : batch.fullness >= 1;
+  return batch.full === true;
 }
-
-// Whether a batch can take new stamps without overwriting any: main's one
-// predicate (swarm-service.js takesNewStamps, as stamp-service.js reads it).
 function takesNewStamps(batch) {
-  return typeof batch.takesNewStamps === 'boolean' ? batch.takesNewStamps : batch.usable === true && !isFull(batch);
+  return batch.takesNewStamps === true;
 }
 
 // Where uploads can move, longest-lasting first: a batch that can take new
@@ -1153,7 +1167,7 @@ function fillMoveOffer({ slot, batch }) {
   actions.className = 'stamp-batch-actions';
   actions.appendChild(
     moveButton('Move Uploads', () =>
-      showMoveForm(slot, uploads, targets, {
+      showMoveForm(slot, uploads, () => moveTargets(batch), {
         listUploads: true,
         done: () => fillMoveOffer({ slot, batch }),
       })
@@ -1222,7 +1236,7 @@ function renderUnpaidUploads() {
     actions.appendChild(
       moveButton('Move to a Batch', () => {
         unpaidFormOpen = true;
-        showMoveForm(slot, uploads, targets, {
+        showMoveForm(slot, uploads, () => moveTargets(), {
           listUploads: false,
           done: () => {
             unpaidFormOpen = false;
@@ -1244,7 +1258,11 @@ function targetLabel(batch) {
 }
 
 // Pick the batch and start the move. `done` puts the slot back as it was.
-function showMoveForm(slot, uploads, targets, { listUploads, done }) {
+// `targetsNow` gives the batches a move may go to now, by the offer's own
+// rule (moveTargets): the picker is filled from it, and filled again from
+// it on every list refresh.
+function showMoveForm(slot, uploads, targetsNow, { listUploads, done }) {
+  const targets = targetsNow();
   // The last move main had started when these uploads were read: the form
   // sends it with its own group, however the list changes while it is open.
   const seenMove = uploadsMove;
@@ -1270,21 +1288,24 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
   label.textContent = 'Move to';
   const select = document.createElement('select');
   select.className = 'ui-field__control';
-  // The batches offered, as the picker lists them now.
+  // The batches offered, as the picker lists them now. A pick that is no
+  // longer offered is never swapped for another: the picker asks again.
   let offered = targets;
-  const fillTargets = (batches) => {
-    const picked = select.value;
+  const fillTargets = (batches, picked) => {
     select.innerHTML = '';
+    const ask = document.createElement('option');
+    ask.value = '';
+    ask.textContent = 'Pick a batch';
+    if (!batches.some((batch) => batch.batchId === picked)) select.appendChild(ask);
     batches.forEach((batch) => {
       const option = document.createElement('option');
       option.value = batch.batchId;
       option.textContent = targetLabel(batch);
       select.appendChild(option);
     });
-    if (batches.some((batch) => batch.batchId === picked)) select.value = picked;
+    select.value = batches.some((batch) => batch.batchId === picked) ? picked : '';
   };
-  fillTargets(targets);
-  select.value = targets[0].batchId;
+  fillTargets(targets, targets[0].batchId);
   field.append(label, select);
   const target = document.createElement('div');
   target.className = 'stamp-move-target';
@@ -1318,22 +1339,31 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
       openMoveChecks.delete(checkTargets);
       return;
     }
-    const eligible = new Set(shownBatches.filter(takesNewStamps).map((batch) => batchKey(batch.batchId)));
+    // The same rule as the offer, on the batches shown now: new labels and
+    // lifetimes, newly eligible batches kept (Codex round 28).
     const before = select.value;
-    offered = offered.filter((batch) => eligible.has(batchKey(batch.batchId)));
-    fillTargets(offered);
-    const left = offered.map((batch) => batch.batchId);
-    if (left.length === 0) {
+    offered = targetsNow();
+    fillTargets(offered, before);
+    if (offered.length === 0) {
       moveBtn.dataset.stale = 'true';
       moveBtn.disabled = true;
       errorEl.textContent = 'No batch shown can take these uploads now. Cancel shows what is still offered.';
       errorEl.classList.remove('hidden');
-    } else if (!left.includes(before)) {
-      select.value = left[0];
-      errorEl.textContent = 'The batch you picked can no longer take new uploads. Check the one picked now.';
+    } else if (before && select.value !== before) {
+      errorEl.textContent = 'The batch you picked can no longer take new uploads. Pick one.';
       errorEl.classList.remove('hidden');
     }
+    syncMove();
   };
+  // Move goes only with a batch picked from what is offered now.
+  const syncMove = () => {
+    moveBtn.dataset.unpicked = select.value ? '' : 'true';
+    if (moveBtn.dataset.stale !== 'true') moveBtn.disabled = !select.value || !actionsLive || moveRunning();
+  };
+  select.addEventListener('change', () => {
+    if (select.value) errorEl.classList.add('hidden');
+    syncMove();
+  });
   openMoveChecks.add(checkTargets);
   const close = () => {
     openMoveChecks.delete(checkTargets);
@@ -1342,8 +1372,8 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
     setActionsLive(actionsLive);
   };
   const moveBtn = moveButton('Move', async () => {
-    // Nothing left to move to: never sent.
-    if (offered.length === 0) return;
+    // Nothing picked from what is offered now: never sent.
+    if (offered.length === 0 || !offered.some((batch) => batch.batchId === select.value)) return;
     moveBtn.disabled = true;
     const refused = await requestMove(
       moving.map((upload) => upload.reference),
@@ -1354,6 +1384,9 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
     if (refused) {
       errorEl.textContent = refused.error;
       errorEl.classList.remove('hidden');
+      // Main found the batch can't take them on its fresh read: the list is
+      // read again, and the picker with it (Codex round 28).
+      if (refused.batchesChanged && isOpen) void loadBatchList();
       // A form from an out-of-date list never sends again: Cancel shows
       // what is still offered.
       if (refused.stale) moveBtn.dataset.stale = 'true';
@@ -1410,7 +1443,7 @@ async function requestMove(references, batchId, seenMove) {
       renderUploads();
       void readUploads();
     }
-    return { error: result?.error || 'Could not start the move.', stale: result?.stale === true };
+    return { error: result?.error || 'Could not start the move.', stale: result?.stale === true, batchesChanged: result?.batchesChanged === true };
   }
   for (const reference of references) {
     const key = attemptKey(wallet, reference);

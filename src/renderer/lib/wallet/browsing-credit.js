@@ -188,6 +188,20 @@ export function creditTier(credit, { level, balanceCurrent }) {
   return { value: 'unknown', reason: 'unreported' };
 }
 
+/**
+ * Whether the node has a chequebook, for the card: 'reading' before the
+ * credit service has read it, else its `chequebookState`, unless a fresh
+ * account read (not stale, no error) says otherwise.
+ */
+function chequebookExists(credit, setupState) {
+  const own = credit.chequebook === undefined ? 'reading' : credit.chequebookState ?? 'unknown';
+  const account = setupState?.account;
+  const fresh = account && setupState?.accountError !== true && account.stale !== true;
+  const said = fresh ? account.chequebookState : null;
+  if ((said === 'present' || said === 'absent') && own !== 'reading' && own !== said) return said;
+  return own;
+}
+
 const TIER_BADGE = Object.freeze({
   paying: { text: 'Paying peers', value: 'paying' },
   free: { text: 'Free tier', value: 'free' },
@@ -215,23 +229,35 @@ export function describeBrowsingCredit(credit, setupState) {
     view.spend = `Spent ${credit.spend.day} xBZZ in 24 h · ${credit.spend.week} xBZZ in 7 days`;
   }
 
-  if (cb === undefined) {
+  // Whether there is a book, as the credit service read it through the one
+  // normalizer (`chequebookState`, chequebook-state.js); a fresh account
+  // read beside it that says otherwise wins, and the credit's own figures
+  // are then old (Codex round 28).
+  const book = chequebookExists(credit, setupState);
+  if (book === 'reading') {
     view.status = 'Reading the chequebook…';
     view.tier = null;
     return view;
   }
   // An address the node's answer didn't give in a readable form: unknown,
   // never "none" (Codex round 27).
-  if (cb?.unknown === true) {
+  if (book === 'unknown') {
     view.status = "Freedom couldn't read the node's chequebook just now.";
     view.tier = null;
     return view;
   }
-  if (cb === null) {
+  if (book === 'absent') {
     // The node's word that it has none; a purchase sets one up only on a
     // node Freedom buys through.
     const buys = credit.support !== 'unmanaged' && !managedOutside(setupState);
     view.status = `Your node reports no chequebook yet, so ${SLOW}.${buys ? ' Your first storage purchase sets one up.' : ''}`;
+    return view;
+  }
+  // There is a book, and no balance of it to show: unread now, or the
+  // credit's reading is of no book while the account shows one.
+  if (!cb || cb.unreadBalance === true) {
+    view.status = "Freedom couldn't read the credit just now.";
+    view.tier = TIER_BADGE[creditTier(credit, { level: 'none', balanceCurrent: false }).value] ?? null;
     return view;
   }
 
@@ -249,7 +275,9 @@ export function describeBrowsingCredit(credit, setupState) {
   // be out of date, and decides no tier.
   const held = view.level !== 'ok' && topUpHeld(setupState);
   const verified = view.level !== 'ok' && !held && verifiedSinceRead(cb, setupState);
-  const tier = creditTier(credit, { level: view.level, balanceCurrent: !held && !verified });
+  // A balance kept after a read of it failed is old: it decides no tier
+  // either (Codex round 28).
+  const tier = creditTier(credit, { level: view.level, balanceCurrent: !held && !verified && cb.stale !== true });
   view.tier = TIER_BADGE[tier.value] ?? null;
 
   const tierText = {

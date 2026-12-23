@@ -39,6 +39,8 @@ function credit(overrides = {}) {
       availableExact: true,
     },
     spend: { day: '0.00012', week: '0.0002', dayPlur: plur(120), weekPlur: plur(200), since: 1 },
+    // The credit service's one reading of the book (chequebook-state.js).
+    chequebookState: 'present',
     ...overrides,
   };
 }
@@ -318,7 +320,7 @@ test.describe('Nodes tab: browsing credit (#488)', () => {
     await expect(window.locator('#chequebook-target-row')).toBeHidden();
     await expect(window.locator('#chequebook-wallet-xdai')).toHaveText('0.42 xDAI');
     await expect(window.locator('#chequebook-amount-spend')).toHaveText(
-      'Your node pays for this from the 0.42 xDAI in its wallet first, and asks you for xDAI only if that is not enough.'
+      "The price Freedom reads for this counts the 0.42 xDAI and any xBZZ in your node's wallet; you're asked for xDAI only for what is missing."
     );
     await shoot(window, 'deposit-amount-wallet');
   });
@@ -566,7 +568,6 @@ async function wireRealServices(electronApp) {
     // The chain bridge the bundled node pays through, as far as the setup
     // service hears it (node-spend-policy.js's events): a top-up's transfer
     // is told as let out and sent, and its verified receipt says it landed.
-    const crypto = load('crypto');
     const { CONTRACTS } = load('./src/main/swarm/node-spend-policy');
     const listeners = new Set();
     const receipts = new Map();
@@ -575,8 +576,10 @@ async function wireRealServices(electronApp) {
       transfer(bzzPlur) {
         const opId = globalThis.__realServices?.setup.getState().operation?.id ?? null;
         const wallet = '0x' + 'cd'.repeat(20);
-        const hash = '0x' + crypto.randomBytes(32).toString('hex');
-        const told = { kind: 'transfer', opId, wallet, hash, admission: ++admission };
+        // A fixed hash per transfer, so the result's own evidence reads exactly.
+        const number = ++admission;
+        const hash = '0x' + 'e7'.repeat(28) + number.toString(16).padStart(8, '0');
+        const told = { kind: 'transfer', opId, wallet, hash, admission: number };
         receipts.set(hash, { receipt: { transactionHash: hash, blockNumber: '0x1', status: '0x1', from: wallet, to: CONTRACTS.BZZ }, verified: true });
         for (const fn of listeners) fn({ ...told, type: 'admitted', chequebook: '0x' + 'ab'.repeat(20), bzzPlur });
         for (const fn of listeners) fn({ ...told, type: 'sent' });
@@ -766,9 +769,10 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     await electronApp.evaluate(() => {
       globalThis.__fakeAnt.state.walletXdaiWei = 60_000_000_000_000_000n;
     });
-    // Its transfer's verified receipt: a verified credit, and only that (#1571).
+    // Its transfer's verified receipt: a verified credit, and the result's
+    // own transaction, its account and how it ended (#1571).
     await expect(window.locator('#publish-done-text')).toHaveText(
-      'Freedom verified a credit of 0.25 xBZZ to the chequebook deposit.',
+      'Freedom verified a credit of 0.25 xBZZ to the chequebook deposit. Its transactions: A top-up of 0.25 xBZZ from 0xcdcd…cdcd to chequebook 0xabab…abab (0xe7e7e7e7…0001): landed, by its verified receipt.',
       { timeout: 15_000 }
     );
     expect(await fakeAnt(electronApp)).toMatchObject({
@@ -841,7 +845,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     await window.click('#swarm-credit-topup');
     await expect(window.locator('#chequebook-wallet-xdai')).toHaveText('0.09 xDAI');
     await expect(window.locator('#chequebook-amount-spend')).toContainText(
-      'from the 0.09 xDAI in its wallet first'
+      'counts the 0.09 xDAI and any xBZZ'
     );
     // xDAI lands after the screen showed 0.09: the panel shows the read's own
     // price, and the node may swap no more than that.

@@ -98,7 +98,10 @@ function summary(op, node = null) {
   if (op.phase === 'failed') {
     // Missing evidence is never "nothing sent".
     const outcome = op.outcome === 'nothing-sent' ? 'nothing-sent' : 'may-have-gone-out';
-    return { ...base, state: 'failed', outcome, error: op.error ?? (outcome === 'nothing-sent' ? NOTHING_SENT : MAY_HAVE_GONE_OUT), transactions: transactionsOf(op) };
+    // Stopped by open payments: those, each with its account (main's
+    // `open`), as Setup lists them (Codex round 28).
+    const blockedBy = op.blocked === true && Array.isArray(op.open) ? { blockedBy: op.open } : {};
+    return { ...base, state: 'failed', outcome, error: op.error ?? (outcome === 'nothing-sent' ? NOTHING_SENT : MAY_HAVE_GONE_OUT), transactions: transactionsOf(op), ...blockedBy };
   }
   if (op.phase === 'cancelled') return cancelled(op);
   // Held: Freedom isn't asking for a payment (the node's wallet isn't the

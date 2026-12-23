@@ -362,9 +362,9 @@ describe('payment book (#1571): only proof settles a payment', () => {
     const shown = () => book.blocking().map((record) => book.publicRecord(record));
     const expected = [
       // Kept from before, with no word that it was sent: "started" (round 22).
-      { id: `${kind}|old:1|${HASH_A}`, kind, amountPlur: null, amountWei: null, at: now - 3000, hash: HASH_A, sent: false, kept: false },
-      { id: `${kind}|old:2|at:${now - 2000}`, kind, amountPlur: null, amountWei: null, at: now - 2000, hash: null, sent: false, kept: false },
-      { id: `${kind}|old:3|#4|${HASH_B}`, kind, ...amounts, at: now - 1000, hash: HASH_B, sent: false, kept: false },
+      { id: `${kind}|old:1|${HASH_A}`, kind, amountPlur: null, amountWei: null, at: now - 3000, hash: HASH_A, sent: false, kept: false, wallet: WALLET, chequebook: kind === 'swap' ? null : CHEQUEBOOK },
+      { id: `${kind}|old:2|at:${now - 2000}`, kind, amountPlur: null, amountWei: null, at: now - 2000, hash: null, sent: false, kept: false, wallet: WALLET, chequebook: kind === 'swap' ? null : CHEQUEBOOK },
+      { id: `${kind}|old:3|#4|${HASH_B}`, kind, ...amounts, at: now - 1000, hash: HASH_B, sent: false, kept: false, wallet: WALLET, chequebook: kind === 'swap' ? null : CHEQUEBOOK },
     ];
     expect(shown()).toEqual(expected);
     // Saved so at once: the next start reads the same, quoted figures gone for good.
@@ -480,6 +480,8 @@ describe('payment book (#1571): only proof settles a payment', () => {
       // Admitted only: not yet sent, on the bridge's word.
       sent: false,
       kept: false,
+      wallet: WALLET,
+      chequebook: null,
     });
     expect(swaps.byId(`swap|run-1:1|#4|${HASH_A}`)).toBe(swaps.open()[0]);
   });

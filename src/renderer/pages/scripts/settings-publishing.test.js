@@ -4,7 +4,7 @@
  * on #1571).
  */
 
-const { describePublishingStatus, describePublishingRow } = require('./settings-publishing.js');
+const { describePublishingStatus, describePublishingRow, publishingRoute } = require('./settings-publishing.js');
 
 const quote = { walletAddress: '0x' + '2'.repeat(40), sufficientFunds: false, xdaiToSendWei: '1', send: { display: '0.1' } };
 
@@ -27,12 +27,34 @@ describe('the Swarm publishing status line', () => {
     expect(describePublishingStatus({ operation: { phase: 'executing', request: { kind: 'buy' } } })).toBe('Buying storage…');
     const ready = { readiness: { ok: true, key: 'ready', message: 'Ready to publish.' } };
     for (const phase of ['failed', 'cancelled']) {
-      expect(describePublishingRow({ ...ready, operation: { phase, outcome: 'may-have-gone-out' } })).toEqual({ text: 'A payment of the last purchase may have gone out. Publishing setup lists its transactions.', action: 'setup' });
+      expect(describePublishingRow({ ...ready, operation: { phase, outcome: 'may-have-gone-out' } })).toEqual({ text: 'A payment of the last purchase may have gone out. Publishing setup shows what Freedom recorded of it.', action: 'setup' });
     }
     expect(describePublishingRow({ ...ready, operation: { phase: 'failed', outcome: 'nothing-sent' } })).toEqual({ text: 'Ready to publish.', action: 'storage' });
     expect(describePublishingRow({ ...ready, operation: { phase: 'quoting', payable: false } })).toEqual({ text: 'Freedom is getting a price for the purchase.', action: 'setup' });
     expect(describePublishingRow({ ...ready, operation: { phase: 'confirming' } })).toEqual({ text: 'Freedom is checking the storage your node bought.', action: 'setup' });
     expect(describePublishingRow({ ...ready, operation: null })).toEqual({ text: 'Ready to publish.', action: 'storage' });
+  });
+
+  // Round 28: a bought batch not usable now is Storage's, whatever the
+  // readiness key says.
+  test('a done buy whose batch is not usable now sends the row to Storage', () => {
+    const unlisted = { readiness: { ok: false, key: 'needs-storage', action: 'buy', message: 'Publishing needs storage. Pick a storage plan to start.' }, operation: { phase: 'done', request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), slow: true, seen: 'unlisted' } } };
+    expect(describePublishingRow(unlisted)).toMatchObject({ action: 'storage' });
+  });
+
+  // Round 28: the Publish page takes the same route.
+  test('one route for Settings and the Publish page', () => {
+    expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'storage' })).toBe('storage');
+    expect(publishingRoute({ ok: false, key: 'storage-pending' })).toBe('storage');
+    expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'buy' })).toBe('setup');
+    expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'check-scan' })).toBe('setup');
+    expect(publishingRoute({ ok: false, key: 'connecting' })).toBe('setup');
+    const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'publish.html'), 'utf8');
+    expect(html.indexOf('scripts/settings-publishing.js')).toBeGreaterThan(-1);
+    expect(html.indexOf('scripts/settings-publishing.js')).toBeLessThan(html.indexOf('scripts/publish.js'));
+    const page = require('node:fs').readFileSync(require('node:path').join(__dirname, 'publish.js'), 'utf8');
+    expect(page).toContain('target: publishingRoute(readiness)');
+    expect(page).not.toContain("openPublishSetup?.('setup')");
   });
 
   test("readiness's own action picks the screen: a batch that exists is Storage's, none is the setup's", () => {

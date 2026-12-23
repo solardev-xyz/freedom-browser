@@ -557,10 +557,22 @@ function batchModelOf(batch, raw) {
     // Only the relay's checked host, never the node's text (#1571).
     relay: relayHostOf(raw.relay),
     fullness: Math.min(1, Math.max(0, batch.usage)),
+    // Full by the batch's own bucket figures when it has them, else by its
+    // usage; and so whether it takes new stamps (round 27, #1571).
+    full: fullOf(batch),
+    publishable: batch.usable === true && !(batch.immutableFlag === true && fullOf(batch)),
+    takesNewStamps: batch.usable === true && !fullOf(batch),
     stampedChunks:
       Number.isSafeInteger(raw.stampedChunks) && raw.stampedChunks >= 0 ? raw.stampedChunks : null,
     fundedBy: null,
   };
+}
+
+/** Whether a vector batch's fullest bucket is full, from the vector alone. */
+function fullOf(batch) {
+  const { utilization, depth, bucketDepth } = batch;
+  if (![utilization, depth, bucketDepth].every(Number.isInteger)) return batch.usage >= 1;
+  return depth >= bucketDepth && utilization >= 2 ** (depth - bucketDepth);
 }
 
 /** A relay's host as main shows it (stamp-service.js `relayHost`), or null. */

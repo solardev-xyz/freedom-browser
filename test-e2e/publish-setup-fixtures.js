@@ -60,9 +60,10 @@ async function startFakeAnt(electronApp) {
           return send(201, { batchID });
         }
         case 'GET /v0/settlement/deposit':
-          // An Ant with the storage routes; no chequebook yet.
+          // An Ant with the storage routes; no chequebook yet, said as Ant
+          // v0.5.81's deposit route says it: an explicit null (#1571).
           return send(200, {
-            chequebook: '0x' + '00'.repeat(20),
+            chequebook: null,
             walletAddress: wallet,
             walletBzzPlur: '0',
             walletXdaiWei: '0',

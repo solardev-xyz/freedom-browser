@@ -10,6 +10,16 @@
  * their payment; a payment main holds back says why (`withheld`, #1571).
  */
 
+/**
+ * Where main's readiness sends the user when it can't publish: 'storage'
+ * for storage that exists (ready, a batch not usable yet, or one that can't
+ * take uploads: its `action`), 'setup' otherwise. One decision for Settings
+ * and the Publish page (Codex round 28); loaded before both scripts.
+ */
+function publishingRoute(readiness) {
+  return readiness?.ok || readiness?.key === 'storage-pending' || readiness?.action === 'storage' ? 'storage' : 'setup';
+}
+
 function describePublishingRow(setupState) {
   const readiness = setupState?.readiness || {};
   const op = setupState?.operation;
@@ -22,12 +32,15 @@ function describePublishingRow(setupState) {
   if (op?.phase === 'executing') return setup({ deposit: 'Topping up the deposit…', extend: 'Extending storage…' }[op.request?.kind] ?? 'Buying storage…');
   if (op?.phase === 'confirming') return setup('Freedom is checking the storage your node bought.');
   if ((op?.phase === 'failed' || op?.phase === 'cancelled') && op.outcome !== 'nothing-sent') {
-    return setup('A payment of the last purchase may have gone out. Publishing setup lists its transactions.');
+    return setup('A payment of the last purchase may have gone out. Publishing setup shows what Freedom recorded of it.');
+  }
+  // Bought on the node's answer, not usable now: its batch is Storage's to
+  // show, never a plan's (Codex round 28).
+  if (op?.phase === 'done' && op.request?.kind === 'buy' && op.result?.batchId && !readiness.ok) {
+    return { text: readiness.message || 'Storage shows your new batch as your node lists it.', action: 'storage' };
   }
   // Readiness: storage that works, or a batch that exists, is Storage's.
-  if (readiness.ok || readiness.key === 'storage-pending' || readiness.action === 'storage') {
-    return { text: readiness.message, action: 'storage' };
-  }
+  if (publishingRoute(readiness) === 'storage') return { text: readiness.message, action: 'storage' };
   return setup(readiness.message || 'Publishing is not set up.');
 }
 
@@ -37,5 +50,5 @@ function describePublishingStatus(setupState) {
 }
 
 if (typeof module === 'object' && module.exports) {
-  module.exports = { describePublishingRow, describePublishingStatus };
+  module.exports = { describePublishingRow, describePublishingStatus, publishingRoute };
 }

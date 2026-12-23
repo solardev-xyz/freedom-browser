@@ -271,6 +271,12 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await startFakeAnt(electronApp);
     await setNode(electronApp, { walletScan: scanning(32_000_000) });
     await wireRealService(electronApp);
+    // The node's list, read and empty: "no storage yet" is said only on a
+    // list that was read (#1571).
+    await electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('swarm:get-stamps');
+      ipcMain.handle('swarm:get-stamps', () => ({ success: true, stamps: [] }));
+    });
     await openStorage(window);
 
     const status = window.locator('#stamp-scan-status');
@@ -444,7 +450,7 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await shoot(window, 'storage-state-failed');
   });
 
-  test('the storage screen shows the stalled-scan warning over the empty state', async ({
+  test('the storage screen shows the stalled-scan warning, with no claim that the wallet owns nothing', async ({
     electronApp,
     window,
   }) => {
@@ -459,6 +465,11 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
       },
     });
     await wireRealService(electronApp);
+    // A list read and empty: only the stalled search keeps "no storage yet" away.
+    await electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('swarm:get-stamps');
+      ipcMain.handle('swarm:get-stamps', () => ({ success: true, stamps: [] }));
+    });
     await openStorage(window);
     await expect(window.locator('#stamp-scan-status')).toHaveText(/trying again/);
     await expect(window.locator('#stamp-list-empty')).toBeHidden();
@@ -469,7 +480,8 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
       /^The Swarm node could not finish looking for storage this wallet already owns/
     );
     await expect(window.locator('#stamp-scan-status')).toBeHidden();
-    await expect(window.locator('#stamp-list-empty')).toBeVisible();
+    // A search that gave up is no proof of owning nothing (#1571).
+    await expect(window.locator('#stamp-list-empty')).toBeHidden();
     await shoot(window, 'storage-stalled');
   });
 

@@ -59,6 +59,20 @@ describe('swarm_storage', () => {
     });
   });
 
+  // Round 28: what stopped a request, each with its account, as Setup lists it.
+  test('a request stopped by open payments says which, each with its account', async () => {
+    const open = [{ id: 'deposit|run:1|#1', kind: 'deposit', amountPlur: '1000000000000000', amountWei: null, at: 1, hash: '0x' + '7'.repeat(64), sent: true, kept: false, wallet: '0x' + '2'.repeat(40), chequebook: '0x' + '3'.repeat(40) }];
+    const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'failed', outcome: 'nothing-sent', blocked: true, open, error: 'A top-up your node started is waiting for confirmation. Nothing was sent for this purchase.' } } });
+    expect(await controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' })).toMatchObject({ state: 'failed', blockedBy: open });
+  });
+
+  // Round 28: a done result's own transactions reach the Agent too.
+  test('a done result carries its own transactions', async () => {
+    const tx = { kind: 'deposit', amount: '10000000000000000', hash: '0x' + '7'.repeat(64), wallet: '0x' + '2'.repeat(40), chequebook: '0x' + '3'.repeat(40), sent: true, state: 'landed' };
+    const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'done', outcome: 'done', result: { deposit: true }, transactions: [tx] } } });
+    expect(await controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' })).toMatchObject({ state: 'done', transactions: [tx] });
+  });
+
   test("a node wallet short of xDAI: the approved quote's payer and shortfall, not the sidebar's balance read", async () => {
     const QUOTED = '0x' + '2'.repeat(40);
     const quote = { walletAddress: QUOTED, sufficientFunds: false, xdaiToSendWei: '100000000000000000', send: { display: '0.1', wei: '100000000000000000' } };

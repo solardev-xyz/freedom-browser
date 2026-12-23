@@ -69,8 +69,8 @@ const SETTLEMENTS_MAX_AGE_MS = 15_000;
 const NODE_INFO_MAX_AGE_MS = 5_000;
 const STORE_FILE = 'swarm-browsing-credit.json';
 const STORE_VERSION = 1;
-const ZERO_ADDRESS = /^0x0{40}$/i;
-const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+// The one reading of what a node says of its chequebook (chequebook-state.js).
+const { chequebookStateOf } = require('./chequebook-state');
 
 function toBigInt(value) {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') {
@@ -328,6 +328,9 @@ function createBrowsingCreditService({
   const asks = new Set();
   let settlementsAt = 0;
   let addressCache = null; // { at, address }
+  // The last address read failed: what the node has is unknown now, the
+  // last answer kept only as last known (Codex round 28).
+  let addressFailed = false;
   let toggle = { inProgress: false, error: null };
   // `/node`'s settlement, read while the node runs: { at, settlement } with
   // `settlement` null on a node from before the switch; null: not read yet.
@@ -382,12 +385,19 @@ function createBrowsingCreditService({
   async function readChequebookAddress() {
     if (addressCache && now() - addressCache.at < BALANCE_MAX_AGE_MS) return addressCache.address;
     const res = await api.getChequebookAddress();
-    if (!res.ok) return addressCache?.address;
+    // A read that failed says nothing now: the last answer is never taken
+    // as a fresh one (Codex round 28).
+    if (!res.ok) {
+      addressFailed = true;
+      return undefined;
+    }
+    addressFailed = false;
     // One reading of the node's answer (Codex round 27): an address, null
     // for the zero address (the node said it has none), false for anything
     // else (missing or malformed: unknown, never "none").
     const raw = res.data?.chequebookAddress;
-    const address = typeof raw !== 'string' || !ADDRESS.test(raw) ? false : ZERO_ADDRESS.test(raw) ? null : raw.toLowerCase();
+    const state = chequebookStateOf(raw, 'address');
+    const address = state === 'unknown' ? false : state === 'absent' ? null : raw.toLowerCase();
     addressCache = { at: now(), address };
     return address;
   }
@@ -434,10 +444,18 @@ function createBrowsingCreditService({
       return;
     }
     const res = await api.getChequebookBalance();
-    if (!res.ok) return;
-    const totalPlur = toBigInt(res.data?.totalBalance);
-    const availablePlur = toBigInt(res.data?.availableBalance);
-    if (totalPlur === null || availablePlur === null) return;
+    const totalPlur = res.ok ? toBigInt(res.data?.totalBalance) : null;
+    const availablePlur = res.ok ? toBigInt(res.data?.availableBalance) : null;
+    if (totalPlur === null || availablePlur === null) {
+      // The book is there; its balance couldn't be read now. A balance read
+      // earlier of this same book stays, marked as old, so it decides
+      // nothing current (Codex round 28); another book's or none says
+      // only that the balance is unread.
+      chequebook = chequebook?.address === address && chequebook.totalPlur != null
+        ? { ...chequebook, stale: true }
+        : { at, address, unreadBalance: true };
+      return;
+    }
     chequebook = {
       at,
       address,
@@ -446,6 +464,7 @@ function createBrowsingCreditService({
       // Ant sets this when it could not count the cheques it has written;
       // availableBalance is then the on-chain balance, an upper bound.
       availableExact: !res.data?.availableBalanceError,
+      stale: false,
     };
   }
 
@@ -464,6 +483,7 @@ function createBrowsingCreditService({
     if (!chequebook) return undefined;
     if (chequebook.unknown) return { unknown: true };
     if (!chequebook.address) return null;
+    if (chequebook.unreadBalance) return { address: chequebook.address, unreadBalance: true, readAt: chequebook.at };
     return {
       address: chequebook.address,
       total: formatPlur(chequebook.totalPlur),
@@ -474,6 +494,8 @@ function createBrowsingCreditService({
       // When the read this balance came from started: a balance read before
       // a top-up landed can't show it (the card's freshness rule, #1571).
       readAt: chequebook.at,
+      // A later read of it failed: last known, deciding nothing current.
+      stale: chequebook.stale === true,
     };
   }
 
@@ -516,6 +538,9 @@ function createBrowsingCreditService({
       toggle: { ...toggle },
       // undefined: not read yet; null: the node has no chequebook.
       chequebook: status === 'running' ? publicChequebook() : undefined,
+      // The same fact as one state, from the one normalizer: 'present',
+      // 'absent' or 'unknown' (chequebook-state.js).
+      chequebookState: status !== 'running' || chequebook == null || addressFailed ? 'unknown' : chequebook.unknown ? 'unknown' : chequebook.address ? 'present' : 'absent',
       spend: publicSpend(),
       refillCap: publicRefillCap(),
     };
