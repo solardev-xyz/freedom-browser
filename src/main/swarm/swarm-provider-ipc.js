@@ -1443,7 +1443,6 @@ async function handleWriteSingleOwnerChunk(params, origin) {
 /** swarm_publishSingleOwnerChunk's params (see PARAM_CHECKS). */
 function checkPublishSingleOwnerChunkParams(params) {
   if (!params || typeof params !== 'object') {
-
     return invalidParams('params is required');
   }
 
@@ -1470,7 +1469,6 @@ function checkPublishSingleOwnerChunkParams(params) {
   if (!span.ok) {
     return invalidParams('span must be a non-negative unsigned 64-bit integer', 'invalid_span');
   }
-
 
   return { value: { owner, payload, span } };
 }

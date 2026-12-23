@@ -248,15 +248,6 @@ async function readBatch(batchId) {
 }
 
 /**
- * What swarm_addBatch would do, checked against the chain: main's own
- * reading of the batch, which is all the prompt shows. Run again before
- * the batch is handed to the node.
- * @param {Object} params - the page's swarm_addBatch params
- * @param {{ origin: string, claimedBy: (batchId: string) => string|null }} context
- *   the requesting origin, and who added a batch before (checkBatchClaim)
- * @returns {Promise<{ ok: true, value: Object } | Object>}
- */
-/**
  * swarm_addBatch's params on their own, before anything is read: the batch
  * id and relay, and no other keys. describeAddBatch runs this first; the
  * chrome runs it before the storage prompts too.
@@ -276,6 +267,15 @@ function checkAddBatchParams(params) {
   return { ok: true, value: { batchId, relay: relay.value } };
 }
 
+/**
+ * What swarm_addBatch would do, checked against the chain: main's own
+ * reading of the batch, which is all the prompt shows. Run again before
+ * the batch is handed to the node.
+ * @param {Object} params - the page's swarm_addBatch params
+ * @param {{ origin: string, claimedBy: (batchId: string) => string|null }} context
+ *   the requesting origin, and who added a batch before (checkBatchClaim)
+ * @returns {Promise<{ ok: true, value: Object } | Object>}
+ */
 async function describeAddBatch(params, { origin, claimedBy } = {}) {
   if (typeof origin !== 'string' || !origin || typeof claimedBy !== 'function') {
     throw new TypeError('describeAddBatch needs the requesting origin and a claimedBy lookup');
