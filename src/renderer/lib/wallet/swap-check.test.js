@@ -55,7 +55,8 @@ test('each payment in words: what, how much, when and its hash if known; the lis
   expect(paymentTime(undefined, NOW)).toBe('');
   expect(describePayment(topUp, NOW)).toBe('A top-up of 0.1 xBZZ started at 14:05 (0x77777777…7777)');
   // Sent only on the bridge's word that it was (round 21, #1571).
-  expect(describePayment({ ...topUp, sent: true }, NOW)).toBe('A top-up of 0.1 xBZZ sent at 14:05 (0x77777777…7777)');
+  // Its time is when it started (its admission), sent or not (round 25).
+  expect(describePayment({ ...topUp, sent: true }, NOW)).toBe('A top-up of 0.1 xBZZ started at 14:05 and sent (0x77777777…7777)');
   expect(describePayment({ ...topUp, sent: false }, NOW)).toBe('A top-up of 0.1 xBZZ started at 14:05 (0x77777777…7777)');
   expect(describePayment(swap, NOW)).toBe('A swap of xDAI for xBZZ started at 14:05');
   expect(describeOpenPayments([topUp], NOW)).toBe(
@@ -79,7 +80,7 @@ test('settled payments in words: each once, sent, with whether it landed', () =>
   expect(settledPayments({ payments: { settled: [landed] } })).toEqual([landed]);
   expect(settledPayments({ payments: {} })).toEqual([]);
   expect(describeSettledPayments([landed, reverted], NOW)).toBe(
-    'Confirmed on Gnosis Chain: A top-up of 0.1 xBZZ sent at 14:05 (0x77777777…7777) landed; A swap of 0.432 xDAI for xBZZ sent at 14:05 reverted, so it moved nothing.'
+    "Confirmed on Gnosis Chain: A top-up of 0.1 xBZZ started at 14:05 and sent (0x77777777…7777): landed; A swap of 0.432 xDAI for xBZZ started at 14:05 and sent: reverted, so its amount didn't move."
   );
   expect(describeSettledPayments([], NOW)).toBe('');
 });

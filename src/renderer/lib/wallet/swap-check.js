@@ -68,10 +68,11 @@ export function describePayment(payment, now = Date.now()) {
     typeof payment.hash === 'string'
       ? ` (${payment.hash.slice(0, 10)}…${payment.hash.slice(-4)})`
       : '';
-  // Sent only on the bridge's word that it was (`sent`); an admission alone
-  // was only started, and may still have been refused or handed back.
-  const verb = payment.sent === true ? 'sent' : 'started';
-  return `${what}${at ? ` ${verb} at ${at}` : ''}${hash}`;
+  // The time is when it started (its admission); sent only on the bridge's
+  // word that it was (`sent`): an admission alone may still be refused or
+  // handed back.
+  const started = at ? ` started at ${at}` : '';
+  return `${what}${started}${payment.sent === true ? `${started ? ' and' : ','} sent` : ''}${hash}`;
 }
 
 /** The open payments in words, each "waiting for confirmation". */
@@ -96,7 +97,8 @@ export function settledPayments(state) {
  */
 export function describeSettledPayments(settled, now = Date.now()) {
   if (settled.length === 0) return '';
-  const lines = settled.map((payment) => `${describePayment({ ...payment, sent: true }, now)} ${payment.outcome === 'landed' ? 'landed' : 'reverted, so it moved nothing'}`);
+  // A revert moved none of its amount; a network fee may still have gone.
+  const lines = settled.map((payment) => `${describePayment({ ...payment, sent: true }, now)}: ${payment.outcome === 'landed' ? 'landed' : 'reverted, so its amount didn\'t move'}`);
   return `Confirmed on Gnosis Chain: ${lines.join('; ')}.`;
 }
 

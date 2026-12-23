@@ -66,6 +66,20 @@ function ownNodeUp(node) {
   return node?.registryMode === 'bundled' && (node.status === 'running' || node.status === 'error');
 }
 
+// A cancellation, as main recorded it: its outcome, and a `message` (a
+// cancellation is no error). Missing evidence is never "nothing sent".
+function cancelled(op) {
+  const outcome = op.outcome === 'nothing-sent' ? 'nothing-sent' : 'may-have-gone-out';
+  return {
+    operationId: op.id,
+    kind: op.kind,
+    phase: 'cancelled',
+    state: 'cancelled',
+    outcome,
+    message: `The purchase was rejected or cancelled. ${outcome === 'nothing-sent' ? NOTHING_SENT : MAY_HAVE_GONE_OUT}`,
+  };
+}
+
 function summary(op, node = null) {
   if (!op) return { state: 'none' };
   const base = { operationId: op.id, kind: op.kind, phase: op.phase };
@@ -78,6 +92,7 @@ function summary(op, node = null) {
     const outcome = op.outcome === 'nothing-sent' ? 'nothing-sent' : 'may-have-gone-out';
     return { ...base, state: 'failed', outcome, error: op.error ?? (outcome === 'nothing-sent' ? NOTHING_SENT : MAY_HAVE_GONE_OUT) };
   }
+  if (op.phase === 'cancelled') return cancelled(op);
   // Held: Freedom isn't asking for a payment (the node's wallet isn't the
   // profile's own yet, or the wallet must be unlocked): why, and nothing of
   // where or how much to send (#1571).
@@ -193,35 +208,31 @@ class SwarmStorageController {
       if (!op || op.id !== opId) {
         // Gone from the screen: how it ended, as the setup service recorded it.
         const ended = svc.outcomeOf?.(opId) ?? null;
-        // What a cancellation says was sent comes only from main's outcome:
-        // nothing sent, or a payment that may have gone out (missing
-        // evidence is never "nothing").
+        // A rejection or cancellation with nothing sent is the user's
+        // cancel, with main's outcome on it; one after a payment may have
+        // gone out is answered with that outcome.
         if (ended?.phase === 'cancelled' && ended.outcome === 'nothing-sent') {
-          throw new AutomationError(
-            ERROR_CODES.USER_CANCELLED,
-            `The purchase was rejected or cancelled before Freedom sent it. ${NOTHING_SENT}`
-          );
-        }
-        if (ended?.phase === 'cancelled') {
-          return {
-            operationId: opId,
-            kind: ended.kind,
-            phase: 'cancelled',
-            state: 'cancelled',
-            outcome: 'may-have-gone-out',
-            message: `The purchase was cancelled. ${MAY_HAVE_GONE_OUT}`,
-          };
+          throw new AutomationError(ERROR_CODES.USER_CANCELLED, cancelled(ended).message, {
+            details: { operationId: opId, outcome: 'nothing-sent' },
+          });
         }
         if (ended) return summary(ended);
+        // Its record is gone (more purchases since): nothing is known of how
+        // it ended, and current reads can't tell what it paid.
         return {
           operationId: opId,
           state: 'unknown',
+          outcome: 'unknown',
           message:
-            'Freedom no longer shows how this purchase ended. Check before buying again: GET /stamps for a new batch, GET /batches/{id} for a resize (its depth), GET /v0/settlement/deposit for a deposit.',
+            "Freedom no longer has this purchase's result, so it can't say what it paid. Check Deposit in Freedom lists top-ups and swaps, and Storage shows storage the node has (GET /stamps, GET /batches/{id}, GET /v0/settlement/deposit read the same now); neither says which purchase paid for what. Ask the user before buying again.",
         };
       }
-      // A hold says why at once, not after the wait.
-      if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'awaiting-funds' || op.withheld) {
+      // A hold says why at once, not after the wait; so does a cancellation
+      // main keeps on screen (a payment of it may have gone out).
+      if (op.phase === 'cancelled' && op.outcome === 'nothing-sent') {
+        throw new AutomationError(ERROR_CODES.USER_CANCELLED, cancelled(op).message, { details: { operationId: opId, outcome: 'nothing-sent' } });
+      }
+      if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'cancelled' || op.phase === 'awaiting-funds' || op.withheld) {
         return summary(op, state.node);
       }
       if (Date.now() >= deadline) return summary(op, state.node);

@@ -495,14 +495,16 @@ async function startOperation(request) {
   const turn = currentSidebarTurn();
   const result = await window.publishSetup?.arm(request);
   // A refusal (another purchase still running, say) is shown on the setup
-  // screen, over the operation that is in the way.
-  const error = result && !result.ok ? result.error || 'Could not start.' : null;
+  // screen, over the operation that is in the way; one on open payments as
+  // their ids, which Setup lists live.
+  const blocked = result && !result.ok && result.blocked === true && Array.isArray(result.open);
+  const error = result && !result.ok && !blocked ? result.error || 'Could not start.' : null;
   // Only while this screen still has the sidebar: a screen that took it
   // meanwhile (a Send) keeps it, and Setup shows the operation when it is
   // opened next (#1599).
   if (!isOpen || turn !== currentSidebarTurn()) return;
   closeStampManager();
-  openPublishSetup({ error });
+  openPublishSetup({ error, open: blocked ? result.open.map((payment) => payment.id) : null });
 }
 
 // ============================================

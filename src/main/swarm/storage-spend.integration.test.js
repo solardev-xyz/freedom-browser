@@ -566,7 +566,7 @@ test('a transfer whose broadcast is uncertain stays counted, and the top-up is r
     await until(() => ['done', 'failed'].includes(phase(w)));
     expect(spentAtFailure.depositPlur).toBe(100_000_000_000_000n);
     expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
-    expect(why(w)).toBe("Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.");
+    expect(why(w)).toBe('Topping up the deposit stopped at the "deposit transfer" step: your node couldn\'t confirm whether it sent the transaction. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.');
   } finally {
     await w.done();
   }
@@ -777,7 +777,7 @@ describe('round 7 on #1565', () => {
         w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
         await until(() => ['done', 'failed'].includes(phase(w)));
         expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
-        expect(why(w)).toMatch(/Restart the node and let it finish looking for your storage/);
+        expect(why(w)).toMatch(/A restart makes the node look again for storage it owns/);
       } finally {
         await w.done();
       }
@@ -797,8 +797,8 @@ describe('round 7 on #1565', () => {
       w.service.arm({ kind: 'deposit' }, { sender: { once() {} } });
       await until(() => ['done', 'failed'].includes(phase(w)));
       expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
-      expect(why(w)).toMatch(/Check Deposit shows each payment/);
-      expect(why(w)).not.toMatch(/check your storage|Restart the node/);
+      expect(why(w)).toMatch(/Check Deposit lists top-ups and swaps/);
+      expect(why(w)).not.toMatch(/restart/i);
       // No balance settles the open top-up, neither a small unrelated credit
       // nor the full shortfall: only its verified receipt would (round 14).
       const book = (depositPlur) =>
@@ -935,11 +935,11 @@ describe('round 8 on #1565', () => {
         // from a refused send.
         expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
         if (accepted) {
-          expect(why(w)).toMatch(/restart the node/i);
+          expect(why(w)).toMatch(/A restart makes the node look again for storage it owns/);
           expect(why(w)).not.toMatch(/in a minute/);
         } else {
           expect(why(w)).toMatch(/your node reports the RPC refused the transaction/);
-          expect(why(w)).not.toMatch(/restart the node/i);
+          expect(why(w)).not.toMatch(/restart/i);
         }
       } finally {
         await w.done();
@@ -979,7 +979,7 @@ describe('round 8 on #1565', () => {
           // One outcome, whatever the swap's receipt says by the time it is
           // read: the payment list says that (round 24).
           expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
-          expect(why(w)).toBe('Buying storage failed on Gnosis Chain at "swap xDAI for xBZZ": your node reported an error. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.');
+          expect(why(w)).toBe('Buying storage stopped at the "swap xDAI for xBZZ" step: your node reported an error. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.');
         } else {
           expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'nothing-sent' });
         }
@@ -1129,7 +1129,7 @@ test('an extension whose top-up broadcast is uncertain is reported uncertain, wi
     w.service.arm({ kind: 'extend', batchId: BATCH, days: 30 }, { sender: { once() {} } });
     await until(() => ['done', 'failed'].includes(phase(w)));
     expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
-    expect(why(w)).toMatch(/restart the node/i);
+    expect(why(w)).toMatch(/A restart makes the node look again for storage it owns/);
   } finally {
     await w.done();
   }
@@ -1178,7 +1178,7 @@ describe('round 9 on #1565', () => {
         // Registered, then the answer was lost; Ant lists the batch with its own figures, not the quote's.
         w.stamps()[w.stamps().length - 1] = { batchID: 'cd'.repeat(32), usable: true, depth: 20, amount: '0' };
         void answer;
-        return { ok: false, status: 0, data: null, message: 'error sending request for url (http://127.0.0.1:1633/v0/storage/buy): connection reset', outcome: 'may-have-gone-out' };
+        return { ok: false, status: 0, data: null, message: 'error sending request for url (http://127.0.0.1:1633/v0/storage/buy): connection reset', uncertain: true };
       });
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
       await until(() => ['done', 'failed'].includes(phase(w)));
@@ -1321,7 +1321,7 @@ describe('round 9 on #1571: recording a payment is a condition of sending it, an
         await until(() => w.service.getState().payments.open.length === 0);
         // The answer was lost, so one outcome, on screen and in its outcome,
         // also once dismissed; the given-back transfer leaves the list (round 24).
-        const plain = { phase: 'failed', outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed." };
+        const plain = { phase: 'failed', outcome: 'may-have-gone-out', error: "Cannot reach the Swarm node. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought." };
         expect(w.service.getState().operation).toMatchObject(plain);
         expect(w.service.outcomeOf(opId)).toMatchObject(plain);
         w.service.dismiss(opId);
@@ -1337,4 +1337,55 @@ describe('round 9 on #1571: recording a payment is a condition of sending it, an
       await w.done();
     }
   });
+});
+
+// Codex round 25, finding 4, with the real policy and bridge: what a budget
+// charged stays charged when it retires and a new one opens under the same
+// id, and a transfer charged to a buy stops it from pricing again.
+describe('round 25: charges kept apart from the active allowance', () => {
+  const BUSY = 'another on-chain operation of this node is in progress; retry when it finishes';
+
+  test("a chequebook transfer charged to a buy during its write, then Ant's busy answer: no second POST, and 'may have gone out'", async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      w.ant.buyStorage.mockImplementationOnce(async () => {
+        const reply = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
+        expect(reply.error).toBeUndefined();
+        return { ok: false, status: 409, data: { code: 409, message: BUSY }, message: BUSY };
+      });
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
+      expect(w.ant.buyStorage).toHaveBeenCalledTimes(1);
+    } finally {
+      await w.done();
+    }
+  });
+
+  test("an allowance's fee charged before a node restart retired the budget, then Ant's busy answer and a definite refusal on the next write: 'may have gone out', no Try Again", async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      w.ant.buyStorage
+        .mockImplementationOnce(async () => {
+          const reply = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('approve', [CONTRACTS.POSTAGE, PER_CHUNK]));
+          expect(reply.error).toBeUndefined();
+          const id = w.service.getState().operation.id;
+          expect(w.policy.spent(id).gasWei).toBeGreaterThan(0n);
+          // The node restarts before Ant's answer is handled: the budget retires.
+          w.setStatus('stopped');
+          w.setStatus('running');
+          expect(w.policy.spent(id)).toBeNull();
+          return { ok: false, status: 409, data: { code: 409, message: BUSY }, message: BUSY };
+        })
+        .mockImplementationOnce(async () => ({ ok: false, status: 400, data: { code: 400, message: 'bad request' }, message: 'bad request' }));
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      // It prices again after REQUOTE_MS (real time here).
+      await until(() => w.ant.buyStorage.mock.calls.length === 2 && ['done', 'failed'].includes(phase(w)), 15_000);
+      const op = w.service.getState().operation;
+      expect(op).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
+      expect(w.service.arm({ tryAgain: op.id }, { sender: { once() {} } })).toMatchObject({ ok: false, stale: true });
+    } finally {
+      await w.done();
+    }
+  }, 20_000);
 });

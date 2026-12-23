@@ -132,21 +132,23 @@ export function describeExecuting(operation) {
       text: 'Your storage is bought. The Swarm network is confirming it, which takes a moment. You can close this screen.',
     };
   }
+  // Main checks the node and its payer before it sends anything: nothing
+  // here says a payment is under way.
   switch (operation?.request?.kind) {
     case 'extend':
       return {
         title: 'Extending Your Storage',
-        text: 'Your Swarm node is paying for the extension on Gnosis Chain. This takes about a minute. You can close this screen.',
+        text: 'Freedom is checking your Swarm node and sending it the extension. This takes about a minute. You can close this screen.',
       };
     case 'deposit':
       return {
         title: 'Topping Up the Deposit',
-        text: 'Your Swarm node is moving xBZZ into its chequebook on Gnosis Chain. This takes about a minute. You can close this screen.',
+        text: 'Freedom is checking your Swarm node and sending it the top-up. This takes about a minute. You can close this screen.',
       };
     default:
       return {
         title: 'Activating Your Storage',
-        text: 'Your Swarm node is buying your storage on Gnosis Chain, swapping xDAI for xBZZ first if it needs to. This takes about a minute. You can close this screen.',
+        text: 'Freedom is checking your Swarm node and sending it the purchase. This takes about a minute. You can close this screen.',
       };
   }
 }
@@ -156,22 +158,23 @@ export function describeExecuting(operation) {
 export function describeDone(operation) {
   const kind = operation?.request?.kind;
   if (kind === 'deposit') {
-    if (operation?.result?.alreadyFull) return 'The chequebook deposit is already full.';
-    // The node answered without a transfer of its own: nothing was added by
-    // this request. Whether the deposit already had enough is nothing this
-    // says (only a target read, alreadyFull, establishes that).
-    if (operation?.result?.nothingSent) {
-      return 'The node sent no transfer for this top-up, so it added nothing to the chequebook deposit. Check Deposit shows any payment it made.';
+    if (operation?.result?.alreadyFull) return "Your node's figures show the chequebook deposit at its target.";
+    // No transfer went through Freedom's bridge for it: that, and where any
+    // other payment of it shows. Whether the deposit already had enough is
+    // nothing this says (only a target read, alreadyFull, establishes that).
+    if (operation?.result?.noTransfer) {
+      return 'Your node answered the top-up without a transfer through Freedom. Check Deposit lists any payment it made.';
     }
     const amount = operation?.request?.amountPlur ? formatXbzz(operation.request.amountPlur) : null;
-    // The node says it sent it, but no verified receipt says so yet: never
-    // "added" before that proof.
+    // The node's answer, with no verified receipt yet: never "added".
     if (operation?.result?.pending) {
-      return `Your node started the top-up${amount ? ` of ${amount} xBZZ` : ''}, and it may have been sent, but Freedom hasn't confirmed it on Gnosis Chain yet. Check Deposit lists it while it waits for confirmation.`;
+      return `Your node answered the top-up${amount ? ` of ${amount} xBZZ` : ''}. Check Deposit shows its transfer while it waits for confirmation.`;
     }
+    // A verified credit, and only that: whether the deposit is at its target,
+    // or peers are paid, is for the figures and settings that say so.
     return amount
-      ? `Added ${amount} xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.`
-      : 'The chequebook deposit is topped up. Uploads and faster downloads can pay for bandwidth again.';
+      ? `Freedom verified a credit of ${amount} xBZZ to the chequebook deposit.`
+      : "Freedom verified the top-up's credit to the chequebook deposit. Check Deposit shows the balance.";
   }
   if (kind === 'extend') return 'Your storage is extended.';
   // Bought on its own answer, not usable yet (still spreading, or the
@@ -235,7 +238,10 @@ export function describePublishCta(state, credit = null) {
   const op = state.operation;
   if (op?.phase === 'approving')
     return cta('Approve the Purchase', 'Waiting for you in the approvals panel');
-  if (op?.phase === 'executing') return cta('Buying Storage…', 'This takes about a minute');
+  if (op?.phase === 'executing') {
+    const doing = { deposit: 'Topping Up the Deposit…', extend: 'Extending Storage…' }[op.request?.kind] ?? 'Buying Storage…';
+    return cta(doing, 'This takes about a minute');
+  }
   if (op?.phase === 'confirming') {
     return cta('Confirming Storage…', 'The network is confirming your storage');
   }
@@ -254,9 +260,17 @@ export function describePublishCta(state, credit = null) {
   if (op?.withheld) {
     return cta('Publishing Setup', WITHHELD_HINTS[op.withheld] ?? WITHHELD_HINTS.unavailable);
   }
-  // Storage that works outranks an earlier attempt that did not finish.
+  // An ended purchase that may have sent a payment says so, whatever else
+  // is ready; one that sent nothing gives way to storage that works.
+  if ((op?.phase === 'failed' || op?.phase === 'cancelled') && op.outcome !== 'nothing-sent') {
+    return cta('Publishing Setup', 'A payment of the last purchase may have gone out');
+  }
   if (op?.phase === 'failed' && state.readiness?.key !== 'ready') {
-    return cta('Publishing Setup', 'The last purchase did not finish');
+    return cta('Publishing Setup', 'The last purchase failed; nothing was sent');
+  }
+  // Bought on its own answer, not usable yet: no new plan offered for it.
+  if (op?.phase === 'done' && op.result?.slow === true && state.readiness?.key !== 'ready') {
+    return cta('Manage Storage', "Your storage was bought; it isn't usable yet", 'storage');
   }
 
   switch (state.readiness?.key) {

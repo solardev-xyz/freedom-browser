@@ -55,10 +55,12 @@ describe('Freedom built-in Agent skills', () => {
     expect(content.toString('utf8')).toContain('swarm_storage');
     expect(content.toString('utf8')).toContain('approvals panel');
     expect(content.toString('utf8')).toContain('`node_request` refuses those writes');
-    // An uncertain result is reconciled where its outcome shows.
-    expect(content.toString('utf8')).toContain('for a new batch, `GET /stamps`');
-    expect(content.toString('utf8')).toContain('for a resize, `GET /batches/<batchID>`');
-    expect(content.toString('utf8')).toContain('for a chequebook deposit, `GET /v0/settlement/deposit`');
+    // An ended purchase's outcome, and reads that show what the node has
+    // now without saying which purchase paid for it (round 25 on #1571).
+    expect(content.toString('utf8')).toContain('`done`, `nothing-sent` or `may-have-gone-out`');
+    expect(content.toString('utf8')).toContain('`GET /stamps`, `GET /batches/<batchID>`');
+    expect(content.toString('utf8')).toContain('none says which purchase paid for it');
+    expect(content.toString('utf8')).not.toContain('likely');
   });
 
   test.each([

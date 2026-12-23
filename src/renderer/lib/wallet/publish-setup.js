@@ -284,7 +284,11 @@ export function initPublishSetup() {
     // another window put up stays). As drawn.
     if (failedSecondary === 'acknowledge') againOperation({ acknowledged: blockedIds });
     else if (failedSecondary === 'new') againOperation();
-    else void dismissOperation();
+    else if (failedSecondary === 'close') {
+      // A cancellation's result: left, as on the done view.
+      void dismissOperation();
+      closePublishSetup();
+    } else void dismissOperation();
   });
   nodeActionBtn?.addEventListener('click', () => restartNode());
 
@@ -309,6 +313,9 @@ export async function openPublishSetup({
   error = null,
   reason = null,
   plans: openOnPlans = false,
+  // A start the opener's screen had refused on open payments: their ids,
+  // listed live here (never the refusal's prose) until none still applies.
+  open = null,
 } = {}) {
   if (refuseSubscreenWhileInFlight('Publish setup screen')) return;
 
@@ -331,6 +338,11 @@ export async function openPublishSetup({
   // visit's own error on the first render.
   refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
   startError = typeof error === 'string' && error ? error : null;
+  const handedIds = Array.isArray(open) ? open.filter((id) => typeof id === 'string') : [];
+  if (handedIds.length > 0) {
+    refusedOpen = { opId: null, ids: handedIds, phase: null, visit, tied: true, byPayments: true };
+    startError = null;
+  }
   shownFinishedOpId = null;
   show(payWalletError, false);
   void window.publishSetup?.watch('publish-setup', true);
@@ -354,7 +366,8 @@ let statePushes = 0;
 
 // What the failed view's buttons do, as last drawn: the primary 'retry'
 // (Try Again) or 'check' (Check Deposit); the second 'cancel', 'new' (Start
-// a New Purchase) or 'acknowledge' (I checked, continue anyway).
+// a New Purchase), 'acknowledge' (I checked, continue anyway) or 'close' (a
+// cancellation's result).
 let failedPrimary = null;
 let failedSecondary = null;
 // The open payments a blocked result listed, as drawn: its "I checked,
@@ -367,6 +380,8 @@ let blockedIds = [];
 // A refused start: the result it was refused for (and the visit), so it
 // never shows above another; `ids`: the payments a blocked refusal named.
 let refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
+// The phases of a result that stays on screen until a viewer leaves it.
+const FINISHED_PHASES = new Set(['done', 'failed', 'cancelled']);
 // Whether the result on screen is in review (open payments listed, "I
 // checked, continue anyway"), as drawn: the click does what was drawn.
 let reviewing = false;
@@ -388,7 +403,7 @@ export function closePublishSetup() {
     isOpen &&
     op &&
     op.id === shownFinishedOpId &&
-    (op.phase === 'done' || op.phase === 'failed')
+    FINISHED_PHASES.has(op.phase)
   ) {
     void dismissOperation();
   }
@@ -420,7 +435,7 @@ function show(el, visible) {
 function visibleOperation(state) {
   const op = state?.operation;
   if (!op) return null;
-  if (op.id === dismissedOpId && (op.phase === 'done' || op.phase === 'failed')) return null;
+  if (op.id === dismissedOpId && FINISHED_PHASES.has(op.phase)) return null;
   return op;
 }
 
@@ -442,7 +457,9 @@ function currentView(state) {
     if (op.phase === 'approving' || op.phase === 'executing' || op.phase === 'confirming')
       return 'executing';
     if (op.phase === 'done') return 'done';
-    if (op.phase === 'failed') return 'failed';
+    // A cancellation main keeps on screen (a payment of it may have gone
+    // out) shows like a failure: its outcome, and where to check.
+    if (op.phase === 'failed' || op.phase === 'cancelled') return 'failed';
     return 'pay';
   }
   const key = state?.readiness?.key;
@@ -458,14 +475,22 @@ function currentView(state) {
 }
 
 /**
- * A refused Try Again is over once what it was refused on is: the failed
- * result it was refused for is gone or changed (verified done since, say),
- * or each payment it named is confirmed or past its day. The refusal goes
- * before any view is drawn, so it never stands above a result it no longer
+ * A refused start is over once what it was refused on is: the result it
+ * was refused for is gone or in another phase, or each payment it named is
+ * confirmed, handed back or past its day. One handed over by another screen
+ * (`byPayments`) goes with its payments or the visit. The refusal goes
+ * before any view is drawn, so it never stands above what it no longer
  * speaks for.
  */
 function clearSpentRefusal(state, op) {
   if (!refusedOpen.tied) return;
+  if (refusedOpen.byPayments) {
+    // Nothing read yet says the payments settled.
+    if (!state?.payments) return;
+    if (refusedOpen.visit === visit && refusedNow(state).length > 0) return;
+    refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
+    return;
+  }
   const sameResult = (op?.id ?? null) === refusedOpen.opId && (op?.phase ?? null) === refusedOpen.phase && refusedOpen.visit === visit;
   if (sameResult && (refusedOpen.ids.length === 0 || refusedNow(state).length > 0)) return;
   refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
@@ -485,8 +510,13 @@ function render() {
   if ((view === 'done' || view === 'failed') && op?.id != null) shownFinishedOpId = op.id;
 
   show(originNote, Boolean(requestOrigin) && view !== 'done');
-  show(errorNote, Boolean(startError));
-  if (errorNote) errorNote.textContent = startError || '';
+  // A start refused on open payments says only what main lists now; on the
+  // result it was refused for, the failed view lists them itself.
+  const refusalText = refusedOpen.ids.length > 0
+    ? (view === 'failed' && refusedOpen.opId === op?.id ? '' : describeRefusedPayments(refusedNow(state)))
+    : startError || '';
+  show(errorNote, Boolean(refusalText));
+  if (errorNote) errorNote.textContent = refusalText;
   if (originText && requestOrigin) {
     originText.textContent = roomShortfall
       ? `${requestOrigin} tried to publish more than your storage has room for.`
@@ -549,11 +579,11 @@ function render() {
     if (failedUncertainText) failedUncertainText.textContent = listed ? `${message} ${listed}` : message;
     if (failedText) failedText.textContent = message;
     // The labels and the clicks go by the same decisions.
-    failedPrimary = uncertain ? 'check' : 'retry';
-    failedSecondary = reviewing ? 'acknowledge' : op.outcome !== 'nothing-sent' ? 'new' : 'cancel';
+    failedPrimary = uncertain || op.phase === 'cancelled' ? 'check' : 'retry';
+    failedSecondary = op.phase === 'cancelled' ? 'close' : reviewing ? 'acknowledge' : op.outcome !== 'nothing-sent' ? 'new' : 'cancel';
     if (failedRetryBtn) failedRetryBtn.textContent = failedPrimary === 'retry' ? 'Try Again' : 'Check Deposit';
     if (failedCancelBtn) {
-      failedCancelBtn.textContent = failedSecondary === 'acknowledge' ? 'I checked, continue anyway' : failedSecondary === 'new' ? 'Start a New Purchase' : 'Cancel';
+      failedCancelBtn.textContent = { acknowledge: 'I checked, continue anyway', new: 'Start a New Purchase', close: 'Close' }[failedSecondary] ?? 'Cancel';
     }
   }
 }
@@ -981,17 +1011,30 @@ async function armOperation(request) {
   const result = await window.publishSetup?.arm(request);
   if (startedIn !== visit) return;
   if (result && !result.ok) {
-    // Shown above whatever view is up while that result is: a refused Try
-    // Again leaves the failed view in place, where the plan list's own error
-    // is hidden. The payments it was refused on join the list the next "I
+    // An obsolete click (its result changed since it was drawn): the view
+    // is drawn again from main's state, with no note of its own.
+    if (result.stale === true) {
+      try {
+        setupState = (await window.publishSetup?.getState()) || setupState;
+      } catch (err) {
+        console.error('[PublishSetup] Failed to read setup state:', err);
+      }
+      if (startedIn === visit) render();
+      return;
+    }
+    // Shown above whatever view is up while that result is: a refused start
+    // leaves the failed view in place, where the plan list's own error is
+    // hidden. A start refused on open payments keeps their ids, listed live
+    // (main's prose isn't kept), and they join the list the next "I
     // checked" acknowledges.
-    startError = result.error || 'Could not start the purchase.';
+    const ids = result.blocked === true && Array.isArray(result.open) ? result.open.map((payment) => payment.id).filter((id) => typeof id === 'string') : [];
+    startError = ids.length > 0 ? null : result.error || 'Could not start the purchase.';
     refusedOpen = {
       opId: from?.id ?? null,
       phase: from?.phase ?? null,
       visit,
       tied: true,
-      ids: result.blocked === true && Array.isArray(result.open) && from ? result.open.map((payment) => payment.id).filter((id) => typeof id === 'string') : [],
+      ids,
     };
     render();
     return;
@@ -1021,7 +1064,12 @@ async function dismissOperation() {
   render();
 }
 
-/** The payments a refused Try Again named that main still lists as open. */
+/** A start refused on open payments, in words: what main lists of them now. */
+function describeRefusedPayments(payments) {
+  return payments.length > 0 ? `Freedom didn't start it: another payment is waiting for confirmation. ${describeOpenPayments(payments)}` : '';
+}
+
+/** The payments a refused start named that main still lists as open. */
 function refusedNow(state) {
   const ids = new Set(refusedOpen.ids);
   return (Array.isArray(state?.payments?.open) ? state.payments.open : []).filter((payment) => ids.has(payment.id));

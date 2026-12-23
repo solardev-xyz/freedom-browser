@@ -243,12 +243,18 @@ function render() {
     chequebook.managed !== false &&
     Boolean(setupState?.canBuy);
 
+  // Freedom's payments that may still land, listed whatever the account
+  // says, a node with no chequebook yet included: a swap of a first purchase
+  // goes out before there is one (#1571).
+  const known = [landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');
   let text;
   if (!account) {
-    text = 'Checking the deposit…';
+    text = ['Checking the deposit…', known].filter(Boolean).join(' ');
   } else if (!chequebook) {
-    text =
-      'Your node does not have a chequebook yet. Your first storage purchase creates it and funds the deposit.';
+    text = [
+      'Your node does not have a chequebook yet. Your first storage purchase creates it and funds the deposit.',
+      known,
+    ].filter(Boolean).join(' ');
   } else if (chequebook.managed === false) {
     // Its own configuration tops it up; what of Freedom's may still land is
     // said all the same (#1571).
@@ -261,14 +267,18 @@ function render() {
   } else if (checkFirst) {
     // What is known, never "used up".
     text = [landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');
-  } else if (chequebook.needsTopUp) {
+  } else if (chequebook.needsTopUp === true) {
+    // The node's own figures, agreeing (main's depositNeed).
     text =
-      'The deposit is used up, so uploads will stall and downloads use the free tier. Top it up to keep publishing and browsing at full speed; you pay in xDAI, like for storage.';
+      'Your node reports the deposit below its target, so uploads may stall and downloads use the free tier. Top it up to keep publishing and browsing at full speed; you pay in xDAI, like for storage.';
   } else if (amountMode) {
     text =
-      'Add xBZZ to pay peers for faster downloads and for uploads. You pay in xDAI; your node swaps it for xBZZ.';
+      'Add xBZZ to pay peers for faster downloads and for uploads. You pay in xDAI; your node swaps it for any xBZZ it lacks.';
+  } else if (chequebook.needsTopUp === false) {
+    text = 'Your node reports the deposit at its target. Your node tops it up by itself when you buy storage.';
   } else {
-    text = 'The deposit is funded. Your node tops it up by itself when you buy storage.';
+    // An absent flag, or figures that contradict each other, say nothing.
+    text = "Your node's figures don't say whether the deposit needs a top-up.";
   }
   if (depositText) depositText.textContent = text;
   acknowledging = checkFirst ? open.map((payment) => payment.id) : null;
@@ -314,7 +324,7 @@ function render() {
   const canTopUp =
     amountKnown &&
     Boolean(chequebook) &&
-    (chequebook.needsTopUp || checkFirst) &&
+    (chequebook.needsTopUp !== false || checkFirst) &&
     chequebook.managed !== false &&
     setupState?.canBuy;
   if (depositBtn) {
@@ -370,9 +380,12 @@ async function handleTopUp() {
   const visit = openVisit;
   const turn = currentSidebarTurn();
   let error = null;
+  let open = null;
   try {
     const result = await window.publishSetup?.arm(request);
-    if (result && !result.ok) error = result.error || 'Could not start the top-up.';
+    // Refused on open payments: their ids, which Setup lists live.
+    if (result && !result.ok && result.blocked === true && Array.isArray(result.open)) open = result.open.map((payment) => payment.id);
+    else if (result && !result.ok) error = result.error || 'Could not start the top-up.';
   } catch (err) {
     error = err?.message || 'Could not start the top-up.';
   } finally {
@@ -384,5 +397,5 @@ async function handleTopUp() {
   // opened next (#1599).
   if (visit !== openVisit || turn !== currentSidebarTurn()) return;
   closeChequebookDeposit();
-  openPublishSetup({ error });
+  openPublishSetup({ error, open });
 }

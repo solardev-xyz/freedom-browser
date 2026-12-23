@@ -26,8 +26,10 @@
  * give-back each. Only the node Freedom runs pays, through its chain bridge,
  * so every record comes from the bridge (#1571). A transaction is one
  * payment however many admissions it has (one operation's, or two
- * purchases' that sent the same signed transaction): every list names it
- * once, by its first admission, and a send of it is a send of every copy.
+ * purchases' that sent the same signed transaction): its copies are grouped
+ * by hash, every list names it once, by its latest admission (whose time
+ * decides how long it holds another back), a send of it is a send of every
+ * copy, and a receipt already held for it settles a new copy at once.
  *
  * Saving a new record is a condition of sending it: `admit` says whether it
  * was kept, and drops it when it wasn't. A later change that can't be saved
@@ -286,7 +288,19 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     const number = admissionOf(admission);
     const existing = number === null ? null : ownRecord(opId, number, hash);
     if (existing) return { record: existing, kept: true };
-    return keepNew(newRecord({ opId, admission: number, wallet, chequebook, hash, amountPlur, amountWei }));
+    const record = newRecord({ opId, admission: number, wallet, chequebook, hash, amountPlur, amountWei });
+    const copies = [...records.values()].filter((other) => other.hash === record.hash);
+    // The same transaction again: the verified receipt already held for it
+    // settles this copy too, and a definite send of it is this copy's.
+    const proof = copies.find((other) => other.state === 'landed' || other.state === 'reverted');
+    if (proof) {
+      record.state = proof.state;
+      record.settledAt = now();
+      record.sent = true;
+    } else if (copies.some((other) => isOpen(other) && other.sent)) {
+      record.sent = true;
+    }
+    return keepNew(record);
   }
 
   /** The bridge said it sent (`uncertain`: only that its outcome is unknown). */
@@ -357,18 +371,18 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     return true;
   }
 
-  // One record per transaction, oldest first: its first admission stands
-  // for every copy of the same hash (a record without one stands alone).
+  // One record per transaction, oldest first: its latest admission stands
+  // for every copy of the same hash (a record without one stands alone), so
+  // a fresh copy of an old transaction holds another back from its own
+  // time, and a copy admitted after an earlier one was dismissed shows.
   function oneEach(list) {
-    const seen = new Set();
-    return list
-      .sort((a, b) => a.at - b.at)
-      .filter((record) => {
-        if (!record.hash) return true;
-        if (seen.has(record.hash)) return false;
-        seen.add(record.hash);
-        return true;
-      });
+    const latest = new Map();
+    const alone = [];
+    for (const record of list) {
+      if (!record.hash) alone.push(record);
+      else if (!latest.has(record.hash) || record.at >= latest.get(record.hash).at) latest.set(record.hash, record);
+    }
+    return [...alone, ...latest.values()].sort((a, b) => a.at - b.at);
   }
 
   /** Open payments for the wallet (and, for top-ups, chequebook); all with neither known. One per transaction. */
