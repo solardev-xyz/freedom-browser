@@ -445,6 +445,34 @@ test('a first buy with no chequebook: the deposit goes into the book the node de
   }
 });
 
+// Codex round 39: an existing book, and the account read during the buy
+// fails. The node sends the deposit right after the answer: it goes in,
+// to the approved book, not lost while a read is awaited.
+test('a buy on an existing book whose account read fails during the write: the deposit after the answer still goes in', async () => {
+  let settlement;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    const buy = w.ant.buyStorage.getMockImplementation();
+    const read = w.ant.getSettlementDeposit.getMockImplementation();
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      w.ant.getSettlementDeposit.mockImplementation(async () => fail(503, 'chain unavailable'));
+      await w.service.refresh({ withAccount: true, freshAccount: true });
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect([phase(w), why(w)]).toEqual(['done', null]);
+    await w.settle();
+    expect(settlement.error).toBeUndefined();
+    expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(1);
+    expect(w.deposit()).toBe(DEPOSIT);
+    w.ant.getSettlementDeposit.mockImplementation(read);
+  } finally {
+    await w.done();
+  }
+});
+
 test('an approved extension tops up the batch at its depth; another batch is refused', async () => {
   const w = await world();
   try {

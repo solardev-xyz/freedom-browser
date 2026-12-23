@@ -67,7 +67,7 @@ const FILES = sources(MAIN).map((file) => ({ name: relative(file), code: code(fs
 // node's root (`/stewardship/<ref>/stamps` is another endpoint). A template
 // joining a node URL to one (`${url}/batches/...`) counts too.
 const ENDPOINT =
-  /(?:['"`]|\$\{(?:url|base|api|root|endpoint|nodeUrl)[^}]*\})(?:\/stamps(?:['"`/?$])|\/batches\/|\/wallet['"`?]|\/chequebook\/(?:address|balance)|\/v0\/storage\/quote|\/v0\/settlement\/deposit)/;
+  /(?:['"`]|\$\{(?:url|base|api|root|endpoint|nodeUrl)[^}]*\})(?:\/stamps(?:['"`/?$])|\/batches\/|\/wallet['"`?]|\/chequebook\/(?:address|balance)|\/v0\/storage\/quote|\/v0\/settlement\/deposit|\/chainstate['"`?])/;
 // What dials the node, or captures the backend a dial goes to.
 const DIALS = /\b(?:getAntApiUrl|callAnt|antRequest|antGet|antBackend|nodeBackend)\s*\(/;
 
@@ -108,7 +108,7 @@ describe('the read boundary is the only reader of what an ask stands on', () => 
 
   test('the boundary names each of them', () => {
     const boundary = FILES.find((file) => file.name === 'swarm/node-read-boundary.js');
-    for (const endpoint of ["'/stamps'", '`/stamps/', '`/batches/', "'/wallet'", "'/chequebook/address'", "'/chequebook/balance'", "'/v0/storage/quote'", "'/v0/settlement/deposit'"]) {
+    for (const endpoint of ["'/stamps'", '`/stamps/', '`/batches/', "'/wallet'", "'/chequebook/address'", "'/chequebook/balance'", "'/v0/storage/quote'", "'/v0/settlement/deposit'", "'/chainstate'"]) {
       expect(boundary.code).toContain(endpoint);
     }
   });
@@ -127,6 +127,7 @@ describe('the read boundary is the only reader of what an ask stands on', () => 
     expect(ENDPOINT.test(code("const res = await antRequest('GET', '/stamps', opts);"))).toBe(true);
     expect(ENDPOINT.test(code('fetch(`${url}/batches/${id}`)'))).toBe(true);
     expect(ENDPOINT.test(code("get('/v0/storage/quote?days=30')"))).toBe(true);
+    expect(ENDPOINT.test(code("nodeGet('/chainstate', 5000)"))).toBe(true);
     expect(ENDPOINT.test(code("// GET '/stamps' in a comment\nconst label = '/batches';"))).toBe(false);
     expect(ENDPOINT.test(code('get(`/stewardship/${reference}/stamps`)'))).toBe(false);
     expect(DIALS.test(code('const r = await antGet(path);'))).toBe(true);

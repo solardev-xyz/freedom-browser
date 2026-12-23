@@ -24,9 +24,12 @@
  * parameter alone, and never as inventory.
  *
  * Each read takes a handle when it is dispatched. The observer gives it its
- * request id and records which backend the read went to. The validated,
- * complete answer from the node is then recorded the moment it comes, before
- * the caller does anything else with it. The setup service is the observer
+ * request id and records which backend the read went to. The node's answer,
+ * read whole and parsed as JSON, is then recorded the moment it comes, before
+ * the caller does anything else with it. The boundary vouches for no more
+ * than that: the observer checks each fact it takes from an answer (a
+ * decimal balance, a batch's own ID, an integer depth) and takes nothing
+ * else. The setup service is the observer
  * (publish-setup-service.js). It keeps only reads of the node it runs now.
  * A site's filtered subset or a page's own claim never reaches it: only the
  * node's own answer to main's request does. A replayed result is never
@@ -50,18 +53,26 @@ const PATHS = Object.freeze({
   chequebookBalance: '/chequebook/balance',
   quote: '/v0/storage/quote',
   deposit: '/v0/settlement/deposit',
+  // The chain's postage price (`currentPrice`), the rate a buy's or a plain
+  // extension's price is made of (Codex round 39).
+  chainState: '/chainstate',
 });
 
 const BATCH_SEGMENT = /^(?:0x)?([0-9a-fA-F]{64})$/;
 const INTEGER = /^\d{1,9}$/;
 const DECIMAL = /^\d{1,78}$/;
 
-/** `path`'s query with only `allowed` keys, each at most once; null otherwise. */
-function strictQuery(params, allowed) {
+/**
+ * `path`'s query as Ant reads it (Codex round 39): the `named` keys, each at
+ * most once; any other key is ignored, as Ant ignores it. Null when a named
+ * key is repeated (which one Ant reads isn't Freedom's to guess).
+ */
+function namedQuery(params, named) {
   const out = {};
-  for (const key of params.keys()) {
-    if (!allowed.includes(key) || params.getAll(key).length !== 1) return null;
-    out[key] = params.get(key);
+  for (const key of named) {
+    const values = params.getAll(key);
+    if (values.length > 1) return null;
+    if (values.length === 1) out[key] = values[0];
   }
   return out;
 }
@@ -73,9 +84,14 @@ function canonicalInteger(value) {
 }
 
 /**
- * The boundary read a request is, or null. A price whose parameters are
- * ambiguous (unknown, repeated or malformed keys) names no one purchase, so
- * it is read but never recorded as one.
+ * The boundary read a request is, or null. A read of one batch, the wallet,
+ * the chequebook or the chain's state answers the same whatever query it
+ * carries (Ant reads none there), so a query changes nothing. A list read
+ * with a query may be a subset on a node that reads one (`partial`): what it
+ * shows counts, never what it leaves out. A price reads only its named
+ * parameters; one whose named parameters are repeated or malformed names no
+ * one purchase (`query: null`), though the payer's balances it carries
+ * still count (Codex round 39).
  */
 function routeOf(method, target) {
   if (method !== 'GET' || typeof target !== 'string' || !target.startsWith('/')) return null;
@@ -87,18 +103,19 @@ function routeOf(method, target) {
   }
   const path = url.pathname;
   const params = url.searchParams;
-  if (path === PATHS.stamps) return params.size === 0 ? { name: 'stamps' } : null;
+  if (path === PATHS.stamps) return params.size === 0 ? { name: 'stamps' } : { name: 'stamps', partial: true };
   const [, head, segment, extra] = path.split('/');
   if ((head === 'stamps' || head === 'batches') && segment !== undefined && extra === undefined) {
     const id = BATCH_SEGMENT.exec(segment)?.[1]?.toLowerCase();
-    if (!id || params.size !== 0) return null;
+    if (!id) return null;
     return { name: head === 'stamps' ? 'stamp' : 'chainBatch', id };
   }
-  if (path === PATHS.wallet) return params.size === 0 ? { name: 'wallet' } : null;
-  if (path === PATHS.chequebookAddress) return params.size === 0 ? { name: 'chequebookAddress' } : null;
-  if (path === PATHS.chequebookBalance) return params.size === 0 ? { name: 'chequebookBalance' } : null;
+  if (path === PATHS.wallet) return { name: 'wallet' };
+  if (path === PATHS.chequebookAddress) return { name: 'chequebookAddress' };
+  if (path === PATHS.chequebookBalance) return { name: 'chequebookBalance' };
+  if (path === PATHS.chainState) return { name: 'chainState' };
   if (path === PATHS.quote) {
-    const query = strictQuery(params, ['batchId', 'depth', 'days']);
+    const query = namedQuery(params, ['batchId', 'depth', 'days']);
     const days = canonicalInteger(query?.days);
     const depth = canonicalInteger(query?.depth);
     const batchId = query?.batchId === undefined ? undefined : BATCH_SEGMENT.exec(query.batchId)?.[1]?.toLowerCase() ?? null;
@@ -106,7 +123,7 @@ function routeOf(method, target) {
     return { name: 'quote', query: { batchId: batchId ?? null, depth: depth ?? null, days } };
   }
   if (path === PATHS.deposit) {
-    const query = strictQuery(params, ['amount']);
+    const query = namedQuery(params, ['amount']);
     if (!query || (query.amount !== undefined && !DECIMAL.test(query.amount))) return { name: 'deposit', query: null };
     return { name: 'deposit', query: { amount: query.amount === undefined ? null : BigInt(query.amount).toString() } };
   }

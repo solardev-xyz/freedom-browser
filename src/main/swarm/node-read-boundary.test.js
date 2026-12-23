@@ -21,7 +21,15 @@ const id = ID.toLowerCase();
 describe('routeOf', () => {
   test.each([
     ['GET', '/stamps', { name: 'stamps' }],
-    ['GET', '/stamps?limit=1', null],
+    // A list with a query may be a subset on a node that reads one (round 39).
+    ['GET', '/stamps?limit=1', { name: 'stamps', partial: true }],
+    ['GET', '/stamps?all=true', { name: 'stamps', partial: true }],
+    // One batch, the wallet, the chequebook and the chain's state answer the
+    // same whatever query they carry.
+    ['GET', `/stamps/${ID}?x=1`, { name: 'stamp', id }],
+    ['GET', '/wallet?verbose=1', { name: 'wallet' }],
+    ['GET', '/chequebook/balance?x=1', { name: 'chequebookBalance' }],
+    ['GET', '/chainstate', { name: 'chainState' }],
     ['GET', `/stamps/0x${ID}`, { name: 'stamp', id }],
     ['GET', `/batches/${ID}`, { name: 'chainBatch', id }],
     ['GET', '/batches/zz', null],
@@ -31,9 +39,10 @@ describe('routeOf', () => {
     ['GET', '/v0/storage/quote?depth=20&days=30', { name: 'quote', query: { batchId: null, depth: '20', days: '30' } }],
     ['GET', '/v0/storage/quote?depth=020&days=30', { name: 'quote', query: { batchId: null, depth: '20', days: '30' } }],
     ['GET', `/v0/storage/quote?batchId=${ID}&days=30`, { name: 'quote', query: { batchId: id, depth: null, days: '30' } }],
-    // Names no one purchase: read, never recorded as one.
+    // Names no one purchase: read, never recorded as one (its balances still count).
     ['GET', '/v0/storage/quote?depth=20&days=30&days=90', { name: 'quote', query: null }],
-    ['GET', '/v0/storage/quote?depth=20&days=30&x=1', { name: 'quote', query: null }],
+    // Ant reads only the named parameters: another is ignored.
+    ['GET', '/v0/storage/quote?depth=20&days=30&x=1', { name: 'quote', query: { batchId: null, depth: '20', days: '30' } }],
     ['GET', '/v0/storage/quote?days=30', { name: 'quote', query: null }],
     ['GET', '/v0/settlement/deposit', { name: 'deposit', query: { amount: null } }],
     ['GET', '/v0/settlement/deposit?amount=0100', { name: 'deposit', query: { amount: '100' } }],
@@ -111,7 +120,12 @@ describe("main's own reads (ant-storage-api.js)", () => {
       const response = await api.antGet(nodeReads.PATHS.chainBatch(id));
       expect(JSON.parse(await response.text())).toEqual(body);
       await api.antGet('/bytes/aa');
-      expect(seen).toEqual([expect.objectContaining({ route: { name: 'chainBatch', id }, answer: { ok: true, status: 200, data: body, message: null } })]);
+      // The chain's state too: its raw postage rate, before the agent's floor (round 39).
+      await api.antGet(nodeReads.PATHS.chainState);
+      expect(seen).toEqual([
+        expect.objectContaining({ route: { name: 'chainBatch', id }, answer: { ok: true, status: 200, data: body, message: null } }),
+        expect.objectContaining({ route: { name: 'chainState' }, answer: expect.objectContaining({ ok: true, data: { other: true } }) }),
+      ]);
     } finally {
       spy.mockRestore();
     }
