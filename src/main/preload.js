@@ -946,8 +946,10 @@ contextBridge.exposeInMainWorld('wallet', {
   safePendingList: () => ipcRenderer.invoke('wallet:safe-pending-list'),
   // Main runs the Safe's board in the window's approvals panel (0011
   // APS-3b): every owner's signature, the execution and a discard are
-  // decided there; resolves with how it ended.
+  // decided there. Answers once the board is open (or couldn't), with a
+  // boardId whose end safeBoardEnd answers (#1599).
   safeBoard: (safeIndex) => ipcRenderer.invoke('wallet:safe-board', safeIndex),
+  safeBoardEnd: (boardId) => ipcRenderer.invoke('wallet:safe-board-end', boardId),
 });
 
 contextBridge.exposeInMainWorld('ledger', {

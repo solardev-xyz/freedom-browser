@@ -197,3 +197,22 @@ test("a page's request queued before the identity was ready waits while a prompt
   mutate();
   expect(openStampManager).toHaveBeenCalledTimes(1);
 });
+
+// #1599: an ethereum: link while a prompt a page waits on has the sidebar.
+test("an ethereum: link while a prompt a page waits on has the sidebar opens no Send under it: busy, the sidebar shown, no tab switched", async () => {
+  const { ui, state, prompt, init } = await loadWalletUi();
+  await init(identityStatus);
+  const openLinkSend = (stubs['./wallet/send.js'].openLinkSend = jest.fn());
+  const closeSend = (stubs['./wallet/send.js'].closeSend = jest.fn());
+  const openPanel = (stubs['./sidebar.js'].open = jest.fn());
+  prompt.classList.remove('hidden');
+  expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_BUSY);
+  expect(openLinkSend).not.toHaveBeenCalled();
+  expect(closeSend).not.toHaveBeenCalled();
+  expect(openPanel).toHaveBeenCalled();
+  // The prompt answered: the next link opens Send.
+  prompt.classList.add('hidden');
+  expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_OK);
+  expect(openLinkSend).toHaveBeenCalledWith({ recipient: ADDRESS, chainId: 100, amount: '1' });
+  expect(state.walletState.viewMode).toBe('identity');
+});

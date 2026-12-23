@@ -759,12 +759,20 @@ function createSafeBoards({
    * The wallet's own board for the Safe's pending SafeTx, in window
    * `windowId`'s panel: a window prompt, shown whichever tab is in front.
    * One at a time per Safe (`open` for another while it runs). It ends
-   * when its window closes, whatever wait it is in.
+   * when its window closes, whatever wait it is in. `onOpened` runs once its
+   * first prompt is in the panel; a board that ends before (no window,
+   * nothing pending, a prompt refused, an execution needing no prompt) never
+   * runs it. Resolves with how the board ended.
    */
-  async function openWalletBoard(windowId, safeIndex) {
+  async function openWalletBoard(windowId, safeIndex, { onOpened = () => {} } = {}) {
     if (!Number.isInteger(windowId)) return { outcome: 'no-window' };
     if (!Number.isSafeInteger(safeIndex) || safeIndex < 0) return { outcome: 'gone' };
     if (walletBoards.has(safeIndex)) return { outcome: 'open' };
+    // The board's first prompt, once the panel has it: the board is open
+    // (`onOpened`, #1599). A prompt the panel refused at once (no panel, the
+    // prompt budget) answers straight away, and the board ends without.
+    let opened = false;
+    const notYet = {};
     const lifetime = new AbortController();
     let unwatch;
     try {
@@ -779,8 +787,17 @@ function createSafeBoards({
         safeIndex,
         signal: lifetime.signal,
         windowId,
-        ask: ({ view, choices, released }) =>
-          walletPrompt(windowId, { kind: BOARD_KINDS.WALLET, view, choices, released }),
+        ask: ({ view, choices, released }) => {
+          const decision = walletPrompt(windowId, { kind: BOARD_KINDS.WALLET, view, choices, released });
+          if (!opened) {
+            opened = true;
+            // A settled decision wins this race only if it was settled already.
+            Promise.race([decision, Promise.resolve(notYet)]).then((first) => {
+              if (first === notYet) onOpened();
+            });
+          }
+          return decision;
+        },
         unlock: async (reason) => {
           try {
             return approved(await walletUnlock(windowId, { reason }));

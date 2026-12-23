@@ -40,21 +40,36 @@ export function initSafeSigning() {
 
 /**
  * Open (or re-open) the board for a safe's pending transaction: main's
- * board, in the approvals panel; the caller goes on at once.
+ * board, in the approvals panel. Resolves once main says whether it opened,
+ * `{ opened, error }` (#1599); how the board ends is handled on its own
+ * afterwards (an executed send's summary, the end events).
  */
-export async function openSafeSigningBoard(safeIndex) {
-  openPanelBoard(safeIndex);
+export function openSafeSigningBoard(safeIndex) {
+  return new Promise((resolve) => {
+    void openPanelBoard(safeIndex, resolve);
+  });
 }
 
-async function openPanelBoard(safeIndex) {
+async function openPanelBoard(safeIndex, onOpenAnswer = () => {}) {
   // The sidebar's turn as the board opens: its summary of an executed send
   // takes the sidebar only if no screen took it since (#1599).
   const turn = currentSidebarTurn();
-  let result;
+  let opening;
   try {
-    result = await window.wallet.safeBoard(safeIndex);
+    opening = await window.wallet.safeBoard(safeIndex);
   } catch (err) {
-    result = { success: false, error: err?.message };
+    opening = { success: false, opened: false, error: err?.message };
+  }
+  onOpenAnswer({ opened: opening?.opened === true, error: opening?.success ? null : opening?.error || null });
+  // An open board's end comes later; one that ended before it showed came
+  // with its outcome.
+  let result = opening;
+  if (opening?.success && opening.opened === true && typeof opening.boardId === 'string') {
+    try {
+      result = await window.wallet.safeBoardEnd(opening.boardId);
+    } catch (err) {
+      result = { success: false, error: err?.message };
+    }
   }
   const outcome = result?.success ? result.outcome : null;
   if (!result?.success) console.error('[SafeSigning] The board did not open:', result?.error);

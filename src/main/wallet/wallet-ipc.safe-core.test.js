@@ -57,6 +57,9 @@ jest.mock('./safe/safe-transactions', () => ({
 }));
 // The window's approvals document (wallet-approvals.js): each test's own.
 let mockWalletApprovals = { confirm: jest.fn() };
+// The wallet's board service, as each test sets it.
+let mockBoards = null;
+jest.mock('../approvals/safe-boards', () => ({ getSafeBoards: () => mockBoards }));
 jest.mock('../approvals/wallet-approvals', () => ({
   ...jest.requireActual('../approvals/wallet-approvals'),
   getWalletApprovals: () => mockWalletApprovals,
@@ -167,7 +170,7 @@ describe('on the core', () => {
       expect(handlers).not.toHaveProperty([channel]);
     }
     const safeChannels = Object.keys(handlers).filter((channel) => channel.startsWith('wallet:safe-')).sort();
-    expect(safeChannels).toEqual(['wallet:safe-board', 'wallet:safe-pending-list', 'wallet:safe-send', 'wallet:safe-state']);
+    expect(safeChannels).toEqual(['wallet:safe-board', 'wallet:safe-board-end', 'wallet:safe-pending-list', 'wallet:safe-send', 'wallet:safe-state']);
   });
 
   test("an executor's fee is never minted by main (SAFE-3's PR 7: the core mints executor-send itself)", async () => {
@@ -207,5 +210,68 @@ describe('the legacy safe-send is gone', () => {
 
   test('the built form binds the SafeTx the core built, never a call alone', () => {
     expect(() => confirmations.bindingFor('safe-send', 7, PAYLOAD)).toThrow();
+  });
+});
+
+// #1599: the board answers as soon as it has opened, or couldn't; how it
+// ended comes from wallet:safe-board-end, for the window that opened it.
+describe('the wallet board: opened, then ended', () => {
+  const WINDOW = { id: 41, windowId: 3, once: jest.fn() };
+  const settled = async (promise) => {
+    const marker = {};
+    return (await Promise.race([promise, new Promise((resolve) => setImmediate(() => resolve(marker)))])) !== marker;
+  };
+
+  test('answers once its first prompt is in the panel, with an id whose end comes later', async () => {
+    let opened;
+    let finish;
+    mockBoards = {
+      openWalletBoard: jest.fn((_windowId, _safeIndex, { onOpened }) => {
+        opened = onOpened;
+        return new Promise((resolve) => (finish = resolve));
+      }),
+    };
+    const answer = handlers['wallet:safe-board']({ sender: WINDOW }, 7);
+    expect(await settled(answer)).toBe(false);
+    expect(mockBoards.openWalletBoard).toHaveBeenCalledWith(3, 7, expect.any(Object));
+    opened();
+    const open = await answer;
+    expect(open).toEqual({ success: true, opened: true, boardId: expect.any(String) });
+    const ending = handlers['wallet:safe-board-end']({ sender: WINDOW }, open.boardId);
+    expect(await settled(ending)).toBe(false);
+    finish({ outcome: 'parked' });
+    await expect(ending).resolves.toEqual({ success: true, outcome: { outcome: 'parked' } });
+    // Once, and only for the window that opened it.
+    await expect(handlers['wallet:safe-board-end']({ sender: WINDOW }, open.boardId)).resolves.toMatchObject({ success: false });
+  });
+
+  test("another window doesn't get a board's end", async () => {
+    let opened;
+    mockBoards = {
+      openWalletBoard: jest.fn((_w, _s, { onOpened }) => {
+        opened = onOpened;
+        return new Promise(() => {});
+      }),
+    };
+    const answer = handlers['wallet:safe-board']({ sender: WINDOW }, 7);
+    opened();
+    const { boardId } = await answer;
+    await expect(handlers['wallet:safe-board-end']({ sender: { id: 99, windowId: 4 } }, boardId)).resolves.toMatchObject({ success: false });
+  });
+
+  test.each([
+    ['no window', { outcome: 'no-window' }, { success: true, opened: false }],
+    ['nothing pending', { outcome: 'gone' }, { success: true, opened: false }],
+    ['its prompt refused', { outcome: 'closed', reason: 'cancelled' }, { success: true, opened: false }],
+    ['executed with no prompt needed', { outcome: 'executed', safeTxHash: SHOWN, executed: { hash: '0x1' } }, { success: true, opened: true }],
+    ["the Safe's board already up", { outcome: 'open' }, { success: true, opened: true }],
+  ])('a board that ended before it showed (%s) answers with its outcome at once', async (_label, outcome, expected) => {
+    mockBoards = { openWalletBoard: jest.fn(async () => outcome) };
+    await expect(handlers['wallet:safe-board']({ sender: WINDOW }, 7)).resolves.toEqual({ ...expected, outcome });
+  });
+
+  test('an error before it showed: not opened, and why', async () => {
+    mockBoards = { openWalletBoard: jest.fn(async () => ({ error: { message: 'Too many prompts' } })) };
+    await expect(handlers['wallet:safe-board']({ sender: WINDOW }, 7)).resolves.toEqual({ success: false, opened: false, error: 'Too many prompts' });
   });
 });

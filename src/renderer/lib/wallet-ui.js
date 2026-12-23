@@ -629,11 +629,19 @@ export const SEND_FLOW_OK = 'ok';
 export const SEND_FLOW_DISABLED = 'disabled';
 export const SEND_FLOW_PRIVATE = 'private';
 export const SEND_FLOW_SETUP = 'setup';
+// A prompt a page waits on (vault unlock, SIWE, an x402 card) or a device
+// confirmation has the sidebar: the link doesn't open Send under it (#1599).
+// The sidebar shows that prompt, and the link can be opened again after.
+export const SEND_FLOW_BUSY = 'busy';
 
 export function openSendFlow({ recipient, chainId, amount } = {}) {
   if (!isSidebarFeatureEnabled()) return SEND_FLOW_DISABLED;
   if (walletState.viewMode === 'private') return SEND_FLOW_PRIVATE;
   if (walletState.viewMode !== 'identity') return SEND_FLOW_SETUP;
+  if (sidebarPromptUp() || isSignatureInFlight()) {
+    openSidebarPanel();
+    return SEND_FLOW_BUSY;
+  }
   openSidebarPanel();
   switchTab('wallet');
   openLinkSend({ recipient, chainId, amount });

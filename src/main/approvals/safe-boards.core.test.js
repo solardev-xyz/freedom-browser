@@ -345,3 +345,60 @@ describe('an older entry, and a changed Safe, in the approvals document (PR 9)',
     }
   );
 });
+
+// #1599: the wallet's board says when it has opened, its first prompt in
+// the panel, apart from how it ends; a prompt the panel refused is no board.
+describe('the wallet board opening', () => {
+  const boardsWith = (walletPrompt) => {
+    let current = state(1);
+    return createSafeBoards({
+      getDerivedWallets: async () => [],
+      sends: {
+        refresh: async () => {},
+        state: () => current,
+        tx: (_i, hash) => (current?.safeTxHash === hash ? current.call : null),
+        sign: async () => current,
+        execute: jest.fn(),
+        cancel: jest.fn(),
+        call: () => null,
+      },
+      messages: {},
+      walletPrompt,
+      walletUnlock: async () => ({ approve: false }),
+      confirmExecutorFee: async () => null,
+      watchWindow: () => () => {},
+    });
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  test('opened once its first prompt is in the panel, before it ends', async () => {
+    let decide;
+    const boards = boardsWith(() => new Promise((resolve) => (decide = resolve)));
+    const onOpened = jest.fn();
+    const ending = boards.openWalletBoard(3, 5, { onOpened });
+    await flush();
+    expect(onOpened).toHaveBeenCalledTimes(1);
+    decide({ approve: false, choices: {} });
+    await expect(ending).resolves.toEqual({ outcome: 'parked' });
+    expect(onOpened).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['no panel', { closed: 'cancelled' }],
+    ['the prompt budget', { error: { code: -32005, message: 'Too many prompts' } }],
+  ])('not opened when the panel refused its prompt at once (%s): the board just ends', async (_label, refusal) => {
+    const boards = boardsWith(() => Promise.resolve(refusal));
+    const onOpened = jest.fn();
+    await boards.openWalletBoard(3, 5, { onOpened });
+    await flush();
+    expect(onOpened).not.toHaveBeenCalled();
+  });
+
+  test('not opened with no window, or no Safe', async () => {
+    const boards = boardsWith(() => new Promise(() => {}));
+    const onOpened = jest.fn();
+    await expect(boards.openWalletBoard(null, 5, { onOpened })).resolves.toEqual({ outcome: 'no-window' });
+    await expect(boards.openWalletBoard(3, -1, { onOpened })).resolves.toEqual({ outcome: 'gone' });
+    expect(onOpened).not.toHaveBeenCalled();
+  });
+});

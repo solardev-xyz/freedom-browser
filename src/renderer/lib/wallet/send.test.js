@@ -2375,7 +2375,8 @@ describe('round 18: one sidebar handoff, one review at a time', () => {
   const SAFE_A = { index: 7, type: 'safe', name: 'Safe A', address: '0x' + 'a7'.repeat(20), deployed: { 100: true } };
   const WALLET_B = { index: 1, type: 'ledger', name: 'Ledger B', address: '0x' + 'b1'.repeat(20) };
   const onSafeA = async () => {
-    const safeBoard = jest.fn();
+    // Main says the board opened (safe-signing.js resolves `{ opened }`).
+    const safeBoard = jest.fn(async () => ({ opened: true }));
     jest.doMock('./safe-signing.js', () => ({ openSafeSigningBoard: safeBoard }));
     const screen = await loadSendScreen();
     const selector = await loadSelector();
@@ -2486,6 +2487,21 @@ describe('round 18: one sidebar handoff, one review at a time', () => {
     lookup.resolve({ success: true, state: { safeTxHash: '0x' + '1'.repeat(64) } });
     await expect(opening).resolves.toMatchObject({ opened: false, board: true });
     expect(safeBoard).toHaveBeenCalledWith(SAFE_A.index);
+  });
+
+  // #1599: `board` only once main says the board opened.
+  test("a board main couldn't open is a failure the opener hears, not a board to stay away from", async () => {
+    const { mod, elements, safeBoard, lookup } = await onSafeA();
+    safeBoard.mockResolvedValueOnce({ opened: false, error: 'Too many prompts' });
+    elements['wallet-send-error'].classList.add('hidden');
+    elements['wallet-send-btn'].dispatch('click');
+    lookup.resolve({ success: true, state: { safeTxHash: '0x' + '1'.repeat(64) } });
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(elements['wallet-send-error'].classList.contains('hidden')).toBe(false);
+    expect(elements['wallet-send-error-text'].textContent).toContain("its board couldn't open");
+    const again = mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    safeBoard.mockResolvedValueOnce({ opened: false });
+    await expect(again).resolves.toMatchObject({ opened: false, failed: true });
   });
 
   // A Safe state read that fails outright (#1599 follow-up): the opening

@@ -106,6 +106,7 @@ import {
   SEND_FLOW_DISABLED,
   SEND_FLOW_PRIVATE,
   SEND_FLOW_SETUP,
+  SEND_FLOW_BUSY,
 } from './wallet-ui.js';
 import { walletState } from './wallet/wallet-state.js';
 import { formatWeiToDecimal } from './wallet/send.js';
@@ -1202,6 +1203,7 @@ const SEND_FLOW_REFUSAL_MESSAGES = {
   [SEND_FLOW_PRIVATE]:
     'Wallet is unavailable in private windows. Open a normal window to accept tips.',
   [SEND_FLOW_SETUP]: 'Finish setting up Identity & Wallet to accept tips.',
+  [SEND_FLOW_BUSY]: 'Finish the request open in the sidebar first, then open the tip link again.',
 };
 
 // EIP-681 carries value in the chain's base unit (wei for ETH et al.); we

@@ -884,21 +884,56 @@ function registerWalletIpc() {
   );
 
   // The wallet's own Safe board in the window's approvals document (design
-  // 0011, APS-3b): main runs it, for the Safe's pending SafeTx, and answers
-  // with how it ended (executed, parked, discarded…), for the chrome's
-  // summary.
+  // 0011, APS-3b): main runs it, for the Safe's pending SafeTx. It answers
+  // as soon as the board's first prompt is in the panel, `{ opened: true,
+  // boardId }`, and how the board ended comes from `wallet:safe-board-end`
+  // (executed, parked, discarded…, for the chrome's summary): the chrome
+  // can tell a board that opened from one that couldn't (#1599). A board
+  // that ended before it showed answers with its outcome at once: `opened`
+  // when it ran to one on its own (an execution needing no prompt, or the
+  // Safe's board already up), not when there was no window, nothing pending,
+  // or the panel refused its prompt.
+  const BOARD_RAN = new Set(['executed', 'parked', 'discarded', 'complete', 'open']);
+  const boardEnds = new Map(); // boardId -> { sender, end }
+  const boardAnswer = (outcome) =>
+    outcome?.error
+      ? { success: false, error: outcome.error.message || 'The board could not open' }
+      : { success: true, outcome };
   handle('wallet:safe-board', async (event, safeIndex) => {
     try {
       const boards = require('../approvals/safe-boards').getSafeBoards();
       const { BrowserWindow } = require('electron');
       const win = BrowserWindow.fromWebContents(event?.sender);
       const windowId = win && !win.isDestroyed() && win.webContents === event?.sender ? win.id : null;
-      const outcome = await boards.openWalletBoard(windowId, safeIndex);
-      if (outcome?.error) return { success: false, error: outcome.error.message || 'The board could not open' };
-      return { success: true, outcome };
+      let markOpened;
+      const opened = new Promise((resolve) => (markOpened = resolve));
+      const end = boards
+        .openWalletBoard(windowId, safeIndex, { onOpened: () => markOpened(true) })
+        .then(boardAnswer, (err) => ({ success: false, error: err.message }));
+      const first = await Promise.race([opened, end.then((answer) => ({ ended: answer }))]);
+      if (first !== true) {
+        const answer = first.ended;
+        return { ...answer, opened: answer.success === true && BOARD_RAN.has(answer.outcome?.outcome) };
+      }
+      const boardId = require('crypto').randomUUID();
+      boardEnds.set(boardId, { sender: event?.sender?.id ?? null, end });
+      // A window gone before it asked how its board ended: nothing to keep.
+      event?.sender?.once?.('destroyed', () => boardEnds.delete(boardId));
+      return { success: true, opened: true, boardId };
     } catch (err) {
-      return { success: false, error: err.message };
+      return { success: false, opened: false, error: err.message };
     }
+  });
+
+  // How an opened board ended, once (`wallet:safe-board`'s boardId), for
+  // the window that opened it.
+  handle('wallet:safe-board-end', async (event, boardId) => {
+    const entry = boardEnds.get(boardId);
+    if (!entry || entry.sender !== (event?.sender?.id ?? null)) {
+      return { success: false, error: 'No board of this window by that id' };
+    }
+    boardEnds.delete(boardId);
+    return entry.end;
   });
 
   handle('wallet:safe-pending-list', async () => {

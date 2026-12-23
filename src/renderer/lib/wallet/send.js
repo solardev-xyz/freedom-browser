@@ -502,9 +502,9 @@ export function updateSendAvailability() {
  * reason }` when Send is not available, so a programmatic opener can say why
  * instead of the click doing nothing; with `superseded` when another screen
  * or account took over while it opened, `board` when a Safe's waiting
- * transaction went to its board in the approvals panel instead, and
- * `failed` when that Safe's state couldn't be read at all (a rejected read
- * resolves so too, rather than throwing).
+ * transaction's board opened in the approvals panel instead, and `failed`
+ * when that Safe's state couldn't be read (a rejected read resolves so too,
+ * rather than throwing) or its board couldn't open.
  */
 export async function openSend(options = {}) {
   if (!walletState.fullAddresses.wallet) {
@@ -550,12 +550,23 @@ export async function openSend(options = {}) {
       };
     }
     if (pending.state) {
-      openSafeSigningBoard(safe.index);
+      // Its board instead, once main says it opened: one that couldn't is
+      // a failure the opener hears, not a board to stay away from (#1599).
+      const board = await openSafeSigningBoard(safe.index);
+      if (board?.opened) {
+        return {
+          opened: false,
+          board: true,
+          reason:
+            'This Safe already has a transaction waiting for signatures. Finish or discard it first.',
+        };
+      }
+      if (superseded()) return { opened: false, superseded: true, reason: 'Another screen opened meanwhile.' };
       return {
         opened: false,
-        board: true,
+        failed: true,
         reason:
-          'This Safe already has a transaction waiting for signatures. Finish or discard it first.',
+          "This Safe has a transaction waiting for signatures, and its board couldn't open. Try again.",
       };
     }
   }
