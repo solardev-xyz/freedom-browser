@@ -186,8 +186,14 @@ export function initStampManager() {
 
   window.publishSetup?.onState((state) => {
     const buyingBefore = setupState?.canBuy;
+    const readBefore = setupState?.node?.read ?? null;
     const walletChanged = adoptState(state);
     if (!isOpen) return;
+    // Prices an open form drew were of another node read (its run or URL):
+    // read again, none offered meanwhile (Codex round 26 on #1571).
+    if ((state?.node?.read ?? null) !== readBefore) {
+      for (const form of batchListContainer?.querySelectorAll('.stamp-extend-form') || []) form.refreshPrices?.();
+    }
     walletConfirmed = true;
     // Another wallet's cards must not stay up while its own list loads.
     if (walletChanged) clearBatchList();
@@ -340,7 +346,7 @@ function renderDepositWarning() {
   depositWarning?.classList.toggle('hidden', !dry);
   if (openPaymentsText) {
     openPaymentsText.textContent = evidence
-      ? [landed ? `Your last top-up landed; Freedom is reading the balance again.` : '', describeOpenPayments(open)].filter(Boolean).join(' ')
+      ? [landed ? 'Freedom verified a top-up; it is reading the balance again.' : '', describeOpenPayments(open)].filter(Boolean).join(' ')
       : '';
   }
   openPaymentsText?.classList.toggle('hidden', !evidence);
@@ -576,8 +582,11 @@ function renderBatchList(stamps, { stale = false } = {}) {
 function createCard(batch) {
   const card = document.createElement('div');
   card.className = 'stamp-batch-card';
-  const status = batch.usable ? 'usable' : batch.pending ? 'pending' : 'unusable';
-  if (status === 'unusable') card.classList.add('unusable');
+  // Full and immutable: nothing more can be stored with it, so not usable
+  // to publish (readiness's own test, `hasRoom`, #1571).
+  const fullImmutable = batch.usable && batch.isMutable === false && batch.fullness >= 1;
+  const status = fullImmutable ? 'full' : batch.usable ? 'usable' : batch.pending ? 'pending' : 'unusable';
+  if (status === 'unusable' || status === 'full') card.classList.add('unusable');
 
   const statusBadge = document.createElement('div');
   statusBadge.className = 'stamp-batch-status';
@@ -585,7 +594,7 @@ function createCard(batch) {
   statusBadge.textContent =
     status === 'unusable' && batch.expired === true
       ? 'Expired'
-      : { usable: 'Usable', pending: 'Confirming', unusable: 'Not usable' }[status];
+      : { usable: 'Usable', full: 'Full', pending: 'Confirming', unusable: 'Not usable' }[status];
   card.appendChild(statusBadge);
 
   // Who pays for it (#1406): the site that added it, or the node itself.
@@ -765,7 +774,12 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
     );
   }
   if (batch.fullness >= NEARLY_FULL) {
-    const full = 'Nearly full: once it is, nothing more can be stored with it.';
+    // A mutable batch keeps taking uploads, over its oldest ones.
+    const full = batch.fullness >= 1
+      ? batch.isMutable === true
+        ? 'Full: new uploads replace the oldest ones stored with it.'
+        : 'Full: nothing more can be stored with it.'
+      : 'Nearly full: once it is, nothing more can be stored with it.';
     let next = '';
     if (site) next = ` ${site} may offer more space.`;
     else if (canMakeBigger) next = ' Make it bigger, or buy more storage.';
@@ -1509,17 +1523,25 @@ function showExtensionForm(card, batch, type) {
   form.appendChild(cancelBtn);
 
   card.appendChild(form);
+  form.refreshPrices = () => {
+    presetRow.innerHTML = '';
+    statusEl.textContent = 'Getting prices…';
+    for (const custom of form.querySelectorAll('.stamp-extend-custom')) custom.refreshPrices?.();
+    void loadExtensionOptions(form, presetRow, statusEl, batch, type);
+  };
   void loadExtensionOptions(form, presetRow, statusEl, batch, type);
 }
 
 async function loadExtensionOptions(form, presetRow, statusEl, batch, type) {
+  // Only the latest read draws: an earlier one may be another node's.
+  const read = (form.priceRead = (form.priceRead || 0) + 1);
   let options;
   try {
     options = await window.publishSetup?.getExtendOptions(batch.batchId, batch.depth);
   } catch (err) {
     options = { error: err.message };
   }
-  if (!isOpen || !form.isConnected) return;
+  if (!isOpen || !form.isConnected || form.priceRead !== read) return;
 
   const entries =
     type === 'duration'
@@ -1600,7 +1622,7 @@ function createCustomDaysRow(batch) {
     btn.disabled = !quotedDays || !actionsLive;
   };
 
-  input.addEventListener('input', () => {
+  const priceTyped = () => {
     clearTimeout(timer);
     requestId++;
     const text = input.value.trim();
@@ -1632,7 +1654,10 @@ function createCustomDaysRow(batch) {
         showError(result?.error || 'Could not get a price from the Swarm node.');
       }
     }, CUSTOM_DAYS_QUOTE_DELAY_MS);
-  });
+  };
+  input.addEventListener('input', priceTyped);
+  // Another node read: what was typed is priced again (Codex round 26).
+  wrap.refreshPrices = priceTyped;
   btn.addEventListener('click', () => {
     if (!pricedDays) return;
     startOperation({ kind: 'extend', batchId: batch.batchId, days: pricedDays });

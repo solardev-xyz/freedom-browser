@@ -599,6 +599,12 @@ class FreedomBrowserToolError extends Error {
     if (error.code === ERROR_CODES.USER_CANCELLED && ['declined', 'withdrawn'].includes(error.approval)) {
       this.approval = error.approval;
     }
+    // A storage purchase's cancellation carries its id and outcome (#1571):
+    // kept on the error, and said in its text, which is what the model reads.
+    if (operation === OPERATIONS.SWARM_STORAGE && typeof error.details?.outcome === 'string') {
+      this.details = { operationId: error.details.operationId ?? null, outcome: error.details.outcome };
+      this.message = `${this.message} (operation ${this.details.operationId}, outcome: ${this.details.outcome})`;
+    }
   }
 }
 

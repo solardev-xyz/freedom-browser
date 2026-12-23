@@ -251,8 +251,11 @@ function render() {
   if (!account) {
     text = ['Checking the deposit…', known].filter(Boolean).join(' ');
   } else if (!chequebook) {
+    // No chequebook, as the node said; or one Freedom couldn't read.
     text = [
-      'Your node does not have a chequebook yet. Your first storage purchase creates it and funds the deposit.',
+      account.chequebookRead === false
+        ? "Freedom couldn't read your node's chequebook just now."
+        : 'Your node reports no chequebook yet. Your first storage purchase sets one up.',
       known,
     ].filter(Boolean).join(' ');
   } else if (chequebook.managed === false) {
@@ -270,7 +273,7 @@ function render() {
   } else if (chequebook.needsTopUp === true) {
     // The node's own figures, agreeing (main's depositNeed).
     text =
-      'Your node reports the deposit below its target, so uploads may stall and downloads use the free tier. Top it up to keep publishing and browsing at full speed; you pay in xDAI, like for storage.';
+      'Your node reports the deposit below its target. Top it up to keep paying peers for downloads and uploads; you pay in xDAI, like for storage.';
   } else if (amountMode) {
     text =
       'Add xBZZ to pay peers for faster downloads and for uploads. You pay in xDAI; your node swaps it for any xBZZ it lacks.';
@@ -351,8 +354,9 @@ function holdBackText({ account, open, landed, failed }) {
 /** A landing no balance read since shows. */
 function landedText(landed) {
   const amount = landed.amountPlur ? ` of ${formatXbzz(landed.amountPlur)} xBZZ` : '';
+  // The time is when Freedom verified its receipt, not when it landed.
   const at = readTime(landed.at);
-  return `Your top-up${amount} landed${at ? ` at ${at}` : ''}. Freedom is reading the balance again; the one shown was read before it.`;
+  return `Freedom verified a top-up${amount}${at ? ` at ${at}` : ''}. It is reading the balance again; the one shown was read before that.`;
 }
 
 /** The node wallet's xDAI in wei, 0n when unknown. */

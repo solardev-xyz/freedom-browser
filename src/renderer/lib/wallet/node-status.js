@@ -536,9 +536,21 @@ function updateSwarmBalances() {
   }
 
   const chequebook = account?.chequebook;
-  swarmChequebookGroup?.classList.toggle('hidden', !chequebook);
+  // With no chequebook yet, the group still leads to Check Deposit while it
+  // lists a payment of Freedom's (a first purchase's swap goes out before
+  // there is one, #1571).
+  const payments = setupState?.payments;
+  const listed = ['open', 'notes', 'settled'].some((list) => Array.isArray(payments?.[list]) && payments[list].length > 0);
+  swarmChequebookGroup?.classList.toggle('hidden', !chequebook && !listed);
   chequebookFullAddress = chequebook?.address || null;
-  if (!chequebook) return;
+  if (!chequebook) {
+    if (swarmChequebookAddress) {
+      swarmChequebookAddress.textContent = 'None yet';
+      swarmChequebookAddress.title = '';
+    }
+    if (swarmChequebookBalance) swarmChequebookBalance.textContent = '--';
+    return;
+  }
 
   if (swarmChequebookAddress) {
     swarmChequebookAddress.textContent = truncateAddress(chequebook.address);

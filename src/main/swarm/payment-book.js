@@ -94,8 +94,12 @@ const quotedOnly = (entry) => !amountTrusted(entry);
  * @param {string} options.runId  this run of the service: with an operation
  *   id it names the attempt that owns a record, so a record restored from
  *   another run is never taken for an attempt of this one.
+ * @param {(opId: unknown) => boolean} [options.keeps]  whether an operation
+ *   still shows its result (on screen or as a kept outcome): its records
+ *   are neither pruned nor dismissed meanwhile, so the list its result
+ *   points to still has them (#1571).
  */
-function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, now = () => Date.now(), log = console }) {
+function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, now = () => Date.now(), log = console, keeps = () => false }) {
   const ownerOf = (opId) => `${runId}:${opId}`;
   const records = new Map();
   // A change kept in memory that the store refused: saved again later.
@@ -153,9 +157,20 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       // Saved again only if a figure actually went.
       if (record && quotedOnly(entry) && (amountOf(entry.amountPlur) !== null || amountOf(entry.amountWei) !== null)) migrated = true;
     }
+    // An earlier build could keep a transaction open beside its settled
+    // copy: the receipt it has settles the open one too.
+    let reconciled = false;
+    for (const record of records.values()) {
+      if (!isOpen(record) || !record.hash) continue;
+      const proof = [...records.values()].find((other) => other.hash === record.hash && !isOpen(other));
+      if (!proof) continue;
+      record.state = proof.state;
+      record.settledAt = proof.settledAt;
+      reconciled = true;
+    }
     // What is past keeping goes now, not at the next payment, and so does
     // an earlier build's quoted amount.
-    if (prune() || dropped || migrated) save();
+    if (prune() || dropped || migrated || reconciled) save();
   }
 
   function toStored(record) {
@@ -212,18 +227,23 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
   // One cutoff for every question: blocking before it, a note from it on.
   const blockEnd = (record) => record.at + OPEN_BLOCK_MS;
   const blockingNow = (record) => now() < blockEnd(record);
+  /** Whether `record` is open and still holds another payment back. */
+  const holds = (record) => isOpen(record) && blockingNow(record);
 
   // Settled records go after SETTLED_KEEP_MS; past MAX_RECORDS, settled and
   // then dismissed ones, oldest first. An open record is never pruned. True
   // if any went.
+  // A record of an operation whose result still shows (`keeps`).
+  const kept = (record) => record.opId !== null && record.owner === ownerOf(record.opId) && keeps(record.opId);
+
   function prune() {
     const before = records.size;
     for (const [id, record] of records) {
-      if (settled(record) && now() - (record.settledAt ?? record.at) >= SETTLED_KEEP_MS) records.delete(id);
+      if (settled(record) && !kept(record) && now() - (record.settledAt ?? record.at) >= SETTLED_KEEP_MS) records.delete(id);
     }
     if (records.size > MAX_RECORDS) {
       const spare = [...records.entries()]
-        .filter(([, record]) => settled(record) || record.dismissed)
+        .filter(([, record]) => (settled(record) || record.dismissed) && !kept(record))
         .sort(([, a], [, b]) => Number(isOpen(a)) - Number(isOpen(b)) || a.at - b.at);
       for (const [id] of spare) {
         if (records.size <= MAX_RECORDS) break;
@@ -291,11 +311,14 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     const record = newRecord({ opId, admission: number, wallet, chequebook, hash, amountPlur, amountWei });
     const copies = [...records.values()].filter((other) => other.hash === record.hash);
     // The same transaction again: the verified receipt already held for it
-    // settles this copy too, and a definite send of it is this copy's.
+    // settles this copy too, at the transaction's own times (when it
+    // started, when its receipt was verified), and a definite send of it is
+    // this copy's.
     const proof = copies.find((other) => other.state === 'landed' || other.state === 'reverted');
     if (proof) {
       record.state = proof.state;
-      record.settledAt = now();
+      record.at = proof.at;
+      record.settledAt = proof.settledAt;
       record.sent = true;
     } else if (copies.some((other) => isOpen(other) && other.sent)) {
       record.sent = true;
@@ -418,7 +441,8 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
   /** Dismiss a note (an open payment past its cutoff). True if it was one. */
   function dismiss(id) {
     const record = records.get(id);
-    if (!record || !isOpen(record) || blockingNow(record)) return false;
+    // A result that still points to it keeps it listed.
+    if (!record || !isOpen(record) || blockingNow(record) || kept(record)) return false;
     record.dismissed = true;
     save();
     return true;
@@ -445,7 +469,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
 
   /** When the next settled record is past keeping, or null. */
   function nextPrune() {
-    const ends = [...records.values()].filter(settled).map((record) => (record.settledAt ?? record.at) + SETTLED_KEEP_MS);
+    const ends = [...records.values()].filter((record) => settled(record) && !kept(record)).map((record) => (record.settledAt ?? record.at) + SETTLED_KEEP_MS);
     return ends.length ? Math.min(...ends) : null;
   }
 
@@ -468,6 +492,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     asked,
     open,
     blocking,
+    holds,
     notes,
     landed,
     byId,

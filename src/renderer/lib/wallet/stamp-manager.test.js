@@ -726,6 +726,54 @@ describe('the storage screen while /stamps loads (#595)', () => {
     }
   });
 
+  // Codex round 26 on #1571: an open form's prices are of the node read
+  // they came from; another read prices it again, nothing offered meanwhile.
+  test("an open Keep Longer form drops another node read's prices, presets and typed days alike, and reads this node's", async () => {
+    jest.useFakeTimers();
+    try {
+      const { elements, emit } = await load({ state: withWallet(ready()), stamps: [BATCH] });
+      const shown = { ...withWallet(ready()), operation: { id: 'op-0', phase: 'done' } };
+      await emit(shown);
+      global.window.publishSetup.getExtendOptions = jest.fn().mockResolvedValue({ durations: [{ days: 30, quote: { price: { display: '1.0' } } }] });
+      global.window.publishSetup.quote = jest.fn().mockResolvedValue({ quote: { price: { display: '2.5' } }, error: null });
+      actionButtons(elements).find((btn) => btn.textContent === 'Keep Longer').listeners.click[0]();
+      await flush();
+      const list = elements['stamp-batch-list'];
+      const presets = () => list.querySelectorAll('.stamp-extend-presets')[0].children;
+      const input = list.querySelectorAll('.stamp-extend-days-input')[0];
+      const custom = list.querySelectorAll('.stamp-extend-custom-btn')[0];
+      input.value = '400';
+      input.listeners.input[0]();
+      jest.advanceTimersByTime(400);
+      await flush();
+      expect([presets()[0].textContent, custom.textContent, custom.disabled]).toEqual(['+1 month · 1.0 xDAI', '+400 days · 2.5 xDAI', false]);
+
+      let answerPresets;
+      global.window.publishSetup.getExtendOptions = jest.fn(() => new Promise((resolve) => (answerPresets = resolve)));
+      global.window.publishSetup.quote = jest.fn().mockResolvedValue({ quote: { price: { display: '3.1' } }, error: null });
+      await emit({ ...shown, node: { status: 'running', registryMode: 'bundled', read: '2:0' } });
+      expect(presets()).toHaveLength(0);
+      expect(list.querySelectorAll('.stamp-extend-cost')[0].textContent).toBe('Getting prices…');
+      expect([custom.textContent, custom.disabled]).toEqual(['+400 days · …', true]);
+      answerPresets({ durations: [{ days: 30, quote: { price: { display: '1.2' } } }] });
+      jest.advanceTimersByTime(400);
+      await flush();
+      expect([presets()[0].textContent, custom.textContent, custom.disabled]).toEqual(['+1 month · 1.2 xDAI', '+400 days · 3.1 xDAI', false]);
+      // Two reads in a row: the earlier one's late answer draws nothing.
+      const answers = [];
+      global.window.publishSetup.getExtendOptions = jest.fn(() => new Promise((resolve) => answers.push(resolve)));
+      await emit({ ...shown, node: { status: 'running', registryMode: 'bundled', read: '3:0' } });
+      await emit({ ...shown, node: { status: 'running', registryMode: 'bundled', read: '4:0' } });
+      answers[1]({ durations: [{ days: 30, quote: { price: { display: '1.4' } } }] });
+      await flush();
+      answers[0]({ durations: [{ days: 30, quote: { price: { display: '9.9' } } }] });
+      await flush();
+      expect(presets().map((btn) => btn.textContent)).toEqual(['+1 month · 1.4 xDAI']);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('Make Bigger offers every larger size, past the plans (#1257)', async () => {
     const sized = () => ({
       ...withWallet(ready()),
@@ -1147,6 +1195,26 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     expect(warnings(site)).toEqual([
       'Nearly full: once it is, nothing more can be stored with it. storage.example may offer more space.',
     ]);
+  });
+
+  // Round 26 on #1571: a full immutable batch is no batch to publish with,
+  // as readiness and the move picker count it; a full mutable one takes
+  // uploads over its oldest.
+  test('a full immutable batch reads "Full", not "Usable"; a full mutable one says new uploads replace the oldest', async () => {
+    const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
+    const { elements, emit } = await load({
+      state: sized(),
+      stamps: [
+        { ...BATCH, fundedBy: null, isMutable: false, fullness: 1 },
+        { ...BATCH, batchId: 'b'.repeat(64), fundedBy: null, isMutable: true, fullness: 1 },
+      ],
+    });
+    await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    const [immutable, mutable] = cards(elements);
+    expect(immutable.children[0].textContent).toBe('Full');
+    expect(warnings(immutable)[0]).toMatch(/^Full: nothing more can be stored with it\./);
+    expect(mutable.children[0].textContent).toBe('Usable');
+    expect(warnings(mutable)[0]).toMatch(/^Full: new uploads replace the oldest ones stored with it\./);
   });
 
   test('a content-hash origin is named by the ends of its hash, and links to the whole', async () => {
@@ -2175,6 +2243,33 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     ...extra,
   });
 
+  // Round 26 on #1571: a refusal on open payments goes to Setup as their
+  // ids, never main's prose; any other as it is.
+  test("a top-up refused on open payments hands Setup their ids, never main's prose", async () => {
+    const { elements, mod } = await load({ state: dry(), stamps: [BATCH] });
+    window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: false, blocked: true, error: 'A top-up your node started is waiting for confirmation.', open: [{ id: 'deposit|run:1|#3' }] });
+    elements['stamp-deposit-topup'].listeners.click[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const { openPublishSetup } = await import('./publish-setup.js');
+    expect(openPublishSetup).toHaveBeenLastCalledWith({ error: null, open: ['deposit|run:1|#3'] });
+    // The storage screen again (the refusal took the user to Setup), as a
+    // refusal is handed over only by the screen that still has the
+    // sidebar (#1599).
+    await mod.openStampManager();
+    window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: false, error: 'Freedom is already extending storage. Wait for it to finish.' });
+    elements['stamp-deposit-topup'].listeners.click[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(openPublishSetup).toHaveBeenLastCalledWith({ error: 'Freedom is already extending storage. Wait for it to finish.', open: null });
+  });
+
+  // Codex round 26 on #1571: the static warning says what the node reports,
+  // predicting no stall, tier or payment.
+  test("the deposit warning's own words are the node's report and what the deposit is for", () => {
+    const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.html'), 'utf8');
+    const warning = /id="stamp-deposit-warning"[\s\S]*?<span\s*>([\s\S]*?)<\/span/.exec(html)[1].replace(/\s+/g, ' ').trim();
+    expect(warning).toBe('Your node reports its chequebook deposit below its target. It pays other nodes for bandwidth from that deposit.');
+  });
+
   test('an empty deposit read now offers a top-up', async () => {
     const { visible, elements } = await load({ state: dry(), stamps: [BATCH] });
     expect(visible('stamp-deposit-warning')).toBe(true);
@@ -2288,7 +2383,7 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     });
     expect(visible('stamp-deposit-warning')).toBe(false);
     expect(visible('stamp-deposit-topup')).toBe(false);
-    expect(elements['stamp-open-payments'].textContent).toBe('Your last top-up landed; Freedom is reading the balance again.');
+    expect(elements['stamp-open-payments'].textContent).toBe('Freedom verified a top-up; it is reading the balance again.');
     await emit(dry({ payments: payments({ landed: { ...landed, fresh: true } }) }));
     expect(visible('stamp-deposit-warning')).toBe(true);
     expect(visible('stamp-deposit-topup')).toBe(true);

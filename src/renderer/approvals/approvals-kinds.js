@@ -1504,8 +1504,9 @@
         ? `A swap of ${payment.amount === null ? 'xDAI' : xdai(payment.amount)} for xBZZ`
         : `A top-up${payment.amount === null ? '' : ` of ${xbzz(payment.amount)}`}`;
     const hash = payment.hash ? ` (${payment.hash.slice(0, 10)}…${payment.hash.slice(-4)})` : '';
-    // Sent only on the bridge's word; an admission alone was only started.
-    return `${what} ${payment.sent === true ? 'sent' : 'started'} at ${clock(payment.at)}${hash}`;
+    // Its time is when it started (its admission), as on Check Deposit;
+    // sent only on the bridge's word (#1571).
+    return `${what} started at ${clock(payment.at)}${payment.sent === true ? ' and sent' : ''}${hash}`;
   };
   function appendOpenPayments(open, ui, body, note) {
     if (!open || open.length === 0) return;

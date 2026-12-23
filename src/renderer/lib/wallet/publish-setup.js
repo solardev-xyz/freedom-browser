@@ -352,13 +352,23 @@ export async function openPublishSetup({
   // no newer state while it was read (#1599).
   const openedVisit = setupVisit;
   const pushes = statePushes;
+  const opened = visit;
   try {
     const state = await window.publishSetup?.getState();
     if (state && openedVisit === setupVisit && pushes === statePushes) setupState = state;
   } catch (err) {
     console.error('[PublishSetup] Failed to read setup state:', err);
   }
-  if (isOpen && openedVisit === setupVisit) render();
+  if (opened !== visit || openedVisit !== setupVisit) return;
+  // Main's state for this visit is in: a refusal handed over may clear on
+  // it now (not on an older cached list), and a plain one belongs to the
+  // result on screen, going when that result changes.
+  visitRead = visit;
+  if (startError && !refusedOpen.tied) {
+    const shown = visibleOperation(setupState);
+    refusedOpen = { opId: shown?.id ?? null, ids: [], phase: shown?.phase ?? null, visit, tied: true };
+  }
+  if (isOpen) render();
 }
 
 // Each state main pushed (onState): a read started before one is older.
@@ -380,6 +390,8 @@ let blockedIds = [];
 // A refused start: the result it was refused for (and the visit), so it
 // never shows above another; `ids`: the payments a blocked refusal named.
 let refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
+// The visit main's state was last read for (openPublishSetup).
+let visitRead = 0;
 // The phases of a result that stays on screen until a viewer leaves it.
 const FINISHED_PHASES = new Set(['done', 'failed', 'cancelled']);
 // Whether the result on screen is in review (open payments listed, "I
@@ -489,8 +501,8 @@ function currentView(state) {
 function clearSpentRefusal(state, op) {
   if (!refusedOpen.tied) return;
   if (refusedOpen.byPayments) {
-    // Nothing read yet says the payments settled.
-    if (!state?.payments) return;
+    // Nothing read for this visit yet says the payments settled.
+    if (!state?.payments || visitRead !== visit) return;
     if (refusedOpen.visit === visit && refusedNow(state).length > 0) return;
     refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
     return;
@@ -564,7 +576,7 @@ function render() {
   // screen and its own Reject cancels the purchase. Cancel serves where the
   // panel isn't over it: another window, a lost panel, a sidebar out of view.
   show(executingCancelBtn, view === 'executing' && op?.phase === 'approving');
-  if (view === 'done' && doneText) doneText.textContent = describeDone(op);
+  if (view === 'done' && doneText) doneText.textContent = describeDone(op, state);
   if (view === 'failed') {
     // In review: stopped by open payments (main's live list), or a Try Again
     // main refused on some (those of them still open now). Each listed, and
@@ -633,7 +645,9 @@ function renderPlans() {
   if ((!plans || stale) && !plansLoading) void loadPlans();
   if (!planList) return;
 
-  const byId = new Map((plans || []).map((p) => [p.id, p]));
+  // While a new read is on its way, the prices of the last are not drawn
+  // or offered (Codex round 26 on #1571).
+  const byId = new Map((plansLoading ? [] : plans || []).map((p) => [p.id, p]));
   const list = setupState?.plans || [];
   planList.innerHTML = '';
   list.forEach((plan) => {
@@ -698,7 +712,8 @@ function isPricedChoice(choice) {
     isCompleteChoice(choice) &&
     customQuote?.quote &&
     customQuote.depth === choice.depth &&
-    customQuote.days === choice.days
+    customQuote.days === choice.days &&
+    customQuote.read === nodeReadNow()
   );
 }
 
@@ -734,14 +749,21 @@ function requestCustomQuote(choice, delay) {
 // the same retry the plan list gets.
 function customQuoteDue(choice) {
   if (!customForm?.open || customLoading || !isCompleteChoice(choice)) return false;
-  if (!customQuote || customQuote.depth !== choice.depth || customQuote.days !== choice.days) {
+  if (!customQuote || customQuote.depth !== choice.depth || customQuote.days !== choice.days || customQuote.read !== nodeReadNow()) {
     return true;
   }
   return Boolean(customQuote.error) && Date.now() - customQuote.at >= PLANS_RETRY_MS;
 }
 
+// The node read a price is of: one read for another node run or URL is not
+// this node's price.
+function nodeReadNow() {
+  return setupState?.node?.read ?? null;
+}
+
 async function loadCustomQuote(choice) {
   const requestId = ++customRequestId;
+  const read = nodeReadNow();
   let priced;
   try {
     const result = await window.publishSetup?.quote({
@@ -757,7 +779,7 @@ async function loadCustomQuote(choice) {
     priced = { quote: null, error: err.message || 'Could not get a price from the Swarm node.' };
   }
   if (requestId !== customRequestId) return;
-  customQuote = { depth: choice.depth, days: choice.days, at: Date.now(), ...priced };
+  customQuote = { depth: choice.depth, days: choice.days, read, at: Date.now(), ...priced };
   customLoading = false;
   render();
 }

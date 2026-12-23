@@ -15,10 +15,10 @@ const HASH_A = `0x${'7'.repeat(64)}`;
 const HASH_B = `0x${'8'.repeat(64)}`;
 const TENTH = '1000000000000000';
 
-function world({ kind = 'deposit', store = createMemoryPendingStore(), runId = 'run-1' } = {}) {
+function world({ kind = 'deposit', store = createMemoryPendingStore(), runId = 'run-1', keeps } = {}) {
   const clock = { now: 1_800_000_000_000 };
   const log = { warn: jest.fn() };
-  const book = createPaymentBook({ kind, store, runId, now: () => clock.now, log });
+  const book = createPaymentBook({ kind, store, runId, now: () => clock.now, log, ...(keeps ? { keeps } : {}) });
   return { book, store, clock, log };
 }
 
@@ -168,6 +168,63 @@ describe('payment book (#1571): only proof settles a payment', () => {
     sent(book, 3, HASH_B);
     book.settle(HASH_B, 'reverted');
     expect(book.admit({ opId: 4, admission: 100, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_B }).record).toMatchObject({ state: 'reverted' });
+  });
+
+  // Codex round 26: the times of a transaction whose proof is reused, a
+  // mixed pair from an earlier build, and records a shown result keeps.
+  test("a copy admitted hours after the transaction's receipt keeps the transaction's own times, and stays settled after its own give-back and a reload", () => {
+    const { book, clock, store } = world();
+    sent(book, 1, HASH_A);
+    const startedAt = clock.now;
+    clock.now += 60_000;
+    book.settle(HASH_A, 'landed');
+    const verifiedAt = clock.now;
+    clock.now += 3 * 60 * 60_000;
+    book.admit({ opId: 2, admission: 50, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A, amountPlur: TENTH });
+    expect(book.settledList()).toEqual([expect.objectContaining({ hash: HASH_A, at: startedAt, settledAt: verifiedAt })]);
+    // Its give-back changes nothing settled.
+    expect(book.giveBack(2, 50, HASH_A)).toBe(false);
+    expect(book.landed().at(-1)).toMatchObject({ settledAt: verifiedAt });
+    // Read back on the next start: the same times, no later landing.
+    const again = createPaymentBook({ kind: 'deposit', store, runId: 'run-2', now: () => clock.now, log: { warn: jest.fn() } });
+    expect(again.settledList()).toEqual([expect.objectContaining({ hash: HASH_A, at: startedAt, settledAt: verifiedAt })]);
+  });
+
+  test("an earlier build's open copy beside its settled one is settled on load", () => {
+    const at = 1_800_000_000_000 - 60_000;
+    const store = createMemoryPendingStore([
+      { owner: 'old:1', admission: 1, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at, hash: HASH_A, state: 'open' },
+      { owner: 'old:2', admission: 2, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at, hash: HASH_A, state: 'landed', settledAt: at + 1 },
+    ]);
+    const { book } = world({ store });
+    expect(book.open()).toEqual([]);
+    expect(book.due()).toEqual([]);
+    expect(book.settledList()).toEqual([expect.objectContaining({ hash: HASH_A, state: 'landed' })]);
+    expect(store.load().every((entry) => entry.state === 'landed')).toBe(true);
+  });
+
+  test('records of an operation whose result still shows are neither pruned (past the cap, past their day) nor dismissed', () => {
+    const shown = new Set([1]);
+    const at = 1_800_000_000_000 - SETTLED_KEEP_MS - 60_000;
+    const store = createMemoryPendingStore(Array.from({ length: MAX_RECORDS }, (_, i) => ({ owner: `old:${i}`, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1', at: at + i, hash: null, state: 'open' })));
+    const { book, clock } = world({ store, keeps: (opId) => shown.has(opId) });
+    sent(book, 1, HASH_A);
+    book.settle(HASH_A, 'reverted');
+    expect(book.settledList()).toEqual([expect.objectContaining({ hash: HASH_A })]);
+    clock.now += SETTLED_KEEP_MS + 60_000;
+    book.pruneNow();
+    expect(book.settledList()).toEqual([expect.objectContaining({ hash: HASH_A })]);
+    expect(book.nextPrune()).toBeNull();
+    // An open one past its day can't be dismissed while it shows.
+    sent(book, 1, HASH_B);
+    clock.now += OPEN_BLOCK_MS + 60_000;
+    const note = book.notes().find((record) => record.hash === HASH_B);
+    expect(book.dismiss(book.idOf(note))).toBe(false);
+    // The result gone: both go their usual way.
+    shown.delete(1);
+    expect(book.dismiss(book.idOf(note))).toBe(true);
+    book.pruneNow();
+    expect(book.settledList()).toEqual([]);
   });
 
   test("a new record the store can't keep isn't kept, so its payment isn't sent; a later change it can't save is kept and saved again", () => {

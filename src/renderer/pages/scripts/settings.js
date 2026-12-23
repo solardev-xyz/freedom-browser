@@ -2226,7 +2226,10 @@ const renderSwarmPublishingRow = (settings, setupState) => {
   }
 
   const readiness = setupState.readiness || {};
-  if (readiness.ok || readiness.key === 'storage-pending') {
+  // A purchase under way, or one that may have paid, is said before
+  // readiness (settings-publishing.js, loaded before this script).
+  // eslint-disable-next-line no-undef
+  if ((readiness.ok || readiness.key === 'storage-pending') && !publishingOperationFirst(setupState)) {
     swarmPublishingHelp.textContent = readiness.message;
     showAction('Manage storage', 'storage');
     return;

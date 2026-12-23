@@ -154,6 +154,24 @@ test('Check Node Wallet opens a collapsed card to the wallet, which says the swa
   expect(elements['swarm-balance-xdai'].textContent).toBe('0.9');
 });
 
+// Round 26 on #1571: with no chequebook yet, Check Deposit stays one click
+// away while it lists a payment of Freedom's (a first purchase's swap).
+test('with no chequebook, the chequebook row still opens Check Deposit while a payment is listed, and hides with none', async () => {
+  const { elements, visible, push } = await load(
+    held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: false, chequebook: null })
+  );
+  expect(visible('swarm-chequebook-group')).toBe(true);
+  expect(elements['swarm-chequebook-address'].textContent).toBe('None yet');
+  elements['swarm-topup-chequebook'].click();
+  const { openChequebookDeposit } = await import('./chequebook-deposit.js');
+  expect(openChequebookDeposit).toHaveBeenCalledTimes(1);
+  // A settled one keeps it too; nothing listed, no chequebook: hidden.
+  push({ ...held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: false, chequebook: null }), payments: { open: [], notes: [], settled: [{ id: 'swap|x', kind: 'swap', at: 1, hash: null, outcome: 'landed' }], landed: null } });
+  expect(visible('swarm-chequebook-group')).toBe(true);
+  push({ ...held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: false, chequebook: null }), payments: { open: [], notes: [], settled: [], landed: null } });
+  expect(visible('swarm-chequebook-group')).toBe(false);
+});
+
 test('with no balances from the node, the wallet group and its note stay, the balances marked unavailable', async () => {
   const { visible, elements } = await load(
     held({ walletAddress: WALLET, xdai: null, bzz: null, stale: false, chequebook: null })

@@ -500,6 +500,30 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(ctx.visible('publish-setup-error')).toBe(false);
   });
 
+  // Round 26: a cached list from before the refusal clears nothing; main's
+  // state for this visit decides.
+  test('a refusal handed over is kept until main\'s state for this visit is in, even over an older cached list without its payment', async () => {
+    const state = { ...payState(), operation: null, payments: { open: [STOPPING], notes: [], landed: null } };
+    const ctx = await load({ state });
+    ctx.emitState({ ...state, payments: { open: [], notes: [], landed: null } });
+    await ctx.mod.openPublishSetup({ open: [STOPPING.id] });
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    expect(ctx.elements['publish-setup-error'].textContent).toContain('0x77777777…7777');
+  });
+
+  // Round 26: a plain refusal another screen hands over belongs to the
+  // result on screen, and goes when that result changes (a rejection in the
+  // panel cancelling it).
+  test('a plain refusal handed over goes once the result on screen changes phase', async () => {
+    const pricing = { ...payState(), operation: { ...payState().operation, phase: 'quoting', payable: false } };
+    const ctx = await load({ state: pricing });
+    await ctx.mod.openPublishSetup({ error: 'The purchase on screen may have sent a payment. Cancel it first; its result then says where to check.' });
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    ctx.emitState({ ...pricing, operation: { ...pricing.operation, phase: 'cancelled', outcome: 'may-have-gone-out', error: 'The purchase was cancelled. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.' } });
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    expect(ctx.visible('publish-setup-failed')).toBe(true);
+  });
+
   test('a request the node answered with no transfer says so on the done view, never "Added" (round 11)', async () => {
     const ctx = await load({ state: failedTopUp({ id: 24, phase: 'done', error: null, result: { deposit: true, noTransfer: true } }) });
     await ctx.mod.openPublishSetup();
@@ -898,6 +922,31 @@ describe('custom size and duration (#1257)', () => {
     el('-choice').dispatch('click');
     await flush();
     expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'buy', depth: 20, days: 30 });
+  });
+
+  // Round 26 on #1571: a custom price is of the node it was read from.
+  test("a custom price read from another node run is neither drawn nor offered; this node's is read", async () => {
+    const ctx = await openCustom();
+    const { el } = ctx;
+    expect(el('-label').textContent).toBe('Custom · 20/30 xDAI');
+    let answer;
+    window.publishSetup.quote.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    ctx.emitState({ ...plansState(), node: { status: 'running', registryMode: 'bundled', read: '2:0' } });
+    await flush();
+    expect(el('-label').textContent).toBe('Custom · …');
+    expect(el('-choice').disabled).toBe(true);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(window.publishSetup.quote).toHaveBeenCalledTimes(2);
+    answer({ quote: { price: { display: 'new' } }, error: null });
+    await flush();
+    expect(el('-label').textContent).toBe('Custom · new xDAI');
+    expect(el('-choice').disabled).toBe(false);
+    // Folded, so nothing is asked: the last read's price isn't drawn either.
+    el('').open = false;
+    ctx.emitState({ ...plansState(), node: { status: 'running', registryMode: 'bundled', read: '3:0' } });
+    await flush();
+    expect(el('-label').textContent).toBe('Custom');
+    expect(el('-choice').disabled).toBe(true);
   });
 
   test('a new size or number of days drops the old price until the new one arrives', async () => {
@@ -1491,9 +1540,20 @@ describe('round 22: no Try Again main would refuse, and prices of another node',
     ctx.emitState({ ...base, node: { ...base.node, read: '1:0' } });
     await flush();
     expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
+    // The last node's prices are neither drawn nor offered while this
+    // node's are read (round 26).
+    let answer;
+    window.publishSetup.getPlans.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    expect(ctx.elements['publish-plan-list'].children[0].children[0].textContent).toBe('Starter · 0.33 xDAI');
     ctx.emitState({ ...base, node: { ...base.node, read: '1:1' } });
     await flush();
     expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(2);
+    const [button] = ctx.elements['publish-plan-list'].children;
+    expect([button.children[0].textContent, button.disabled]).toEqual(['Starter · …', true]);
+    answer({ plans: [{ id: 'starter', quote: { price: { display: '0.41' } } }] });
+    await flush();
+    const [priced] = ctx.elements['publish-plan-list'].children;
+    expect([priced.children[0].textContent, priced.disabled]).toEqual(['Starter · 0.41 xDAI', false]);
   });
 });
 

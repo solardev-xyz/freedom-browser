@@ -150,6 +150,14 @@ function creditReadBeforeLanding(cb, setupState) {
   return !Number.isFinite(cb?.readAt) || cb.readAt <= landed.at;
 }
 
+// Whether the deposit figures beside the credit are a fresh read of the
+// credit's own chequebook: only then may they say anything of it.
+function freshOwnBook(cb, setupState) {
+  const book = setupState?.account?.chequebook?.address;
+  if (setupState?.accountError === true || setupState?.account?.stale === true) return false;
+  return typeof book === 'string' && typeof cb?.address === 'string' && book.toLowerCase() === cb.address.toLowerCase();
+}
+
 export function describeBrowsingCredit(credit, setupState) {
   if (!credit || credit.node !== 'running') return { visible: false };
 
@@ -216,13 +224,14 @@ export function describeBrowsingCredit(credit, setupState) {
     view.status = `Paying peers is off, so ${SWAP_OFF}.`;
   } else if (view.level !== 'ok' && topUpHeld(setupState)) {
     // Never "used up" or "low" while a top-up may still land (#1571): the
-    // credit may simply not show it yet. The deposit screen lists it.
-    view.status = `A top-up is waiting for confirmation, and the credit may not show it yet. Until it does, ${SWAP_OFF}.`;
+    // credit shown may be out of date. The deposit screen lists it. What it
+    // says of the tier is the badge's own (`view.tier`), never another.
+    view.status = `A top-up is waiting for confirmation, so the credit shown may be out of date.${paying ? '' : ` Until it shows, ${SWAP_OFF}.`}`;
   } else if (view.level !== 'ok' && creditReadBeforeLanding(cb, setupState)) {
     // Nor from this card's own balance read if it started before the latest
-    // top-up into this chequebook landed (the freshness rule): a cached or
-    // failed-since read can't show it.
-    view.status = `A top-up landed, and the credit doesn't show it yet. Until it does, ${SWAP_OFF}.`;
+    // top-up into this chequebook landed (the freshness rule): it may not
+    // show it.
+    view.status = `A top-up landed after the credit was read, so the credit shown may be out of date.${paying ? '' : ` Until it shows, ${SWAP_OFF}.`}`;
   } else if (view.level === 'empty') {
     view.status = `The credit is used up, so ${SWAP_OFF}.`;
   } else if (view.level === 'low') {
@@ -242,7 +251,7 @@ export function describeBrowsingCredit(credit, setupState) {
   } else if (view.level !== 'ok') {
     if (canTopUp && deposit.needsTopUp) {
       view.showTopUp = true;
-    } else if (deposit && deposit.needsTopUp === false && deposit.managed !== false) {
+    } else if (deposit && deposit.needsTopUp === false && deposit.managed !== false && freshOwnBook(cb, setupState)) {
       // An older node's deposit route tops up only to its target, from the
       // on-chain balance, which only drops once peers cash their cheques.
       view.status = `${view.status ? `${view.status} ` : ''}The deposit still reads full on chain until peers cash the cheques the node wrote, so there is nothing to top up yet.`;
