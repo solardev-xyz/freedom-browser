@@ -1727,13 +1727,13 @@ test('page-action previews are single-flight and discard a removed binding', asy
 
 describe('launch-time Agent reads and the keyring (#1579)', () => {
   // The start page asks for the setup state as the first window opens, and
-  // Settings and the sidebar read the provider status and catalog. On Linux
+  // the chrome reads the provider status. On Linux
   // a synchronous safeStorage call is the keyring's first use: with no
   // default keyring it holds the main process for as long as the keyring's
   // password prompt is open, while Ant's keystore asks the same keyring
   // asynchronously. Driven through the real resolver and store, on a
   // profile that already holds encrypted credentials (an upgrade).
-  test('the setup state, provider status and catalog never call safeStorage', async () => {
+  test('the setup state and provider status never call safeStorage', async () => {
     const fs = require('fs'), os = require('os'), path = require('path');
     const { AgentProviderStore } = require('./provider-store');
     const { AgentProviderResolver } = require('./provider-resolver');
@@ -1760,7 +1760,6 @@ describe('launch-time Agent reads and the keyring (#1579)', () => {
       const call = (channel, sender = ctx.sender) => ctx.ipcMain.handlers.get(channel)({ sender });
       expect(await call(IPC.AGENT_SETUP_STATE, home)).toEqual({ ok: true, configured: true, kept: true });
       expect(await call(IPC.AGENT_PROVIDER_GET_STATUS)).toMatchObject({ ok: true, status: { configured: true, providerId: 'openai' } });
-      expect(await call(IPC.AGENT_PROVIDER_GET_CATALOG)).toMatchObject({ ok: true });
       for (const method of Object.values(keyring)) expect(method).not.toHaveBeenCalled();
       await ctx.dispose();
     } finally { fs.rmSync(directory, { recursive: true, force: true }); }
