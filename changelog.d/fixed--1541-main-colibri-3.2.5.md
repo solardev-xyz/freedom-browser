@@ -1,0 +1,3 @@
+- Ethereum and Gnosis sync recovers an out-of-date checkpoint again, and if a checkpoint proof comes incomplete it says so and keeps retrying ([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541))
+- Updated runtime dependencies:
+  - `@corpus-core/colibri-stateless` 3.0.3 to 3.2.5
