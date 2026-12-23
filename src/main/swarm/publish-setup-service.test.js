@@ -300,6 +300,8 @@ describe('pure helpers', () => {
       sufficientFunds: false,
     });
     expect(normalizeQuote(quoteBody({ settlementDepositPlur: '0' }), 'buy').depositXbzz).toBeNull();
+    // A deposit of one PLUR is said as one PLUR, never "0" (round 26).
+    expect(normalizeQuote(quoteBody({ settlementDepositPlur: '1' }), 'buy').depositXbzz).toBe('0.0000000000000001');
     expect(normalizeQuote(depositBody(), 'deposit')).toMatchObject({
       amountPerChunk: null,
       swapInputWei: '700000000000000',
@@ -7742,6 +7744,24 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation.notice).toBe('Your Swarm node reports it is still connecting to Gnosis Chain.');
     ctx.service.cancel(id);
     expect(ctx.service.outcomeOf(id)).toMatchObject({ phase: 'cancelled', outcome: 'nothing-sent', notice: null });
+  });
+
+  // Round 26: a request while a write runs is refused by what is running.
+  test('a request during a write names the action under way', async () => {
+    for (const [request, doing] of [
+      [{ kind: 'deposit', amountPlur: TENTH }, 'topping up the deposit'],
+      [{ kind: 'buy', planId: 'starter' }, 'buying storage'],
+    ]) {
+      const ctx = setup();
+      ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+      ctx.api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ sufficientFunds: true })));
+      ctx.api.buyStorage.mockImplementation(() => new Promise(() => {}));
+      ctx.api.topUpSettlementDeposit.mockImplementation(() => new Promise(() => {}));
+      ctx.service.arm(request, { sender: CHROME });
+      await settle();
+      expect(ctx.service.getState().operation.phase).toBe('executing');
+      expect(ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME })).toEqual({ ok: false, error: `Freedom is already ${doing}. Wait for it to finish.` });
+    }
   });
 
   // Round 26, finding 2: a top-up to the target is priced only on a
