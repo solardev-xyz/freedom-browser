@@ -96,14 +96,19 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
   }
 }
 
+/**
+ * Disconnect a site from Swarm (or the banner's). Resolves true only when
+ * main confirms it: a refused or failed disconnect leaves the banner and
+ * its screen up, saying so (#1599).
+ */
 export async function disconnectSwarmApp(permissionKey = null) {
   const key = permissionKey || currentBannerPermissionKey;
-  if (!key) return;
+  if (!key) return false;
 
   try {
     if (window.swarmManifest?.disconnect) await window.swarmManifest.disconnect(key);
     else {
-      await window.swarmPermissions.revokePermission(key);
+      if ((await window.swarmPermissions.revokePermission(key)) === false) throw new Error('The site could not be disconnected');
       await window.swarmFeedStore?.revokeFeedAccess?.(key);
     }
     console.log('[SwarmConnect] Disconnected:', key);
@@ -116,7 +121,9 @@ export async function disconnectSwarmApp(permissionKey = null) {
       swarmConnectionBanner?.classList.add('hidden');
       currentBannerPermissionKey = null;
     }
+    return true;
   } catch (err) {
     console.error('[SwarmConnect] Failed to disconnect:', err);
+    return false;
   }
 }

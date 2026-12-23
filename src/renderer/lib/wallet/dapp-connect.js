@@ -83,9 +83,22 @@ export async function updateConnectionBanner(permissionKey = null) {
     return;
   }
 
+  // Sites whose Disconnect failed keep saying so on their banner while they
+  // stay connected; a site whose connection can't be read now keeps its
+  // banner as it was (#1599).
   try {
-    const permission = await window.dappPermissions.getPermission(permissionKey);
+    const answer = await window.dappPermissions.readPermission(permissionKey);
     if (!current()) return;
+    if (answer?.read !== true) {
+      // Can't tell: the banner stays as it is for this site; another
+      // site's banner goes.
+      if (currentBannerPermissionKey !== permissionKey) {
+        dappConnectionBanner.classList.add('hidden');
+        currentBannerPermissionKey = null;
+      }
+      return;
+    }
+    const permission = answer.permission;
 
     if (permission) {
       const walletsResult = await window.wallet.getDerivedWallets();
@@ -98,7 +111,7 @@ export async function updateConnectionBanner(permissionKey = null) {
         dappConnectionSite.textContent = permissionKey;
       }
       if (dappConnectionWallet) {
-        dappConnectionWallet.textContent = walletName;
+        dappConnectionWallet.textContent = failedDisconnects.has(permissionKey) ? DISCONNECT_FAILED_TEXT : walletName;
       }
 
       dappAutoApproveBadge?.classList.toggle('hidden', !storesAutoApproveRule(permission));
@@ -106,16 +119,22 @@ export async function updateConnectionBanner(permissionKey = null) {
       currentBannerPermissionKey = permissionKey;
       dappConnectionBanner.classList.remove('hidden');
     } else {
+      failedDisconnects.delete(permissionKey);
       dappConnectionBanner.classList.add('hidden');
       currentBannerPermissionKey = null;
     }
   } catch (err) {
     console.error('[WalletUI] Failed to check connection:', err);
     if (!current()) return;
-    dappConnectionBanner.classList.add('hidden');
-    currentBannerPermissionKey = null;
+    if (currentBannerPermissionKey !== permissionKey) {
+      dappConnectionBanner.classList.add('hidden');
+      currentBannerPermissionKey = null;
+    }
   }
 }
+
+// Sites whose Disconnect main didn't confirm (#1599).
+const failedDisconnects = new Set();
 
 /**
  * Whether a site stores a standing rule, for the banner's badge: Q9's limited
@@ -142,12 +161,18 @@ export async function disconnectDapp(permissionKey = null) {
   const key = permissionKey || currentBannerPermissionKey;
   if (!key) return false;
 
+  // A banner read from before this answer paints nothing over it (#1599).
+  bannerUpdate += 1;
   try {
-    if ((await window.dappPermissions.revokePermission(key)) !== true) {
+    const revoked = (await window.dappPermissions.revokePermission(key)) === true;
+    bannerUpdate += 1;
+    if (!revoked) {
       console.error('[WalletUI] Disconnecting the dApp was refused:', key);
+      failedDisconnects.add(key);
       if (key === currentBannerPermissionKey && dappConnectionWallet) dappConnectionWallet.textContent = DISCONNECT_FAILED_TEXT;
       return false;
     }
+    failedDisconnects.delete(key);
     console.log('[WalletUI] Disconnected dApp:', key);
 
     // The banner shows the visible tab's site; a key from the permissions
@@ -164,6 +189,8 @@ export async function disconnectDapp(permissionKey = null) {
     return true;
   } catch (err) {
     console.error('[WalletUI] Failed to disconnect:', err);
+    bannerUpdate += 1;
+    failedDisconnects.add(key);
     if (key === currentBannerPermissionKey && dappConnectionWallet) dappConnectionWallet.textContent = DISCONNECT_FAILED_TEXT;
     return false;
   }

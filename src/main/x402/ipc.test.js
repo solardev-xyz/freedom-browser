@@ -1229,6 +1229,26 @@ describe('x402:approve', () => {
     expect(signed).toEqual([]);
   });
 
+  // Codex's ninth review of #1599, 1b: a card read that waited on the
+  // account's balances answers only for a request still waiting then.
+  test.each([
+    ['by its id', (payment) => ({ webContentsId: 42, detectionId: payment.detectionId })],
+    ['by its tab', () => ({ webContentsId: 42, detectionId: null })],
+  ])('a held fetch refused while its card read (%s) waited on balances: the read offers nothing', async (_label, args) => {
+    webContents.fromId.mockReturnValue(hostedTab());
+    const detecting = seedDetection(42, 'xhr');
+    const payment = paymentAsShown(42);
+    let balances;
+    mockGetBalancesWithCache.mockImplementationOnce(() => new Promise((resolve) => (balances = resolve)));
+    const reading = ipcHandlers['x402:get-details'](fromChrome, args(payment));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(balances).toEqual(expect.any(Function));
+    intercept.settlePendingApproval(payment.detectionId, { approved: false });
+    balances({ balances: {}, fromCache: true });
+    expect(await reading).toMatchObject({ success: false });
+    await expect(detecting).resolves.toBeNull();
+  });
+
   test("a held fetch whose page was left: the approvals panel's request is refused, and its wait ends", async () => {
     webContents.fromId.mockReturnValue(hostedTab());
     const detecting = seedDetection(42, 'xhr');

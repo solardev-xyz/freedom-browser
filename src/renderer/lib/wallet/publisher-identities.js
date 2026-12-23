@@ -179,12 +179,15 @@ const detailVisitOf = (origin) => {
   return () => detailVisit === visit && activeDetailOrigin === origin;
 };
 
-async function refreshDetail(note = '') {
+// `isCurrent`: the caller's own check (a cancelled creation's), else the
+// detail's visit.
+async function refreshDetail(note = '', isCurrent = null) {
   // The site this read is for: written only while its detail visit is
   // still the one up, never under another site's or a newer visit (#1599).
   const origin = activeDetailOrigin;
   if (!origin) return;
-  const current = detailVisitOf(origin);
+  const visit = detailVisitOf(origin);
+  const current = isCurrent ? () => visit() && isCurrent() : visit;
   const state = await loadOrCreateIdentityState(origin, current);
   if (!current()) return;
   activeDetailState = state;
@@ -275,8 +278,6 @@ async function createAppScopedIdentityForDetail() {
   const origin = activeDetailOrigin;
   if (!origin) return;
   const visit = detailVisit;
-  // An activation still on its way writes nothing after this (`detailOps`).
-  const op = ++detailOps;
   screen?.classList.add('hidden');
   const creating = showPublisherIdentityCreate(origin);
   // The creation screen's turn: one after it is another screen's, which
@@ -293,6 +294,11 @@ async function createAppScopedIdentityForDetail() {
       return;
     }
     back = currentSidebarTurn();
+    // Saved: the newest selection, as it returns; an activation still on
+    // its way writes nothing after this. Cancelled: nothing selected, no
+    // number moves, and its read writes only if no selection came while it
+    // read (`detailOps`, #1599).
+    const op = state ? ++detailOps : detailOps;
     const current = () => ours() && back === currentSidebarTurn() && op === detailOps;
     screen?.classList.remove('hidden');
     detailView?.classList.remove('hidden');
@@ -306,7 +312,7 @@ async function createAppScopedIdentityForDetail() {
       const label = identityLabel(getActivePublisherIdentity(state));
       renderIdentityDetail(`${label} was created and selected. ${feedAutoApproveNote(state.feedAutoApprove, IN_SWARM_PERMISSIONS)}`);
     } else {
-      await refreshDetail();
+      await refreshDetail('', current);
     }
   } catch (err) {
     console.error('[PublisherIdentities] Publisher identity creation dismissed:', err);

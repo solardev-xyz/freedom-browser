@@ -429,6 +429,16 @@ function registerX402Ipc() {
       }
     }
 
+    // Still the payment it was read for, after the waits above: a fetch
+    // refused, or a record replaced or retired, meanwhile is offered to
+    // nobody (#1599).
+    const stillHeld =
+      getPendingApproval(detected.detectionId) === detected ||
+      (getDetectedPayment(id) === detected && (!isSubresource(detected) || Boolean(getPendingApproval(detected.detectionId))));
+    if (!stillHeld) {
+      return { success: false, error: 'This payment is no longer pending' };
+    }
+
     const accepts = (detected.requirements?.accepts ?? []).map((accept) =>
       enrichAcceptForDisplay(accept, origin, balances)
     );

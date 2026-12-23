@@ -302,6 +302,12 @@ async function loadDappX402(options = {}) {
     x402GetAllPermissions: jest.fn().mockResolvedValue({ success: true, permissions: [] }),
     x402RevokeAllForOrigin: jest.fn().mockResolvedValue({ success: true }),
   };
+  // One site's caps, read (#1599): as the whole list has them, unless a test
+  // says otherwise.
+  electronAPI.x402ReadPermissions = jest.fn(async (origin) => ({
+    read: true,
+    permissions: ((await electronAPI.x402GetAllPermissions())?.permissions || []).filter((p) => p.origin === origin),
+  }));
 
   // Main's `wallet:confirm-signing`: the token Pay mints for the payment.
   const wallet = {
@@ -485,7 +491,7 @@ describe('the x402 connection banner', () => {
     await ctx.elements['x402-connection-disconnect'].fire('click', { stopPropagation: () => {} });
     await flushMicrotasks();
     expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(false);
-    expect(ctx.elements['x402-connection-remaining'].textContent).toBe("Couldn't disconnect. Try again.");
+    expect(ctx.elements['x402-connection-remaining'].textContent).toMatch(/Couldn't disconnect\. Try again\.$/);
     await ctx.elements['x402-connection-manage'].fire('click');
     expect(ctx.updatePermissionSubscreen).toHaveBeenCalledWith('https://a.example');
     ctx.electronAPI.x402RevokeAllForOrigin = jest.fn(async () => ({ success: true }));
@@ -518,7 +524,7 @@ describe('the x402 connection banner', () => {
     await disconnecting;
     await flushMicrotasks();
     expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(false);
-    expect(ctx.elements['x402-connection-remaining'].textContent).toBe("Couldn't disconnect. Try again.");
+    expect(ctx.elements['x402-connection-remaining'].textContent).toMatch(/Couldn't disconnect\. Try again\.$/);
     // A later refresh that still can't tell leaves it; one that can shows the caps standing.
     await ctx.mod.updateX402ConnectionBanner();
     expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(false);
@@ -545,6 +551,47 @@ describe('the x402 connection banner', () => {
     expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(true);
   });
 
+  // Codex's ninth review of #1599, §4: the banner is its site's. Back on A
+  // while A's Disconnect runs, or after it failed with A unreadable, it is
+  // A's banner, with A's buttons, never B's left over.
+  test.each([
+    ['while A\'s Disconnect runs', false],
+    ['after A\'s Disconnect failed, A still unreadable', true],
+  ])('A → B → A %s: the banner is A\'s, and its buttons act on A', async (_label, failFirst) => {
+    const ctx = await loadDappX402();
+    const provider = await import('../dapp-provider.js');
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const caps = { 'https://a.example': [perm('https://a.example')], 'https://b.example': [perm('https://b.example')] };
+    let unreadable = false;
+    ctx.electronAPI.x402ReadPermissions = jest.fn(async (origin) => (unreadable && origin === 'https://a.example' ? { read: false } : { read: true, permissions: caps[origin] || [] }));
+    provider.getActivePageUrl.mockReturnValue('https://a.example/page');
+    await ctx.mod.updateX402ConnectionBanner();
+    let revoked;
+    ctx.electronAPI.x402RevokeAllForOrigin = jest.fn(() => new Promise((resolve) => (revoked = resolve)));
+    const disconnecting = ctx.elements['x402-connection-disconnect'].fire('click', { stopPropagation: () => {} });
+    await flushMicrotasks();
+    if (failFirst) {
+      unreadable = true;
+      revoked({ success: false, error: 'core away' });
+      await disconnecting;
+      await flushMicrotasks();
+    }
+    provider.getActivePageUrl.mockReturnValue('https://b.example/page');
+    await ctx.mod.updateX402ConnectionBanner();
+    expect(ctx.elements['x402-connection-site'].textContent).toBe('https://b.example');
+    provider.getActivePageUrl.mockReturnValue('https://a.example/page');
+    await ctx.mod.updateX402ConnectionBanner();
+    expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['x402-connection-site'].textContent).toBe('https://a.example');
+    await ctx.elements['x402-connection-manage'].fire('click');
+    expect(ctx.updatePermissionSubscreen).toHaveBeenLastCalledWith('https://a.example');
+    if (failFirst) expect(ctx.elements['x402-connection-remaining'].textContent).toMatch(/Couldn't disconnect/);
+    if (!failFirst) {
+      revoked({ success: true });
+      await disconnecting;
+    }
+  });
+
   test('a read from before a Disconnect, answering after it, leaves the banner hidden', async () => {
     const ctx = await loadDappX402();
     const provider = await import('../dapp-provider.js');
@@ -552,14 +599,18 @@ describe('the x402 connection banner', () => {
     ctx.electronAPI.x402GetAllPermissions = jest.fn().mockResolvedValue({ success: true, permissions: [perm('https://a.example')] });
     await ctx.mod.updateX402ConnectionBanner();
     expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(false);
-    let before;
-    ctx.electronAPI.x402GetAllPermissions = jest.fn(() => new Promise((resolve) => (before = resolve)));
+    const reads = [];
+    ctx.electronAPI.x402ReadPermissions = jest.fn(() => new Promise((resolve) => reads.push(resolve)));
     const reading = ctx.mod.updateX402ConnectionBanner();
     await ctx.elements['x402-connection-disconnect'].fire('click', { stopPropagation: () => {} });
     await flushMicrotasks();
     expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(true);
-    before({ success: true, permissions: [perm('https://a.example')] });
+    // The read from before answers with the cap; the one after, none.
+    reads[0]({ read: true, permissions: [perm('https://a.example')] });
     await reading;
+    await flushMicrotasks();
+    expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(true);
+    reads[1]?.({ read: true, permissions: [] });
     await flushMicrotasks();
     expect(ctx.elements['x402-connection-banner'].classList.contains('hidden')).toBe(true);
   });
@@ -994,6 +1045,159 @@ describe('dapp-x402 approval card lifecycle', () => {
       await settleAll();
       expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(1);
       expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/held-b');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // Codex's ninth review of #1599: one arbiter, by arrival, for every way a
+  // card can come up (an event, a retry, a read answering), and a refusal
+  // only ever for an older request.
+  const screenUp = () => {
+    const up = { id: 'sidebar-send' };
+    const state = { up: true };
+    global.document.querySelectorAll = jest.fn((selector) =>
+      selector === '#sidebar .sidebar-subscreen:not(.hidden)' ? (state.up ? [up] : []) : []
+    );
+    return state;
+  };
+
+  test.each([
+    ['its read finished', true],
+    ['its read still on its way', false],
+  ])('B held back behind a Send result, C arriving after Done and before the retry (%s): C is offered and kept, and only B is answered', async (_label, cFinishes) => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      const ctx = await loadDappX402();
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      let readC;
+      ctx.electronAPI.x402GetDetails = jest.fn((input) =>
+        input.detectionId === 'held-c' && !cFinishes
+          ? new Promise((resolve) => (readC = () => resolve(detailsFor7(input, 'image'))))
+          : Promise.resolve(detailsFor7(input, 'image'))
+      );
+      const flight = await import('./signature-flight.js');
+      const send = {};
+      flight.beginSignatureFlight(send);
+      await ctx.approvalNeededHandlers[0]({ webContentsId: 8, detectionId: 'held-b', url: 'https://pay.example/held-b', resourceType: 'image' });
+      await settleAll();
+      const result = screenUp();
+      flight.endSignatureFlight(send);
+      await settleAll();
+      expect(ctx.electronAPI.x402GetDetails).not.toHaveBeenCalled();
+      // Done on the result, then C before the retry's tick.
+      result.up = false;
+      void ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'held-c', url: 'https://pay.example/held-c', resourceType: 'image' });
+      await settleAll();
+      jest.advanceTimersByTime(600);
+      await settleAll();
+      if (!cFinishes) readC();
+      await settleAll();
+      expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/held-c');
+      expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(false);
+      expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'held-b' });
+      expect(ctx.electronAPI.x402Reject).not.toHaveBeenCalledWith({ detectionId: 'held-c' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('B read while A is up, C held back during A\'s signature, the panel declining A before B answers: C is offered, B never shown (real claims)', async () => {
+    const ctx = await loadDappX402({ realWalletState: true });
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    let readB;
+    ctx.electronAPI.x402GetDetails = jest.fn((input) =>
+      input.detectionId === 'held-b'
+        ? new Promise((resolve) => (readB = () => resolve(detailsFor7(input, 'image'))))
+        : Promise.resolve(detailsFor7(input, input.detectionId?.startsWith('held') ? 'image' : 'mainFrame'))
+    );
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'page-a', url: 'https://pay.example/page-a', resourceType: 'mainFrame' });
+    await settleAll();
+    void ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'held-b', url: 'https://pay.example/held-b', resourceType: 'image' });
+    await settleAll();
+    const decide = {};
+    ctx.wallet.confirmSigning = jest.fn(() => new Promise((resolve) => (decide.confirm = resolve)));
+    void ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 8, detectionId: 'held-c', url: 'https://pay.example/held-c', resourceType: 'image' });
+    await settleAll();
+    decide.confirm({ success: false, error: 'User rejected the request', code: 'USER_REJECTED' });
+    await settleAll();
+    readB();
+    await settleAll();
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/held-c');
+    expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'held-b' });
+    expect(ctx.electronAPI.x402Reject).not.toHaveBeenCalledWith({ detectionId: 'held-c' });
+  });
+
+  test("B's read overtaken (a collapse and reopen), A's Pay finding A replaced, the tab's own read still in main when B's first read answers: B isn't refused, and is offered", async () => {
+    const ctx = await loadDappX402();
+    const reads = [];
+    ctx.electronAPI.x402GetDetails = jest.fn((input) =>
+      input.detectionId === 'page-a'
+        ? Promise.resolve(detailsFor7(input, 'mainFrame'))
+        : new Promise((resolve) => reads.push(() => resolve(detailsFor7({ detectionId: 'held-b' }, 'image'))))
+    );
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'page-a', url: 'https://pay.example/page-a', resourceType: 'mainFrame' });
+    await settleAll();
+    void ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'held-b', url: 'https://pay.example/held-b', resourceType: 'image' });
+    await settleAll();
+    ctx.sidebar.turn += 1; // the sidebar collapsed and reopened, A's card kept
+    ctx.wallet.confirmSigning = jest.fn(async () => ({ success: false, code: 'X402_SUPERSEDED', error: 'Approval is stale — the detection has been superseded' }));
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    // The tab's own read is in main now; B's first read answers first.
+    expect(reads).toHaveLength(2);
+    reads[0]();
+    await settleAll();
+    expect(ctx.electronAPI.x402Reject).not.toHaveBeenCalled();
+    reads[1]();
+    await settleAll();
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/held-b');
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(false);
+    expect(ctx.electronAPI.x402Reject).not.toHaveBeenCalled();
+  });
+
+  test("a held request offered from the queue whose own read fails: it is answered, not left waiting", async () => {
+    const ctx = await loadDappX402();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    ctx.electronAPI.x402GetDetails = jest.fn(async () => { throw new Error('ipc gone'); });
+    const flight = await import('./signature-flight.js');
+    const other = {};
+    flight.beginSignatureFlight(other);
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 8, detectionId: 'held-b', url: 'https://pay.example/held-b', resourceType: 'image' });
+    flight.endSignatureFlight(other);
+    await settleAll();
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(1);
+    expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'held-b' });
+  });
+
+  test("a card read started before a Send's Confirm, answering after it with the Send result up: the result stays; the card comes once it goes", async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      const ctx = await loadDappX402();
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const reads = [];
+      ctx.electronAPI.x402GetDetails = jest.fn((input) => new Promise((resolve) => reads.push(() => resolve(detailsFor7(input, 'image')))));
+      void ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'held-d', url: 'https://pay.example/held-d', resourceType: 'image' });
+      await settleAll();
+      const flight = await import('./signature-flight.js');
+      const send = {};
+      flight.beginSignatureFlight(send);
+      flight.endSignatureFlight(send);
+      const result = screenUp();
+      reads[0]();
+      await settleAll();
+      expect(ctx.hideAllSubscreens).not.toHaveBeenCalled();
+      expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(true);
+      result.up = false;
+      jest.advanceTimersByTime(600);
+      await settleAll();
+      reads[1]?.();
+      await settleAll();
+      expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/held-d');
+      expect(ctx.electronAPI.x402Reject).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }

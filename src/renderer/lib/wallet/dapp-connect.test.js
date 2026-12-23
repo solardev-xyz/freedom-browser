@@ -68,6 +68,8 @@ async function loadDappConnect({ activeDisplayUrl = '', activeWebview = null } =
       getPermission: jest.fn().mockResolvedValue({ walletIndex: 0, autoApprove: {} }),
       // Main's answer: true once the site is disconnected.
       revokePermission: jest.fn().mockResolvedValue(true),
+      // The read that says whether it was made: as the plain read answers.
+      readPermission: jest.fn(async (origin) => ({ read: true, permission: await global.window.dappPermissions.getPermission(origin) })),
     },
     wallet: {
       getDerivedWallets: jest.fn().mockResolvedValue({ success: true, wallets: [{ index: 0, name: 'Main' }] }),
@@ -139,6 +141,40 @@ describe('dApp connection banner', () => {
     expect(ctx.elements['dapp-connection-wallet'].textContent).toBe("Couldn't disconnect. Try again.");
     global.window.dappPermissions.revokePermission = jest.fn(async () => true);
     expect(await ctx.mod.disconnectDapp()).toBe(true);
+    expect(ctx.elements['dapp-connection-banner'].classList.contains('hidden')).toBe(true);
+  });
+
+  // Codex's ninth review of #1599, §4: a refresh that can't read the site
+  // leaves its banner, a failed Disconnect's note with it; and a read from
+  // before a Disconnect paints nothing over it.
+  test('a failed Disconnect, then a refresh that can\'t read the site: the banner and its note stay', async () => {
+    const ctx = await loadDappConnect({ activeDisplayUrl: 'visible.eth', activeWebview: {} });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await ctx.mod.updateConnectionBanner();
+    global.window.dappPermissions.revokePermission = jest.fn(async () => false);
+    await ctx.mod.disconnectDapp();
+    global.window.dappPermissions.readPermission = jest.fn(async () => ({ read: false }));
+    await ctx.mod.updateConnectionBanner();
+    expect(ctx.elements['dapp-connection-banner'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['dapp-connection-wallet'].textContent).toBe("Couldn't disconnect. Try again.");
+    // Read again, still connected: the note stays until it goes.
+    global.window.dappPermissions.readPermission = jest.fn(async () => ({ read: true, permission: { walletIndex: 0, autoApprove: {} } }));
+    await ctx.mod.updateConnectionBanner();
+    expect(ctx.elements['dapp-connection-wallet'].textContent).toBe("Couldn't disconnect. Try again.");
+  });
+
+  test('a read from before a Disconnect that goes through paints nothing over it', async () => {
+    const ctx = await loadDappConnect({ activeDisplayUrl: 'visible.eth', activeWebview: {} });
+    await ctx.mod.updateConnectionBanner();
+    let wallets;
+    global.window.wallet.getDerivedWallets = jest.fn(() => new Promise((resolve) => (wallets = resolve)));
+    const reading = ctx.mod.updateConnectionBanner();
+    await Promise.resolve();
+    await Promise.resolve();
+    await ctx.mod.disconnectDapp();
+    expect(ctx.elements['dapp-connection-banner'].classList.contains('hidden')).toBe(true);
+    wallets({ success: true, wallets: [{ index: 0, name: 'Main' }] });
+    await reading;
     expect(ctx.elements['dapp-connection-banner'].classList.contains('hidden')).toBe(true);
   });
 
@@ -221,6 +257,15 @@ async function loadDappConnectPrompt() {
   global.window = {
     dappPermissions: {
       getPermission: jest.fn().mockResolvedValue(null),
+      // The read that says whether it was made: as the plain read answers,
+      // and a failed one as unreadable.
+      readPermission: jest.fn(async (origin) => {
+        try {
+          return { read: true, permission: await global.window.dappPermissions.getPermission(origin) };
+        } catch {
+          return { read: false };
+        }
+      }),
     },
   };
 

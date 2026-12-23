@@ -1143,11 +1143,12 @@ describe('the pay step, round 15', () => {
 
   // Codex's eighth review of #1599, §8: two presses, a failed Copy, and an
   // older press's timer, each on their own.
-  test("two Copy presses, the first answering last: only the second's confirmation shows, and the first's timer clears nothing of it", async () => {
+  test("two Copy presses, the second failing and the first answering last: no confirmation", async () => {
     const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
     await flush();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
     const answers = [];
     window.electronAPI = { copyText: jest.fn(() => new Promise((resolve) => answers.push(resolve))) };
     const copy = ctx.elements['publish-pay-copy'];
@@ -1155,14 +1156,30 @@ describe('the pay step, round 15', () => {
     await flush();
     copy.dispatch('click');
     await flush();
-    answers[1]({ success: true });
+    answers[1]({ success: false, error: 'no clipboard' });
     await flush();
-    expect(copy.classList.contains('copied')).toBe(true);
     answers[0]({ success: true });
     await flush();
-    jest.advanceTimersByTime(1000);
+    expect(copy.classList.contains('copied')).toBe(false);
+  });
+
+  test('two confirmed Copy presses a second apart: the first one\'s timer clears nothing of the second\'s confirmation', async () => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    window.electronAPI = { copyText: jest.fn(async () => ({ success: true })) };
+    const copy = ctx.elements['publish-pay-copy'];
+    copy.dispatch('click');
+    await flush();
     expect(copy.classList.contains('copied')).toBe(true);
-    jest.advanceTimersByTime(1100);
+    jest.advanceTimersByTime(1000);
+    copy.dispatch('click');
+    await flush();
+    // The first press's 2 s are up: the second's confirmation stays.
+    jest.advanceTimersByTime(1500);
+    expect(copy.classList.contains('copied')).toBe(true);
+    jest.advanceTimersByTime(600);
     expect(copy.classList.contains('copied')).toBe(false);
   });
 

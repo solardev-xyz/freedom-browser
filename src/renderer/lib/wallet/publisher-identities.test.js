@@ -145,6 +145,31 @@ describe("the Publisher screen's feed rule note", () => {
 
   // Codex's seventh review of #1599, §3 follow-up: two activations on one
   // visit, the older finishing last: the newer note stays.
+  // Codex's ninth review of #1599: a cancelled creation moves no number,
+  // and its read of the identities writes nothing over a newer selection.
+  test("a creation cancelled, its identities read answering after a newer selection: the newer one stays", async () => {
+    const ctx = await onDetail(() => null);
+    window.swarmPermissions = {
+      setAutoApprove: jest.fn(async () => true),
+      readPermission: jest.fn(async () => ({ read: true, permission: { autoApprove: { feeds: false } } })),
+    };
+    const { identityLabel, getActivePublisherIdentity } = await import('./publisher-identity-selector.js');
+    getActivePublisherIdentity.mockImplementation((state) => ({ id: state?.activeIdentityId }));
+    identityLabel.mockImplementation((identity) => identity?.id ?? 'Identity');
+    window.swarmFeedStore.activateFeedIdentity = jest.fn(async (origin, id) => ({ origin, activeIdentityId: id }));
+    let snapshot;
+    window.swarmFeedStore.getOriginIdentities = jest.fn(() => new Promise((resolve) => (snapshot = resolve)));
+    const creating = ctx.options().onCreateAppScoped();
+    await flush();
+    await ctx.options().onSelect({ id: 'z' });
+    await flush();
+    expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: 'z' });
+    snapshot({ activeIdentityId: 'a1', origin: A });
+    await creating;
+    await flush();
+    expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: 'z' });
+  });
+
   // Codex's eighth review of #1599: an activation of X still reading its list
   // when Y is created and selected on the same detail writes nothing of X's.
   test("an activation's list read answering after a creation on the same detail: the creation's note and list stay", async () => {

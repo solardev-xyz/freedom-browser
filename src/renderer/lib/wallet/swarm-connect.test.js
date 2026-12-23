@@ -257,4 +257,22 @@ describe('disconnectSwarmApp', () => {
     expect(banner.classList.contains('hidden')).toBe(true);
     expect(visible.send).not.toHaveBeenCalled();
   });
+
+  // Codex's ninth review of #1599, §4: a Disconnect main doesn't confirm
+  // resolves false, and the banner stays.
+  test.each([
+    ['the manifest disconnect refused', (w) => { w.swarmManifest = { disconnect: jest.fn().mockRejectedValue(new Error('core away')) }; }],
+    ['the plain revoke answering false', (w) => { w.swarmPermissions.revokePermission = jest.fn().mockResolvedValue(false); }],
+  ])('%s: false, and the banner stays', async (_label, fail) => {
+    const ctx = await loadSwarmConnect();
+    const provider = await import('../dapp-provider.js');
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    provider.getActivePageUrl.mockReturnValue('bzz://visible');
+    provider.getActiveWebview.mockReturnValue({ send: jest.fn() });
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ autoApprove: {} });
+    await ctx.mod.updateSwarmConnectionBanner();
+    fail(global.window);
+    expect(await ctx.mod.disconnectSwarmApp('bzz://visible')).toBe(false);
+    expect(ctx.elements['swarm-connection-banner'].classList.contains('hidden')).toBe(false);
+  });
 });

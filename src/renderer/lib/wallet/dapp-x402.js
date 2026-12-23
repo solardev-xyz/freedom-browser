@@ -171,7 +171,12 @@ export function initDappX402() {
   // or another surface's): a request it kept off the sidebar meanwhile is
   // offered now, after the flight's own ending has run (#1599).
   onSignatureFlightChange((inFlight) => {
-    if (inFlight) return;
+    // Each signature, counted as it starts: a card read that saw one come
+    // and go is held back as if it had arrived then (#1599).
+    if (inFlight) {
+      flightEpoch += 1;
+      return;
+    }
     // The sidebar's turn as the signature ended: anything that takes it in
     // the same continuation (an unlock that signature goes on to ask for)
     // has it first (#1599).
@@ -397,7 +402,7 @@ async function showApproval({ webContentsId, detectionId, url, resourceType, suc
   // On its way, for whatever would answer its detection meanwhile: an
   // older read losing its turn to this one never refuses what this one
   // offers (`stillWanted`, #1599).
-  const lookup = { seq, turn, detectionId: detectionId ?? null };
+  const lookup = { seq, turn, detectionId: detectionId ?? null, webContentsId, epoch: flightEpoch };
   lookups.add(lookup);
   try {
     await lookUpAndShow(lookup, { webContentsId, detectionId, url, resourceType, successorOf, seq });
@@ -420,26 +425,40 @@ async function lookUpAndShow(lookup, { webContentsId, detectionId, url, resource
     reserve();
     if (turn === currentSidebarTurn()) showHomeIfUnowned();
   };
+  const isSuccessor = successorOf !== undefined;
+  // A held request whose own read fails is answered, not left waiting
+  // unseen until it expires (#1599).
+  const ownHeld = !isSuccessor && detectionId && resourceType && resourceType !== 'mainFrame';
   let details;
   try {
     details = await window.electronAPI.x402GetDetails({ webContentsId, detectionId });
   } catch (err) {
     ended();
+    if (ownHeld) decline({ webContentsId, detectionId, resourceType }, lookup);
     throw err;
   }
-  const isSuccessor = successorOf !== undefined;
   if (!details?.success || (isSuccessor && (!details.detectionId || details.detectionId === successorOf))) {
     if (!isSuccessor) console.warn('[x402] approval-needed event for an unknown tab:', details?.error);
     ended();
+    if (ownHeld) decline({ webContentsId, detectionId, resourceType }, lookup);
+    settleDeclines();
     return;
   }
   reserve();
   lookup.detectionId = details.detectionId ?? detectionId ?? null;
+  const request = {
+    webContentsId,
+    detectionId: lookup.detectionId,
+    url: details.url ?? url,
+    resourceType: details.resourceType ?? resourceType,
+    seq,
+  };
+  // A read it waited on now names its request: a refusal held for it is
+  // decided (`decline`).
+  settleDeclines();
   if (turn !== currentSidebarTurn()) {
     // Answered only if nothing newer offers this same request.
-    if (!stillWanted(lookup.detectionId, lookup)) {
-      settleDisplaced({ detectionId: lookup.detectionId, resourceType: details.resourceType ?? resourceType });
-    }
+    decline(request, lookup);
     return;
   }
 
@@ -448,13 +467,22 @@ async function lookUpAndShow(lookup, { webContentsId, detectionId, url, resource
   // details round-trip was in flight.
   if (isSignatureInFlight()) {
     console.warn('[x402] approval-needed held back: a signature is already in flight');
-    noteMissed({
-      webContentsId,
-      detectionId: details.detectionId ?? detectionId,
-      url: details.url ?? url,
-      resourceType: details.resourceType ?? resourceType,
-      seq,
-    });
+    noteMissed(request);
+    return;
+  }
+  // A signature came and went while it read (a Send's Confirm, say), and
+  // the screen it left (its result) has the sidebar: held back as if it had
+  // come then, so that screen keeps it until it goes (#1599).
+  if (lookup.epoch !== flightEpoch && sidebarHeldElsewhere()) {
+    noteMissed(request);
+    scheduleOfferRetry();
+    return;
+  }
+  // The one arbiter: a newer request on screen, or held back, wins over this
+  // one, which is answered as displaced instead of displacing it (#1599).
+  if (newerThan(seq)) {
+    decline(request, lookup);
+    queueMicrotask(() => offerNext());
     return;
   }
 
@@ -469,7 +497,7 @@ async function lookUpAndShow(lookup, { webContentsId, detectionId, url, resource
   const release = holdPromptClaim();
   cardClaim = release;
   try {
-    await showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details });
+    await showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details, seq });
   } finally {
     release();
     if (cardClaim === release) cardClaim = null;
@@ -478,6 +506,11 @@ async function lookUpAndShow(lookup, { webContentsId, detectionId, url, resource
 
 // Each approval event, numbered as it arrives (main's order).
 let arrivals = 0;
+// Each signature, numbered as it starts.
+let flightEpoch = 0;
+// Requests a read lost its turn on while a newer read of their tab hadn't
+// named its request yet: answered once it has, unless it is the same one.
+let pendingDeclines = [];
 // The card reads on their way: { seq, turn, detectionId } each.
 const lookups = new Set();
 
@@ -513,10 +546,47 @@ function stillWanted(detectionId, by) {
   return false;
 }
 
+// A later read of the same tab that hasn't named its request yet (the tab's
+// own payment, read for a replaced card): it may be this very one.
+const unresolvedFor = (request, by) =>
+  [...lookups].some((other) => other !== by && other.turn > by.turn && other.detectionId === null && other.webContentsId === request.webContentsId);
+
+/**
+ * Answer `request` as displaced, read `by` having lost to something newer,
+ * unless something newer offers that same request; and not while a later
+ * read of its tab hasn't named its request yet: decided once it has
+ * (`settleDeclines`), so an older reader never refuses what a newer one
+ * then offers (#1599).
+ */
+function decline(request, by) {
+  if (stillWanted(request.detectionId, by)) return;
+  if (unresolvedFor(request, by)) {
+    pendingDeclines.push({ request, by });
+    return;
+  }
+  settleDisplaced(request);
+}
+
+function settleDeclines() {
+  if (!pendingDeclines.length) return;
+  const waiting = pendingDeclines;
+  pendingDeclines = [];
+  for (const { request, by } of waiting) decline(request, by);
+}
+
+// Whether something newer than arrival `seq` has the card, or is held back
+// to be offered: that one wins (#1599).
+function newerThan(seq) {
+  if (pending && Number.isFinite(pending.seq) && pending.seq > seq) return true;
+  return missed.some((entry) => entry.seq > seq);
+}
+
 // Another screen or prompt has the sidebar (an unlock, a Send result, one
-// still loading): a request held back waits for it (#1599).
+// still loading): a request held back waits for it (#1599). The card's own
+// claims (its reads, the card itself) don't count.
 function sidebarHeldElsewhere() {
-  if (sidebarClaimPending()) return true;
+  const ownClaim = cardClaim !== null || [...lookups].some((read) => read.turn === currentSidebarTurn());
+  if (sidebarClaimPending() && !ownClaim) return true;
   for (const up of document.querySelectorAll?.('#sidebar .sidebar-subscreen:not(.hidden)') || []) {
     if (up !== screen) return true;
   }
@@ -546,12 +616,17 @@ function offerNext({ since } = {}) {
   const newest = candidates.at(-1) ?? null;
   const live = [...lookups].filter((read) => read.turn === currentSidebarTurn());
   const liveSeq = live.length ? Math.max(...live.map((read) => read.seq)) : -Infinity;
-  if (live.length && (!newest || liveSeq > newest.seq)) {
-    // A read on its way is the newest: it wins, and shows what it read.
+  const shownSeq = pending && Number.isFinite(pending.seq) ? pending.seq : -Infinity;
+  const top = Math.max(liveSeq, shownSeq);
+  if (top > -Infinity && (!newest || top > newest.seq)) {
+    // The card on screen, or a read on its way, is newer than everything
+    // held back: it stays, or wins; the held ones are older, and only they
+    // are answered (#1599).
     missed = [];
     successorWanted = null;
     for (const entry of candidates) {
-      if (!live.some((read) => read.detectionId && read.detectionId === entry.detectionId)) settleDisplaced(entry);
+      const covered = pending?.detectionId === entry.detectionId || live.some((read) => read.detectionId && read.detectionId === entry.detectionId);
+      if (!covered) settleDisplaced(entry);
     }
     return;
   }
@@ -597,12 +672,15 @@ function displace(card) {
   showHomeIfUnowned();
 }
 
-async function showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details }) {
+async function showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details, seq = null }) {
   resetGrantEditor();
   resetRefreshButton();
 
   const card = {
     webContentsId,
+    // Its arrival: a request held back that arrived before it never takes
+    // the sidebar from it (`newerThan`, #1599).
+    seq,
     detectionId: details.detectionId ?? detectionId ?? null,
     // The detection's own kind, as main read it (a successor's is known only
     // from its read).
@@ -1500,66 +1578,97 @@ function hideUnlockError() {
 // latest read, and only while that site is still the page in front
 // (#1599).
 let bannerReads = 0;
-// Sites whose Disconnect is still with main: their caps read as none while
-// it runs, so no banner read for them changes the banner meanwhile (#1599).
-const revokingKeys = new Set();
-// Sites whose Disconnect failed: shown as they last were until a read with
-// its standing (`x402ReadPermissions`) says what stands (#1599).
-const unconfirmedKeys = new Set();
+// Sites whose Disconnect is still with main, with how many presses: their
+// caps read as none while it runs, so the banner shows what it last knew of
+// the site instead (#1599).
+const revokingKeys = new Map();
+// Sites whose Disconnect failed: their banner says so while their caps
+// still stand (#1599).
+const failedKeys = new Set();
+// The last summary each site's banner showed from a read that could be
+// made: what it shows while it can't tell, or while a Disconnect runs.
+const knownSummaries = new Map();
 
+const CHECK_FAILED_TEXT = "Couldn't check the allowances.";
+
+function paintBanner(key, text) {
+  if (bannerSiteEl) bannerSiteEl.textContent = key;
+  if (bannerRemainingEl) bannerRemainingEl.textContent = text;
+  currentBannerKey = key;
+  bannerEl.classList.remove('hidden');
+}
+
+function hideBanner() {
+  bannerEl.classList.add('hidden');
+  currentBannerKey = null;
+}
+
+// The banner for `key` as last known: its summary (and why it may be
+// stale), or none; never another site's buttons.
+function paintKnown(key, note = null) {
+  const summary = knownSummaries.get(key);
+  if (!summary) {
+    hideBanner();
+    return;
+  }
+  const failed = failedKeys.has(key) ? DISCONNECT_FAILED_TEXT : null;
+  paintBanner(key, [summary, failed ?? note].filter(Boolean).join('. '));
+}
+
+/**
+ * The banner for the page in front, from a read of its site's caps that
+ * says whether it could be made (`x402ReadPermissions`): main's mirror
+ * drops a site's caps while a revoke runs or a read fails, which says
+ * nothing of what the core holds. While the site's own Disconnect runs, or
+ * while its caps can't be read, it shows what it last knew of that site,
+ * never another site's buttons (#1599).
+ */
 export async function updateX402ConnectionBanner(originKey = null) {
   if (!bannerEl) return;
 
   const activeKey = getPermissionKey(getActivePageUrl());
   if (originKey && originKey !== activeKey) return;
   const key = activeKey;
-  if (key && revokingKeys.has(key)) return;
   const read = ++bannerReads;
   const current = () => read === bannerReads && getPermissionKey(getActivePageUrl()) === key;
 
   if (!key) {
-    bannerEl.classList.add('hidden');
-    currentBannerKey = null;
+    hideBanner();
+    return;
+  }
+  if (revokingKeys.get(key)) {
+    paintKnown(key);
     return;
   }
 
+  let answer = null;
   try {
-    let forOrigin;
-    let failedNote = false;
-    if (unconfirmedKeys.has(key)) {
-      const answer = await window.electronAPI.x402ReadPermissions?.(key);
-      if (!current()) return;
-      // Still not known: the banner stays as it is, its Disconnect there.
-      if (answer?.read !== true) return;
-      unconfirmedKeys.delete(key);
-      forOrigin = answer.permissions || [];
-      // Caps that still stand after the failed Disconnect: said so.
-      failedNote = true;
-    } else {
-      const result = await window.electronAPI.x402GetAllPermissions();
-      forOrigin = (result?.permissions || []).filter((p) => p.origin === key);
-    }
-    const summary = forOrigin.length ? await formatRemainingSummary(forOrigin) : null;
-    if (!current()) return;
-
-    if (forOrigin.length === 0) {
-      bannerEl.classList.add('hidden');
-      currentBannerKey = null;
-      return;
-    }
-
-    if (bannerSiteEl) bannerSiteEl.textContent = key;
-    if (bannerRemainingEl) bannerRemainingEl.textContent = failedNote ? `${summary}. ${DISCONNECT_FAILED_TEXT}` : summary;
-    currentBannerKey = key;
-    bannerEl.classList.remove('hidden');
+    answer = await window.electronAPI.x402ReadPermissions?.(key);
   } catch (err) {
     console.error('[x402] failed to refresh banner:', err);
-    if (!current()) return;
-    // A site whose Disconnect failed keeps its banner until it can be read.
-    if (unconfirmedKeys.has(key)) return;
-    bannerEl.classList.add('hidden');
-    currentBannerKey = null;
   }
+  if (!current()) return;
+  if (answer?.read !== true) {
+    paintKnown(key, CHECK_FAILED_TEXT);
+    return;
+  }
+  const forOrigin = answer.permissions || [];
+  let summary = null;
+  try {
+    summary = forOrigin.length ? await formatRemainingSummary(forOrigin) : null;
+  } catch (err) {
+    console.error('[x402] failed to describe the allowances:', err);
+  }
+  if (!current()) return;
+  if (forOrigin.length === 0) {
+    knownSummaries.delete(key);
+    failedKeys.delete(key);
+    hideBanner();
+    return;
+  }
+  summary ??= `${forOrigin.length} auto-pay allowance${forOrigin.length === 1 ? '' : 's'}`;
+  knownSummaries.set(key, summary);
+  paintBanner(key, failedKeys.has(key) ? `${summary}. ${DISCONNECT_FAILED_TEXT}` : summary);
 }
 
 // Render the per-origin remaining-cap summary. Single asset → sum and
@@ -1603,44 +1712,40 @@ async function formatRemainingSummary(perms) {
 
 /**
  * Revoke every auto-pay allowance of `originKey` (or the banner's site).
- * Resolves true only when main confirms it: the banner then goes. A refused
- * or failed revoke leaves the banner, with its Disconnect, up and says so,
- * since the allowances may still stand (#1599).
+ * Resolves true only when main confirms it. Either way the banner is
+ * painted again for the page in front: a confirmed Disconnect takes the
+ * site's banner away; a refused or failed one leaves it, with its
+ * Disconnect, saying so, since the allowances may still stand (#1599).
  */
 export async function disconnectX402(originKey) {
   const key = originKey || currentBannerKey;
   if (!key) return false;
   let result = null;
-  revokingKeys.add(key);
+  revokingKeys.set(key, (revokingKeys.get(key) || 0) + 1);
   try {
     result = await window.electronAPI.x402RevokeAllForOrigin({ origin: key });
   } catch (err) {
     console.error('[x402] revoke-all failed:', err);
   } finally {
-    revokingKeys.delete(key);
+    const left = (revokingKeys.get(key) || 1) - 1;
+    if (left > 0) revokingKeys.set(key, left);
+    else revokingKeys.delete(key);
   }
-  if (result?.success !== true) {
+  const done = result?.success === true;
+  if (done) {
+    failedKeys.delete(key);
+    knownSummaries.delete(key);
+  } else {
     if (result) console.error('[x402] revoke-all refused:', result.error);
-    // The caps may still stand: the banner as it was, saying so, until a
-    // read that can tell says what stands.
-    unconfirmedKeys.add(key);
-    if (key === currentBannerKey && bannerRemainingEl) bannerRemainingEl.textContent = DISCONNECT_FAILED_TEXT;
-    // What stands, once it can be read (the banner of the page in front).
-    updateX402ConnectionBanner(key).catch(() => {});
-    return false;
+    failedKeys.add(key);
   }
-  unconfirmedKeys.delete(key);
-  // Only the banner of the origin that was revoked: a key from the
-  // permissions list can name a site in another tab.
-  if (key === currentBannerKey) {
-    bannerEl?.classList.add('hidden');
-    currentBannerKey = null;
-  }
-  // A banner read for this site still answering from before the revoke
-  // landed can't bring the banner back: it is no longer the latest
-  // (#1599). The next read is the revoked site's as it is now.
-  if (key === getPermissionKey(getActivePageUrl())) bannerReads += 1;
-  return true;
+  // A read for the site from before this answer is no longer the banner's.
+  bannerReads += 1;
+  if (done && key === currentBannerKey) hideBanner();
+  else if (!done && key === currentBannerKey) paintKnown(key);
+  // The page in front, whichever site it is, as it stands now.
+  if (!revokingKeys.get(key)) updateX402ConnectionBanner().catch(() => {});
+  return done;
 }
 
 const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
