@@ -30,6 +30,7 @@ const ELEMENT_IDS = [
   'radicle-perms-writes-toggle',
   'radicle-perms-writes-note',
   'radicle-perms-disconnect',
+  'radicle-perms-error',
   'sidebar-setup-cta',
 ];
 
@@ -65,6 +66,15 @@ async function load({ viewMode = 'identity', activeUrl = ORIGIN, rule = true } =
         return true;
       }),
       revokePermission,
+      // The read that says whether it could be made: as the plain read
+      // answers, and a failed one as unreadable (#1599).
+      readPermission: jest.fn(async (key) => {
+        try {
+          return { read: true, permission: await global.window.radiclePermissions.getPermission(key) };
+        } catch {
+          return { read: false };
+        }
+      }),
     },
   };
 
@@ -331,44 +341,79 @@ describe('the Radicle banner and the site in front', () => {
     expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(true);
   });
 
-  // Codex's thirteenth review of #1599: a failed × followed by a read that
-  // can't tell keeps the warning and the ×; only an answer of none after
-  // that, or a × that goes through, clears it.
-  test.each([
-    ['rejected', async () => { throw new Error('core away'); }],
-    ['answering none', async () => null],
-  ])("its × refused, then its read %s: the banner stays, warning and ×, until a later read finds it gone", async (_label, read) => {
+  // Codex's thirteenth review of #1599: after a failed ×, a read that
+  // can't be made keeps the warning and the ×; only a read finding the site
+  // gone, or a × that goes through, clears it.
+  test("its × refused, then an unreadable read, then a read finding the site gone: the warning stays, then the banner goes", async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const t = await load();
     await t.fireDocument('sidebar-opened');
-    const getPermission = window.radiclePermissions.getPermission;
     window.radiclePermissions.revokePermission = jest.fn(async () => false);
-    window.radiclePermissions.getPermission = jest.fn(read);
+    window.radiclePermissions.readPermission = jest.fn(async () => ({ read: false }));
     t.el('radicle-connection-disconnect').dispatch('click');
     await flush();
-    expect(window.radiclePermissions.getPermission).toHaveBeenCalledWith(ORIGIN);
+    expect(window.radiclePermissions.readPermission).toHaveBeenCalledWith(ORIGIN);
     expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(false);
     expect(t.el('radicle-connection-label').textContent).toBe("Couldn't disconnect. Try again.");
-    // The × still there: a retry that goes through clears it.
-    window.radiclePermissions.getPermission = getPermission;
-    window.radiclePermissions.revokePermission = t.revokePermission;
-    t.el('radicle-connection-disconnect').dispatch('click');
-    await flush();
-    expect(t.revokePermission).toHaveBeenCalledWith(ORIGIN);
+    // Another refresh, still unreadable: the same.
+    await t.mod.updateRadicleConnectionBanner();
+    expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(false);
+    expect(t.el('radicle-connection-label').textContent).toBe("Couldn't disconnect. Try again.");
+    // A read finding the site gone: the banner goes.
+    window.radiclePermissions.readPermission = jest.fn(async () => ({ read: true, permission: null }));
+    await t.mod.updateRadicleConnectionBanner();
     expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(true);
   });
 
-  test('its × refused, then a read that can\'t tell, then a later read finding the site gone: the banner goes', async () => {
+  test("its × refused, then main's mirror answering none while the core read can't be made: the warning and the × stay", async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const t = await load();
     await t.fireDocument('sidebar-opened');
     window.radiclePermissions.revokePermission = jest.fn(async () => false);
     window.radiclePermissions.getPermission = jest.fn(async () => null);
+    window.radiclePermissions.readPermission = jest.fn(async () => ({ read: false }));
     t.el('radicle-connection-disconnect').dispatch('click');
     await flush();
-    expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(false);
     await t.mod.updateRadicleConnectionBanner();
+    await t.mod.updateRadicleConnectionBanner();
+    expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(false);
+    expect(t.el('radicle-connection-label').textContent).toBe("Couldn't disconnect. Try again.");
+    // The × still there: a retry that goes through clears it.
+    window.radiclePermissions.revokePermission = jest.fn(async () => true);
+    window.radiclePermissions.readPermission = jest.fn(async () => ({ read: true, permission: null }));
+    t.el('radicle-connection-disconnect').dispatch('click');
+    await flush();
     expect(t.el('radicle-connection-banner').classList.contains('hidden')).toBe(true);
+  });
+
+  test.each([
+    ['refused, the site read still connected', async () => false, (t) => async () => ({ read: true, permission: structuredClone(t.store[ORIGIN]) })],
+    ['refused, the site unreadable', async () => false, () => async () => ({ read: false })],
+    ['thrown, the site unreadable', async () => { throw new Error('core away'); }, () => async () => ({ read: false })],
+  ])("Radicle Permissions' Disconnect %s: the screen stays open and says so", async (_label, revoke, read) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const t = await load();
+    await t.openFromBanner();
+    expect(t.el('sidebar-radicle-permissions').classList.contains('hidden')).toBe(false);
+    window.radiclePermissions.revokePermission = jest.fn(revoke);
+    window.radiclePermissions.readPermission = jest.fn(read(t));
+    t.el('radicle-perms-disconnect').dispatch('click');
+    await flush();
+    expect(t.el('sidebar-radicle-permissions').classList.contains('hidden')).toBe(false);
+    expect(t.el('radicle-perms-error').textContent).toMatch(/Couldn't disconnect this site/);
+    expect(t.el('radicle-perms-error').classList.contains('hidden')).toBe(false);
+  });
+
+  test("Radicle Permissions' Disconnect refused, the site read gone (removed elsewhere): the screen closes", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const t = await load();
+    await t.openFromBanner();
+    window.radiclePermissions.revokePermission = jest.fn(async () => false);
+    window.radiclePermissions.readPermission = jest.fn(async () => ({ read: true, permission: null }));
+    t.el('radicle-perms-disconnect').dispatch('click');
+    await flush();
+    expect(t.el('sidebar-radicle-permissions').classList.contains('hidden')).toBe(true);
+    expect(t.el('radicle-perms-error').classList.contains('hidden')).toBe(true);
   });
 
   test("a read that fails for another site than the banner's: that banner goes", async () => {

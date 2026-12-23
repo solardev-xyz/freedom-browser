@@ -1296,6 +1296,8 @@ contextBridge.exposeInMainWorld('swarmManifest', {
 // grants, revoke them and turn its rules off.
 contextBridge.exposeInMainWorld('radiclePermissions', {
   getPermission: (origin) => ipcRenderer.invoke('radicle:get-permission', origin),
+  // The same read, said whether it could be made (#1599).
+  readPermission: (origin) => ipcRenderer.invoke('radicle:read-permission', origin),
   revokePermission: (origin) => ipcRenderer.invoke('radicle:revoke-permission', origin),
   getAllPermissions: () => ipcRenderer.invoke('radicle:get-all-permissions'),
   setAutoApprove: (origin, type, enabled) =>

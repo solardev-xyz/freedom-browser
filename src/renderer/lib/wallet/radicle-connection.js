@@ -46,10 +46,6 @@ const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
 // Sites whose Disconnect Freedom couldn't confirm: the banner says so in
 // place of its label while they stay connected (#1599).
 const failedDisconnects = new Set();
-// Of those, sites whose next read can't tell: main's answer right after a
-// failed write may lack the site for now, which says nothing of whether it
-// is still connected (#1599).
-const readAfterFailure = new Set();
 
 let permsScreen;
 let permsBack;
@@ -57,6 +53,7 @@ let permsSite;
 let permsWritesToggle;
 let permsWritesNote;
 let permsDisconnect;
+let permsError;
 let permsKey = null;
 
 export function initRadicleConnection() {
@@ -73,6 +70,7 @@ export function initRadicleConnection() {
   permsWritesToggle = document.getElementById('radicle-perms-writes-toggle');
   permsWritesNote = document.getElementById('radicle-perms-writes-note');
   permsDisconnect = document.getElementById('radicle-perms-disconnect');
+  permsError = document.getElementById('radicle-perms-error');
 
   // The banner's buttons act on the site it shows only while that site is
   // still the one in front: a banner left from a tab switched away from
@@ -89,8 +87,20 @@ export function initRadicleConnection() {
   permsBack?.addEventListener('click', closeRadiclePerms);
   permsDisconnect?.addEventListener('click', async () => {
     const key = permsKey;
-    await disconnect(key);
-    if (permsKey === key) closeRadiclePerms();
+    if (!key) return;
+    setPermsError('');
+    let gone = await disconnect(key);
+    // Not confirmed: checked with a read that says whether it could be
+    // made. Found gone (removed elsewhere, say), the screen closes; still
+    // connected, or unreadable, it stays and says so, its Disconnect there
+    // to try again (#1599).
+    if (!gone) {
+      const answer = await readSite(key);
+      gone = answer?.read === true && !answer.permission;
+    }
+    if (permsKey !== key) return;
+    if (gone) closeRadiclePerms();
+    else setPermsError("Couldn't disconnect this site: it may still be connected. Try again.");
   });
   permsWritesToggle?.addEventListener('change', () => {
     if (!permsWritesToggle.checked) return turnWritesRuleOff();
@@ -124,6 +134,23 @@ function bannerKeyInFront() {
   return null;
 }
 
+// The site's grant, read with the answer saying whether it could be made:
+// `{ read: true, permission }` or `{ read: false }`; never rejects (#1599).
+async function readSite(key) {
+  try {
+    return await window.radiclePermissions.readPermission(key);
+  } catch (err) {
+    console.error('[RadicleConnection] Failed to check connection:', err);
+    return { read: false };
+  }
+}
+
+function setPermsError(message) {
+  if (!permsError) return;
+  permsError.textContent = message || '';
+  permsError.classList.toggle('hidden', !message);
+}
+
 async function readWritesRule(key) {
   return (await window.radiclePermissions.getPermission(key))?.autoApprove?.signing === true;
 }
@@ -150,26 +177,22 @@ export async function updateRadicleConnectionBanner(permissionKey = null) {
     return;
   }
 
-  let permission = null;
-  let read = true;
-  try {
-    permission = await window.radiclePermissions.getPermission(activeKey);
-  } catch (err) {
-    read = false;
-    console.error('[RadicleConnection] Failed to check connection:', err);
-  }
+  // A read that says whether it could be made: main's mirror drops a site
+  // while a write for it runs or a read fails, which says nothing of what
+  // the core holds (#1599).
+  const answer = await readSite(activeKey);
   // The visible tab may have changed while main answered.
   if (getPermissionKey(getActiveDisplayUrl()) !== activeKey) return;
 
-  // A read that can't tell (it failed, or it answered none right after a
-  // failed Disconnect) leaves the site's banner as it is, its warning and
-  // its × there to try again; another site's banner goes (#1599). Only a
-  // later answer of none, or a Disconnect that goes through, clears it.
-  const afterFailure = readAfterFailure.delete(activeKey);
-  if (!read || (!permission && afterFailure)) {
+  // Can't tell: the site's banner stays as it is, a failed Disconnect's
+  // warning and its × there to try again; another site's banner goes. Only
+  // a read finding the site gone, or a Disconnect that goes through, clears
+  // the warning (#1599).
+  if (answer?.read !== true) {
     if (currentBannerKey !== activeKey) hide();
     return;
   }
+  const permission = answer.permission;
   if (!permission) {
     failedDisconnects.delete(activeKey);
     hide();
@@ -203,6 +226,7 @@ export async function showRadiclePermissions(permissionKey) {
 
   hideAllSubscreens();
   permsKey = permissionKey;
+  setPermsError('');
   if (permsSite) permsSite.textContent = permissionKey;
   renderWritesRule(permission.autoApprove?.signing === true);
 
@@ -219,6 +243,7 @@ export function closeRadiclePerms() {
   }
   permsScreen.classList.add('hidden');
   permsKey = null;
+  setPermsError('');
   // Back to whichever view the sidebar was showing: this screen is also
   // reachable from the set-up view, where there is no identity view.
   walletState.identityView?.classList.toggle('hidden', walletState.viewMode !== 'identity');
@@ -289,13 +314,10 @@ async function disconnect(key) {
   } catch (err) {
     console.error(`[RadicleConnection] Failed to disconnect ${key}:`, err);
   }
-  if (revoked) {
-    failedDisconnects.delete(key);
-    readAfterFailure.delete(key);
-  } else {
+  if (revoked) failedDisconnects.delete(key);
+  else {
     console.error(`[RadicleConnection] Disconnecting ${key} wasn't confirmed`);
     failedDisconnects.add(key);
-    readAfterFailure.add(key);
     if (key === currentBannerKey && bannerLabel) bannerLabel.textContent = DISCONNECT_FAILED_TEXT;
   }
   await updateRadicleConnectionBanner(key);

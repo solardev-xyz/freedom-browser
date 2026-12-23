@@ -573,6 +573,7 @@ module.exports = {
 
   // Radicle Provider Permissions
   RADICLE_GET_PERMISSION: 'radicle:get-permission',
+  RADICLE_READ_PERMISSION: 'radicle:read-permission',
   RADICLE_GRANT_PERMISSION: 'radicle:grant-permission',
   RADICLE_REVOKE_PERMISSION: 'radicle:revoke-permission',
   RADICLE_GET_ALL_PERMISSIONS: 'radicle:get-all-permissions',
