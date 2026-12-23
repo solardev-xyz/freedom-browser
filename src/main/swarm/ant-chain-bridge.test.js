@@ -721,6 +721,28 @@ test('a request that waits too long for a slot is refused and logged', async () 
   expect((await post(bridge.url, rpc())).status).toBe(200);
 });
 
+test('a window of mixed refusals is logged with a count per reason', async () => {
+  await bridge.close();
+  // A fixed clock keeps every refusal after the first inside one log window.
+  bridge = await startAntChainBridge({ router, log, queueWaitMs: 1000, now: () => 0 });
+  const { held, reached } = holdRouter();
+  const first = Array.from({ length: MAX_ACTIVE }, () => post(bridge.url, rpc()));
+  await reached(MAX_ACTIVE);
+  // A full queue plus two: those two are refused at once, the queued ones
+  // after their wait.
+  const waiting = Array.from({ length: MAX_QUEUED + 2 }, () => post(bridge.url, rpc()));
+  expect((await Promise.all(waiting)).map((r) => r.status)).toEqual(
+    Array(MAX_QUEUED + 2).fill(503)
+  );
+  await bridge.close();
+  expect(log.warn.mock.calls.map(([line]) => line)).toEqual([
+    `[Ant chain] Refused 1 request: queue full (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`,
+    `[Ant chain] Refused ${MAX_QUEUED + 1} requests: 1 queue full, ${MAX_QUEUED} waited 1000 ms for a slot (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`,
+  ]);
+  for (const h of held) h.resolve({ result: '0x1' });
+  await Promise.allSettled(first);
+});
+
 test('a client that gives up while queued leaves the queue unrouted', async () => {
   const { held, reached } = holdRouter();
   const first = Array.from({ length: MAX_ACTIVE }, (_, n) => post(bridge.url, balanceOf(n)));

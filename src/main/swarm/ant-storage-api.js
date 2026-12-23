@@ -32,7 +32,13 @@ const { getAntApiUrl } = require('../service-registry');
 const READ_TIMEOUT_MS = 10_000;
 // A quote reads the price oracle, both wallet balances and the chequebook
 // over RPC, each read bounded at 30 s by antd's RPC client since v0.5.80
-// (freedom-hq/ant#343).
+// (freedom-hq/ant#343). This budget covers the whole quote, not one read: an
+// extend quote is about seven reads one after another (ant v0.5.81
+// `quote_extend`), and each can also wait up to 10 s for a slot in the chain
+// bridge's queue (ant-chain-bridge.js). The Make Bigger and Keep Longer lists
+// ask for 13 quotes at once, about 91 reads through the bridge's 8 slots,
+// which at an assumed 2 s per read (not measured, as of Dec 2026) finishes
+// near 23 s.
 const QUOTE_TIMEOUT_MS = 30_000;
 // antd caps its xDAI-funded writes at 17 minutes since v0.5.80
 // (`FUNDING_TX_TIMEOUT`, crates/ant-gateway/src/chain.rs, freedom-hq/ant#343:

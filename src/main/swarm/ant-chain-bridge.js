@@ -22,8 +22,13 @@ const MAX_ACTIVE = 8;
 // for a moment, plus Ant's own background reads. A refusal reaches Ant as
 // "unknown RPC error" and fails the whole quote, with no retry. The queue is
 // bounded in length and in time so a runaway client still meets a refusal
-// instead of piling up: the wait is well inside Ant's 30 s request timeout
-// (`RPC_REQUEST_TIMEOUT`), leaving the read itself the rest of it.
+// instead of piling up: the wait is well inside Ant's 30 s per-read timeout
+// (`RPC_REQUEST_TIMEOUT`), leaving the read itself the rest of it. The
+// tighter budget is Freedom's own: `QUOTE_TIMEOUT_MS` (30 s, in
+// ant-storage-api.js) covers a whole quote, all seven reads, and each of them
+// can wait here. 13 quotes are about 91 reads through 8 slots, so at an
+// assumed 2 s per read (not measured, as of Dec 2026) the last quotes finish
+// near 23 s; slower reads under load push them past 30 s.
 const MAX_QUEUED = 16;
 const QUEUE_WAIT_MS = 10000;
 // Every request holds its own connection (each answer closes it), so the
@@ -359,22 +364,27 @@ async function startAntChainBridge({
   const active = new Set();
   // Requests waiting for a slot, oldest first: { controller, admit }.
   const queue = [];
-  // Refusals not yet logged; the first of a burst is logged at once, the rest
-  // as one line with their count when the window ends.
-  let refusals = { count: 0, reason: null, loggedAt: -Infinity };
+  // Refusals not yet logged, counted per reason so a window that mixes them
+  // says how many failed for each; the first of a burst is logged at once,
+  // the rest as one line with their counts when the window ends.
+  let refusals = { count: 0, reasons: new Map(), loggedAt: -Infinity };
   let refusalTimer = null;
   function logRefusals() {
     refusalTimer = null;
     if (refusals.count === 0) return;
+    const reasons =
+      refusals.reasons.size === 1
+        ? [...refusals.reasons.keys()][0]
+        : [...refusals.reasons].map(([reason, n]) => `${n} ${reason}`).join(', ');
     log.warn(
       `[Ant chain] Refused ${refusals.count} request${refusals.count === 1 ? '' : 's'}: ` +
-        `${refusals.reason} (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`
+        `${reasons} (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`
     );
-    refusals = { count: 0, reason: null, loggedAt: now() };
+    refusals = { count: 0, reasons: new Map(), loggedAt: now() };
   }
   function noteRefusal(reason) {
     refusals.count += 1;
-    refusals.reason = reason;
+    refusals.reasons.set(reason, (refusals.reasons.get(reason) || 0) + 1);
     if (refusalTimer) return;
     const wait = refusals.loggedAt + REFUSAL_LOG_INTERVAL_MS - now();
     if (wait <= 0) {
