@@ -210,6 +210,21 @@ afterEach(() => {
 });
 
 describe('pure helpers', () => {
+  test("round 20: every refusal reason Freedom's spend policy gives is one a failure may name (and nothing else)", () => {
+    const { BRIDGE_REFUSAL_REASONS } = require('./publish-setup-service');
+    const source = require('fs').readFileSync(require('path').join(__dirname, 'node-spend-policy.js'), 'utf8');
+    const given = new Set();
+    for (const match of source.matchAll(/(?:refusal: |refuse\()(['"])(.+?)\1/g)) given.add(match[2]);
+    expect(given.size).toBeGreaterThan(10);
+    expect([...given].sort()).toEqual([...BRIDGE_REFUSAL_REASONS].sort());
+  });
+
+  test('round 20: a wallet figure that is no figure (a number, hex) makes no quote', () => {
+    expect(normalizeQuote(quoteBody({ walletXdaiWei: 100 }), 'buy')).toBeNull();
+    expect(normalizeQuote(quoteBody({ walletXdaiWei: '0x10' }), 'buy')).toBeNull();
+    expect(normalizeQuote(quoteBody(), 'buy')).not.toBeNull();
+  });
+
   test('round 19: a shortfall above the whole price is no quote, also with no wallet figure to compare it with', () => {
     const noWallet = (toSend) => {
       const body = quoteBody({ xdaiToSendWei: toSend });
@@ -1212,7 +1227,7 @@ describe('the armed purchase', () => {
     await settle();
     expect(service.getState().operation).toMatchObject({
       phase: 'quoting',
-      notice: 'another on-chain operation of this node is in progress; retry when it finishes',
+      notice: 'Your Swarm node is busy with another transaction. Try again when it finishes.',
     });
 
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
@@ -1236,7 +1251,11 @@ describe('the armed purchase', () => {
 
     service.arm({ kind: 'buy', planId: 'starter' });
     await settle();
-    expect(service.getState().operation).toMatchObject({ phase: 'failed', error: moved });
+    // In Freedom's own words, with Ant's figures for the swap (round 20).
+    expect(service.getState().operation).toMatchObject({
+      phase: 'failed',
+      error: 'The cost of the xBZZ swap changed since your quote: it now needs 0.45360000 xDAI, more than the 0.43200000 xDAI you approved. Nothing was sent; get a new quote and try again.',
+    });
     await jest.advanceTimersByTimeAsync(REQUOTE_MS * 3);
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
   });
@@ -1271,7 +1290,16 @@ describe('the armed purchase', () => {
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
   });
 
-  test('after a timeout it looks for the new batch before calling it a failure', async () => {
+  test("round 20: a buy answered with no batch is unknown, never ready", async () => {
+    const { service, api } = setup();
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    api.buyStorage.mockResolvedValue(ok(null));
+    service.arm({ kind: 'buy', planId: 'starter' });
+    await settle();
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, result: null });
+  });
+
+  test('after a timeout a batch of the same plan the node lists is never taken for this purchase: it stays unknown (round 20)', async () => {
     const { service, api } = setup();
     api.getStorageQuote.mockResolvedValue(ok(funded()));
     api.getStamps
@@ -1290,10 +1318,8 @@ describe('the armed purchase', () => {
     service.arm({ kind: 'buy', planId: 'starter' });
     await settle();
 
-    expect(service.getState().operation).toMatchObject({
-      phase: 'done',
-      result: { batchId: BATCH_B },
-    });
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, result: null });
+    expect(JSON.stringify(service.getState().operation)).not.toContain(BATCH_B);
   });
 
   test('an unconfirmed buy fails as uncertain and is never retried on its own', async () => {
@@ -1364,7 +1390,7 @@ describe('the armed purchase', () => {
     expect(service.getState().operation).toMatchObject({
       phase: 'failed',
       uncertain: false,
-      error: 'Buying storage failed on Gnosis Chain: swap xDAI for xBZZ: transaction reverted: 0x0',
+      error: 'Buying storage failed on Gnosis Chain at "swap xDAI for xBZZ": the transaction reverted.',
     });
   });
 
@@ -1380,7 +1406,7 @@ describe('the armed purchase', () => {
     expect(service.getState().operation).toMatchObject({
       phase: 'failed',
       uncertain: false,
-      error: `Buying storage failed on Gnosis Chain: ${reason}`,
+      error: 'Buying storage failed on Gnosis Chain at "buy storage": the transaction ran out of gas.',
     });
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
   });
@@ -2026,22 +2052,22 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
   });
 
-  test('a retry whose stamp check is still out at dispose sends nothing', async () => {
+  test('a retry whose payer read is still out at dispose sends nothing', async () => {
     const { service, api } = setup();
     api.getStorageQuote.mockResolvedValue(ok(funded()));
     api.buyStorage.mockResolvedValue(droppedTx('authorise payment'));
 
     service.arm({ kind: 'buy', planId: 'starter' });
     await settle();
-    let answerStamps;
-    api.getStamps.mockReturnValueOnce(
+    let answerPayer;
+    api.getAddresses.mockReturnValueOnce(
       new Promise((resolve) => {
-        answerStamps = resolve;
+        answerPayer = resolve;
       })
     );
     await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS);
     service.dispose();
-    answerStamps(ok({ stamps: [] }));
+    answerPayer(ok({ ethereum: WALLET }));
     await settle();
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
   });
@@ -2122,7 +2148,7 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     });
   });
 
-  test('after the payment step fails, a new batch the node lists is the purchase', async () => {
+  test("after the payment step fails, a new batch of the same plan the node lists isn't taken for the purchase, with the payment let out or not: unknown (round 20)", async () => {
     const { service, api } = setup();
     api.getStorageQuote.mockResolvedValue(ok(funded()));
     api.getStamps
@@ -2132,10 +2158,19 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
 
     service.arm({ kind: 'buy', planId: 'starter' });
     await settle();
-    expect(service.getState().operation).toMatchObject({
-      phase: 'done',
-      result: { batchId: BATCH_B },
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, result: null });
+    // A stop with no debit while it waited: still unknown, no other batch claimed.
+    const stopped = setup();
+    stopped.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    stopped.api.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_B, usable: true, depth: 20, amount: '65318400' }] }));
+    stopped.api.buyStorage.mockImplementationOnce(async () => {
+      stopped.node.status = 'stopped';
+      stopped.service.handleNodeStatus();
+      return droppedTx('buy storage');
     });
+    stopped.service.arm({ kind: 'buy', planId: 'starter' });
+    await settle();
+    expect(stopped.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, result: null });
   });
 
   test('an extension or deposit whose payment may have gone through is uncertain too', async () => {
@@ -2678,7 +2713,7 @@ describe('pickers', () => {
       ['advanced', '0.45'],
       ['plus', null],
     ]);
-    expect(plans[2].error).toBe('Getting a price failed on Gnosis Chain: rpc error');
+    expect(plans[2].error).toBe('Getting a price failed on Gnosis Chain.');
   });
 
   test('offers only sizes above the batch’s depth, keeping its expiry', async () => {
@@ -2751,7 +2786,7 @@ describe('sizes and custom prices (#1257)', () => {
     api.getStorageQuote.mockResolvedValue(fail(502, 'rpc error'));
     await expect(service.quote({ kind: 'buy', depth: 20, days: 2 })).resolves.toMatchObject({
       quote: null,
-      error: 'Getting a price failed on Gnosis Chain: rpc error',
+      error: 'Getting a price failed on Gnosis Chain.',
     });
   });
 });
@@ -3453,6 +3488,66 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME })).toMatchObject({ ok: true });
   });
 
+  test.each(['while it prices', 'while its approval is open', 'while it reads the payer, about to send'])("round 20: a chosen top-up's Try Again whose first attempt is verified %s stops before sending: no second deposit, and it says the first went through", async (stage) => {
+    const hash = `0x${'7'.repeat(64)}`;
+    const policy = eventPolicy();
+    let answerReceipt;
+    const getSwapReceipt = jest.fn(() => new Promise((resolve) => (answerReceipt = resolve)));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, registryMode: 'bundled' });
+    const first = await lostTopUp(ctx, policy, hash);
+    void ctx.service.refresh({ withAccount: true });
+    await settle();
+    const writes = ctx.api.topUpSettlementDeposit.mock.calls.length;
+    let answerPayer = null;
+    if (stage === 'while it prices') ctx.api.getSettlementDeposit.mockImplementation(() => new Promise(() => {}));
+    else if (stage === 'while its approval is open') {
+      ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+      ctx.askSpend.mockImplementationOnce(() => new Promise(() => {}));
+    } else {
+      ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+      ctx.api.getAddresses.mockImplementationOnce(() => new Promise((resolve) => (answerPayer = resolve)));
+    }
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: first, acknowledged: openIds(ctx) }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    const retry = ctx.service.getState().operation.id;
+    if (stage === 'while its approval is open') expect(ctx.service.getState().operation.phase).toBe('approving');
+    if (answerPayer) expect(ctx.service.getState().operation.phase).toBe('executing');
+    answerReceipt(VERIFIED(hash));
+    await settle();
+    answerPayer?.(ok({ ethereum: WALLET }));
+    await settle();
+    expect(ctx.service.outcomeOf(first)).toMatchObject({ phase: 'done' });
+    const ended = ctx.service.outcomeOf(retry) ?? ctx.service.getState().operation;
+    expect(ended).toMatchObject({ id: retry, phase: 'failed', error: expect.stringMatching(/went through after all/), spend: 'none' });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    expect(ctx.api.topUpSettlementDeposit.mock.calls.length).toBe(writes);
+  });
+
+  test("round 20: a swap verified for a purchase stays known through a node stop that retires its budget: a later cancel says it swapped", async () => {
+    const { policy, receipts, getSwapReceipt } = receiptWorld();
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt });
+    const hash = `0x${'6'.repeat(64)}`;
+    ctx.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    let answerWrite;
+    ctx.api.topUpSettlementDeposit.mockImplementationOnce(() => {
+      policy.admit(ctx.service.getState().operation.id, hash);
+      return new Promise((resolve) => (answerWrite = resolve));
+    });
+    ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
+    await settle();
+    const id = ctx.service.getState().operation.id;
+    const { SWAP_HELPER: helper } = require('./node-spend-policy').CONTRACTS;
+    receipts[hash] = { receipt: { transactionHash: hash, blockNumber: '0x10', status: '0x1', from: WALLET, to: helper }, verified: true };
+    await jest.advanceTimersByTimeAsync(NEXT_LOOKUP);
+    // The node process goes: the budget is retired, its counters with it.
+    ctx.node.status = 'stopped';
+    ctx.service.handleNodeStatus();
+    answerWrite(fail(503, "the chain RPC hasn't caught up with this node's just-deployed chequebook yet; nothing was sent, try again in a few minutes"));
+    await settle();
+    ctx.service.cancel(id);
+    expect(ctx.service.outcomeOf(id)).toMatchObject({ spend: 'swapped' });
+  });
+
   test("round 19: Try Again on the failed result still shown starts it again; bound to a result another window replaced, it's refused and the newer purchase stays", async () => {
     const ctx = setup();
     ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
@@ -3498,9 +3593,9 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(payments(ctx).open.filter((payment) => payment.kind === 'swap')).toEqual([]);
     answerWrite(fail(503, "the chain RPC hasn't caught up with this node's just-deployed chequebook yet; nothing was sent, try again in a few minutes"));
     await settle();
-    expect(ctx.service.getState().operation).toMatchObject({ id, phase: 'quoting', spentEarlier: true });
+    expect(ctx.service.getState().operation).toMatchObject({ id, phase: 'quoting', spend: 'swapped' });
     ctx.service.cancel(id);
-    expect(ctx.service.outcomeOf(id)).toMatchObject({ phase: 'cancelled', spentEarlier: true });
+    expect(ctx.service.outcomeOf(id)).toMatchObject({ phase: 'cancelled', spend: 'swapped' });
   });
 
   test.each(Array.from({ length: 14 }, (_, hops) => hops))("round 18: a landing right behind the wallet read of an approved short price wins: the old figure isn't put back while the landing's price is out (%i hops behind)", async (hops) => {
@@ -3791,13 +3886,11 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
   });
 
-  test('a swap the bridge gave back while the stamp list was read is not brought back by the answer (round 18)', async () => {
+  test('a swap the bridge gave back after an unknown answer is not brought back (round 18)', async () => {
     const hash = `0x${'6'.repeat(64)}`;
     const policy = eventPolicy();
     const ctx = setup({ spendPolicy: policy });
     ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
-    let releaseList;
-    ctx.api.getStamps.mockResolvedValueOnce(ok({ stamps: [] })).mockImplementationOnce(() => new Promise((resolve) => (releaseList = resolve)));
     ctx.api.buyStorage.mockImplementationOnce(async () => {
       policy.admit(ctx.service.getState().operation.id, hash);
       return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
@@ -3805,10 +3898,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
     await settle();
     expect(ctx.pendingSwapStore.load()).toHaveLength(1);
-    // The bridge gives the swap back (its broadcast refused) while the list is read.
+    // The bridge gives the swap back (its broadcast refused) after the answer.
     policy.release(ctx.service.getState().operation.id, hash);
-    expect(ctx.pendingSwapStore.load()).toEqual([]);
-    releaseList(ok({ stamps: [] }));
     await settle();
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed' });
     expect(ctx.pendingSwapStore.load()).toEqual([]);
@@ -5565,12 +5656,12 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   // Codex round 11, finding 3, on the bundled node: Ant's stops before it
   // sends anything are plain failures, with no record and no second write.
   test.each([
-    ['extend', 'a failed batch read', fail(502, 'read batch: rpc: limit exceeded')],
-    ['extend', "a resize of another's batch", fail(400, `batch is owned by 0x${'9'.repeat(40)}, not this node (0x${'1'.repeat(40)}); only its owner can resize it`)],
+    ['extend', 'a failed batch read', fail(502, 'read batch: rpc: limit exceeded'), /^Extending storage failed on Gnosis Chain at "read batch"/],
+    ['extend', "a resize of another's batch", fail(400, `batch is owned by 0x${'9'.repeat(40)}, not this node (0x${'1'.repeat(40)}); only its owner can resize it`), /^This batch belongs to another Swarm node, so only its owner can resize it\.$/],
     // Ant v0.5.81's own words (ant-gateway chainreader.rs fund_deposit_with_xdai).
-    ['deposit', 'a chequebook that failed its checks', fail(400, `chequebook ${CHEQUEBOOK} failed its on-chain checks, so settlement is off for it; not depositing into it`)],
-    ['deposit', 'no chequebook yet', fail(400, 'this node has no chequebook yet; buying storage creates one')],
-  ])('round 11, finding 3: on the node Freedom runs, %s stop "%s" is a plain failure: no record, one write', async (kind, _label, answer) => {
+    ['deposit', 'a chequebook that failed its checks', fail(400, `chequebook ${CHEQUEBOOK} failed its on-chain checks, so settlement is off for it; not depositing into it`), /chequebook failed its on-chain checks, so settlement is off for it/],
+    ['deposit', 'no chequebook yet', fail(400, 'this node has no chequebook yet; buying storage creates one'), /^This node has no chequebook yet\. Buying storage creates one\.$/],
+  ])('round 11, finding 3: on the node Freedom runs, %s stop "%s" is a plain failure: no record, one write; its cause in Freedom\'s words, no address (round 20)', async (kind, _label, answer, words) => {
     const ctx = setup({ spendPolicy: eventPolicy() });
     ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
     ctx.api.getStorageQuote.mockResolvedValue(ok(kind === 'extend' ? resizeQuote() : funded()));
@@ -5582,6 +5673,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 3);
     expect(write).toHaveBeenCalledTimes(1);
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
+    expect(ctx.service.getState().operation.error).toMatch(words);
+    expect(ctx.service.getState().operation.error).not.toMatch(/0x[0-9a-fA-F]{8}/);
     expect([ctx.pendingStore.load(), ctx.pendingSwapStore.load()]).toEqual([[], []]);
   });
   // ---------------------------------------------------------------------------
@@ -5779,10 +5872,15 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   test.each([
     ['a plain decimal instruction', 'Send 0.45 xDAI to your account'],
     ['a named wallet', `top up 0x${'9'.repeat(40)} with xDAI before trying again`],
-  ])("round 19: %s in a node's refusal, its payer another wallet than the profile's, is never shown: the failure, its outcome and the Agent say it in Freedom's words, one write", async (_label, message) => {
+    ['the amount after the currency', 'xDAI required. Send 0.45 to the node wallet.'],
+    ['a wallet by name', 'Please fund storage.eth to continue'],
+  ])("round 19-20: %s in a node's refusal, its payer another wallet than the profile's, is never shown: the failure, its outcome and the Agent say it in Freedom's words, one write", async (_label, message) => {
     const ctx = setup();
     const other = `0x${'9'.repeat(40)}`;
-    ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+    // The node pays from another wallet than the profile's key: its deposit
+    // read and its address say so.
+    ctx.api.getSettlementDeposit.mockResolvedValue(ok({ ...FUNDED_WALLET_BOOK().data, walletAddress: other }));
+    ctx.api.getAddresses.mockResolvedValue(ok({ ethereum: other }));
     ctx.api.getStorageQuote.mockResolvedValue(ok(funded({ walletAddress: other })));
     ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(400, message));
     ctx.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
@@ -5791,9 +5889,9 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
     const state = ctx.service.getState();
     expect(state.operation.phase).toBe('failed');
-    expect(state.operation.error).toMatch(/Freedom doesn't show your Swarm node's message/);
-    const told = JSON.stringify([ctx.published.map((pushed) => pushed.operation), ctx.service.outcomeOf(state.operation.id), state.operation]);
-    expect(told).not.toMatch(/0\.45 xDAI|top up 0x/);
+    expect(state.operation.error).toBe("Topping up the deposit didn't go through: your Swarm node refused it (HTTP 400).");
+    const told = JSON.stringify([ctx.published.map((pushed) => pushed.operation), ctx.service.outcomeOf(state.operation.id), state.operation, await controllerSays(state)]);
+    expect(told).not.toMatch(/0\.45|top up 0x|storage\.eth/);
   });
 
   test("round 19: a picker's price, and an extension's batch list, refused with a payment instruction are said in Freedom's words", async () => {
@@ -6661,6 +6759,77 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(op).toMatchObject({ withheld: 'locked', notice: expect.stringMatching(/^Unlock/) });
     ctx.service.cancel(op.id);
     expect(ctx.service.outcomeOf(op.id)).toMatchObject({ phase: 'cancelled', withheld: null, notice: null });
+  });
+
+  test("round 20: a write that only reached the node (a fee reserved, then Ant's busy answer) ends cancelled as 'may have paid', never as a verified swap or nothing", async () => {
+    const policy = eventPolicy();
+    const ctx = setup({ spendPolicy: policy });
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    ctx.api.buyStorage.mockImplementationOnce(async () => fail(409, 'another on-chain operation of this node is in progress; retry when it finishes'));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    const id = ctx.service.getState().operation.id;
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'quoting', spend: 'maybe' });
+    ctx.service.cancel(id);
+    expect(ctx.service.outcomeOf(id)).toMatchObject({ phase: 'cancelled', spend: 'maybe' });
+    // Never sent at all: nothing.
+    const unsent = setup();
+    unsent.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    unsent.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    const quiet = unsent.service.getState().operation.id;
+    unsent.service.cancel(quiet);
+    expect(unsent.service.outcomeOf(quiet)).toMatchObject({ phase: 'cancelled', spend: 'none' });
+  });
+
+  test("round 20: a price that contradicts itself withdraws the figure up: Setup and the Agent hear no payment", async () => {
+    const ctx = setup();
+    ctx.api.getStorageQuote.mockResolvedValue(UNFUNDED());
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody({ walletXdaiWei: '100000000000000000', xdaiToSendWei: '447000000000000000' })));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.published.at(-1).operation).toMatchObject({ phase: 'quoting', payable: false, quote: null });
+    expect(await agentSees(ctx.service.getState())).toBeNull();
+  });
+
+  test('round 20: a probe answered during a missed health check is cleared on the recovery: the next purchase reads the version afresh', async () => {
+    const ctx = setup();
+    let answerHealth;
+    ctx.api.getHealth.mockImplementationOnce(() => new Promise((resolve) => (answerHealth = resolve)));
+    ctx.service.watch('test:card', true);
+    await settle();
+    ctx.service.watch('test:card', false);
+    ctx.node.status = 'error';
+    ctx.service.handleNodeStatus();
+    answerHealth(ok({ status: 'ok', chainReady: false, version: 'antd/0.5.1' }));
+    await settle();
+    ctx.node.status = 'running';
+    ctx.service.handleNodeStatus();
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation.phase).not.toBe('failed');
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+  });
+
+  test("round 20: a probe of another node URL doesn't stand: the next purchase reads the version afresh", async () => {
+    const ctx = setup();
+    let url = 'http://node-a';
+    ctx.api.currentNodeUrl = jest.fn(() => url);
+    ctx.service.handleNodeStatus();
+    ctx.api.getHealth.mockResolvedValueOnce(ok({ status: 'ok', chainReady: false, version: 'antd/0.5.1' }));
+    ctx.service.watch('test:card', true);
+    await settle();
+    ctx.service.watch('test:card', false);
+    url = 'http://node-b';
+    ctx.service.handleNodeStatus();
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation.phase).not.toBe('failed');
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
   });
 
   test('round 17, B9: withheld is said only for a live shortfall: it goes when the purchase ends', async () => {

@@ -204,11 +204,11 @@ describe('listPinnedUploads', () => {
     );
     mockApi.getPins.mockResolvedValueOnce(fail(501, 'not implemented'));
     await expect(service.listPinnedUploads()).rejects.toThrow(
-      'The Swarm node did not give the list of your uploads (HTTP 501: not implemented). Try again.'
+      'The Swarm node did not give the list of your uploads (HTTP 501). Try again.'
     );
     mockApi.getPins.mockResolvedValueOnce(fail(500, 'Internal error.'));
     await expect(service.listPinnedUploads()).rejects.toThrow(
-      'The Swarm node did not give the list of your uploads (HTTP 500: Internal error). Try again.'
+      'The Swarm node did not give the list of your uploads (HTTP 500). Try again.'
     );
     mockApi.getPins.mockResolvedValueOnce({ ok: false, status: 0, timedOut: true });
     await expect(service.listPinnedUploads()).rejects.toThrow(
@@ -378,7 +378,7 @@ describe('startMove', () => {
         name: null,
         state: 'failed',
         error:
-          'Some of it was not stored again: re-upload failed: 3 of 9 chunks not pushed. Try again.',
+          'Some of it was not stored again (HTTP 500). Try again.',
       },
       { reference: REF_B, name: null, state: 'done', error: null },
     ]);
@@ -863,7 +863,8 @@ describe('describeMoveError', () => {
       'It took more than an hour. Move it again to finish; what was done is kept.',
     ],
     [fail(504), 'It took more than an hour. Move it again to finish; what was done is kept.'],
-    [fail(400, 'batch not allowed'), "The batch's relay refused it: batch not allowed"],
+    // Never the relay's or node's own words (round 20, #1571).
+    [fail(400, 'batch not allowed'), "The batch's relay or the Swarm node refused it (HTTP 400)."],
     [fail(422), 'The Swarm node cannot stamp with this batch.'],
     [fail(503), 'The Swarm node cannot stamp yet. Try again in a few minutes.'],
     [fail(502), 'The Swarm node could not stamp with this batch. Try again in a few minutes.'],

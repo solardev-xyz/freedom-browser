@@ -354,12 +354,8 @@ function describeReadError(res, what) {
   if (res?.notSent) return 'The Swarm node is not running.';
   if (res?.timedOut) return 'The Swarm node did not answer in time.';
   if (res?.unreachable || !res?.status) return 'Cannot reach the Swarm node.';
-  // The node's own message may end in a stop of its own: drop it, so the
-  // sentence doesn't read "(HTTP 500: Internal error.)."
-  const message = typeof res.message === 'string' ? res.message.trim().replace(/[.!?]+$/, '') : '';
-  return `The Swarm node did not give ${what} (HTTP ${res.status}${
-    message ? `: ${message}` : ''
-  }). Try again.`;
+  // The node's own words are never shown on a storage screen (#1571).
+  return `The Swarm node did not give ${what} (HTTP ${res.status}). Try again.`;
 }
 
 /**
@@ -440,10 +436,10 @@ function describeMoveError(res) {
     return 'It took more than an hour. Move it again to finish; what was done is kept.';
   }
   switch (res.status) {
+    // The node's or relay's own words are never shown: they could name a
+    // payment nobody has checked (#1571).
     case 400:
-      return res.message
-        ? `The batch's relay refused it: ${res.message}`
-        : 'The Swarm node refused it.';
+      return "The batch's relay or the Swarm node refused it (HTTP 400).";
     case 402:
       return 'The batch is full, or its relay takes no more uploads.';
     case 422:
@@ -453,7 +449,7 @@ function describeMoveError(res) {
     case 503:
       return 'The Swarm node cannot stamp yet. Try again in a few minutes.';
     default:
-      return `Some of it was not stored again${res.message ? `: ${res.message}` : ` (HTTP ${res.status})`}. Try again.`;
+      return `Some of it was not stored again (HTTP ${res.status}). Try again.`;
   }
 }
 

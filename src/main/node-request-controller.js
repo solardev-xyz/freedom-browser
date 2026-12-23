@@ -1,6 +1,5 @@
 'use strict';
 
-const { carriesPaymentDirections } = require('./swarm/funding-text');
 const crypto = require('crypto');
 const { OPERATIONS, MAX_NODE_RESPONSE_BYTES, canonicalNodeRequestPath } = require('./automation/contract/operations');
 const { AutomationError, ERROR_CODES } = require('./automation/contract/errors');
@@ -47,9 +46,31 @@ const WALLET_SPENDING_ROUTE =
 
 // Ant's price reads name the node's wallet and how much xDAI to send it.
 // Freedom asks the user to pay only its own node key, checked first
-// (swarm_storage, #1571): the generic read returns the price without them.
+// (swarm_storage, #1571): the generic read returns only the price fields
+// below, each in its own form, and a refusal only as its status and
+// Freedom's words. Nothing else of the node's answer (its wallet, what to
+// send, its messages or nested reasons) reaches the Agent.
 const PAYMENT_READ_ROUTE = /^\/v0\/(?:storage\/quote|settlement\/deposit)(?:\/|$)/i;
-const PAYMENT_FIELDS = Object.freeze(['walletAddress', 'xdaiToSendWei']);
+const DIGITS = (value) => (typeof value === 'string' && /^\d{1,78}$/.test(value)) || (Number.isSafeInteger(value) && value >= 0);
+const PRICE_FIELDS = Object.freeze({
+  depth: (value) => Number.isInteger(value) && value >= 0 && value <= 64,
+  days: (value) => Number.isInteger(value) && value >= 0 && value <= 100_000,
+  amountPerChunk: DIGITS,
+  planCostPlur: DIGITS,
+  settlementDepositPlur: DIGITS,
+  depositPlur: DIGITS,
+  targetPlur: DIGITS,
+  shortfallPlur: DIGITS,
+  walletBzzPlur: DIGITS,
+  walletXdaiWei: DIGITS,
+  bzzToAcquirePlur: DIGITS,
+  swapInputWei: DIGITS,
+  gasReserveWei: DIGITS,
+  xdaiRequiredWei: DIGITS,
+  sufficientFunds: (value) => typeof value === 'boolean',
+  needsTopUp: (value) => typeof value === 'boolean',
+  managed: (value) => typeof value === 'boolean',
+});
 
 const PAYMENT_READ_UNAVAILABLE = JSON.stringify({
   unavailable: "Freedom doesn't return this price read here. swarm_storage gives the price, and says what to send once it has checked the node's wallet.",
@@ -59,17 +80,18 @@ function isPaymentRead(service, request) {
   return service === 'ant' && PAYMENT_READ_ROUTE.test(String(request?.path ?? '').split('?')[0]);
 }
 
-// A node message on a price read (an error's `message`, say) that could
-// tell the user to pay goes too: Freedom says what to pay only once it has
-// checked the node's wallet (funding-text.js).
-const PAYMENT_MESSAGE_FIELDS = Object.freeze(['message', 'error', 'reason', 'detail']);
-const PAYMENT_MESSAGE_WITHHELD =
-  "Freedom leaves out this node message: it names a payment Freedom hasn't checked. swarm_storage says what to pay once it has.";
-
-function withoutPaymentFields(service, request, body) {
+function priceReadBody(service, request, response) {
+  const body = response?.body ?? '';
   if (!isPaymentRead(service, request)) return body;
-  // A HEAD has no body to clean.
+  // A HEAD has no body.
   if (String(request?.method ?? '').toUpperCase() === 'HEAD' && body === '') return body;
+  const status = Number(response?.status);
+  if (!(status >= 200 && status < 300)) {
+    return JSON.stringify({
+      code: Number.isInteger(status) ? status : null,
+      message: `The Swarm node refused this price read${Number.isInteger(status) ? ` (HTTP ${status})` : ''}. swarm_storage reads prices, and says what to pay once Freedom has checked the node's wallet.`,
+    });
+  }
   let parsed;
   try {
     parsed = JSON.parse(body);
@@ -77,20 +99,19 @@ function withoutPaymentFields(service, request, body) {
     return PAYMENT_READ_UNAVAILABLE;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return PAYMENT_READ_UNAVAILABLE;
-  for (const field of PAYMENT_FIELDS) delete parsed[field];
-  for (const field of PAYMENT_MESSAGE_FIELDS) {
-    if (carriesPaymentDirections(parsed[field])) parsed[field] = PAYMENT_MESSAGE_WITHHELD;
+  const kept = {};
+  for (const [field, valid] of Object.entries(PRICE_FIELDS)) {
+    if (Object.hasOwn(parsed, field) && valid(parsed[field])) kept[field] = parsed[field];
   }
-  return JSON.stringify(parsed);
+  return JSON.stringify(kept);
 }
 
-// A stored response as the Agent may see it: a price read's payment details
-// out (also one kept by an earlier version), its length recounted.
+// A stored response as the Agent may see it: a price read reduced to its
+// price fields (also one kept by an earlier version), its length counted
+// for what is returned.
 function agentResponse(service, request, response) {
   if (!response || !isPaymentRead(service, request)) return response;
-  const body = withoutPaymentFields(service, request, response.body ?? '');
-  // Counted again even when unchanged: a body an earlier version cleaned
-  // may still carry the node's original length.
+  const body = priceReadBody(service, request, response);
   const bytes = Buffer.byteLength(body, 'utf8');
   const headers = { ...(response.headers || {}) };
   if ('content-length' in headers) headers['content-length'] = String(bytes);
