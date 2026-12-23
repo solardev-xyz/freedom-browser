@@ -68,7 +68,7 @@ async function until(check, ms = 3_000) {
 }
 
 /** A world: the node wallet, the real policy and bridge, a fake Ant and the setup service. */
-async function world({ firstRun = false, refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, deferTransfers = false, holdTransfers = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
+async function world({ approve = async () => ({ approved: true }), firstRun = false, refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, deferTransfers = false, holdTransfers = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
   const wallet = Wallet.createRandom();
   let nonce = 0;
   const broadcasts = [];
@@ -312,7 +312,7 @@ async function world({ firstRun = false, refillCap = null, rejectTransfers = fal
     // The fake panel approves every ask, and keeps what it was shown.
     askSpend: async (request) => {
       asks.push(request);
-      return { approved: true };
+      return approve(request);
     },
     spendPolicy: policy,
   });
@@ -562,6 +562,57 @@ test.each([
       expect(w.deposit()).toBe(0n);
     }
     w.ant.getSettlementDeposit.mockImplementation(read);
+    w.ant.getStamps.mockImplementation(list);
+    releaseLists?.();
+  } finally {
+    await w.done();
+  }
+});
+
+// Codex round 42: the approval card is open on book A; the account watch
+// fails meanwhile (A's policy and total unknown); then it is approved, the
+// final read finds A again, and only A's total fails during the write.
+// Every list after the answer is held through the node's one transfer. Both
+// budgets name A, and the transfer goes in once.
+test("a card approved while a failed watch left its book unknown: both budgets name the book, and its one top-up goes in", async () => {
+  let settlement;
+  let approveCard = null;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply), approve: () => new Promise((resolve) => (approveCard = resolve)) });
+  try {
+    const opened = jest.spyOn(w.policy, 'open');
+    const settling = jest.spyOn(w.policy, 'openSettlement');
+    const read = w.ant.getSettlementDeposit.getMockImplementation();
+    const list = w.ant.getStamps.getMockImplementation();
+    const buy = w.ant.buyStorage.getMockImplementation();
+    let releaseLists = null;
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      await require('./node-read-boundary').over({ getChequebookBalance: async () => fail(502, 'rpc: error sending request'), currentNodeUrl: () => 'http://127.0.0.1:1633' }).getChequebookBalance();
+      w.ant.getStamps.mockImplementation(() => new Promise((resolve) => {
+        const previous = releaseLists;
+        releaseLists = () => {
+          previous?.();
+          resolve(list());
+        };
+      }));
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => approveCard !== null);
+    // The watch fails while the card is open.
+    w.ant.getSettlementDeposit.mockImplementation(async () => fail(503, 'chain unavailable'));
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    // Approved; the final read finds A again.
+    w.ant.getSettlementDeposit.mockImplementation(read);
+    approveCard({ approved: true });
+    await until(() => ['confirming', 'done', 'failed'].includes(phase(w)));
+    expect(why(w)).toBeNull();
+    expect(opened.mock.calls[0][1]).toMatchObject({ chequebook: CHEQUEBOOK });
+    await w.settle();
+    expect(settling.mock.calls[0]?.[1]).toMatchObject({ chequebook: CHEQUEBOOK });
+    expect(settlement.error).toBeUndefined();
+    expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(1);
+    expect(w.deposit()).toBe(DEPOSIT);
     w.ant.getStamps.mockImplementation(list);
     releaseLists?.();
   } finally {

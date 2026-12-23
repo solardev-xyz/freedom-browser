@@ -3908,9 +3908,10 @@ function createPublishSetupService({
       // so nothing Ant does on its own while this waits can spend it.
       current.approval = record;
       current.approvalSpawn = currentSpawn();
-      // The book its settlement may fund, if there is one already.
-      const eligible = observations.get(`bookpolicy:${record.wallet}`)?.value ?? '';
-      current.approvalBook = eligible.startsWith('managed|0x') ? eligible.slice('managed|'.length) : null;
+      // The book its deposit and settlement go to: the one the card's own
+      // snapshot was built on, never what a read failing meanwhile leaves
+      // (round 42). None for a first buy's book, still to deploy.
+      current.approvalBook = current.snapshotBook ?? null;
       // The final check before spending reads the same inputs again: one
       // that differs, or fails, refuses (round 35).
       current.finalCheck = true;
@@ -4674,6 +4675,7 @@ function createPublishSetupService({
     if (check) checkAsk();
   }
   const decimal = (value) => (typeof value === 'string' && /^\d{1,78}$/.test(value) ? value : undefined);
+  const isZero = (value) => decimal(value) !== undefined && BigInt(value) === 0n;
   const isDecimal = (value) => decimal(value) !== undefined;
   // The operation a price is of: its kind and exact parameters.
   function priceKeyOf(op) {
@@ -4948,12 +4950,29 @@ function createPublishSetupService({
       // other failure is that price's alone.
       observe(key, seq, undefined, { check: false });
       if (query.batchId && answer.status === 404) observe(`batch:${query.batchId}`, seq, 'chain-absent', { check: false });
+      // Ant's own 502 names the read that failed first (funding.rs): the
+      // postage rate every price is made of, or the requested batch (its
+      // owner and depth, or a resize's balance). That input is unconfirmed
+      // at this price's request id, whatever option was priced, until a
+      // readable read (round 42).
+      if (answer.status === 502 && isAntAnswer(answer)) {
+        const said = answer.data.message;
+        if (said.startsWith('read storage price:')) observe('rate', seq, undefined, { check: false });
+        if (query.batchId && (said.startsWith('read batch:') || said.startsWith('read storage balance:'))) observe(`batch:${query.batchId}`, seq, undefined, { check: false });
+      }
       checkAsk();
       return;
     }
     const { data } = answer;
     if (key) {
       observe(key, seq, priceValue(data), { check: false });
+      // A resize priced with no added days at no cost at all: its top-up is
+      // the batch's balance times a positive factor (funding.rs), so the
+      // balance is zero. The batch can't be paid for until a list confirms
+      // it again (round 42).
+      if (query.batchId && query.depth !== null && query.days === '0' && isZero(data.amountPerChunk) && isZero(data.planCostPlur)) {
+        observe(`batch:${query.batchId}`, seq, 'drained', { check: false });
+      }
       const rate = rateOf(query, data);
       if (rate !== undefined) observe('rate', seq, rate, { check: false });
       if (!query.batchId) observePlanDeposit(seq, data);
@@ -5114,12 +5133,14 @@ function createPublishSetupService({
       if (rate !== undefined) entries.push({ key: 'rate', seq: priceSeq, value: rate, own: true });
       // A resize that also adds days: its amount mixes the batch's balance
       // with the added days, so no rate is read from it, but its days are
-      // priced at the rate (round 41). It stands on the rate as last
-      // confirmed (unknown if none was, so any later reading asks again),
-      // and a failed reading suspends it.
+      // priced at the rate (round 41). It stands on the rate last confirmed
+      // when it was asked for, at that reading's own request id (round 42):
+      // a later reading that differs, any later reading when none was
+      // confirmed then, or a failed one, asks nothing until it is priced
+      // again on the rate there is.
       else if (current.kind === 'extend' && depth != null && Number(days) > 0) {
-        const seen = observations.get('rate');
-        entries.push({ key: 'rate', seq: priceSeq, value: seen && !seen.failed ? seen.value : null });
+        const baseline = current.rateAtDispatch;
+        entries.push(baseline && !baseline.failed ? { key: 'rate', seq: baseline.seq, value: baseline.value } : { key: 'rate', seq: -1, value: null });
       }
     }
     if (chosen) {
@@ -5171,7 +5192,16 @@ function createPublishSetupService({
       if (current.depthObs) entries.push(current.depthObs);
       if (current.params.depth != null && current.roomObs) entries.push(current.roomObs);
     }
-    return { entries };
+    // The managed book this snapshot's deposit is for, as read when it was
+    // built (round 42): what its approval and both budgets are bound to,
+    // whatever a failed read says while the card is open. None for a book
+    // still to deploy.
+    let book = null;
+    if (current.kind === 'buy') {
+      const eligible = observations.get(`bookpolicy:${wallet}`);
+      if (eligible && !eligible.failed && eligible.value.startsWith('managed|0x')) book = eligible.value.slice('managed|'.length);
+    }
+    return { entries, book };
   }
 
   /**
@@ -5348,6 +5378,11 @@ function createPublishSetupService({
     // balances it carries are recorded at its request id, and checked
     // against the standing figure, the moment it answers. That is before
     // its siblings, any confirmation read or the key check are awaited.
+    // The rate last confirmed as this price is asked for: what a resize that
+    // adds days is priced at, compared with later readings by their own
+    // request ids (round 42).
+    const rateSeen = observations.get('rate');
+    current.rateAtDispatch = rateSeen ? { ...rateSeen } : null;
     const pricing = ownedRead(read, () => fetchQuote(current));
     const [res, bookRead] = await Promise.all([
       pricing,
@@ -5376,6 +5411,16 @@ function createPublishSetupService({
     if (current.finalCheck && !bookRead) {
       refuseApproval(current);
       return;
+    }
+    // The book the approval is bound to must be the one the fresh check
+    // reads: another book, even with the same shortfall, is asked about
+    // again (round 42).
+    if (current.finalCheck && bookCheck && current.approvalBook) {
+      const policyNow = observations.get(`bookpolicy:${approvedBook.key.slice('book:'.length)}`);
+      if (!policyNow || policyNow.failed || policyNow.value !== `managed|${current.approvalBook}`) {
+        refuseApproval(current);
+        return;
+      }
     }
 
     if (!res.ok) {
@@ -5620,6 +5665,7 @@ function createPublishSetupService({
     }
     current.quote = quote;
     current.snapshot = built.entries;
+    current.snapshotBook = built.book ?? null;
     current.pricedBy = pricedBy;
     current.notice = null;
     // An approval whose snapshot no longer holds authorizes nothing (Codex
