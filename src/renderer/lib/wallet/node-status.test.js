@@ -268,6 +268,20 @@ describe('the xDAI row', () => {
     if (!reason.includes('setting up')) expect(elements['swarm-wallet-other'].textContent).not.toContain('setting up');
   });
 
+  test("round 18, B9: with the identity's address unknown, the balances say whose they are without calling them another's; with no address at all, the header and Copy stay hidden", async () => {
+    const { elements, visible, walletState, push } = await load({ ...stateOf('bundled'), ownWallet: null, ownWalletReason: 'locked' });
+    expect(elements['swarm-wallet-other'].textContent).toContain("whether it's your identity's isn't known yet");
+    expect(elements['swarm-wallet-other'].textContent).not.toContain("not your identity's");
+    // Known and different: said so.
+    push({ ...stateOf('bundled'), ownWallet: OWN_KEY, ownWalletReason: null });
+    expect(elements['swarm-wallet-other'].textContent).toContain("not your identity's");
+    // No address read anywhere: nothing to show or copy.
+    walletState.fullAddresses.swarm = '';
+    push({ ...stateOf('bundled', { walletAddress: null, xdai: '0.9', bzz: '0', stale: false, chequebook: null }), ownWallet: null, ownWalletReason: 'setting-up' });
+    expect(visible('sidebar-swarm-id')).toBe(false);
+    expect(visible('swarm-wallet-copy')).toBe(false);
+  });
+
   test('round 17, B9: after an unlock, the header shows and Copy copies the same verified address', async () => {
     const { elements, visible, walletState, push } = await load({ ...stateOf('bundled'), ownWallet: null, ownWalletReason: 'locked' });
     // Before: the identity load knew no Bee address (a legacy profile).

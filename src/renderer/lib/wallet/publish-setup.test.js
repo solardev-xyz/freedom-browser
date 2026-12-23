@@ -1134,3 +1134,78 @@ describe('round 17, A: a Send open another screen superseded', () => {
     expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
   });
 });
+
+describe('round 18, B5: the locked pay view', () => {
+  const lockedOp = (id, extra = {}) => ({ ...payState().operation, id, phase: 'quoting', payable: false, withheld: 'locked', notice: 'Unlock your wallet…', quote: { price: { display: '0.45' } }, ...extra });
+
+  test('Touch ID is read afresh on entering the locked view, also after a close during the first read', async () => {
+    const locked = { ...payState(), operation: lockedOp('op-a') };
+    const ctx = await load({ state: locked });
+    let available;
+    window.quickUnlock = { canUseTouchId: jest.fn(() => new Promise((resolve) => (available = resolve))), isEnabled: jest.fn().mockResolvedValue(true), unlock: jest.fn() };
+    await ctx.mod.openPublishSetup();
+    await flush();
+    ctx.mod.closePublishSetup();
+    available(true);
+    await flush();
+    window.quickUnlock.canUseTouchId = jest.fn().mockResolvedValue(true);
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(window.quickUnlock.canUseTouchId).toHaveBeenCalled();
+    expect(ctx.visible('publish-pay-unlock-touchid')).toBe(true);
+    delete window.quickUnlock;
+  });
+
+  test.each([
+    ['the pay view, payable now', (op) => ({ ...op, phase: 'awaiting-funds', payable: true, withheld: null, notice: null, quote: payState().operation.quote })],
+    ['the purchase being written', (op) => ({ ...op, phase: 'executing', payable: false, withheld: null, notice: null })],
+  ])('the locked view ending on the same operation (%s) ends its unlock: the password goes, and a late success adds no watch', async (_label, next) => {
+    const locked = { ...payState(), operation: lockedOp('op-a') };
+    const ctx = await load({ state: locked });
+    let answer;
+    window.identity = { unlock: jest.fn(() => new Promise((resolve) => (answer = resolve))) };
+    window.quickUnlock = { canUseTouchId: jest.fn().mockResolvedValue(false), isEnabled: jest.fn().mockResolvedValue(false), unlock: jest.fn() };
+    await ctx.mod.openPublishSetup();
+    await flush();
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    // Unlocked elsewhere: the same purchase, no longer held.
+    ctx.emitState({ ...payState(), operation: next(lockedOp('op-a')) });
+    await flush();
+    expect(ctx.elements['publish-pay-unlock-password'].value).toBe('');
+    answer({ success: true });
+    await flush();
+    expect(window.publishSetup.watch.mock.calls.filter((c) => c[2]?.fresh)).toHaveLength(0);
+    delete window.identity;
+    delete window.quickUnlock;
+  });
+
+  test('a late success after Back adds no watch', async () => {
+    const ctx = await load({ state: { ...payState(), operation: lockedOp('op-a') } });
+    let answer;
+    window.identity = { unlock: jest.fn(() => new Promise((resolve) => (answer = resolve))) };
+    window.quickUnlock = { canUseTouchId: jest.fn().mockResolvedValue(false), isEnabled: jest.fn().mockResolvedValue(false), unlock: jest.fn() };
+    await ctx.mod.openPublishSetup();
+    await flush();
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    ctx.mod.closePublishSetup();
+    answer({ success: true });
+    await flush();
+    expect(window.publishSetup.watch.mock.calls.filter((c) => c[2]?.fresh)).toHaveLength(0);
+    delete window.identity;
+    delete window.quickUnlock;
+  });
+
+  test("the pay view's Cancel cancels the purchase it drew", async () => {
+    const ctx = await load({ state: payState() });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    const drawn = payState().operation.id;
+    ctx.elements['publish-pay-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.cancel).toHaveBeenCalledWith(drawn);
+  });
+});

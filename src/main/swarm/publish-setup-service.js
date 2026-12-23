@@ -194,6 +194,31 @@ const OUTSIDE_MODES = new Set(['external', 'reused', 'disabled']);
 const NODE_UNDECIDED_NOTICE = 'Waiting for your Swarm node to run before getting a price…';
 // After Ant's funds race: the next verified price says what is missing.
 const REPRICING_NOTICE = 'The node needs a new price before it can go on. Getting one…';
+
+// Ant's own words can tell the user to send xDAI to its account ("send N
+// more xDAI to your account"). Only a price Freedom checked (its payer the
+// profile's own key) may say what to send (#1571), so any node text about
+// xDAI is said neutrally: on a notice, a failure, its stored outcome and the
+// Agent's answer alike. Whether to retry is decided on the exact refusal,
+// not on this.
+const FUNDING_INSTRUCTION = [
+  /\bmore\s+x\s*dai\b/i,
+  /\bnot\s+enough\s+x\s*dai\b/i,
+  /\binsufficient\s+x\s*dai\b/i,
+  /\b(?:send|transfer|deposit|add|top\s*up|fund)\b[^.;]{0,60}\bx\s*dai\b[^.;]{0,40}\b(?:to|into)\b[^.;]{0,30}\b(?:account|wallet|address|node)\b/i,
+];
+
+function mentionsXdai(text) {
+  return typeof text === 'string' && FUNDING_INSTRUCTION.some((pattern) => pattern.test(text));
+}
+
+function nodeTalksFunding(res, text) {
+  return mentionsXdai(text) || mentionsXdai(res?.message) || mentionsXdai(res?.data?.message) || mentionsXdai(res?.data?.error);
+}
+
+function fundingNeutral(label) {
+  return `${label} didn't go through: your Swarm node's wallet doesn't hold enough xDAI for it. Freedom says what to send only with a price it has checked; try again to get one.`;
+}
 const NODE_STOPPED_MESSAGE = 'Your Swarm node stopped before the purchase was sent, so nothing was sent. Try again once it runs.';
 // Why a payment isn't asked for (`withheld`): the node's wallet isn't (yet)
 // the vault's own Bee wallet, the vault is locked and keeps no public
@@ -1011,26 +1036,63 @@ function createPublishSetupService({
   // 'unavailable': the read failed).
   let ownWallet = null;
   let ownWalletReason = 'setting-up';
+  // Reads of it, in the order they started: one answering after a newer
+  // one already did says nothing (a watch's and a price's reads overlap).
+  let walletReadSeq = 0;
+  let walletAppliedSeq = 0;
+
+  // Node text for a notice or a failure (describeAntError), with any word
+  // about xDAI said neutrally (mentionsXdai).
+  function nodeErrorText(res, label, { notice = false } = {}) {
+    const text = antStorageApi.describeAntError(res, label);
+    if (!nodeTalksFunding(res, text)) return text;
+    return notice ? REPRICING_NOTICE : fundingNeutral(label);
+  }
 
   async function refreshOwnWallet() {
+    const seq = ++walletReadSeq;
     let answer;
     try {
       answer = await readOwnNodeWallet();
     } catch {
       answer = { error: true };
     }
+    if (seq < walletAppliedSeq) return ownWallet;
+    walletAppliedSeq = seq;
     const address = typeof answer === 'string' ? answer : answer?.address;
     const before = ownWallet;
+    const beforeReason = ownWalletReason;
     ownWallet = isAddress(address) ? address.toLowerCase() : null;
     ownWalletReason = ownWallet ? null : answer?.error ? 'unavailable' : answer?.locked ? 'locked' : 'setting-up';
+    // No longer the key it was: a figure or an ask for the old one goes at
+    // once, and every screen hears so now.
+    if (before !== null && ownWallet !== before) walletNoLongerVerified();
+    else if (ownWallet !== before || ownWalletReason !== beforeReason) emit();
     // Known now (an unlock, a read that failed before): a purchase held for
     // it is priced and asked for at once, not at its next tick.
     const held = operation && operation.withheld && QUOTING_PHASES.has(operation.phase) ? operation : null;
-    if (ownWallet && ownWallet !== before && held && quoteTimer) {
+    if (ownWallet && before === null && held && quoteTimer) {
       clearQuoteTimer();
       void requote(held);
     }
     return ownWallet;
+  }
+
+  // The profile's key changed or went (another read, a lock that keeps no
+  // address): a short figure or an open ask naming the old key is withdrawn
+  // and held, and the change published.
+  function walletNoLongerVerified() {
+    const current = operation;
+    const quote = current?.quote;
+    const short = quote && quote.sufficientFunds === false && (toBigInt(quote.xdaiToSendWei) ?? 0n) > 0n;
+    if (current && short && TRACKING_PHASES.has(current.phase) && !walletIsOwn(quote.walletAddress)) {
+      if (current.phase === APPROVING_PHASE) withdrawAsk(current);
+      if (current.phase === APPROVING_PHASE || current.phase === 'awaiting-funds') current.phase = 'quoting';
+      current.withheld = ownWallet === null ? ownWalletReason : 'setting-up';
+      current.notice = WITHHELD_NOTICES[current.withheld];
+      if (!quoteTimer) scheduleQuote(current);
+    }
+    emit();
   }
 
   // Why a short figure is not asked for now, or null (see WITHHELD_NOTICES).
@@ -2283,6 +2345,7 @@ function createPublishSetupService({
         failOperation(current, MANAGED_OUTSIDE_MESSAGE);
       } else {
         current.quote = null;
+        current.withheld = null;
         current.phase = 'quoting';
         current.notice = NODE_UNDECIDED_NOTICE;
         // A read it had on its way now answers for nothing: another is
@@ -2368,7 +2431,9 @@ function createPublishSetupService({
   const outcomes = new Map();
   const endListeners = new Set();
   function recordOutcome(op, phase = op.phase) {
-    const ended = { ...publicOperation(op), phase };
+    // The ended phase decides what it says: a cancelled or replaced figure
+    // is no payment, and a hold ends with it.
+    const ended = { ...publicOperation({ ...op, phase }), phase };
     outcomes.set(op.id, ended);
     while (outcomes.size > 16) outcomes.delete(outcomes.keys().next().value);
     // A top-up's transfer evidence lives as long as something can still be
@@ -2733,19 +2798,20 @@ function createPublishSetupService({
       return;
     }
     if (current.readGen !== gen) return;
+    // Another read took over meanwhile: its own price is asked about.
+    if (owner && (current.priceRead !== owner.read || current.quote !== owner.quote)) return;
+    // Another run or URL answers since the price was read: the panel is
+    // asked about the node there is, after its own price; a version read of
+    // the node before says nothing of it.
+    if (!sameNode(current.pricedBy)) {
+      scheduleQuote(current);
+      return;
+    }
     if (!supportsCappedSpends(version)) {
       failOperation(current, LEGACY_NODE_MESSAGE);
       return;
     }
     if (current.revoked) return;
-    // Another read took over meanwhile: its own price is asked about.
-    if (owner && (current.priceRead !== owner.read || current.quote !== owner.quote)) return;
-    // Another run or URL answers since the price was read: the panel is
-    // asked about the node there is, after its own price.
-    if (!sameNode(current.pricedBy)) {
-      scheduleQuote(current);
-      return;
-    }
     // A short price is asked about only for the vault's own key, as checked
     // again at the handoff.
     const askedQuote = owner?.quote ?? current.quote;
@@ -3092,7 +3158,7 @@ function createPublishSetupService({
       current.phase = 'quoting';
       // Ant's own words say how much to send to its account, which only a
       // verified price may say (#1571): a neutral word until then.
-      current.notice = isShortOfXdai(res) ? REPRICING_NOTICE : antStorageApi.describeAntError(res, label);
+      current.notice = isShortOfXdai(res) ? REPRICING_NOTICE : nodeErrorText(res, label, { notice: true });
       emit();
       scheduleQuote(current);
       return;
@@ -3235,7 +3301,7 @@ function createPublishSetupService({
     }
 
     log.warn(`[PublishSetup] ${label} failed: ${res.status} ${res.message || ''}`);
-    failOperation(current, antStorageApi.describeAntError(res, label));
+    failOperation(current, nodeErrorText(res, label));
   }
 
   // Checked right before every write, after its last await (the payer's
@@ -3347,19 +3413,22 @@ function createPublishSetupService({
    * against (budgetOf), and a resize must make it bigger. False when the
    * operation ended or waits for the next try.
    */
-  async function knowExtendedBatch(current, gen = current.readGen) {
+  async function knowExtendedBatch(current, gen = current.readGen, owns = () => true) {
     // Read again on another node run: another node's list says nothing of this one.
     if (current.kind !== 'extend' || (current.batchDepth != null && current.batchRun === nodeRun)) return true;
     // The run it asks, not the one it answers in.
     const run = nodeRun;
     const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+    // Another read took over meanwhile: this list changes nothing, its
+    // errors included (that read has its own).
+    if (!owns()) return false;
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return false;
     if (current.readGen !== gen || !ownNodeUp()) {
       if (!quoteTimer) scheduleQuote(current);
       return false;
     }
     if (!res.ok || !Array.isArray(res.data?.stamps)) {
-      current.notice = antStorageApi.describeAntError(res, 'Reading your storage');
+      current.notice = nodeErrorText(res, 'Reading your storage', { notice: true });
       emit();
       scheduleQuote(current);
       return false;
@@ -3401,7 +3470,7 @@ function createPublishSetupService({
     const read = {};
     current.priceRead = read;
     const owns = () => current.priceRead === read;
-    if (!(await knowExtendedBatch(current, gen))) return;
+    if (!(await knowExtendedBatch(current, gen, owns))) return;
     if (!owns()) return;
     const readEpoch = current.fundingEpoch;
     const res = await fetchQuote(current);
@@ -3427,10 +3496,10 @@ function createPublishSetupService({
     if (!res.ok) {
       if (antStorageApi.isStorageRouteMissing(res) && account) account.storage = 'missing';
       if (isPermanentQuoteFailure(res)) {
-        failOperation(current, antStorageApi.describeAntError(res, actionLabel(current.kind)));
+        failOperation(current, nodeErrorText(res, actionLabel(current.kind)));
         return;
       }
-      current.notice = antStorageApi.describeAntError(res, 'Getting a price');
+      current.notice = nodeErrorText(res, 'Getting a price', { notice: true });
       emit();
       scheduleQuote(current);
       return;
@@ -3527,7 +3596,12 @@ function createPublishSetupService({
     }
     current.withheld = null;
     // Asked on the first price, and again on one above what was approved.
-    if (!(await approvedNow(current, () => quoteAgain(current), { read, quote }))) return;
+    // Covered: decided here, nothing awaited between this price's checks
+    // and what follows (a landing's read can't slip in between).
+    if (!covers(current.approval, spendRecord(current))) {
+      await approvedNow(current, () => quoteAgain(current), { read, quote });
+      return;
+    }
     if (quote.sufficientFunds) {
       await execute(current);
       return;
@@ -3743,7 +3817,7 @@ function createPublishSetupService({
       ...option,
       // A picker shows a price, never where or how much to send.
       quote: pricingOnly(quote),
-      error: quote ? null : antStorageApi.describeAntError(res, 'Getting a price'),
+      error: quote ? null : nodeErrorText(res, 'Getting a price'),
     };
   }
 

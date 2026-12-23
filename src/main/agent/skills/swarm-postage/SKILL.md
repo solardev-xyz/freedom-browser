@@ -20,7 +20,7 @@ Use this skill when the user wants to inspect, price, buy, extend, or troublesho
 ## Preflight
 
 1. Call `node_status` and confirm Ant is ready.
-2. Read the Ant wallet with `node_request` using `GET /wallet`. It need not hold xBZZ up front: Freedom's quote says how much xDAI the node needs, and `swarm_storage` reports `awaiting_funds` with what to send when it is short.
+2. Read the Ant wallet with `node_request` using `GET /wallet`. It need not hold xBZZ up front: Freedom's quote says how much xDAI the node needs, and `swarm_storage` reports `awaiting_funds` with what to send when it is short. `node_request` returns Ant's price reads without the wallet address or the amount to send; only `swarm_storage` says those, once Freedom has checked the node's wallet is the user's own.
 3. Read `GET /chainstate`. Use `currentPrice` only as current point-in-time pricing evidence and check that the node's chain state is not obviously stale.
 4. Read `GET /stamps`. If a usable existing batch already meets the user's goal, tell them before proposing another purchase.
 5. Before recommending a purchase for publication, use the publisher’s measured upload requirement (including its safety margin) and compare it with effective capacity from the Swarm utilisation tables or calculator. `usable: true` means the batch can stamp chunks, not that it can hold this upload. If a purchased batch is visible but too small, explain that and compare increasing its depth (which reduces lifetime unless topped up) against a new batch. Never automatically buy a second batch.
@@ -36,7 +36,7 @@ Use this skill when the user wants to inspect, price, buy, extend, or troublesho
 
 ## Long-running and uncertain results
 
-- `swarm_storage` returns `awaiting_approval` or `in_progress` while the user decides or the transaction is mined, and `awaiting_funds` when the node wallet needs xDAI first: tell the user. Check again with `swarm_storage` `action: "status"`; do not start another purchase.
+- `swarm_storage` returns `held` when Freedom isn't asking for any payment yet (its `notice` says why: the node's wallet is still being set up, or the user's wallet must be unlocked). Tell the user that, and never ask for xDAI then. It returns `awaiting_approval` or `in_progress` while the user decides or the transaction is mined, and `awaiting_funds`, with a wallet address and an amount, when the node wallet needs that xDAI first: tell the user. Check again with `swarm_storage` `action: "status"`; do not start another purchase.
 - If the result is `failed` with `uncertain: true`, do not repeat the purchase. Reconcile first: for a new batch, `GET /stamps`; for a resize, `GET /batches/<batchID>` (its `depth`; `GET /stamps` can show the old size for a while); for a chequebook deposit, `GET /v0/settlement/deposit`. Use bounded diagnostics only when needed.
 - A completed buy reports the new batch. Do not invent a transaction hash. Verify the batch with `GET /stamps/<batchID>` and `GET /batches/<batchID>`.
 - Ant can report `usable: true` before peers recognize a new batch; its creation-block fields can be zero placeholders. On-chain existence and local usability do not guarantee peer readiness. For deployment, continue with `swarm_publish`: Freedom checks the selected batch on-chain and waits for additional blocks before uploading. Do not make test uploads or buy another batch to test readiness. A newly purchased batch may take time to propagate. Distinguish “transaction submitted,” “batch visible locally,” and “batch usable”; do not collapse them into one claim.

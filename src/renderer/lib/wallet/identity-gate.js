@@ -17,6 +17,15 @@ export function isUsableAddress(value) {
   return typeof value === 'string' && ADDRESS.test(value);
 }
 
+/**
+ * Whether a page's "Set up publishing" / "Manage storage" click, made while
+ * the sidebar shows `view`, waits for the identity and then opens: on the
+ * identity's setup and on its unlock alike (#1571).
+ */
+export function queuesPageRequest(view) {
+  return view === 'setup' || view === 'unlock';
+}
+
 export function identityViewFor(status) {
   if (!status?.hasVault) return 'setup';
   if (isUsableAddress(status.addresses?.userWallet)) return 'identity';

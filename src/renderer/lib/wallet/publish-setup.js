@@ -49,6 +49,11 @@ let unlockTouchIdBtn;
 // Cancel or another operation ends it, and a late answer then does nothing.
 let unlockRun = 0;
 let unlockOpId = null;
+// Whether the locked pay view is on screen now: entering it checks Touch
+// ID's availability afresh; leaving it ends any unlock still on its way.
+let unlockEntered = false;
+// The operation the pay view drew: what its Cancel cancels.
+let drawnPayOpId = null;
 let unlockPassword;
 let unlockBtn;
 let unlockError;
@@ -235,7 +240,8 @@ export function initPublishSetup() {
   fundLinkBtn?.addEventListener('click', () => openFundLink());
   payCancelBtn?.addEventListener('click', () => {
     endPaymentUnlock();
-    void cancelOperation();
+    // The purchase this view drew, not whichever another window put up since.
+    void cancelOperation(drawnPayOpId);
   });
   // While the approvals panel asks, from any window: by the operation's id,
   // so a newer purchase armed meanwhile is never the one cancelled.
@@ -502,8 +508,13 @@ function render() {
       : state.readiness.message;
   }
   if (view === 'pay') renderPay(state, op);
-  // Off the pay view: nothing of a payment request stays behind, hidden.
-  else clearPaymentRequest();
+  else {
+    // Off the pay view: nothing of a payment request, or of its unlock,
+    // stays behind, hidden.
+    clearPaymentRequest();
+    if (unlockEntered) endPaymentUnlock();
+    drawnPayOpId = null;
+  }
   if (view === 'executing') {
     const copy = describeExecuting(op);
     if (executingTitle) executingTitle.textContent = copy.title;
@@ -813,15 +824,21 @@ function renderPay(state, op) {
   // The ways to pay go together: only while there is a figure to pay.
   show(payInstructions, Boolean(quote));
   // Held back for a locked vault: unlock here, and it is asked for then.
+  drawnPayOpId = op?.id ?? null;
   if ((op?.id ?? null) !== unlockOpId) {
     endPaymentUnlock();
     unlockOpId = op?.id ?? null;
   }
   const askUnlock = op?.withheld === 'locked';
-  if (askUnlock && !unlockGroup?.classList.contains('hidden')) {
-    // Shown already: the choices stand.
-  } else if (askUnlock) {
+  if (askUnlock && !unlockEntered) {
+    // Entering the locked view: Touch ID's availability read afresh.
+    unlockEntered = true;
+    show(unlockTouchIdBtn, false);
     void offerTouchId();
+  } else if (!askUnlock && unlockEntered) {
+    // The locked view ended (an unlock elsewhere, another phase): so does
+    // any unlock still on its way.
+    endPaymentUnlock();
   }
   show(unlockGroup, askUnlock);
 
@@ -915,6 +932,7 @@ function describePayStatus(op) {
 // still on its way does nothing when it answers.
 function endPaymentUnlock() {
   unlockRun += 1;
+  unlockEntered = false;
   if (unlockPassword) unlockPassword.value = '';
   if (unlockBtn) unlockBtn.disabled = false;
   if (unlockTouchIdBtn) unlockTouchIdBtn.disabled = false;

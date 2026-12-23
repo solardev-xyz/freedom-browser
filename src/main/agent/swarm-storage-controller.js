@@ -77,7 +77,7 @@ function summary(op, node = null) {
   // where or how much to send (#1571).
   const payable = op.phase === 'awaiting-funds' && op.payable === true && ownNodeUp(node);
   if (op.withheld || (op.phase === 'awaiting-funds' && !payable)) {
-    return { ...base, state: 'held', withheld: op.withheld ?? null, notice: op.notice ?? null };
+    return { ...base, state: 'held', withheld: op.withheld ?? null, notice: op.notice ?? 'Freedom is checking this price before it asks for any payment.' };
   }
   if (op.phase === 'awaiting-funds') {
     // The approved quote's own payer and shortfall, not the sidebar's

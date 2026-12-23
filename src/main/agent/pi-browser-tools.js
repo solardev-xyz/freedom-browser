@@ -361,7 +361,7 @@ const TOOL_SPECS = Object.freeze([
     operation: OPERATIONS.NODE_OPERATION_STATUS,
     label: 'Check a node operation',
     description:
-      'Check a Freedom-local node operation receipt by ID. Omit operationId after an interrupted run to list this conversation’s recent operation summaries, then inspect the relevant ID. Use this when node_request reports in_flight. A responded receipt contains the eventual raw node response. delivery_uncertain means Freedom lost observability after dispatch; do not retry an unsafe operation or claim that it failed without reconciliation.',
+      'Check a Freedom-local node operation receipt by ID. Omit operationId after an interrupted run to list this conversation’s recent operation summaries, then inspect the relevant ID. Use this when node_request reports in_flight. A responded receipt contains the eventual node response, raw except that the price reads of Ant (/v0/storage/quote, /v0/settlement/deposit) leave out the wallet address and the xDAI to send: for a storage purchase, the held or awaiting_funds state of swarm_storage says whether and what to pay. delivery_uncertain means Freedom lost observability after dispatch; do not retry an unsafe operation or claim that it failed without reconciliation.',
     parameters: {
       type: 'object',
       properties: {

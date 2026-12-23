@@ -89,11 +89,15 @@ describe('swarm_storage', () => {
     // Held from the first look, and for ever after: the answer comes on the first poll.
     const svc = fakeSetup({ phases: Array.from({ length: 50 }, () => ({ phase: 'quoting', withheld: 'locked', notice })) });
     const controller = new SwarmStorageController({ getSetupService: () => svc, chromeOf: () => ({ id: 'chrome-1' }), windowIdOf: () => 3, pollMs: 1, waitMs: 60_000 });
-    const started = Date.now();
     const answer = await controller.request({ action: 'buy', depth: 20, days: 30 });
-    expect(Date.now() - started).toBeLessThan(5_000);
+    // Said on the first look, not after more polls.
+    expect(svc.getState.mock.calls.length).toBeLessThanOrEqual(2);
     expect(answer).toMatchObject({ state: 'held', withheld: 'locked', notice });
-    expect(answer).not.toHaveProperty('walletAddress');
+    for (const field of ['walletAddress', 'sendXdai', 'sendWei']) expect(answer).not.toHaveProperty(field);
+    // An uncovered figure with no reason or notice still says something.
+    const bare = fakeSetup({ phases: Array.from({ length: 5 }, () => ({ phase: 'awaiting-funds', payable: false, quote: { walletAddress: '0x' + '2'.repeat(40), sufficientFunds: false, xdaiToSendWei: '1', send: { display: '0.1', wei: '1' } } })) });
+    const said = await controllerWith(bare).request({ action: 'buy', depth: 20, days: 30 });
+    expect(said).toMatchObject({ state: 'held', notice: expect.stringMatching(/before it asks for any payment/) });
     const { TOOL_SPECS } = require('./pi-browser-tools');
     const tool = TOOL_SPECS.find((spec) => spec.operation === 'swarm_storage');
     const held = tool.description.indexOf('held means');

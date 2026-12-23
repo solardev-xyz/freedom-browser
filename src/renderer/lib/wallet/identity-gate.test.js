@@ -1,4 +1,4 @@
-import { identityViewFor, isUsableAddress } from './identity-gate.js';
+import { identityViewFor, isUsableAddress, queuesPageRequest } from './identity-gate.js';
 
 const ADDRESS = '0x' + '12'.repeat(20);
 
@@ -22,4 +22,15 @@ describe('the sidebar view for an identity status', () => {
     expect(isUsableAddress(ADDRESS.slice(0, -2))).toBe(false);
     expect(isUsableAddress(null)).toBe(false);
   });
+});
+
+// Codex round 18, B4: a page's request made on the unlock waits for it, as
+// on the setup.
+test.each([
+  ['setup', true],
+  ['unlock', true],
+  ['identity', false],
+  ['private', false],
+])("a page's publishing request made on the %s view waits for the identity: %s", (view, queued) => {
+  expect(queuesPageRequest(view)).toBe(queued);
 });
