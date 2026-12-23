@@ -1,0 +1,1 @@
+- Ethereum and Gnosis sync says so and keeps retrying if a checkpoint proof comes incomplete ([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541))

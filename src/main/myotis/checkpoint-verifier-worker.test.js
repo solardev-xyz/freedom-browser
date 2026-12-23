@@ -248,6 +248,85 @@ describe('checkpoint proof/finality policy', () => {
     expect(f.fetch).toHaveBeenCalledTimes(1);
   });
 
+  // Colibri asks for the head finality only to bootstrap when the proof
+  // carried no sync data (#1541): its own class, retried, never sent.
+  const HEAD_FINALITY = '/eth/v1/beacon/states/head/finality_checkpoints';
+  test.each([
+    ['the verification then fails', false],
+    ['the runtime then claims success', true],
+  ])("the head finality (a proof without sync data) stays refused and is no-sync-proof when %s", async (_label, swallow) => {
+    const f = fixture();
+    if (swallow) {
+      f.runtime.Colibri.prototype.verifyProof = async function verifyProof() {
+        await f.clientConfig.fetch(f.config.source + HEAD_FINALITY).catch(() => {});
+        return { number: '0x1' };
+      };
+    } else {
+      f.trustUrl(f.config.source + HEAD_FINALITY);
+    }
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_NO_SYNC_PROOF',
+    });
+    // Nothing was sent for it: the proof request alone.
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  // Only the exact request Colibri sends gets the class: the source and path
+  // as one string, a GET or no method, no body. 3.2.5's http.js sends
+  // `{ method: 'GET', body: undefined, headers }`.
+  const askWith = (f, url, options) => {
+    f.runtime.Colibri.prototype.verifyProof = async function verifyProof() {
+      await f.clientConfig.fetch(url, options);
+      return { number: '0x1' };
+    };
+  };
+  test.each([
+    ['as Colibri sends it', { method: 'GET', body: undefined, headers: { Accept: 'application/json' } }],
+    ['with a null body', { method: 'GET', body: null }],
+    ['with no method', {}],
+  ])('the head finality GET %s is no-sync-proof', async (_label, options) => {
+    const f = fixture();
+    askWith(f, f.config.source + HEAD_FINALITY, options);
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_NO_SYNC_PROOF',
+    });
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['another path', (f) => f.config.source + '/eth/v1/beacon/states/head/fork', undefined],
+    ['the head finality with a query', (f) => f.config.source + HEAD_FINALITY + '?x=1', undefined],
+    ['the head finality with an empty query', (f) => f.config.source + HEAD_FINALITY + '?', undefined],
+    ['the head finality with an empty fragment', (f) => f.config.source + HEAD_FINALITY + '#', undefined],
+    ['the head finality through a dot segment', (f) => f.config.source + '/eth/v1/beacon/states/./head/finality_checkpoints', undefined],
+    ['the head finality through a parent segment', (f) => f.config.source + '/eth/v1/beacon/x/../states/head/finality_checkpoints', undefined],
+    ['the head finality with a doubled slash', (f) => f.config.source + '/' + HEAD_FINALITY, undefined],
+    ['the head finality from another origin', (f) => f.config.prover + HEAD_FINALITY, undefined],
+    ['the head finality with an empty method', (f) => f.config.source + HEAD_FINALITY, { method: '' }],
+    ['the head finality with a lowercase method', (f) => f.config.source + HEAD_FINALITY, { method: 'get' }],
+    ['the head finality as a POST', (f) => f.config.source + HEAD_FINALITY, { method: 'POST' }],
+    ['the head finality with a body', (f) => f.config.source + HEAD_FINALITY, { method: 'GET', body: '{}' }],
+  ])('any other refused request is still a mismatch: %s', async (_label, url, options) => {
+    const f = fixture();
+    askWith(f, url(f), options);
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_MISMATCH',
+    });
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('the first refused request decides: an earlier mismatch stays a mismatch', async () => {
+    const f = fixture();
+    f.runtime.Colibri.prototype.verifyProof = async function verifyProof() {
+      await f.clientConfig.fetch(f.config.source + '/eth/v1/beacon/states/head/fork').catch(() => {});
+      await f.clientConfig.fetch(f.config.source + HEAD_FINALITY);
+      return { number: '0x1' };
+    };
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_MISMATCH',
+    });
+  });
+
   test('a later finalized root is retryable, not reported as a proof conflict', async () => {
     const f = fixture();
     f.finality.data.finalized.epoch = String(Number(f.finality.data.finalized.epoch) + 1);

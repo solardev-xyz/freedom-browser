@@ -152,8 +152,8 @@ function resetPoisonedRuntime(runtime, err) {
 // worker. The answer is still verified; what changes is who learns what the
 // user reads, and where the work runs.
 //
-// The package has no setting for this: 3.2.5's C core has one
-// (`VERIFY_FLAG_NO_LOCAL_FALLBACK`), but its JS `Colibri` config can't set it.
+// The package's JS `Colibri` config has no setting for this (3.2.5's C core
+// has one, see the end of this comment).
 // Both prover modes that ask a remote prover (`remote`, `proxy`) fall back,
 // and the other modes prove locally from the start. Refusing whole server
 // types on the fetch side would break honest reads: the verifier's own
@@ -172,9 +172,17 @@ function resetPoisonedRuntime(runtime, err) {
 // other request passes through untouched, including the prover requests the
 // verifier makes itself (a contract call's proof, a transaction lookup's
 // cache), whose failures the verifier handles on its own.
+//
+// 3.2.5's C core has a stop of its own, `VERIFY_FLAG_NO_LOCAL_FALLBACK`
+// (bit 14, `src/verifier/verify.h`): with it, a failed remote proof ends the
+// context with this same error. The JS client never sets it, so it is set here
+// on every remote and proxy context. It covers what the first-execute rule
+// above can't see: a context that asks for something else (the fork schedule)
+// before the proof, where that rule tracks nothing.
 const PROVER_MODE_REMOTE = 1; // C4_PROVER_MODE_REMOTE (colibri_common.h)
 const PROVER_MODE_PROXY = 3; // C4_PROVER_MODE_PROXY
 const METHOD_PROOFABLE = 1; // MethodType.PROOFABLE (types.js)
+const VERIFY_FLAG_NO_LOCAL_FALLBACK = 1 << 14;
 const NO_LOCAL_PROVING_ERROR = 'remote proof failed (no local proving)';
 
 function refuseLocalProving(runtime) {
@@ -192,17 +200,18 @@ function refuseLocalProving(runtime) {
   return {
     ...runtime,
     createRpcCtx(method, paramsJson, chainId, proverFlags, verifyFlags, proverMode) {
+      const remote = proverMode === PROVER_MODE_REMOTE || proverMode === PROVER_MODE_PROXY;
       const ctx = runtime.createRpcCtx(
         method,
         paramsJson,
         chainId,
         proverFlags,
-        verifyFlags,
+        remote ? verifyFlags | VERIFY_FLAG_NO_LOCAL_FALLBACK : verifyFlags,
         proverMode
       );
       if (
         ctx &&
-        (proverMode === PROVER_MODE_REMOTE || proverMode === PROVER_MODE_PROXY) &&
+        remote &&
         runtime.getMethodType(chainId, method, paramsJson, verifyFlags) === METHOD_PROOFABLE
       ) {
         forget(ctx);
