@@ -391,7 +391,8 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.elements['x402-approval-site'].textContent).toBe('https://pay.example');
     expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/article');
     expect(ctx.elements['x402-approval-amount'].textContent).toBe('2.5 USDC');
-    expect(ctx.elements['x402-approval-network'].textContent).toBe('base');
+    // #1585: the chain's name, not the raw network id.
+    expect(ctx.elements['x402-approval-network'].textContent).toBe('Base');
     expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
 
     ctx.elements['x402-approval-grant-toggle'].checked = true;
@@ -506,6 +507,11 @@ describe('dapp-x402 approval card lifecycle', () => {
       await typeCap(ctx, '0.5');
       expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
       expect(errorEl.classList.contains('hidden')).toBe(true);
+    });
+
+    test('the card names the chain instead of its CAIP-2 id (#1585)', async () => {
+      const ctx = await openCard();
+      expect(ctx.elements['x402-approval-network'].textContent).toBe('Base');
     });
 
     test('the cap only gates Pay while auto-pay is ticked', async () => {

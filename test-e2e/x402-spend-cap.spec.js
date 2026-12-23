@@ -1,5 +1,6 @@
-// x402 payment card and auto-pay screen: the spend cap (#1589), in the
-// real sidebar renderer with main's x402 IPC replaced for this app instance.
+// x402 payment card and auto-pay screen: the spend cap (#1589) and the
+// card's network row (#1585), in the real sidebar renderer with main's x402
+// IPC replaced for this app instance.
 //
 // The unit tests fire `change` by hand. Here Chromium does it: clicking Pay
 // blurs the cap field, which is what used to turn a typed 0.02 into 10 in
@@ -61,6 +62,12 @@ function stubMainIpc(electronApp) {
 
 async function openPaymentCard(electronApp, window) {
   await stubMainIpc(electronApp);
+  // The Network row's name comes from the real chain registry, which the
+  // wallet loads at start-up.
+  await window.waitForFunction(async () => {
+    const { walletState } = await import('./lib/wallet/wallet-state.js');
+    return !!walletState.registeredChains?.[8453];
+  });
   await electronApp.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0].webContents.send('x402:approval-needed', {
       webContentsId: 7,
@@ -89,6 +96,7 @@ for (const theme of ['dark', 'light']) {
       await openPaymentCard(electronApp, window);
 
       await expect(window.locator('#x402-approval-amount')).toHaveText('0.01 USDC');
+      await expect(window.locator('#x402-approval-network')).toHaveText('Base');
 
       const cap = window.locator('#x402-approval-grant-cap-input');
       const pay = window.locator('#x402-approval-approve');

@@ -550,7 +550,9 @@ function showDetailRows(entry) {
   const rawAmount = accept.amount ?? accept.maxAmountRequired ?? '';
   toEl.textContent = truncateAddress(accept.payTo || '');
   toEl.title = accept.payTo || '';
-  networkEl.textContent = String(accept.network || '—');
+  // The chain's name ("Base"), as the chooser and the insufficient-funds
+  // state already show it; the raw CAIP-2 id only when the chain is unknown.
+  networkEl.textContent = networkLabel(entry);
 
   if (entry.asset && typeof entry.asset.decimals === 'number') {
     const pretty = formatRawTokenBalance(rawAmount, entry.asset.decimals);
