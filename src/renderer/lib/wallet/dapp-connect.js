@@ -133,12 +133,21 @@ function storesAutoApproveRule(permission) {
     || some(rules?.limited?.transactions);
 }
 
+/**
+ * Disconnect a site (or the banner's). Resolves true only when main confirms
+ * it: the banner then goes. A refused or failed revoke leaves the banner, its
+ * Disconnect there to try again, and says so (#1599).
+ */
 export async function disconnectDapp(permissionKey = null) {
   const key = permissionKey || currentBannerPermissionKey;
-  if (!key) return;
+  if (!key) return false;
 
   try {
-    await window.dappPermissions.revokePermission(key);
+    if ((await window.dappPermissions.revokePermission(key)) !== true) {
+      console.error('[WalletUI] Disconnecting the dApp was refused:', key);
+      if (key === currentBannerPermissionKey && dappConnectionWallet) dappConnectionWallet.textContent = DISCONNECT_FAILED_TEXT;
+      return false;
+    }
     console.log('[WalletUI] Disconnected dApp:', key);
 
     // The banner shows the visible tab's site; a key from the permissions
@@ -152,8 +161,13 @@ export async function disconnectDapp(permissionKey = null) {
     // Main tells every open page of the site, in every window
     // (`accountsChanged`, freedom-core design 0011, PRQ-6): the chrome
     // sends no page an event.
+    return true;
   } catch (err) {
     console.error('[WalletUI] Failed to disconnect:', err);
+    if (key === currentBannerPermissionKey && dappConnectionWallet) dappConnectionWallet.textContent = DISCONNECT_FAILED_TEXT;
+    return false;
   }
 }
+
+const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
 

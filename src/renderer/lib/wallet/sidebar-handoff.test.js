@@ -117,7 +117,9 @@ test.each([
   ['lib/wallet/permission-manage.js', 'showSwarmPermissions'],
   ['lib/wallet/permission-manage.js', 'showX402Permissions'],
   ['lib/wallet/permission-manage.js', 'createSwarmAppScopedIdentity'],
-  ['lib/wallet/dapp-x402.js', 'showApproval'],
+  // showApproval takes its turn and hands the read to lookUpAndShow, which
+  // takes the sidebar once it has read (#1599).
+  ['lib/wallet/dapp-x402.js', 'lookUpAndShow'],
   ['lib/wallet/siwe-signin.js', 'show'],
   ['lib/wallet/vault-unlock.js', 'showVaultUnlock'],
   ['lib/wallet/safe-signing.js', 'openPanelBoard'],

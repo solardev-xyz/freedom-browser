@@ -145,6 +145,38 @@ describe("the Publisher screen's feed rule note", () => {
 
   // Codex's seventh review of #1599, §3 follow-up: two activations on one
   // visit, the older finishing last: the newer note stays.
+  // Codex's eighth review of #1599: an activation of X still reading its list
+  // when Y is created and selected on the same detail writes nothing of X's.
+  test("an activation's list read answering after a creation on the same detail: the creation's note and list stay", async () => {
+    const ctx = await onDetail((origin) => ({ origin, activeIdentityId: 'y', feedAutoApprove: 'off' }));
+    window.swarmPermissions = {
+      setAutoApprove: jest.fn(async () => true),
+      readPermission: jest.fn(async () => ({ read: true, permission: { autoApprove: { feeds: false } } })),
+    };
+    const { identityLabel, getActivePublisherIdentity } = await import('./publisher-identity-selector.js');
+    getActivePublisherIdentity.mockImplementation((state) => ({ id: state?.activeIdentityId }));
+    identityLabel.mockImplementation((identity) => identity?.id ?? 'Identity');
+    window.swarmFeedStore.activateFeedIdentity = jest.fn(async (origin, id) => ({ origin, activeIdentityId: id }));
+    let listForX;
+    const lists = window.swarmFeedStore.getAllOrigins;
+    window.swarmFeedStore.getAllOrigins = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (listForX = resolve)))
+      .mockImplementation(lists);
+    const activating = ctx.options().onSelect({ id: 'x' });
+    await flush();
+    expect(listForX).toEqual(expect.any(Function));
+    await ctx.options().onCreateAppScoped();
+    await flush();
+    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(/^y was created and selected/);
+    const rendersBefore = ctx.renderPublisherIdentitySelector.mock.calls.length;
+    listForX([{ origin: A, identityMode: 'app-scoped', feedCount: 9 }]);
+    await activating;
+    await flush();
+    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(/^y was created and selected/);
+    expect(ctx.renderPublisherIdentitySelector.mock.calls.length).toBe(rendersBefore);
+  });
+
   test('two activations on one visit, the older finishing last: the newer note stays', async () => {
     const ctx = await onDetail(() => null);
     window.swarmPermissions = {

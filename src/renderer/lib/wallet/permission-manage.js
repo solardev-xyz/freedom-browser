@@ -26,6 +26,8 @@ let dappPermsScreen;
 let dappPermsBack;
 let dappPermsSite;
 let dappPermsSigningToggle;
+let dappPermsError;
+let swarmPermsError;
 let dappPermsTxList;
 let dappPermsDisconnect;
 let dappPermsKey = null;
@@ -69,6 +71,7 @@ export function initPermissionManage() {
   dappPermsSigningToggle = document.getElementById('dapp-perms-signing-toggle');
   dappPermsTxList = document.getElementById('dapp-perms-tx-list');
   dappPermsDisconnect = document.getElementById('dapp-perms-disconnect');
+  dappPermsError = document.getElementById('dapp-perms-error');
 
   dappPermsBack?.addEventListener('click', closeDappPerms);
   dappPermsDisconnect?.addEventListener('click', handleDappDisconnect);
@@ -94,26 +97,24 @@ export function initPermissionManage() {
     }
     if (!current()) return;
     if (!off) {
-      // Main didn't confirm it (a refused or failed revoke): the rule as main
-      // reads it now, and the switch there to try again while it may still
-      // stand (#1599).
-      let permission = null;
-      let read = false;
+      // Main didn't confirm it (a refused or failed revoke): the rule as a
+      // read that can tell shows it, and while it may still stand (still on,
+      // or not readable) the switch there to try again (#1599).
+      let answer = null;
       try {
-        permission = await window.dappPermissions.getPermission(origin);
-        read = true;
+        answer = await window.dappPermissions.readPermission(origin);
       } catch (err) {
         console.error('[WalletUI] Reading the signing rule again failed:', err);
       }
       if (!current()) return;
-      const on = !read || signingRuleOf(permission);
-      dappPermsSigningToggle.checked = on;
-      dappPermsSigningToggle.disabled = !on;
-      dappPermsSigningToggle.title = on ? "Couldn't turn this off. Try again." : '';
+      const on = answer?.read !== true || signingRuleOf(answer.permission);
+      setSigningToggle(on, on ? "Couldn't turn this off. Try again." : null);
+      setDappPermsError(on ? "Couldn't turn off auto-approve for signatures: it may still be on. Try again." : '');
       updateConnectionBanner(origin);
       return;
     }
-    dappPermsSigningToggle.disabled = true;
+    setSigningToggle(false);
+    setDappPermsError('');
     updateConnectionBanner(origin);
   });
 
@@ -132,6 +133,7 @@ export function initPermissionManage() {
   swarmPermsIdentitySelector = document.getElementById('swarm-perms-identity-selector');
   swarmPermsIdentityNote = document.getElementById('swarm-perms-identity-note');
   swarmPermsDisconnect = document.getElementById('swarm-perms-disconnect');
+  swarmPermsError = document.getElementById('swarm-perms-error');
 
   swarmPermsBack?.addEventListener('click', closeSwarmPerms);
   swarmPermsDisconnect?.addEventListener('click', handleSwarmDisconnect);
@@ -152,7 +154,11 @@ export function initPermissionManage() {
         return;
       }
       const origin = swarmPermsKey;
-      const current = swarmVisitOf(origin);
+      // The feed rule's own write: a follow-up read for it from before (an
+      // activation's) writes nothing over this one's outcome (#1599).
+      const op = type === 'feeds' ? ++swarmFeedOps : swarmFeedOps;
+      const visit = swarmVisitOf(origin);
+      const current = () => visit() && (type !== 'feeds' || op === swarmFeedOps);
       let off = false;
       try {
         off = (await window.swarmPermissions.setAutoApprove(origin, type, false)) === true;
@@ -165,6 +171,12 @@ export function initPermissionManage() {
       if (!off) toggle.checked = true;
       syncSwarmRuleToggles();
       if (!off) toggle.title = "Couldn't turn this off. Try again.";
+      setSwarmPermsError(off ? '' : "Couldn't turn that rule off: it may still be on. Try again.");
+      // A note that the feed rule may still be on says what is so now.
+      if (off && type === 'feeds' && swarmFeedNote) {
+        swarmFeedNote = false;
+        if (swarmPermsIdentityNote) swarmPermsIdentityNote.textContent = feedAutoApproveNote('off', ABOVE);
+      }
       updateSwarmConnectionBanner(origin);
     });
   }
@@ -177,13 +189,21 @@ export function initPermissionManage() {
       syncSwarmMessagingToggle();
       return;
     }
+    const origin = swarmPermsKey;
+    const current = swarmVisitOf(origin);
+    let off = false;
     try {
-      await window.swarmPermissions.revokeMessaging(swarmPermsKey);
+      off = (await window.swarmPermissions.revokeMessaging(origin)) === true;
     } catch (err) {
       console.error('[WalletUI] Revoking Swarm messaging failed:', err);
     }
+    if (!current()) return;
+    // Not revoked: it may still stand, so its box stays on to try again.
+    if (!off) swarmPermsMessagingToggle.checked = true;
     syncSwarmMessagingToggle();
-    updateSwarmConnectionBanner(swarmPermsKey);
+    if (!off) swarmPermsMessagingToggle.title = "Couldn't turn this off. Try again.";
+    setSwarmPermsError(off ? '' : "Couldn't turn off messaging for this site: it may still be on. Try again.");
+    updateSwarmConnectionBanner(origin);
   });
   // Storage access (#1416), likewise granted only from main's storage
   // prompt. Off: the site stops seeing the batches it added; they stay with
@@ -195,13 +215,20 @@ export function initPermissionManage() {
       syncSwarmStorageToggle();
       return;
     }
+    const origin = swarmPermsKey;
+    const current = swarmVisitOf(origin);
+    let off = false;
     try {
-      await window.swarmPermissions.revokeStorage(swarmPermsKey);
+      off = (await window.swarmPermissions.revokeStorage(origin)) === true;
     } catch (err) {
       console.error('[WalletUI] Revoking Swarm storage failed:', err);
     }
+    if (!current()) return;
+    if (!off) swarmPermsStorageToggle.checked = true;
     syncSwarmStorageToggle();
-    updateSwarmConnectionBanner(swarmPermsKey);
+    if (!off) swarmPermsStorageToggle.title = "Couldn't turn this off. Try again.";
+    setSwarmPermsError(off ? '' : "Couldn't turn off storage access for this site: it may still be on. Try again.");
+    updateSwarmConnectionBanner(origin);
   });
 
   // x402 permission screen
@@ -245,14 +272,8 @@ export async function showDappPermissions(permissionKey) {
   dappPermsKey = permissionKey;
   if (dappPermsSite) dappPermsSite.textContent = permissionKey;
 
-  if (dappPermsSigningToggle) {
-    dappPermsSigningToggle.checked = signingRuleOf(permission);
-    // Off can't be turned on here: only from a signing prompt.
-    dappPermsSigningToggle.disabled = !dappPermsSigningToggle.checked;
-    dappPermsSigningToggle.title = dappPermsSigningToggle.checked
-      ? ''
-      : 'Turn this on with “Always allow” on a signing request from this site';
-  }
+  setSigningToggle(signingRuleOf(permission));
+  setDappPermsError('');
 
   renderTxRules(txRulesOf(permission));
 
@@ -333,12 +354,23 @@ function renderTxRules(rules) {
     const origin = dappPermsKey;
     removeBtn.addEventListener('click', async () => {
       const current = dappVisitOf(origin);
-      await window.dappPermissions.removeTransactionAutoApprove(
-        origin, rule.to, rule.selector, rule.chainId
-      );
-      const updated = await window.dappPermissions.getPermission(origin);
+      let removed = false;
+      try {
+        removed = (await window.dappPermissions.removeTransactionAutoApprove(origin, rule.to, rule.selector, rule.chainId)) === true;
+      } catch (err) {
+        console.error('[WalletUI] Removing a contract rule failed:', err);
+      }
+      // The list as a read that can tell shows it: one that can't leaves it
+      // as drawn, never empty (#1599).
+      let answer = null;
+      try {
+        answer = await window.dappPermissions.readPermission(origin);
+      } catch (err) {
+        console.error('[WalletUI] Reading the contract rules again failed:', err);
+      }
       if (!current()) return;
-      renderTxRules(txRulesOf(updated));
+      if (answer?.read === true) renderTxRules(txRulesOf(answer.permission));
+      setDappPermsError(removed ? '' : "Couldn't remove that contract rule: it may still stand. Try again.");
       updateConnectionBanner(origin);
     });
 
@@ -346,6 +378,28 @@ function renderTxRules(rules) {
     row.appendChild(removeBtn);
     dappPermsTxList.appendChild(row);
   }
+}
+
+// The signing switch: on or off, its title for off (only a signing prompt
+// turns it on) unless `note` says why it is on (#1599).
+function setSigningToggle(on, note = null) {
+  if (!dappPermsSigningToggle) return;
+  dappPermsSigningToggle.checked = on;
+  // Off can't be turned on here: only from a signing prompt.
+  dappPermsSigningToggle.disabled = !on;
+  dappPermsSigningToggle.title = note ?? (on ? '' : 'Turn this on with “Always allow” on a signing request from this site');
+}
+
+function setDappPermsError(message) {
+  if (!dappPermsError) return;
+  dappPermsError.textContent = message || '';
+  dappPermsError.classList.toggle('hidden', !message);
+}
+
+function setSwarmPermsError(message) {
+  if (!swarmPermsError) return;
+  swarmPermsError.textContent = message || '';
+  swarmPermsError.classList.toggle('hidden', !message);
 }
 
 // Each dApp permission screen's site, as one visit (#1599).
@@ -367,8 +421,15 @@ async function handleDappDisconnect() {
   // A screen that took the sidebar while the disconnect ran keeps it: the
   // home isn't put back over it (#1599).
   const turn = currentSidebarTurn();
-  await disconnectDapp(dappPermsKey);
+  const current = dappVisitOf(dappPermsKey);
+  const disconnected = await disconnectDapp(dappPermsKey);
   if (turn !== currentSidebarTurn()) return;
+  if (!disconnected) {
+    // Not confirmed: the site may still be connected, so its screen stays,
+    // and says so (#1599).
+    if (current()) setDappPermsError("Couldn't disconnect this site: it may still be connected. Try again.");
+    return;
+  }
   closeDappPerms();
 }
 
@@ -695,27 +756,22 @@ const swarmVisitOf = (origin) => {
 
 // Show the site's feed auto-approve as read back after turning it off
 // (`turnOffFeedAutoApprove`), only while `isCurrent`: off as off; still on,
-// or unknown, as possibly on, its toggle there to turn it off again, a
-// failed read of the other controls notwithstanding (#1599).
-async function showFeedRule(origin, rule, isCurrent) {
-  if (!isCurrent()) return;
-  if (rule !== 'off') {
-    try {
-      // For the follow-up's own visit: one reopened since is never written
-      // by it (#1599).
-      await refreshSwarmPermissionControls(origin, isCurrent);
-    } catch (err) {
-      console.error('[PermissionManage] Reading the Swarm rules again failed:', err);
-    }
-  }
+// or unknown, as possibly on, its switch there to turn it off again. Only
+// the feed switch: the site's other rules weren't read here, and stay as
+// drawn, an unreadable grant never showing them off (#1599).
+function showFeedRule(origin, rule, isCurrent) {
   if (!isCurrent()) return;
   if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = rule !== 'off';
   syncSwarmRuleToggles();
   updateSwarmConnectionBanner(origin);
 }
 
-// Each identity activation on the Swarm screen, numbered (activateSwarmIdentity).
-let swarmActivations = 0;
+// Each change of the feed rule's display on the Swarm screen, numbered: an
+// identity activation, a creation's return and the feed switch itself. Only
+// the latest writes the switch and its note (#1599).
+let swarmFeedOps = 0;
+// The identity note says the feed rule may still be on.
+let swarmFeedNote = false;
 
 // Where this screen sends the user to turn the rule off again.
 const ABOVE = 'above';
@@ -725,10 +781,11 @@ async function activateSwarmIdentity(identity) {
   if (!origin || !identity) return;
   if (identity.id === swarmPermsIdentityState?.activeIdentityId) return;
   const visit = swarmVisitOf(origin);
-  // The latest activation on this visit: an older one finishing after a
-  // newer choice writes neither the note nor the controls (#1599).
-  const activation = ++swarmActivations;
-  const current = () => visit() && activation === swarmActivations;
+  // The latest change of the feed rule's display on this visit: an older
+  // one finishing after a newer choice, a creation or the switch itself
+  // writes neither the note nor the switch (#1599).
+  const op = ++swarmFeedOps;
+  const current = () => visit() && op === swarmFeedOps;
 
   const state =
     identity.id === BEE_WALLET_IDENTITY_ID
@@ -738,8 +795,9 @@ async function activateSwarmIdentity(identity) {
   // Turned off for `origin`, whatever screen is up by then, and read back:
   // said off only when it is (#1599).
   const rule = await turnOffFeedAutoApprove(origin);
-  await showFeedRule(origin, rule, current);
+  showFeedRule(origin, rule, current);
   if (!current()) return;
+  swarmFeedNote = rule !== 'off';
   renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} is now active. ${feedAutoApproveNote(rule, ABOVE)}`);
 }
 
@@ -752,6 +810,8 @@ async function createSwarmAppScopedIdentity() {
   // keeps the sidebar whether the creation ends saved or dismissed.
   const turn = currentSidebarTurn();
   const ours = () => swarmPermsKey === origin;
+  // This creation's place among the feed rule's displays (`swarmFeedOps`).
+  const op = ++swarmFeedOps;
   // Set once this screen is back (reclaimed): its visit from then on is
   // the one a later failure checks (#1599).
   let current = null;
@@ -764,15 +824,19 @@ async function createSwarmAppScopedIdentity() {
       showHomeIfUnowned();
       return;
     }
-    current = swarmVisitOf(origin);
+    const visit = swarmVisitOf(origin);
+    current = visit;
     swarmPermsScreen?.classList.remove('hidden');
     if (state) {
       // The creation turned the site's feed auto-approve off itself
       // (publisher-identity-create.js), and read it back: the screen says
-      // what is so, and shows the rule as read (#1599).
+      // what is so, and shows the rule as read, unless a newer change of
+      // the feed rule's display came since (#1599).
       swarmPermsIdentityState = state;
-      await showFeedRule(origin, state.feedAutoApprove, current);
-      if (!current()) return;
+      const latest = () => visit() && op === swarmFeedOps;
+      showFeedRule(origin, state.feedAutoApprove, latest);
+      if (!latest()) return;
+      swarmFeedNote = state.feedAutoApprove !== 'off';
       const label = identityLabel(getActivePublisherIdentity(state));
       renderSwarmIdentitySection(`${label} was created and selected. ${feedAutoApproveNote(state.feedAutoApprove, ABOVE)}`);
     } else {
@@ -830,13 +894,29 @@ export async function showX402Permissions(originKey) {
 }
 
 // `isCurrent`: whether the list read is still for the screen up (#1599).
-async function renderX402Permissions(isCurrent = null) {
+// `confirmed`: read the site's caps with their standing (a failed
+// Disconnect): one that can't be read leaves the list as last drawn, never
+// "no caps" (#1599).
+async function renderX402Permissions(isCurrent = null, { confirmed = false } = {}) {
   const origin = x402PermsKey;
   if (!x402PermsList || !origin) return;
   const current = isCurrent || (() => x402PermsKey === origin);
 
-  const result = await window.electronAPI.x402GetAllPermissions();
-  const perms = (result?.permissions || []).filter((p) => p.origin === origin);
+  let perms;
+  if (confirmed) {
+    let answer = null;
+    try {
+      answer = await window.electronAPI.x402ReadPermissions?.(origin);
+    } catch (err) {
+      console.error('[PermissionManage] Reading the caps again failed:', err);
+    }
+    if (!current()) return;
+    if (answer?.read !== true) return;
+    perms = answer.permissions || [];
+  } else {
+    const result = await window.electronAPI.x402GetAllPermissions();
+    perms = (result?.permissions || []).filter((p) => p.origin === origin);
+  }
 
   if (!current()) return;
   if (perms.length === 0) {
@@ -1146,7 +1226,7 @@ async function handleX402RevokeAll() {
     // says so, and shows them as main reads them now (#1599).
     if (!current()) return;
     setX402PermsError("Couldn't disconnect this site: its auto-pay allowances may still stand. Try again.");
-    await renderX402Permissions(current);
+    await renderX402Permissions(current, { confirmed: true });
     return;
   }
   closeX402Perms();

@@ -3195,6 +3195,22 @@ describe('round 19: one account per Send, from open to result', () => {
     expect(elements['send-amount'].value).toBe('');
   });
 
+  // Codex's eighth review of #1599, §7: the account shown removed and main's
+  // not read back yet: Send opens nothing from it, and says why.
+  test("the account shown removed, main's not read back yet: Send doesn't open, and says why", async () => {
+    const native = { key: '100:native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, state, elements } = await loadSendScreen({ tokens: [native] });
+    state.walletState.currentBalances = { [native.key]: BALANCE };
+    state.walletState.accountPending = true;
+    try {
+      const result = await mod.openSend({ chainId: 100, recipient: ADDRESS });
+      expect(result).toEqual({ opened: false, reason: expect.stringMatching(/reading your accounts/) });
+      expect(shown(elements, 'sidebar-send')).toBe(false);
+    } finally {
+      state.walletState.accountPending = false;
+    }
+  });
+
   // Codex's sixth review of #1599, §8 nit: a refused MAX isn't the user's
   // amount. A link's own amount still comes with the coin it names, and the
   // refusal's notice goes once that coin is there.

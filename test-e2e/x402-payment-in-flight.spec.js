@@ -520,6 +520,12 @@ test('closing the paying tab mid-payment releases the sidebar instead of brickin
     return tabs.getActiveWebview()?.getWebContentsId() ?? null;
   });
   expect(typeof guestId).toBe('number');
+  // The new tab's own page loaded first: the held 402 is that page's, so no
+  // navigation after it leaves the page (main refuses a held request whose
+  // page was left, at the panel as at Pay, #1599).
+  await expect
+    .poll(() => electronApp.evaluate(({ webContents }, id) => webContents.fromId(id)?.isLoading() ?? true, guestId))
+    .toBe(false);
 
   // Real 402 detection on that tab: mints the detectionId, stores the
   // detection and fires x402:approval-needed through the real sendToHost.

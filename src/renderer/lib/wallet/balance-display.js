@@ -288,11 +288,14 @@ function displayUserBalances(read, address, balances) {
 export async function loadCachedBalances() {
   const userAddress = walletState.fullAddresses.wallet;
 
-  if (!userAddress) return;
+  // None for an account removed while main's is read back (#1599).
+  if (!userAddress || walletState.accountPending) return;
 
   const read = { fresh: null, cache: ++cacheReads, generation: balanceGeneration };
   try {
     const userResult = await window.wallet.getBalancesCached(userAddress);
+    // Its account removed while the cache was read: nothing of it shown.
+    if (walletState.accountPending) return;
 
     if (userResult?.success && userResult.balances) {
       displayUserBalances(read, userAddress, userResult.balances);

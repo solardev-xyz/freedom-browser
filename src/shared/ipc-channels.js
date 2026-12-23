@@ -408,6 +408,7 @@ module.exports = {
   // when the user knows the cached balance is stale.
   X402_REFRESH_BALANCES: 'x402:refresh-balances',
   X402_GET_ALL_PERMISSIONS: 'x402:get-all-permissions',
+  X402_READ_PERMISSIONS: 'x402:read-permissions',
   X402_REVOKE_PERMISSION: 'x402:revoke-permission',
   X402_REVOKE_ALL_FOR_ORIGIN: 'x402:revoke-all-for-origin',
   X402_UPDATE_PERMISSION: 'x402:update-permission',
@@ -493,6 +494,7 @@ module.exports = {
 
   // dApp Permissions
   DAPP_GET_PERMISSION: 'dapp:get-permission',
+  DAPP_READ_PERMISSION: 'dapp:read-permission',
   DAPP_GRANT_PERMISSION: 'dapp:grant-permission',
   DAPP_REVOKE_PERMISSION: 'dapp:revoke-permission',
   DAPP_GET_ALL_PERMISSIONS: 'dapp:get-all-permissions',

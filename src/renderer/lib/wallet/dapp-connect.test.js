@@ -66,7 +66,8 @@ async function loadDappConnect({ activeDisplayUrl = '', activeWebview = null } =
   global.window = {
     dappPermissions: {
       getPermission: jest.fn().mockResolvedValue({ walletIndex: 0, autoApprove: {} }),
-      revokePermission: jest.fn().mockResolvedValue({ success: true }),
+      // Main's answer: true once the site is disconnected.
+      revokePermission: jest.fn().mockResolvedValue(true),
     },
     wallet: {
       getDerivedWallets: jest.fn().mockResolvedValue({ success: true, wallets: [{ index: 0, name: 'Main' }] }),
@@ -121,6 +122,24 @@ describe('dApp connection banner', () => {
     expect(global.window.dappPermissions.revokePermission).toHaveBeenCalledWith('visible.eth');
     expect(banner.classList.contains('hidden')).toBe(true);
     expect(ctx.sent).toEqual([]);
+  });
+
+  // Codex's eighth review of #1599, §4: a Disconnect main doesn't confirm
+  // leaves the banner up, says so, and resolves false.
+  test.each([
+    ['refused', async () => false],
+    ['thrown', async () => { throw new Error('core away'); }],
+  ])('a Disconnect %s: the banner stays and says so', async (_label, revoke) => {
+    const ctx = await loadDappConnect({ activeDisplayUrl: 'visible.eth', activeWebview: {} });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await ctx.mod.updateConnectionBanner();
+    global.window.dappPermissions.revokePermission = jest.fn(revoke);
+    expect(await ctx.mod.disconnectDapp()).toBe(false);
+    expect(ctx.elements['dapp-connection-banner'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['dapp-connection-wallet'].textContent).toBe("Couldn't disconnect. Try again.");
+    global.window.dappPermissions.revokePermission = jest.fn(async () => true);
+    expect(await ctx.mod.disconnectDapp()).toBe(true);
+    expect(ctx.elements['dapp-connection-banner'].classList.contains('hidden')).toBe(true);
   });
 
   test('the banner\'s own Disconnect (no key) revokes the site it shows', async () => {

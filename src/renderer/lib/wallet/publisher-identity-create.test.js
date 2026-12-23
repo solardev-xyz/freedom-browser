@@ -164,6 +164,9 @@ test('Enter in the label field saves; Enter and the button together create one i
   const a = mod.showPublisherIdentityCreate('https://a.example');
   elements['publisher-identity-create-label'].value = 'A';
   elements['publisher-identity-create-label'].dispatch('keydown', { key: 'Enter' });
+  await flush();
+  // Enter alone saves.
+  expect(window.swarmFeedStore.createAppScopedIdentity).toHaveBeenCalledTimes(1);
   elements['publisher-identity-create-save'].dispatch('click');
   await flush();
   expect(window.swarmFeedStore.createAppScopedIdentity).toHaveBeenCalledTimes(1);

@@ -297,6 +297,9 @@ export function removeRecord(index) {
     walletState.accountPending = true;
     forgetBalances();
     showAccountPending();
+    // A Safe's activation or funding card for it goes too, and any check
+    // still on its way for it paints nothing (safe-status.js).
+    refreshSafeStatusCard();
     window.dispatchEvent?.(new CustomEvent('wallet:active-record-removed', { detail: { index } }));
   }
 }

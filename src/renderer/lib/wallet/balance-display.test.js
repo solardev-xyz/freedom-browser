@@ -40,6 +40,34 @@ test('an account removed and not read back yet: no balance read for it', async (
   expect(window.wallet.getBalances).toHaveBeenCalledWith('0xabc');
 });
 
+// Codex's eighth review of #1599, §7: a cache read started, or answering,
+// once the account shown was removed publishes nothing of it.
+test.each([
+  ['started after the removal', true, false],
+  ['answering after it', false, true],
+])('an account removed, a cache read %s: none of its balances shown', async (_label, pendingFirst, pendingLater) => {
+  global.document = { hidden: false, getElementById: () => null };
+  let answer;
+  global.window = { wallet: { getBalancesCached: jest.fn(() => new Promise((resolve) => (answer = resolve))), getBalances: jest.fn(async () => null) } };
+  walletState.fullAddresses = { wallet: '0xabc', swarm: null };
+  walletState.currentBalances = {};
+  walletState.accountPending = pendingFirst;
+  try {
+    const reading = loadCachedBalances();
+    if (pendingFirst) {
+      expect(window.wallet.getBalancesCached).not.toHaveBeenCalled();
+      await reading;
+      return;
+    }
+    walletState.accountPending = pendingLater;
+    answer({ success: true, balances: { native: { formatted: '5' } } });
+    await reading;
+    expect(walletState.currentBalances).toEqual({});
+  } finally {
+    walletState.accountPending = false;
+  }
+});
+
 test.each([
   [true, false, null, 1],
   [true, false, {}, 0],

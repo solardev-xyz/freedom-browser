@@ -57,6 +57,7 @@ const {
   getDetectedPayment,
   clearDetectedPayment,
   navigatedAwaySince,
+  pageSnapshotLeft,
   STALE_AUTO_PAY,
   SUPERSEDED_PAYMENT,
   consumePendingUnlockResume,
@@ -74,6 +75,7 @@ const {
   revoke: revokePermission,
   revokeAllForOrigin,
   getAllPermissions,
+  readOriginPermissions,
   narrow: narrowPermission,
 } = require('./caps');
 const paymentHistory = require('../payment-history');
@@ -234,7 +236,10 @@ function approvalRecord(webContentsId, detectionId) {
   }
   if (detectionId) {
     const stored = getDetectedPayment(webContentsId);
-    if (stored && stored.detectionId === detectionId) {
+    // A page's own payment only: a subresource is approved only while its
+    // fetch waits for the decision (above). Its record outliving the wait
+    // (refused, aborted) is never approvable (#1599).
+    if (stored && stored.detectionId === detectionId && !isSubresource(stored)) {
       return {
         awaiting: null,
         record: {
@@ -252,6 +257,10 @@ function approvalRecord(webContentsId, detectionId) {
   return { awaiting: null, record: null };
 }
 
+// A subresource's payment, as the detector tells them (a record with no kind
+// is a page's).
+const isSubresource = (record) => Boolean(record?.resourceType) && record.resourceType !== 'mainFrame';
+
 const PAGE_LEFT_ERROR = 'Not paid: the tab left the page that asked for this payment';
 const SUPERSEDED_ERROR = 'Approval is stale — the detection has been superseded';
 
@@ -266,6 +275,17 @@ function pageLeftBy(webContentsId, stored) {
     return false;
   }
   if (getDetectedPayment(webContentsId) === stored) clearDetectedPayment(webContentsId);
+  return true;
+}
+
+/**
+ * A held request (`awaiting`) whose page was left since its 402: no longer
+ * the page's to pay, so nothing is asked of the user for it. Its wait ends
+ * refused, and its fetch unpaid (#1599).
+ */
+function heldPageLeft(awaiting) {
+  if (!awaiting || !navigatedAwaySince(awaiting.webContentsId, awaiting, awaiting.navigationMark)) return false;
+  settlePendingApproval(awaiting.detectionId, { approved: false });
   return true;
 }
 
@@ -301,13 +321,15 @@ function grantOf(grant) {
  */
 function paymentApprovalRequest(sender, payload = {}) {
   const detectionId = payload?.detectionId;
-  const { record, stored } = approvalRecord(payload?.webContentsId, detectionId);
+  const { awaiting, record, stored } = approvalRecord(payload?.webContentsId, detectionId);
   // Refused as `x402:approve` refuses them, with its codes: the card hands
   // over to the tab's own payment now (dapp-x402.js, #1599).
-  if (pageLeftBy(payload?.webContentsId, stored)) {
+  if (pageLeftBy(payload?.webContentsId, stored) || heldPageLeft(awaiting)) {
     throw Object.assign(new Error(PAGE_LEFT_ERROR), { code: STALE_AUTO_PAY });
   }
   if (!record) {
+    // One already approved (its wait settled): said so, not as replaced.
+    if (detectionId && isApprovalClaimed(detectionId)) throw new Error('This payment has already been approved');
     if (detectionId) throw Object.assign(new Error(SUPERSEDED_ERROR), { code: SUPERSEDED_PAYMENT });
     throw new Error('No pending x402 payment to approve');
   }
@@ -361,7 +383,9 @@ function registerX402Ipc() {
         id = detected.webContentsId;
       } else {
         const stored = getDetectedPayment(id);
-        if (stored && stored.detectionId === detectionId) {
+        // A subresource's record without its wait is no payment to offer
+        // (`approvalRecord`, #1599).
+        if (stored && stored.detectionId === detectionId && !isSubresource(stored)) {
           detected = stored;
         }
       }
@@ -370,6 +394,10 @@ function registerX402Ipc() {
       }
     } else {
       detected = getDetectedPayment(id);
+      // The tab's subresource payment only while its fetch still waits.
+      if (detected && isSubresource(detected) && !(detected.detectionId && getPendingApproval(detected.detectionId))) {
+        detected = null;
+      }
       if (!detected) {
         return { success: false, error: 'No pending x402 payment for this tab' };
       }
@@ -466,11 +494,11 @@ function registerX402Ipc() {
     // the WP7.1 subresource path's awaiting detection, or the mainFrame
     // card's tab-keyed one, never a stale detection's successor.
     const { awaiting, record, stored } = approvalRecord(id, detectionId);
-    // A page's own payment whose tab has left that page (a navigation
-    // started or committed since the 402, the panel up meanwhile): nothing
-    // is asked or signed, and the old detection goes, so it isn't offered
-    // again (#1599).
-    if (pageLeftBy(id, stored)) {
+    // A payment whose tab has left its page (a navigation started or
+    // committed since the 402, the panel up meanwhile): nothing is asked or
+    // signed, and the old detection, or the held request, goes, so it isn't
+    // offered again (#1599).
+    if (pageLeftBy(id, stored) || heldPageLeft(awaiting)) {
       discardConfirmation(confirmation);
       return { success: false, code: STALE_AUTO_PAY, error: PAGE_LEFT_ERROR };
     }
@@ -480,6 +508,10 @@ function registerX402Ipc() {
       // ended): said with its code, so the card hands over to the tab's own
       // payment now rather than offering Pay again on one that can't be
       // paid (#1599).
+      // One already approved (its wait settled) is said so, not as replaced.
+      if (detectionId && isApprovalClaimed(detectionId)) {
+        return { success: false, error: 'This payment has already been approved' };
+      }
       return detectionId
         ? { success: false, code: SUPERSEDED_PAYMENT, error: SUPERSEDED_ERROR }
         : { success: false, error: 'No pending x402 payment to approve' };
@@ -639,9 +671,7 @@ function registerX402Ipc() {
       // navigation started or committed since its 402, another page's 402):
       // nothing was paid, and nothing is asked or reloaded over the page it
       // is on now, whatever the core answered (#1599).
-      const left =
-        err?.code === STALE_AUTO_PAY ||
-        (resume && navigatedAwaySince(id, resume.detection, resume.detection?.navigationMark));
+      const left = err?.code === STALE_AUTO_PAY || (resume && pageSnapshotLeft(id, resume.detection));
       if (left) {
         log.info(`[x402:resume-unlock] not paid: the tab left the page (${err?.message || 'navigated'})`);
       } else if ((isCustodyChangedError(err) || isPayerChangedError(err)) && resume) {
@@ -732,6 +762,10 @@ function registerX402Ipc() {
   ipcMain.handle(IPC.X402_GET_ALL_PERMISSIONS, async () => {
     return { success: true, permissions: getAllPermissions() };
   });
+
+  // One site's caps, said whether they could be read (`readOriginPermissions`):
+  // a failed Disconnect shows what still stands, or that it can't tell.
+  ipcMain.handle(IPC.X402_READ_PERMISSIONS, async (_event, { origin } = {}) => readOriginPermissions(origin));
 
   // Legacy x402-only receipts channel. Now a thin alias over the unified
   // payment-history store; new callers should use the `payments:*` IPC.

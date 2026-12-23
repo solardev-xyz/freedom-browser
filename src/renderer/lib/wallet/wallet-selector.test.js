@@ -492,6 +492,15 @@ describe('the home after the account shown was removed', () => {
     expect(ctx.walletState.activeWalletIndex).toBe(A.index);
   });
 
+  test('the removal takes a Safe card for it down: the status card is refreshed at once', async () => {
+    const ctx = await load();
+    const { refreshSafeStatusCard } = await import('./safe-status.js');
+    refreshSafeStatusCard.mockClear();
+    ctx.mod.removeRecord(B.index);
+    expect(refreshSafeStatusCard).toHaveBeenCalledTimes(1);
+    expect(ctx.elements['wallet-headline-name'].textContent).toBe('');
+  });
+
   test("another account's removal changes nothing on the home", async () => {
     const ctx = await load();
     ctx.mod.removeRecord(A.index);

@@ -658,6 +658,7 @@ describe('connect ledger: the screen alone', () => {
   test.each([
     ['answered', (resolve) => resolve({ success: true, accounts: [{ address: '0x' + 'ee'.repeat(20), index: 0 }] })],
     ['refused', (_resolve, reject) => reject(new Error('Ledger unplugged'))],
+    ['answered with a failure', (resolve) => resolve({ success: false, error: 'Ledger busy', code: 'LEDGER_BUSY' })],
   ])("an earlier visit's scheme reload %s after the screen was opened again changes nothing on the new visit", async (_label, answer) => {
     const ctx = await loadScreen();
     const page = { success: true, accounts: [{ address: '0x' + 'aa'.repeat(20), index: 0 }] };

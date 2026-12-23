@@ -405,6 +405,22 @@ function navigatedAwaySince(webContentsId, detection, mark) {
   return !(last && last.url === withoutFragment(detection.url) && last.status === 402);
 }
 
+/**
+ * Whether tab `webContentsId` is no longer on the page snapshot `detection`
+ * (a page's own 402) was for: a navigation since (`navigatedAwaySince`), or
+ * another page's 402 having taken the tab's record (at its headers, before
+ * any start or commit counts). A subresource's on the same page leaves it
+ * the page's. The catches that would reload or ask after a failed auto-pay
+ * use the same test as sign-flow does before it signs (#1599).
+ */
+function pageSnapshotLeft(webContentsId, detection) {
+  if (navigatedAwaySince(webContentsId, detection, detection?.navigationMark)) return true;
+  if (detection?.resourceType !== 'mainFrame') return false;
+  const current = detectedPayments.get(webContentsId);
+  const chargeOf = (record) => record?.chargeId ?? record?.detectionId ?? null;
+  return Boolean(current) && current.resourceType === 'mainFrame' && chargeOf(current) !== chargeOf(detection);
+}
+
 function settlePendingPaymentsOnNavigation(webContentsId, url, httpResponseCode = null) {
   const target = withoutFragment(url);
   commitCounts.set(webContentsId, navigationMark(webContentsId) + 1);
@@ -685,12 +701,21 @@ function setPendingApproval(detectionId, ctx) {
       webContentsId: ctx.webContentsId,
       url: ctx.url,
       requirements: ctx.requirements,
+      resourceType: ctx.resourceType ?? null,
+      navigationMark: ctx.navigationMark,
+      startMark: ctx.startMark,
       // Bound while the webview is alive so the TTL message still reaches
       // the sidebar if the tab has gone in the meantime.
       notifyHost: ctx.notifyHost ?? hostSenderFor(ctx.webContentsId),
       timer,
     });
   });
+}
+
+// A held request's record on its tab, once it is refused: it goes, while it
+// is still that request's (#1599).
+function retireHeldRecord(webContentsId, detectionId) {
+  if (detectedPayments.get(webContentsId)?.detectionId === detectionId) detectedPayments.delete(webContentsId);
 }
 
 function hasPendingApproval(detectionId) {
@@ -1430,7 +1455,7 @@ async function detectPaymentRequiredHandler(details) {
         signAndQueueRetry(id, { detection, authorizedBy: AUTHORIZED_BY.CAP }).catch((err) => {
           // The tab has left this page (or the payer changed) while the
           // payment waited: nothing was paid, and nothing reloads it.
-          if (err?.code === STALE_AUTO_PAY || navigatedAwaySince(id, detection, detection.navigationMark)) {
+          if (err?.code === STALE_AUTO_PAY || pageSnapshotLeft(id, detection)) {
             log.info(`[x402:auto-pay] not paid: ${err?.message || 'the tab left the page'} (${sanitizeUrlForLog(url)})`);
             return;
           }
@@ -1554,6 +1579,10 @@ async function detectPaymentRequiredHandler(details) {
         webContentsId: details.webContentsId,
         url: details.url,
         requirements,
+        resourceType: details.resourceType,
+        // Its 402's marks: a panel asked after the page was left asks
+        // nothing (x402/ipc.js, #1599).
+        ...marks,
         notifyHost,
       });
     } catch (err) {
@@ -1562,11 +1591,16 @@ async function detectPaymentRequiredHandler(details) {
       } else {
         log.info(`[x402:approval] subresource approval aborted: ${err?.message ?? err}`);
       }
+      // Aborted: a newer 402 holds the tab's record by now, the tab has
+      // gone, or the wait expired (which retires the record itself).
       return null;
     }
 
     if (!decision.approved) {
       log.info(`[x402:approval] subresource ${sanitizeUrlForLog(details.url)} rejected; passing 402 through`);
+      // Refused, its fetch ended: nothing of it is offered or paid again,
+      // its id matching the tab's record notwithstanding (#1599).
+      retireHeldRecord(details.webContentsId, detectionId);
       return null;
     }
 
@@ -1894,6 +1928,7 @@ module.exports = {
   navigationStarts,
   noteNavigationStart,
   navigatedAwaySince,
+  pageSnapshotLeft,
   STALE_AUTO_PAY,
   SUPERSEDED_PAYMENT,
   getDetectedPayment,

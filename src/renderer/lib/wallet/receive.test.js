@@ -225,3 +225,21 @@ test('the account shown removed while Receive is up: the screen and its code go 
   expect(window.electronAPI.copyText).not.toHaveBeenCalled();
   expect(state.walletState.identityView.classList.contains('hidden')).toBe(false);
 });
+
+// Codex's eighth review of #1599, §7: nothing of the account is left on the
+// hidden screen, whether it closed or another screen hid it.
+test.each([
+  ['closed', (mod) => mod.closeReceive()],
+  ['hidden by another screen', (_mod, state) => state.hideAllSubscreens()],
+])('Receive %s: its address text and code go with it', async (_label, leave) => {
+  const { mod, elements, draws, state } = await loadReceive();
+  const opening = mod.openReceive();
+  draws[0].answer();
+  await opening;
+  expect(elements['receive-address'].textContent).toBe(A);
+  expect(elements['receive-qr-image'].src).toBe(`data:qr,${A}`);
+  leave(mod, state);
+  expect(elements['sidebar-receive'].classList.contains('hidden')).toBe(true);
+  expect(elements['receive-address'].textContent).toBe('');
+  expect(elements['receive-qr-image'].src).toBeFalsy();
+});

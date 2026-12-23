@@ -154,6 +154,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   x402Cancel: (args) => ipcRenderer.invoke('x402:cancel', args),
   x402GetReceipts: (options) => ipcRenderer.invoke('x402:get-receipts', options),
   x402GetAllPermissions: () => ipcRenderer.invoke('x402:get-all-permissions'),
+  // One site's caps read from the core, said whether the read could be made
+  // (#1599).
+  x402ReadPermissions: (origin) => ipcRenderer.invoke('x402:read-permissions', { origin }),
   x402RevokePermission: (args) => ipcRenderer.invoke('x402:revoke-permission', args),
   x402RevokeAllForOrigin: (args) => ipcRenderer.invoke('x402:revoke-all-for-origin', args),
   x402UpdatePermission: (args) => ipcRenderer.invoke('x402:update-permission', args),
@@ -1244,6 +1247,9 @@ contextBridge.exposeInMainWorld('pagePrompts', {
 // on itself, from its own prompts, so the chrome has no grant writes.
 contextBridge.exposeInMainWorld('dappPermissions', {
   getPermission: (origin) => ipcRenderer.invoke('dapp:get-permission', origin),
+  // Read from the core: `{ read, permission }`, `read` false when it can't
+  // be (#1599).
+  readPermission: (origin) => ipcRenderer.invoke('dapp:read-permission', origin),
   revokePermission: (origin) => ipcRenderer.invoke('dapp:revoke-permission', origin),
   getAllPermissions: () => ipcRenderer.invoke('dapp:get-all-permissions'),
   getSigningAutoApprove: (origin) => ipcRenderer.invoke('dapp:get-signing-auto-approve', origin),

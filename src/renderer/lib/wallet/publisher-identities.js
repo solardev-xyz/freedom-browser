@@ -243,8 +243,8 @@ async function activateIdentityForDetail(identity) {
   const visit = detailVisitOf(origin);
   // The latest activation on this visit: an older one finishing after a
   // newer choice writes nothing of it (#1599).
-  const activation = ++detailActivations;
-  const current = () => visit() && activation === detailActivations;
+  const activation = ++detailOps;
+  const current = () => visit() && activation === detailOps;
 
   const state =
     identity.id === BEE_WALLET_IDENTITY_ID
@@ -262,8 +262,11 @@ async function activateIdentityForDetail(identity) {
   );
 }
 
-// Each identity activation on a site's detail, numbered (activateIdentityForDetail).
-let detailActivations = 0;
+// Each change of a site's detail by an identity action, numbered: an
+// activation, or a creation (activateIdentityForDetail,
+// createAppScopedIdentityForDetail). Only the latest writes its list and
+// note (#1599).
+let detailOps = 0;
 
 async function createAppScopedIdentityForDetail() {
   // The site this creation is for: the detail is written only while it is
@@ -272,6 +275,8 @@ async function createAppScopedIdentityForDetail() {
   const origin = activeDetailOrigin;
   if (!origin) return;
   const visit = detailVisit;
+  // An activation still on its way writes nothing after this (`detailOps`).
+  const op = ++detailOps;
   screen?.classList.add('hidden');
   const creating = showPublisherIdentityCreate(origin);
   // The creation screen's turn: one after it is another screen's, which
@@ -288,7 +293,7 @@ async function createAppScopedIdentityForDetail() {
       return;
     }
     back = currentSidebarTurn();
-    const current = () => ours() && back === currentSidebarTurn();
+    const current = () => ours() && back === currentSidebarTurn() && op === detailOps;
     screen?.classList.remove('hidden');
     detailView?.classList.remove('hidden');
     listView?.classList.add('hidden');

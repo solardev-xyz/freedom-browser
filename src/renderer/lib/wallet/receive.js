@@ -37,6 +37,7 @@ export function initReceive() {
     receiveVisit += 1;
     receiveScreen?.classList.add('hidden');
     resetCopyButton();
+    clearShown();
   });
   // Another account active: this screen's address is the one before's, so
   // it closes rather than offer it (#1599).
@@ -158,8 +159,13 @@ export function closeReceive() {
   receiveScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
   resetCopyButton();
-  // No code or address left behind on the hidden screen (#1599).
+  clearShown();
+}
+
+// No code or address left behind on the hidden screen (#1599).
+function clearShown() {
   shownAddress = null;
+  if (receiveAddress) receiveAddress.textContent = '';
   if (receiveQrImage) {
     receiveQrImage.removeAttribute('src');
     receiveQrImage.alt = '';

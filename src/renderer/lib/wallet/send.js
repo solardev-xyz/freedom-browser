@@ -535,6 +535,11 @@ export async function openSend(options = {}) {
     console.error('[WalletUI] No wallet address available');
     return { opened: false, reason: 'The wallet address is not available yet.' };
   }
+  // The account shown was removed and main's isn't read back yet: no Send
+  // from it (wallet-selector.js, #1599).
+  if (walletState.accountPending) {
+    return { opened: false, reason: 'Freedom is reading your accounts again. Try again once your account shows.' };
+  }
   // Guards the programmatic openers (x402 top-up links etc.) — the
   // Send button itself is disabled via updateSendAvailability.
   const blockedReason = sendBlockedReason();

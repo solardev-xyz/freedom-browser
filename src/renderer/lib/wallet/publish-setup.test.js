@@ -1141,6 +1141,45 @@ describe('the pay step, round 15', () => {
     expect(ctx.elements['publish-pay-copy'].classList.contains('copied')).toBe(false);
   });
 
+  // Codex's eighth review of #1599, §8: two presses, a failed Copy, and an
+  // older press's timer, each on their own.
+  test("two Copy presses, the first answering last: only the second's confirmation shows, and the first's timer clears nothing of it", async () => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    const answers = [];
+    window.electronAPI = { copyText: jest.fn(() => new Promise((resolve) => answers.push(resolve))) };
+    const copy = ctx.elements['publish-pay-copy'];
+    copy.dispatch('click');
+    await flush();
+    copy.dispatch('click');
+    await flush();
+    answers[1]({ success: true });
+    await flush();
+    expect(copy.classList.contains('copied')).toBe(true);
+    answers[0]({ success: true });
+    await flush();
+    jest.advanceTimersByTime(1000);
+    expect(copy.classList.contains('copied')).toBe(true);
+    jest.advanceTimersByTime(1100);
+    expect(copy.classList.contains('copied')).toBe(false);
+  });
+
+  test('a failed Copy confirms nothing', async () => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    for (const answer of [async () => ({ success: false, error: 'no clipboard' }), async () => { throw new Error('ipc gone'); }]) {
+      window.electronAPI = { copyText: jest.fn(answer) };
+      ctx.elements['publish-pay-copy'].dispatch('click');
+      await flush();
+      expect(ctx.elements['publish-pay-copy'].classList.contains('copied')).toBe(false);
+    }
+  });
+
   // Codex's sixth review of #1599: a push changing the address to pay in the
   // same visit takes down a Copy confirmed, or still on its way, for the
   // address before.
