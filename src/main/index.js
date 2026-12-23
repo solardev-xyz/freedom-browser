@@ -879,7 +879,7 @@ async function bootstrap() {
     // accounts) only for this private or Tor window's own tabs; creating a
     // Touch ID passkey here is refused by the webview preload.
     installPasskeyAccountChooser(privateSession, { privatePartition: partition });
-    // `.onion` routing is per-session: the PAC on the default session does
+    // `.onion` routing is per-session: the proxy on the default session does
     // not cover this partition, so without this registration a private window
     // resolves *.onion DIRECT and hands the onion hostname to the system
     // resolver. Applies the live policy immediately when Tor is already up.

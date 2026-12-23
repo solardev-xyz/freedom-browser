@@ -66,17 +66,17 @@ let currentSocksPort = DEFAULTS.tor.socksPort;
 let currentSocksEndpoint = `127.0.0.1:${DEFAULTS.tor.socksPort}`;
 // Every session that must follow the `.onion` routing policy, keyed by a
 // stable id: DEFAULT_SESSION_KEY for the default session plus one entry per
-// live private-window partition. A PAC applies to exactly one session, so a
+// live private-window partition. A proxy config applies to exactly one session, so a
 // private partition that is not in here resolves `*.onion` DIRECT and leaks
 // the hostname to the system resolver — hence the private-window sessions are
 // registered by src/main/index.js's private-session configurator.
 const DEFAULT_SESSION_KEY = 'default';
 const proxySessions = new Map();
-// SOCKS endpoint currently pinned into every tracked session's PAC, or null
+// SOCKS endpoint currently pinned into every tracked session's proxy, or null
 // when `.onion` is routed DIRECT. A session registered later adopts it, so a
 // private window opened while Tor is already running inherits the same policy.
 let appliedSocksEndpoint = null;
-// The endpoint each tracked session's PAC was last applied with, by key, once
+// The endpoint each tracked session's proxy was last applied with, by key, once
 // the apply has completed. A session's `.onion` route is live only when this
 // matches `appliedSocksEndpoint` and Tor is running (isOnionRouteLive): until
 // then tor-onion-gate.js cancels its `.onion` requests rather than let them go
@@ -393,7 +393,7 @@ async function applyOnionRouting(endpoint) {
   ]);
 }
 
-// Apply a session's `.onion` PAC, and record the endpoint once it's in place,
+// Apply a session's `.onion` proxy, and record the endpoint once it's in place,
 // unless the policy or the session changed meanwhile.
 async function applyOnionRoute(key, targetSession, endpoint) {
   await applyOnionProxy(targetSession, endpoint);
@@ -404,7 +404,7 @@ async function applyOnionRoute(key, targetSession, endpoint) {
 
 /**
  * Whether a session may send `.onion` requests now: Tor is running, and this
- * session's PAC sends `.onion` to the endpoint Tor validated. Anything else
+ * session's proxy sends `.onion` to the endpoint Tor validated. Anything else
  * (Tor off, starting, stopped, crashed, the session not tracked or not yet
  * re-pointed) is not live, and tor-onion-gate.js holds the request back.
  */
@@ -643,7 +643,7 @@ function torWindowUnavailableReason() {
 /**
  * Re-apply the routing policy in force now on every tracked session: what an
  * obsolete apply does once it completes, instead of undoing anything itself.
- * After a crash and a restart, the policy in force is the restart's PAC;
+ * After a crash and a restart, the policy in force is the restart's proxy;
  * after a deliberate stop, it is DIRECT. Clearing here instead would act on
  * the sessions as a later run left them, and hand `.onion` to the system
  * resolver while that run reports RUNNING.
@@ -723,7 +723,7 @@ async function applyTorProxy(mode, statusMessage, superseded = () => false) {
   if (superseded()) {
     // Stopped or restarted while the proxy was being applied: no RUNNING for
     // this run, and the routing in force now (the stop's DIRECT or the
-    // restart's PAC) is re-applied over whatever this apply's calls left.
+    // restart's proxy) is re-applied over whatever this apply's calls left.
     reassertOnionRouting().catch((err) => {
       log.error('[Tor] Failed to re-apply .onion routing:', err.message);
     });
@@ -1028,8 +1028,8 @@ async function startTor(opts = {}) {
       clearInterval(healthCheckInterval);
       healthCheckInterval = null;
     }
-    // The PAC is deliberately left in place here. Clearnet is DIRECT inside
-    // the PAC, so a dead SOCKS port only affects `.onion` — and there the
+    // The `.onion` proxy is deliberately left in place here. Clearnet bypasses
+    // it, so a dead SOCKS port only affects `.onion` — and there the
     // fail-closed behaviour is the point: onion requests fail with a proxy
     // error instead of silently falling back to DIRECT, which would hand the
     // onion hostname to the system resolver. A deliberate stop (stopTor
@@ -1084,7 +1084,7 @@ async function startTor(opts = {}) {
         pendingStopError = 'Startup timed out';
         setStatusMessage('tor', 'Tor failed to start');
         // Fail closed: a failed start must not hand `.onion` back to DIRECT
-        // (a previous session may already be routing through the PAC).
+        // (a previous session may already be routing through the proxy).
         stopTor({ preserveOnionRouting: true });
       }
     }
@@ -1095,7 +1095,7 @@ async function startTor(opts = {}) {
  * Stop Arti and restore direct connections. Resolves when the process exits.
  *
  * @param {object} [options]
- * @param {boolean} [options.preserveOnionRouting] keep the `.onion` PAC in
+ * @param {boolean} [options.preserveOnionRouting] keep the `.onion` proxy in
  *   place instead of restoring DIRECT. Failure paths (startup timeout) pass
  *   this: only a deliberate stop should make `.onion` resolvable without Tor.
  */

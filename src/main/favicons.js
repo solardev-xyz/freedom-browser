@@ -19,7 +19,7 @@
  * here; it is also why this module can never be handed a private window's
  * partition, and why private senders degrade to a cache read instead
  * (see registerFaviconsIpc). The default session is the session Tor's
- * `.onion` PAC is installed on (src/main/tor-proxy.js#applyOnionProxy), so a
+ * `.onion` proxy is installed on (src/main/tor-proxy.js#applyOnionProxy), so a
  * favicon on a `.onion` host is dialled over the Arti SOCKS proxy exactly
  * like the page was — it is never handed to the system DNS resolver.
  */

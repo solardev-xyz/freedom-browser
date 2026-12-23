@@ -56,9 +56,9 @@
  * `OffchainLookup` named `https://<name>.onion/…` had its onion hostname handed
  * to the system resolver (a DNS leak of which gateway the name uses) and the
  * lookup then failed. Through Chromium the request follows the session's proxy
- * policy — today the Tor PAC, which routes `.onion` via Arti and leaves every
+ * policy — today the Tor proxy, which routes `.onion` via Arti and leaves every
  * clearnet host DIRECT — and an onion gateway is refused, never resolved
- * locally, while that PAC is not yet on the session. The transport also sends
+ * locally, while that proxy is not yet on the session. The transport also sends
  * no cookies or stored credentials and neither reads nor writes Chromium's
  * HTTP cache, which is what undici did too. Redirects are never followed:
  * `redirect: 'error'` fails the gateway on any 3xx, same as before.

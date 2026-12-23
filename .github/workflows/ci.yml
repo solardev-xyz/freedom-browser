@@ -1002,19 +1002,20 @@ jobs:
         uses: ./.github/actions/install-playwright-deps
 
       # ── was the `ipfs-gateway-proxy` job ──
-      # Whether a request honours `session.setProxy` — the `.onion` PAC in
+      # Whether a request honours `session.setProxy` — the `.onion` proxy in
       # `src/main/tor-proxy.js` — is decided by Chromium's network stack, which no
       # jest mock can stand in for (that is exactly how #355 happened: the external
       # IPFS gateway proxy used undici, whose sockets never see the session). This
       # runs the suites that spawn a real Electron process to check it — the IPFS
       # gateway transport and, since #359, ENS CCIP-Read gateway fetches over the
-      # same transport. The suites self-skip wherever the Electron binary cannot be
-      # resolved; `FREEDOM_ELECTRON_NET_TEST=1` makes a missing binary a failure
-      # here rather than a silent skip. (`--ignore-scripts` is not what decides that: the
+      # same transport, plus (#1580) requests made by bzz/ipfs/ipns pages. The
+      # suites self-skip wherever the Electron binary cannot be resolved;
+      # `FREEDOM_ELECTRON_NET_TEST=1` makes a missing binary a failure here
+      # rather than a silent skip. (`--ignore-scripts` is not what decides that: the
       # `electron` package has no postinstall, so `require('electron')` downloads
       # the binary on first use in whichever job asks for it — including the
       # `test` job, where it lands uncached.)
-      # Before jest: both suites below resolve the binary through
+      # Before jest: the suites below resolve the binary through
       # `require('electron')`, and two workers racing that first-use download
       # fail with `spawn ETXTBSY` (seen on this job when #359 added the second
       # suite).
@@ -1029,6 +1030,7 @@ jobs:
         run: >-
           npx jest src/main/__tests__/integration/ipfs-gateway-proxy.test.js
           src/main/__tests__/integration/ens-ccip-proxy.test.js
+          src/main/__tests__/integration/tor-dweb-proxy.test.js
 
       # ── was the `e2e-wallet` job ──
       # Wallet approval surfaces, driven through the real sidebar renderer with the

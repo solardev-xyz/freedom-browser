@@ -1,42 +1,92 @@
 /**
  * Tor proxy wiring for Electron sessions.
  *
- * Scope is `.onion`-only: a PAC script routes `*.onion` hostnames through the
- * local Arti SOCKS5 proxy and returns DIRECT for everything else, so clearnet
- * and the decentralized protocols (bzz/ipfs/ipns/rad) keep connecting directly.
+ * Scope is `.onion`-only: `.onion` hostnames go through the local Arti SOCKS5
+ * proxy and everything else connects directly, so clearnet and the
+ * decentralized protocols (bzz/ipfs/ipns/rad) keep connecting directly.
  * `.onion` needs no custom scheme — it is an ordinary http(s) host that just
  * needs proxying, and SOCKS5 does remote DNS so the name resolves at Tor.
+ *
+ * Why not a PAC script (#1580): Chromium evaluates a PAC in a separate proxy
+ * resolver process. Observed on Electron 45.8.1 on Linux (2026-12-23): every
+ * request in a tab whose top frame is `bzz://`/`ipfs://`/`ipns://` (an http
+ * iframe in such a tab included, a bzz iframe under an http tab not) is
+ * rejected there (`Message ... rejected by interface
+ * proxy_resolver.mojom.ProxyResolver`), and the mandatory PAC fails it with
+ * ERR_MANDATORY_PROXY_CONFIGURATION_FAILED. With `--no-zygote` the same
+ * request works, and the zygote is started without Electron's
+ * `--standard-schemes`; so, it seems, the resolver forked from it cannot
+ * decode the dweb top-frame site it is handed with each request. Upstream:
+ * https://github.com/electron/electron/issues/53887. A fixed proxy with a
+ * bypass list needs no resolver process.
  */
 
 const log = require('./logger');
 
 const ONION_PROXY_TEST_URL = 'https://freedom-proxy-check.onion/';
 
+// The characters a canonical http(s)/ws(s) hostname ends in, in practice:
+// Chromium lower-cases the host, and IDNs arrive as punycode. A host ending in
+// anything else (an exotic character) matches no rule below and so goes to
+// Tor, which is the safe side: it fails or works, but never leaks.
+const HOST_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789-_'.split('');
+const ONION_SUFFIX = '.onion';
+
 /**
- * Build the PAC script that routes only `*.onion` through the SOCKS5 proxy.
- * Pure function so it can be unit-tested without a live session.
+ * Bypass rules that match every hostname *except* an onion one, so a fixed
+ * SOCKS5 proxy ends up proxying `.onion` only.
+ *
+ * Chromium's bypass rules are hostname patterns with a `*` wildcard and no
+ * negation, so "does not end in `.onion`" is spelled out as its complement:
+ * one `*<tail>` rule per way a host can stop matching `.onion` while reading
+ * it from the end (`*a`… for a last character other than `n`, `*an`… for a
+ * second-to-last other than `o`, and so on up to `*xonion` for anything but
+ * the dot). The proper suffixes of `onion` as whole hosts (`n`, `on`, `ion`,
+ * `nion`) are listed exactly. Each of those also comes with one trailing dot,
+ * since `example.com.` is the same host as `example.com`.
+ *
+ * Deliberately absent: any rule ending in a bare `.`. So `foo.onion.`,
+ * `foo.onion..` and bare `onion` match nothing and go to Tor (#1248), and so
+ * does a clearnet host with two or more trailing dots (harmless: it reaches
+ * Tor, not the system resolver). IP literals cannot be onion names; IPv4
+ * already ends in a digit, and `::/0` covers IPv6.
+ *
+ * @returns {string[]}
+ */
+function buildOnionBypassRules() {
+  const rules = [];
+  for (const trailing of ['', '.']) {
+    for (let matched = 0; matched < ONION_SUFFIX.length; matched += 1) {
+      const tail = ONION_SUFFIX.slice(ONION_SUFFIX.length - matched);
+      const expected = ONION_SUFFIX[ONION_SUFFIX.length - 1 - matched];
+      // A dot can only differ from the suffix once at least one letter of it
+      // matched; a dot as the very last character is the trailing-dot case.
+      const candidates = matched === 0 ? HOST_CHARS : [...HOST_CHARS, '.'];
+      for (const char of candidates) {
+        if (char !== expected) rules.push(`*${char}${tail}${trailing}`);
+      }
+    }
+    for (const shortHost of ['n', 'on', 'ion', 'nion']) rules.push(`${shortHost}${trailing}`);
+  }
+  rules.push('::/0');
+  return rules;
+}
+
+/**
+ * The proxy config for a normal (or private) window's session while Tor runs:
+ * `.onion` via Arti's SOCKS5 port, everything else DIRECT. SOCKS5 only (no
+ * SOCKS4 fallback, no DIRECT fallback): SOCKS4 can't do remote DNS, and a
+ * fallback would make Chromium resolve the `.onion` name locally — a DNS leak
+ * and a guaranteed failure. Fail closed if the proxy is unreachable.
  *
  * @param {string} socksHostPort - e.g. '127.0.0.1:9150'
- * @returns {string} PAC script source
  */
-function buildOnionPacScript(socksHostPort) {
-  // dnsDomainIs matches both `foo.onion` and `sub.foo.onion`. A fully
-  // qualified spelling (`foo.onion.`) is the same host, so its trailing dots
-  // go first, every one of them (`foo.onion..` too): dnsDomainIs misses it
-  // otherwise, and the name would go DIRECT to the system resolver (#1248).
-  // SOCKS5 only (no SOCKS4 fallback): SOCKS4 can't do remote DNS, so a
-  // fallback would make Chromium resolve the .onion name locally — a DNS leak
-  // and a guaranteed failure. Fail closed if the proxy is unreachable.
-  return [
-    'function FindProxyForURL(url, host) {',
-    '  var name = String(host).toLowerCase();',
-    '  while (name.charAt(name.length - 1) === ".") name = name.substring(0, name.length - 1);',
-    `  if (dnsDomainIs(name, ".onion") || name === "onion") {`,
-    `    return "SOCKS5 ${socksHostPort}";`,
-    '  }',
-    '  return "DIRECT";',
-    '}',
-  ].join('\n');
+function buildOnionProxyConfig(socksHostPort) {
+  return {
+    mode: 'fixed_servers',
+    proxyRules: `socks5://${socksHostPort}`,
+    proxyBypassRules: buildOnionBypassRules().join(','),
+  };
 }
 
 async function logOnionProxyResolution(targetSession, socksHostPort) {
@@ -70,13 +120,7 @@ async function applyOnionProxy(targetSession, socksHostPort) {
     log.warn('[tor-proxy] session.setProxy unavailable — skipping proxy apply');
     return;
   }
-  const pacScript = buildOnionPacScript(socksHostPort);
-  // Inline the PAC via a data: URL so we don't depend on a file on disk.
-  const pacUrl = `data:application/x-ns-proxy-autoconfig;base64,${Buffer.from(
-    pacScript,
-    'utf-8'
-  ).toString('base64')}`;
-  await targetSession.setProxy({ mode: 'pac_script', pacScript: pacUrl });
+  await targetSession.setProxy(buildOnionProxyConfig(socksHostPort));
   await targetSession.forceReloadProxyConfig?.();
   await targetSession.closeAllConnections?.();
   await logOnionProxyResolution(targetSession, socksHostPort);
@@ -136,7 +180,8 @@ async function applyTorWindowProxy(targetSession, socksHostPort) {
 }
 
 module.exports = {
-  buildOnionPacScript,
+  buildOnionBypassRules,
+  buildOnionProxyConfig,
   applyOnionProxy,
   clearOnionProxy,
   buildTorWindowProxyConfig,
