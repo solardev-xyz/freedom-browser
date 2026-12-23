@@ -118,7 +118,9 @@ class SwarmPostageReadiness {
     // `amount` is the batch's per-chunk balance in PLUR. Without it the card
     // shows the time left without a cost.
     const amount = String(local.amount ?? '');
-    const estimatedCostPlur = /^\d{1,40}$/.test(amount) ? (BigInt(amount) * BigInt(chunks)).toString() : null;
+    // A zero balance is Ant's placeholder (its chain read failed), no price
+    // to estimate from (Codex round 32): no "≈ 0 xBZZ".
+    const estimatedCostPlur = /^\d{1,40}$/.test(amount) && BigInt(amount) > 0n ? (BigInt(amount) * BigInt(chunks)).toString() : null;
     const { remainingBytes } = local;
     return {
       status: 'ready',
@@ -138,7 +140,12 @@ class SwarmPostageReadiness {
       this.postage.stamp(batchId), this.postage.globalBatch(batchId), this.postage.chainState(),
     ]);
     if (!Number.isSafeInteger(chain.block) || chain.block < 1) throw new Error('Chain height is unavailable');
-    if (!Number.isFinite(chainBatch.batchTTL) || chainBatch.batchTTL <= 0) {
+    // Ant answers -1 when its price read failed, whatever the batch's
+    // remaining balance (Codex round 32): with a balance left, that is no
+    // confirmed countdown, never an expiry. A TTL of 0, or -1 with nothing
+    // left, is expired.
+    const unconfirmed = chainBatch.batchTTL < 0 && /^[1-9]\d*$/.test(String(chainBatch.value ?? ''));
+    if (!Number.isFinite(chainBatch.batchTTL) || (chainBatch.batchTTL <= 0 && !unconfirmed)) {
       throw Object.assign(new Error('The postage batch has expired. Inspect postage before publishing.'), { code: 'POSTAGE_UNAVAILABLE', permanent: true });
     }
     const remaining = local.remainingBytes;

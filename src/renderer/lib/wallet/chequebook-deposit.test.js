@@ -450,7 +450,8 @@ test("the screen's introduction doesn't say this node has a chequebook", () => {
   const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.html'), 'utf8');
   const start = html.indexOf('data-title="Chequebook Deposit"');
   const intro = /<p class="stamp-manager-intro">([\s\S]*?)<\/p>/.exec(html.slice(start))[1].replace(/\s+/g, ' ').trim();
-  expect(intro).toBe('A node with a chequebook can pay other nodes for bandwidth from an xBZZ deposit in it: for uploads, and for downloads faster than the free tier. The deposit stays yours until it is spent.');
+  // And what Freedom's lists cover (round 32).
+  expect(intro).toBe("A node with a chequebook can pay other nodes for bandwidth from an xBZZ deposit in it: for uploads, and for downloads faster than the free tier. The deposit stays yours until it is spent. Freedom lists the top-ups and swaps it starts; your node's automatic refills and a storage purchase's own deposit aren't among them.");
 });
 
 test('the payments the chain settled are listed, each with whether it landed (round 24)', async () => {

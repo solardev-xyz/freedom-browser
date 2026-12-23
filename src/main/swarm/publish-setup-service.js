@@ -757,6 +757,12 @@ function normalizeQuote(data, kind, { depositPlur: chosenDepositPlur = null } = 
   if (toSendWei === null || toSendWei < 0n || toSendWei > BigInt(xdaiRequiredWei)) return null;
   // A wallet figure given must be one (a number in any other form is no figure).
   if (data.walletXdaiWei !== undefined && amount(data.walletXdaiWei) === null) return null;
+  // The wallet's xBZZ, which the swap and any xDAI to send are priced
+  // against: Ant v0.5.81 prices one it couldn't read as zero (funding.rs),
+  // so its swap and its ask for xDAI would cover xBZZ the wallet may hold.
+  // Unread, missing or malformed, the price is unreadable: no figure, no
+  // approval, no pay step (Codex round 32).
+  if (amount(data.walletBzzPlur) === null) return null;
   const walletWei = amount(data.walletXdaiWei);
   if (walletWei !== null) {
     // Exactly what the wallet lacks, never a smaller figure: a short ask
@@ -867,6 +873,13 @@ function describeSearchHold(rediscovery) {
   }
   if (rediscovery.state === 'unreported') return { rediscovery: 'running', progress: null, message: 'Looking for your existing storage…' };
   return { rediscovery: 'running', progress, message: `Looking for your existing storage…${done} Storage this wallet already owns is listed here once found.` };
+}
+
+// Which listed batches have no room (Codex round 32): every one, or how
+// many are full beside others that can't be used now.
+function describeFull(stamps) {
+  if (stamps.full >= stamps.total) return stamps.total === 1 ? 'The one batch your node lists is full.' : `All ${stamps.total} batches your node lists are full.`;
+  return `${stamps.full} of the ${stamps.total} batches your node lists ${stamps.full === 1 ? 'is' : 'are'} full, and none of the others can be used now.`;
 }
 
 function classifyReadiness({
@@ -1059,7 +1072,7 @@ function classifyReadiness({
         : scanStalled
         ? STALLED_SEARCH_MESSAGE
         : probe.stamps.full > 0
-          ? `Your storage is full. ${SITE_STORAGE_CAVEAT} Storage shows your batches and ways to get more.`
+          ? `${describeFull(probe.stamps)} ${SITE_STORAGE_CAVEAT} Storage shows your batches and ways to get more.`
           : probe.stamps.total > 0
             ? `None of your storage can be used to publish now. ${SITE_STORAGE_CAVEAT} Storage shows each batch's state.`
             : NONE_LISTED_MESSAGE,
@@ -3377,7 +3390,23 @@ function createPublishSetupService({
       batch: kind === 'extend' ? params.batchId : null,
       // Open payments it goes ahead beside (the user said they checked).
       open: openAsk(op),
+      // A buy whose price adds to the chequebook deposit while a top-up of
+      // that wallet is still open (one the user wasn't asked about): listed,
+      // as the deposit may land on top of it (Codex round 32).
+      besideOpen: besideOpenTopUps(op, record, quote),
     };
+  }
+
+  function besideOpenTopUps(op, record, quote) {
+    if (op.kind !== 'buy' || !(record.depositPlur > 0n) || !isAddress(quote?.walletAddress)) return null;
+    const acknowledged = new Set(op.acknowledged ?? []);
+    const chequebook = account?.chequebook?.address ?? null;
+    const list = deposits
+      .open({ wallet: quote.walletAddress.toLowerCase(), chequebook })
+      .filter((entry) => !acknowledged.has(deposits.idOf(entry)))
+      .map((entry) => approvalEntry('deposit', entry))
+      .sort((a, b) => a.at - b.at);
+    return list.length ? list : null;
   }
 
   // For the panel: exactly the open payments the user said they checked
@@ -3622,7 +3651,11 @@ function createPublishSetupService({
     // the node lists has room: the card says a site's storage can still
     // appear (Codex round 31), as every screen that suggests it does.
     const addsRoom = current.kind === 'buy' || (current.kind === 'extend' && current.params.depth !== null);
-    const roomListed = probe?.stamps?.known === true && (probe.stamps.usable > 0 || probe.stamps.propagating > 0);
+    // What was read, and nothing more (Codex round 32): an extension's own
+    // list just read, else the readiness probe; no read, or a failed one, is
+    // unknown, said as such with the caveat kept.
+    const probeRoom = probe?.stamps?.known === true ? probe.stamps.usable > 0 || probe.stamps.propagating > 0 : null;
+    const roomNow = current.kind === 'extend' && typeof current.listRoom === 'boolean' ? current.listRoom : probeRoom;
     let answer = null;
     try {
       answer = await askSpend({
@@ -3631,7 +3664,8 @@ function createPublishSetupService({
         // The view and the record from the same price.
         ...spendRequest(current, record, askedQuote),
         unresolved: warned !== null,
-        noRoomListed: addsRoom && !roomListed,
+        noRoomListed: addsRoom && roomNow === false,
+        roomUnconfirmed: addsRoom && roomNow === null,
       });
     } catch (err) {
       log.warn(
@@ -4215,6 +4249,9 @@ function createPublishSetupService({
     current.batchDepth = batch.depth;
     current.batchRun = run;
     current.batchNode = askedOf;
+    // Whether this list, just read, has a batch with room: the approval says
+    // only what was read (Codex round 32).
+    current.listRoom = res.data.stamps.some((s) => hasRoom(s) || (isPropagatingStamp(s) && !isFullStamp(s)));
     return true;
   }
 

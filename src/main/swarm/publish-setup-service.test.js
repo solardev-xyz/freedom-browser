@@ -756,7 +756,7 @@ describe('publish setup while Ant reports its wallet scan (/health.walletScan, #
     await service.refresh();
     const before = service.getState().readiness;
     expect(before).toMatchObject({ key: 'needs-storage', action: 'storage', search: 'done', siteStorageCaveat: 'Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.' });
-    expect(before.message).toBe(`Your storage is full. ${before.siteStorageCaveat} Storage shows your batches and ways to get more.`);
+    expect(before.message).toBe(`The one batch your node lists is full. ${before.siteStorageCaveat} Storage shows your batches and ways to get more.`);
     api.getStorageQuote.mockResolvedValue(ok(funded()));
     askSpend.mockResolvedValueOnce({ approved: false, code: 'USER_REJECTED' });
     service.arm({ kind: 'buy', planId: 'starter' }, { sender: { id: 1 } });
@@ -771,6 +771,55 @@ describe('publish setup while Ant reports its wallet scan (/health.walletScan, #
     await settle();
     expect(askSpend.mock.calls.at(-1)[0]).toMatchObject({ action: 'buy', noRoomListed: false });
     expect(api.buyStorage).not.toHaveBeenCalled();
+  });
+
+  // Round 32, blocker 2: the approval says "no room" only on a read that
+  // found none. No probe, or a failed one, is unconfirmed (the caveat said
+  // conditionally); a resize whose own list read just found room says
+  // neither; a genuinely full list says no room.
+  test('round 32: the approval says no room only on a read that found none', async () => {
+    const asked = (askSpend) => askSpend.mock.calls.at(-1)[0];
+    const reject = (askSpend) => askSpend.mockResolvedValueOnce({ approved: false, code: 'USER_REJECTED' });
+    const A = { batchID: BATCH_A, usable: true, immutableFlag: true, depth: 20, bucketDepth: 16, exists: true, batchTTL: 5_000_000 };
+    // No probe yet.
+    const none = setup();
+    none.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    reject(none.askSpend);
+    none.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { id: 1 } });
+    await settle();
+    expect(asked(none.askSpend)).toMatchObject({ noRoomListed: false, roomUnconfirmed: true });
+    // A probe whose list read failed.
+    const failed = setup();
+    failed.api.getStamps.mockResolvedValue({ ok: false, status: 503, data: null, message: 'unavailable' });
+    await failed.service.refresh();
+    failed.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    reject(failed.askSpend);
+    failed.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { id: 1 } });
+    await settle();
+    expect(asked(failed.askSpend)).toMatchObject({ noRoomListed: false, roomUnconfirmed: true });
+    // A resize whose own read just found a roomy batch, no probe before.
+    const resize = setup();
+    resize.api.getStamps.mockResolvedValue(ok({ stamps: [{ ...A, utilization: 1 }] }));
+    resize.api.getStorageQuote.mockResolvedValue(ok(resizeQuote()));
+    reject(resize.askSpend);
+    resize.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: { id: 1 } });
+    await settle();
+    expect(asked(resize.askSpend)).toMatchObject({ action: 'extend', noRoomListed: false, roomUnconfirmed: false });
+    // A genuinely full list, read by the probe: no room.
+    const full = setup();
+    full.api.getStamps.mockResolvedValue(ok({ stamps: [{ ...A, utilization: 16 }] }));
+    await full.service.refresh();
+    full.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    reject(full.askSpend);
+    full.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { id: 1 } });
+    await settle();
+    expect(asked(full.askSpend)).toMatchObject({ noRoomListed: true, roomUnconfirmed: false });
+    // And a resize of that full batch, its own read full too.
+    full.api.getStorageQuote.mockResolvedValue(ok(resizeQuote()));
+    reject(full.askSpend);
+    full.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: { id: 1 } });
+    await settle();
+    expect(asked(full.askSpend)).toMatchObject({ action: 'extend', noRoomListed: true, roomUnconfirmed: false });
   });
 
   test('a retrying scan stays held, with no restart offered', async () => {
@@ -1180,7 +1229,7 @@ describe('publish readiness', () => {
     await expect(service.getPublishReadiness()).resolves.toEqual({
       ok: false,
       reason: 'no-usable-stamps',
-      message: 'Your storage is full. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Storage shows your batches and ways to get more.',
+      message: 'The one batch your node lists is full. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Storage shows your batches and ways to get more.',
     });
     expect(service.getState().stamps).toMatchObject({ usable: 0, total: 1 });
 
@@ -1201,7 +1250,7 @@ describe('publish readiness', () => {
     // The full mutable batch alone: no "Ready to publish".
     const { service: mutable, api: mutableApi } = setup();
     mutableApi.getStamps.mockResolvedValue(ok({ stamps: [{ ...full, batchID: BATCH_B, immutableFlag: false }] }));
-    await expect(mutable.getPublishReadiness()).resolves.toMatchObject({ ok: false, message: 'Your storage is full. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Storage shows your batches and ways to get more.' });
+    await expect(mutable.getPublishReadiness()).resolves.toMatchObject({ ok: false, message: 'The one batch your node lists is full. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Storage shows your batches and ways to get more.' });
   });
 
   test('during chain init it reports node-not-ready, not missing stamps', async () => {
@@ -1277,6 +1326,41 @@ describe('publish readiness', () => {
 });
 
 describe('the armed purchase', () => {
+  // Round 32, blocker 1: Ant v0.5.81 prices an xBZZ balance it couldn't
+  // read as zero, for a buy, an extension and both kinds of top-up: its
+  // swap and its ask for xDAI then cover xBZZ the wallet may hold. Such a
+  // price is unreadable: no figure, no approval, no pay step; one asked for
+  // earlier goes. A genuine "0" balance is the payable control.
+  test.each([
+    ['a buy', (service) => service.arm({ kind: 'buy', planId: 'starter' }), (api, body) => api.getStorageQuote.mockResolvedValue(ok(body)), (over) => quoteBody(over)],
+    ['a top-up', (service) => service.arm({ kind: 'deposit' }), (api, body) => api.getSettlementDeposit.mockResolvedValue(ok(body)), (over) => depositBody(over)],
+  ])('round 32: %s priced on an unread xBZZ balance asks for nothing; one payable before is withdrawn', async (_label, arm, price, body) => {
+    const { service, api, askSpend } = setup();
+    // The first price: unread xBZZ, a positive swap and xDAI to send.
+    price(api, body({ walletBzzPlur: null }));
+    expect(arm(service)).toMatchObject({ ok: true });
+    await settle();
+    expect(askSpend).not.toHaveBeenCalled();
+    expect(service.getState().operation).toMatchObject({ phase: 'quoting', notice: 'The Swarm node returned a price Freedom could not read.', payable: false });
+    expect(service.getState().operation.quote ?? null).toBeNull();
+    // The control: a genuine "0" balance is payable, asked about and shown.
+    price(api, body({ walletBzzPlur: '0' }));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    await settle();
+    expect(askSpend).toHaveBeenCalledTimes(1);
+    expect(service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    // A reprice on an unread balance withdraws the figure and the pay step.
+    price(api, body({ walletBzzPlur: null }));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    await settle();
+    expect(service.getState().operation).toMatchObject({ phase: 'quoting', notice: 'The Swarm node returned a price Freedom could not read.', payable: false });
+    expect(service.getState().operation.quote ?? null).toBeNull();
+    // Missing or malformed is unread too.
+    expect(normalizeQuote(quoteBody({ walletBzzPlur: undefined }), 'buy')).toBeNull();
+    expect(normalizeQuote(quoteBody({ walletBzzPlur: 5 }), 'buy')).toBeNull();
+    expect(normalizeQuote(quoteBody({ walletBzzPlur: '0' }), 'buy')).not.toBeNull();
+  });
+
   test('waits for the payment, then buys exactly once with the quoted amount', async () => {
     const { service, api, askSpend } = setup();
     expect(service.arm({ kind: 'buy', planId: 'starter' })).toMatchObject({ ok: true });
@@ -1847,6 +1931,14 @@ describe('confirming a bought batch', () => {
     await stale;
     await settle();
     expect(service.getState().readiness).toMatchObject({ key: 'ready' });
+  });
+
+  // Round 32: "full" says which listed batches have no room.
+  test('round 32: the full message says which listed batches are full', () => {
+    const running = { status: 'running', error: null, registryMode: 'bundled' };
+    const probeOf = (stamps) => ({ at: 0, unreachable: false, chainReady: true, nodeMode: 'light', peersReady: true, stamps: { known: true, usable: 0, pending: 0, propagating: 0, ...stamps } });
+    expect(classifyReadiness({ node: running, probe: probeOf({ full: 2, total: 2 }) }).message).toMatch(/^All 2 batches your node lists are full\. Storage a site bought/);
+    expect(classifyReadiness({ node: running, probe: probeOf({ full: 1, total: 3 }) }).message).toMatch(/^1 of the 3 batches your node lists is full, and none of the others can be used now\. Storage a site bought/);
   });
 
   // Round 30 hardening: a propagating batch counts only with room, as the
@@ -3281,8 +3373,12 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       open: null,
       // No earlier buy of this wallet may have paid (round 30).
       unresolved: false,
-      // No batch listed with room (no probe read yet): the caveat (round 31).
-      noRoomListed: true,
+      // No probe read yet: whether a batch has room is unconfirmed, said so
+      // with the caveat, never "no room" (rounds 31, 32).
+      noRoomListed: false,
+      roomUnconfirmed: true,
+      // No top-up open beside its deposit (round 32).
+      besideOpen: null,
     });
     await jest.advanceTimersByTimeAsync(REQUOTE_MS * 5);
     expect(api.getStorageQuote).toHaveBeenCalledTimes(1);
@@ -3773,6 +3869,27 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
     return ctx.service.getState().operation.id;
   }
+
+  // Round 32: a buy whose price adds to the chequebook deposit while an
+  // earlier top-up of that wallet is still open: the approval lists it, as
+  // the deposit may land on top of it. One with no deposit lists nothing.
+  test('round 32: a buy adding to the deposit beside an open top-up lists it in the approval', async () => {
+    const policy = eventPolicy();
+    const ctx = setup({ spendPolicy: policy });
+    const topUp = await lostTopUp(ctx, policy, HASH_A);
+    ctx.service.dismiss(topUp);
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    ctx.askSpend.mockResolvedValueOnce({ approved: false, code: 'USER_REJECTED' });
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.askSpend.mock.calls.at(-1)[0]).toMatchObject({ action: 'buy', deposit: '10000000000000', besideOpen: [expect.objectContaining({ kind: 'deposit', amount: '1000000000000000', hash: HASH_A })] });
+    // No deposit in the price: nothing listed.
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded({ settlementDepositPlur: '0', bzzToAcquirePlur: '68491306598400' })));
+    ctx.askSpend.mockResolvedValueOnce({ approved: false, code: 'USER_REJECTED' });
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.askSpend.mock.calls.at(-1)[0]).toMatchObject({ action: 'buy', deposit: null, besideOpen: null });
+  });
 
   // Round 27, finding 1: a result carries its own evidence, whatever account
   // the screens read now; a note it keeps says so, never a silent Dismiss.

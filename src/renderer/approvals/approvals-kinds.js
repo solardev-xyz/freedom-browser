@@ -1537,7 +1537,11 @@
       // Storage that adds room while no batch the node lists has room
       // (Codex round 31).
       noRoomListed: boolean(),
-    }, { optional: ['open', 'unresolved', 'noRoomListed'] }),
+      // No read established whether one has room (Codex round 32).
+      roomUnconfirmed: boolean(),
+      // Top-ups still open beside a buy that adds to the deposit (round 32).
+      besideOpen: OPEN_PAYMENTS,
+    }, { optional: ['open', 'unresolved', 'noRoomListed', 'roomUnconfirmed', 'besideOpen'] }),
     heading: (view) => STORAGE_HEADINGS[view.action],
     approve: (view) => STORAGE_APPROVE[view.action],
     render(view, ui, body) {
@@ -1545,6 +1549,8 @@
       // still appear: said before what this adds (Codex round 31).
       if (view.noRoomListed === true) {
         body.append(ui.note('No storage your node lists has room for new uploads now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.'));
+      } else if (view.roomUnconfirmed === true) {
+        body.append(ui.note("Freedom couldn't confirm just now whether storage your node lists has room. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes."));
       }
       if (view.action === 'extend') {
         if (view.batch !== null) body.append(ui.own('Storage batch', view.batch));
@@ -1563,6 +1569,13 @@
         body.append(ui.own(view.action === 'deposit' ? 'Deposit' : 'Chequebook deposit', xbzz(view.deposit)));
       }
       appendOpenPayments(view.open, ui, body, 'You said you checked these: if they still land, this is paid on top of them.');
+      if (view.action === 'buy') {
+        appendOpenPayments(view.besideOpen, ui, body, "This purchase adds to your node's chequebook deposit: if these still land, it is paid on top of them.");
+      }
+      if (view.action === 'deposit') {
+        // What Freedom's lists cover (Codex round 32).
+        body.append(ui.note("Freedom lists the top-ups and swaps it starts. Your node's automatic refills and a storage purchase's own deposit aren't among them."));
+      }
       body.append(
         ui.own('Swapped for xBZZ', `Up to ${xdai(view.cost)}`),
         ui.own('Set aside for network fees', xdai(view.reserve)),

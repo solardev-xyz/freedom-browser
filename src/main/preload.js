@@ -1014,9 +1014,10 @@ contextBridge.exposeInMainWorld('swarmNode', {
   // The node's pinned uploads and the batches that pay for them, and moving
   // them onto another batch (restamp-service.js, #1406).
   getPinnedUploads: () => ipcRenderer.invoke('swarm:get-pinned-uploads'),
-  // `seenMove`: the last move the screen knew of when it read its uploads.
-  moveUploads: (references, batchId, seenMove) =>
-    ipcRenderer.invoke('swarm:move-uploads', { references, batchId, seenMove }),
+  // `seenMove`: the last move the screen knew of when it read its uploads;
+  // `fromBatchId`: the batch they leave, when an expiring card offers it.
+  moveUploads: (references, batchId, seenMove, fromBatchId = null) =>
+    ipcRenderer.invoke('swarm:move-uploads', { references, batchId, seenMove, fromBatchId }),
   getMoveStatus: () => ipcRenderer.invoke('swarm:get-move-status'),
   publishData: (data) => ipcRenderer.invoke('swarm:publish-data', data),
   getUploadStatus: (tagUid) => ipcRenderer.invoke('swarm:get-upload-status', tagUid),

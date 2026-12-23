@@ -878,6 +878,8 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
       open: null,
       unresolved: false,
       noRoomListed: false,
+      roomUnconfirmed: false,
+      besideOpen: null,
     });
     expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
     expect(prompt.choices({})).toEqual({});
@@ -926,6 +928,17 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     await env.approvals.confirmStorage(request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', noRoomListed: true }));
     expect(env.prompts.at(-1).view.noRoomListed).toBe(false);
     await expect(env.approvals.confirmStorage(request({ noRoomListed: 1 }))).rejects.toThrow("a storage purchase's noRoomListed is malformed");
+    // Room not established (round 32): carried the same way.
+    await env.approvals.confirmStorage(request({ roomUnconfirmed: true }));
+    expect(env.prompts.at(-1).view).toMatchObject({ noRoomListed: false, roomUnconfirmed: true });
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
+    await expect(env.approvals.confirmStorage(request({ roomUnconfirmed: 'no' }))).rejects.toThrow("a storage purchase's roomUnconfirmed is malformed");
+    // Top-ups open beside a buy's deposit (round 32): a buy carries them.
+    const beside = [{ kind: 'deposit', amount: '1000000000000000', at: 1797000000000, hash: null, sent: true }];
+    await env.approvals.confirmStorage(request({ besideOpen: beside }));
+    expect(env.prompts.at(-1).view.besideOpen).toEqual(beside);
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
+    await expect(env.approvals.confirmStorage(request({ besideOpen: [{ kind: 'nope' }] }))).rejects.toThrow("a storage purchase's besideOpen is malformed");
   });
 
   test('rejected, withdrawn or its window closed: REJECTED; the budget full: LIMITED; no window: nothing asked', async () => {

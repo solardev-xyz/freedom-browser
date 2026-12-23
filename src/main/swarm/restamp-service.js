@@ -543,7 +543,7 @@ async function runMove(current) {
  */
 const STALE_LIST = 'This list is out of date. Cancel to see which uploads still need moving.';
 
-async function startMove({ references, batchId, seenMove } = {}) {
+async function startMove({ references, batchId, seenMove, fromBatchId = null } = {}) {
   if (job && !job.finishedAt) return { ok: false, error: 'Another move is still running.' };
   const target = typeof batchId === 'string' ? batchIdKey(batchId) : '';
   if (!BATCH_ID.test(target)) return { ok: false, error: 'Pick a batch to move them to.' };
@@ -588,6 +588,18 @@ async function startMove({ references, batchId, seenMove } = {}) {
   // round 31): the picker offers only batches that outlive their source.
   if (hasUnconfirmedTtl(batch)) {
     return { ok: false, error: "Your node can't confirm that batch's time remaining just now. Pick another one.", batchesChanged: true };
+  }
+  // Leaving an expiring batch: on this fresh read, the target must outlast
+  // it, both lifetimes known (Codex round 32); the source extended since the
+  // offer was drawn, it may not any more. A source no longer listed, or with
+  // no confirmed countdown, has nothing to outlast.
+  const from = typeof fromBatchId === 'string' ? batchIdKey(fromBatchId) : '';
+  if (BATCH_ID.test(from)) {
+    const source = stamps.data.stamps.find((entry) => batchIdKey(entry?.batchID) === from);
+    const known = (entry) => entry && !hasUnconfirmedTtl(entry) && Number.isFinite(entry.batchTTL);
+    if (known(source) && known(batch) && !(batch.batchTTL > source.batchTTL)) {
+      return { ok: false, error: 'That batch no longer lasts longer than the one these uploads are on. Pick another one.', batchesChanged: true };
+    }
   }
   const list = readPinList(pins);
   if (!list) return { ok: false, error: PIN_LIST_UNREADABLE };

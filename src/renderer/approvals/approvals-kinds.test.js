@@ -1132,6 +1132,22 @@ describe('the wallet\'s own kinds', () => {
     expect(checkMessage(message('wallet.swarm_storage', noRoom)).valid).toBe(true);
     const noRoomText = render('wallet.swarm_storage', noRoom).body.textContent;
     expect(noRoomText.startsWith('No storage your node lists has room for new uploads now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.')).toBe(true);
+    // Room not established (round 32): said conditionally, the caveat kept.
+    const unconfirmed = { ...WALLET['wallet.swarm_storage'], roomUnconfirmed: true };
+    expect(checkMessage(message('wallet.swarm_storage', unconfirmed)).valid).toBe(true);
+    const unconfirmedText = render('wallet.swarm_storage', unconfirmed).body.textContent;
+    expect(unconfirmedText.startsWith("Freedom couldn't confirm just now whether storage your node lists has room. Storage a site bought for this wallet can still appear after a restore")).toBe(true);
+    expect(unconfirmedText).not.toContain('No storage your node lists has room');
+    // A buy beside an open top-up (round 32): listed, with why.
+    const besideOpen = { ...WALLET['wallet.swarm_storage'], besideOpen: [{ kind: 'deposit', amount: '1000000000000000', at: new Date(2026, 11, 20, 14, 5).getTime(), hash: null, sent: true }] };
+    expect(checkMessage(message('wallet.swarm_storage', besideOpen)).valid).toBe(true);
+    const besideText = render('wallet.swarm_storage', besideOpen).body.textContent;
+    expect(besideText).toContain('A top-up of 0.1 xBZZ started at 14:05 and sent');
+    expect(besideText).toContain("This purchase adds to your node's chequebook deposit: if these still land, it is paid on top of them.");
+    // A top-up's card says what Freedom's lists cover (round 32).
+    const topUpText = render('wallet.swarm_storage', { ...WALLET['wallet.swarm_storage'], action: 'deposit', size: null, days: null, price: null, immutable: null, deposit: '5000000000000000' }).body.textContent;
+    expect(topUpText).toContain("Freedom lists the top-ups and swaps it starts. Your node's automatic refills and a storage purchase's own deposit aren't among them.");
+    expect(besideText).not.toContain('automatic refills');
 
     const BATCH = 'cd'.repeat(32);
     const extend = { ...WALLET['wallet.swarm_storage'], action: 'extend', batch: BATCH, size: 2_600_000_000, days: 1, immutable: null, deposit: null, toSend: null };

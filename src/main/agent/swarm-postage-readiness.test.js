@@ -32,6 +32,22 @@ test('uses a genuine creation block and refuses expired or insufficient postage'
   await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ code: 'POSTAGE_CAPACITY_INSUFFICIENT' });
 });
 
+// Round 32: the chain batch read after a failed price read: TTL -1 with a
+// balance left is no confirmed countdown, never an expiry; -1 with nothing
+// left, and 0, stay expired.
+test('a chain batch with TTL -1 and a balance left is not expired; with none, or at 0, it is', async () => {
+  const { readiness, global } = fixture();
+  global.start = 80;
+  global.batchTTL = -1;
+  global.value = '24000000000';
+  expect(await readiness.inspect(ID, 10)).toMatchObject({ ready: true });
+  global.value = '0';
+  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
+  global.batchTTL = 0;
+  global.value = '24000000000';
+  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
+});
+
 test('retains a just-purchased batch rather than choosing a different batch', async () => {
   const selectBestBatch = jest.fn();
   const readiness = new SwarmPostageReadiness({ postage: { selectBestBatch }, operationStore: { listRecent: () => [{ service: 'ant', request: { method: 'POST', path: '/stamps/100/20?label=site' }, response: { status: 201, body: JSON.stringify({ batchID: ID }) }, updatedAt: Date.now() }] } });
@@ -76,6 +92,10 @@ describe('approval card preview (#741 G)', () => {
       const { SwarmPostageReadiness: Fresh } = require('./swarm-postage-readiness');
       const preview = await new Fresh().preview('owner', 1);
       expect(preview).toMatchObject({ status: 'ready', ttlSeconds: 0, expiry: 'unknown' });
+      // The placeholder's zero balance prices nothing: no "≈ 0 xBZZ" (round 32);
+      // the failed price read's balance still does.
+      if (batch === placeholder) expect(preview).not.toHaveProperty('estimatedCostPlur');
+      else expect(preview.estimatedCostPlur).toBe(String(24_000_000_000n * 2n));
       jest.resetModules();
     }
     jest.dontMock('./swarm-agent-core');

@@ -885,6 +885,12 @@ function createWalletApprovals({
     // Storage that adds room while no batch the node lists has room: a
     // site's storage can still appear (Codex round 31), said on the card.
     noRoomListed = false,
+    // No read established whether a batch has room (Codex round 32): the
+    // caveat said conditionally.
+    roomUnconfirmed = false,
+    // Top-ups of the node's chequebook still open beside a buy that adds to
+    // the deposit (Codex round 32), as `open`.
+    besideOpen = null,
   }) {
     if (!STORAGE_ACTIONS.has(action)) throw new Error(`wallet-approvals: not a storage action: ${action}`);
     if (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet)) {
@@ -907,6 +913,8 @@ function createWalletApprovals({
       open: openOf(open),
       unresolved: typeof unresolved === 'boolean' ? (action === 'buy' && unresolved) : undefined,
       noRoomListed: typeof noRoomListed === 'boolean' ? (action !== 'deposit' && noRoomListed) : undefined,
+      roomUnconfirmed: typeof roomUnconfirmed === 'boolean' ? (action !== 'deposit' && roomUnconfirmed) : undefined,
+      besideOpen: action === 'buy' ? openOf(besideOpen) : null,
     };
     const bad = Object.keys(fields).find((name) => fields[name] === undefined);
     if (bad) throw new Error(`wallet-approvals: a storage purchase's ${bad} is malformed`);
