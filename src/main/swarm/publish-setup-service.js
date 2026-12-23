@@ -1954,10 +1954,13 @@ function createPublishSetupService({
           observe(`xbzz:${wallet}`, seq, mark, { check: false });
           observe(book === deposits ? `book:${wallet}` : `xdai:${wallet}`, seq, mark, { check: false });
         }
-        checkAsk();
       }
     } finally {
-      emit();
+      try {
+        if (landed) checkAsk();
+      } finally {
+        emit();
+      }
     }
   }
 
