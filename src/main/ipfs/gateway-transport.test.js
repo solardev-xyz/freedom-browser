@@ -13,7 +13,7 @@ const {
   isGatewayTransportRequest,
 } = require('./gateway-transport');
 
-// What the Tor PAC resolves an onion URL to once Arti is up. Dials in these
+// What the Tor proxy resolves an onion URL to once Arti is up. Dials in these
 // tests hand it in through the `resolveProxy` seam, because a `.onion` URL is
 // only dialled when the session proves it is proxied (see the onion block).
 const ONION_ROUTED = 'SOCKS5 127.0.0.1:9150';
@@ -74,7 +74,7 @@ describe('isLoopbackHostname / isLoopbackGatewayUrl', () => {
 
 describe('gatewayFetch transport selection', () => {
   // #355: a remote gateway must go through Chromium so the session's proxy
-  // policy (the `.onion` PAC tor-proxy.js installs) applies. Node's fetch has
+  // policy (the `.onion` proxy tor-proxy.js installs) applies. Node's fetch has
   // its own socket stack and never sees `session.setProxy`.
   test.each([
     'http://gateway.example:8080/ipfs/bafkqaaa',
@@ -123,7 +123,7 @@ describe('gatewayFetch transport selection', () => {
 });
 
 // R2-F1: moving this path onto Chromium only stops the onion-hostname leak
-// once the session actually carries the Tor PAC. At launch it does not —
+// once the session actually carries the Tor proxy. At launch it does not —
 // `startIpfs()` probes the configured gateway within ~1s while Arti is still
 // bootstrapping (seconds to ~120s) — and an unproxied `.onion` dial hands the
 // name straight to the system resolver (measured on Electron 44.3.0:
@@ -136,7 +136,7 @@ describe('an .onion gateway is only dialled when the session proxies it', () => 
     ['abc.onion', true],
     ['ABC.ONION', true],
     ['sub.abc.onion', true],
-    // The PAC matches a bare `onion` host too (`host === "onion"`), and a
+    // The Tor proxy takes a bare `onion` host too, and a
     // trailing root dot is the same name to Chromium and to the resolver.
     ['onion', true],
     ['abc.onion.', true],

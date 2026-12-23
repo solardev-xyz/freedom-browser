@@ -346,10 +346,10 @@ function isLoopbackSocks(endpoint) {
 }
 
 /**
- * Whether `session` sends `url` through Freedom's own Tor proxy (the PAC
+ * Whether `session` sends `url` through Freedom's own Tor proxy (the one
  * tor-proxy.js installs while Tor runs), rather than DIRECT, where an onion
  * name would go to the system's DNS. Asks the session itself, so a session
- * without the PAC answers false.
+ * without that proxy answers false.
  * @returns {Promise<boolean>}
  */
 async function routedOverTor(session, url) {
