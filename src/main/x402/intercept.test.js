@@ -2198,6 +2198,25 @@ describe('paymentResponseLoggingHandler', () => {
     }));
   });
 
+  // Deliberate (#1585, follow-up #1595): a refused payment keeps its cap
+  // spend, because the server holds a valid authorization until it expires
+  // and a refusal does not prove it was never settled. See the handler.
+  test('a refused automatic payment is listed as failed and keeps what it took from the cap', () => {
+    armInjection({ authorizedBy: 'cap', custodyVersion: userPageCustodyVersion(7) });
+    expect(mockTryConsume).toHaveBeenCalledTimes(1);
+    paymentResponseLoggingHandler({
+      webContentsId: 7,
+      url: 'https://api.example/article',
+      statusLine: 'HTTP/1.1 402 Payment Required',
+      responseHeaders: {},
+    });
+    expect(mockAppendReceipt).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed',
+      amount: '10000',
+    }));
+    expect(mockTryConsume).toHaveBeenCalledTimes(1);
+  });
+
   test('one-shot: a second response to the same URL does not write a duplicate', () => {
     armInjection();
     paymentResponseLoggingHandler({

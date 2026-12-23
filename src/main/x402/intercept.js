@@ -1255,6 +1255,13 @@ function paymentResponseLoggingHandler(details) {
     }
   }
 
+  // A refused payment keeps what it took from the auto-pay cap (the inject
+  // step already consumed it). The server still holds a valid signed
+  // authorization until `validBefore`, and a 402 or `success: false` does
+  // not prove it was never settled: a server can settle and still refuse.
+  // Giving the amount back safely needs, after `validBefore`, an on-chain
+  // read of the token's `authorizationState(from, nonce)`, persisted across
+  // restarts (#1595). Until then the cap errs on the user's side.
   let status;
   if (!success) status = PAYMENT_STATUSES.FAILED;
   else if (txHash) status = PAYMENT_STATUSES.SETTLED;
