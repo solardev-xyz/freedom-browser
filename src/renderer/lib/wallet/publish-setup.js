@@ -628,7 +628,9 @@ function renderPlans() {
   if ((!plans || stale) && !plansLoading) void loadPlans();
   if (!planList) return;
 
-  const byId = new Map((plans || []).map((p) => [p.id, p]));
+  // While a new read is on its way, the prices of the last are not drawn
+  // or offered (Codex round 26 on #1571).
+  const byId = new Map((plansLoading ? [] : plans || []).map((p) => [p.id, p]));
   const list = setupState?.plans || [];
   planList.innerHTML = '';
   list.forEach((plan) => {
@@ -693,7 +695,8 @@ function isPricedChoice(choice) {
     isCompleteChoice(choice) &&
     customQuote?.quote &&
     customQuote.depth === choice.depth &&
-    customQuote.days === choice.days
+    customQuote.days === choice.days &&
+    customQuote.read === nodeReadNow()
   );
 }
 
@@ -729,14 +732,21 @@ function requestCustomQuote(choice, delay) {
 // the same retry the plan list gets.
 function customQuoteDue(choice) {
   if (!customForm?.open || customLoading || !isCompleteChoice(choice)) return false;
-  if (!customQuote || customQuote.depth !== choice.depth || customQuote.days !== choice.days) {
+  if (!customQuote || customQuote.depth !== choice.depth || customQuote.days !== choice.days || customQuote.read !== nodeReadNow()) {
     return true;
   }
   return Boolean(customQuote.error) && Date.now() - customQuote.at >= PLANS_RETRY_MS;
 }
 
+// The node read a price is of: one read for another node run or URL is not
+// this node's price.
+function nodeReadNow() {
+  return setupState?.node?.read ?? null;
+}
+
 async function loadCustomQuote(choice) {
   const requestId = ++customRequestId;
+  const read = nodeReadNow();
   let priced;
   try {
     const result = await window.publishSetup?.quote({
@@ -752,7 +762,7 @@ async function loadCustomQuote(choice) {
     priced = { quote: null, error: err.message || 'Could not get a price from the Swarm node.' };
   }
   if (requestId !== customRequestId) return;
-  customQuote = { depth: choice.depth, days: choice.days, at: Date.now(), ...priced };
+  customQuote = { depth: choice.depth, days: choice.days, read, at: Date.now(), ...priced };
   customLoading = false;
   render();
 }

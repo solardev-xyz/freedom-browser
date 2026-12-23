@@ -1149,8 +1149,9 @@ function createPublishSetupService({
       const limitWei = toBigInt(op.lastSwapCapWei);
       const approvedWei = op.approval?.swapXdaiWei ?? null;
       const over = needsWei !== null && limitWei !== null && needsWei > limitWei;
-      const limit = limitWei !== null ? `${formatUnits(limitWei.toString(), 18, 8)} xDAI` : null;
-      const approvedNote = approvedWei !== null && limitWei !== null && approvedWei !== limitWei ? ` (your approval allows up to ${formatUnits(approvedWei.toString(), 18, 8)} xDAI)` : '';
+      // Exact, as compared: no figure rounded into another.
+      const limit = limitWei !== null ? `${formatUnits(limitWei.toString(), 18, 18)} xDAI` : null;
+      const approvedNote = approvedWei !== null && limitWei !== null && approvedWei !== limitWei ? ` (your approval allows up to ${formatUnits(approvedWei.toString(), 18, 18)} xDAI)` : '';
       const compared = over ? `, more than this attempt's limit of ${limit}${approvedNote}` : ', above the limit it says this attempt gave it';
       return `Your Swarm node reports that the xBZZ swap now needs ${cap[1]} xDAI${compared}.`;
     }
@@ -1718,14 +1719,15 @@ function createPublishSetupService({
   }
 
   // The payments a request goes ahead beside, as its approval lists them:
-  // exactly those the user said they checked that are still open, with
-  // their amounts in their own units, times and hashes.
+  // exactly those the user said they checked that still hold it back (a
+  // note past its day is Check Deposit's), with their amounts in their own
+  // units, times and hashes.
   function acknowledgedList(op) {
     const list = [];
     for (const id of op.acknowledged ?? []) {
       const book = deposits.byId(id) ? deposits : swaps;
       const record = book.byId(id);
-      if (!record || !book.isOpen(record)) continue;
+      if (!record || !book.holds(record)) continue;
       list.push(approvalEntry(book === deposits ? 'deposit' : 'swap', record));
     }
     list.sort((a, b) => a.at - b.at);

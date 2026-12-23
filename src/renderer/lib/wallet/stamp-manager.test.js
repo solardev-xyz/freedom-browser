@@ -719,6 +719,54 @@ describe('the storage screen while /stamps loads (#595)', () => {
     }
   });
 
+  // Codex round 26 on #1571: an open form's prices are of the node read
+  // they came from; another read prices it again, nothing offered meanwhile.
+  test("an open Keep Longer form drops another node read's prices, presets and typed days alike, and reads this node's", async () => {
+    jest.useFakeTimers();
+    try {
+      const { elements, emit } = await load({ state: withWallet(ready()), stamps: [BATCH] });
+      const shown = { ...withWallet(ready()), operation: { id: 'op-0', phase: 'done' } };
+      await emit(shown);
+      global.window.publishSetup.getExtendOptions = jest.fn().mockResolvedValue({ durations: [{ days: 30, quote: { price: { display: '1.0' } } }] });
+      global.window.publishSetup.quote = jest.fn().mockResolvedValue({ quote: { price: { display: '2.5' } }, error: null });
+      actionButtons(elements).find((btn) => btn.textContent === 'Keep Longer').listeners.click[0]();
+      await flush();
+      const list = elements['stamp-batch-list'];
+      const presets = () => list.querySelectorAll('.stamp-extend-presets')[0].children;
+      const input = list.querySelectorAll('.stamp-extend-days-input')[0];
+      const custom = list.querySelectorAll('.stamp-extend-custom-btn')[0];
+      input.value = '400';
+      input.listeners.input[0]();
+      jest.advanceTimersByTime(400);
+      await flush();
+      expect([presets()[0].textContent, custom.textContent, custom.disabled]).toEqual(['+1 month · 1.0 xDAI', '+400 days · 2.5 xDAI', false]);
+
+      let answerPresets;
+      global.window.publishSetup.getExtendOptions = jest.fn(() => new Promise((resolve) => (answerPresets = resolve)));
+      global.window.publishSetup.quote = jest.fn().mockResolvedValue({ quote: { price: { display: '3.1' } }, error: null });
+      await emit({ ...shown, node: { status: 'running', registryMode: 'bundled', read: '2:0' } });
+      expect(presets()).toHaveLength(0);
+      expect(list.querySelectorAll('.stamp-extend-cost')[0].textContent).toBe('Getting prices…');
+      expect([custom.textContent, custom.disabled]).toEqual(['+400 days · …', true]);
+      answerPresets({ durations: [{ days: 30, quote: { price: { display: '1.2' } } }] });
+      jest.advanceTimersByTime(400);
+      await flush();
+      expect([presets()[0].textContent, custom.textContent, custom.disabled]).toEqual(['+1 month · 1.2 xDAI', '+400 days · 3.1 xDAI', false]);
+      // Two reads in a row: the earlier one's late answer draws nothing.
+      const answers = [];
+      global.window.publishSetup.getExtendOptions = jest.fn(() => new Promise((resolve) => answers.push(resolve)));
+      await emit({ ...shown, node: { status: 'running', registryMode: 'bundled', read: '3:0' } });
+      await emit({ ...shown, node: { status: 'running', registryMode: 'bundled', read: '4:0' } });
+      answers[1]({ durations: [{ days: 30, quote: { price: { display: '1.4' } } }] });
+      await flush();
+      answers[0]({ durations: [{ days: 30, quote: { price: { display: '9.9' } } }] });
+      await flush();
+      expect(presets().map((btn) => btn.textContent)).toEqual(['+1 month · 1.4 xDAI']);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('Make Bigger offers every larger size, past the plans (#1257)', async () => {
     const sized = () => ({
       ...withWallet(ready()),
@@ -2201,6 +2249,14 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     elements['stamp-deposit-topup'].listeners.click[0]();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(openPublishSetup).toHaveBeenLastCalledWith({ error: 'Freedom is already extending storage. Wait for it to finish.', open: null });
+  });
+
+  // Codex round 26 on #1571: the static warning says what the node reports,
+  // predicting no stall, tier or payment.
+  test("the deposit warning's own words are the node's report and what the deposit is for", () => {
+    const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.html'), 'utf8');
+    const warning = /id="stamp-deposit-warning"[\s\S]*?<span\s*>([\s\S]*?)<\/span/.exec(html)[1].replace(/\s+/g, ' ').trim();
+    expect(warning).toBe('Your node reports its chequebook deposit below its target. It pays other nodes for bandwidth from that deposit.');
   });
 
   test('an empty deposit read now offers a top-up', async () => {

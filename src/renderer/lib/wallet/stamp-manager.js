@@ -186,8 +186,14 @@ export function initStampManager() {
 
   window.publishSetup?.onState((state) => {
     const buyingBefore = setupState?.canBuy;
+    const readBefore = setupState?.node?.read ?? null;
     const walletChanged = adoptState(state);
     if (!isOpen) return;
+    // Prices an open form drew were of another node read (its run or URL):
+    // read again, none offered meanwhile (Codex round 26 on #1571).
+    if ((state?.node?.read ?? null) !== readBefore) {
+      for (const form of batchListContainer?.querySelectorAll('.stamp-extend-form') || []) form.refreshPrices?.();
+    }
     walletConfirmed = true;
     // Another wallet's cards must not stay up while its own list loads.
     if (walletChanged) clearBatchList();
@@ -1512,17 +1518,25 @@ function showExtensionForm(card, batch, type) {
   form.appendChild(cancelBtn);
 
   card.appendChild(form);
+  form.refreshPrices = () => {
+    presetRow.innerHTML = '';
+    statusEl.textContent = 'Getting prices…';
+    for (const custom of form.querySelectorAll('.stamp-extend-custom')) custom.refreshPrices?.();
+    void loadExtensionOptions(form, presetRow, statusEl, batch, type);
+  };
   void loadExtensionOptions(form, presetRow, statusEl, batch, type);
 }
 
 async function loadExtensionOptions(form, presetRow, statusEl, batch, type) {
+  // Only the latest read draws: an earlier one may be another node's.
+  const read = (form.priceRead = (form.priceRead || 0) + 1);
   let options;
   try {
     options = await window.publishSetup?.getExtendOptions(batch.batchId, batch.depth);
   } catch (err) {
     options = { error: err.message };
   }
-  if (!isOpen || !form.isConnected) return;
+  if (!isOpen || !form.isConnected || form.priceRead !== read) return;
 
   const entries =
     type === 'duration'
@@ -1603,7 +1617,7 @@ function createCustomDaysRow(batch) {
     btn.disabled = !quotedDays || !actionsLive;
   };
 
-  input.addEventListener('input', () => {
+  const priceTyped = () => {
     clearTimeout(timer);
     requestId++;
     const text = input.value.trim();
@@ -1635,7 +1649,10 @@ function createCustomDaysRow(batch) {
         showError(result?.error || 'Could not get a price from the Swarm node.');
       }
     }, CUSTOM_DAYS_QUOTE_DELAY_MS);
-  });
+  };
+  input.addEventListener('input', priceTyped);
+  // Another node read: what was typed is priced again (Codex round 26).
+  wrap.refreshPrices = priceTyped;
   btn.addEventListener('click', () => {
     if (!pricedDays) return;
     startOperation({ kind: 'extend', batchId: batch.batchId, days: pricedDays });

@@ -853,6 +853,31 @@ describe('custom size and duration (#1257)', () => {
     expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'buy', depth: 20, days: 30 });
   });
 
+  // Round 26 on #1571: a custom price is of the node it was read from.
+  test("a custom price read from another node run is neither drawn nor offered; this node's is read", async () => {
+    const ctx = await openCustom();
+    const { el } = ctx;
+    expect(el('-label').textContent).toBe('Custom · 20/30 xDAI');
+    let answer;
+    window.publishSetup.quote.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    ctx.emitState({ ...plansState(), node: { status: 'running', registryMode: 'bundled', read: '2:0' } });
+    await flush();
+    expect(el('-label').textContent).toBe('Custom · …');
+    expect(el('-choice').disabled).toBe(true);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(window.publishSetup.quote).toHaveBeenCalledTimes(2);
+    answer({ quote: { price: { display: 'new' } }, error: null });
+    await flush();
+    expect(el('-label').textContent).toBe('Custom · new xDAI');
+    expect(el('-choice').disabled).toBe(false);
+    // Folded, so nothing is asked: the last read's price isn't drawn either.
+    el('').open = false;
+    ctx.emitState({ ...plansState(), node: { status: 'running', registryMode: 'bundled', read: '3:0' } });
+    await flush();
+    expect(el('-label').textContent).toBe('Custom');
+    expect(el('-choice').disabled).toBe(true);
+  });
+
   test('a new size or number of days drops the old price until the new one arrives', async () => {
     const { el, type } = await openCustom();
 
@@ -1394,9 +1419,20 @@ describe('round 22: no Try Again main would refuse, and prices of another node',
     ctx.emitState({ ...base, node: { ...base.node, read: '1:0' } });
     await flush();
     expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
+    // The last node's prices are neither drawn nor offered while this
+    // node's are read (round 26).
+    let answer;
+    window.publishSetup.getPlans.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    expect(ctx.elements['publish-plan-list'].children[0].children[0].textContent).toBe('Starter · 0.33 xDAI');
     ctx.emitState({ ...base, node: { ...base.node, read: '1:1' } });
     await flush();
     expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(2);
+    const [button] = ctx.elements['publish-plan-list'].children;
+    expect([button.children[0].textContent, button.disabled]).toEqual(['Starter · …', true]);
+    answer({ plans: [{ id: 'starter', quote: { price: { display: '0.41' } } }] });
+    await flush();
+    const [priced] = ctx.elements['publish-plan-list'].children;
+    expect([priced.children[0].textContent, priced.disabled]).toEqual(['Starter · 0.41 xDAI', false]);
   });
 });
 

@@ -227,6 +227,8 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
   // One cutoff for every question: blocking before it, a note from it on.
   const blockEnd = (record) => record.at + OPEN_BLOCK_MS;
   const blockingNow = (record) => now() < blockEnd(record);
+  /** Whether `record` is open and still holds another payment back. */
+  const holds = (record) => isOpen(record) && blockingNow(record);
 
   // Settled records go after SETTLED_KEEP_MS; past MAX_RECORDS, settled and
   // then dismissed ones, oldest first. An open record is never pruned. True
@@ -490,6 +492,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     asked,
     open,
     blocking,
+    holds,
     notes,
     landed,
     byId,

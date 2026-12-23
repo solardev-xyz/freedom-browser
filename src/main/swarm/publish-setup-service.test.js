@@ -1259,6 +1259,16 @@ describe('the armed purchase', () => {
   // freedom-hq/ant#332 (v0.5.80): a swap that would now cost more than the
   // quote's cap is refused with nothing sent. Buying at the new price needs
   // the user, so the operation fails with the node's reason, once.
+  // Round 26: the limit is said exactly, as it is compared.
+  test('a limit finer than eight places is said in full, never rounded into the figure it was compared with', async () => {
+    const { service, api } = setup();
+    api.getStorageQuote.mockResolvedValue(ok(funded({ swapInputWei: '432000000040000000', xdaiRequiredWei: '447000000040000000', walletXdaiWei: '447000000040000000' })));
+    api.buyStorage.mockResolvedValue(fail(400, 'the cost of the xBZZ swap changed since your quote (the xBZZ price moved, or there is more xBZZ to buy): the swap now needs 0.43200000045 xDAI, more than the 0.43200000004 xDAI you approved; nothing was sent, get a new quote and try again'));
+    service.arm({ kind: 'buy', planId: 'starter' });
+    await settle();
+    expect(service.getState().operation.error).toMatch(/^Your Swarm node reports that the xBZZ swap now needs 0\.43200000045 xDAI, more than this attempt's limit of 0\.43200000004 xDAI\./);
+  });
+
   test('a price that moved past the quoted cap fails once, with nothing bought', async () => {
     const { service, api } = setup();
     const moved =
@@ -5189,6 +5199,26 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     target.service.arm({ kind: 'deposit' }, { sender: CHROME });
     await settle();
     expect(payments(target).open).toEqual([expect.objectContaining({ kind: 'deposit', amountPlur: '10000000000000', hash: HASH_A })]);
+  });
+
+  // Round 26: the approval names the checked payments that still hold the
+  // request back; a note past its day is Check Deposit's.
+  test('round 26: the approval lists only checked payments that still hold the request back, not a note past its day', async () => {
+    const { policy, getSwapReceipt } = receiptWorld();
+    const askSpend = jest.fn(async () => ({ approved: true }));
+    const ctx = setup({ spendPolicy: policy, getSwapReceipt, askSpend });
+    await lostTopUp(ctx, policy, HASH_A);
+    const [noteA] = payments(ctx).open;
+    await jest.advanceTimersByTimeAsync(DAY + 60_000);
+    expect(payments(ctx).notes.map((note) => note.id)).toEqual([noteA.id]);
+    await topUpAnyway(ctx, async (id) => {
+      policy.admitTransfer(id, HASH_B, TENTH);
+      return LOST;
+    });
+    const [openB] = payments(ctx).open;
+    expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, acknowledged: [noteA.id, openB.id] }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    expect(askSpend.mock.calls.at(-1)[0].open).toEqual([expect.objectContaining({ hash: HASH_B })]);
   });
 
   test("round 9, item 6: the credit cards' list is the node wallet's, not every wallet's", async () => {

@@ -172,8 +172,8 @@ describe('payment book (#1571): only proof settles a payment', () => {
 
   // Codex round 26: the times of a transaction whose proof is reused, a
   // mixed pair from an earlier build, and records a shown result keeps.
-  test("a copy admitted hours after the transaction's receipt keeps the transaction's own times, and stays settled after its own give-back", () => {
-    const { book, clock } = world();
+  test("a copy admitted hours after the transaction's receipt keeps the transaction's own times, and stays settled after its own give-back and a reload", () => {
+    const { book, clock, store } = world();
     sent(book, 1, HASH_A);
     const startedAt = clock.now;
     clock.now += 60_000;
@@ -185,6 +185,9 @@ describe('payment book (#1571): only proof settles a payment', () => {
     // Its give-back changes nothing settled.
     expect(book.giveBack(2, 50, HASH_A)).toBe(false);
     expect(book.landed().at(-1)).toMatchObject({ settledAt: verifiedAt });
+    // Read back on the next start: the same times, no later landing.
+    const again = createPaymentBook({ kind: 'deposit', store, runId: 'run-2', now: () => clock.now, log: { warn: jest.fn() } });
+    expect(again.settledList()).toEqual([expect.objectContaining({ hash: HASH_A, at: startedAt, settledAt: verifiedAt })]);
   });
 
   test("an earlier build's open copy beside its settled one is settled on load", () => {
