@@ -282,6 +282,17 @@ describe('the xDAI row', () => {
     expect(visible('swarm-wallet-copy')).toBe(false);
   });
 
+  test('round 19: the header and Copy show only while main reads the identity\'s address now, not on a value cached from before', async () => {
+    const { visible, walletState, push } = await load({ ...stateOf('bundled', { walletAddress: OTHER, xdai: '0.9', bzz: '0', stale: false, chequebook: null }), ownWallet: OTHER, ownWalletReason: null });
+    expect(visible('sidebar-swarm-id')).toBe(true);
+    expect(walletState.fullAddresses.swarm).toBe(OTHER);
+    // Both addresses go (a lock, a read that failed), the balances still drawn.
+    push({ ...stateOf('bundled', { walletAddress: null, xdai: '0.9', bzz: '0', stale: false, chequebook: null }), ownWallet: null, ownWalletReason: 'locked' });
+    expect(walletState.fullAddresses.swarm).toBe(OTHER);
+    expect(visible('sidebar-swarm-id')).toBe(false);
+    expect(visible('swarm-wallet-copy')).toBe(false);
+  });
+
   test('round 17, B9: after an unlock, the header shows and Copy copies the same verified address', async () => {
     const { elements, visible, walletState, push } = await load({ ...stateOf('bundled'), ownWallet: null, ownWalletReason: 'locked' });
     // Before: the identity load knew no Bee address (a legacy profile).

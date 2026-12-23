@@ -26,6 +26,15 @@ export function queuesPageRequest(view) {
   return view === 'setup' || view === 'unlock';
 }
 
+/**
+ * Whether opening the sidebar on `view` reads the identity again: the
+ * legacy unlock may have finished after a close (its late answer ignored),
+ * and Touch ID may have been set up since (#1571).
+ */
+export function refreshesOnOpen(view) {
+  return view === 'unlock';
+}
+
 export function identityViewFor(status) {
   if (!status?.hasVault) return 'setup';
   if (isUsableAddress(status.addresses?.userWallet)) return 'identity';

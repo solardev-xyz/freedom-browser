@@ -290,7 +290,9 @@ export function initPublishSetup() {
     const op = setupState?.operation;
     if (reviewing) retryOperation({ acknowledged: blockedIds });
     else if (checkFirst(op)) retryOperation();
-    else cancelOperation();
+    // A plain failure: leave this result, by its id (a newer purchase
+    // another window put up stays).
+    else void dismissOperation();
   });
   nodeActionBtn?.addEventListener('click', () => restartNode());
 
@@ -1019,8 +1021,12 @@ function mergePayments(...lists) {
 // Try Again repeats the operation on screen; `acknowledged`: the user says
 // they checked the open payments that stopped it.
 function retryOperation({ acknowledged = null } = {}) {
-  const op = setupState?.operation;
-  if (op?.request) void armOperation(acknowledged ? { ...op.request, acknowledged } : { ...op.request });
+  const op = visibleOperation(setupState);
+  if (!op?.request) return;
+  // Bound to the failed result on screen: main starts it again only while
+  // that result is still the failed one shown.
+  const request = { ...op.request, retryOf: op.id };
+  void armOperation(acknowledged ? { ...request, acknowledged } : request);
 }
 
 async function restartNode() {

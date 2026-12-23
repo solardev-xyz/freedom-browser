@@ -337,7 +337,18 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Cancel');
     ctx.elements['publish-failed-retry'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
+    // Bound to the failed result shown (round 19).
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: 12 });
+  });
+
+  test('a plain failure\'s Cancel leaves that result by its id, never whichever purchase main has now (round 19)', async () => {
+    const ctx = await load({ state: failedTopUp({ error: 'The node refused it.', request: { kind: 'buy', planId: 'starter' } }) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Cancel');
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.dismiss).toHaveBeenCalledWith(12);
+    expect(window.publishSetup.cancel).not.toHaveBeenCalled();
   });
 
   test('stopped by an open top-up: it is listed, Check Deposit first, and "I checked, continue anyway" second, which acknowledges exactly the listed ids', async () => {
@@ -352,7 +363,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     );
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id] });
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id], retryOf: expect.any(Number) });
     expect(window.publishSetup.cancel).not.toHaveBeenCalled();
   });
 
@@ -365,13 +376,13 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     await ctx.mod.openPublishSetup();
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id] });
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id], retryOf: expect.any(Number) });
     // Both listed now; one click covers both.
     expect(ctx.elements['publish-failed-uncertain-text'].textContent).toContain('0x88888888…8888');
     window.publishSetup.arm.mockResolvedValue({ ok: true });
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id, OTHER.id] });
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id, OTHER.id], retryOf: expect.any(Number) });
   });
 
   test.each([
@@ -386,14 +397,14 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] });
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: expect.any(Number) });
     // In review now, though the result wasn't blocked: the list, and the button that acknowledges it.
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
     expect(ctx.elements['publish-failed-uncertain-text'].textContent).toContain('0x77777777…7777');
     window.publishSetup.arm.mockResolvedValueOnce({ ok: true });
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id] });
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id], retryOf: expect.any(Number) });
     // Main then asks the panel; its answer is the next state.
     const next = { ...state, operation: after ? { ...state.operation, id: 22, ...after, error: null, uncertain: false } : null };
     ctx.emitState(next);
@@ -418,7 +429,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     window.publishSetup.arm.mockResolvedValueOnce({ ok: true });
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: expect.any(Number) });
   });
 
   test('round 12, finding 7: a refused Try Again whose result is verified done before the next click no longer stands above it', async () => {
@@ -471,7 +482,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Try Again');
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: expect.any(Number) });
   });
 });
 
@@ -520,7 +531,7 @@ describe('a swap that may still land (rounds 14–15 on #1568; the open payments
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'buy', planId: 'starter', acknowledged: [SWAP.id] });
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'buy', planId: 'starter', acknowledged: [SWAP.id], retryOf: expect.any(Number) });
   });
 
   test('once main settles the swap (its receipt, or a give-back) or its day ends, the label and the click agree: Check Deposit', async () => {

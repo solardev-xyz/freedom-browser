@@ -488,8 +488,9 @@ function updateSwarmBalances() {
       swarmWalletIdEl.title = setupState.ownWallet;
     }
   }
-  // Nothing to show or copy (no address known yet): neither shows.
-  const headerHidden = otherWallet || !isUsableAddress(walletState.fullAddresses.swarm);
+  // Shown, and copied, only while main reads the identity's address now: a
+  // value cached from before (walletState) shows nothing once it's gone.
+  const headerHidden = otherWallet || !isUsableAddress(setupState?.ownWallet);
   swarmWalletIdEl?.classList.toggle('hidden', headerHidden);
   swarmWalletCopyEl?.classList.toggle('hidden', headerHidden);
   if (swarmWalletOtherEl) {

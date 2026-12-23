@@ -45,7 +45,7 @@ import { initChequebookDeposit, closeChequebookDeposit } from './wallet/chequebo
 import { initRadicleConnection, updateRadicleConnectionBanner } from './wallet/radicle-connection.js';
 import { initSwarmConnect, updateSwarmConnectionBanner } from './wallet/swarm-connect.js';
 import { initVaultUnlock } from './wallet/vault-unlock.js';
-import { identityViewFor, queuesPageRequest } from './wallet/identity-gate.js';
+import { identityViewFor, queuesPageRequest, refreshesOnOpen } from './wallet/identity-gate.js';
 import { createSidebarUnlock } from './wallet/sidebar-unlock.js';
 import { initPermissionManage, showDappPermissions, showSwarmPermissions, showX402Permissions, closeDappPerms, closeSwarmPerms, closeX402Perms } from './wallet/permission-manage.js';
 import { initPublisherIdentities, closePublisherIdentities } from './wallet/publisher-identities.js';
@@ -170,6 +170,12 @@ export function initWalletUi() {
   });
 
   // Listen for sidebar close to clean up sub-screens
+  // A new visit to the legacy unlock: the identity, and whether Touch ID is
+  // set up, read afresh (an unlock may have finished after a close).
+  document.addEventListener('sidebar-opened', () => {
+    if (refreshesOnOpen(walletState.viewMode)) void updateIdentityState();
+  });
+
   document.addEventListener('sidebar-closed', () => {
     pendingPublishSetupTarget = null;
     // An unlock typed or on its way ends with the sidebar.

@@ -106,6 +106,34 @@ describe('swarm_storage', () => {
     expect(tool.description).toMatch(/never ask for xDAI then/);
   });
 
+  test('round 19: stopping the wait answers for its own purchase: one another window put up since is never paired with it', async () => {
+    const controller = new AbortController();
+    const svc = fakeSetup({ phases: [{ phase: 'quoting' }], outcomes: { 7: { id: 7, kind: 'buy', phase: 'failed', error: 'refused', uncertain: false } } });
+    const realGet = svc.getState;
+    let calls = 0;
+    svc.getState = jest.fn(() => {
+      calls += 1;
+      const state = realGet();
+      // Replaced by another window's deposit between polls; the Agent is stopped then.
+      if (calls >= 2) {
+        controller.abort();
+        return { ...state, operation: { id: 8, kind: 'deposit', phase: 'awaiting-funds', payable: true, quote: { walletAddress: '0x' + '2'.repeat(40), sufficientFunds: false, xdaiToSendWei: '1', send: { display: '0.1', wei: '1' } } } };
+      }
+      return state;
+    });
+    const answer = await new SwarmStorageController({ getSetupService: () => svc, chromeOf: () => ({ id: 'chrome-1' }), windowIdOf: () => 3, pollMs: 1, waitMs: 60_000 }).request({ action: 'buy', depth: 20, days: 30 }, { signal: controller.signal });
+    expect(answer).toMatchObject({ operationId: 7, kind: 'buy', state: 'failed' });
+    expect(JSON.stringify(answer)).not.toMatch(/deposit|walletAddress/);
+  });
+
+  test('round 19: a purchase cancelled after an earlier step of it paid is not "nothing was spent"', async () => {
+    const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spentEarlier: true } } });
+    const answer = await controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' });
+    expect(answer).toMatchObject({ operationId: 7, state: 'cancelled', message: expect.stringMatching(/earlier step of it paid/) });
+    const unsent = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled' } } });
+    await expect(controllerWith(unsent).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({ code: 'USER_CANCELLED' });
+  });
+
   test('where to send xDAI is said only while Freedom runs the node: never for one it does not, in the answer or a status read (#1571)', async () => {
     const quote = { walletAddress: '0x' + '2'.repeat(40), sufficientFunds: false, xdaiToSendWei: '100000000000000000', send: { display: '0.1', wei: '100000000000000000' } };
     for (const node of [

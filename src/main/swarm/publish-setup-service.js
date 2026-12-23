@@ -41,6 +41,7 @@ const { ipcMain } = require('electron');
 const log = require('../logger');
 const IPC = require('../../shared/ipc-channels');
 const antStorageApi = require('./ant-storage-api');
+const { carriesPaymentDirections } = require('./funding-text');
 const { createPaymentBook, createMemoryPendingStore } = require('./payment-book');
 const { usableBytesForDepth } = require('./batch-sizes');
 const {
@@ -191,6 +192,10 @@ const MANAGED_OUTSIDE_MESSAGE = "Freedom doesn't run this Swarm node. Buy storag
 // The modes of a node Freedom doesn't run (a purchase not yet written ends),
 // as against none decided yet (it waits).
 const OUTSIDE_MODES = new Set(['external', 'reused', 'disabled']);
+const CONFIRMING_NOT_CANCELLED_MESSAGE =
+  'Your storage is bought and still reaching the Swarm network, so there is nothing to cancel. Freedom keeps following it.';
+const RETRY_STALE_MESSAGE =
+  'That result changed before Try Again reached Freedom (it may have gone through after all). Check the screen again.';
 const NODE_UNDECIDED_NOTICE = 'Waiting for your Swarm node to run before getting a price…';
 // After Ant's funds race: the next verified price says what is missing.
 const REPRICING_NOTICE = 'The node needs a new price before it can go on. Getting one…';
@@ -201,23 +206,12 @@ const REPRICING_NOTICE = 'The node needs a new price before it can go on. Gettin
 // xDAI is said neutrally: on a notice, a failure, its stored outcome and the
 // Agent's answer alike. Whether to retry is decided on the exact refusal,
 // not on this.
-const FUNDING_INSTRUCTION = [
-  /\bmore\s+x\s*dai\b/i,
-  /\bnot\s+enough\s+x\s*dai\b/i,
-  /\binsufficient\s+x\s*dai\b/i,
-  /\b(?:send|transfer|deposit|add|top\s*up|fund)\b[^.;]{0,60}\bx\s*dai\b[^.;]{0,40}\b(?:to|into)\b[^.;]{0,30}\b(?:account|wallet|address|node)\b/i,
-];
-
-function mentionsXdai(text) {
-  return typeof text === 'string' && FUNDING_INSTRUCTION.some((pattern) => pattern.test(text));
-}
-
 function nodeTalksFunding(res, text) {
-  return mentionsXdai(text) || mentionsXdai(res?.message) || mentionsXdai(res?.data?.message) || mentionsXdai(res?.data?.error);
+  return [text, res?.message, res?.data?.message, res?.data?.error].some((said) => carriesPaymentDirections(said));
 }
 
 function fundingNeutral(label) {
-  return `${label} didn't go through: your Swarm node's wallet doesn't hold enough xDAI for it. Freedom says what to send only with a price it has checked; try again to get one.`;
+  return `${label} didn't go through. Freedom doesn't show your Swarm node's message, as it names a payment Freedom hasn't checked; Freedom says what to send only with a price it has checked. Try again to get one.`;
 }
 const NODE_STOPPED_MESSAGE = 'Your Swarm node stopped before the purchase was sent, so nothing was sent. Try again once it runs.';
 // Why a payment isn't asked for (`withheld`): the node's wallet isn't (yet)
@@ -631,6 +625,16 @@ function normalizeQuote(data, kind, { depositPlur: chosenDepositPlur = null } = 
   const xdaiRequiredWei = amount(data.xdaiRequiredWei);
   if (gasReserveWei === null || xdaiRequiredWei === null) return null;
   if (BigInt(swapInputWei) + BigInt(gasReserveWei) !== BigInt(xdaiRequiredWei)) return null;
+  // What to send, as the node says it (before rounding), is never more than
+  // the whole price, nor more than the price less what the wallet reports
+  // holding: a quote asking for more is no quote.
+  const toSendWei = toBigInt(data.xdaiToSendWei);
+  if (toSendWei === null || toSendWei < 0n || toSendWei > BigInt(xdaiRequiredWei)) return null;
+  const walletWei = amount(data.walletXdaiWei);
+  if (walletWei !== null) {
+    const missing = BigInt(xdaiRequiredWei) > BigInt(walletWei) ? BigInt(xdaiRequiredWei) - BigInt(walletWei) : 0n;
+    if (toSendWei > missing) return null;
+  }
   // A chosen-amount deposit (freedom-hq/ant#126, priced for that amount by
   // Ant v0.5.80+'s `?amount=` read) deposits the amount chosen; a target
   // top-up deposits the node's shortfall.
@@ -1201,7 +1205,10 @@ function createPublishSetupService({
       // Where and how much to send only while main asks for it; a price
       // otherwise (pricingOnly).
       quote: payable ? op.quote : pricingOnly(op.quote),
-      notice: withheld && !op.notice ? WITHHELD_NOTICES[withheld] : op.notice,
+      // A hold's own notice ends with the hold (a cancel, a stop).
+      notice: withheld && !op.notice ? WITHHELD_NOTICES[withheld] : !withheld && op.withheld && op.notice === WITHHELD_NOTICES[op.withheld] ? null : op.notice,
+      // An earlier step of it paid (noteEarlierSpend): an end isn't "nothing spent".
+      spentEarlier: op.spentEarlier === true,
       // Why a short figure is not asked for: a key in WITHHELD_NOTICES.
       withheld,
       error: cleared ? BLOCK_CLEARED_MESSAGE : op.error,
@@ -2017,7 +2024,11 @@ function createPublishSetupService({
       return;
     }
     const at = now();
+    // The node this probe is of: one that changed meanwhile (syncNode)
+    // keeps nothing of it.
+    const probedOn = nodeNow();
     const health = await api.getHealth({ timeoutMs: PROBE_TIMEOUT_MS });
+    if (!sameNode(probedOn)) return;
     if (!health.ok) {
       probe = {
         at,
@@ -2056,6 +2067,7 @@ function createPublishSetupService({
       api.getReadiness({ timeoutMs: PROBE_TIMEOUT_MS }),
       api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS }),
     ]);
+    if (!sameNode(probedOn)) return;
     const stamps =
       stampsRes.ok && Array.isArray(stampsRes.data?.stamps) ? stampsRes.data.stamps : null;
     probe = {
@@ -2756,6 +2768,13 @@ function createPublishSetupService({
     recordOutcome(op, 'cancelled');
   }
 
+  // What the bridge let out for `op` so far (a swap, gas, a payment): kept on
+  // the operation, so an end that follows doesn't say nothing was spent.
+  function noteEarlierSpend(op) {
+    const spent = spendPolicy.spent?.(op.id);
+    if (spent && Object.values(spent).some((value) => typeof value === 'bigint' && value > 0n)) op.spentEarlier = true;
+  }
+
   /** The panel's ask for `op`, if one is open, withdrawn. */
   function withdrawAsk(op) {
     if (!op?.asking) return;
@@ -3151,6 +3170,8 @@ function createPublishSetupService({
       // chequebook's catch-up refusal), and the same approval must not pay
       // another (#1571).
       if (endOnOutstandingPayment(current, label)) return;
+      // An earlier step of it paid (a swap that settled): so said if it ends now.
+      noteEarlierSpend(current);
       spendPolicy.pause(current.id);
       current.executed = false;
       // The next price says what is missing; the funded quote that led
@@ -3418,12 +3439,19 @@ function createPublishSetupService({
     if (current.kind !== 'extend' || (current.batchDepth != null && current.batchRun === nodeRun)) return true;
     // The run it asks, not the one it answers in.
     const run = nodeRun;
+    const askedOf = nodeNow();
     const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
     // Another read took over meanwhile: this list changes nothing, its
     // errors included (that read has its own).
     if (!owns()) return false;
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return false;
     if (current.readGen !== gen || !ownNodeUp()) {
+      if (!quoteTimer) scheduleQuote(current);
+      return false;
+    }
+    // Another node run or URL answers now (a health check that failed, then
+    // recovered): this list is the old one's, and a read is due.
+    if (!sameNode(askedOf)) {
       if (!quoteTimer) scheduleQuote(current);
       return false;
     }
@@ -3634,6 +3662,14 @@ function createPublishSetupService({
     }
     const parsed = parseRequest(request);
     if (parsed.error) return { ok: false, error: parsed.error };
+    // Try Again on a failed result: only while that result is still the one
+    // on screen and still failed (main may have settled it since, a receipt
+    // landing, or another window put up a newer purchase).
+    if (request?.retryOf !== undefined && request?.retryOf !== null) {
+      if (!operation || operation.id !== request.retryOf || operation.phase !== 'failed') {
+        return { ok: false, error: RETRY_STALE_MESSAGE, stale: true };
+      }
+    }
     // The user said they checked the open payments a screen showed them
     // (Check Deposit's or Storage's "I checked, top up anyway", Setup's "I
     // checked, continue anyway"): `acknowledged` names them by id. Exactly
@@ -3652,8 +3688,9 @@ function createPublishSetupService({
     }
     clearQuoteTimer();
     withdrawAsk(operation);
+    if (operation) noteEarlierSpend(operation);
     if (operation) spendPolicy.close(operation.id);
-    // Replaced before it ended: nothing of it was sent.
+    // Replaced before it ended (anything an earlier write of it paid noted).
     if (operation && !['done', 'failed'].includes(operation.phase)) cancelledUnsent(operation);
     operation = {
       id: ++opSeq,
@@ -3731,7 +3768,13 @@ function createPublishSetupService({
     if (operation.phase === 'executing') {
       return { ok: false, error: 'The purchase is already on its way and cannot be cancelled.' };
     }
+    // Bought, and still reaching the network: nothing to cancel, and its
+    // outcome is followed to the end.
+    if (operation.phase === 'confirming') {
+      return { ok: false, error: CONFIRMING_NOT_CANCELLED_MESSAGE };
+    }
     withdrawAsk(operation);
+    noteEarlierSpend(operation);
     spendPolicy.close(operation.id);
     // Cancelled or rejected before anything was sent; a finished one keeps its outcome.
     if (!['done', 'failed'].includes(operation.phase)) cancelledUnsent(operation);
@@ -3810,8 +3853,12 @@ function createPublishSetupService({
   // Quotes for the pickers
   // ---------------------------------------------------------------------------
 
-  function attachQuote(option, res, kind) {
-    if (antStorageApi.isStorageRouteMissing(res) && account) account.storage = 'missing';
+  // `readOf`: the node and account the price was read of (pickerRead); a
+  // node or account since then hears nothing of it.
+  function attachQuote(option, res, kind, readOf = null) {
+    if (antStorageApi.isStorageRouteMissing(res) && account && (!readOf || (account === readOf.account && sameNode(readOf.node)))) {
+      account.storage = 'missing';
+    }
     const quote = res.ok ? normalizeQuote(res.data, kind) : null;
     return {
       ...option,
@@ -3821,11 +3868,17 @@ function createPublishSetupService({
     };
   }
 
+  // The node and account a picker's prices are read of (attachQuote).
+  function pickerRead() {
+    return { node: nodeNow(), account };
+  }
+
   async function getPlans() {
+    const readOf = pickerRead();
     const results = await Promise.all(
       PLANS.map((plan) => api.getStorageQuote({ depth: plan.depth, days: plan.days }))
     );
-    const plans = PLANS.map((plan, i) => attachQuote({ ...plan }, results[i], 'buy'));
+    const plans = PLANS.map((plan, i) => attachQuote({ ...plan }, results[i], 'buy', readOf));
     emit();
     return { plans };
   }
@@ -3837,14 +3890,15 @@ function createPublishSetupService({
     const sizes = Number.isInteger(currentDepth)
       ? SIZES.filter((size) => size.depth > currentDepth).map((size) => ({ ...size }))
       : [];
+    const readOf = pickerRead();
     const results = await Promise.all([
       ...durations.map(({ days }) => api.getStorageQuote({ batchId: id, days })),
       ...sizes.map(({ depth }) => api.getStorageQuote({ batchId: id, days: 0, depth })),
     ]);
     emit();
     return {
-      durations: durations.map((d, i) => attachQuote(d, results[i], 'extend')),
-      sizes: sizes.map((s, i) => attachQuote(s, results[durations.length + i], 'extend')),
+      durations: durations.map((d, i) => attachQuote(d, results[i], 'extend', readOf)),
+      sizes: sizes.map((s, i) => attachQuote(s, results[durations.length + i], 'extend', readOf)),
     };
   }
 
@@ -3860,8 +3914,9 @@ function createPublishSetupService({
     if (parsed.kind !== 'buy' && parsed.kind !== 'extend') {
       return { request: null, quote: null, error: 'Unknown operation.' };
     }
+    const readOf = pickerRead();
     const res = await fetchQuote({ kind: parsed.kind, params: parsed.params });
-    const priced = attachQuote({ request: parsed.request }, res, parsed.kind);
+    const priced = attachQuote({ request: parsed.request }, res, parsed.kind, readOf);
     emit();
     return priced;
   }
