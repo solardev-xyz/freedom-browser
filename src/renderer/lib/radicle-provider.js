@@ -26,6 +26,31 @@ const ERRORS = {
   NAVIGATED: { code: 4900, message: 'Document navigated away before the request completed' },
 };
 
+// The repository ID rule main applies (validateAndNormalizeRid in
+// radicle-manager.js): `z` plus base58, bare or after `rad:` / `rad://`.
+// Checked before a prompt so the user is never asked about an ID main would
+// refuse anyway (#1585); main still checks it again.
+const RID_RE = /^z[1-9A-HJ-NP-Za-km-z]{20,60}$/;
+
+export function isValidRid(rid) {
+  if (!rid || typeof rid !== 'string') return false;
+  let bare = rid;
+  if (bare.startsWith('rad://')) bare = bare.slice(6);
+  else if (bare.startsWith('rad:')) bare = bare.slice(4);
+  return RID_RE.test(bare);
+}
+
+// Main's refusal for the same input, so the page sees one error either way.
+function assertValidRid(params) {
+  if (!isValidRid(params?.rid)) {
+    throw {
+      code: -32602,
+      message: 'Invalid Radicle repository ID',
+      data: { reason: 'invalid_rid' },
+    };
+  }
+}
+
 // Node-tier methods that mutate the user's seeding policy for one repo.
 // Each takes a per-repo consent prompt (unless auto-approve is on).
 const NODE_METHODS = new Set(['radicle_seed', 'radicle_unseed']);
@@ -125,6 +150,7 @@ async function handleRadicleRequest(webview, request) {
       // for wallet rules); main refuses an automatic one on its own custody
       // reading, so the request names its guest and the path it took.
       await requirePermission(permissionKey);
+      assertValidRid(params);
       const autoApproved =
         Boolean(await window.radiclePermissions.getAutoApprove(permissionKey, 'node')) &&
         isTabAgentOwned?.(Number(webview.dataset?.tabId)) !== true;
