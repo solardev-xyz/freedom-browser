@@ -550,8 +550,10 @@ class NodeRequestController {
         const operation = this.operationStore.markResponded(operationId, normalizedResponse);
         return { kind: 'result', value: this.#operationResult(operation) };
       } catch (error) {
-        // The node's failure, never this controller's own stop.
-        if (boundaryRead && abortReason === null) nodeReads.settle(boundaryRead, {});
+        // The node's failure, or its read running past the deadline (round
+        // 41): a failed read, at the request id it was sent with. Never a
+        // deliberate cancel or the shutdown.
+        if (boundaryRead && (abortReason === null || abortReason === 'deadline')) nodeReads.settle(boundaryRead, {});
         if (options.stateChanging) {
           const operation = this.operationStore.markDeliveryUncertain(operationId, {
             code: 'NODE_DELIVERY_UNCERTAIN',

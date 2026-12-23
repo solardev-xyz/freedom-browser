@@ -908,6 +908,23 @@ describe("the core's own batch reads for a site's add reach the read boundary", 
     ]);
   });
 
+  // Round 41: the core couldn't read the batch on Gnosis (its own 4900, with
+  // its own message's prefix): that batch unconfirmed. Another 4900, a
+  // locked vault and bad params say nothing of the batch.
+  test("the core's own failure to read the batch on Gnosis, and nothing else, says the batch is unconfirmed", async () => {
+    const env = await setup({ rules: { storage: false } });
+    const page = env.tab();
+    const gnosis = { code: 4900, message: 'Could not read the batch from Gnosis: rpc timed out', data: { reason: 'node-not-ready' } };
+    const asked = page.ask('swarm_addBatch', ADD);
+    const described = await describeRequest(env);
+    env.core().respond(described.id, { error_typed: writeTyped(gnosis) });
+    expect(await asked).toEqual({ error: gnosis });
+    expect(seen).toEqual([expect.objectContaining({ route: { name: 'coreBatch', id: BATCH }, answer: expect.objectContaining({ data: { verdict: 'unreadable' } }) })]);
+    expect(coreBatchAnswer(BATCH, { error: { code: 4900, message: 'Swarm node is not ready', data: { reason: 'node-not-ready' } } })).toBeNull();
+    expect(coreBatchAnswer(BATCH, { error: { code: 4100, message: 'The vault is locked', data: { reason: 'locked' } } })).toBeNull();
+    expect(coreBatchAnswer(BATCH, { error: { code: -32602, message: 'Could not read the batch from Gnosis: x', data: { reason: 'invalid_params' } } })).toBeNull();
+  });
+
   test('another batch in the answer, an answer with nothing of the batch, or an ID that is none: nothing recorded', async () => {
     const env = await setup();
     const page = env.tab();

@@ -375,7 +375,19 @@ describe("the payments an operation let out, told to the payment book (#1568, #1
 
   test('overlapping requests that each wait for the factory lookup can never take the same room twice', async () => {
     let answer = [];
-    const ethCall = () => new Promise((resolve) => answer.push(resolve));
+    const ethCall = (call) => new Promise((resolve) => answer.push({ call, resolve }));
+    // The factory deployed it; for an addressless budget, the issuer is
+    // this wallet too (rounds 39, 41: a second lookup after the first).
+    const reply = ({ call, resolve }) =>
+      resolve(call.data.startsWith(`0x${SELECTORS.issuer}`) ? `0x${'0'.repeat(24)}${node.address.slice(2).toLowerCase()}` : '0x' + '0'.repeat(63) + '1');
+    const answerAll = async () => {
+      for (let round = 0; round < 4; round += 1) {
+        const pending = answer;
+        answer = [];
+        pending.forEach(reply);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
     const policy = createNodeSpendPolicy({ ethCall });
     // A top-up with no chequebook known: each transfer waits for the factory lookup.
     policy.open(1, buyBudget({ batch: null, storagePlur: 0n, depositPlur: 10n ** 15n, chequebook: null }));
@@ -383,7 +395,7 @@ describe("the payments an operation let out, told to the payment book (#1568, #1
     const second = policy.screen(await tx.transfer(10n ** 15n));
     await new Promise((resolve) => setImmediate(resolve));
     expect(answer).toHaveLength(2);
-    for (const resolve of answer) resolve('0x' + '0'.repeat(63) + '1');
+    await answerAll();
     expect((await Promise.all([first, second])).map((result) => result.ok).sort()).toEqual([false, true]);
     expect(policy.spent(1).depositPlur).toBe(10n ** 15n);
     // The weekly refill cap the same way, with no operation open.
@@ -397,7 +409,7 @@ describe("the payments an operation let out, told to the payment book (#1568, #1
     const one = refills.screen(await tx.transfer(10n ** 13n));
     const two = refills.screen(await tx.transfer(10n ** 13n));
     await new Promise((resolve) => setImmediate(resolve));
-    for (const resolve of answer) resolve('0x' + '0'.repeat(63) + '1');
+    await answerAll();
     expect((await Promise.all([one, two])).map((result) => result.ok).sort()).toEqual([false, true]);
     expect(log).toHaveLength(1);
     // A budget retired while the lookup was out spends nothing.
@@ -407,7 +419,7 @@ describe("the payments an operation let out, told to the payment book (#1568, #1
     const late = policy.screen(await tx.transfer(10n ** 15n));
     await new Promise((resolve) => setImmediate(resolve));
     policy.close(2);
-    answer[0]('0x' + '0'.repeat(63) + '1');
+    await answerAll();
     expect(await late).toEqual(refused('No purchase was approved'));
   });
 
@@ -518,6 +530,22 @@ describe('coverage carried forward (round 8 on #1565)', () => {
     expect(await policy.screen(await tx.transfer(DEP / 2n, NEW_BOOK))).toEqual(ok);
     // The deposit spent: a second attempt of the whole is refused.
     expect(await policy.screen(await tx.transfer(DEP, NEW_BOOK))).toEqual(refused('No refill was approved'));
+  });
+
+  // Round 41: a write's own budget with no address bound (a first buy's)
+  // lets the deposit go only to a factory book this wallet issues, too.
+  test("an addressless write budget pays only a factory book this wallet issues", async () => {
+    const MINE = '0x' + 'e1'.repeat(20);
+    const THEIRS = '0x' + 'e2'.repeat(20);
+    const issuers = new Map([[MINE, node.address], [THEIRS, other.address]]);
+    const ethCall = async ({ to, data }) => {
+      if (data.startsWith(`0x${SELECTORS.issuer}`)) return `0x${'0'.repeat(24)}${issuers.get(to.toLowerCase()).slice(2).toLowerCase()}`;
+      return issuers.has(`0x${data.slice(-40)}`) ? `0x${'0'.repeat(63)}1` : `0x${'0'.repeat(64)}`;
+    };
+    const policy = createNodeSpendPolicy({ ethCall });
+    policy.open(1, buyBudget({ batch: null, storagePlur: 0n, depositPlur: DEP, chequebook: null }));
+    expect(await policy.screen(await tx.transfer(DEP, THEIRS))).toEqual(refused('goes somewhere else'));
+    expect(await policy.screen(await tx.transfer(DEP, MINE))).toEqual(ok);
   });
 
   test("a write's own budget is chosen before a settlement for the same wallet", async () => {

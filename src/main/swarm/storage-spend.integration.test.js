@@ -511,6 +511,64 @@ test("a buy on an existing book whose balance read alone fails during the write:
   }
 });
 
+// Codex round 41: during the buy, the account read fails (the book's policy
+// unknown); then the Nodes card reads the same book's address and a total
+// still short of the target. Every list read after the answer is held, so
+// the node's one managed top-up comes first. It goes in once, within what
+// is due. A full total, and another book's address, are the controls.
+test.each([
+  ['a total still short: the top-up goes in once', '0', CHEQUEBOOK, true],
+  ['a full total: nothing is due, nothing goes in', DEPOSIT.toString(), CHEQUEBOOK, false],
+  ['another book\'s address: nothing goes in', '0', '0x' + 'cd'.repeat(20), false],
+])('a buy whose account read fails, then whose book reads, during the write: %s', async (_label, total, address, credited) => {
+  let settlement;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    const buy = w.ant.buyStorage.getMockImplementation();
+    const list = w.ant.getStamps.getMockImplementation();
+    const read = w.ant.getSettlementDeposit.getMockImplementation();
+    let releaseLists = null;
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      w.ant.getSettlementDeposit.mockImplementation(async () => fail(503, 'chain unavailable'));
+      await w.service.refresh({ withAccount: true, freshAccount: true });
+      const nodes = require('./node-read-boundary').over({
+        getChequebookAddress: async () => ({ ok: true, status: 200, data: { chequebookAddress: address }, message: null }),
+        getChequebookBalance: async () => ({ ok: true, status: 200, data: { totalBalance: total, availableBalance: total }, message: null }),
+        currentNodeUrl: () => 'http://127.0.0.1:1633',
+      });
+      await nodes.getChequebookAddress();
+      await nodes.getChequebookBalance();
+      w.ant.getStamps.mockImplementation(() => new Promise((resolve) => {
+        const previous = releaseLists;
+        releaseLists = () => {
+          previous?.();
+          resolve(list());
+        };
+      }));
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['confirming', 'done', 'failed'].includes(phase(w)));
+    expect(why(w)).toBeNull();
+    await w.settle();
+    if (credited) {
+      expect(settlement.error).toBeUndefined();
+      expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(1);
+      expect(w.deposit()).toBe(DEPOSIT);
+    } else {
+      expect(settlement.error).toBeDefined();
+      expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(0);
+      expect(w.deposit()).toBe(0n);
+    }
+    w.ant.getSettlementDeposit.mockImplementation(read);
+    w.ant.getStamps.mockImplementation(list);
+    releaseLists?.();
+  } finally {
+    await w.done();
+  }
+});
+
 test('an approved extension tops up the batch at its depth; another batch is refused', async () => {
   const w = await world();
   try {

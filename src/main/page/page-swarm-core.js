@@ -142,13 +142,17 @@ function failure(err) {
   return { error: { code: INTERNAL_ERROR_CODE, message } };
 }
 
+// The core's own words when its read of a batch on Gnosis failed.
+const GNOSIS_READ_FAILED = 'Could not read the batch from Gnosis:';
+
 /**
  * What the core's answer to a site's `swarm_addBatch` (its `swarm.describe`,
  * or the add itself) says of the batch asked about, for the read boundary
  * (node-read-boundary.js, Codex round 39), or null. The core reads that
  * batch on Gnosis itself: `batch_expired` (no balance left) and
- * `batch_not_found` say so; a description, or an add's answer that names
- * the batch, gives its depth there. Only an answer about the ID asked for
+ * `batch_not_found` say so, and its own 4900 when it couldn't read the batch
+ * there; a description, or an add's answer that names the batch, gives its
+ * depth there. Only an answer about the ID asked for
  * counts: never the page's parameter alone.
  */
 function coreBatchAnswer(id, out) {
@@ -157,6 +161,12 @@ function coreBatchAnswer(id, out) {
   const reason = out?.error?.data?.reason;
   if (reason === 'batch_expired') return { verdict: 'expired' };
   if (reason === 'batch_not_found') return { verdict: 'absent' };
+  // The core couldn't read the batch on Gnosis (cored v0.46.0 add_batch.rs:
+  // 4900, `node-not-ready`, this message's own prefix) before any node read:
+  // that batch unconfirmed, never another 4900 (round 41).
+  if (out?.error?.code === 4900 && reason === 'node-not-ready' && typeof out.error.message === 'string' && out.error.message.startsWith(GNOSIS_READ_FAILED)) {
+    return { verdict: 'unreadable' };
+  }
   const batch = isPlainObject(out?.result?.batch) ? out.result.batch : isPlainObject(out?.result) ? out.result : null;
   const named = typeof batch?.batchId === 'string' ? batch.batchId.replace(/^0x/i, '').toLowerCase() : null;
   if (named !== asked || !Number.isInteger(batch.depth)) return null;

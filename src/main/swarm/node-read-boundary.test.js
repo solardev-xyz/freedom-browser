@@ -44,6 +44,9 @@ describe('routeOf', () => {
     // Ant reads only the named parameters: another is ignored.
     ['GET', '/v0/storage/quote?depth=20&days=30&x=1', { name: 'quote', query: { batchId: null, depth: '20', days: '30' } }],
     ['GET', '/v0/storage/quote?days=30', { name: 'quote', query: null }],
+    // Ant trims a number, however padded, but never a batch ID (round 41).
+    ['GET', '/v0/storage/quote?depth=20&days=0000000000030', { name: 'quote', query: { batchId: null, depth: '20', days: '30' } }],
+    ['GET', `/v0/storage/quote?batchId=%20${ID}&days=30`, { name: 'quote', query: null }],
     ['GET', '/v0/settlement/deposit', { name: 'deposit', query: { amount: null } }],
     ['GET', '/v0/settlement/deposit?amount=0100', { name: 'deposit', query: { amount: '100' } }],
     ['GET', '/v0/settlement/deposit?amount=abc', { name: 'deposit', query: null }],

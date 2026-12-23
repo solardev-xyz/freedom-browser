@@ -5213,6 +5213,232 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     return ctx;
   }
 
+  // ---------------------------------------------------------------------------
+  // Round 41.
+  // ---------------------------------------------------------------------------
+  const PLACEHOLDER_A = { ...LIVE_A, usable: false, amount: '0', batchTTL: 315_360_000 };
+
+  // Blocker 1, while short: the watch's list W is dispatched, then a plain
+  // price P of the same batch, unchanged, answers first; W then says the
+  // node couldn't read the batch's balance. P gives a depth, never a
+  // balance: W still withdraws, on the first push.
+  test('round 41: a plain price answering before an older list never hides the balance that list couldn\'t read', async () => {
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    const watch = otherRead('/stamps', { url: NODE_URL });
+    otherRead(`/v0/storage/quote?batchId=${BATCH_A}&days=90`, { url: NODE_URL }).answer(quoteBody({ ...EXTEND_DAYS_QUOTE, days: 90, amountPerChunk: String(126n * 17_280n * 90n), walletXdaiWei: '400000000000000000' }));
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    const from = ctx.published.length;
+    watch.answer({ stamps: [PLACEHOLDER_A] });
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+  });
+
+  // Blocker 1, at dispatch: the final list before an extension's write is
+  // held; a plain price of another duration answers first, unchanged; the
+  // final list then shows Ant's placeholder at the same depth. Nothing
+  // opens or is written.
+  test("round 41: the last list before an extension's write showing Ant's placeholder pays nothing, whatever a later price said", async () => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const ctx = await standingExtension({ funded: true, spendPolicy });
+    let answerLast = null;
+    ctx.api.getStamps.mockImplementation(() => {
+      if (ctx.service.getState().operation?.phase === 'executing' && !answerLast) return new Promise((resolve) => (answerLast = resolve));
+      return Promise.resolve(ok({ stamps: [LIVE_A] }));
+    });
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(answerLast).not.toBeNull();
+    ctx.askSpend.mockResolvedValue({ approved: false, code: 'USER_REJECTED' });
+    await diagnose(`/v0/storage/quote?batchId=${BATCH_A}&days=90`, funded({ ...EXTEND_DAYS_QUOTE, days: 90, amountPerChunk: String(126n * 17_280n * 90n) }));
+    const from = ctx.published.length;
+    answerLast(ok({ stamps: [PLACEHOLDER_A] }));
+    await settle();
+    expect(opened).not.toHaveBeenCalled();
+    expect(ctx.api.extendStorage).not.toHaveBeenCalled();
+    // Refused on the list itself, saying why.
+    expect(ctx.published.slice(from).some((state) => state.operation?.notice === "Your Swarm node couldn't read this batch's balance just now, so Freedom asks nothing until it can.")).toBe(true);
+  });
+
+  // Blocker 2, narrowing: approved for the whole deposit; during the write
+  // the deposit read fails, then the same book's total shows it lacks less
+  // than that. The settlement allowance is what is due, not what is left.
+  test("round 41: a book total read during the write narrows the settlement to what is due", async () => {
+    const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), openSettlement: jest.fn(), spent: () => ({ storagePlur: 1n, depositPlur: 0n, gasWei: 0n }) };
+    const ctx = setup({ spendPolicy });
+    ctx.api.getSettlementDeposit.mockResolvedValue(bookShort('447000000000000000'));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded(withDeposit())));
+    listBoughtBatchAsUsable(ctx.api);
+    let answerBuy = null;
+    ctx.api.buyStorage.mockImplementationOnce(() => new Promise((resolve) => (answerBuy = resolve)));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(answerBuy).not.toBeNull();
+    ctx.api.getSettlementDeposit.mockResolvedValue(fail(503, 'unavailable'));
+    await ctx.service.refresh({ withAccount: true, freshAccount: true });
+    await nodeReads.over({ getChequebookBalance: async () => ok({ totalBalance: '7000000000000', availableBalance: '7000000000000' }) }).getChequebookBalance();
+    answerBuy(ok({ batchID: BATCH_A }, 201));
+    await settle();
+    const id = ctx.service.getState().operation.id;
+    expect(spendPolicy.openSettlement).toHaveBeenCalledWith(`settle:${id}`, expect.objectContaining({ chequebook: CHEQUEBOOK.toLowerCase(), depositPlur: 3_000_000_000_000n }));
+  });
+
+  // Blocker 3: a resize that also adds days stands on the rate as last
+  // confirmed. After two identical combined prices, with the payer held, a
+  // failed rate read, or a rate its days can't be bought at, opens
+  // nothing; while short, the amount goes on the first push. The same rate
+  // is the control.
+  test.each([
+    ['a failed rate read', { code: 502, message: 'rpc' }, 502, false],
+    ['another rate', { block: 1, chainTip: 1, totalAmount: '1', currentPrice: '130' }, 200, false],
+    ['the same rate', { block: 1, chainTip: 1, totalAmount: '1', currentPrice: '126' }, 200, true],
+  ])('round 41: a resize that adds days, with %s during the payer wait', async (_label, body, status, opens) => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const ctx = setup({ spendPolicy });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [LIVE_A] }));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(resizeQuote({ days: 30, amountPerChunk: '132814080' })));
+    otherRead('/chainstate', { url: NODE_URL }).answer({ block: 1, chainTip: 1, totalAmount: '1', currentPrice: '126' });
+    let answerPayer = null;
+    ctx.api.getAddresses.mockImplementationOnce(() => new Promise((resolve) => (answerPayer = resolve)));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30, depth: 21 }, { sender: CHROME });
+    await settle();
+    expect(answerPayer).not.toBeNull();
+    ctx.askSpend.mockResolvedValue({ approved: false, code: 'USER_REJECTED' });
+    otherRead('/chainstate', { url: NODE_URL }).answer(body, status);
+    answerPayer(ok({ ethereum: WALLET }));
+    await settle();
+    expect(opened).toHaveBeenCalledTimes(opens ? 1 : 0);
+    expect(ctx.api.extendStorage).toHaveBeenCalledTimes(opens ? 1 : 0);
+  });
+
+  test('round 41: a short resize that adds days loses its amount at once on a failed or different rate', async () => {
+    for (const [body, status] of [[{ code: 502, message: 'rpc' }, 502], [{ block: 1, chainTip: 1, totalAmount: '1', currentPrice: '130' }, 200]]) {
+      const ctx = setup();
+      ctx.api.currentNodeUrl = () => NODE_URL;
+      ctx.api.getStamps.mockResolvedValue(ok({ stamps: [LIVE_A] }));
+      ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody({ depth: 21, days: 30, planCostPlur: RESIZE_PLUR, settlementDepositPlur: '0', bzzToAcquirePlur: RESIZE_PLUR, amountPerChunk: '132814080' })));
+      otherRead('/chainstate', { url: NODE_URL }).answer({ block: 1, chainTip: 1, totalAmount: '1', currentPrice: '126' });
+      ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30, depth: 21 }, { sender: CHROME });
+      await settle();
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+      const from = ctx.published.length;
+      otherRead('/chainstate', { url: NODE_URL }).answer(body, status);
+      expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+    }
+  });
+
+  // Blocker 4: the core couldn't read the batch on Gnosis (cored's own 4900,
+  // "Could not read the batch from Gnosis:") for a site's add of the batch a
+  // standing extension tops up: unconfirmed at the request's id, withdrawn
+  // on the first push, and a readable list brings it back. Another batch,
+  // another 4900 and an older request are the controls.
+  test.each([
+    ["the core's Gnosis read failure", BATCH_A, { error: { code: 4900, message: 'Could not read the batch from Gnosis: rpc timed out', data: { reason: 'node-not-ready' } } }, false],
+    ['another batch', BATCH_B, { error: { code: 4900, message: 'Could not read the batch from Gnosis: rpc timed out', data: { reason: 'node-not-ready' } } }, true],
+    ['another 4900', BATCH_A, { error: { code: 4900, message: 'Swarm node is not ready', data: { reason: 'node-not-ready' } } }, true],
+  ])('round 41: a site\'s add answered with %s', async (_label, id, out, stays) => {
+    const { coreBatchAnswer } = require('../page/page-swarm-core');
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    const handle = nodeReads.beginBatch({ id, backend: { url: NODE_URL } });
+    const data = coreBatchAnswer(id, out);
+    const from = ctx.published.length;
+    if (data) nodeReads.settle(handle, { ok: true, status: 200, data });
+    if (stays) {
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+      return;
+    }
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  test("round 41: the core's Gnosis read failure from a request older than a later list changes nothing", async () => {
+    const { coreBatchAnswer } = require('../page/page-swarm-core');
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    const handle = nodeReads.beginBatch({ id: BATCH_A, backend: { url: NODE_URL } });
+    otherRead('/stamps', { url: NODE_URL }).answer({ stamps: [LIVE_A] });
+    nodeReads.settle(handle, { ok: true, status: 200, data: coreBatchAnswer(BATCH_A, { error: { code: 4900, message: 'Could not read the batch from Gnosis: rpc timed out', data: { reason: 'node-not-ready' } } }) });
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  // Blocker 5: the agent's diagnostic GET of the rate running past its own
+  // deadline is a failed read at its request id: the amount goes on the
+  // first push at the deadline, while the next price is held. A deliberate
+  // cancel is no failed read.
+  test.each([
+    ['its own deadline', 'deadline', false],
+    ["the caller's cancel", 'caller', true],
+  ])("round 41: the agent's diagnostic read of the rate ending at %s", async (_label, ending, stays) => {
+    const { NodeRequestController } = require('../node-request-controller');
+    const ctx = setup();
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    ctx.api.getStorageQuote.mockImplementation(() => new Promise(() => {}));
+    const fetch = jest.fn((_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true })));
+    const controller = new NodeRequestController({ getAntApiUrl: () => NODE_URL, fetch, readTimeoutMs: 1_000 });
+    const cancel = new AbortController();
+    void controller.request(
+      { service: 'ant', transport: 'http', request: { method: 'GET', path: '/chainstate' } },
+      { classifyEffect: async () => ({ effect: 'read', confidence: 0.99, summary: 'read', resources: ['Ant node'], uncertainties: [] }), signal: cancel.signal }
+    ).catch(() => {});
+    await settle();
+    const from = ctx.published.length;
+    if (ending === 'caller') cancel.abort();
+    await jest.advanceTimersByTimeAsync(1_000);
+    if (stays) {
+      expect(ctx.service.getState().operation).toMatchObject({ payable: true });
+      return;
+    }
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+  });
+
+  // Hardening: an extension's own price answering Ant's 404 for its batch
+  // ends nothing (a chain backend can lag): withheld, read again at the
+  // usual pace, and back once the batch reads.
+  test("round 41: an extension's own price answering that the chain has no such batch is read again, never ended", async () => {
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    ctx.api.getStorageQuote.mockResolvedValueOnce(fail(404, 'batch not found on chain'));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'quoting', payable: false, notice: "Your Swarm node says the chain doesn't show this batch just now, so Freedom asks nothing until it can confirm it." });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  // Hardening: a subset without room asks for one full list, however many
+  // reads ask for it.
+  test('round 41: a subset without room reads the full list once', async () => {
+    const ctx = setup();
+    ctx.api.getHealth.mockResolvedValue(ok({ status: 'ok', chainReady: true, version: 'antd/0.5.90' }));
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [FULL_A] }));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    await ctx.service.refresh();
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    let answerList = null;
+    const lists = ctx.api.getStamps.mock.calls.length;
+    ctx.api.getStamps.mockImplementation(() => new Promise((resolve) => (answerList = resolve)));
+    otherRead('/stamps?limit=1').answer({ stamps: [FULL_A] });
+    await settle();
+    expect(ctx.api.getStamps.mock.calls.length - lists).toBe(1);
+    answerList(ok({ stamps: [FULL_A] }));
+    await settle();
+  });
+
   // Blocker 3: Keep Longer prices other durations of the same batch; Ant's
   // own 404 for one of them ("batch not found on chain") is the chain's
   // word on that batch. The request goes on the first push and the batch is
@@ -5375,6 +5601,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   test.each([
     ['antd/0.5.81', true],
     ['antd/0.5.81-rc1', false],
+    // The bundled build says its version unprefixed (round 41).
+    ['antd/v0.5.81', false],
   ])("round 40: a list with a query on %s", async (version, whole) => {
     const ctx = setup();
     ctx.api.getHealth.mockResolvedValue(ok({ status: 'ok', chainReady: true, version }));

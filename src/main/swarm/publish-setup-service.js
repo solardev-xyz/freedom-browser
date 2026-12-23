@@ -221,6 +221,9 @@ const FIGURES_UNCONFIRMED_MESSAGE = "Freedom couldn't read your node's wallet ag
 // Ant's placeholder for the batch an extension targets (its balance lookup
 // failed): nothing asked until a read confirms the batch (Codex round 36).
 const BATCH_UNCONFIRMED_MESSAGE = "Your Swarm node couldn't read this batch's balance just now, so Freedom asks nothing until it can.";
+// An extension's own price saying the chain has no such batch: a chain
+// backend can lag, so nothing is asked until the batch reads (round 41).
+const BATCH_ABSENT_UNCONFIRMED_MESSAGE = "Your Swarm node says the chain doesn't show this batch just now, so Freedom asks nothing until it can confirm it.";
 // An extension whose price gives the batch another depth than the node's
 // list (a resize mined, its registration missed): nothing asked until they
 // agree (Codex round 40).
@@ -3292,9 +3295,18 @@ function createPublishSetupService({
     if (op.approvalBook) {
       const known = policy && !policy.failed ? policy.value.split('|') : null;
       if (known && (known[0] !== 'managed' || known[1] !== op.approvalBook)) return { state: 'withheld' };
-      if (!book || book.failed || !book.value.startsWith('managed:')) {
-        return { state: 'open', chequebook: op.approvalBook, depositPlur: remainingDeposit, gasWei: remainingGas };
+      // The book's address read since, newer than the policy, naming
+      // another book (or none): positive evidence of another destination.
+      if (bookAddressRead?.run === nodeRun && (!policy || bookAddressRead.seq > policy.seq) && bookAddressRead.address !== op.approvalBook) return { state: 'withheld' };
+      // A trustworthy total of that same book (a deposit read, or its
+      // balance against the target) narrows what is left to what is due,
+      // zero included, also when only the policy is unavailable (round 41).
+      if (book && !book.failed && book.value.startsWith('managed:')) {
+        const due = toBigInt(book.value.slice('managed:'.length)) ?? 0n;
+        if (due <= 0n) return { state: 'not-due' };
+        return { state: 'open', chequebook: op.approvalBook, depositPlur: due < remainingDeposit ? due : remainingDeposit, gasWei: remainingGas };
       }
+      return { state: 'open', chequebook: op.approvalBook, depositPlur: remainingDeposit, gasWei: remainingGas };
     }
     if (!policy || policy.failed || !book || book.failed) return { state: 'unresolved' };
     const [management, address] = policy.value.split('|');
@@ -3715,6 +3727,7 @@ function createPublishSetupService({
     if (notice.kind === 'figures-unconfirmed') return FIGURES_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'batch-unconfirmed') return BATCH_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'batch-depth-unconfirmed') return BATCH_DEPTH_UNCONFIRMED_MESSAGE;
+    if (notice.kind === 'batch-absent-unconfirmed') return BATCH_ABSENT_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'deposit-unconfirmed') return DEPOSIT_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'room-unconfirmed') return ROOM_UNCONFIRMED_MESSAGE;
     return null;
@@ -4057,6 +4070,15 @@ function createPublishSetupService({
       // paid for (Codex rounds 33, 35).
       if (isExpiredStamp(batch) || expiredIds.has(current.params.batchId)) {
         failOperation(current, 'batch-expired');
+        return;
+      }
+      // A balance the node couldn't read (Ant's placeholder) is no confirmed
+      // batch: nothing is paid on it, whatever a later price said of its
+      // depth; asked again once a list confirms it (round 41).
+      if (isPlaceholderStamp(batch)) {
+        refuseApproval(current);
+        current.notice = { kind: 'batch-unconfirmed' };
+        emit();
         return;
       }
     }
@@ -4551,6 +4573,7 @@ function createPublishSetupService({
     current.batchNode = askedOf;
     // The batch's state, and for a resize the room, this price stands on.
     current.batchObs = batchEntry;
+    current.depthObs = { key: `depth:${current.params.batchId}`, seq: listSeq, value: String(batch.depth) };
     current.roomObs = { key: 'room', seq: listSeq, value: listHasRoom(res.data.stamps) };
     return true;
   }
@@ -4601,6 +4624,19 @@ function createPublishSetupService({
     // A boundary read: recorded, and checked, as it answers.
     await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
   }
+  // The list read again in full because a read left room or a batch
+  // unconfirmed: one at a time, however many reads asked for it (round 41).
+  let inventoryRefresh = null;
+  function refreshInventory() {
+    if (!inventoryRefresh) {
+      inventoryRefresh = readInventory()
+        .catch(() => {})
+        .finally(() => {
+          inventoryRefresh = null;
+        });
+    }
+    return inventoryRefresh;
+  }
 
   // ---------------------------------------------------------------------------
   // Rule 1 (Codex rounds 35, 36): every payment ask is bound to a snapshot,
@@ -4617,7 +4653,9 @@ function createPublishSetupService({
   //     and the shortfall to the target, `deploy:` and the target, or
   //     `unmanaged`);
   //   - `room`: whether a listed batch takes uploads;
-  //   - `batch:<id>`: a batch's state (`live|<depth>`, `expired`, `absent`,
+  //   - `depth:<id>`: a batch's depth (lists, single reads, the chain, the
+  //     core, and a plain extension's price, round 41);
+  //   - `batch:<id>`: a batch's state (`live`, `expired`, `absent`,
   //     or `unconfirmed` for Ant's placeholder).
   // A failed read, and a verified landing, are observations too. An ask
   // (the approval card; the amount to send with its QR, Send and funding
@@ -4675,11 +4713,18 @@ function createPublishSetupService({
     if (state === 'unknown') return undefined;
     return `${data.managed === false ? 'unmanaged' : 'managed'}|${state === 'present' ? data.chequebook.toLowerCase() : 'none'}`;
   }
-  // A batch's state as an extension depends on it.
+  // A batch's state as an extension depends on it: whether it still has a
+  // balance (live, drained, or a balance the node couldn't read). Its depth
+  // is apart (`depth:<id>`, round 41): a plain extension's price gives the
+  // depth, never the balance, so it never confirms a balance a newer list
+  // couldn't read.
   function batchFact(stamp) {
     if (isExpiredStamp(stamp)) return 'expired';
     if (isPlaceholderStamp(stamp)) return 'unconfirmed';
-    return `live|${Number.isInteger(stamp?.depth) ? stamp.depth : '?'}`;
+    return 'live';
+  }
+  function observeDepth(seq, id, depth) {
+    if (Number.isInteger(depth)) observe(`depth:${id}`, seq, String(depth), { check: false });
   }
   // A complete read of the node's list (`stamps` null: it failed), asked
   // of `of`: room, and each batch's state by ID, the drained ones kept. A
@@ -4694,6 +4739,7 @@ function createPublishSetupService({
       // Drained: present, unusable, not propagating, its countdown at 0.
       if (isExpiredStamp(stamp) && stamp.exists !== false) expiredIds.add(id);
       observe(`batch:${id}`, seq, batchFact(stamp), { check: false });
+      observeDepth(seq, id, stamp.depth);
     }
     const target = operation?.kind === 'extend' ? operation.params.batchId : null;
     if (target && !stamps) observe(`batch:${target}`, seq, undefined, { check: false });
@@ -4705,7 +4751,7 @@ function createPublishSetupService({
   // batch (its stamps.rs). Any other node, or another release, may answer a
   // subset.
   function ignoresListQuery() {
-    return node.registryMode === 'bundled' && /^antd\/v?0\.5\.81$/.test(typeof probe?.version === 'string' ? probe.version.trim() : '');
+    return node.registryMode === 'bundled' && probe?.version === 'antd/0.5.81';
   }
   // A list that may be a subset (round 39): what it shows counts (the
   // batches listed; room, if one of them has it), never what it leaves out.
@@ -4719,6 +4765,7 @@ function createPublishSetupService({
       if (!id) continue;
       if (isExpiredStamp(stamp) && stamp.exists !== false) expiredIds.add(id);
       observe(`batch:${id}`, seq, batchFact(stamp), { check: false });
+      observeDepth(seq, id, stamp.depth);
     }
     const roomShown = Boolean(stamps) && listHasRoom(stamps);
     observe('room', seq, roomShown ? true : undefined, { check: false });
@@ -4727,7 +4774,7 @@ function createPublishSetupService({
     const targetShown = Boolean(stamps) && Boolean(target) && stamps.some((stamp) => normalizeBatchId(stamp?.batchID) === target);
     if (target && !targetShown) observe(`batch:${target}`, seq, undefined, { check: false });
     checkAsk();
-    if ((!roomShown || (target && !targetShown)) && operation && !ENDED_PHASES.has(operation.phase)) void readInventory().catch(() => {});
+    if ((!roomShown || (target && !targetShown)) && operation && !ENDED_PHASES.has(operation.phase)) void refreshInventory();
   }
 
   // ---------------------------------------------------------------------------
@@ -4850,6 +4897,7 @@ function createPublishSetupService({
   }
   function recordOneBatch(seq, id, stamp) {
     if (stamp && isExpiredStamp(stamp) && stamp.exists !== false) expiredIds.add(id);
+    if (stamp) observeDepth(seq, id, stamp.depth);
     observe(`batch:${id}`, seq, stamp ? batchFact(stamp) : undefined);
   }
   // A batch as the chain holds it (the agent's inspection). If it disagrees
@@ -4861,7 +4909,8 @@ function createPublishSetupService({
   function recordChainBatch(seq, id, data) {
     const ttl = data.batchTTL;
     if (normalizeBatchId(data.batchID) !== id || typeof ttl !== 'number' || !Number.isFinite(ttl) || !Number.isInteger(data.depth)) return;
-    observe(`batch:${id}`, seq, ttl > 0 ? `live|${data.depth}` : 'chain-unconfirmed');
+    observeDepth(seq, id, data.depth);
+    observe(`batch:${id}`, seq, ttl > 0 ? 'live' : 'chain-unconfirmed');
   }
   // What the core read of one batch on Gnosis for a site's add (round 39):
   // the batch gone, or no balance left, or its depth there. Like the chain
@@ -4871,12 +4920,18 @@ function createPublishSetupService({
   function recordCoreBatch(seq, id, { verdict, depth }) {
     if (verdict === 'expired') observe(`batch:${id}`, seq, 'core-expired');
     else if (verdict === 'absent') observe(`batch:${id}`, seq, 'core-absent');
-    else if (verdict === 'live' && Number.isInteger(depth)) observe(`batch:${id}`, seq, `live|${depth}`);
+    // The core couldn't read the batch on Gnosis (round 41): unconfirmed
+    // until a readable read.
+    else if (verdict === 'unreadable') observe(`batch:${id}`, seq, undefined);
+    else if (verdict === 'live' && Number.isInteger(depth)) {
+      observeDepth(seq, id, depth);
+      observe(`batch:${id}`, seq, 'live');
+    }
   }
   // A quote: exactly that purchase's price, and the payer's balances. A
   // failed one leaves that price unconfirmed, at its request id (round 38).
-  // It is no fact about the batch it names: an RPC outage, a 502 and a 404
-  // are all only a price that didn't come. Shared evidence counts whichever
+  // An RPC outage or a 502 is only a price that didn't come; Ant's own 404
+  // for an extension's batch is the chain's word on that batch (round 40). Shared evidence counts whichever
   // option was priced (round 39): the payer's balances (also for a query
   // that names no one purchase), the postage rate a buy's or a plain
   // extension's amount per chunk is made of, and a buy's settlement
@@ -4905,8 +4960,9 @@ function createPublishSetupService({
       // A plain extension's price gives the batch's depth on the chain, any
       // duration's (a resize's gives the depth asked for): one that differs
       // from the list withdraws the ask on that batch, which is read again
-      // (round 40).
-      if (query.batchId && query.depth === null && Number.isInteger(data.depth)) observe(`batch:${query.batchId}`, seq, `live|${data.depth}`, { check: false });
+      // (round 40). Only its depth: the price never reads the balance
+      // (round 41).
+      if (query.batchId && query.depth === null) observeDepth(seq, query.batchId, data.depth);
     }
     observeWallet(seq, data.walletAddress, data.walletXdaiWei, data.walletBzzPlur);
     checkAsk();
@@ -5056,6 +5112,15 @@ function createPublishSetupService({
       const { batchId = null, depth = null, days } = current.params;
       const rate = rateOf({ batchId, depth, days: String(days ?? 0) }, data);
       if (rate !== undefined) entries.push({ key: 'rate', seq: priceSeq, value: rate, own: true });
+      // A resize that also adds days: its amount mixes the batch's balance
+      // with the added days, so no rate is read from it, but its days are
+      // priced at the rate (round 41). It stands on the rate as last
+      // confirmed (unknown if none was, so any later reading asks again),
+      // and a failed reading suspends it.
+      else if (current.kind === 'extend' && depth != null && Number(days) > 0) {
+        const seen = observations.get('rate');
+        entries.push({ key: 'rate', seq: priceSeq, value: seen && !seen.failed ? seen.value : null });
+      }
     }
     if (chosen) {
       entries.push({ key: `bookpolicy:${wallet}`, seq: priceSeq, value: bookEligibility(data) ?? null, own: true });
@@ -5103,6 +5168,7 @@ function createPublishSetupService({
       }
     } else if (current.batchObs) {
       entries.push(current.batchObs);
+      if (current.depthObs) entries.push(current.depthObs);
       if (current.params.depth != null && current.roomObs) entries.push(current.roomObs);
     }
     return { entries };
@@ -5203,7 +5269,7 @@ function createPublishSetupService({
       withdrawFigure(current);
       current.notice = { kind: 'figures-unconfirmed' };
       emit();
-      if (roomUnread) void readInventory().catch(() => {});
+      if (roomUnread) void refreshInventory();
       scheduleQuote(current);
       return;
     }
@@ -5318,6 +5384,21 @@ function createPublishSetupService({
       // superseded and ends nothing (round 37); a price is read afresh.
       if (priceSeq !== null && askState({ kind: current.kind, params: current.params, snapshot: [{ key: priceKeyOf(current), seq: priceSeq, value: null }] }) !== 'valid') {
         scheduleQuote(current, 0);
+        return;
+      }
+      // Ant's own 404 for an extension's batch ("batch not found on chain"):
+      // a chain backend can lag, so it ends nothing; nothing is asked or
+      // paid, and the batch is read again at the usual pace. Its list says
+      // whether it is gone (round 41).
+      if (current.kind === 'extend' && res.status === 404 && !antStorageApi.isStorageRouteMissing(res)) {
+        if (current.finalCheck) {
+          refuseApproval(current);
+          return;
+        }
+        withdrawFigure(current);
+        current.notice = { kind: 'batch-absent-unconfirmed' };
+        emit();
+        scheduleQuote(current);
         return;
       }
       if (isPermanentQuoteFailure(res)) {
@@ -5525,7 +5606,10 @@ function createPublishSetupService({
     // again (Codex rounds 35, 36).
     if (current.finalCheck) {
       const fresh = new Set([priceKeyOf(current)]);
-      if (current.kind === 'extend') fresh.add(`batch:${current.params.batchId}`);
+      if (current.kind === 'extend') {
+        fresh.add(`batch:${current.params.batchId}`);
+        fresh.add(`depth:${current.params.batchId}`);
+      }
       if ((current.approvedSnapshot ?? []).some((entry) => entry.key === 'room')) fresh.add('room');
       if (bookCheck) fresh.add(approvedBook.key);
       current.finalCheck = false;
@@ -5593,7 +5677,7 @@ function createPublishSetupService({
       withdrawFigure(current);
       current.notice = { kind: 'figures-unconfirmed' };
       emit();
-      if (observations.get('room')?.failed && (current.approvedSnapshot ?? []).some((entry) => entry.key === 'room')) void readInventory().catch(() => {});
+      if (observations.get('room')?.failed && (current.approvedSnapshot ?? []).some((entry) => entry.key === 'room')) void refreshInventory();
       scheduleQuote(current);
       return;
     }

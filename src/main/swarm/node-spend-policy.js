@@ -405,9 +405,10 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     const early = decideInOperation(op, tx, what, undefined);
     if (early.refusal) return refuse(early.refusal);
     let factory;
-    if (what.kind === 'transfer' && !op.chequebook) {
-      factory = op.settlement ? await isPayersChequebook(what.recipient, op.wallet) : await isFactoryChequebook(what.recipient);
-    }
+    // With no address bound (a first buy's book, not deployed yet when it
+    // was approved), only a book the factory deployed for this wallet: its
+    // issuer is the wallet (rounds 39, 41), during the write as after it.
+    if (what.kind === 'transfer' && !op.chequebook) factory = await isPayersChequebook(what.recipient, op.wallet);
     const decision = decideInOperation(op, tx, what, factory);
     if (decision.refusal) return refuse(decision.refusal);
     const { spend } = decision;

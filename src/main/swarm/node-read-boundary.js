@@ -60,7 +60,7 @@ const PATHS = Object.freeze({
 
 // Ant reads a batch ID with or without `0x`, in either case (round 40).
 const BATCH_SEGMENT = /^(?:0[xX])?([0-9a-fA-F]{64})$/;
-const INTEGER = /^\d{1,9}$/;
+const INTEGER = /^\d{1,30}$/;
 const DECIMAL = /^\d{1,78}$/;
 
 /**
@@ -69,12 +69,12 @@ const DECIMAL = /^\d{1,78}$/;
  * Null when a named key has two different values (which one Ant reads isn't
  * Freedom's to guess).
  */
-function namedQuery(params, named) {
+function namedQuery(params, named, untrimmed = []) {
   const out = {};
   for (const key of named) {
-    // Ant trims a parameter's value; the same value repeated is one value
-    // (round 40).
-    const values = [...new Set(params.getAll(key).map((value) => value.trim()))];
+    // Ant trims a number's value (never a batch ID's); the same value
+    // repeated is one value (rounds 40, 41).
+    const values = [...new Set(params.getAll(key).map((value) => (untrimmed.includes(key) ? value : value.trim())))];
     if (values.length > 1) return null;
     if (values.length === 1) out[key] = values[0];
   }
@@ -84,7 +84,7 @@ function namedQuery(params, named) {
 /** A canonical non-negative integer string, or undefined (absent), or null (malformed). */
 function canonicalInteger(value) {
   if (value === undefined) return undefined;
-  return INTEGER.test(value) ? String(Number(value)) : null;
+  return INTEGER.test(value) ? BigInt(value).toString() : null;
 }
 
 /**
@@ -119,7 +119,7 @@ function routeOf(method, target) {
   if (path === PATHS.chequebookBalance) return { name: 'chequebookBalance' };
   if (path === PATHS.chainState) return { name: 'chainState' };
   if (path === PATHS.quote) {
-    const query = namedQuery(params, ['batchId', 'depth', 'days']);
+    const query = namedQuery(params, ['batchId', 'depth', 'days'], ['batchId']);
     const days = canonicalInteger(query?.days);
     const depth = canonicalInteger(query?.depth);
     const batchId = query?.batchId === undefined ? undefined : BATCH_SEGMENT.exec(query.batchId)?.[1]?.toLowerCase() ?? null;
