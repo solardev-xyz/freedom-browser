@@ -223,6 +223,9 @@ const FIGURES_UNCONFIRMED_MESSAGE = "Freedom couldn't read your node's wallet ag
 const BATCH_UNCONFIRMED_MESSAGE = "Your Swarm node couldn't read this batch's balance just now, so Freedom asks nothing until it can.";
 // An extension's own price saying the chain has no such batch: a chain
 // backend can lag, so nothing is asked until the batch reads (round 41).
+// A resize that adds days priced below what any batch with time left would
+// cost at the rate confirmed (Codex round 43).
+const RESIZE_UNCONFIRMED_MESSAGE = "Your Swarm node's price for growing this batch doesn't fit a batch with time left at the current rate, so Freedom asks nothing until it reads both again.";
 const BATCH_ABSENT_UNCONFIRMED_MESSAGE = "Your Swarm node says the chain doesn't show this batch just now, so Freedom asks nothing until it can confirm it.";
 // An extension whose price gives the batch another depth than the node's
 // list (a resize mined, its registration missed): nothing asked until they
@@ -3728,6 +3731,7 @@ function createPublishSetupService({
     if (notice.kind === 'batch-unconfirmed') return BATCH_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'batch-depth-unconfirmed') return BATCH_DEPTH_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'batch-absent-unconfirmed') return BATCH_ABSENT_UNCONFIRMED_MESSAGE;
+    if (notice.kind === 'resize-unconfirmed') return RESIZE_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'deposit-unconfirmed') return DEPOSIT_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'room-unconfirmed') return ROOM_UNCONFIRMED_MESSAGE;
     return null;
@@ -4959,11 +4963,13 @@ function createPublishSetupService({
         const said = answer.data.message;
         if (said.startsWith('read storage price:')) observe('rate', seq, undefined, { check: false });
         if (query.batchId && (said.startsWith('read batch:') || said.startsWith('read storage balance:'))) observe(`batch:${query.batchId}`, seq, undefined, { check: false });
+        if (said.startsWith('read swap price:')) observe('pool', seq, undefined, { check: false });
       }
       checkAsk();
       return;
     }
     const { data } = answer;
+    observeSwap(seq, data);
     if (key) {
       observe(key, seq, priceValue(data), { check: false });
       // A resize priced with no added days at no cost at all: its top-up is
@@ -4985,6 +4991,17 @@ function createPublishSetupService({
     }
     observeWallet(seq, data.walletAddress, data.walletXdaiWei, data.walletBzzPlur);
     checkAsk();
+  }
+  // The pool's price, shared by every price that acquires xBZZ (round 43):
+  // the xDAI a price swaps for exactly the xBZZ it acquires, whatever it
+  // prices. Two prices acquiring the same quantity must swap the same input;
+  // a newer one that differs says the pool moved. Prices that acquire
+  // nothing don't depend on it.
+  function observeSwap(seq, data) {
+    const quantity = decimal(data?.bzzToAcquirePlur);
+    if (quantity === undefined || BigInt(quantity) === 0n) return;
+    observe(`swap:${quantity}`, seq, decimal(data.swapInputWei), { check: false });
+    observe('pool', seq, 'read', { check: false });
   }
   // The postage rate a price's amount per chunk is made of (Ant v0.5.81
   // funding.rs: max(1, currentPrice) × 17,280 blocks a day × days), for a
@@ -5023,7 +5040,17 @@ function createPublishSetupService({
     const wallet = walletAddress.toLowerCase();
     observe(`xdai:${wallet}`, seq, decimal(xdaiWei), { check: false });
     observe(`xbzz:${wallet}`, seq, decimal(bzzPlur), { check: false });
+    // A failed read of the node's wallet newer than this one, from before
+    // its payer was known (round 43): this payer's balances are unconfirmed
+    // from then.
+    if (walletFailure?.run === nodeRun && walletFailure.seq > seq) {
+      observe(`xdai:${wallet}`, walletFailure.seq, undefined, { check: false });
+      observe(`xbzz:${wallet}`, walletFailure.seq, undefined, { check: false });
+    }
   }
+  // The newest failed read of the node's wallet in this node run, kept also
+  // while no payer is attached to a price yet (round 43).
+  let walletFailure = null;
   // A deposit read: the account's, a top-up's own price, a buy's book read
   // or anyone else's. It gives the payer's balances, its book, the book's
   // eligibility, and the price of that top-up (the target's, or a chosen
@@ -5036,6 +5063,7 @@ function createPublishSetupService({
       if (antStorageApi.isStorageRouteMissing(answer)) return;
       // Its inputs couldn't be confirmed: that price, and the known payer's.
       if (key) observe(key, seq, undefined, { check: false });
+      if (answer.status === 502 && isAntAnswer(answer) && answer.data.message.startsWith('read swap price:')) observe('pool', seq, undefined, { check: false });
       const payer = establishedPayer();
       if (payer) {
         for (const name of ['xdai', 'xbzz', 'book', 'bookpolicy']) observe(`${name}:${payer}`, seq, undefined, { check: false });
@@ -5044,6 +5072,7 @@ function createPublishSetupService({
       return;
     }
     const { data } = answer;
+    observeSwap(seq, data);
     const known = chequebookStateOf(data.chequebook, 'deposit') !== 'unknown';
     if (key) observe(key, seq, known ? priceValue(data, { book: query.amount === null }) : undefined, { check: false });
     if (isAddress(data.walletAddress)) {
@@ -5056,6 +5085,11 @@ function createPublishSetupService({
         bookBasis = present && data.managed !== false && decimal(data.targetPlur)
           ? { seq, run: nodeRun, wallet, chequebook: data.chequebook.toLowerCase(), targetPlur: data.targetPlur }
           : null;
+        // The newest total of this node run, which may have arrived before
+        // this deposit read: reconciled now that the book's address and
+        // target are known (round 43). One older than this read is older
+        // than its own book figure, so it changes nothing.
+        if (bookBasis && bookTotalRead?.run === nodeRun) reconcileBookTotal(bookTotalRead.seq, bookTotalRead.total, { check: false });
       }
     }
     checkAsk();
@@ -5064,6 +5098,7 @@ function createPublishSetupService({
   // the established payer's balances unconfirmed (round 39).
   function recordWallet(seq, data) {
     if (!data) {
+      if (!walletFailure || walletFailure.run !== nodeRun || walletFailure.seq < seq) walletFailure = { seq, run: nodeRun };
       const payer = establishedPayer();
       if (!payer) return;
       observe(`xdai:${payer}`, seq, undefined, { check: false });
@@ -5091,22 +5126,30 @@ function createPublishSetupService({
   // target the newest deposit read gave, says what the book lacks now
   // (Codex round 38). If the book may have changed since (another address
   // read since), that book is unconfirmed until it is read again.
+  // The newest total read of the node's chequebook in this node run (null:
+  // it failed), kept also before a deposit read gave its address and target,
+  // so it is reconciled when one does (round 43).
+  let bookTotalRead = null;
   function recordBookBalance(seq, data) {
+    const total = toBigInt(decimal(data?.totalBalance) ?? null);
+    if (!bookTotalRead || bookTotalRead.run !== nodeRun || bookTotalRead.seq < seq) bookTotalRead = { seq, run: nodeRun, total };
+    reconcileBookTotal(seq, total);
+  }
+  function reconcileBookTotal(seq, total, { check = true } = {}) {
     if (bookBasis?.run !== nodeRun) return;
     // Its total couldn't be read (the balance RPC failed): that book is
     // unconfirmed until it is read again (round 39).
-    const total = toBigInt(decimal(data?.totalBalance) ?? null);
     if (total === null) {
-      observe(`book:${bookBasis.wallet}`, seq, undefined);
+      observe(`book:${bookBasis.wallet}`, seq, undefined, { check });
       return;
     }
     const latest = bookAddressRead?.run === nodeRun && bookAddressRead.seq > bookBasis.seq ? bookAddressRead.address : bookBasis.chequebook;
     if (latest !== bookBasis.chequebook) {
-      observe(`book:${bookBasis.wallet}`, seq, undefined);
+      observe(`book:${bookBasis.wallet}`, seq, undefined, { check });
       return;
     }
     const target = BigInt(bookBasis.targetPlur);
-    observe(`book:${bookBasis.wallet}`, seq, `managed:${(target > total ? target - total : 0n).toString()}`);
+    observe(`book:${bookBasis.wallet}`, seq, `managed:${(target > total ? target - total : 0n).toString()}`, { check });
   }
 
   /**
@@ -5125,6 +5168,14 @@ function createPublishSetupService({
     if (!wallet) return { entries };
     entries.push({ key: `xdai:${wallet}`, seq: priceSeq, value: decimal(data.walletXdaiWei) ?? null, own: true });
     entries.push({ key: `xbzz:${wallet}`, seq: priceSeq, value: decimal(data.walletBzzPlur) ?? null, own: true });
+    // What it swaps for the xBZZ it acquires, and the pool read that says
+    // so: any price acquiring the same quantity can contradict it, and a
+    // failed read of the pool suspends it (round 43). None to acquire, none.
+    const quantity = decimal(data.bzzToAcquirePlur);
+    if (quantity !== undefined && BigInt(quantity) > 0n) {
+      entries.push({ key: `swap:${quantity}`, seq: priceSeq, value: decimal(data.swapInputWei) ?? null, own: true });
+      entries.push({ key: 'pool', seq: priceSeq, value: 'read', own: true });
+    }
     // The postage rate its amount per chunk is made of (a buy, or a plain
     // extension), which any other read of the rate can contradict (round 39).
     if (current.kind !== 'deposit') {
@@ -5185,6 +5236,17 @@ function createPublishSetupService({
           // The price read the book after that read: what it implies.
           const implied = seen.value.startsWith('deploy:') ? `deploy:${deposit}` : `managed:${deposit}`;
           entries.push({ key: `book:${wallet}`, seq: priceSeq, value: implied, own: true, implied: true });
+        }
+        // A managed book's deposit goes to that book: its address must be
+        // confirmed before anything is asked, and is an input the ask stands
+        // on (round 43). A price that recovers only the amount (a failed
+        // watch left the address unknown) has the book read first. Only a
+        // book still to deploy has none.
+        const bookNow = entries.find((entry) => entry.key === `book:${wallet}`)?.value ?? '';
+        if (bookNow.startsWith('managed:')) {
+          const eligible = observations.get(`bookpolicy:${wallet}`);
+          if (!eligible || eligible.failed || !eligible.value.startsWith('managed|0x')) return { entries, confirm: true };
+          entries.push({ key: `bookpolicy:${wallet}`, seq: eligible.seq, value: eligible.value });
         }
       }
     } else if (current.batchObs) {
@@ -5512,6 +5574,34 @@ function createPublishSetupService({
       emit();
       scheduleQuote(current);
       return;
+    }
+    // A resize that also adds days: Ant prices it at (F - 1) x remaining +
+    // F x days x 17,280 x rate per chunk, F = 2^(depth added) (funding.rs),
+    // so with any balance left it costs more than F x days x 17,280 at the
+    // rate confirmed. A price at or below that fits no batch with time left
+    // at that rate: nothing is asked until the batch and the rate read again
+    // (round 43). Neither read is taken as the stale one, so it is no drain.
+    if (current.kind === 'extend' && current.params.depth != null && Number(current.params.days) > 0) {
+      const baseline = current.rateAtDispatch;
+      const perChunk = toBigInt(decimal(res.data?.amountPerChunk) ?? null);
+      if (baseline && !baseline.failed && perChunk !== null && Number.isInteger(current.batchDepth) && current.params.depth > current.batchDepth) {
+        const factor = 2n ** BigInt(current.params.depth - current.batchDepth);
+        const floor = factor * BigInt(current.params.days) * BLOCKS_PER_DAY * BigInt(baseline.value);
+        if (perChunk <= floor) {
+          if (current.finalCheck) {
+            refuseApproval(current);
+            return;
+          }
+          withdrawFigure(current);
+          current.notice = { kind: 'resize-unconfirmed' };
+          emit();
+          // The rate read again: a plain extension's price of the same batch
+          // and days gives it (a boundary read, recorded as it answers).
+          void fetchQuote({ kind: 'extend', params: { batchId: current.params.batchId, days: current.params.days, depth: null } }).catch(() => {});
+          scheduleQuote(current);
+          return;
+        }
+      }
     }
     if (built.confirm) {
       // A deposit the price asserts on a book whose policy isn't known:

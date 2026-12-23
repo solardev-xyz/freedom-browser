@@ -620,6 +620,53 @@ test("a card approved while a failed watch left its book unknown: both budgets n
   }
 });
 
+// Codex round 43: a good account read of book A, then a fresh refresh that
+// fails before the buy is armed (A's address unknown); the endpoint is
+// back by the price. The buy reads A again before it asks, so both budgets
+// name A; only A's total fails during the write, every list after the
+// answer is held, and the node's one transfer goes in once.
+test("a buy armed after a failed watch reads its book first: both budgets name it, and its one top-up goes in", async () => {
+  let settlement;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    const opened = jest.spyOn(w.policy, 'open');
+    const settling = jest.spyOn(w.policy, 'openSettlement');
+    const read = w.ant.getSettlementDeposit.getMockImplementation();
+    const list = w.ant.getStamps.getMockImplementation();
+    const buy = w.ant.buyStorage.getMockImplementation();
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    w.ant.getSettlementDeposit.mockImplementation(async () => fail(503, 'chain unavailable'));
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    w.ant.getSettlementDeposit.mockImplementation(read);
+    let releaseLists = null;
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      await require('./node-read-boundary').over({ getChequebookBalance: async () => fail(502, 'rpc: error sending request'), currentNodeUrl: () => 'http://127.0.0.1:1633' }).getChequebookBalance();
+      w.ant.getStamps.mockImplementation(() => new Promise((resolve) => {
+        const previous = releaseLists;
+        releaseLists = () => {
+          previous?.();
+          resolve(list());
+        };
+      }));
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['confirming', 'done', 'failed'].includes(phase(w)));
+    expect(why(w)).toBeNull();
+    expect(opened.mock.calls[0][1]).toMatchObject({ chequebook: CHEQUEBOOK });
+    await w.settle();
+    expect(settling.mock.calls[0]?.[1]).toMatchObject({ chequebook: CHEQUEBOOK });
+    expect(settlement.error).toBeUndefined();
+    expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(1);
+    expect(w.deposit()).toBe(DEPOSIT);
+    w.ant.getStamps.mockImplementation(list);
+    releaseLists?.();
+  } finally {
+    await w.done();
+  }
+});
+
 test('an approved extension tops up the batch at its depth; another batch is refused', async () => {
   const w = await world();
   try {
