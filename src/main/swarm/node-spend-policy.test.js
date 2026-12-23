@@ -3,7 +3,7 @@
 // tx.rs), screened against the user's approvals.
 
 const { Wallet, Interface } = require('ethers');
-const { CONTRACTS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, createRefillSettingsStore } = require('./node-spend-policy');
+const { CONTRACTS, SELECTORS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, createRefillSettingsStore } = require('./node-spend-policy');
 
 const node = Wallet.createRandom();
 const other = Wallet.createRandom();
@@ -490,6 +490,34 @@ describe('coverage carried forward (round 8 on #1565)', () => {
     const tight = createNodeSpendPolicy({ ethCall: factory(true) });
     tight.openSettlement('settle:3', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: 1n });
     expect(await tight.screen(await tx.transfer(DEP))).toEqual(refused('network fee'));
+  });
+
+  // Codex round 39 on #1571: a first buy's book doesn't exist when the buy
+  // answers, so its settlement has no address. The deposit goes only to a
+  // book the factory deployed whose issuer is this wallet, then only to
+  // that one book, within what is left.
+  test("a first buy's settlement pays only a factory book this wallet issues, then only that book", async () => {
+    const NEW_BOOK = '0x' + 'd1'.repeat(20);
+    const THEIRS = '0x' + 'd2'.repeat(20);
+    const ANOTHER = '0x' + 'd3'.repeat(20);
+    const issuers = new Map([[NEW_BOOK, node.address], [THEIRS, other.address], [ANOTHER, node.address]]);
+    const ethCall = async ({ to, data }) => {
+      if (data.startsWith(`0x${SELECTORS.issuer}`)) return `0x${'0'.repeat(24)}${issuers.get(to.toLowerCase()).slice(2).toLowerCase()}`;
+      return issuers.has(`0x${data.slice(-40)}`) ? `0x${'0'.repeat(63)}1` : `0x${'0'.repeat(64)}`;
+    };
+    const policy = createNodeSpendPolicy({ ethCall });
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: 10n ** 15n });
+    // Ant deploys the book: its fee bounded as with no budget open, not by
+    // the fees the settlement has left.
+    expect(await policy.screen(await tx.deployBook())).toEqual(ok);
+    // Another wallet's factory book: refused.
+    expect(await policy.screen(await tx.transfer(DEP, THEIRS))).toEqual(refused('goes somewhere else'));
+    expect(await policy.screen(await tx.transfer(DEP / 2n, NEW_BOOK))).toEqual(ok);
+    // Then that book only, even another this wallet issues.
+    expect(await policy.screen(await tx.transfer(DEP / 2n, ANOTHER))).toEqual(refused('goes somewhere else'));
+    expect(await policy.screen(await tx.transfer(DEP / 2n, NEW_BOOK))).toEqual(ok);
+    // The deposit spent: a second attempt of the whole is refused.
+    expect(await policy.screen(await tx.transfer(DEP, NEW_BOOK))).toEqual(refused('No refill was approved'));
   });
 
   test("a write's own budget is chosen before a settlement for the same wallet", async () => {

@@ -14,7 +14,7 @@ const { Wallet, Interface } = require('ethers');
 jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 
 const { startAntChainBridge } = require('./ant-chain-bridge');
-const { createNodeSpendPolicy, CONTRACTS } = require('./node-spend-policy');
+const { createNodeSpendPolicy, CONTRACTS, SELECTORS } = require('./node-spend-policy');
 const { createPublishSetupService, createMemoryPendingStore } = require('./publish-setup-service');
 
 const erc20 = new Interface(['function approve(address,uint256)', 'function transfer(address,uint256)']);
@@ -25,6 +25,9 @@ const postage = new Interface([
 const helper = new Interface(['function swapXdaiForBzz(address,uint256)']);
 
 const CHEQUEBOOK = '0x' + 'cb'.repeat(20);
+// The book a first buy's node deploys after it answers (Codex round 39).
+const NEW_BOOK = '0x' + 'b0'.repeat(20);
+const factory = new Interface(['function deploySimpleSwap(address,uint256,bytes32)']);
 const BATCH = 'ab'.repeat(32);
 // 30 days at 126 PLUR a block: a multiple of 518,400 blocks, as Ant prices it (funding.rs).
 const PER_CHUNK = 126n * 518_400n;
@@ -65,7 +68,7 @@ async function until(check, ms = 3_000) {
 }
 
 /** A world: the node wallet, the real policy and bridge, a fake Ant and the setup service. */
-async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, deferTransfers = false, holdTransfers = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
+async function world({ firstRun = false, refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, deferTransfers = false, holdTransfers = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
   const wallet = Wallet.createRandom();
   let nonce = 0;
   const broadcasts = [];
@@ -128,8 +131,8 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   let refillLog = [];
   const policy = createNodeSpendPolicy({
     getRefillCap: () => refillCap,
-    // The factory deployed this chequebook.
-    ethCall: async () => '0x' + '0'.repeat(63) + '1',
+    // The factory deployed this chequebook, and this wallet issues it.
+    ethCall: async ({ data }) => (data.startsWith(`0x${SELECTORS.issuer}`) ? `0x${'0'.repeat(24)}${wallet.address.slice(2).toLowerCase()}` : '0x' + '0'.repeat(63) + '1'),
     refillStore: { load: () => refillLog, save: (entries) => ((refillLog = entries), true) },
   });
   const bridge = await startAntChainBridge({
@@ -161,6 +164,10 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   // The node process: its spawn time, a new one after a stop and start.
   let spawn = 1;
   let depositPlur = 0n;
+  // firstRun: no book until the node deploys one after a buy answers, and
+  // says its address only after it sent the deposit (Ant v0.5.81, antd
+  // main.rs): the deposit read says none, managed, the target, no shortfall.
+  let book = firstRun ? null : CHEQUEBOOK;
   const quote = (overrides = {}) => ({
     depth: 20,
     days: 30,
@@ -189,13 +196,14 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     getStorageQuote: jest.fn(async ({ batchId } = {}) => ok(batchId ? quote({ settlementDepositPlur: '0', bzzToAcquirePlur: (PER_CHUNK * 2n ** 20n).toString() }) : quote())),
     getSettlementDeposit: jest.fn(async () =>
       ok({
-        chequebook: CHEQUEBOOK,
+        chequebook: book,
         managed: true,
-        depositPlur: depositPlur.toString(),
+        depositPlur: book ? depositPlur.toString() : '0',
         targetPlur: DEPOSIT.toString(),
-        // As Ant computes it (funding.rs): what the book lacks of its target.
-        shortfallPlur: (depositPlur >= DEPOSIT ? 0n : DEPOSIT - depositPlur).toString(),
-        needsTopUp: depositPlur < DEPOSIT,
+        // As Ant computes it (funding.rs): what the book lacks of its target;
+        // none for a book not there yet (chainreader.rs).
+        shortfallPlur: book && depositPlur < DEPOSIT ? (DEPOSIT - depositPlur).toString() : '0',
+        needsTopUp: Boolean(book) && depositPlur < DEPOSIT,
         walletAddress: wallet.address,
         // What the wallet holds, and so what a chosen amount still needs swapping for.
         walletBzzPlur: (walletBzz > 0n ? walletBzz : 0n).toString(),
@@ -224,7 +232,26 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
       if (failed) return failed;
       stamps = [...stamps, { batchID: 'cd'.repeat(32), usable: !propagating, propagating, depth, amount: amountPerChunk }];
       const settle = async () => {
-        const settled = await send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
+        if (!book) {
+          // The first buy's book: deployed, the deposit sent inside the
+          // auto-deploy, topped up again on enabling it if still short, and
+          // only then its address said (antd main.rs, chequebook_store.rs).
+          const deployed = await send(CONTRACTS.CHEQUEBOOK_FACTORY, factory.encodeFunctionData('deploySimpleSwap', [wallet.address, 86400n, '0x' + '22'.repeat(32)]));
+          if (deployed.error) {
+            onSettle?.(deployed);
+            return deployed;
+          }
+          let sent = await send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [NEW_BOOK, DEPOSIT]));
+          if (!sent.error) depositPlur += DEPOSIT;
+          if (depositPlur < DEPOSIT) {
+            sent = await send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [NEW_BOOK, DEPOSIT - depositPlur]));
+            if (!sent.error) depositPlur = DEPOSIT;
+          }
+          book = NEW_BOOK;
+          onSettle?.(sent);
+          return sent;
+        }
+        const settled = await send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [book, DEPOSIT]));
         if (!settled.error) depositPlur += DEPOSIT;
         onSettle?.(settled);
         return settled;
@@ -313,7 +340,9 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     get service() {
       return service;
     },
-    stamps: () => stamps, refillLog: () => refillLog, deposit: () => depositPlur,
+    stamps: () => stamps, refillLog: () => refillLog, deposit: () => depositPlur, book: () => book,
+    // The transfers the chain took to `to`.
+    transfersTo: (to) => broadcasts.filter((sent) => sent.to?.toLowerCase() === CONTRACTS.BZZ && sent.data.startsWith(erc20.getFunction('transfer').selector) && erc20.decodeFunctionData('transfer', sent.data)[0].toLowerCase() === to),
     setDeposit: (plur) => (depositPlur = plur),
     passTime: (ms) => (clockAhead += ms),
     // The held transfer's broadcast ends: 'rejected' (never sent) or 'sent'.
@@ -381,6 +410,36 @@ test("Setup open through a buy: an account read between the swap and the answer 
     expect(settlement.error).toBeUndefined();
     expect(w.broadcasts).toHaveLength(4);
     expect(w.deposit()).toBe(DEPOSIT);
+  } finally {
+    await w.done();
+  }
+});
+
+// Codex round 39: the first buy, no chequebook yet. The node deploys its
+// book after the buy answers, sends the deposit inside the auto-deploy and
+// tops it up on enabling it if still short, both before it says the book's
+// address; no refill was ever approved. Exactly one deposit goes in, and a
+// later read that sees the new book sends nothing more.
+test('a first buy with no chequebook: the deposit goes into the book the node deploys after the answer, exactly once', async () => {
+  let settlement;
+  const w = await world({ firstRun: true, holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect([phase(w), why(w)]).toEqual(['done', null]);
+    expect(w.asks[0].deposit).toBe(DEPOSIT.toString());
+    // A read before the node says where its book is: still none.
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.book()).toBeNull();
+    await w.settle();
+    expect(settlement.error).toBeUndefined();
+    expect(w.transfersTo(NEW_BOOK)).toHaveLength(1);
+    expect(w.deposit()).toBe(DEPOSIT);
+    // A later read sees the new book at its target: nothing more goes in.
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.book()).toBe(NEW_BOOK);
+    expect(w.transfersTo(NEW_BOOK)).toHaveLength(1);
+    expect(w.service.getState().operation.result.settlement).toBeUndefined();
   } finally {
     await w.done();
   }

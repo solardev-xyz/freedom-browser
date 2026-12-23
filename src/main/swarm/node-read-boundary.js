@@ -17,6 +17,12 @@
  *   inspection.
  * - the agent's diagnostic GETs go through node-request-controller.js.
  *
+ * The core also reads a batch on Gnosis itself for a site's
+ * `swarm_addBatch` (its `swarm.describe` and the add's own recheck,
+ * page-swarm-core.js): what it answers of the batch asked about goes
+ * through here too (`beginBatch`, Codex round 39), never the page's
+ * parameter alone, and never as inventory.
+ *
  * Each read takes a handle when it is dispatched. The observer gives it its
  * request id and records which backend the read went to. The validated,
  * complete answer from the node is then recorded the moment it comes, before
@@ -145,6 +151,24 @@ function begin({ method, path, backend }) {
 }
 
 /**
+ * The core's own read of one batch (`swarm.describe` or the add's recheck
+ * for `swarm_addBatch`), dispatched to `backend`: its handle, or null for an
+ * ID that isn't one or with nothing observing. Its answer is settled with
+ * `data` from `coreBatchAnswer` (page-swarm-core.js).
+ */
+function beginBatch({ id, backend }) {
+  const batch = typeof id === 'string' ? BATCH_SEGMENT.exec(id)?.[1]?.toLowerCase() : null;
+  if (!batch || !observer) return null;
+  const by = observer;
+  try {
+    return { observer: by, route: { name: 'coreBatch', id: batch }, token: by.begin({ url: backendUrl(backend) }) };
+  } catch (err) {
+    log.warn(`[NodeReads] a read couldn't be started: ${err.message}`);
+    return null;
+  }
+}
+
+/**
  * The node's answer to a boundary read. `data` is the parsed JSON body, given
  * only when the whole body was read; `message` is the node's own error
  * message, if any. A read that failed in transport is
@@ -258,4 +282,4 @@ function readers() {
   return production;
 }
 
-module.exports = { PATHS, routeOf, setObserver, clearObserver, begin, settle, parsedBody, over, readers, READS };
+module.exports = { PATHS, routeOf, setObserver, clearObserver, begin, beginBatch, settle, parsedBody, over, readers, READS };

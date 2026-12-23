@@ -79,6 +79,7 @@ const SELECTORS = Object.freeze({
   cashCheque: selector('cashChequeBeneficiary(address,uint256,bytes)'),
   withdraw: selector('withdraw(uint256)'),
   deployedContracts: selector('deployedContracts(address)'),
+  issuer: selector('issuer()'),
 });
 
 // A value-free transaction's fee with no operation running: Ant's largest
@@ -263,8 +264,11 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
   /**
    * What a finished buy may still spend: Ant settles its chequebook deposit
    * after the buy has answered. Only that: the remaining deposit, to
-   * `chequebook` (or, unknown, one the factory deployed), and the remaining
-   * fees; nothing else. The caller retires it (`close`) on settlement,
+   * `chequebook`, and the remaining fees; nothing else. A first buy's book
+   * doesn't exist when the buy answers: Ant deploys it, then sends the
+   * deposit, before it says the book's address (Codex round 39). With no
+   * `chequebook`, the deposit goes only to a book the factory deployed whose
+   * issuer is this wallet, and then only to that one book. The caller retires it (`close`) on settlement,
    * expiry, the node stopping or restarting, and shutdown; it closes itself
    * once the deposit is spent. A write's own budget for the same wallet is
    * always chosen first.
@@ -285,6 +289,18 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       exactDeposit: false,
       spent: { swapXdaiWei: 0n, gasWei: 0n, storagePlur: 0n, depositPlur: 0n },
     });
+  }
+
+  // A chequebook the factory deployed for `wallet`: its issuer is that
+  // wallet (SimpleSwap's `issuer()`).
+  async function isPayersChequebook(address, wallet) {
+    if (!ethCall || !(await isFactoryChequebook(address))) return false;
+    try {
+      const word = await ethCall({ to: getAddress(address), data: `0x${SELECTORS.issuer}` });
+      return typeof word === 'string' && /^0x[0-9a-fA-F]{64}$/.test(word) && `0x${word.slice(-40)}`.toLowerCase() === wallet;
+    } catch {
+      return false;
+    }
   }
 
   async function isFactoryChequebook(address) {
@@ -389,10 +405,14 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     const early = decideInOperation(op, tx, what, undefined);
     if (early.refusal) return refuse(early.refusal);
     let factory;
-    if (what.kind === 'transfer' && !op.chequebook) factory = await isFactoryChequebook(what.recipient);
+    if (what.kind === 'transfer' && !op.chequebook) {
+      factory = op.settlement ? await isPayersChequebook(what.recipient, op.wallet) : await isFactoryChequebook(what.recipient);
+    }
     const decision = decideInOperation(op, tx, what, factory);
     if (decision.refusal) return refuse(decision.refusal);
     const { spend } = decision;
+    // A first buy's settlement, its book found: that book only from now on.
+    if (op.settlement && what.kind === 'transfer' && !op.chequebook) op.chequebook = lower(what.recipient);
     for (const [name, amount] of Object.entries(spend)) op.spent[name] += amount;
     // A swap or a top-up's transfer let out: the setup service records it
     // (payment-book.js), with its hash for its receipt, before it goes. A
@@ -454,7 +474,10 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     const op =
       candidates.find((candidate) => !candidate.settlement) ??
       candidates.find((candidate) => candidate.settlement && candidate.spent.depositPlur < candidate.depositPlur);
-    if (op) return screenInOperation(op, tx, what);
+    // A settlement pays its deposit; a first buy's book deployed meanwhile is
+    // what it is with no budget open (its fee bounded on its own), whatever
+    // fees the settlement has left (Codex round 39).
+    if (op && !(op.settlement && what.kind === 'chequebook-deploy')) return screenInOperation(op, tx, what);
     if (feeOf(tx) > MAX_FREE_FEE_WEI) return refuse('The network fee is too high');
     switch (what.kind) {
       case 'chequebook-deploy':

@@ -76,6 +76,9 @@ const BOUNDARY_TRANSPORTS = {
   'swarm/ant-storage-api.js': "main's own reads: readers() and antGet",
   'core/swarm-shell.js': "the core's reads: Storage, a site's storage status, the agent's batch choice and inspection",
   'node-request-controller.js': "the agent's diagnostic GETs",
+  // Not a dial of its own (swarm-shell.js dials for it): the core reads a
+  // site's batch on Gnosis itself, and its answer goes through the boundary.
+  'page/page-swarm-core.js': "the core's own batch read for a site's swarm_addBatch (swarm.describe and the add)",
 };
 // Modules that dial the node, or hand a backend to one that does, without
 // carrying a boundary read of their own.
@@ -86,7 +89,6 @@ const OTHER_DIALERS = {
   'ens-prefetch.js': 'bzz content',
   'adblock/update-manager.js': 'filter feeds over antGet, which records any boundary read itself',
   'core/swarm-own-calls.js': "the backend main's own core calls go to, dialled by swarm-shell.js",
-  'page/page-swarm-core.js': "the backend a page's core calls go to, dialled by swarm-shell.js",
   'swarm/ant-api-call.js': "swarm-shell.js's one dial",
   'swarm/ant-api-chrome.js': "the chrome's Nodes menu: /addresses, /health, /peers, /topology",
   'swarm/ant-api-guard.js': "the guard on pages' dials",

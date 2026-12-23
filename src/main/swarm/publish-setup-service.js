@@ -3259,6 +3259,18 @@ function createPublishSetupService({
     const wallet = op.approval.wallet;
     const policy = observations.get(`bookpolicy:${wallet}`);
     const book = observations.get(`book:${wallet}`);
+    // Approved for a book still to deploy (the first buy): Ant deploys it
+    // after the buy answers and sends the deposit before it says the book's
+    // address (Codex round 39), so this opens at once, with no address. The
+    // bridge lets the deposit go only to a book the factory deployed whose
+    // issuer is this wallet, then only to that book, within what is left.
+    // Once Ant has said the book's address, that book's shortfall decides.
+    const approvedBook = (op.approvedSnapshot ?? []).find((entry) => entry.key === `book:${wallet}`)?.value ?? null;
+    if (op.approvalBook === null && typeof approvedBook === 'string' && approvedBook.startsWith('deploy')) {
+      const known = policy && !policy.failed ? policy.value.split('|') : null;
+      if (known?.[0] === 'unmanaged') return { state: 'withheld' };
+      if (!known || known[1] === 'none') return { state: 'open', chequebook: null, depositPlur: remainingDeposit, gasWei: remainingGas };
+    }
     if (!policy || policy.failed || !book || book.failed) return { state: 'unresolved' };
     const [management, address] = policy.value.split('|');
     if (management !== 'managed') return { state: 'withheld' };
@@ -4711,6 +4723,9 @@ function createPublishSetupService({
       case 'chainBatch':
         if (data) recordChainBatch(read.seq, route.id, data);
         return;
+      case 'coreBatch':
+        if (data) recordCoreBatch(read.seq, route.id, data);
+        return;
       case 'quote':
         if (route.query) recordPrice(read.seq, quoteKey(route.query), answer);
         return;
@@ -4747,6 +4762,16 @@ function createPublishSetupService({
     const ttl = data.batchTTL;
     if (normalizeBatchId(data.batchID) !== id || typeof ttl !== 'number' || !Number.isFinite(ttl) || !Number.isInteger(data.depth)) return;
     observe(`batch:${id}`, seq, ttl > 0 ? `live|${data.depth}` : 'chain-unconfirmed');
+  }
+  // What the core read of one batch on Gnosis for a site's add (round 39):
+  // the batch gone, or no balance left, or its depth there. Like the chain
+  // read, a disagreement with the list withdraws the ask that stands on the
+  // batch and has it read again; it is never kept as a drain, and one batch
+  // says nothing of room.
+  function recordCoreBatch(seq, id, { verdict, depth }) {
+    if (verdict === 'expired') observe(`batch:${id}`, seq, 'core-expired');
+    else if (verdict === 'absent') observe(`batch:${id}`, seq, 'core-absent');
+    else if (verdict === 'live' && Number.isInteger(depth)) observe(`batch:${id}`, seq, `live|${depth}`);
   }
   // A quote: exactly that purchase's price, and the payer's balances. A
   // failed one leaves that price unconfirmed, at its request id (round 38).

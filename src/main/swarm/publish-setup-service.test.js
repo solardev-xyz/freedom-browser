@@ -5478,6 +5478,46 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
   });
 
+  // Round 39: the core's own read of a site's batch for swarm_addBatch
+  // (page-swarm-core.js: swarm.describe and the add's recheck). With an
+  // extension of that batch waiting for funds, the core's typed expiry for
+  // it, before any list, withdraws the request on the first push; so does,
+  // independently, a verified depth there that differs from the list. Never
+  // kept as a drain: a readable list brings it back. Another batch, an ID
+  // that is none, and another node's answer change nothing.
+  test.each([
+    ['its typed expiry', { error: { code: 4100, message: 'The batch has expired', data: { reason: 'batch_expired' } } }],
+    ['its typed absence', { error: { code: 4100, message: 'No such batch', data: { reason: 'batch_not_found' } } }],
+    ['a verified depth that differs', { result: { batchId: BATCH_A, depth: 22, verified: true } }],
+  ])('round 39: the core\'s answer to a site\'s add, %s, withdraws an extension of that batch on the first push', async (_label, out) => {
+    const { coreBatchAnswer } = require('../page/page-swarm-core');
+    const live = { batchID: BATCH_A, usable: true, propagating: false, exists: true, depth: 20, bucketDepth: 16, utilization: 0, immutableFlag: true, amount: '100000000000', batchTTL: 2_000_000 };
+    const ctx = setup();
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [live] }));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody({ ...EXTEND_DAYS_QUOTE, walletXdaiWei: '400000000000000000' })));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    // Controls: another batch, an ID that is none, another node.
+    const answer = (id, backend, said) => {
+      const handle = nodeReads.beginBatch({ id, backend });
+      const data = coreBatchAnswer(id, said);
+      if (data) nodeReads.settle(handle, { ok: true, status: 200, data });
+    };
+    answer(BATCH_B, { url: NODE_URL }, out.error ? out : { result: { ...out.result, batchId: BATCH_B } });
+    answer('x', { url: NODE_URL }, out);
+    answer(BATCH_A, { url: 'http://192.168.1.20:1633' }, out);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    const from = ctx.published.length;
+    answer(BATCH_A, { url: NODE_URL }, out);
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+    expect(ctx.service.getState().operation.phase).not.toBe('failed');
+    // Read again: the list says it is live at its depth, so it is asked again.
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
   // A buy's settlement is bound to its approved run, and the write
   // succeeding never uses up its one chance: held while its book can't be
   // confirmed, opened once a read confirms it is still due, and reported

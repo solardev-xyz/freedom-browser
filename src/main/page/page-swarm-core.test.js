@@ -858,6 +858,77 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
   });
 });
 
+// The read boundary (node-read-boundary.js, #1571 Codex round 39): the core
+// reads a site's batch on Gnosis itself for swarm_addBatch. What it answers
+// of the batch asked about is recorded for the setup service, by when the
+// request was sent and for the node it went to: its expiry or absence (the
+// typed batch_expired and batch_not_found), its depth there. Never the
+// page's parameter alone, and nothing for another batch or an ID that
+// isn't one.
+describe("the core's own batch reads for a site's add reach the read boundary", () => {
+  const nodeReads = require('../swarm/node-read-boundary');
+  const { coreBatchAnswer } = require('./page-swarm-core');
+  let seen;
+  let observer;
+  beforeEach(() => {
+    seen = [];
+    let n = 0;
+    observer = { begin: (backend) => ({ n: (n += 1), backend }), record: (token, route, answer) => seen.push({ token, route, answer }) };
+    nodeReads.setObserver(observer);
+  });
+  afterEach(() => nodeReads.clearObserver(observer));
+  const expired = { code: 4100, message: 'The batch has expired', data: { reason: 'batch_expired' } };
+  async function describeRequest(env, n = 0) {
+    await until(() => env.core().requests('swarm.describe').length > n, `swarm.describe #${n}`);
+    return env.core().requests('swarm.describe')[n];
+  }
+
+  test("a description's typed expiry, and its depth, for the batch asked about; the add's own recheck too", async () => {
+    const env = await setup({ rules: { storage: false } });
+    const page = env.tab();
+    const refused = page.ask('swarm_addBatch', ADD);
+    const first = await describeRequest(env);
+    expect(seen).toEqual([]);
+    env.core().respond(first.id, { error_typed: writeTyped(expired) });
+    expect(await refused).toEqual({ error: expired });
+    expect(seen).toEqual([{ token: { n: 1, backend: { url: NODE_URL } }, route: { name: 'coreBatch', id: BATCH }, answer: { ok: true, status: 200, data: { verdict: 'expired' }, message: null } }]);
+    // Described with a depth: that depth. Then the add, which the core
+    // rechecks on Gnosis: its expiry by then.
+    const asked = page.ask('swarm_addBatch', ADD);
+    const second = await describeRequest(env, 1);
+    env.core().respond(second.id, typedResult(description({ depth: 21 })));
+    await until(() => env.prompts().length === 1, 'the add prompt');
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: false });
+    const request = await env.swarmRequest();
+    env.core().respond(request.id, { error_typed: writeTyped(expired) });
+    expect(await asked).toEqual({ error: expired });
+    expect(seen.slice(1).map(({ token, route, answer }) => [token.n, route.id, answer.data])).toEqual([
+      [2, BATCH, { verdict: 'live', depth: 21 }],
+      [3, BATCH, { verdict: 'expired' }],
+    ]);
+  });
+
+  test('another batch in the answer, an answer with nothing of the batch, or an ID that is none: nothing recorded', async () => {
+    const env = await setup();
+    const page = env.tab();
+    const other = page.ask('swarm_addBatch', ADD);
+    const described = await describeRequest(env);
+    env.core().respond(described.id, typedResult(description({ batchId: 'b8'.repeat(32) })));
+    await until(() => env.prompts().length === 1, 'the add prompt');
+    env.decide(env.prompts()[0].handle, false, { alwaysAllow: false });
+    await other.catch(() => {});
+    const invalid = page.ask('swarm_addBatch', { batchId: 'x' });
+    const refused = await describeRequest(env, 1);
+    env.core().respond(refused.id, { error_typed: writeTyped({ code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'batch_expired' } }) });
+    await invalid;
+    expect(seen).toEqual([]);
+    expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'wallet_mismatch' } } })).toBeNull();
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH } } })).toBeNull();
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22 } } })).toEqual({ verdict: 'live', depth: 22 });
+    expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'batch_not_found' } } })).toEqual({ verdict: 'absent' });
+  });
+});
+
 describe("the core's answer as the page gets it", () => {
   test("an error with its data; a 4900 setup reason takes the user to the setup screen, as the JS backend's did", async () => {
     const env = await setup();
