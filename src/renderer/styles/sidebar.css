@@ -585,6 +585,12 @@
   color: var(--muted);
 }
 
+/* Touch ID is a Mac feature. Elsewhere the row could only ever say "Not
+   available", so it is left out (#1585). A Mac without the sensor keeps it. */
+html:not([data-platform='darwin']) #sidebar-touchid-status {
+  display: none;
+}
+
 .security-value {
   font-size: 12px;
   font-weight: 500;
@@ -831,6 +837,13 @@
 .section-divider span {
   font-size: 12px;
   color: var(--muted);
+}
+
+/* "or enter password" only reads right under the Touch ID button it is an
+   alternative to; with that button hidden the password field stands alone
+   (#1585). */
+.unlock-touchid-btn.hidden + .password-section .section-divider {
+  display: none;
 }
 
 .password-section {
