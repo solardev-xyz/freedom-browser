@@ -55,7 +55,7 @@
     },
     {
       "name": "electron",
-      "version": "45.8.1",
+      "version": "45.8.2",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/electron/electron" },
@@ -1163,7 +1163,7 @@
     },
     {
       "kind": "notice",
-      "component": "@x402/core and @x402/evm NOTICE files (2.29.0 in 0.8.8, 2.34.0 now)",
+      "component": "@x402/core and @x402/evm NOTICE files (2.29.0 in 0.8.8, 2.35.0 now)",
       "details": "Both packages ship an Apache-2.0 NOTICE file, packed into app.asar, that NOTICES never reproduced. The 0.8.8 re-derivation looked for NOTICE files only in packages new to that release, and x402 was not.",
       "resolution": "NOTICES reproduces both texts since the 0.8.9-rc.1 re-derivation, which read every production package directory for NOTICE files; these two are the only ones."
     }
