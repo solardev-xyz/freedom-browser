@@ -175,6 +175,12 @@ export function describeExecuting(operation) {
 
 // A purchase its own answer confirmed (#1571): main composes what that
 // answer and the payment list say now (publish-setup-service.js).
+// A buy's chequebook deposit that Freedom didn't let through, and why.
+const SETTLEMENT_AT_END = {
+  withheld: "Freedom didn't let its chequebook deposit through: what the purchase was approved for changed.",
+  unconfirmed: "Freedom didn't let its chequebook deposit through: it couldn't confirm the deposit was still due.",
+};
+
 export function describeDone(operation, state = null) {
   const kind = operation?.request?.kind;
   if (kind === 'deposit') {
@@ -204,7 +210,9 @@ export function describeDone(operation, state = null) {
   const seen = SEEN_AT_END[operation?.result?.seen] ?? "Freedom couldn't confirm it is usable";
   // What to do now comes from readiness now, not from that report.
   const now = state?.readiness?.key === 'ready' ? 'You can publish on Swarm now.' : 'Storage shows whether it can be used.';
-  return `Your storage is bought; ${seen}. ${now}`;
+  // Its chequebook deposit, when Freedom let none through (Codex round 38).
+  const settlement = SETTLEMENT_AT_END[operation?.result?.settlement] ?? null;
+  return [`Your storage is bought; ${seen}.`, settlement, now].filter(Boolean).join(' ');
 }
 
 /**

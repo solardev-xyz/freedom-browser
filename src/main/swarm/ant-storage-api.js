@@ -277,13 +277,39 @@ async function antGet(endpoint, { headers, signal } = {}) {
   if (!hasNodeUrl()) throw notReady();
   const backend = nodeBackend({});
   if (!backend.url) throw notReady();
-  return backend.request({
-    path: endpoint,
-    method: 'GET',
-    headers,
-    signal,
-    // The caller's signal bounds it; the transport sets no deadline of its own.
-    headersTimeoutMs: null,
+  // A boundary read (node-read-boundary.js: a batch as the chain holds it,
+  // for the agent) is read whole here, and its answer recorded, before the
+  // caller reads the same body.
+  const boundary = require('./node-read-boundary');
+  const read = boundary.begin({ method: 'GET', path: endpoint, backend });
+  let response;
+  try {
+    response = await backend.request({
+      path: endpoint,
+      method: 'GET',
+      headers,
+      signal,
+      // The caller's signal bounds it; the transport sets no deadline of its own.
+      headersTimeoutMs: null,
+    });
+  } catch (err) {
+    boundary.settle(read, {});
+    throw err;
+  }
+  if (!read) return response;
+  let text;
+  try {
+    text = await readText(response, signal);
+  } catch (err) {
+    boundary.settle(read, {});
+    throw err;
+  }
+  const ok = response.status >= 200 && response.status <= 299;
+  boundary.settle(read, { ok, status: response.status, data: boundary.parsedBody(text) });
+  return new Response(NULL_BODY_STATUS.has(response.status) ? null : text, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
   });
 }
 
@@ -368,28 +394,24 @@ async function antRequest(
 const getHealth = (opts) => antRequest('GET', '/health', opts);
 const getNode = (opts) => antRequest('GET', '/node', opts);
 const getReadiness = (opts) => antRequest('GET', '/readiness', opts);
-const getStamps = (opts) => antRequest('GET', '/stamps', opts);
-// A batch as the chain has it (Bee's `/batches/{id}`): its depth there, which
-// the node's own list may not show yet after an unconfirmed resize.
-const getChainBatch = (batchId, opts) => antRequest('GET', `/batches/${batchId}`, opts);
+// The reads whose answers carry what a payment ask stands on (the batch
+// list and batches, the wallet and chequebook, the prices) are the read
+// boundary's (node-read-boundary.js, Codex round 38): it names them, and
+// records each answer as it comes. These are its readers, under the names
+// main has always called.
+const boundaryRead =
+  (name) =>
+  (...args) =>
+    require('./node-read-boundary').readers()[name](...args);
+const getStamps = boundaryRead('getStamps');
+const getChainBatch = boundaryRead('getChainBatch');
+const getWallet = boundaryRead('getWallet');
+const getChequebookAddress = boundaryRead('getChequebookAddress');
+const getChequebookBalance = boundaryRead('getChequebookBalance');
+const getStorageQuote = boundaryRead('getStorageQuote');
+const getSettlementDeposit = boundaryRead('getSettlementDeposit');
 const getAddresses = (opts) => antRequest('GET', '/addresses', opts);
-const getWallet = (opts) => antRequest('GET', '/wallet', opts);
-const getChequebookAddress = (opts) => antRequest('GET', '/chequebook/address', opts);
-const getChequebookBalance = (opts) => antRequest('GET', '/chequebook/balance', opts);
 const getSettlements = (opts) => antRequest('GET', '/settlements', opts);
-
-/**
- * Price a new batch (`{ depth, days }`) or an extension of an existing one
- * (`{ batchId, days, depth? }`; a `depth` resizes the batch and keeps its
- * expiry, `days` adds time on top).
- */
-function getStorageQuote({ depth, days, batchId } = {}, opts = {}) {
-  return antRequest('GET', '/v0/storage/quote', {
-    timeoutMs: QUOTE_TIMEOUT_MS,
-    ...opts,
-    query: { batchId, depth, days },
-  });
-}
 
 // `maxXdaiWei` on the three xDAI-funded writes is the matching quote's
 // `swapInputWei`: the most xDAI the node may swap. Ant v0.5.80+
@@ -420,27 +442,13 @@ function extendStorage({ batchId, amountPerChunk, depth, maxXdaiWei }, opts = {}
 }
 
 /**
- * The deposit's state and the price of topping it up to the node's target,
- * or, with `amountPlur`, of depositing that much more (Ant v0.5.80+,
- * freedom-hq/ant#332; an older release ignores `amount` and prices the
- * target top-up).
- */
-function getSettlementDeposit({ amountPlur, ...opts } = {}) {
-  return antRequest('GET', '/v0/settlement/deposit', {
-    timeoutMs: QUOTE_TIMEOUT_MS,
-    ...opts,
-    query: { amount: amountPlur },
-  });
-}
-
-/**
  * Top the chequebook deposit up to the node's target, or, with `amountPlur`
  * (a PLUR integer string), deposit that much more whatever the target,
  * swapping no more than `maxXdaiWei`. The publish setup service sends it only
  * to Ant v0.5.80 or newer (freedom-hq/ant#332), which reads both.
  */
 function topUpSettlementDeposit({ amountPlur, maxXdaiWei } = {}, opts = {}) {
-  return antRequest('POST', '/v0/settlement/deposit', {
+  return antRequest('POST', require('./node-read-boundary').PATHS.deposit, {
     timeoutMs: WRITE_TIMEOUT_MS,
     fetchImpl: untimedFetch,
     ...opts,

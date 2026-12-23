@@ -35,24 +35,6 @@ const { normalizeBatch, normalizeCoreBatch, registerSwarmIpc } = require('./stam
 registerSwarmIpc();
 
 const invoke = (channel, ...args) => ipcHandlers[channel]({}, ...args);
-
-// Round 37: the list Storage reads goes to the setup service as it answers
-// (list-observer.js), a failed read as failed.
-test('the list Storage reads is forwarded to the setup service, as it answers', async () => {
-  const observer = require('./list-observer');
-  const seen = [];
-  observer.setListObserver({ begin: () => 'token', record: (token, stamps) => seen.push([token, stamps]), recordBatch: () => {} });
-  try {
-    const batches = [coreBatch()];
-    mockCalls.stamps.mockResolvedValueOnce(batches);
-    await invoke('swarm:get-stamps');
-    mockCalls.stamps.mockRejectedValueOnce(new Error('down'));
-    await invoke('swarm:get-stamps');
-    expect(seen).toEqual([['token', batches], ['token', null]]);
-  } finally {
-    observer.setListObserver(null);
-  }
-});
 const VECTORS = swarmVectors('swarm.json');
 const testIfVectors = VECTORS ? test : test.skip;
 

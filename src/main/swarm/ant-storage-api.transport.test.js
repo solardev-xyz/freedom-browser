@@ -764,7 +764,7 @@ describe('a write whose deadline passes before it was dialled', () => {
       topUpSettlementDeposit: jest.fn(),
     };
     const service = createPublishSetupService({
-      api: setupApi,
+      api: require('./node-read-boundary').over(setupApi),
       getNodeStatus: () => ({ status: 'running', error: null }),
       getRegistryMode: () => 'bundled',
       restartNode: jest.fn(),

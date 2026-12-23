@@ -1244,12 +1244,14 @@ test('on a Swarm node Freedom does not run, Setup says where to buy storage, and
 // behind.
 describe('the pay step, round 15', () => {
   test('the ways to pay show as one group for a payable figure, with the node wallet\'s balance and where to check a payment already sent', async () => {
-    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const priced = payState();
+    priced.operation.quote.walletXdai = '0.12';
+    const state = { ...priced, account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
     await flush();
     expect(ctx.visible('publish-pay-instructions')).toBe(true);
-    expect(ctx.elements['publish-pay-balance'].textContent).toBe('Your node wallet holds 0.12 xDAI');
+    expect(ctx.elements['publish-pay-balance'].textContent).toBe('Your node wallet held 0.12 xDAI when this figure was priced');
     expect(ctx.elements['publish-pay-qr'].src).toBe('data:image/png;base64,QR');
     expect(ctx.elements['publish-pay-status'].textContent).toBe('Waiting for payment… The purchase goes on once your node sees it.');
     ctx.elements['publish-pay-history'].dispatch('click');
@@ -1337,13 +1339,18 @@ describe('the pay step, round 16', () => {
     expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
   });
 
+  // Codex round 38: the balance the figure was priced on, said as of that
+  // read; never a newer or older account read beside it (after a partial
+  // payment, the account read can show a balance the figure isn't on).
   test.each([
-    ['the wallet asked to be paid, read fresh', { walletAddress: NODE_WALLET, xdai: '0.12' }, false, 'Your node wallet holds 0.12 xDAI'],
-    ['the wallet asked to be paid, the last read old', { walletAddress: NODE_WALLET, xdai: '0.12', stale: true }, false, 'Your node wallet held 0.12 xDAI when last read'],
-    ['the wallet asked to be paid, the last read failed', { walletAddress: NODE_WALLET, xdai: '0.12' }, true, 'Your node wallet held 0.12 xDAI when last read'],
-    ['another wallet', { walletAddress: '0x' + '44'.repeat(20), xdai: '0.12' }, false, ''],
-  ])('the balance beside the figure, for %s', async (_label, account, accountError, text) => {
-    const ctx = await load({ state: { ...payState(), account, accountError } });
+    ['an account read newer than the figure', { walletAddress: NODE_WALLET, xdai: '0.3' }, false, '0.12', 'Your node wallet held 0.12 xDAI when this figure was priced'],
+    ['an account read that failed', { walletAddress: NODE_WALLET, xdai: '0.05' }, true, '0.12', 'Your node wallet held 0.12 xDAI when this figure was priced'],
+    ['no account read', null, false, '0', 'Your node wallet held 0 xDAI when this figure was priced'],
+    ['a figure without its balance', { walletAddress: NODE_WALLET, xdai: '0.12' }, false, undefined, ''],
+  ])('the balance beside the figure, with %s', async (_label, account, accountError, walletXdai, text) => {
+    const state = payState();
+    if (walletXdai !== undefined) state.operation.quote.walletXdai = walletXdai;
+    const ctx = await load({ state: { ...state, account, accountError } });
     await ctx.mod.openPublishSetup();
     await flush();
     expect(ctx.elements['publish-pay-balance'].textContent).toBe(text);

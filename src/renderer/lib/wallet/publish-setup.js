@@ -930,10 +930,9 @@ function renderPay(state, op) {
   // its "Send to your Swarm node" label goes with the instructions (round 36).
   if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI, rounded up to the cent` : 'Getting a price…';
   show(payAmountLabel, Boolean(quote));
-  // The node wallet's balance, as the Nodes card reads it, only for the
-  // wallet asked to be paid, and said as last known when that read is old:
-  // a payment already sent shows there once it arrives.
-  if (payBalance) payBalance.textContent = describeNodeBalance(state, quote);
+  // The node wallet's balance the figure was priced on (Codex round 38): a
+  // payment already sent shows in the next figure once it arrives.
+  if (payBalance) payBalance.textContent = describeNodeBalance(quote);
   // The ways to pay go together: only while there is a figure to pay.
   show(payInstructions, Boolean(quote));
   // Held back for a locked vault: unlock here, and it is asked for then.
@@ -983,14 +982,14 @@ function renderPay(state, op) {
   if (payStatus) payStatus.textContent = describePayStatus(op);
 }
 
-/** The node wallet's balance beside a figure to pay to it, or ''. */
-function describeNodeBalance(state, quote) {
-  const account = state?.account;
-  const xdai = account?.xdai;
-  if (!quote || typeof xdai !== 'string') return '';
-  if (String(account.walletAddress || '').toLowerCase() !== String(quote.walletAddress).toLowerCase()) return '';
-  const old = account.stale === true || state.accountError === true;
-  return old ? `Your node wallet held ${xdai} xDAI when last read` : `Your node wallet holds ${xdai} xDAI`;
+/**
+ * The node wallet's balance beside a figure to pay to it, or '': the one
+ * the figure was priced on, said as of that read, never a newer or older
+ * account read beside it (Codex round 38).
+ */
+function describeNodeBalance(quote) {
+  if (!quote || typeof quote.walletXdai !== 'string' || !quote.walletXdai) return '';
+  return `Your node wallet held ${quote.walletXdai} xDAI when this figure was priced`;
 }
 
 /**

@@ -2793,3 +2793,49 @@ describe("a remote node's header bytes (0015's amendment, #1338)", () => {
     }
   });
 });
+
+// The read boundary (node-read-boundary.js, #1571 Codex round 38): a site's
+// `swarm_getStorageStatus`, Storage's list and the agent's batch reads all
+// reach the node through here, so the node's own answer is recorded as it
+// is read, before the core gets it. The site's filtered result never is.
+describe('the read boundary', () => {
+  const nodeReads = require('../swarm/node-read-boundary');
+  const LIST = { stamps: [{ batchID: BATCH, usable: true, depth: 22, bucketDepth: 16, utilization: 0, batchTTL: 900000 }] };
+  let seen;
+  let observer;
+  beforeEach(() => {
+    seen = [];
+    observer = {
+      begin: (backend) => ({ backend, at: seen.length }),
+      record: (token, route, answer) => seen.push({ token, route, answer }),
+    };
+    nodeReads.setObserver(observer);
+  });
+  afterEach(() => nodeReads.clearObserver(observer));
+
+  test("a site's storage status: the node's whole list is recorded, for the backend it went to, before the core gets it", async () => {
+    const shell = makeShell();
+    const node = scriptedNode((init) =>
+      init.path === '/stamps' ? new Response(JSON.stringify(LIST), { status: 200, headers: { 'content-type': 'application/json' } }) : undefined
+    );
+    const p = parent(shell, 'getStorageStatus', {}, { node });
+    const out = await p.api(calls.stamps());
+    expect(out.result).toBeDefined();
+    expect(seen).toEqual([{ token: { backend: { url: LOOPBACK }, at: 0 }, route: { name: 'stamps' }, answer: { ok: true, status: 200, data: LIST, message: null } }]);
+  });
+
+  test('a list read the node failed is recorded as failed; one that names a single batch as that batch', async () => {
+    const shell = makeShell();
+    const failing = parent(shell, 'getStorageStatus', {}, { node: scriptedNode((init) => (init.path === '/stamps' ? new Response('{"code":503,"message":"busy"}', { status: 503 }) : undefined)) });
+    await failing.api(calls.stamps());
+    expect(seen).toEqual([expect.objectContaining({ route: { name: 'stamps' }, answer: expect.objectContaining({ ok: false, status: 503 }) })]);
+  });
+
+  test("another form (a chunk) is no boundary read: nothing recorded", async () => {
+    const shell = makeShell();
+    const p = parent(shell, 'readChunk', { reference: A });
+    await p.ready('reachable');
+    await p.api(calls.chunk(A));
+    expect(seen).toEqual([]);
+  });
+});

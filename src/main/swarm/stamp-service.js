@@ -26,7 +26,6 @@ const { ipcMain } = require('electron');
 const { isPendingStamp, isPropagatingStamp, batchIsFull, canPublishWith, takesNewStamps, hasUnconfirmedTtl, isExpiredStamp } = require('./swarm-service');
 const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
-const listObserver = require('./list-observer');
 
 /** A relay's host (http, https, ws or wss, a valid host name), or null. */
 function relayHost(relay) {
@@ -139,20 +138,12 @@ function normalizeCoreBatch(batch, now = Date.now()) {
 }
 
 /**
- * The batches through the core's `swarm.stamps`, normalized. The complete
- * list it read goes to the setup service as it answers (list-observer.js,
- * Codex rounds 36, 37), batches and room alike.
+ * The batches through the core's `swarm.stamps`, normalized. The node's own
+ * answer to the core's read is recorded at the read boundary as it comes
+ * (swarm-shell.js, node-read-boundary.js), batches and room alike.
  */
 async function getStampsFromCore() {
-  const handle = listObserver.beginRead();
-  let batches;
-  try {
-    batches = await require('../core/swarm-own-calls').swarmOwnCalls().stamps();
-  } catch (err) {
-    listObserver.recordList(handle, null);
-    throw err;
-  }
-  listObserver.recordList(handle, Array.isArray(batches) ? batches : null);
+  const batches = await require('../core/swarm-own-calls').swarmOwnCalls().stamps();
   if (!Array.isArray(batches)) throw new Error("The core's swarm.stamps answer is not a list");
   const now = Date.now();
   return batches.map((batch) => normalizeCoreBatch(batch, now));

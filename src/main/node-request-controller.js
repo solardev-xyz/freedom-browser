@@ -5,6 +5,7 @@ const { OPERATIONS, MAX_NODE_RESPONSE_BYTES, canonicalNodeRequestPath } = requir
 const { AutomationError, ERROR_CODES } = require('./automation/contract/errors');
 const { EFFECTS, decideEffectPolicy, unknownClassification } = require('./agent/effect-classifier');
 const { OPERATION_STATES } = require('./agent/node-operation-store');
+const nodeReads = require('./swarm/node-read-boundary');
 
 const DEFAULT_READ_TIMEOUT_MS = 10_000;
 const DEFAULT_INTERACTIVE_TIMEOUT_MS = 10_000;
@@ -519,12 +520,26 @@ class NodeRequestController {
     const timeout = setTimeout(() => abort('deadline'), options.timeoutMs);
     timeout.unref?.();
     const promise = (async () => {
+      // A diagnostic read of the batch list, a batch, the wallet, the
+      // chequebook or a price (node-read-boundary.js, Codex round 38): the
+      // node's own answer, before any filtering for the agent, is recorded
+      // for the setup service as it comes. Only a dispatched request: a
+      // stored result replayed later is never recorded again.
+      let boundaryRead =
+        input.service === 'ant'
+          ? nodeReads.begin({ method: input.request.method, path: input.request.path, backend: this.getAntApiUrl() })
+          : null;
       try {
         const response = await this.#dispatch(input, abortController.signal);
         const body =
           input.request.method === 'HEAD'
             ? ''
             : await readBoundedResponse(response, this.maxResponseBytes);
+        if (boundaryRead) {
+          const ok = response.status >= 200 && response.status <= 299;
+          nodeReads.settle(boundaryRead, { ok, status: response.status, data: nodeReads.parsedBody(body) });
+          boundaryRead = null;
+        }
         const normalizedResponse = agentResponse(input.service, input.request, Object.freeze({
           status: response.status,
           statusText: response.statusText || '',
@@ -535,6 +550,8 @@ class NodeRequestController {
         const operation = this.operationStore.markResponded(operationId, normalizedResponse);
         return { kind: 'result', value: this.#operationResult(operation) };
       } catch (error) {
+        // The node's failure, never this controller's own stop.
+        if (boundaryRead && abortReason === null) nodeReads.settle(boundaryRead, {});
         if (options.stateChanging) {
           const operation = this.operationStore.markDeliveryUncertain(operationId, {
             code: 'NODE_DELIVERY_UNCERTAIN',

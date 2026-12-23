@@ -130,6 +130,15 @@ describe('swarm-readiness view helpers', () => {
         text: 'Review it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it unless you approve it there; rejecting it there, or Cancel here, cancels it.',
       });
     }
+    // A buy whose chequebook deposit Freedom didn't let through says so,
+    // and why (Codex round 38); one opened or not due says nothing of it.
+    expect(mod.describeDone({ request: { kind: 'buy' }, result: { seen: 'usable', settlement: 'unconfirmed' } })).toContain(
+      "Freedom didn't let its chequebook deposit through: it couldn't confirm the deposit was still due."
+    );
+    expect(mod.describeDone({ request: { kind: 'buy' }, result: { settlement: 'withheld' } })).toContain(
+      "Freedom didn't let its chequebook deposit through: what the purchase was approved for changed."
+    );
+    expect(mod.describeDone({ request: { kind: 'buy' }, result: {} })).not.toMatch(/chequebook deposit/);
     expect(
       mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: {} })
     ).toBe('Freedom verified a credit of 0.1 xBZZ to the chequebook deposit.');

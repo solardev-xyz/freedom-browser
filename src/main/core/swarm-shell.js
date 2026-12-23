@@ -217,6 +217,7 @@ const { CHUNK_SIZE, MAX_SLOTS, SLOT_CHARGE, decodeSpan } = require('./swarm-tree
 const { swarmIoPool } = require('./swarm-io-pool');
 const { pieceBody } = require('./dweb-shell');
 const { callAnt } = require('../swarm/ant-api-call');
+const nodeReads = require('../swarm/node-read-boundary');
 const { UNREACHABLE_CODES } = require('../dweb/plan-executor');
 const { isLoopbackGatewayUrl } = require('../ipfs/gateway-transport');
 
@@ -1689,11 +1690,19 @@ class SwarmShell {
     const life = AbortSignal.any([signal, entry.life.signal]);
     const upload =
       spec && !life.aborted ? new Upload(this, entry, call, ticket.step, spec, life) : null;
+    // A read of the batch list or one batch (a site's storage status,
+    // Storage's list, the agent's): the node's own answer, read whole, is
+    // recorded at the read boundary (node-read-boundary.js, Codex round 38)
+    // before the core gets it. Never a site's subset of it. A read cancelled
+    // by its caller records nothing.
+    let boundaryRead = null;
     const failed = (code) => {
       // A body not taken whole is withdrawn before the answer (D4).
       upload?.withdraw();
       shrink(0);
       settle(null);
+      if (!life.aborted) nodeReads.settle(boundaryRead, {});
+      boundaryRead = null;
       return { failed: code };
     };
     if (life.aborted) return failed('aborted');
@@ -1723,6 +1732,7 @@ class SwarmShell {
         if (!sending) return failed(life.aborted ? 'aborted' : 'error');
       }
       let response;
+      boundaryRead = nodeReads.begin({ method: call.method, path: target(call), backend: entry.backend });
       try {
         response = await callAnt(entry.backend, {
           path: target(call),
@@ -1796,6 +1806,14 @@ class SwarmShell {
       }
       if (whole.failed) return failed(whole.failed);
       const { chunks, length, allocated } = whole;
+      if (boundaryRead) {
+        nodeReads.settle(boundaryRead, {
+          ok,
+          status,
+          data: nodeReads.parsedBody(Buffer.concat(chunks).toString('utf8')),
+        });
+        boundaryRead = null;
+      }
       // The charge, over the body as read: its blocks, its base64 and the
       // serialized reply (0015's sum, the blocks' storage for `m`), and the
       // grammar's one copy of it when the grammar reads this answer.

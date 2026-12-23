@@ -166,6 +166,39 @@ describe('NodeRequestController', () => {
     expect(fetch).toHaveBeenCalledTimes(5);
   });
 
+  // The read boundary (node-read-boundary.js, #1571 Codex round 38): a
+  // diagnostic read of what an ask stands on is recorded for the setup
+  // service, as the node answered it (never the agent's filtered copy),
+  // with the backend it went to. A stored result read back is no new read.
+  test("records the node's own answer to a diagnostic read at the read boundary, once, before any filtering; never a read back", async () => {
+    const nodeReads = require('./swarm/node-read-boundary');
+    const seen = [];
+    const observer = { begin: (backend) => ({ backend }), record: (token, route, answer) => seen.push({ token, route, answer }) };
+    nodeReads.setObserver(observer);
+    try {
+      const priced = { walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '1', xdaiRequiredWei: '1', planCostPlur: '1' };
+      const list = { stamps: [{ batchID: 'c3'.repeat(32), usable: true }] };
+      const fetch = jest.fn(async (url) => new Response(JSON.stringify(String(url).includes('/stamps') ? list : priced), { status: 200 }));
+      const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633/', fetch });
+      const read = (path) => controller.request(requestInput({ method: 'GET', path }), { classifyEffect: async () => classification(EFFECTS.READ) });
+      await read('/stamps');
+      const quoted = await read('/v0/storage/quote?depth=20&days=30');
+      await read('/health');
+      expect(seen).toEqual([
+        { token: { backend: { url: 'http://127.0.0.1:1633' } }, route: { name: 'stamps' }, answer: { ok: true, status: 200, data: list, message: null } },
+        { token: { backend: { url: 'http://127.0.0.1:1633' } }, route: { name: 'quote', query: { batchId: null, depth: '20', days: '30' } }, answer: { ok: true, status: 200, data: priced, message: null } },
+      ]);
+      await controller.status({ operationId: quoted.operation.operationId }, {});
+      expect(seen).toHaveLength(2);
+      // A read that failed in transport is recorded as failed.
+      fetch.mockRejectedValueOnce(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      await read('/stamps').catch(() => {});
+      expect(seen[2]).toMatchObject({ route: { name: 'stamps' }, answer: { ok: false, status: 0, data: null, message: null } });
+    } finally {
+      nodeReads.clearObserver(observer);
+    }
+  });
+
   test("returns Ant's price reads without where or how much to send, stored that way and read back that way: only swarm_storage, which checks the node's key first, says that (#1571)", async () => {
     const body = JSON.stringify({ walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '447000000000000000', xdaiRequiredWei: '447000000000000000', planCostPlur: '1' });
     const fetch = jest.fn(async () => new Response(body, { status: 200, headers: { 'content-length': String(body.length), 'content-type': 'application/json' } }));

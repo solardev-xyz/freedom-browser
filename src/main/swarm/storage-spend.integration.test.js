@@ -273,7 +273,8 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     pendingSwapStore,
     pendingStore,
     getSwapReceipt,
-    api,
+    // The fake node's reads go through the read boundary, as ant-storage-api.js's do.
+    api: require('./node-read-boundary').over(api),
     getNodeStatus: () => ({ status, error: null }),
     getNodeStartedAt: () => (status === 'stopped' ? null : spawn),
     getRegistryMode: () => 'bundled',
@@ -349,6 +350,34 @@ test('an approved buy: swap, allowance and batch pass; a second batch inside the
     expect(extra.error.code).toBe(-32003);
     expect(extra.error.message).toMatch(/The storage payment is above what was approved/);
     // Swap, allowance, batch, then the settlement deposit: four, the extra batch refused.
+    expect(settlement.error).toBeUndefined();
+    expect(w.broadcasts).toHaveLength(4);
+    expect(w.deposit()).toBe(DEPOSIT);
+  } finally {
+    await w.done();
+  }
+});
+
+// Codex round 38, finding 5: Setup open through the buy. Its watch reads
+// the account after the swap and before the answer (the wallet now holds
+// the swap's xBZZ, the same book still short by the deposit); the
+// settlement goes out after the answer. That purchase's own effects never
+// cost the settlement its one chance: the fourth broadcast passes, and the
+// book is credited.
+test("Setup open through a buy: an account read between the swap and the answer leaves the settlement its one chance", async () => {
+  let settlement;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    const buy = w.ant.buyStorage.getMockImplementation();
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      await w.service.refresh({ withAccount: true, freshAccount: true });
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect([phase(w), why(w)]).toEqual(['done', null]);
+    await w.settle();
     expect(settlement.error).toBeUndefined();
     expect(w.broadcasts).toHaveLength(4);
     expect(w.deposit()).toBe(DEPOSIT);

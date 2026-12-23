@@ -65,7 +65,6 @@
 const { keccak256, toUtf8Bytes, getAddress } = require('ethers');
 const { createSwarmOwnCalls, swarmOwnCalls } = require('../core/swarm-own-calls');
 const { hasUnconfirmedTtl } = require('../swarm/swarm-service');
-const listObserver = require('../swarm/list-observer');
 
 // The bound on a stamp read and a tag read.
 const READ_TIMEOUT_MS = 10_000;
@@ -320,21 +319,12 @@ function createAgentSwarmCore(deps = {}) {
     },
 
     /**
-     * The batch `id`, as the core normalizes it. What it shows of that one
-     * batch goes to the setup service as it answers (list-observer.js,
-     * Codex round 37), never as a whole list.
+     * The batch `id`, as the core normalizes it. The node's own answer to
+     * the core's read is recorded at the read boundary (swarm-shell.js,
+     * node-read-boundary.js) as one batch, never as a whole list.
      */
-    async getStamp(id) {
-      const handle = listObserver.beginRead();
-      let batch;
-      try {
-        batch = await own.stamps({ id }, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
-      } catch (err) {
-        listObserver.recordBatch(handle, id, null);
-        throw err;
-      }
-      listObserver.recordBatch(handle, id, batch && typeof batch === 'object' && !Array.isArray(batch) ? batch : null);
-      return batch;
+    getStamp(id) {
+      return own.stamps({ id }, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
     },
 
     /**
@@ -342,15 +332,7 @@ function createAgentSwarmCore(deps = {}) {
      * over the core's list, which goes to the setup service as it answers.
      */
     async selectBestBatch(estimatedSizeBytes, options = {}) {
-      const handle = listObserver.beginRead();
-      let batches;
-      try {
-        batches = await own.stamps({}, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
-      } catch (err) {
-        listObserver.recordList(handle, null);
-        throw err;
-      }
-      listObserver.recordList(handle, Array.isArray(batches) ? batches : null);
+      const batches = await own.stamps({}, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
       return chooseBatch(batches, estimatedSizeBytes, options, log);
     },
   });
