@@ -18,7 +18,7 @@
 import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
-import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes } from './swap-check.js';
+import { openPayments, paymentNotes, landedUnread, settledPayments, describeOpenPayments, describePaymentNotes, describeSettledPayments } from './swap-check.js';
 import { managedOutside, MANAGED_OUTSIDE_DEPOSIT } from './managed-node.js';
 import {
   DEPOSIT_PRESETS,
@@ -42,6 +42,7 @@ let amountPresets;
 let amountInput;
 let amountError;
 let notesText;
+let settledText;
 let dismissNotesBtn;
 let presetButtons = [];
 // The button's words beside open payments: the user's acknowledgement.
@@ -76,6 +77,7 @@ export function initChequebookDeposit() {
   amountInput = document.getElementById('chequebook-amount-input');
   amountError = document.getElementById('chequebook-amount-error');
   notesText = document.getElementById('chequebook-payment-notes');
+  settledText = document.getElementById('chequebook-payment-settled');
   dismissNotesBtn = document.getElementById('chequebook-dismiss-notes');
 
   presetButtons = DEPOSIT_PRESETS.map((preset) => {
@@ -218,6 +220,11 @@ function render() {
   }
   if (notesText) notesText.textContent = describePaymentNotes(notes);
   notesText?.classList.toggle('hidden', notes.length === 0);
+  // What the chain settled, each payment once with whether it landed: the
+  // one place a purchase's "may have gone out" points to (#1571).
+  const settled = freshRead ? settledPayments(setupState) : [];
+  if (settledText) settledText.textContent = describeSettledPayments(settled);
+  settledText?.classList.toggle('hidden', settled.length === 0);
   dismissNotesBtn?.classList.toggle('hidden', notes.length === 0);
   // No top-up on a balance that can't be read now: it says nothing current.
   if (stale || (!account && failedNow)) {

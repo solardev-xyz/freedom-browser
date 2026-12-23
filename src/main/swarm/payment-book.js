@@ -24,7 +24,10 @@
  * Each admission is a record of its own (`admission`, the bridge's number
  * for it): two admissions of one transaction by one operation need a
  * give-back each. Only the node Freedom runs pays, through its chain bridge,
- * so every record comes from the bridge (#1571).
+ * so every record comes from the bridge (#1571). A transaction is one
+ * payment however many admissions it has (one operation's, or two
+ * purchases' that sent the same signed transaction): every list names it
+ * once, by its first admission, and a send of it is a send of every copy.
  *
  * Saving a new record is a condition of sending it: `admit` says whether it
  * was kept, and drops it when it wasn't. A later change that can't be saved
@@ -292,9 +295,10 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     if (!record || !isOpen(record)) return;
     record.state = 'open';
     // Sent only on a definite send: an uncertain broadcast may still come
-    // back unsent.
+    // back unsent. A definite send of the transaction is one of every open
+    // copy of it.
     if (uncertain) record.uncertain = true;
-    else record.sent = true;
+    else for (const copy of records.values()) if (copy === record || (record.hash && copy.hash === record.hash && isOpen(copy))) copy.sent = true;
     save();
   }
 
@@ -353,9 +357,28 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     return true;
   }
 
-  /** Open payments for the wallet (and, for top-ups, chequebook); all with neither known. */
+  // One record per transaction, oldest first: its first admission stands
+  // for every copy of the same hash (a record without one stands alone).
+  function oneEach(list) {
+    const seen = new Set();
+    return list
+      .sort((a, b) => a.at - b.at)
+      .filter((record) => {
+        if (!record.hash) return true;
+        if (seen.has(record.hash)) return false;
+        seen.add(record.hash);
+        return true;
+      });
+  }
+
+  /** Open payments for the wallet (and, for top-ups, chequebook); all with neither known. One per transaction. */
   function open({ wallet = null, chequebook = null } = {}) {
-    return [...records.values()].filter((record) => isOpen(record) && matches(record, wallet, chequebook)).sort((a, b) => a.at - b.at);
+    return oneEach([...records.values()].filter((record) => isOpen(record) && matches(record, wallet, chequebook)));
+  }
+
+  /** Settled payments still kept (landed or reverted), one per transaction, oldest first. */
+  function settledList({ wallet = null, chequebook = null } = {}) {
+    return oneEach([...records.values()].filter((record) => settled(record) && matches(record, wallet, chequebook)));
   }
 
   /** Open payments still blocking (before their cutoff). */
@@ -426,6 +449,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     markSent,
     giveBack,
     settle,
+    settledList,
     due,
     asked,
     open,

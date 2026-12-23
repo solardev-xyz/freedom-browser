@@ -294,7 +294,7 @@ describe('while the approvals panel asks (#1561, one sidebar)', () => {
 describe('an unconfirmed top-up (round 6 on #1565)', () => {
   test('Check Deposit closes this screen, then opens the chequebook deposit: one screen at a time', async () => {
     const state = payState();
-    state.operation = { id: 9, phase: 'failed', uncertain: true, error: "Freedom couldn't confirm the top-up", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
+    state.operation = { id: 9, phase: 'failed', outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
@@ -316,9 +316,9 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     state.operation = {
       id: 12,
       phase: 'failed',
-      uncertain: false,
+      outcome: 'nothing-sent',
       blocked: false,
-      error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing.",
+      error: "Topping up the deposit didn't go through: your Swarm node refused it (HTTP 400). Nothing was sent for this purchase.",
       request: { kind: 'deposit', amountPlur: '1000000000000000' },
       quote: null,
       ...overrides,
@@ -329,7 +329,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
   const OPEN_PAYMENTS =
     "A top-up your node started is waiting for confirmation, and the balance can't tell whether it went through. Check the chequebook deposit, which lists it: another top-up waits until Freedom confirms it, or until you say there that you checked.";
 
-  test('Try Again repeats the operation on screen', async () => {
+  test('Try Again, on a failure that sent nothing, repeats the operation on screen', async () => {
     const ctx = await load({ state: failedTopUp() });
     window.publishSetup.arm.mockResolvedValue({ ok: true });
     await ctx.mod.openPublishSetup();
@@ -337,8 +337,8 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Cancel');
     ctx.elements['publish-failed-retry'].dispatch('click');
     await flush();
-    // Bound to the failed result shown (round 19).
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: 12 });
+    // Bound to the failed result shown: main repeats its own request (round 24).
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ tryAgain: 12 });
   });
 
   test("a plain failure's Cancel leaves the failure on screen at once, also when main keeps it for another window and pushes nothing (round 20)", async () => {
@@ -386,7 +386,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     );
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id], retryOf: expect.any(Number) });
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ tryAgain: 13, acknowledged: [STOPPING.id] });
     expect(window.publishSetup.cancel).not.toHaveBeenCalled();
   });
 
@@ -399,37 +399,39 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     await ctx.mod.openPublishSetup();
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id], retryOf: expect.any(Number) });
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ tryAgain: 13, acknowledged: [STOPPING.id] });
     // Both listed now; one click covers both.
     expect(ctx.elements['publish-failed-uncertain-text'].textContent).toContain('0x88888888…8888');
     window.publishSetup.arm.mockResolvedValue({ ok: true });
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id, OTHER.id], retryOf: expect.any(Number) });
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ tryAgain: 13, acknowledged: [STOPPING.id, OTHER.id] });
   });
 
   test.each([
     ['the panel approves', { phase: 'done', result: { deposit: true, pending: true } }],
     ['the panel rejects', null],
-  ])('an uncertain result, then Try Again refused: it enters review with the list, and "I checked" acknowledges what is drawn; %s (round 11)', async (_label, after) => {
-    const state = failedTopUp({ id: 21, uncertain: true, error: "Freedom couldn't tell whether the top-up went through." });
+  ])('a payment that may have gone out, then a new purchase refused on open payments: it enters review with the list, and "I checked" acknowledges what is drawn; %s (round 24)', async (_label, after) => {
+    const state = failedTopUp({ id: 21, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed." });
     state.payments = { open: [STOPPING], notes: [], landed: null };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Try Again');
+    // No Try Again: a new purchase, a request of its own.
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
     window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] });
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: expect.any(Number) });
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
     // In review now, though the result wasn't blocked: the list, and the button that acknowledges it.
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
     expect(ctx.elements['publish-failed-uncertain-text'].textContent).toContain('0x77777777…7777');
     window.publishSetup.arm.mockResolvedValueOnce({ ok: true });
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id], retryOf: expect.any(Number) });
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id] });
     // Main then asks the panel; its answer is the next state.
-    const next = { ...state, operation: after ? { ...state.operation, id: 22, ...after, error: null, uncertain: false } : null };
+    const next = { ...state, operation: after ? { ...state.operation, id: 22, ...after, error: null, outcome: 'done' } : null };
     ctx.emitState(next);
     expect(window.publishSetup.arm).toHaveBeenCalledTimes(2);
   });
@@ -437,8 +439,8 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
   test.each([
     ['confirmed', { open: [], notes: [], landed: null }],
     ['past its day', { open: [], notes: [STOPPING], landed: null }],
-  ])('a payment the refusal named that is %s before the click: the review ends, and Try Again goes plain (round 11)', async (_label, payments) => {
-    const state = failedTopUp({ id: 23, uncertain: true, error: "Freedom couldn't tell whether the top-up went through." });
+  ])('a payment the refusal named that is %s before the click: the review ends, and a new purchase goes plain (round 11)', async (_label, payments) => {
+    const state = failedTopUp({ id: 23, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed." });
     state.payments = { open: [STOPPING], notes: [], landed: null };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
@@ -447,16 +449,16 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     await flush();
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
     ctx.emitState({ ...state, payments });
-    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Try Again');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
     expect(ctx.visible('publish-setup-error')).toBe(false);
     window.publishSetup.arm.mockResolvedValueOnce({ ok: true });
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: expect.any(Number) });
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
   });
 
-  test('round 12, finding 7: a refused Try Again whose result is verified done before the next click no longer stands above it', async () => {
-    const state = failedTopUp({ id: 25, uncertain: true, error: "Freedom couldn't tell whether the top-up went through." });
+  test('round 12, finding 7: a refused start whose result changes before the next click no longer stands above it', async () => {
+    const state = failedTopUp({ id: 25, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed." });
     state.payments = { open: [STOPPING], notes: [], landed: null };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
@@ -464,9 +466,9 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
     expect(ctx.visible('publish-setup-error')).toBe(true);
-    // Its own transfer verified landed: the same operation, done. Another
-    // payment the refusal named is still open, so only the result changed.
-    ctx.emitState({ ...state, operation: { ...state.operation, phase: 'done', uncertain: false, error: null, result: { deposit: true, confirmedLater: true } } });
+    // The same operation in another phase. Another payment the refusal
+    // named is still open, so only the result changed.
+    ctx.emitState({ ...state, operation: { ...state.operation, phase: 'done', outcome: 'done', error: null, result: { deposit: true } } });
     expect(ctx.visible('publish-setup-done')).toBe(true);
     expect(ctx.visible('publish-setup-error')).toBe(false);
     // And a result that goes away takes the refusal with it.
@@ -497,15 +499,21 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(window.publishSetup.arm).not.toHaveBeenCalled();
   });
 
-  test('its own outcome unknown: Check Deposit first, and a plain Try Again second (main stops it if a payment is still open)', async () => {
-    const ctx = await load({ state: failedTopUp({ uncertain: true, error: "Freedom couldn't tell whether the top-up went through." }) });
+  // Round 24: no Try Again where a payment may have gone out, and a missing
+  // outcome is never "nothing sent".
+  test.each([
+    ['a payment that may have gone out', { outcome: 'may-have-gone-out' }],
+    ['no outcome said', { outcome: undefined }],
+  ])('%s: Check Deposit first, and Start a New Purchase second, a request of its own (main blocks it on open payments)', async (_label, overrides) => {
+    const ctx = await load({ state: failedTopUp({ ...overrides, error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed." }) });
     window.publishSetup.arm.mockResolvedValue({ ok: true });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
-    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Try Again');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe("Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.");
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: expect.any(Number) });
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
   });
 });
 
@@ -517,9 +525,8 @@ describe('a swap that may still land (rounds 14–15 on #1568; the open payments
     state.operation = {
       id: 11,
       phase: 'failed',
-      uncertain: true,
-      check: 'wallet',
-      error: "Topping up the deposit failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through.",
+      outcome: 'may-have-gone-out',
+      error: 'Topping up the deposit failed on Gnosis Chain at "swap xDAI for xBZZ": your node reports its connection to Gnosis Chain dropped. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.',
       request: { kind: 'deposit', amountPlur: '1000000000000000' },
       quote: null,
       ...overrides,
@@ -527,34 +534,30 @@ describe('a swap that may still land (rounds 14–15 on #1568; the open payments
     return state;
   };
 
-  test('Check Node Wallet opens the Nodes card to the node wallet, and asks for nothing', async () => {
-    const revealSwarmWallet = jest.fn();
-    jest.doMock('./node-status.js', () => ({ revealSwarmWallet }));
-    try {
-      const ctx = await load({ state: swapFailed([SWAP]) });
-      await ctx.mod.openPublishSetup();
-      expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
-      ctx.elements['publish-failed-retry'].dispatch('click');
-      await flush();
-      await flush();
-      expect(ctx.visible('sidebar-publish-setup')).toBe(false);
-      expect(revealSwarmWallet).toHaveBeenCalledTimes(1);
-      expect(ctx.openChequebookDeposit).not.toHaveBeenCalled();
-      expect(window.publishSetup.arm).not.toHaveBeenCalled();
-    } finally {
-      jest.dontMock('./node-status.js');
-    }
+  // Round 24: Check Deposit is the one place that shows each payment,
+  // swaps included; no separate wallet check.
+  test('a swap that may still land: Check Deposit, which lists it, and asks for nothing', async () => {
+    const ctx = await load({ state: swapFailed([SWAP]) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    await flush();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+    expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
+    expect(window.publishSetup.arm).not.toHaveBeenCalled();
   });
 
-  test('a purchase stopped by the open swap: Check Node Wallet, and "I checked, continue anyway" with the acknowledgement', async () => {
-    const ctx = await load({ state: swapFailed([SWAP], { uncertain: false, blocked: true, open: [SWAP], request: { kind: 'buy', planId: 'starter' } }) });
+  test('a purchase stopped by the open swap, nothing of it sent: Check Deposit, and "I checked, continue anyway" with the acknowledgement', async () => {
+    const ctx = await load({ state: swapFailed([SWAP], { outcome: 'nothing-sent', blocked: true, open: [SWAP], request: { kind: 'buy', planId: 'starter' } }) });
     window.publishSetup.arm.mockResolvedValue({ ok: true });
     await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'buy', planId: 'starter', acknowledged: [SWAP.id], retryOf: expect.any(Number) });
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ tryAgain: 11, acknowledged: [SWAP.id] });
   });
 
   test('once main settles the swap (its receipt, or a give-back) or its day ends, the label and the click agree: Check Deposit', async () => {
@@ -703,7 +706,8 @@ describe('finished operations and refusals', () => {
       kind: 'extend',
       request: { kind: 'extend', batchId: 'a'.repeat(64), days: 30, depth: null },
       result: phase === 'done' ? { batchId: 'a'.repeat(64) } : null,
-      error: phase === 'failed' ? 'The extension failed.' : null,
+      error: phase === 'failed' ? 'The extension failed. Nothing was sent for this purchase.' : null,
+      outcome: phase === 'failed' ? 'nothing-sent' : phase === 'done' ? 'done' : null,
       ...extra,
     },
   });
@@ -725,7 +729,7 @@ describe('finished operations and refusals', () => {
   );
 
   test('a result this window left stays hidden here while main still holds it', async () => {
-    const state = finished('failed', { uncertain: true });
+    const state = finished('failed', { outcome: 'may-have-gone-out' });
     const { mod, elements, visible } = await load({ state });
     // Main keeps the operation: another window is showing it.
     window.publishSetup.dismiss.mockResolvedValue({ ok: true, state });
@@ -741,7 +745,7 @@ describe('finished operations and refusals', () => {
     // A new operation armed later shows as usual.
     window.publishSetup.getState.mockResolvedValue({
       ...state,
-      operation: { ...state.operation, id: 8, phase: 'failed', uncertain: false },
+      operation: { ...state.operation, id: 8, phase: 'failed', outcome: 'nothing-sent' },
     });
     await mod.openPublishSetup();
     expect(visible('publish-setup-failed')).toBe(true);
@@ -1338,18 +1342,6 @@ describe('round 20-21: prices of an earlier visit', () => {
 });
 
 describe('round 21: results and refusals', () => {
-  test("a Try Again ended as its first attempt's result shows the done view with that said: no Try Again on it", async () => {
-    const state = payState();
-    state.operation = { id: 14, phase: 'done', request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, supersededBy: 12, first: true, othersMayHavePaid: true }, quote: null, error: null };
-    const ctx = await load({ state });
-    await ctx.mod.openPublishSetup();
-    expect(ctx.visible('publish-setup-done')).toBe(true);
-    expect(ctx.visible('publish-setup-failed')).toBe(false);
-    // Which attempt verified, that this retry stopped, and that another may
-    // still have paid: never "sent no second one" (round 22).
-    expect(ctx.elements['publish-done-text'].textContent).toBe('The first attempt of this top-up is verified on Gnosis Chain, so Freedom stopped this retry. Another attempt of it may still have paid: Check Deposit lists any payments that may still land.');
-  });
-
   test("an earlier visit's refusal never clears the error this visit opens with", async () => {
     const starter = { id: 'starter', title: 'Starter', depth: 20, days: 30 };
     const ctx = await load({ state: { canBuy: true, readiness: readiness('needs-storage'), plans: [starter] } });
@@ -1368,22 +1360,24 @@ describe('round 21: results and refusals', () => {
 });
 
 describe('round 22: no Try Again main would refuse, and prices of another node', () => {
-  test("a failed Try Again whose earlier attempt is verified offers no Try Again: Check Deposit and Close, and says why", async () => {
+  // Round 24: a Try Again main refuses (the result changed to "may have
+  // gone out" before the click) is said over the result, which then offers
+  // Check Deposit and a new purchase.
+  test("a Try Again main refuses is said over the result; once the result says a payment may have gone out, no Try Again is offered", async () => {
     const state = payState();
-    state.operation = { id: 15, phase: 'failed', uncertain: true, check: null, blocked: false, retryRefused: true, retryNote: 'The first attempt of this purchase is verified on Gnosis Chain, so Freedom stopped this retry. Another attempt of it may still have paid: Check Deposit lists any payments that may still land.', error: "Freedom couldn't tell whether the top-up went through.", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
+    state.operation = { id: 15, phase: 'failed', outcome: 'nothing-sent', blocked: false, error: "Topping up the deposit didn't go through: your Swarm node refused it (HTTP 400). Nothing was sent for this purchase.", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
     const ctx = await load({ state });
+    const refusal = "Freedom doesn't try this purchase again. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.";
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: false, stale: true, error: refusal });
     await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
-    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Close');
-    // Main's note, as composed from the facts: which attempt verified, and
-    // the other payment that may still land (round 23).
-    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toMatch(/The first attempt of this purchase is verified on Gnosis Chain, so Freedom stopped this retry\. Another attempt of it may still have paid/);
-    ctx.elements['publish-failed-cancel'].dispatch('click');
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Try Again');
+    ctx.elements['publish-failed-retry'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).not.toHaveBeenCalled();
-    expect(window.publishSetup.dismiss).toHaveBeenCalledWith(15);
-    // Close leaves the screen, as on the done view.
-    expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ tryAgain: 15 });
+    expect(ctx.elements['publish-setup-error'].textContent).toBe(refusal);
+    ctx.emitState({ ...state, operation: { ...state.operation, outcome: 'may-have-gone-out', error: "Topping up the deposit didn't go through: your Swarm node refused it (HTTP 400). A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed." } });
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
   });
 
   test('prices drawn for another node (its run or URL) are read again', async () => {

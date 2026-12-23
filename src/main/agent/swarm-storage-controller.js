@@ -16,7 +16,7 @@
 
 const { AutomationError, ERROR_CODES } = require('../automation/contract/errors');
 const { requestWindowId } = require('../windows/request-window');
-const { describeSpend } = require('../swarm/spend-wording');
+const { NOTHING_SENT, MAY_HAVE_GONE_OUT } = require('../swarm/spend-wording');
 
 const DEFAULT_WAIT_MS = 300_000;
 const DEFAULT_POLL_MS = 500;
@@ -69,29 +69,14 @@ function ownNodeUp(node) {
 function summary(op, node = null) {
   if (!op) return { state: 'none' };
   const base = { operationId: op.id, kind: op.kind, phase: op.phase };
-  // The words main composed from the operation's facts as it was read
-  // (spendNote, retryNote): taken as they are, never written here.
-  if (op.phase === 'done') {
-    return {
-      ...base,
-      state: 'done',
-      result: op.result ?? null,
-      ...(op.spendNote ? { spend: op.spend, spendNote: op.spendNote } : {}),
-    };
-  }
+  // How it ended, one of three outcomes, and its words, as main composed
+  // them from the operation's facts as it was read: taken as they are,
+  // never written here (spend-wording.js).
+  if (op.phase === 'done') return { ...base, state: 'done', outcome: 'done', result: op.result ?? null };
   if (op.phase === 'failed') {
-    // What it is known to have spent, and what to check, beside its reason.
-    const spend = op.spend ?? 'maybe';
-    return {
-      ...base,
-      state: 'failed',
-      error: op.error ?? null,
-      uncertain: op.uncertain === true,
-      spend,
-      ...(spend !== 'none' ? { spendNote: op.spendNote ?? describeSpend(spend) } : {}),
-      check: op.check ?? null,
-      ...(op.retryRefused === true ? { retryRefused: true, retryNote: op.retryNote ?? null } : {}),
-    };
+    // Missing evidence is never "nothing sent".
+    const outcome = op.outcome === 'nothing-sent' ? 'nothing-sent' : 'may-have-gone-out';
+    return { ...base, state: 'failed', outcome, error: op.error ?? (outcome === 'nothing-sent' ? NOTHING_SENT : MAY_HAVE_GONE_OUT) };
   }
   // Held: Freedom isn't asking for a payment (the node's wallet isn't the
   // profile's own yet, or the wallet must be unlocked): why, and nothing of
@@ -208,13 +193,13 @@ class SwarmStorageController {
       if (!op || op.id !== opId) {
         // Gone from the screen: how it ended, as the setup service recorded it.
         const ended = svc.outcomeOf?.(opId) ?? null;
-        // What a cancellation says it spent comes only from what is known
-        // (main's spend): never sent, a swap verified, or sent with nothing
-        // verified.
-        if (ended?.phase === 'cancelled' && ended.spend === 'none') {
+        // What a cancellation says was sent comes only from main's outcome:
+        // nothing sent, or a payment that may have gone out (missing
+        // evidence is never "nothing").
+        if (ended?.phase === 'cancelled' && ended.outcome === 'nothing-sent') {
           throw new AutomationError(
             ERROR_CODES.USER_CANCELLED,
-            `The purchase was rejected or cancelled before Freedom sent it. ${describeSpend('none')}`
+            `The purchase was rejected or cancelled before Freedom sent it. ${NOTHING_SENT}`
           );
         }
         if (ended?.phase === 'cancelled') {
@@ -223,9 +208,8 @@ class SwarmStorageController {
             kind: ended.kind,
             phase: 'cancelled',
             state: 'cancelled',
-            // One wording for what is known to be spent (spend-wording.js);
-            // missing evidence is never "nothing".
-            message: `The purchase was cancelled. ${describeSpend(ended.spend === 'swapped' ? 'swapped' : 'maybe')}`,
+            outcome: 'may-have-gone-out',
+            message: `The purchase was cancelled. ${MAY_HAVE_GONE_OUT}`,
           };
         }
         if (ended) return summary(ended);

@@ -89,9 +89,33 @@ describe('payment book (#1571): only proof settles a payment', () => {
     sent(first.book, 1, HASH_A);
     const second = world({ store, runId: 'run-2' });
     sent(second.book, 1, HASH_A);
-    expect(second.book.blocking()).toHaveLength(2);
+    // One transaction, one payment: listed once (round 24 on #1571).
+    expect(second.book.blocking()).toHaveLength(1);
     expect(second.book.settle(HASH_A, 'landed')).toHaveLength(2);
     expect(second.book.blocking()).toEqual([]);
+    expect(second.book.settledList()).toEqual([expect.objectContaining({ hash: HASH_A, state: 'landed' })]);
+  });
+
+  // Codex round 24, finding 1: one transaction hash is one payment, whichever
+  // purchases sent it, in every list the screens read; two hashes are two.
+  test('one transaction sent by two purchases is one payment in every list; two transactions are two', () => {
+    const { book } = world();
+    book.admit({ opId: 1, admission: 1, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A, amountPlur: TENTH });
+    book.admit({ opId: 2, admission: 2, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_A, amountPlur: TENTH });
+    expect(book.ofOperation(1)).toHaveLength(1);
+    expect(book.ofOperation(2)).toHaveLength(1);
+    // Listed once, by its first admission; a definite send of one copy is a send of both.
+    expect(book.open()).toEqual([expect.objectContaining({ opId: 1, hash: HASH_A, sent: false })]);
+    book.markSent(2, 2, HASH_A);
+    expect(book.open()).toEqual([expect.objectContaining({ opId: 1, hash: HASH_A, sent: true })]);
+    expect(book.blocking()).toHaveLength(1);
+    expect(book.settle(HASH_A, 'landed')).toHaveLength(2);
+    expect(book.settledList()).toEqual([expect.objectContaining({ opId: 1, hash: HASH_A, state: 'landed' })]);
+    // Another transaction is another payment.
+    book.admit({ opId: 3, admission: 3, wallet: WALLET, chequebook: CHEQUEBOOK, hash: HASH_B, amountPlur: TENTH });
+    expect(book.open()).toEqual([expect.objectContaining({ hash: HASH_B })]);
+    book.settle(HASH_B, 'reverted');
+    expect(book.settledList().map((record) => [record.hash, record.state])).toEqual([[HASH_A, 'landed'], [HASH_B, 'reverted']]);
   });
 
   test("a new record the store can't keep isn't kept, so its payment isn't sent; a later change it can't save is kept and saved again", () => {

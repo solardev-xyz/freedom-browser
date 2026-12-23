@@ -146,58 +146,38 @@ export function describeExecuting(operation) {
     default:
       return {
         title: 'Activating Your Storage',
-        text: 'Your Swarm node is swapping the xDAI for xBZZ and buying your storage on Gnosis Chain. This takes about a minute. You can close this screen.',
+        text: 'Your Swarm node is buying your storage on Gnosis Chain, swapping xDAI for xBZZ first if it needs to. This takes about a minute. You can close this screen.',
       };
   }
 }
 
+// A purchase its own answer confirmed (#1571): main composes what that
+// answer and the payment list say now (publish-setup-service.js).
 export function describeDone(operation) {
   const kind = operation?.request?.kind;
-  // A Try Again whose earlier attempt proved to have gone through: that
-  // attempt is the result, and nothing of this one was sent (#1571).
-  if (operation?.result?.supersededBy != null) {
-    // Which attempt verified, and that this retry stopped: never that no
-    // other payment went out (another attempt may still have paid).
-    // All composed by main from the facts as read: which attempt, how many
-    // payments are verified, any other that may still land, and what this
-    // retry itself spent (its own verified swap, say).
-    const result = operation.result;
-    const what = kind === 'deposit' ? 'top-up' : 'purchase';
-    const which = result.verifiedPayments >= 2
-      ? `${result.verifiedPayments} payments of this ${what} are verified on Gnosis Chain`
-      : `${result.first === true ? 'The first attempt' : 'An earlier attempt'} of this ${what} is verified on Gnosis Chain`;
-    const others = result.othersMayHavePaid === true
-      ? ' Another attempt of it may still have paid: Check Deposit lists any payments that may still land.'
-      : '';
-    const own = typeof operation.spendNote === 'string' && operation.spendNote ? ` ${operation.spendNote}` : '';
-    return `${which}, so Freedom stopped this retry.${others}${own}`;
-  }
   if (kind === 'deposit') {
     if (operation?.result?.alreadyFull) return 'The chequebook deposit is already full.';
-    // The node answered without a transfer of its own (#1571): nothing was
-    // added by this request. Whether the deposit already had enough is
-    // nothing this says (only a target read, alreadyFull, establishes that).
+    // The node answered without a transfer of its own: nothing was added by
+    // this request. Whether the deposit already had enough is nothing this
+    // says (only a target read, alreadyFull, establishes that).
     if (operation?.result?.nothingSent) {
-      return 'The node sent no transfer for this top-up, so it added nothing to the chequebook deposit. Any swap it made first is listed on Check Deposit until Freedom confirms it.';
+      return 'The node sent no transfer for this top-up, so it added nothing to the chequebook deposit. Check Deposit shows any payment it made.';
     }
     const amount = operation?.request?.amountPlur ? formatXbzz(operation.request.amountPlur) : null;
-    // A Try Again whose own payment landed beside an earlier verified one:
-    // both are said (main counts distinct verified transfers).
-    const twice = operation?.result?.verifiedPayments >= 2
-      ? ` ${operation.result.verifiedPayments} payments of this top-up are verified on Gnosis Chain, so the deposit got more than one: check it.`
-      : '';
-    // The node says it sent it, but no verified receipt says so yet (#1571):
-    // never "added" before that proof.
+    // The node says it sent it, but no verified receipt says so yet: never
+    // "added" before that proof.
     if (operation?.result?.pending) {
       return `Your node started the top-up${amount ? ` of ${amount} xBZZ` : ''}, and it may have been sent, but Freedom hasn't confirmed it on Gnosis Chain yet. Check Deposit lists it while it waits for confirmation.`;
     }
-    return (amount
+    return amount
       ? `Added ${amount} xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.`
-      : 'The chequebook deposit is topped up. Uploads and faster downloads can pay for bandwidth again.') + twice;
+      : 'The chequebook deposit is topped up. Uploads and faster downloads can pay for bandwidth again.';
   }
   if (kind === 'extend') return 'Your storage is extended.';
+  // Bought on its own answer, not usable yet (still spreading, or the
+  // network didn't take it): done, never a failure to buy again on.
   if (operation?.result?.slow) {
-    return 'Your storage is bought, but the Swarm network is still catching up. Publishing may fail for a few more minutes.';
+    return "Your storage was bought; it isn't usable yet. Check it in Storage before publishing.";
   }
   return 'Your storage is ready. You can publish on Swarm now.';
 }

@@ -53,6 +53,7 @@ describe('swarm_storage', () => {
       kind: 'buy',
       phase: 'done',
       state: 'done',
+      outcome: 'done',
       result: { batchId: 'b'.repeat(64) },
     });
   });
@@ -108,7 +109,7 @@ describe('swarm_storage', () => {
 
   test('round 19: stopping the wait answers for its own purchase: one another window put up since is never paired with it', async () => {
     const controller = new AbortController();
-    const svc = fakeSetup({ phases: [{ phase: 'quoting' }], outcomes: { 7: { id: 7, kind: 'buy', phase: 'failed', error: 'refused', uncertain: false } } });
+    const svc = fakeSetup({ phases: [{ phase: 'quoting' }], outcomes: { 7: { id: 7, kind: 'buy', phase: 'failed', error: 'refused', outcome: 'nothing-sent' } } });
     const realGet = svc.getState;
     let calls = 0;
     svc.getState = jest.fn(() => {
@@ -126,22 +127,22 @@ describe('swarm_storage', () => {
     expect(JSON.stringify(answer)).not.toMatch(/deposit|walletAddress/);
   });
 
-  test.each([
-    ['a swap verified on chain', 'swapped', /A swap of xDAI for xBZZ for this purchase is verified on Gnosis Chain/],
-    ['a write sent with nothing verified (a fee, say)', 'maybe', /may have reached your Swarm node, which may then have paid network fees or swapped xDAI/],
-  ])('round 20: a purchase cancelled after %s says so, from the evidence, never "nothing was spent"', async (_label, spend, words) => {
-    const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spend } } });
+  // Round 24: main's outcome, one of three, is what the Agent is told.
+  test('round 20: a purchase cancelled after a payment may have gone out says so in the one sentence, never "nothing was sent"', async () => {
+    const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', outcome: 'may-have-gone-out' } } });
     const answer = await controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' });
-    expect(answer).toMatchObject({ operationId: 7, state: 'cancelled', message: expect.stringMatching(words) });
-    expect(answer.message).not.toMatch(/nothing was spent/);
+    expect(answer).toEqual({ action: 'deposit', operationId: 7, kind: 'deposit', phase: 'cancelled', state: 'cancelled', outcome: 'may-have-gone-out', message: 'The purchase was cancelled. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.' });
   });
 
-  test('round 20: "nothing was spent" only for a purchase known never sent; with no evidence said, never', async () => {
-    const unsent = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spend: 'none' } } });
-    await expect(controllerWith(unsent).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({ code: 'USER_CANCELLED', message: expect.stringMatching(/before Freedom sent it\. Nothing was spent\./) });
+  test('round 20: "nothing was sent" only for a purchase main says sent nothing; with no outcome said, never', async () => {
+    const unsent = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', outcome: 'nothing-sent' } } });
+    await expect(controllerWith(unsent).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({ code: 'USER_CANCELLED', message: 'The purchase was rejected or cancelled before Freedom sent it. Nothing was sent for this purchase.' });
     const unknown = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled' } } });
     const answer = await controllerWith(unknown).request({ action: 'deposit', amountPlur: '10000000000000000' });
-    expect(answer.message).not.toMatch(/nothing was spent/);
+    expect(answer).toMatchObject({ state: 'cancelled', outcome: 'may-have-gone-out' });
+    // A failure with no outcome said is never "nothing sent" either.
+    const bare = fakeSetup({ phases: [{ phase: 'failed' }] });
+    await expect(controllerWith(bare).request({ action: 'buy', planId: 'starter' })).resolves.toMatchObject({ state: 'failed', outcome: 'may-have-gone-out', error: 'A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.' });
   });
 
   test('where to send xDAI is said only while Freedom runs the node: never for one it does not, in the answer or a status read (#1571)', async () => {
@@ -165,7 +166,7 @@ describe('swarm_storage', () => {
   });
 
   test('a rejection in the panel, which drops the operation, is a cancellation: nothing was spent', async () => {
-    const svc = fakeSetup({ phases: [{ phase: 'approving' }, null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spend: 'none' } } });
+    const svc = fakeSetup({ phases: [{ phase: 'approving' }, null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', outcome: 'nothing-sent' } } });
     await expect(controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({
       code: 'USER_CANCELLED',
     });
@@ -196,10 +197,11 @@ describe('swarm_storage', () => {
   });
 
   test('a failure is reported as failed, with its error', async () => {
-    const svc = fakeSetup({ phases: [{ phase: 'failed', error: 'Not enough xBZZ.', uncertain: false }] });
+    const svc = fakeSetup({ phases: [{ phase: 'failed', error: 'Not enough xBZZ. Nothing was sent for this purchase.', outcome: 'nothing-sent' }] });
     await expect(controllerWith(svc).request({ action: 'extend', batchId: 'c'.repeat(64), days: 30 })).resolves.toMatchObject({
       state: 'failed',
-      error: 'Not enough xBZZ.',
+      outcome: 'nothing-sent',
+      error: 'Not enough xBZZ. Nothing was sent for this purchase.',
     });
     expect(svc.armed[0].request).toEqual({ kind: 'extend', batchId: 'c'.repeat(64), days: 30, depth: null });
   });

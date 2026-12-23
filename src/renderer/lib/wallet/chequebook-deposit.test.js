@@ -397,6 +397,20 @@ test('a payment open past its day is a note: listed with Dismiss, holding nothin
   expect(screen.elements['chequebook-dismiss-notes'].classList.contains('hidden')).toBe(true);
 });
 
+test('the payments the chain settled are listed, each with whether it landed (round 24)', async () => {
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  const landed = { ...openTopUp(), outcome: 'landed' };
+  screen.answers[0](state({ payments: payments({ settled: [landed] }) }));
+  await opening;
+  expect(screen.elements['chequebook-payment-settled'].textContent).toBe(
+    'Confirmed on Gnosis Chain: A top-up of 0.1 xBZZ sent at 14:02 (0x77777777…7777) landed.'
+  );
+  expect(screen.elements['chequebook-payment-settled'].classList.contains('hidden')).toBe(false);
+  screen.push(state({ payments: payments() }));
+  expect(screen.elements['chequebook-payment-settled'].classList.contains('hidden')).toBe(true);
+});
+
 test('on a Swarm node Freedom does not run, the deposit is shown and where to top it up is said in place of the top-up (#1571)', async () => {
   for (const registryMode of ['external', 'reused']) {
     const screen = await load({ depositAmount: true });

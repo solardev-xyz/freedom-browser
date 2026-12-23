@@ -435,7 +435,7 @@ test("a transfer whose broadcast is uncertain stays open even when the book then
     });
     w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
     await until(() => ['done', 'failed'].includes(phase(w)));
-    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
     await w.service.refresh({ withAccount: true, freshAccount: true });
     expect(w.pendingStore.load()).toEqual([expect.objectContaining({ state: 'open', uncertain: true, hash: expect.stringMatching(/^0x[0-9a-f]{64}$/) })]);
     expect(w.service.getState().payments.open).toHaveLength(1);
@@ -492,7 +492,7 @@ test.each([
   }
 });
 
-test('a transfer the chain took for certain, its answer lost and no receipt yet: the credit read settles nothing; its receipt does, and the top-up is done (round 22)', async () => {
+test('a transfer the chain took for certain, its answer lost and no receipt yet: the credit read settles nothing; its receipt does, on the payment list, and the outcome stays as its answer left it (round 24)', async () => {
   let pending = true;
   const w = await world({ transfersPending: () => pending });
   try {
@@ -504,20 +504,20 @@ test('a transfer the chain took for certain, its answer lost and no receipt yet:
     });
     w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
     await until(() => ['done', 'failed'].includes(phase(w)));
-    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
     expect(w.pendingStore.load()).toEqual([expect.objectContaining({ state: 'open', uncertain: false })]);
     // The transfer lands: the next read shows it, which settles nothing.
     w.setDeposit(100_000_000_000_000n);
     await w.service.refresh({ withAccount: true, freshAccount: true });
     expect(w.service.getState().payments.open).toHaveLength(1);
-    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
     // Its verified receipt does, at the next lookup its backoff allows.
     pending = false;
     w.passTime(60_000);
     await w.service.refresh({ withAccount: true });
-    await until(() => w.service.getState().operation?.phase === 'done');
-    expect(w.pendingStore.load()).toEqual([expect.objectContaining({ state: 'landed' })]);
-    expect(w.service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true, confirmedLater: true } });
+    await until(() => w.pendingStore.load()[0]?.state === 'landed');
+    expect(w.service.getState().payments.settled).toEqual([expect.objectContaining({ kind: 'deposit', outcome: 'landed' })]);
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
   } finally {
     await w.done();
   }
@@ -565,8 +565,8 @@ test('a transfer whose broadcast is uncertain stays counted, and the top-up is r
     w.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
     await until(() => ['done', 'failed'].includes(phase(w)));
     expect(spentAtFailure.depositPlur).toBe(100_000_000_000_000n);
-    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    expect(why(w)).toMatch(/couldn't confirm/);
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
+    expect(why(w)).toBe("Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.");
   } finally {
     await w.done();
   }
@@ -657,7 +657,7 @@ test('a batch payment whose broadcast is uncertain is reported uncertain, never 
   try {
     w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
     await until(() => ['done', 'failed'].includes(phase(w)));
-    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
   } finally {
     await w.done();
   }
@@ -679,7 +679,7 @@ test('a refill on its way when a top-up was chosen, then the top-up\'s own send 
     });
     w.service.arm({ kind: 'deposit', amountPlur: DEPOSIT.toString() }, { sender: { once() {} } });
     await until(() => ['done', 'failed'].includes(phase(w)));
-    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
     expect(why(w)).not.toMatch(/Added/);
   } finally {
     await w.done();
@@ -776,7 +776,7 @@ describe('round 7 on #1565', () => {
         }
         w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
         await until(() => ['done', 'failed'].includes(phase(w)));
-        expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+        expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
         expect(why(w)).toMatch(/Restart the node and let it finish looking for your storage/);
       } finally {
         await w.done();
@@ -796,9 +796,9 @@ describe('round 7 on #1565', () => {
       );
       w.service.arm({ kind: 'deposit' }, { sender: { once() {} } });
       await until(() => ['done', 'failed'].includes(phase(w)));
-      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-      expect(why(w)).toMatch(/chequebook deposit/);
-      expect(why(w)).not.toMatch(/check your storage/);
+      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
+      expect(why(w)).toMatch(/Check Deposit shows each payment/);
+      expect(why(w)).not.toMatch(/check your storage|Restart the node/);
       // No balance settles the open top-up, neither a small unrelated credit
       // nor the full shortfall: only its verified receipt would (round 14).
       const book = (depositPlur) =>
@@ -849,7 +849,8 @@ describe('round 7 on #1565', () => {
       });
       r.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
       await until(() => ['done', 'failed'].includes(phase(r)));
-      expect(r.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
+      // A failure: its transfer went out (and reverted), so it may have paid a fee (round 24).
+      expect(r.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
     } finally {
       await r.done();
     }
@@ -929,12 +930,16 @@ describe('round 8 on #1565', () => {
         });
         w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
         await until(() => ['done', 'failed'].includes(phase(w)));
+        // Its swap and allowance went out before either way: "may have gone
+        // out" (round 24). The words tell an accepted payment's lost receipt
+        // from a refused send.
+        expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
         if (accepted) {
-          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
           expect(why(w)).toMatch(/restart the node/i);
           expect(why(w)).not.toMatch(/in a minute/);
         } else {
-          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
+          expect(why(w)).toMatch(/your node reports the RPC refused the transaction/);
+          expect(why(w)).not.toMatch(/restart the node/i);
         }
       } finally {
         await w.done();
@@ -971,15 +976,12 @@ describe('round 8 on #1565', () => {
         w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
         await until(() => ['done', 'failed'].includes(phase(w)));
         if (accepted === true) {
-          // Its words are composed from the swap's state each time they're
-          // read: unknown with its hold while the swap is open; once
-          // Freedom's own receipt check verifies it, said so (round 23).
-          const op = w.service.getState().operation;
-          expect(op).toMatchObject({ phase: 'failed', check: 'wallet' });
-          if (op.uncertain) expect(why(w)).toMatch(/couldn't tell whether the swap went through/);
-          else expect(why(w)).toMatch(/swap of xDAI for xBZZ, which is now verified on Gnosis Chain/);
+          // One outcome, whatever the swap's receipt says by the time it is
+          // read: the payment list says that (round 24).
+          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
+          expect(why(w)).toBe('Buying storage failed on Gnosis Chain at "swap xDAI for xBZZ": your node reported an error. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed.');
         } else {
-          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, check: null });
+          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'nothing-sent' });
         }
         expect(w.ant.buyStorage).toHaveBeenCalledTimes(1);
       } finally {
@@ -1001,7 +1003,7 @@ describe('round 8 on #1565', () => {
       });
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
       await until(() => ['done', 'failed'].includes(phase(w)));
-      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
       await until(() => w.service.getState().payments.open.some((payment) => payment.kind === 'swap'));
       // Mined balances unchanged: another buy that needs a swap waits, unasked.
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
@@ -1126,7 +1128,7 @@ test('an extension whose top-up broadcast is uncertain is reported uncertain, wi
     });
     w.service.arm({ kind: 'extend', batchId: BATCH, days: 30 }, { sender: { once() {} } });
     await until(() => ['done', 'failed'].includes(phase(w)));
-    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
     expect(why(w)).toMatch(/restart the node/i);
   } finally {
     await w.done();
@@ -1138,9 +1140,10 @@ describe('round 9 on #1565', () => {
 
   test('Make Bigger: a paid top-up then a mined resize failure says the top-up stands and the size did not change; a reverted top-up is definite', async () => {
     const cases = [
-      ['resize storage: transaction reverted: 0x0', { phase: 'failed', uncertain: true }, /reports that its top-up step finished/],
-      ['resize storage: transaction ran out of gas: used all of its 1000000 gas limit (receipt status 0x0)', { phase: 'failed', uncertain: true }, /reports that its top-up step finished/],
-      ['extend storage: transaction reverted: 0x0', { phase: 'failed', uncertain: false }, /./],
+      ['resize storage: transaction reverted: 0x0', { phase: 'failed', outcome: 'may-have-gone-out' }, /reports that its top-up step finished/],
+      ['resize storage: transaction ran out of gas: used all of its 1000000 gas limit (receipt status 0x0)', { phase: 'failed', outcome: 'may-have-gone-out' }, /reports that its top-up step finished/],
+      // Its swap and allowance went out first (round 24).
+      ['extend storage: transaction reverted: 0x0', { phase: 'failed', outcome: 'may-have-gone-out' }, /your node reports the transaction reverted/],
     ];
     for (const [message, expected, says] of cases) {
       const w = await world();
@@ -1175,11 +1178,11 @@ describe('round 9 on #1565', () => {
         // Registered, then the answer was lost; Ant lists the batch with its own figures, not the quote's.
         w.stamps()[w.stamps().length - 1] = { batchID: 'cd'.repeat(32), usable: true, depth: 20, amount: '0' };
         void answer;
-        return { ok: false, status: 0, data: null, message: 'error sending request for url (http://127.0.0.1:1633/v0/storage/buy): connection reset', uncertain: true };
+        return { ok: false, status: 0, data: null, message: 'error sending request for url (http://127.0.0.1:1633/v0/storage/buy): connection reset', outcome: 'may-have-gone-out' };
       });
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
       await until(() => ['done', 'failed'].includes(phase(w)));
-      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
       const settled = await w.settle();
       expect(settled.error).toBeUndefined();
       const again = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
@@ -1242,7 +1245,7 @@ describe('round 9 on #1571: recording a payment is a condition of sending it, an
       // The bridge's decision: refused before broadcast.
       expect(w.router.broadcastRawTransaction).not.toHaveBeenCalled();
       expect(w.broadcasts).toEqual([]);
-      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
+      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'nothing-sent' });
       expect(why(w)).toMatch(/couldn't record the payment/);
       expect(w.policy.state()).toEqual([]);
       saving = true;
@@ -1313,12 +1316,12 @@ describe('round 9 on #1571: recording a payment is a condition of sending it, an
         expect(w.service.getState().payments.open).toHaveLength(1);
         expect(w.policy.state()).toEqual([]);
         const opId = w.service.getState().operation.id;
-        expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+        expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
         w.endHeldTransfer('rejected');
         await until(() => w.service.getState().payments.open.length === 0);
-        // Nothing of it went out: said plainly, on screen and in its outcome,
-        // also once dismissed (round 12, finding 6).
-        const plain = { phase: 'failed', uncertain: false, check: null, error: "The top-up's transfer was never sent, so it added nothing to the deposit." };
+        // The answer was lost, so one outcome, on screen and in its outcome,
+        // also once dismissed; the given-back transfer leaves the list (round 24).
+        const plain = { phase: 'failed', outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Check Deposit shows each payment and whether it landed." };
         expect(w.service.getState().operation).toMatchObject(plain);
         expect(w.service.outcomeOf(opId)).toMatchObject(plain);
         w.service.dismiss(opId);

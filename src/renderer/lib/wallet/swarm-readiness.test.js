@@ -144,7 +144,7 @@ describe('swarm-readiness view helpers', () => {
     for (const request of [{ kind: 'deposit', amountPlur: '1000000000000000' }, { kind: 'deposit' }]) {
       const copy = mod.describeDone({ request, result: { deposit: true, nothingSent: true } });
       expect(copy).toBe(
-        'The node sent no transfer for this top-up, so it added nothing to the chequebook deposit. Any swap it made first is listed on Check Deposit until Freedom confirms it.'
+        'The node sent no transfer for this top-up, so it added nothing to the chequebook deposit. Check Deposit shows any payment it made.'
       );
       expect(copy).not.toMatch(/Added|topped up/);
     }
@@ -156,8 +156,9 @@ describe('swarm-readiness view helpers', () => {
   test('a bought batch still reaching the network is not called ready yet', () => {
     const confirming = { phase: 'confirming', request: { kind: 'buy', planId: 'starter' } };
     expect(mod.describeExecuting(confirming).title).toBe('Almost Ready');
-    expect(mod.describeDone({ request: { kind: 'buy' }, result: { slow: true } })).toMatch(
-      /still catching up/
+    // Bought on its own answer and not usable yet: done, said so (round 24).
+    expect(mod.describeDone({ request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), slow: true } })).toBe(
+      "Your storage was bought; it isn't usable yet. Check it in Storage before publishing."
     );
     expect(mod.describeDone({ request: { kind: 'buy' }, result: {} })).toBe(
       'Your storage is ready. You can publish on Swarm now.'
@@ -346,24 +347,22 @@ describe('swarm-readiness view helpers', () => {
   });
 });
 
-// Codex round 23 (#1571): the words come from what main composed from the
-// facts as it was read.
-describe('a Try Again and its payments, as main composed them', () => {
+// Round 24 (#1571): a done result says what its own answer did, with no
+// account of other attempts or counts of payments: the payment list on
+// Check Deposit is the one place for those.
+describe('a done result says what its own answer did, nothing of other attempts', () => {
   let describeDone;
+  let describeExecuting;
   beforeAll(async () => {
-    ({ describeDone } = await import('./swarm-readiness.js'));
+    ({ describeDone, describeExecuting } = await import('./swarm-readiness.js'));
   });
-  const deposit = (result, extra = {}) => ({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result, ...extra });
-  test('two verified payments are said as two, on a stopped retry and on a retry whose own payment landed', () => {
-    expect(describeDone(deposit({ deposit: true, supersededBy: 1, first: true, othersMayHavePaid: false, verifiedPayments: 2 }))).toBe(
-      '2 payments of this top-up are verified on Gnosis Chain, so Freedom stopped this retry.'
+  test('no retry narrative or payment count, whatever fields a result carries', () => {
+    const deposit = { request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, supersededBy: 1, verifiedPayments: 2, othersMayHavePaid: true } };
+    expect(describeDone(deposit)).toBe('Added 0.1 xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.');
+  });
+  test('a buy in progress never says it is swapping before it knows it needs to', () => {
+    expect(describeExecuting({ phase: 'executing', request: { kind: 'buy' } }).text).toBe(
+      'Your Swarm node is buying your storage on Gnosis Chain, swapping xDAI for xBZZ first if it needs to. This takes about a minute. You can close this screen.'
     );
-    expect(describeDone(deposit({ deposit: true, verifiedPayments: 2 }))).toMatch(/Added 0\.1 xBZZ to the chequebook deposit\..* 2 payments of this top-up are verified on Gnosis Chain, so the deposit got more than one/);
-    expect(describeDone(deposit({ deposit: true, verifiedPayments: 1 }))).not.toMatch(/payments of this top-up/);
-  });
-
-  test("a stopped retry's own verified swap is said beside the attempt that verified", () => {
-    const text = describeDone(deposit({ deposit: true, supersededBy: 1, first: true, othersMayHavePaid: false, verifiedPayments: 1 }, { spendNote: 'A swap of xDAI for xBZZ for this purchase is verified on Gnosis Chain; its xBZZ went to your node wallet.' }));
-    expect(text).toBe('The first attempt of this top-up is verified on Gnosis Chain, so Freedom stopped this retry. A swap of xDAI for xBZZ for this purchase is verified on Gnosis Chain; its xBZZ went to your node wallet.');
   });
 });
