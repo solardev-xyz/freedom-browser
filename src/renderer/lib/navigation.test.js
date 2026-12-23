@@ -2027,6 +2027,20 @@ describe('navigation', () => {
       expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith('http://example.com:8080/x');
     });
 
+    test.each([
+      ['blocked', { opened: false, reason: 'blocked' }],
+      ['launch-failed', { opened: false, reason: 'launch-failed' }],
+      ['a failed IPC', new Error('boom')],
+    ])('name:port declined as %s is not turned into a host', async (_label, result) => {
+      const ctx = await load(result);
+
+      ctx.mod.loadTarget('myhost:3000', null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+
+      expect(global.window.externalProtocol.openFromAddressBar).toHaveBeenCalledWith('myhost:3000');
+      expect(ctx.activeRef.tab.webview.loadURL).not.toHaveBeenCalledWith('http://myhost:3000');
+    });
+
     test('a scheme:digits app link with a handler still opens in its app', async () => {
       const ctx = await load({ opened: true });
 

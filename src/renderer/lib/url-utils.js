@@ -282,8 +282,8 @@ const IPV4_HOST = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 
 /**
  * The `http://` URL for typed `host:port` input, or null when `input` is not
- * that shape. Opens as http:// like Chrome's omnibox does, since a typed port
- * is almost always a local or LAN server without TLS.
+ * that shape. Opens as http://, since a typed port is almost always a local
+ * or LAN server without TLS.
  *
  * `localhost`, an IPv4 address and a bracketed IPv6 address can never be a
  * URL scheme, so they always qualify. Any other name followed by digits

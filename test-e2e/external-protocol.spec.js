@@ -198,7 +198,7 @@ test('a magnet: URL typed into the address bar opens in its handler instead of s
 // link with the scheme `localhost:` and refused, so Enter did nothing. A
 // typed host:port opens the server, while a `scheme:digits` app link with a
 // handler still opens in its app.
-test('a typed localhost:port or 127.0.0.1:port opens the local server', async ({
+test('a typed host:port (localhost, IPv4, IPv6, single-label, dotted) opens the server', async ({
   window,
   electronApp,
 }) => {
@@ -207,6 +207,9 @@ test('a typed localhost:port or 127.0.0.1:port opens the local server', async ({
   const pages = {
     'http://localhost:8000/path?q=1': 'served localhost',
     'http://127.0.0.1:8000/ip': 'served 127.0.0.1',
+    'http://[::1]:8000/v6': 'served ::1',
+    'http://myhost:3000/single': 'served myhost',
+    'http://example.com:8080/x': 'served example.com',
   };
   for (const [url, text] of Object.entries(pages)) {
     await electronApp.evaluate(
@@ -232,12 +235,30 @@ test('a typed localhost:port or 127.0.0.1:port opens the local server', async ({
   await input.press('Enter');
   await expect.poll(served, { timeout: 10_000 }).toBe('served 127.0.0.1');
 
+  await input.click();
+  await input.fill('[::1]:8000/v6');
+  await input.press('Enter');
+  await expect.poll(served, { timeout: 10_000 }).toBe('served ::1');
+
+  // Single-label and dotted names: main is asked first, finds no app for
+  // `myhost:` / `example.com:`, and the bar opens them as hosts.
+  await input.click();
+  await input.fill('myhost:3000/single');
+  await input.press('Enter');
+  await expect.poll(served, { timeout: 10_000 }).toBe('served myhost');
+
+  await input.click();
+  await input.fill('example.com:8080/x');
+  await input.press('Enter');
+  await expect.poll(served, { timeout: 10_000 }).toBe('served example.com');
+  expect(await opens(electronApp)).toEqual([]);
+
   // An app link of the same shape still goes to its app, and the page stays.
   await input.click();
   await input.fill('tel:12345');
   await input.press('Enter');
   await expect.poll(() => opens(electronApp), { timeout: 5_000 }).toEqual(['tel:12345']);
-  expect(await served()).toBe('served 127.0.0.1');
+  expect(await served()).toBe('served example.com');
 });
 
 // R1-M2: a cross-origin iframe (an ad) that the user clicks can set

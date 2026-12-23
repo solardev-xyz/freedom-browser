@@ -1653,6 +1653,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
         ...options,
         continuesNavigation: true,
         externalProtocolChecked: true,
+        externalProtocolDeclined: why,
       });
     };
     window.externalProtocol
@@ -2315,11 +2316,15 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
   };
 
   // Try Swarm/bzz
-  // A typed `name:<port>` that main declined to open as an app link (no OS
-  // handler for `name:`) is a host and port, as in Chrome (#1582). Only after
-  // that answer: any other caller keeps reading it as a scheme.
+  // A typed `name:<port>` that main declined to open as an app link because
+  // no OS handler is registered for `name:` is a host and port (#1582). Only
+  // on that answer: a blocked scheme, a failed launch or a failed IPC, and
+  // every caller other than a commit of the bar, keep reading it as a scheme.
   const target = formatBzzUrl(value, state.bzzRoutePrefix, {
-    allowSchemeLikeHost: !!options.commitsAddressBar && !!options.externalProtocolChecked,
+    allowSchemeLikeHost:
+      !!options.commitsAddressBar &&
+      !!options.externalProtocolChecked &&
+      options.externalProtocolDeclined === 'no-handler',
   });
   if (target) {
     const hashMatch = target.displayValue.match(/^bzz:\/\/([a-fA-F0-9]+)/);
