@@ -34,6 +34,21 @@ The **optional local dictation notices** in
 CLI. Selecting local dictation downloads only the checksum-pinned multilingual
 Whisper Base model (MIT), with the same notices. No npm dependency was added.
 
+## Dependency refresh addendum (2026-12-23, after rc.4)
+
+The refresh before the next 0.8.9 candidate moves these shipped packages, all
+with unchanged licence fields and byte-identical licence and NOTICE files:
+npm `electron` 45.8.1 → 45.8.2, `@earendil-works/pi-coding-agent` and its
+siblings 1.10.0 → 1.11.0, `@ensdomains/content-hash` 3.2.0 → 3.2.1,
+`@safe-global/protocol-kit` 8.0.13 → 9.0.0 with `types-kit` 5.0.0 and
+`safe-modules-deployments` 3.1.0, `ethers` 6.17.0 → 6.18.0, `ws` 8.23.3 →
+8.23.4 and 7.5.15 → 7.5.16, `jwa` 2.0.1 → 2.0.2 (all MIT), `@x402/core` and
+`@x402/evm` 2.34.0 → 2.35.0 and patch releases of `@aws-sdk/*`/`@smithy/core`
+(Apache-2.0). `multiformats` 13.4.2 and 14.0.5 become one 14.0.8
+(`Apache-2.0 OR MIT`), so re-walking the production tree gives 380 unique
+`name@version` entries instead of 381. No package name is new or gone. The
+bundled binaries did not move. The tables below carry these counts.
+
 ## Pi 1.10.0 addendum (2026-12-17)
 
 `@earendil-works/pi-coding-agent` 1.5.0 → 1.10.0 moves its `@earendil-works/*`
@@ -84,7 +99,7 @@ place; the new PDF renderer is unused by Freedom.
 
 | Category                                                    | Count       | Status                                                                           |
 | ----------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------- |
-| Production npm packages (unique name@version)               | 381         | See distribution below                                                           |
+| Production npm packages (unique name@version)               | 380         | See distribution below                                                           |
 | Dev npm dependencies                                        | not bundled | Do not affect the distributed product                                            |
 | External binaries / native addons shipped in `resources/`   | 7           | Ant, freedom-ipfs, libradicle, Myotis, Arti, Codex Windows sandbox, whisper.cpp  |
 | Vendored renderer bundles in `src/renderer/vendor/`         | 4           | OpenLV, highlight.js, marked, DOMPurify                                          |
@@ -292,7 +307,7 @@ Electron's dist also carries its MIT `LICENSE` beside the executable. electron-b
 
 ### x402 (`@x402/core`, `@x402/evm`)
 
-- **Version:** 2.34.0
+- **Version:** 2.35.0
 - **License:** Apache-2.0, Copyright 2026 x402 Foundation
 - **Risk:** Yellow (requires notice)
 - **Notes:** Both packages ship a `NOTICE` file, and did at 2.29.0, the version 0.8.8 shipped: Apache-2.0 §4(d) obliges us to reproduce it, and until this revision `NOTICES` did not. `@x402/evm`'s adds that its auth-capture scheme was contributed by the x402r team and incorporates code from `@agentokratia/x402-escrow` (MIT). Both files are packed into `app.asar` unchanged, and `NOTICES` now reproduces them. Re-read them on every `@x402/*` bump; the test does not compare them.
@@ -312,7 +327,7 @@ Walk of `package.json` `dependencies` and `optionalDependencies` plus their tran
 | MPL-2.0                           | 13      |
 | BlueOak-1.0.0                     | 4       |
 | LGPL-3.0-only                     | 4       |
-| Apache-2.0 OR MIT                 | 3       |
+| Apache-2.0 OR MIT                 | 2       |
 | 0BSD                              | 3       |
 | LGPL-3.0                          | 1       |
 | MIT OR X11                        | 1       |
@@ -320,7 +335,7 @@ Walk of `package.json` `dependencies` and `optionalDependencies` plus their tran
 | BSD-2-Clause OR MIT OR Apache-2.0 | 1       |
 | Zlib OR MIT OR Apache-2.0         | 1       |
 | Python-2.0                        | 1       |
-| **Total**                         | **381** |
+| **Total**                         | **380** |
 
 ---
 
@@ -499,4 +514,4 @@ Freedom Browser can be released under MPL-2.0, with these conditions:
 
 ---
 
-_Re-derived from the installed tree on 2026-12-23 against `0.8.9-rc.4`, with nothing shipped moved since `0.8.9-rc.3` and only Pi 1.10.0 and Colibri 3.2.5 moved since the 2026-12-17 re-derivation for `0.8.9-rc.1`. Kept honest by `licenses-audit.test.js`._
+_Re-derived from the installed tree on 2026-12-23 against `0.8.9-rc.4` plus the dependency refresh of the same day (see its addendum), with otherwise only Pi 1.10.0 and Colibri 3.2.5 moved since the 2026-12-17 re-derivation for `0.8.9-rc.1`. Kept honest by `licenses-audit.test.js`._

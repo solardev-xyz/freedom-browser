@@ -158,22 +158,23 @@ All notable changes to Freedom will be documented in this file.
   - [Arti](https://gitlab.torproject.org/tpo/core/arti) 2.7.0 to 2.9.0
   - [Myotis](https://github.com/VesperBats/myotis) 0.1.18 to 0.1.25
 - Updated runtime dependencies:
-  - Electron 45.2.1 to 45.8.1 (Chromium 156.0.8078.75 to 156.0.8078.157, Node 24.22.1 to 24.24.0)
+  - Electron 45.2.1 to 45.8.2 (Chromium 156.0.8078.75 to 156.0.8078.159, Node 24.22.1 to 24.24.0)
   - `@corpus-core/colibri-stateless` 3.0.3 to 3.2.5
-  - `@earendil-works/pi-coding-agent` 1.0.2 to 1.10.0
-  - `@ensdomains/content-hash` 3.1.1 to 3.2.0
+  - `@earendil-works/pi-coding-agent` 1.0.2 to 1.11.0
+  - `@ensdomains/content-hash` 3.1.1 to 3.2.1
   - `@ethersphere/bee-js` 13.2.0 to 14.0.0
   - `@ledgerhq/hw-app-eth` 7.11.1 to 7.15.0
   - `@phala/dcap-qvl` 0.6.5 to 0.7.5
-  - `@safe-global/protocol-kit` 8.0.11 to 8.0.13
+  - `@safe-global/protocol-kit` 8.0.11 to 9.0.0
   - `@scure/bip39` 2.4.0 to 2.5.0
-  - `@x402/core` 2.29.0 to 2.34.0
-  - `@x402/evm` 2.29.0 to 2.34.0
+  - `@x402/core` 2.29.0 to 2.35.0
+  - `@x402/evm` 2.29.0 to 2.35.0
   - `better-sqlite3` 13.0.3 to 13.2.0
   - `cross-spawn` 7.0.6 to 7.1.2
+  - `ethers` 6.17.0 to 6.18.0
   - `micro-key-producer` 0.10.2 to 0.11.0
   - `pdfjs-dist` 6.3.289 to 6.5.438
-  - `ws` 8.22.0 to 8.23.3
+  - `ws` 8.22.0 to 8.23.4
 
 ## [0.8.8] - 2026-10-31 "Goa"
 
