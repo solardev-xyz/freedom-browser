@@ -227,9 +227,9 @@ describe('payment book (#1571): only proof settles a payment', () => {
     const book = createPaymentBook({ kind, store, runId: 'run-1', now: () => clock.now });
     const shown = () => book.blocking().map((record) => book.publicRecord(record));
     const expected = [
-      { id: `${kind}|old:1|${HASH_A}`, kind, amountPlur: null, amountWei: null, at: now - 3000, hash: HASH_A },
-      { id: `${kind}|old:2|at:${now - 2000}`, kind, amountPlur: null, amountWei: null, at: now - 2000, hash: null },
-      { id: `${kind}|old:3|#4|${HASH_B}`, kind, ...amounts, at: now - 1000, hash: HASH_B },
+      { id: `${kind}|old:1|${HASH_A}`, kind, amountPlur: null, amountWei: null, at: now - 3000, hash: HASH_A, sent: true },
+      { id: `${kind}|old:2|at:${now - 2000}`, kind, amountPlur: null, amountWei: null, at: now - 2000, hash: null, sent: true },
+      { id: `${kind}|old:3|#4|${HASH_B}`, kind, ...amounts, at: now - 1000, hash: HASH_B, sent: true },
     ];
     expect(shown()).toEqual(expected);
     // Saved so at once: the next start reads the same, quoted figures gone for good.
@@ -342,6 +342,8 @@ describe('payment book (#1571): only proof settles a payment', () => {
       amountWei: '432000000000000000',
       at: expect.any(Number),
       hash: HASH_A,
+      // Admitted only: not yet sent, on the bridge's word.
+      sent: false,
     });
     expect(swaps.byId(`swap|run-1:1|#4|${HASH_A}`)).toBe(swaps.open()[0]);
   });

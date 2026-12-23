@@ -605,7 +605,8 @@ function createCard(batch) {
     }
   }
   card.appendChild(ttlRow);
-  if (batch.relay) card.appendChild(createRow('Relay', relayLabel(batch.relay)));
+  const relay = relayLabel(batch.relay);
+  if (relay) card.appendChild(createRow('Relay', relay));
 
   const canExtend = batch.usable && batch.batchId && setupState?.canBuy !== false;
   const warnings = batchWarnings(batch, site, {
@@ -629,10 +630,9 @@ function createCard(batch) {
 
   const idRow = document.createElement('div');
   idRow.className = 'stamp-batch-id';
-  idRow.textContent = batch.batchId
-    ? `${batch.batchId.slice(0, 8)}…${batch.batchId.slice(-8)}`
-    : '--';
-  idRow.title = batch.batchId || '';
+  const shownId = typeof batch.batchId === 'string' && /^[0-9a-f]{64}$/i.test(batch.batchId) ? batch.batchId : null;
+  idRow.textContent = shownId ? `${shownId.slice(0, 8)}…${shownId.slice(-8)}` : '--';
+  idRow.title = shownId || '';
   card.appendChild(idRow);
 
   if (site) {
@@ -710,12 +710,10 @@ function siteLabel(origin) {
   return origin;
 }
 
+// A relay host as main checked it (stamp-service.js relayHost): shown only
+// in that form, never a string as the node gave it (#1571).
 function relayLabel(relay) {
-  try {
-    return new URL(relay).host || relay;
-  } catch {
-    return relay;
-  }
+  return typeof relay === 'string' && /^[a-z0-9.-]{1,253}(?::\d{1,5})?$/.test(relay) ? relay : null;
 }
 
 /** Bytes stored with the batch, or null when the node doesn't count them. */

@@ -449,7 +449,15 @@ function describeMoveError(res) {
     case 503:
       return 'The Swarm node cannot stamp yet. Try again in a few minutes.';
     default:
+    {
+      // Only the counts of a partial re-upload are taken from the node's
+      // answer, as numbers it validated: never its words.
+      const partial = /\b(\d{1,9}) of (\d{1,9}) chunks not pushed\b/.exec(typeof res.message === 'string' ? res.message : '');
+      if (partial && Number(partial[1]) <= Number(partial[2])) {
+        return `${Number(partial[1])} of its ${Number(partial[2])} chunks were not stored again (HTTP ${res.status}). Try again.`;
+      }
       return `Some of it was not stored again (HTTP ${res.status}). Try again.`;
+    }
   }
 }
 

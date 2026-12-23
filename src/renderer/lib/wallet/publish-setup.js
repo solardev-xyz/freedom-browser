@@ -336,6 +336,9 @@ export async function openPublishSetup({
   plansRequestId += 1;
   resetCustom();
   renderedQrUri = null;
+  // A refusal from an earlier visit goes first, so it can't clear this
+  // visit's own error on the first render.
+  refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
   startError = typeof error === 'string' && error ? error : null;
   shownFinishedOpId = null;
   show(payWalletError, false);

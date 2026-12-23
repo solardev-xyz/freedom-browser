@@ -1144,10 +1144,10 @@ describe('the wallet\'s own kinds', () => {
     const beside = { ...deposit, deposit: '1000000000000000', open: [{ kind: 'deposit', amount: '1000000000000000', at, hash: '0x1111111111111111111111111111111111111111111111111111111111111111' }, { kind: 'swap', amount: '432000000000000000', at, hash: null }, { kind: 'swap', amount: null, at, hash: null }] };
     expect(checkMessage(message('wallet.swarm_storage', beside)).valid).toBe(true);
     const listed = render('wallet.swarm_storage', beside).body.textContent;
-    expect(listed).toContain('A top-up of 0.1 xBZZ sent at 14:05 (0x11111111…1111)');
+    expect(listed).toContain('A top-up of 0.1 xBZZ started at 14:05 (0x11111111…1111)');
     // A swap's amount is its xDAI.
-    expect(listed).toContain('A swap of 0.432 xDAI for xBZZ sent at 14:05');
-    expect(listed).toContain('A swap of xDAI for xBZZ sent at 14:05');
+    expect(listed).toContain('A swap of 0.432 xDAI for xBZZ started at 14:05');
+    expect(listed).toContain('A swap of xDAI for xBZZ started at 14:05');
     expect(listed).toContain('You said you checked these: if they still land, this is paid on top of them.');
     // Every payment the user checked is listed, the 65th and newest too (round 10): main bounds the list at 1024.
     const many = { ...beside, open: Array.from({ length: 65 }, (_, i) => ({ kind: 'deposit', amount: String(i + 1), at: at + i, hash: null })) };
@@ -1169,7 +1169,7 @@ describe('the wallet\'s own kinds', () => {
     const credit = { action: 'refill-cap', capPlur: '1000000000000000', windowSeconds: 604800, wallet: null, open: [{ kind: 'deposit', amount: '1000000000000000', at, hash: '0x1111111111111111111111111111111111111111111111111111111111111111' }] };
     expect(checkMessage(message('wallet.swarm_credit', credit)).valid).toBe(true);
     // With its hash, as on the storage card.
-    expect(render('wallet.swarm_credit', credit).body.textContent).toContain('A top-up of 0.1 xBZZ sent at 14:05 (0x11111111…1111)');
+    expect(render('wallet.swarm_credit', credit).body.textContent).toContain('A top-up of 0.1 xBZZ started at 14:05 (0x11111111…1111)');
     // Past the list's bound, the older ones left out are counted, never hidden (round 11).
     const omitted = { ...credit, openOmitted: 6 };
     expect(checkMessage(message('wallet.swarm_credit', omitted)).valid).toBe(true);

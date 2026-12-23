@@ -127,7 +127,7 @@ describe('swarm-readiness view helpers', () => {
     for (const kind of ['buy', 'extend', 'deposit']) {
       expect(mod.describeExecuting({ phase: 'approving', request: { kind } })).toEqual({
         title: 'Approve the Purchase',
-        text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing until you do; rejecting it there, or Cancel here, cancels it.',
+        text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it until you do; rejecting it there, or Cancel here, cancels it.',
       });
     }
     expect(
@@ -137,7 +137,7 @@ describe('swarm-readiness view helpers', () => {
     );
     // Sent in the node's word, with no verified receipt yet (#1571): never "Added".
     expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, pending: true } })).toBe(
-      "Your node sent the top-up of 0.1 xBZZ, but Freedom hasn't confirmed it on Gnosis Chain yet. Check Deposit lists it while it waits for confirmation."
+      "Your node started the top-up of 0.1 xBZZ, and it may have been sent, but Freedom hasn't confirmed it on Gnosis Chain yet. Check Deposit lists it while it waits for confirmation."
     );
     expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, pending: true } })).not.toMatch(/Added/);
     // A 2xx with no transfer of its own, for a chosen amount or the target (round 11): never "Added".

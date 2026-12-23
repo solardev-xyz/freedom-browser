@@ -129,8 +129,9 @@ function describeSwitchError(res) {
   if (res?.status === 503) {
     return 'The Swarm node is still connecting to Gnosis Chain. Try again in a moment.';
   }
-  const detail = res?.message ? `: ${res.message}` : '.';
-  return `The Swarm node refused the change (HTTP ${res?.status ?? 0})${detail}`;
+  // The node's own words are never shown (they could name a payment nobody
+  // has checked, #1571): its status only.
+  return `The Swarm node refused the change (HTTP ${res?.status ?? 0}).`;
 }
 
 // A peer's high-water mark is refreshed at most this often while its figure
