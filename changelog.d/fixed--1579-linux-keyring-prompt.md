@@ -1,0 +1,1 @@
+- Freedom stays responsive on Linux while the keyring asks for a new password at first launch ([#1579](https://github.com/solardev-xyz/freedom-browser/issues/1579))
