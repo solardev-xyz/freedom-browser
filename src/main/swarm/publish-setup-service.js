@@ -4761,19 +4761,53 @@ function createPublishSetupService({
   // no price can give from that balance: the balance moved since (a block
   // passed), so whatever stands on it is priced again. Kept at the
   // countdown's request id, also when the price answers after it.
+  // So does a newer price of a resize of the batch that adds days, whatever
+  // rate it was priced at, when no whole rate fits it (Codex round 47).
   function checkRemaining(id) {
-    const countdown = countdowns.get(id);
     const seen = observations.get(`remaining:${id}`);
     // One older than the balance changes nothing (observe keeps the newer).
-    if (!countdown || !seen || seen.failed || !isDecimal(seen.value)) return;
-    const funds = 5n * BigInt(seen.value);
-    const ttl = BigInt(countdown.ttl);
-    // Some integer price p with funds / (ttl + 1) < p <= funds / ttl.
-    if (funds / ttl > funds / (ttl + 1n)) return;
-    observe(`remaining:${id}`, countdown.seq, REMAINING_MOVED, { check: false });
+    if (!seen || seen.failed || !isDecimal(seen.value)) return;
+    const balance = BigInt(seen.value);
+    const countdown = countdowns.get(id);
+    if (countdown) {
+      const funds = 5n * balance;
+      const ttl = BigInt(countdown.ttl);
+      // Some integer price p with funds / (ttl + 1) < p <= funds / ttl.
+      if (funds / ttl <= funds / (ttl + 1n)) observe(`remaining:${id}`, countdown.seq, REMAINING_MOVED, { check: false });
+    }
+    const mixed = mixedQuotes.get(id);
+    if (mixed && mixedRate(mixed, balance) === null) observe(`remaining:${id}`, mixed.seq, REMAINING_MOVED, { check: false });
   }
   // A balance left a newer countdown contradicts: no balance.
   const REMAINING_MOVED = 'moved';
+  // The newest price of each batch's resize that adds days (Codex round 47):
+  // (F - 1) x balance + F x days x 17,280 x rate per chunk (funding.rs).
+  const mixedQuotes = new Map();
+  function observeMixedQuote(seq, query, data, depthNow) {
+    const perChunk = toBigInt(decimal(data?.amountPerChunk) ?? null);
+    const days = toBigInt(query.days);
+    const asked = Number(query.depth);
+    if (perChunk === null || days === null || days <= 0n || depthNow === null || !(asked > depthNow)) return;
+    const kept = mixedQuotes.get(query.batchId);
+    if (!kept || kept.seq < seq) mixedQuotes.set(query.batchId, { seq, factor: 1n << BigInt(asked - depthNow), days, perChunk });
+  }
+  // The whole rate such a price implies with `balance` left, or null when
+  // none does.
+  function mixedRate(mixed, balance) {
+    const rest = mixed.perChunk - (mixed.factor - 1n) * balance;
+    const unit = mixed.factor * mixed.days * BLOCKS_PER_DAY;
+    return rest > 0n && rest % unit === 0n ? rest / unit : null;
+  }
+  // A resize that adds days stands on its balance and its rate together
+  // (`resize:<id>`, "balance:rate"): a newer such price of the batch that
+  // the two can't give both moves it (Codex round 47).
+  function checkResize(id) {
+    const seen = observations.get(`resize:${id}`);
+    const mixed = mixedQuotes.get(id);
+    if (!seen || seen.failed || !mixed || typeof seen.value !== 'string' || !/^\d+:\d+$/.test(seen.value)) return;
+    const [balance, rate] = seen.value.split(':').map((part) => BigInt(part));
+    if (mixedRate(mixed, balance) !== rate) observe(`resize:${id}`, mixed.seq, REMAINING_MOVED, { check: false });
+  }
   // A complete read of the node's list (`stamps` null: it failed), asked
   // of `of`: room, and each batch's state by ID, the drained ones kept. A
   // failed read leaves the batch an extension targets unknown too. Checked
@@ -5043,7 +5077,9 @@ function createPublishSetupService({
         const facts = resizeFacts(query, data);
         if (facts.depth !== null) observeDepth(seq, query.batchId, facts.depth);
         if (query.days === '0') observe(`remaining:${query.batchId}`, seq, facts.remaining ?? undefined, { check: false });
+        else observeMixedQuote(seq, query, data, facts.depth);
         checkRemaining(query.batchId);
+        checkResize(query.batchId);
       }
       const rate = rateOf(query, data);
       if (rate !== undefined) observe('rate', seq, rate, { check: false });
@@ -5210,8 +5246,14 @@ function createPublishSetupService({
     if (bookAbsent?.run !== nodeRun || bookAbsent.wallet !== wallet) return;
     const since = [];
     if (bookAddressRead?.run === nodeRun && bookAddressRead.address) since.push(bookAddressRead.seq);
+    // A positive total: Ant reads zero for no book (Codex round 47).
+    if (bookTotalRead?.run === nodeRun && bookTotalRead.total !== null && bookTotalRead.total > 0n) since.push(bookTotalRead.seq);
+    // A plan deposit other than the target, a zero included when there is
+    // a target (a refused book, a full one, or one whose balance read
+    // failed): a deposit read after it tells which (round 47).
     const planned = planDeposits.get(wallet);
-    if (planned?.run === nodeRun && planned.deposit > 0n && planned.deposit !== toBigInt(bookAbsent.targetPlur)) since.push(planned.seq);
+    const target = toBigInt(bookAbsent.targetPlur);
+    if (planned?.run === nodeRun && (planned.deposit > 0n ? planned.deposit !== target : target !== null && target > 0n)) since.push(planned.seq);
     for (const seq of since) {
       if (seq <= bookAbsent.seq) continue;
       observe(`book:${wallet}`, seq, undefined, { check: false });
@@ -5357,7 +5399,10 @@ function createPublishSetupService({
   function recordBookBalance(seq, data) {
     const total = toBigInt(decimal(data?.totalBalance) ?? null);
     if (!bookTotalRead || bookTotalRead.run !== nodeRun || bookTotalRead.seq < seq) bookTotalRead = { seq, run: nodeRun, total };
-    reconcileBookTotal(seq, total);
+    // A book there where the last deposit read found none (round 47).
+    if (bookAbsent?.run === nodeRun) challengeAbsence(bookAbsent.wallet);
+    reconcileBookTotal(seq, total, { check: false });
+    checkAsk();
   }
   function reconcileBookTotal(seq, total, { check = true } = {}) {
     if (bookBasis?.run !== nodeRun) return;
@@ -5423,7 +5468,11 @@ function createPublishSetupService({
         // And the balance left its amount is made of at that rate, which any
         // countdown or zero-day price of the batch can contradict (Codex
         // round 46).
-        entries.push({ key: `remaining:${batchId}`, seq: priceSeq, value: mixedRemaining(current, data), own: true });
+        const left = mixedRemaining(current, data);
+        entries.push({ key: `remaining:${batchId}`, seq: priceSeq, value: left, own: true });
+        // And the two together: another resize adding days at a different
+        // rate leaves the balance, not this price (Codex round 47).
+        entries.push({ key: `resize:${batchId}`, seq: priceSeq, value: left === null ? null : `${left}:${baseline.value}`, own: true });
       }
       // A resize with no added days: the batch's balance left, which its
       // amount is made of and any other size's price of the batch says too
@@ -5889,7 +5938,9 @@ function createPublishSetupService({
           return;
         }
         observe(`remaining:${current.params.batchId}`, priceSeq, left, { check: false });
+        observe(`resize:${current.params.batchId}`, priceSeq, `${left}:${current.rateAtDispatch.value}`, { check: false });
         checkRemaining(current.params.batchId);
+        checkResize(current.params.batchId);
       }
     }
     if (built.confirm) {

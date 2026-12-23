@@ -5228,6 +5228,148 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   }
 
   // ---------------------------------------------------------------------------
+  // Round 47.
+  // ---------------------------------------------------------------------------
+  // Blocker 2: the account watch read no book (target 10 trillion), and the
+  // buy's own plan shows no deposit at all: a refused book, a full one, or
+  // one whose balance read failed. No card until a deposit read after it,
+  // held here: still none, the refused book's case, asks; a book short by 4
+  // trillion asks nothing on the zero.
+  test.each([
+    ['still no book', 'none', true],
+    ['a book short by 4 trillion', 'short', false],
+  ])("round 47: a buy after a read found no book, its plan showing no deposit, then %s", async (_label, then, asks) => {
+    const ctx = setup();
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getSettlementDeposit.mockResolvedValue(NO_BOOK('447000000000000000'));
+    await ctx.service.refresh({ withAccount: true, freshAccount: true });
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    listBoughtBatchAsUsable(ctx.api);
+    ctx.askSpend.mockImplementation(() => new Promise(() => {}));
+    const held = deferredAnswer();
+    ctx.api.getSettlementDeposit.mockImplementationOnce(() => held.promise);
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.askSpend).not.toHaveBeenCalled();
+    const answer = then === 'none' ? NO_BOOK('447000000000000000') : ok(depositBody({ walletXdaiWei: '447000000000000000', depositPlur: '6000000000000', shortfallPlur: '4000000000000', bzzToAcquirePlur: '0', swapInputWei: '0', gasReserveWei: '0', xdaiRequiredWei: '0' }));
+    ctx.api.getSettlementDeposit.mockResolvedValue(answer);
+    held.answer(answer);
+    await settle();
+    expect(ctx.askSpend).toHaveBeenCalledTimes(asks ? 1 : 0);
+  });
+
+  // Blocker 2, a live deployment request: a short first buy approved with
+  // the whole target as its deposit; another plan's price shows none. The
+  // amount goes on the first push. An older zero is the control.
+  test.each([
+    ['a newer zero', true],
+    ['an older zero', false],
+  ])("round 47: a short first buy on a book still to deploy, and another plan's %s", async (_label, newer) => {
+    const ctx = setup();
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    const zero = () => otherRead('/v0/storage/quote?depth=21&days=180', { url: NODE_URL }).answer(quoteBody({ ...withDeposit(), depth: 21, days: 180, amountPerChunk: String(126n * 17_280n * 180n), settlementDepositPlur: '0', walletXdaiWei: '400000000000000000' }));
+    if (!newer) zero();
+    ctx.api.getSettlementDeposit.mockResolvedValue(NO_BOOK('400000000000000000'));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(quoteBody({ ...withDeposit(), walletXdaiWei: '400000000000000000' })));
+    listBoughtBatchAsUsable(ctx.api);
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    ctx.api.getStorageQuote.mockImplementation(() => new Promise(() => {}));
+    ctx.api.getSettlementDeposit.mockImplementation(() => new Promise(() => {}));
+    const from = ctx.published.length;
+    if (newer) {
+      zero();
+      expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+      return;
+    }
+    await jest.advanceTimersByTimeAsync(10);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  // Blocker 3: full A grown to 21 with no added days waits for a little
+  // xDAI; a block later the Agent asks what growing to 21 and adding 30 days
+  // costs: 195,955,074 per chunk, the old balance plus no whole number of
+  // days at any rate. The amount goes on the first push. The same block's
+  // 195,955,200 is the control.
+  const longerAt = (perChunk, walletXdaiWei) => {
+    const cost = (perChunk * 2n ** 20n).toString();
+    const swapInputWei = samePoolSwap(cost);
+    return quoteBody({ depth: 21, days: 30, amountPerChunk: perChunk.toString(), planCostPlur: cost, settlementDepositPlur: '0', bzzToAcquirePlur: cost, swapInputWei, xdaiRequiredWei: (BigInt(swapInputWei) + 15_000_000_000_000_000n).toString(), walletXdaiWei });
+  };
+  test.each([
+    ['the next block\'s 195,955,074', 195_955_074n, false],
+    ['the same block\'s 195,955,200', 195_955_200n, true],
+  ])("round 47: a short resize of full A with no added days, and a price for 21 adding 30 days at %s", async (_label, perChunk, stays) => {
+    const ctx = setup();
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [FULL_A] }));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(resizeQuote({ walletXdaiWei: '0', xdaiToSendWei: '447000000000000000', sufficientFunds: false })));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    ctx.api.getStorageQuote.mockImplementation(() => new Promise(() => {}));
+    const from = ctx.published.length;
+    otherRead(`/v0/storage/quote?batchId=${BATCH_A}&depth=21&days=30`, { url: NODE_URL }).answer(longerAt(perChunk, '0'));
+    if (stays) {
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+      return;
+    }
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+  });
+
+  // Blocker 3, reversed replies: the resize's first price held; the Agent's
+  // price adding days, asked after it, answers first; then the resize's
+  // price at the old balance. Nothing is asked on it; the next block's
+  // price is.
+  test('round 47: a price adding days answering before the resize\'s own price keeps its order', async () => {
+    const ctx = setup();
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [FULL_A] }));
+    ctx.askSpend.mockImplementation(() => new Promise(() => {}));
+    const first = deferredAnswer();
+    ctx.api.getStorageQuote.mockImplementationOnce(() => first.promise).mockResolvedValue(ok(grownTo21(65_318_274n)));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await settle();
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [{ ...FULL_A, batchTTL: NEXT_BLOCK_TTL }] }));
+    otherRead(`/v0/storage/quote?batchId=${BATCH_A}&depth=21&days=30`, { url: NODE_URL }).answer(longerAt(195_955_074n, '447000000000000000'));
+    first.answer(ok(resizeQuote()));
+    await settle();
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    expect(ctx.askSpend.mock.calls[0][0]).toMatchObject({ price: (65_318_274n * 2n ** 20n).toString() });
+  });
+
+  // Blocker 3, the rate and the balance together: a resize adding 30 days
+  // waits on 65,318,400 left at 126; another price of the batch adding 60
+  // days fits that balance only at 130. Its amount goes; at 126 it stays. A
+  // resize with no added days stands on no rate: 130 leaves it.
+  test.each([
+    ['adding days, another price at 130', 30, 130n, false],
+    ['adding days, another price at 126', 30, 126n, true],
+    ['with no added days, another price at 130', 0, 130n, true],
+  ])('round 47: a short resize %s', async (_label, days, rate, stays) => {
+    const ctx = setup();
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [FULL_A] }));
+    const mixed = grownAndLonger(SHORT);
+    ctx.api.getStorageQuote.mockImplementation(async ({ depth }) => ok(depth == null ? quoteBody({ ...EXTEND_DAYS_QUOTE, walletXdaiWei: '0' }) : days > 0 ? { ...mixed, xdaiToSendWei: mixed.xdaiRequiredWei } : resizeQuote({ walletXdaiWei: '0', xdaiToSendWei: '447000000000000000', sufficientFunds: false })));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days, depth: 21 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    ctx.api.getStorageQuote.mockImplementation(() => new Promise(() => {}));
+    const from = ctx.published.length;
+    const sixty = 65_318_400n + 2n * 60n * 17_280n * rate;
+    const cost = (sixty * 2n ** 20n).toString();
+    const swapInputWei = samePoolSwap(cost);
+    otherRead(`/v0/storage/quote?batchId=${BATCH_A}&depth=21&days=60`, { url: NODE_URL }).answer(quoteBody({ depth: 21, days: 60, amountPerChunk: sixty.toString(), planCostPlur: cost, settlementDepositPlur: '0', bzzToAcquirePlur: cost, swapInputWei, xdaiRequiredWei: (BigInt(swapInputWei) + 15_000_000_000_000_000n).toString(), walletXdaiWei: '0' }));
+    if (stays) {
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+      return;
+    }
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+  });
+
+  // ---------------------------------------------------------------------------
   // Round 46.
   // ---------------------------------------------------------------------------
   // Finding 1, the balance a resize that adds days stands on, given
@@ -5283,10 +5425,14 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   // address and a full total. The amount goes on the first push, before
   // any price or deposit read returns. Without those reads it stays.
   const NO_BOOK = (walletXdaiWei) => ok(depositBody({ chequebook: null, depositPlur: '0', shortfallPlur: '0', needsTopUp: false, walletXdaiWei, bzzToAcquirePlur: '0', swapInputWei: '0', gasReserveWei: '0', xdaiRequiredWei: '0' }));
+  // Round 47: a positive total alone says the book is there (Ant reads zero
+  // for no book); a zero total is no such word.
   test.each([
-    ['a real address and a full total', true],
-    ['no such reads', false],
-  ])('round 46: a short first buy on a book still to deploy, then %s', async (_label, restored) => {
+    ['its address read', 'address', true],
+    ['a full total alone', 'total', true],
+    ['a zero total', 'zero', false],
+    ['no such reads', null, false],
+  ])('round 46: a short first buy on a book still to deploy, then %s', async (_label, read, restored) => {
     const ctx = setup();
     ctx.api.currentNodeUrl = () => NODE_URL;
     ctx.api.getSettlementDeposit.mockResolvedValue(NO_BOOK('400000000000000000'));
@@ -5298,9 +5444,12 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ctx.api.getStorageQuote.mockImplementation(() => new Promise(() => {}));
     ctx.api.getSettlementDeposit.mockImplementation(() => new Promise(() => {}));
     const from = ctx.published.length;
+    if (read === 'address') otherRead('/chequebook/address', { url: NODE_URL }).answer({ chequebookAddress: CHEQUEBOOK });
+    if (read === 'total' || read === 'zero') {
+      const total = read === 'total' ? DEPOSIT : '0';
+      otherRead('/chequebook/balance', { url: NODE_URL }).answer({ totalBalance: total, availableBalance: total });
+    }
     if (restored) {
-      otherRead('/chequebook/address', { url: NODE_URL }).answer({ chequebookAddress: CHEQUEBOOK });
-      otherRead('/chequebook/balance', { url: NODE_URL }).answer({ totalBalance: DEPOSIT, availableBalance: DEPOSIT });
       expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
       return;
     }
@@ -5313,8 +5462,10 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   // held read says none. Nothing is asked; a newer read naming the book
   // asks. A genuine first purchase, with no address read, is the control.
   test.each([
-    ['a newer address read naming a book', true, false],
-    ['no address read', false, true],
+    ['a newer address read naming a book', 'address', false],
+    // Round 47: a positive total says so too.
+    ['a newer full total', 'total', false],
+    ['no address read', null, true],
   ])('round 46: a first buy whose book read is held, and %s', async (_label, named, asksAtOnce) => {
     const ctx = setup();
     ctx.api.currentNodeUrl = () => NODE_URL;
@@ -5326,7 +5477,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ctx.api.getSettlementDeposit.mockImplementationOnce(() => held.promise);
     ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
     await settle();
-    if (named) otherRead('/chequebook/address', { url: NODE_URL }).answer({ chequebookAddress: CHEQUEBOOK });
+    if (named === 'address') otherRead('/chequebook/address', { url: NODE_URL }).answer({ chequebookAddress: CHEQUEBOOK });
+    if (named === 'total') otherRead('/chequebook/balance', { url: NODE_URL }).answer({ totalBalance: DEPOSIT, availableBalance: DEPOSIT });
     held.answer(NO_BOOK('447000000000000000'));
     await settle();
     if (asksAtOnce) {
@@ -7389,7 +7541,9 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   // address, a target), is no ambiguity; such a buy goes ahead.
   test.each([
     ['unmanaged', { managed: false, shortfallPlur: '0', needsTopUp: false }],
-    ['refused (no address, a target)', { chequebook: null, depositPlur: '0', shortfallPlur: '0', needsTopUp: false }],
+    // Its own pricing fields at nothing to acquire: no second pool reading
+    // beside the plan's (round 47 reads this book again after the zero).
+    ['refused (no address, a target)', { chequebook: null, depositPlur: '0', shortfallPlur: '0', needsTopUp: false, bzzToAcquirePlur: '0', swapInputWei: '0', gasReserveWei: '0', xdaiRequiredWei: '0' }],
   ])('round 38, finding 3: a zero-deposit buy on a %s book goes ahead', async (_label, book) => {
     const ctx = setup();
     listBoughtBatchAsUsable(ctx.api);
