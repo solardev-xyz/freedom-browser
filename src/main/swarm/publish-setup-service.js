@@ -324,6 +324,9 @@ const MAX_LOOKUPS_PER_PASS = 6;
 const MAX_ACKNOWLEDGED = 1024;
 // A payment list the store refused is saved again this often.
 const SAVE_RETRY_MS = 30_000;
+// How long a read of the node's list stands for what an approval says of
+// room (Codex round 34).
+const INVENTORY_FRESH_MS = 60_000;
 const MAX_TRANSIENT_RETRIES = 2;
 
 // antd names the funding step that failed, then why: `<step>: <cause>`
@@ -1305,6 +1308,11 @@ function createPublishSetupService({
   // refused (saveUnresolved): retried with the payment books' changes, and
   // at quit (Codex round 31).
   let unresolvedDirty = false;
+  // Every read of the node's list, newest last (Codex round 34): when it was
+  // asked and whether a batch could take uploads (null: the read failed).
+  // A buy's or a resize's approval says what the newest of them shows, and
+  // nothing categorical on a failed, old or contradicted one.
+  let inventoryReads = [];
   // Bumped when a buy finishes: a probe started before then keeps nothing.
   let probeGen = 0;
   let probeInflightGen = -1;
@@ -2522,6 +2530,7 @@ function createPublishSetupService({
     if (!sameNode(probedOn) || gen !== probeGen) return;
     const stamps =
       stampsRes.ok && Array.isArray(stampsRes.data?.stamps) ? stampsRes.data.stamps : null;
+    recordInventory(at, stamps ? listHasRoom(stamps) : null);
     probe = {
       at,
       unreachable: false,
@@ -2627,6 +2636,7 @@ function createPublishSetupService({
     accountFailedAt = null;
     if (res.ok && res.data) {
       account = { ...accountFromDeposit(res.data, at), seq };
+      reconcileFunding(account);
     } else if (antStorageApi.isStorageRouteMissing(res)) {
       const legacy = await legacyAccount(at, 'missing');
       // Its own reads took a while: a newer read may have answered since.
@@ -2716,7 +2726,7 @@ function createPublishSetupService({
     return refreshOwnWallet();
   }
 
-  async function ensureFresh(maxAgeMs) {
+  async function ensureFresh(maxAgeMs = STATE_MAX_AGE_MS) {
     // The same transition as a notice, published before any read.
     syncNode();
     if (node.status !== 'running') {
@@ -2893,10 +2903,10 @@ function createPublishSetupService({
     confirmTimer = null;
   }
 
-  function scheduleQuote(current) {
+  function scheduleQuote(current, delay = REQUOTE_MS) {
     clearQuoteTimer();
     if (disposed || operation !== current || !QUOTING_PHASES.has(current.phase)) return;
-    quoteTimer = setTimeout(() => void requote(current), REQUOTE_MS);
+    quoteTimer = setTimeout(() => void requote(current), delay);
   }
 
   function fetchQuote(op) {
@@ -3609,7 +3619,9 @@ function createPublishSetupService({
     // Which node this is before anything is asked: one that holds the cap.
     const epoch = current.fundingEpoch;
     const gen = current.readGen;
-    const version = await nodeVersion();
+    // A buy reads the node's list for its ask too (Codex round 34): what the
+    // approval says of room is the newest read's.
+    const [version] = await Promise.all([nodeVersion(), current.kind === 'buy' ? readInventory().catch(() => {}) : null]);
     if (disposed || operation !== current || current.revoked) return;
     // A top-up landed while the version was read: this ask's price is
     // superseded; the read the landing started asks instead.
@@ -3659,11 +3671,10 @@ function createPublishSetupService({
     // What was read, and nothing more (Codex round 32): an extension's own
     // list just read, else the readiness probe; no read, or a failed one, is
     // unknown, said as such with the caveat kept.
-    const probeRoom = probe?.stamps?.known === true ? probe.stamps.usable > 0 || probe.stamps.propagating > 0 : null;
-    // The resize's own list is read for each price; when it and the probe
-    // disagree, no categorical sentence (Codex round 33).
-    const listRoom = current.kind === 'extend' && typeof current.listRoom === 'boolean' ? current.listRoom : null;
-    const roomNow = listRoom === null ? probeRoom : probeRoom === null || probeRoom === listRoom ? listRoom : null;
+    // The newest read of the node's list, carried across operations (a
+    // declined resize's, the probe's, a buy's own): what it shows, and
+    // nothing categorical on a failed, old or contradicted one (round 34).
+    const roomNow = roomAtAsk();
     let answer = null;
     try {
       answer = await askSpend({
@@ -4226,7 +4237,10 @@ function createPublishSetupService({
     // The run it asks, not the one it answers in.
     const run = nodeRun;
     const askedOf = nodeNow();
+    const listAskedAt = now();
     const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+    // What the node's list shows, whoever reads it next (round 34).
+    if (sameNode(askedOf)) recordInventory(listAskedAt, res?.ok && Array.isArray(res.data?.stamps) ? listHasRoom(res.data.stamps) : null);
     // Another read took over meanwhile: this list changes nothing, its
     // errors included (that read has its own).
     if (!owns()) return false;
@@ -4269,10 +4283,69 @@ function createPublishSetupService({
     current.batchDepth = batch.depth;
     current.batchRun = run;
     current.batchNode = askedOf;
-    // Whether this list, just read, has a batch with room: the approval says
-    // only what was read (Codex round 32).
-    current.listRoom = res.data.stamps.some((s) => hasRoom(s) || (isPropagatingStamp(s) && !isFullStamp(s)));
     return true;
+  }
+
+  // Whether a list read shows a batch that can take uploads: one with room,
+  // or one propagating with room (the core's two passes).
+  function listHasRoom(stamps) {
+    return stamps.some((s) => hasRoom(s) || (isPropagatingStamp(s) && !isFullStamp(s)));
+  }
+  function recordInventory(at, room) {
+    inventoryReads.push({ at, room });
+    inventoryReads.sort((a, b) => a.at - b.at);
+    if (inventoryReads.length > 8) inventoryReads = inventoryReads.slice(-8);
+  }
+  // What the approval may say of room (Codex rounds 32 to 34): true, false
+  // (a fresh read found none, nothing fresh says otherwise), or null (no
+  // read, the newest failed or is old, or fresh reads disagree).
+  function roomAtAsk() {
+    const latest = inventoryReads.at(-1);
+    if (!latest) return null;
+    if (latest.room === true) return true;
+    if (latest.room === null || now() - latest.at > INVENTORY_FRESH_MS) return null;
+    if (inventoryReads.some((read) => read.room === true && now() - read.at <= INVENTORY_FRESH_MS)) return null;
+    return false;
+  }
+  // A buy's own read of the list before its ask: the newest observation.
+  async function readInventory() {
+    const at = now();
+    const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+    recordInventory(at, res?.ok && Array.isArray(res.data?.stamps) ? listHasRoom(res.data.stamps) : null);
+  }
+
+  /**
+   * A newer read of the same wallet that holds what the standing price
+   * requires (Codex round 34): that price's shortfall is stale. Its figure
+   * goes, with any pay step and any open ask naming it, a price still on its
+   * way from before is dropped (a new read owns the pricing), and a fresh
+   * price is read at once. A balance proves no payment and no price: only
+   * the next price says what is missing, if anything.
+   */
+  function reconcileFunding(acc) {
+    const current = operation;
+    if (!current || !(QUOTING_PHASES.has(current.phase) || current.phase === APPROVING_PHASE)) return;
+    const quote = current.quote;
+    if (!quote || quote.sufficientFunds !== false || !(toBigInt(quote.xdaiToSendWei) > 0n)) return;
+    if (!acc?.walletAddress || acc.walletAddress !== quote.walletAddress) return;
+    // Only a read asked after the price was: an older one says nothing of it.
+    if (!Number.isFinite(acc.at) || !Number.isFinite(current.quoteAskedAt) || acc.at < current.quoteAskedAt) return;
+    const have = toBigInt(acc.xdaiWei);
+    const need = toBigInt(quote.xdaiRequiredWei);
+    if (have === null || need === null || have < need) return;
+    withdrawAsk(current);
+    if (current.phase === APPROVING_PHASE) current.phase = 'quoting';
+    withdrawFigure(current);
+    current.notice = null;
+    emit();
+    // A read begun after this account read is newer, and a landing since the
+    // price hands pricing to its own read: either prices. Otherwise the read
+    // on its way from before owns nothing now, and one starts.
+    if (Number.isFinite(current.priceReadAt) && current.priceReadAt >= acc.at) return;
+    if (current.quoteEpoch !== current.fundingEpoch) return;
+    current.priceRead = {};
+    clearQuoteTimer();
+    scheduleQuote(current, 0);
   }
 
   // The figure up for a price goes, and a pay step with it: back to quoting.
@@ -4303,10 +4376,16 @@ function createPublishSetupService({
     // one then writes nothing.
     const read = {};
     current.priceRead = read;
+    // When this read began: one begun after an account read is newer than
+    // it (reconcileFunding leaves it be).
+    current.priceReadAt = now();
     const owns = () => current.priceRead === read;
     if (!(await knowExtendedBatch(current, gen, owns))) return;
     if (!owns()) return;
     const readEpoch = current.fundingEpoch;
+    // When this price was asked: an account read since that shows the wallet
+    // holding what it requires makes its shortfall stale (reconcileFunding).
+    const priceAskedAt = now();
     const res = await fetchQuote(current);
     if (operation !== current || !QUOTING_PHASES.has(current.phase) || !owns()) return;
     // Freedom's node stopped running while it read (syncNode): its answer,
@@ -4419,6 +4498,8 @@ function createPublishSetupService({
       return;
     }
     current.quote = quote;
+    current.quoteAskedAt = priceAskedAt;
+    current.quoteEpoch = readEpoch;
     current.pricedBy = pricedBy;
     current.notice = null;
     // A figure up for an older price that no longer covers this one goes at
@@ -5049,6 +5130,7 @@ module.exports = {
   REDISCOVERY_MAX_WAIT_MS,
   REDISCOVERY_SLOW_MS,
   SCAN_STALL_MAX_MS,
+  INVENTORY_FRESH_MS,
   MIN_DEPOSIT_AMOUNT_PLUR,
   MAX_DEPOSIT_AMOUNT_PLUR,
 };

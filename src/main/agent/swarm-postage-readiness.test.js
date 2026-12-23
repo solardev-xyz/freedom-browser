@@ -49,6 +49,14 @@ test('a chain batch with TTL -1 is expired only when the node no longer calls it
   local.usable = true;
   global.batchTTL = 0;
   await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
+  // Round 34: -1 on a batch the node calls neither usable nor expired (still
+  // propagating): indeterminate, waited on, never expired; its own word
+  // that it expired is expired.
+  global.batchTTL = -1;
+  Object.assign(local, { usable: false, expired: false, propagating: true });
+  expect(await readiness.inspect(ID, 10)).toMatchObject({ ready: false });
+  local.expired = true;
+  await expect(readiness.inspect(ID, 10)).rejects.toMatchObject({ permanent: true, code: 'POSTAGE_UNAVAILABLE' });
 });
 
 test('retains a just-purchased batch rather than choosing a different batch', async () => {

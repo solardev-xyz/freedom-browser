@@ -237,7 +237,10 @@ describe('views', () => {
     expect(elements['publish-setup-node-text'].textContent).toBe("Your Swarm node reports it can't provide what buying storage needs, so Freedom can't buy storage through it.");
     const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.html'), 'utf8');
     const intro = /<div class="hidden" id="publish-setup-plans">[\s\S]*?<p class="publish-setup-intro">([\s\S]*?)<\/p>/.exec(html)[1].replace(/\s+/g, ' ').trim();
-    expect(intro).toBe("Pick a storage plan. Freedom reads its price for your node, counting what the node's wallet already holds; you pay once, in xDAI, for anything missing.");
+    // What is sent, and its rounding, never "once" (round 34).
+    expect(intro).toBe("Pick a storage plan. Freedom reads its price for your node, counting what the node's wallet already holds; anything missing is sent in xDAI, rounded up to the cent.");
+    const note = /<p class="publish-custom-note">([\s\S]*?)<\/p>/.exec(html)[1].replace(/\s+/g, ' ').trim();
+    expect(note).toBe("Sizes are Swarm's estimates of what a batch holds. Each size up doubles the storage's price for the same days.");
   });
 
   // Round 29: a purchase that may have paid for a batch the node doesn't

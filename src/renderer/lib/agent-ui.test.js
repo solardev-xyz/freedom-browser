@@ -5507,7 +5507,7 @@ describe('Agent UI', () => {
     const summary = ctx.elements['agent-publication-summary'].children.map(child => child.textContent).join('\n');
     expect(summary).toContain('Private draft link (encrypted)');
     expect(summary).toContain('cccccccc…cccccccc');
-    expect(summary).toContain('≈ 0.0000123 xBZZ of this batch’s prepaid storage (about 6 chunks). Nothing new is bought.');
+    expect(summary).toContain('At most ≈ 0.0000123 xBZZ of this batch’s balance (about 6 chunks). Nothing new is bought.');
     expect(summary).toContain('3 days');
     const warning = ctx.elements['agent-publication-postage-warning'];
     expect(warning.hidden).toBe(false);

@@ -2678,7 +2678,9 @@ function renderPublicationPostage(postage) {
   appendPublicationSummary('Postage batch', `${postage.batchId.slice(0, 8)}…${postage.batchId.slice(-8)}${postage.usable ? '' : ' (not usable yet)'}`);
   const cost = postage.estimatedCostPlur ? approximateXbzz(postage.estimatedCostPlur) : null;
   if (cost) {
-    appendPublicationSummary('Estimated cost', `≈ ${cost} of this batch’s prepaid storage${postage.estimatedChunks ? ` (about ${postage.estimatedChunks} chunk${postage.estimatedChunks === 1 ? '' : 's'})` : ''}. Nothing new is bought.`);
+    // An upper bound (round 34): Ant's per-chunk amount counts what the
+    // batch has already paid out too.
+    appendPublicationSummary('Estimated cost', `At most ≈ ${cost} of this batch’s balance${postage.estimatedChunks ? ` (about ${postage.estimatedChunks} chunk${postage.estimatedChunks === 1 ? '' : 's'})` : ''}. Nothing new is bought.`);
   }
   // A countdown the node doesn't confirm (`unknown`, Codex round 31): no
   // time and no warning.

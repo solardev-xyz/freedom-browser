@@ -14,7 +14,7 @@
 
 const crypto = require('crypto');
 const { getAntApiUrl } = require('../service-registry');
-const { hasUnconfirmedTtl } = require('../swarm/swarm-service');
+const { hasUnconfirmedTtl, isExpiredStamp } = require('../swarm/swarm-service');
 
 const SETTLEMENT_BLOCKS = 10;
 const CHUNK_BYTES = 4096;
@@ -60,6 +60,9 @@ function corePostage() {
       const ttlKnown = !hasUnconfirmedTtl(local);
       return {
         usable: local.usable,
+        // The node's own word that it expired, kept apart from a countdown it
+        // can't confirm (round 34).
+        expired: isExpiredStamp(local),
         amount: local.amount,
         ttlSeconds: ttlKnown ? durationSeconds(local.duration) : 0,
         ttlKnown,
@@ -140,14 +143,17 @@ class SwarmPostageReadiness {
       this.postage.stamp(batchId), this.postage.globalBatch(batchId), this.postage.chainState(),
     ]);
     if (!Number.isSafeInteger(chain.block) || chain.block < 1) throw new Error('Chain height is unavailable');
-    // Ant answers -1 when its price read failed (Codex round 32): no
-    // confirmed countdown, not an expiry, while the node's own read still
-    // calls the batch usable (it marks a known drained one unusable). The
-    // chain read's `value` can't tell: Ant reports the remaining balance
-    // plus the total outpayment there (round 33). A TTL of 0, or -1 on a
-    // batch the node doesn't call usable, is expired.
-    const unconfirmed = chainBatch.batchTTL < 0 && local.usable === true;
-    if (!Number.isFinite(chainBatch.batchTTL) || (chainBatch.batchTTL <= 0 && !unconfirmed)) {
+    // Ant answers -1 when its price read failed (Codex round 32), whatever
+    // the batch's state; the chain read's `value` can't tell, as Ant reports
+    // the remaining balance plus the total outpayment there (round 33). So
+    // the node's own read decides: usable, no confirmed countdown; its own
+    // word that it expired, expired; neither (one still propagating, say),
+    // indeterminate: waited on, never a permanent expiry (round 34). A TTL
+    // of 0 is expired.
+    const ttl = chainBatch.batchTTL;
+    const unconfirmed = ttl < 0 && local.usable === true;
+    const indeterminate = ttl < 0 && local.usable !== true && local.expired === false;
+    if (!Number.isFinite(ttl) || (ttl <= 0 && !unconfirmed && !indeterminate)) {
       throw Object.assign(new Error('The postage batch has expired. Inspect postage before publishing.'), { code: 'POSTAGE_UNAVAILABLE', permanent: true });
     }
     const remaining = local.remainingBytes;
@@ -158,7 +164,7 @@ class SwarmPostageReadiness {
     // confirmed contract read rather than treating that placeholder as age.
     const base = Number.isSafeInteger(chainBatch.start) && chainBatch.start > 0
       ? chainBatch.start : firstConfirmedBlock ?? chain.block;
-    return { firstConfirmedBlock: base, ready: local.usable === true && chain.block >= base + SETTLEMENT_BLOCKS,
+    return { firstConfirmedBlock: base, ready: !indeterminate && local.usable === true && chain.block >= base + SETTLEMENT_BLOCKS,
       blocksRemaining: Math.max(0, base + SETTLEMENT_BLOCKS - chain.block) };
   }
 }

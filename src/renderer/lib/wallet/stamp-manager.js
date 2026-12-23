@@ -13,10 +13,10 @@
  * is nearly full.
  *
  * Uploads move between batches (#1406, restamp-service.js): a card whose batch
- * expires within a week offers to move what only it keeps on Swarm onto a
- * batch that lasts longer, and a card above the list gathers the uploads on
- * this device that no batch pays for any more, which Ant reports once their
- * batch has expired. Main runs the move; this screen shows its progress.
+ * expires within a week offers to move uploads it stamped that no batch
+ * lasting longer was seen to cover onto one that does, and a card above the
+ * list gathers the uploads on this device the node's records show no batch
+ * paying for (or whose delivery to a live batch Freedom couldn't confirm). Main runs the move; this screen shows its progress.
  */
 
 import { walletState, registerScreenHider } from './wallet-state.js';
@@ -156,9 +156,14 @@ let unpaidFormOpen = false;
 const TTL_RECHECK_MS = 30_000;
 let ttlRecheckTimer = null;
 function scheduleTtlRecheck() {
-  clearTimeout(ttlRecheckTimer);
-  ttlRecheckTimer = null;
-  if (!isOpen || !listFresh || !shownBatches.some((b) => b.ttlKnown === false)) return;
+  if (!isOpen || !shownBatches.some((b) => b.ttlKnown === false)) {
+    clearTimeout(ttlRecheckTimer);
+    ttlRecheckTimer = null;
+    return;
+  }
+  // The deadline already set stands (round 34): redraws for other changes
+  // never push it back, and a read that failed (a stale list) arms the next.
+  if (ttlRecheckTimer) return;
   ttlRecheckTimer = setTimeout(() => {
     ttlRecheckTimer = null;
     if (isOpen && !refreshing) loadBatchList();
@@ -909,14 +914,20 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
       : batch.isMutable === true
         ? 'Nearly full: once it is, Freedom publishes nothing more with it.'
         : 'Nearly full: once it is, Freedom stores nothing more with it.';
-    // Other storage that can take uploads comes first, a site's batch's
-    // included (rounds 31 to 33): a full one by main's word on room, a
-    // nearly full one by the batches listed beside it.
-    const roomElsewhere = isFull(batch)
-      ? setupState?.readiness?.roomListed === true
-      : shownBatches.some((b) => b !== batch && b.batchId !== batch.batchId && takesNewStamps(b));
+    // What the batches listed beside it show (round 34): one that takes new
+    // stamps, or one propagating with room, which the core's second pass
+    // uploads with though no move goes to it yet.
+    const others = shownBatches.filter((b) => b !== batch && b.batchId !== batch.batchId);
+    const listedRoom = others.some((b) => takesNewStamps(b));
+    const listedPropagating = !listedRoom && others.some((b) => b.propagating === true && !isFull(b));
+    // For a full one, main's word on room too: where the two reads disagree,
+    // neutral words, no purchase advised and no room claimed (round 34).
+    const mainRoom = setupState?.readiness?.roomListed;
+    const conflict = isFull(batch) && typeof mainRoom === 'boolean' && mainRoom !== (listedRoom || listedPropagating);
     let next = '';
-    if (roomElsewhere) next = ' Your other storage still has room.';
+    if (conflict) next = ' What your node lists is changing; this screen updates with it.';
+    else if (listedRoom) next = ' Your other storage still has room.';
+    else if (listedPropagating) next = ' Another batch your node lists is propagating, and takes uploads now.';
     else if (site) next = ` ${site} may offer more space.`;
     else if (isFull(batch) && (canMakeBigger || canBuy)) {
       // No batch listed has room (or main hasn't said): a site's storage can
@@ -1025,7 +1036,7 @@ function batchKey(id) {
     .toLowerCase();
 }
 
-// A usable batch with under a week left: what only it keeps may need moving.
+// A usable batch with under a week left: uploads it stamped may be moved.
 function expiresSoon(batch) {
   return batch.usable === true && batch.ttlSeconds > 0 && batch.ttlSeconds < TTL_WARN_SECONDS;
 }
@@ -1149,9 +1160,10 @@ function provenBatches(upload) {
   return upload.batches.filter((b) => !undelivered.has(b.batchId));
 }
 
-// The uploads only this batch keeps on Swarm past its expiry: it stamped
-// them, and no batch that outlives it stamped (and delivered) every one of
-// their chunks.
+// The move candidates for this batch: uploads it stamped that no batch
+// outliving it was seen to stamp (and deliver) in full. A conservative
+// candidate list for a move, not proof that nothing else keeps them (Codex
+// rounds 33, 34): never shown as such.
 function keptOnlyBy(batch) {
   if (!pinnedUploads) return [];
   const id = batchKey(batch.batchId);
@@ -1202,6 +1214,17 @@ function unpaidUploads() {
     if (live.length < upload.batches.length) return true;
     return live.reduce((n, b) => n + b.chunks, 0) < upload.chunks;
   });
+}
+
+// An upload a live batch your node lists stamped in full, whose delivery
+// Freedom couldn't confirm (main marks the batch undelivered until a move to
+// it succeeds): the batch, or null. Never "not paid for" (Codex round 34):
+// what was stamped is known, whether the push completed isn't.
+function unconfirmedBy(upload) {
+  const undelivered = new Set(Array.isArray(upload.undelivered) ? upload.undelivered : []);
+  if (undelivered.size === 0 || !Number.isSafeInteger(upload.chunks)) return null;
+  const live = new Set(shownBatches.filter((b) => b.expired !== true && b.batchId).map((b) => batchKey(b.batchId)));
+  return upload.batches.find((b) => undelivered.has(b.batchId) && live.has(b.batchId) && b.chunks >= upload.chunks) ?? null;
 }
 
 // Uploads the Not paid for card can't be sure of: no batch record at all and
@@ -1285,8 +1308,10 @@ function fillMoveOffer({ slot, batch }) {
   text.className = 'stamp-extend-cost';
   text.textContent =
     uploads.length === 1
-      ? 'One upload is stored only with this batch. You can move it to one that lasts longer.'
-      : `${countUploads(uploads.length)} are stored only with this batch. You can move them to one that lasts longer.`;
+      // The move Freedom can offer, as observed: no claim that nothing else
+      // keeps them (Codex round 34).
+      ? 'Freedom can move one upload this batch stamped to a batch that lasts longer.'
+      : `Freedom can move ${countUploads(uploads.length)} this batch stamped to a batch that lasts longer.`;
   const actions = document.createElement('div');
   actions.className = 'stamp-batch-actions';
   actions.appendChild(
@@ -1341,39 +1366,68 @@ function renderUnpaidUploads() {
   unpaidContainer.classList.toggle('hidden', uploads.length === 0);
   if (uploads.length === 0) return;
 
-  const unsure = uploads.filter(maybePaid).length;
+  // Three kinds, each said as observed (Codex rounds 31 to 34): the node's
+  // records show nothing paying for it; no record either way; or stamped in
+  // full by a live batch with its delivery unconfirmed. Only the first is
+  // ever called not paid for, or given a purchase.
+  const kindOf = (upload) => (unconfirmedBy(upload) ? 'unconfirmed' : maybePaid(upload) ? 'unsure' : 'sure');
+  const unsure = uploads.filter((u) => kindOf(u) === 'unsure').length;
+  const unconfirmed = uploads.filter((u) => kindOf(u) === 'unconfirmed').length;
+  const sure = uploads.length - unsure - unconfirmed;
   const allUnsure = unsure === uploads.length;
+  const kinds = [sure, unsure, unconfirmed].filter((n) => n > 0).length;
   const card = document.createElement('div');
   card.className = 'stamp-batch-card stamp-unpaid-card';
   const badge = document.createElement('div');
   badge.className = 'stamp-batch-status';
   badge.dataset.status = 'unusable';
-  // Mixed: each row says which it is, never "Not paid for" over both
+  // Mixed: each row says which it is, never "Not paid for" over all of them
   // (Codex round 32).
-  const mixed = unsure > 0 && !allUnsure;
-  badge.textContent = allUnsure ? 'Maybe not paid for' : mixed ? 'Some not paid for' : 'Not paid for';
+  badge.textContent =
+    sure === uploads.length ? 'Not paid for'
+      : sure > 0 ? 'Some not paid for'
+        : allUnsure ? 'Maybe not paid for'
+          : unconfirmed === uploads.length ? 'Delivery not confirmed'
+            : 'Not confirmed';
   card.appendChild(badge);
   card.appendChild(createRow('Uploads on this device', String(uploads.length)));
-  card.appendChild(uploadList(uploads, mixed ? (upload) => (maybePaid(upload) ? 'no record either way' : "not paid for, by your node's records") : null));
+  const statusOf = (upload) => {
+    const by = unconfirmedBy(upload);
+    if (by) return `stamped in full by ${shortBatchId(by.batchId)}, delivery not confirmed`;
+    return maybePaid(upload) ? 'no record either way' : "not paid for, by your node's records";
+  };
+  card.appendChild(uploadList(uploads, kinds > 1 ? statusOf : null));
 
   const targets = moveTargets();
   const wrap = document.createElement('div');
   wrap.className = 'stamp-batch-warnings';
   const them = uploads.length === 1 ? 'it' : 'them';
+  const these = uploads.length === 1 ? 'this' : 'these';
   // Said as what the node's records show, never as a fact about Swarm, and
   // the uploads with no record either way apart (Codex round 31).
-  const sure = uploads.length - unsure;
-  const first = allUnsure
-    ? `Your Swarm node has no record of storage paying for ${uploads.length === 1 ? 'this' : 'these'}, so Swarm may drop ${them}.`
-    : unsure === 0
-      ? `Your node's records show no storage paying for ${uploads.length === 1 ? 'this' : 'these'} any more, so Swarm may drop ${them}.`
-      : `Your node's records show no storage paying for ${sure} of these any more, so Swarm may drop ${sure === 1 ? 'it' : 'them'}.`;
-  const movers = unsure === 0 ? { phrase: them, pronoun: them } : sure === 1 ? { phrase: 'that one', pronoun: 'it' } : { phrase: `those ${sure}`, pronoun: 'them' };
+  const sentences = [];
+  if (allUnsure) sentences.push(`Your Swarm node has no record of storage paying for ${these}, so Swarm may drop ${them}.`);
+  if (sure > 0) {
+    sentences.push(sure === uploads.length
+      ? `Your node's records show no storage paying for ${these} any more, so Swarm may drop ${them}.`
+      : `Your node's records show no storage paying for ${sure} of these any more, so Swarm may drop ${sure === 1 ? 'it' : 'them'}.`);
+  }
+  if (unconfirmed > 0) {
+    const by = unconfirmedBy(uploads.find((u) => kindOf(u) === 'unconfirmed'));
+    sentences.push(unconfirmed === uploads.length && uploads.length === 1
+      ? `Batch ${shortBatchId(by.batchId)} stamped all of it, but Freedom couldn't confirm its delivery.`
+      : `${unconfirmed} of these ${unconfirmed === 1 ? 'was' : 'were'} stamped in full by a batch your node lists, but Freedom couldn't confirm ${unconfirmed === 1 ? 'its' : 'their'} delivery.`);
+  }
+  const first = sentences.join(' ');
+  // A purchase only for the uploads the records show unpaid.
+  const movers = sure === uploads.length ? { phrase: them, pronoun: them } : sure === 1 ? { phrase: 'that one', pronoun: 'it' } : { phrase: `those ${sure}`, pronoun: 'them' };
   wrap.appendChild(
     warningCallout(
       targets.length > 0
-        ? `${first} Move ${them} to a batch to keep ${them} on Swarm.`
-        : `${first} ${noDestination(them, allUnsure, movers)}`
+        ? sure > 0
+          ? `${first} Move ${them} to a batch to keep ${them} on Swarm.`
+          : `${first} You can move ${them} to a batch.`
+        : `${first} ${noDestination(them, sure === 0, movers)}`
     )
   );
   card.appendChild(wrap);
@@ -1851,9 +1905,10 @@ async function loadExtensionOptions(form, presetRow, statusEl, batch, type) {
   statusEl.textContent =
     error ||
     (site
-      // Who pays this time, and nothing of who paid before (round 33).
-      ? `You pay in xDAI from your node wallet to extend the batch ${site} added.`
-      : 'You pay in xDAI, the same way as for a new plan.');
+      // Who pays this time, and nothing of who paid before (round 33); in
+      // what: xBZZ the wallet holds, xDAI swapped for any it lacks (round 34).
+      ? `Your node wallet pays to extend the batch ${site} added: with xBZZ it holds, and xDAI swapped for any it lacks.`
+      : 'Your node wallet pays, as for a new plan: with xBZZ it holds, and xDAI swapped for any it lacks.');
 }
 
 // "Keep Longer" by any number of days (#1257): a days field and a button

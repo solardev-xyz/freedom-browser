@@ -195,6 +195,15 @@ class SwarmStorageController {
       const warning = typeof state.readiness?.unresolvedPurchase === 'string' ? { unresolvedPurchase: state.readiness.unresolvedPurchase } : {};
       return { ...summary(state.operation, state.node), ...warning };
     }
+    // The same freshness step as the state Freedom's screens read (Codex
+    // round 34): the node read again when its last read is old.
+    if (typeof svc.ensureFresh === 'function') {
+      try {
+        await svc.ensureFresh();
+      } catch {
+        // Arming reads what it needs itself.
+      }
+    }
     const before = svc.getState();
     if (before.operation && BUSY_PHASES.has(before.operation.phase)) {
       throw new AutomationError(

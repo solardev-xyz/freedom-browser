@@ -1182,7 +1182,7 @@ describe('the wallet\'s own kinds', () => {
     const sent = { ...beside, open: [{ kind: 'deposit', amount: '1000000000000000', at, hash: '0x1111111111111111111111111111111111111111111111111111111111111111', sent: true }] };
     expect(render('wallet.swarm_storage', sent).body.textContent).toContain('A top-up of 0.1 xBZZ started at 14:05 and sent (0x11111111…1111)');
     expect(render('wallet.swarm_storage', sent).body.textContent).not.toContain('sent at');
-    expect(listed).toContain('You said you checked these: if they still land, this is paid on top of them.');
+    expect(listed).toContain('You said you checked these: if they still land, this may be paid on top of them.');
     // Every payment the user checked is listed, the 65th and newest too (round 10): main bounds the list at 1024.
     const many = { ...beside, open: Array.from({ length: 65 }, (_, i) => ({ kind: 'deposit', amount: String(i + 1), at: at + i, hash: null })) };
     expect(checkMessage(message('wallet.swarm_storage', many)).valid).toBe(true);
