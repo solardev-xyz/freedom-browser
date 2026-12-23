@@ -3236,6 +3236,20 @@ describe('Agent UI', () => {
     );
   });
 
+  // Round 36: the error names the batch Freedom selected, never that no
+  // usable batch exists anywhere.
+  test('a postage error is about the selected batch', async () => {
+    const ctx = await loadAgentUi();
+    ctx.elements['agent-prompt'].value = 'Publish the site';
+    ctx.elements['agent-run'].dispatch('click');
+    await flush();
+    ctx.emit({ type: 'run_started', conversationId: 'conversation_test', runId: 'run_test', userText: 'Publish the site' });
+    ctx.emit({ type: 'tool_started', conversationId: 'conversation_test', runId: 'run_test', toolCallId: 'tool_publish', operation: 'swarm_publish', label: 'Publishing dist' });
+    ctx.emit({ type: 'tool_finished', conversationId: 'conversation_test', runId: 'run_test', toolCallId: 'tool_publish', operation: 'swarm_publish', status: 'failed', errorCode: 'POSTAGE_UNAVAILABLE', label: 'Published dist' });
+    expect(ctx.elements['agent-run-message'].textContent).toContain('The selected postage batch is not usable now');
+    expect(ctx.elements['agent-run-message'].textContent).not.toContain('No usable postage batch is available');
+  });
+
   test('explains partial failure and does not present an unsafe blind retry', async () => {
     const ctx = await loadAgentUi();
     ctx.elements['agent-prompt'].value = 'Submit the application';

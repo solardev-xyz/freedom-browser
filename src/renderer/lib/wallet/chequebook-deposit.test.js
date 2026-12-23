@@ -475,14 +475,14 @@ test('on a Swarm node Freedom does not run, the deposit is shown and where to to
     screen.answers[0](state({ canBuy: false, node: { status: 'running', registryMode } }));
     await opening;
     expect(screen.balance()).toBe('0 xBZZ');
-    expect(screen.text()).toBe("Freedom doesn't run this Swarm node. Top up its deposit where it runs.");
+    expect(screen.text()).toBe("Freedom doesn't buy storage or top up a Swarm node it doesn't run.");
     expect(screen.topUpOffered()).toBe(false);
     expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
   }
 });
 
 test('round 12, finding 5: on a node Freedom does not run, its open payments and a landing its balance doesn\'t show yet are said beside where to top up, with no form', async () => {
-  const OUTSIDE = "Freedom doesn't run this Swarm node. Top up its deposit where it runs.";
+  const OUTSIDE = "Freedom doesn't buy storage or top up a Swarm node it doesn't run.";
   const swap = { id: 'swap|run:2|at:1', kind: 'swap', amountPlur: null, at: SENT_AT, hash: null };
   for (const registryMode of ['external', 'reused']) {
     const screen = await load({ depositAmount: true });

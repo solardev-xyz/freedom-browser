@@ -108,9 +108,21 @@ function batchIsFull(batch, usage = undefined) {
 const PLACEHOLDER_TTL_SECONDS = 315_360_000;
 function hasUnconfirmedTtl(batch) {
   if (!batch || typeof batch !== 'object') return false;
-  const zero = batch.amount === 0 || batch.amount === '0';
-  if (zero && (batch.batchTTL === PLACEHOLDER_TTL_SECONDS || batch.duration === PLACEHOLDER_TTL_SECONDS)) return true;
+  if (isPlaceholderStamp(batch)) return true;
   return batch.exists !== false && typeof batch.batchTTL === 'number' && batch.batchTTL < 0;
+}
+
+/**
+ * Ant v0.5.81's placeholder alone (Codex round 36): amount zero with the
+ * ten-year countdown, which a failed balance lookup leaves on a successful
+ * list. Not even the batch's balance is known then, so it is no evidence
+ * that the batch is live; a present batch with a positive balance and an
+ * unconfirmed countdown is.
+ */
+function isPlaceholderStamp(batch) {
+  if (!batch || typeof batch !== 'object') return false;
+  const zero = batch.amount === 0 || batch.amount === '0';
+  return zero && (batch.batchTTL === PLACEHOLDER_TTL_SECONDS || batch.duration === PLACEHOLDER_TTL_SECONDS);
 }
 
 /**
@@ -148,6 +160,7 @@ module.exports = {
   isPendingStamp,
   isPropagatingStamp,
   hasUnconfirmedTtl,
+  isPlaceholderStamp,
   isExpiredStamp,
   isFullStamp,
   batchIsFull,

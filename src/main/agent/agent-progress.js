@@ -324,8 +324,9 @@ const ERROR_LABELS = Object.freeze({
   [ERROR_CODES.DOWNLOAD_CANCELLED_BY_USER]: 'The user cancelled the download.',
   [ERROR_CODES.WALLET_REQUEST_CANCELLED_BY_USER]: 'The user declined the wallet request.',
   [ERROR_CODES.SWARM_PUBLICATION_CANCELLED_BY_USER]: 'The user declined the Swarm publication.',
-  [ERROR_CODES.POSTAGE_CAPACITY_INSUFFICIENT]: 'The postage batch is too small for this upload.',
-  [ERROR_CODES.POSTAGE_UNAVAILABLE]: 'No usable postage batch is available.',
+  // About the batch Freedom selected, or the batches listed (Codex round 36).
+  [ERROR_CODES.POSTAGE_CAPACITY_INSUFFICIENT]: 'The postage batch has less than 1.5× room for this upload.',
+  [ERROR_CODES.POSTAGE_UNAVAILABLE]: 'The selected postage batch is not usable now.',
   [ERROR_CODES.CAPABILITY_UNAVAILABLE]: 'This browser capability is unavailable.',
   [ERROR_CODES.INTERNAL_ERROR]: 'The browser action failed unexpectedly.',
   SESSION_START_FAILED: 'The agent session could not start.',

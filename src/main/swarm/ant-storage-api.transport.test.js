@@ -758,7 +758,9 @@ describe('a write whose deadline passes before it was dialled', () => {
       // The setup's options (the owner's stop, the node it checked) reach the real call.
       buyStorage: jest.fn((params, opts) => api.buyStorage(params, opts)),
       extendStorage: jest.fn(),
-      getSettlementDeposit: jest.fn().mockResolvedValue(ok({ needsTopUp: false })),
+      // The book the buy's deposit is for: managed, short by that deposit
+      // (round 36: a buy's deposit stands on the book's policy, read first).
+      getSettlementDeposit: jest.fn().mockResolvedValue(ok({ chequebook: '0x' + 'ab'.repeat(20), managed: true, depositPlur: '0', targetPlur: '10000000000000', shortfallPlur: '10000000000000', needsTopUp: true, walletAddress: wallet, walletBzzPlur: '0', walletXdaiWei: '447000000000000000' })),
       topUpSettlementDeposit: jest.fn(),
     };
     const service = createPublishSetupService({

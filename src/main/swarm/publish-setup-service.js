@@ -59,6 +59,7 @@ const {
   isPropagatingStamp,
   isFullStamp,
   isExpiredStamp,
+  isPlaceholderStamp,
   canPublishWith,
 } = require('./swarm-service');
 
@@ -195,7 +196,9 @@ const SWAP_PENDING_MESSAGE =
 // external node, or one it found running, nothing is bought, extended or
 // topped up, and nothing is sent toward it. Its transactions never pass
 // Freedom's chain bridge, so nothing would bound or record what it pays.
-const MANAGED_OUTSIDE_MESSAGE = "Freedom doesn't run this Swarm node. Buy storage for it where it runs.";
+// A fact, never where else to buy or top up (Codex round 36): the same for
+// a buy, an extension and a deposit, the agent's included.
+const MANAGED_OUTSIDE_MESSAGE = "Freedom doesn't buy storage or top up a Swarm node it doesn't run.";
 // The modes of a node Freedom doesn't run (a purchase not yet written ends),
 // as against none decided yet (it waits).
 const OUTSIDE_MODES = new Set(['external', 'reused', 'disabled']);
@@ -214,6 +217,9 @@ const FIGURES_CHANGED_MESSAGE = 'The figures changed — review again.';
 // An input of the amount to send that a newer read couldn't confirm: the
 // funding instructions withdrawn until a readable observation comes.
 const FIGURES_UNCONFIRMED_MESSAGE = "Freedom couldn't read your node's wallet again just now, so it shows no amount to send until it can.";
+// Ant's placeholder for the batch an extension targets (its balance lookup
+// failed): nothing asked until a read confirms the batch (Codex round 36).
+const BATCH_UNCONFIRMED_MESSAGE = "Your Swarm node couldn't read this batch's balance just now, so Freedom asks nothing until it can.";
 const UNREADABLE_PRICE_MESSAGE = 'The Swarm node returned a price Freedom could not read.';
 // After Ant's funds race: the next verified price says what is missing.
 const REPRICING_NOTICE = 'The node needs a new price before it can go on. Getting one…';
@@ -1337,11 +1343,20 @@ function createPublishSetupService({
   let confirmTimer = null;
   let probeInflight = null;
   let accountInflight = null;
-  // Account reads in the order they were asked: an answer applies only if no
-  // newer read has answered, and none since a fresh read was asked
-  // (accountFloor): a slow read started before a payment landed can't show
-  // its old balance as current.
-  let accountSeq = 0;
+  // Every read of an input, in the order it was asked (Codex rounds 35, 36):
+  // one monotonic request id for all of them (observe, below), the account
+  // display's included. An account answer applies only if no newer read has
+  // answered, and none since a fresh read was asked (accountFloor): a slow
+  // read started before a payment landed can't show its old balance as
+  // current.
+  let obsSeq = 0;
+  const nextObs = () => ++obsSeq;
+  // The newest observation of each input (observe, below).
+  const observations = new Map();
+  // Batches observed drained (present, unusable, not propagating, TTL 0) by
+  // any reader Freedom trusts: refused for an extension for the rest of the
+  // session, whatever a later read with a failed balance lookup shows.
+  const expiredIds = new Set();
   let accountFloor = 0;
   let accountApplied = 0;
   // This run of the service: with an operation id it names the attempt that
@@ -1510,7 +1525,9 @@ function createPublishSetupService({
     const quote = op?.quote;
     if (op?.phase !== 'awaiting-funds' || !quote || quote.sufficientFunds !== false) return false;
     if ((toBigInt(quote.xdaiToSendWei) ?? 0n) <= 0n) return false;
-    return ownNodeUp() && walletIsOwn(quote.walletAddress) && covers(op.approval, spendRecord(op)) && askValid(op);
+    // The one decider (round 36): the approval holds on what it was given
+    // on, and the figure on what it was built from.
+    return ownNodeUp() && walletIsOwn(quote.walletAddress) && authorized(op) && askValid(op);
   }
   // Top-ups and swaps that may still land (payment-book.js), kept with the
   // profile.
@@ -1900,11 +1917,11 @@ function createPublishSetupService({
       for (const record of settledNow) noteTransfer(record.opId, record.admission ?? record.hash, landed ? 'landed' : 'reverted', recordFacts(record));
       if (landed) {
         // The freshness rule: only a read started after this counts.
-        const seq = accountSeq;
+        const seq = obsSeq;
         for (const record of settledNow) {
           landings.set(landingKey(record.wallet, record.chequebook), { amountPlur: record.amountPlur, at: record.settledAt, seq });
         }
-        accountFloor = accountSeq;
+        accountFloor = obsSeq;
         void refresh({ withAccount: true, freshAccount: true });
       }
     }
@@ -2141,23 +2158,6 @@ function createPublishSetupService({
     const record = typeof id === 'string' ? (deposits.byId(id) ?? swaps.byId(id)) : null;
     const kept = !dismissed && record ? (deposits.byId(id) ? deposits : swaps).publicRecord(record).kept : false;
     return kept ? { ok: false, kept: true, error: KEPT_NOTE_MESSAGE, state: getState() } : { ok: dismissed, state: getState() };
-  }
-
-  // A read that isn't one of runAccount's (a top-up's price) still takes its
-  // place in the order: a read started before it can't answer over it, and
-  // its own answer shows if nothing newer has. The caller gets it either way:
-  // a price overtaken by a payment's landing is dropped by its epoch
-  // (requote checks its inputs against the observations since).
-  async function orderedDepositRead(args) {
-    const seq = ++accountSeq;
-    const at = now();
-    const res = await api.getSettlementDeposit(args);
-    if (res?.ok && res.data && !accountSuperseded(seq)) {
-      accountApplied = seq;
-      accountFailedAt = null;
-      account = { ...accountFromDeposit(res.data, at), seq };
-    }
-    return res;
   }
 
   function publicAccount(acc) {
@@ -2519,18 +2519,22 @@ function createPublishSetupService({
       };
       return;
     }
-    // The list's own request: its id orders what it shows (round 35).
+    // The list's own request: its id orders what it shows (round 35), and
+    // it is observed as soon as it answers, for the node it asked, never
+    // waiting on the other reads (Codex round 36).
     const stampsSeq = nextObs();
     const stampsAt = now();
+    const listOf = (res) => (res.ok && Array.isArray(res.data?.stamps) ? res.data.stamps : null);
     const [nodeRes, readinessRes, stampsRes] = await Promise.all([
       api.getNode({ timeoutMs: PROBE_TIMEOUT_MS }),
       api.getReadiness({ timeoutMs: PROBE_TIMEOUT_MS }),
-      api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS }),
+      api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS }).then((res) => {
+        if (sameNode(probedOn) && gen === probeGen) observeList(stampsSeq, stampsAt, listOf(res), { of: probedOn });
+        return res;
+      }),
     ]);
     if (!sameNode(probedOn) || gen !== probeGen) return;
-    const stamps =
-      stampsRes.ok && Array.isArray(stampsRes.data?.stamps) ? stampsRes.data.stamps : null;
-    observeList(stampsSeq, stampsAt, stamps);
+    const stamps = listOf(stampsRes);
     probe = {
       at,
       unreachable: false,
@@ -2630,12 +2634,15 @@ function createPublishSetupService({
     }
     // When it was asked: the balance it answers is from then, not later.
     const at = now();
-    const obs = nextObs();
+    const askedOf = nodeNow();
     const res = await api.getSettlementDeposit();
     // An observation of the wallet's inputs whatever the account display
-    // makes of it (Codex round 35): ordered by its own request id.
-    if (res.ok && res.data) observeDepositRead(obs, res.data);
-    else if (!antStorageApi.isStorageRouteMissing(res)) observeWalletFailed(obs, operation?.quote?.walletAddress ?? account?.walletAddress ?? null);
+    // makes of it (Codex round 35): ordered by its own request id, for the
+    // node it asked.
+    if (sameNode(askedOf)) {
+      if (res.ok && res.data) observeDepositRead(seq, res.data);
+      else if (!antStorageApi.isStorageRouteMissing(res)) observeWalletFailed(seq, operation?.quote?.walletAddress ?? account?.walletAddress ?? null);
+    }
     if (accountSuperseded(seq)) return;
     accountApplied = seq;
     accountFailedAt = null;
@@ -2685,9 +2692,9 @@ function createPublishSetupService({
   // fresh: a read that starts now; any read already under way (which may
   // have started before a payment landed) no longer counts.
   function accountOnce({ fresh = false } = {}) {
-    if (fresh) accountFloor = accountSeq;
+    if (fresh) accountFloor = obsSeq;
     else if (accountInflight) return accountInflight;
-    const seq = ++accountSeq;
+    const seq = nextObs();
     const read = runAccount(seq)
       .catch((err) => {
         if (!accountSuperseded(seq)) accountFailedAt = now();
@@ -2714,7 +2721,7 @@ function createPublishSetupService({
       // Not read now (the chain isn't ready): what is kept is last known,
       // and a read already under way when a fresh one was asked no longer
       // counts.
-      if (freshAccount) accountFloor = accountSeq;
+      if (freshAccount) accountFloor = obsSeq;
       accountFailedAt = now();
     }
     emit();
@@ -2855,7 +2862,12 @@ function createPublishSetupService({
     const changed = node.registryMode !== previousMode || respawned || urlChanged || (node.status === 'running') !== (previous === 'running');
     if (node.status !== 'running' || changed) {
       account = null;
-      accountFloor = accountSeq;
+      accountFloor = obsSeq;
+      // What the node's list showed is that node run's (Codex round 36):
+      // another run starts with none. Drained batches stay drained.
+      for (const key of [...observations.keys()]) {
+        if (key === 'room' || key.startsWith('batch:')) observations.delete(key);
+      }
     }
     // Freedom's own node no longer runs (#1571): a purchase not yet written
     // asks for nothing more. Its ask is withdrawn; on a node Freedom doesn't
@@ -2914,7 +2926,9 @@ function createPublishSetupService({
   }
 
   function fetchQuote(op) {
-    if (op.kind === 'deposit') return orderedDepositRead({ amountPlur: op.params.amountPlur });
+    // A top-up's price is the deposit read itself: its facts are observations
+    // like any other read's, ordered by its request id (requote).
+    if (op.kind === 'deposit') return api.getSettlementDeposit({ amountPlur: op.params.amountPlur });
     if (op.kind === 'extend') {
       const { batchId, days, depth } = op.params;
       return api.getStorageQuote({ batchId, days, depth: depth ?? undefined });
@@ -3248,7 +3262,7 @@ function createPublishSetupService({
     const askedOf = nodeNow();
     const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
     // An observation of the list like any other (Codex round 35).
-    if (sameNode(askedOf)) observeList(seq, askedAt, res?.ok && Array.isArray(res.data?.stamps) ? res.data.stamps : null);
+    if (sameNode(askedOf)) observeList(seq, askedAt, res?.ok && Array.isArray(res.data?.stamps) ? res.data.stamps : null, { of: askedOf });
     if (operation !== current || current.phase !== 'confirming') return;
     const listed = res.ok && Array.isArray(res.data?.stamps);
     const batch = listed
@@ -3564,6 +3578,7 @@ function createPublishSetupService({
     if (notice.kind === 'unreadable-price') return UNREADABLE_PRICE_MESSAGE;
     if (notice.kind === 'figures-changed') return FIGURES_CHANGED_MESSAGE;
     if (notice.kind === 'figures-unconfirmed') return FIGURES_UNCONFIRMED_MESSAGE;
+    if (notice.kind === 'batch-unconfirmed') return BATCH_UNCONFIRMED_MESSAGE;
     return null;
   }
 
@@ -3634,11 +3649,22 @@ function createPublishSetupService({
     const [version] = await Promise.all([nodeVersion(), current.kind === 'buy' ? readInventory().catch(() => {}) : null]);
     if (disposed || operation !== current || current.revoked) return;
     if (!QUOTING_PHASES.has(current.phase)) return;
-    // A newer observation contradicted this price while the version was
-    // read (a landing, a wallet read): priced afresh, nothing asked.
-    if (askState(current) === 'changed') {
-      current.snapshot = null;
-      scheduleQuote(current, 0);
+    // A buy's ask stands on the list too (Codex round 36): the newest read
+    // of this node's list, bound with its own request id, room or not, and
+    // unknown when it failed. A resize's own list read is in its snapshot.
+    const roomRead = inventoryReads.filter((read) => sameNode(read.of)).at(-1) ?? null;
+    const roomSeen = observations.get('room');
+    if (current.kind === 'buy' && current.snapshot) {
+      current.snapshot = [...current.snapshot.filter((entry) => entry.key !== 'room'), { key: 'room', seq: roomSeen?.seq ?? 0, value: roomSeen && !roomSeen.failed ? roomSeen.value : null }];
+    }
+    // The one decider before the panel opens: a newer read that
+    // contradicted this price while the version was read (a landing, a
+    // wallet read) prices afresh; one that failed opens no new card with a
+    // number until a readable read (Codex round 36).
+    const standing = askState(current);
+    if (standing !== 'valid') {
+      withdrawFigure(current);
+      scheduleQuote(current, standing === 'changed' ? 0 : REQUOTE_MS);
       return;
     }
     // The node switched to one Freedom doesn't run since this was armed:
@@ -3688,17 +3714,10 @@ function createPublishSetupService({
     // unknown, said as such with the caveat kept.
     // The newest read of the node's list, carried across operations (a
     // declined resize's, the probe's, a buy's own): what it shows, and
-    // nothing categorical on a failed, old or contradicted one (round 34).
-    // Shown as a dated fact and bound to the ask (round 35): a newer read
-    // that differs withdraws it.
+    // nothing categorical on a failed, old or contradicted one (round 34),
+    // shown as a dated fact (round 35) from the same read the ask is bound
+    // to; a newer read that differs withdraws it.
     const roomNow = roomAtAsk();
-    const roomRead = inventoryReads.filter((read) => sameNode(read.of)).at(-1) ?? null;
-    // Bound to the newest read's own value, so reads that agree with it
-    // leave the ask alone while the wording stays as decided here.
-    const roomSeen = observations.get('room');
-    if (addsRoom && roomNow !== true && current.snapshot) {
-      current.snapshot = [...current.snapshot.filter((entry) => entry.key !== 'room'), { key: 'room', seq: roomSeen?.seq ?? obsSeq, value: roomSeen && !roomSeen.failed ? roomSeen.value : null }];
-    }
     let answer = null;
     try {
       answer = await askSpend({
@@ -3767,7 +3786,7 @@ function createPublishSetupService({
    */
   async function approvedNow(current, next, owner = null) {
     const record = spendRecord(current);
-    if (covers(current.approval, record)) return true;
+    if (authorized(current)) return true;
     // A price not approved is nothing to pay: the figure on screen goes, and
     // says so at once, while the panel is asked about it (the node's version
     // read first, which can take a while).
@@ -3793,8 +3812,16 @@ function createPublishSetupService({
     if (operation !== current || current.phase === 'done' || current.phase === 'failed') return;
     // Never without the panel's approval of what this write spends. The
     // paths here ask first (approvedNow), so this only refuses a bug.
-    if (!covers(current.approval, spendRecord(current))) {
+    if (!current.approval) {
       failOperation(current, 'not-approved');
+      return;
+    }
+    // The one decider on the approval and this price, on every way in (the
+    // funded price, a covered reprice, the retry after a transient failure):
+    // anything changed or unconfirmed since refuses, nothing spent, and the
+    // user is asked again (Codex round 36).
+    if (!authorized(current) || !askValid(current)) {
+      refuseApproval(current);
       return;
     }
     current.executed = true;
@@ -3849,9 +3876,10 @@ function createPublishSetupService({
     if (current.kind === 'extend') {
       const listedSeq = nextObs();
       const listedAt = now();
+      const listedOf = nodeNow();
       const listed = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
       if (disposed || operation !== current) return;
-      observeList(listedSeq, listedAt, listed?.ok && Array.isArray(listed.data?.stamps) ? listed.data.stamps : null, { check: false });
+      if (sameNode(listedOf)) observeList(listedSeq, listedAt, listed?.ok && Array.isArray(listed.data?.stamps) ? listed.data.stamps : null, { check: false, of: listedOf });
       const batch = Array.isArray(listed?.data?.stamps)
         ? listed.data.stamps.find((stamp) => normalizeBatchId(stamp?.batchID) === current.params.batchId)
         : null;
@@ -3902,6 +3930,14 @@ function createPublishSetupService({
     // approval (Codex round 27).
     if (!covers(current.approval, spendRecord(current))) {
       failOperation(current, 'payer-changed');
+      return;
+    }
+    // Right before the budget opens, after every read above: the one decider
+    // again. A watch's read, a landing or the batch list since that changed
+    // what the user approved, or couldn't be read, refuses: nothing spent,
+    // asked again (Codex round 36).
+    if (!authorized(current) || !askValid(current)) {
+      refuseApproval(current);
       return;
     }
     spendPolicy.open(current.id, budgetOf(current, current.approval));
@@ -4274,8 +4310,8 @@ function createPublishSetupService({
     const listAskedAt = now();
     const listSeq = nextObs();
     const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
-    // What the node's list shows, whoever reads it next (rounds 34, 35).
-    if (sameNode(askedOf)) observeList(listSeq, listAskedAt, res?.ok && Array.isArray(res.data?.stamps) ? res.data.stamps : null, { check: false });
+    // What the node's list shows, whoever reads it next (rounds 34 to 36).
+    if (sameNode(askedOf)) observeList(listSeq, listAskedAt, res?.ok && Array.isArray(res.data?.stamps) ? res.data.stamps : null, { check: false, of: askedOf });
     // Another read took over meanwhile: this list changes nothing, its
     // errors included (that read has its own).
     if (!owns()) return false;
@@ -4290,14 +4326,24 @@ function createPublishSetupService({
       if (!quoteTimer) scheduleQuote(current);
       return false;
     }
-    // A newer read of this batch answered first (the probe's, say): this
-    // older list decides nothing, and a price is read afresh (round 35).
-    const newerSeen = observations.get(`batch:${current.params.batchId}`);
-    if (newerSeen && newerSeen.seq > listSeq) {
+    const listed = res.ok && Array.isArray(res.data?.stamps);
+    const batch = listed ? res.data.stamps.find((s) => normalizeBatchId(s?.batchID) === current.params.batchId) : null;
+    // This list against what was read since, by the one decider (Codex
+    // round 36): a newer read of the batch that differs, or failed, makes
+    // this one superseded, so it decides nothing, its errors included, and
+    // never ends the operation; a price is read afresh.
+    const batchEntry = { key: `batch:${current.params.batchId}`, seq: listSeq, value: !listed ? null : batch ? batchFact(batch) : 'absent' };
+    if (askState({ kind: current.kind, params: current.params, snapshot: [batchEntry] }) !== 'valid' && !(current.kind === 'extend' && expiredIds.has(current.params.batchId))) {
       scheduleQuote(current, 0);
       return false;
     }
-    if (!res.ok || !Array.isArray(res.data?.stamps)) {
+    if (!listed) {
+      // The final check couldn't read the batch again: refused, nothing
+      // spent (Codex round 36).
+      if (current.finalCheck) {
+        refuseApproval(current);
+        return false;
+      }
       // No figure stands on a read that didn't answer (Codex round 33).
       withdrawFigure(current);
       current.notice = { kind: 'node', res: answerFacts(res), label: 'Reading your storage' };
@@ -4305,7 +4351,6 @@ function createPublishSetupService({
       scheduleQuote(current);
       return false;
     }
-    const batch = res.data.stamps.find((s) => normalizeBatchId(s?.batchID) === current.params.batchId);
     if (!batch) {
       failOperation(current, 'not-own-batch');
       return false;
@@ -4324,11 +4369,27 @@ function createPublishSetupService({
       failOperation(current, 'size-not-larger');
       return false;
     }
+    // Ant's placeholder (its balance lookup failed): not even the balance
+    // is known, so nothing says it can still be topped up. No ask until a
+    // read confirms it (Codex round 36); a positive balance with an
+    // unconfirmed countdown is eligible.
+    if (isPlaceholderStamp(batch)) {
+      if (current.finalCheck) {
+        refuseApproval(current);
+        return false;
+      }
+      withdrawFigure(current);
+      current.notice = { kind: 'batch-unconfirmed' };
+      emit();
+      scheduleQuote(current);
+      return false;
+    }
     current.batchDepth = batch.depth;
     current.batchRun = run;
     current.batchNode = askedOf;
-    // The batch's state this price stands on, bound to its ask.
-    current.batchObs = { key: `batch:${current.params.batchId}`, seq: listSeq, value: batchFact(batch) };
+    // The batch's state, and for a resize the room, this price stands on.
+    current.batchObs = batchEntry;
+    current.roomObs = { key: 'room', seq: listSeq, value: listHasRoom(res.data.stamps) };
     return true;
   }
 
@@ -4339,9 +4400,12 @@ function createPublishSetupService({
   }
   // Each read with the node it is of (Codex round 35): another node run's
   // or URL's reads say nothing of this one.
-  function recordInventory(at, room) {
-    inventoryReads.push({ at, room, of: nodeNow() });
-    inventoryReads.sort((a, b) => a.at - b.at);
+  // Each list read with its request id and the node it was asked of (Codex
+  // rounds 35, 36): ordered by request, never by the clock, which only ages
+  // them; another node run's or URL's reads say nothing of this one.
+  function recordInventory(seq, at, room, of) {
+    inventoryReads.push({ seq, at, room, of });
+    inventoryReads.sort((a, b) => a.seq - b.seq);
     if (inventoryReads.length > 8) inventoryReads = inventoryReads.slice(-8);
   }
   // What the approval may say of room (Codex rounds 32 to 34): true, false
@@ -4356,49 +4420,94 @@ function createPublishSetupService({
     if (reads.some((read) => read.room === true && now() - read.at <= INVENTORY_FRESH_MS)) return null;
     return false;
   }
-  // A buy's own read of the list before its ask: the newest observation.
+  // A read of the list for an ask (a buy's before its card, and the final
+  // check's): the newest observation, recorded only for the node it asked.
   async function readInventory() {
     const at = now();
     const seq = nextObs();
+    const of = nodeNow();
     const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
-    observeList(seq, at, res?.ok && Array.isArray(res.data?.stamps) ? res.data.stamps : null, { check: false });
+    if (sameNode(of)) observeList(seq, at, res?.ok && Array.isArray(res.data?.stamps) ? res.data.stamps : null, { check: false, of });
   }
 
   // ---------------------------------------------------------------------------
-  // Rule 1 (Codex round 35): every payment ask is bound to a snapshot.
+  // Rule 1 (Codex rounds 35, 36): every payment ask is bound to a snapshot,
+  // and one decider says whether it holds.
   //
-  // Every read of an input an ask can depend on is an observation, ordered
-  // by a monotonic request id taken when the read is asked (never a clock):
-  // the wallet's xDAI and xBZZ (`xdai:<wallet>`, `xbzz:<wallet>`), its
-  // chequebook's target difference (`book:<wallet>`), whether a listed batch
-  // can take uploads (`room`) and each batch's state by ID (`batch:<id>`).
-  // A failed read is an observation too. An ask (the approval, the amount to
-  // send with its QR, Send and funding link, the Nodes hint's and the Agent's
-  // figure) records the values it was built from; askState decides, the one
-  // place, whether a newer observation contradicts them. Every surface shows
-  // main's published state, so this decides for all of them.
+  // Every read of an input an operation depends on is an observation,
+  // ordered by a monotonic request id taken when the read is asked (never a
+  // clock), recorded only for the node it was asked of:
+  //   - `price:<operation>`: the price of exactly this operation and its
+  //     parameters (a chosen deposit apart from a top-up to the target),
+  //     its cost components and exact need;
+  //   - `xdai:<wallet>`, `xbzz:<wallet>`: the payer's balances;
+  //   - `book:<wallet>`: its chequebook under the deposit policy (`managed:`
+  //     and the shortfall to the target, `deploy:` and the target, or
+  //     `unmanaged`);
+  //   - `room`: whether a listed batch takes uploads;
+  //   - `batch:<id>`: a batch's state (`live|<depth>`, `expired`, `absent`,
+  //     or `unconfirmed` for Ant's placeholder).
+  // A failed read, and a verified landing, are observations too. An ask
+  // (the approval card; the amount to send with its QR, Send and funding
+  // link; the Nodes card's amount; the agent's figure) is built on a
+  // snapshot of every input the operation depends on, and an approval keeps
+  // the snapshot it approved. askState compares a snapshot with what was
+  // read since, at every stage: building a price into an ask, keeping it,
+  // before the panel opens, the final check after approving, while waiting
+  // for funds, and right before the chain bridge's budget opens. Every
+  // surface shows main's published state, so it decides for all of them.
   // ---------------------------------------------------------------------------
-  let obsSeq = 0;
-  const nextObs = () => ++obsSeq;
-  const observations = new Map();
-  // Batches observed drained (present, unusable, not propagating, TTL 0):
-  // refused for an extension for the rest of the session, whatever a later
-  // read with a failed balance lookup shows.
-  const expiredIds = new Set();
   function observe(key, seq, value, { check = true } = {}) {
     const prev = observations.get(key);
     if (prev && prev.seq > seq) return;
     observations.set(key, { seq, value: value === undefined ? null : value, failed: value === undefined });
     if (check) checkAsk();
   }
-  // A batch's state as an extension depends on it: drained or not, and its
-  // depth.
-  const batchFact = (stamp) => `${isExpiredStamp(stamp) ? 'expired' : 'live'}|${Number.isInteger(stamp?.depth) ? stamp.depth : '?'}`;
-  // A read of the node's list (`stamps` null: it failed): room, and each
-  // batch's state by ID, the drained ones kept.
-  function observeList(seq, at, stamps, { check = true } = {}) {
-    recordInventory(at, stamps ? listHasRoom(stamps) : null);
-    observe('room', seq, stamps ? listHasRoom(stamps) : undefined, { check: false });
+  const decimal = (value) => (typeof value === 'string' && /^\d{1,78}$/.test(value) ? value : undefined);
+  // The operation a price is of: its kind and exact parameters.
+  function priceKeyOf(op) {
+    if (op.kind === 'deposit') return op.params.amountPlur ? `price:deposit:${op.params.amountPlur}` : 'price:deposit:target';
+    if (op.kind === 'extend') return `price:extend:${op.params.batchId}:${op.params.days ?? 0}:${op.params.depth ?? '-'}`;
+    return `price:buy:${op.params.depth}:${op.params.days}`;
+  }
+  // A price's cost components and exact need: what Ant computed for this
+  // operation, the payer included, apart from the xDAI it lacks (that
+  // follows from `xdai:<wallet>` and the need, and rises as funds arrive).
+  // A deposit read also carries its book's figures.
+  function priceValue(data) {
+    const fields = ['depth', 'days', 'amountPerChunk', 'planCostPlur', 'settlementDepositPlur', 'chequebook', 'depositPlur', 'targetPlur', 'shortfallPlur', 'bzzToAcquirePlur', 'swapInputWei', 'gasReserveWei', 'xdaiRequiredWei'];
+    const wallet = isAddress(data?.walletAddress) ? data.walletAddress.toLowerCase() : null;
+    return JSON.stringify([wallet, ...fields.map((name) => (data?.[name] === undefined ? null : String(data[name]).toLowerCase()))]);
+  }
+  // A chequebook as a deposit read reports it, under the deposit policy
+  // (Ant v0.5.81 funding.rs): a managed book short by `shortfall`, a book
+  // still to deploy (the whole target), or one Ant doesn't manage (no
+  // deposit). Unread is undefined.
+  function bookPolicy(data) {
+    const state = chequebookStateOf(data?.chequebook, 'deposit');
+    if (state === 'unknown') return undefined;
+    if (data.managed === false) return 'unmanaged';
+    // No book yet: the policy is known (a buy deploys it with the target);
+    // the target itself only when the read gives it.
+    if (state === 'absent') return decimal(data.targetPlur) ? `deploy:${data.targetPlur}` : 'deploy';
+    return decimal(data.shortfallPlur) ? `managed:${data.shortfallPlur}` : undefined;
+  }
+  // A batch's state as an extension depends on it.
+  function batchFact(stamp) {
+    if (isExpiredStamp(stamp)) return 'expired';
+    if (isPlaceholderStamp(stamp)) return 'unconfirmed';
+    return `live|${Number.isInteger(stamp?.depth) ? stamp.depth : '?'}`;
+  }
+  // A read of the node's list (`stamps` null: it failed), asked of `of`:
+  // room, and each batch's state by ID, the drained ones kept. A failed read
+  // leaves the batch an extension targets unknown too. `room: false` for a
+  // reader whose entries don't carry the room figures (Storage's list,
+  // through the core).
+  function observeList(seq, at, stamps, { check = true, of = nodeNow(), room = true } = {}) {
+    if (room) {
+      recordInventory(seq, at, stamps ? listHasRoom(stamps) : null, of);
+      observe('room', seq, stamps ? listHasRoom(stamps) : undefined, { check: false });
+    }
     for (const stamp of stamps ?? []) {
       const id = normalizeBatchId(stamp?.batchID);
       if (!id) continue;
@@ -4406,92 +4515,155 @@ function createPublishSetupService({
       if (isExpiredStamp(stamp) && stamp.exists !== false) expiredIds.add(id);
       observe(`batch:${id}`, seq, batchFact(stamp), { check: false });
     }
-    // An extension's batch missing from a list read is an observation too.
     const target = operation?.kind === 'extend' ? operation.params.batchId : null;
-    if (stamps && target && !stamps.some((stamp) => normalizeBatchId(stamp?.batchID) === target)) {
-      observe(`batch:${target}`, seq, 'absent', { check: false });
-    }
+    if (target && !stamps) observe(`batch:${target}`, seq, undefined, { check: false });
+    else if (target && !stamps.some((stamp) => normalizeBatchId(stamp?.batchID) === target)) observe(`batch:${target}`, seq, 'absent', { check: false });
     if (check) checkAsk();
   }
-  // A deposit read's wallet and book, as observations (undefined: unread).
-  function observeDepositRead(seq, data, { book = true, check = true } = {}) {
+  // A deposit read (the account's, or a top-up's own price: the same GET):
+  // the payer's balances, its book, and the price of a top-up to the target.
+  function observeDepositRead(seq, data, { check = true } = {}) {
     const wallet = isAddress(data?.walletAddress) ? data.walletAddress.toLowerCase() : null;
     if (!wallet) return;
-    const amount = (value) => (typeof value === 'string' && /^\d{1,78}$/.test(value) ? value : undefined);
-    observe(`xdai:${wallet}`, seq, amount(data.walletXdaiWei), { check: false });
-    observe(`xbzz:${wallet}`, seq, amount(data.walletBzzPlur), { check: false });
-    if (book) {
-      const state = chequebookStateOf(data.chequebook, 'deposit');
-      observe(`book:${wallet}`, seq, state === 'absent' ? 'none' : state === 'present' ? amount(data.shortfallPlur) : undefined, { check: false });
-    }
+    observe(`xdai:${wallet}`, seq, decimal(data.walletXdaiWei), { check: false });
+    observe(`xbzz:${wallet}`, seq, decimal(data.walletBzzPlur), { check: false });
+    observe(`book:${wallet}`, seq, bookPolicy(data), { check: false });
+    observe('price:deposit:target', seq, chequebookStateOf(data.chequebook, 'deposit') === 'unknown' ? undefined : priceValue(data), { check: false });
     if (check) checkAsk();
   }
-  // A read of `wallet` that failed: its inputs couldn't be confirmed.
+  // A deposit read that failed: its inputs couldn't be confirmed (the price
+  // of a top-up to the target too, whatever wallet is known).
   function observeWalletFailed(seq, wallet) {
-    if (!isAddress(wallet)) return;
-    const key = wallet.toLowerCase();
-    for (const name of ['xdai', 'xbzz', 'book']) observe(`${name}:${key}`, seq, undefined, { check: false });
+    observe('price:deposit:target', seq, undefined, { check: false });
+    if (isAddress(wallet)) {
+      const key = wallet.toLowerCase();
+      for (const name of ['xdai', 'xbzz', 'book']) observe(`${name}:${key}`, seq, undefined, { check: false });
+    }
     checkAsk();
   }
-
-  // The inputs a price carries, as the observations they are (all strings):
-  // the wallet's balances, and the book's target difference where the price
-  // depends on it (a top-up to the target; a buy's settlement deposit while
-  // the account read shows the book present).
-  function priceFacts(current, data, quote) {
-    const wallet = quote.walletAddress;
-    const amount = (value) => (typeof value === 'string' && /^\d{1,78}$/.test(value) ? value : null);
-    const facts = [];
-    if (amount(data.walletXdaiWei) !== null) facts.push({ key: `xdai:${wallet}`, value: amount(data.walletXdaiWei) });
-    facts.push({ key: `xbzz:${wallet}`, value: amount(data.walletBzzPlur) });
-    if (current.kind === 'deposit' && !current.params.amountPlur && amount(data.shortfallPlur) !== null) {
-      facts.push({ key: `book:${wallet}`, value: amount(data.shortfallPlur) });
-    }
-    // A buy's settlement deposit is the book's target difference when the
-    // newest read of that book agrees with it (the same fact, read twice);
-    // bound then, so a later read of the book that differs withdraws it.
-    const bookSeen = observations.get(`book:${wallet}`);
-    if (current.kind === 'buy' && bookSeen && !bookSeen.failed && amount(data.settlementDepositPlur) !== null && bookSeen.value === amount(data.settlementDepositPlur)) {
-      facts.push({ key: `book:${wallet}`, value: amount(data.settlementDepositPlur) });
-    }
-    return facts;
+  // Storage's own list read, through the core (stamp-service.js): a trusted
+  // main reader like the others (Codex round 36). Its batches' states, by
+  // its request id, for the node it asked; its entries carry no room
+  // figures of Ant's own, so room stays the setup's reads'.
+  function beginListRead() {
+    return { seq: nextObs(), at: now(), of: nodeNow() };
+  }
+  function recordListRead(token, stamps) {
+    if (!token || !sameNode(token.of)) return;
+    observeList(token.seq, token.at, Array.isArray(stamps) ? stamps : null, { of: token.of, room: false });
   }
 
   /**
-   * Whether the ask an operation stands on still holds (the one decider):
-   * 'valid'; 'failed', a newer read of an input it states couldn't be read
-   * (the funding instructions go, an open approval stays); or 'changed', a
-   * newer observation differs from the value it was built from (exact,
-   * before any rounding): withdrawn everywhere and priced again.
+   * The snapshot a price builds (Codex round 36): every input this
+   * operation depends on under its funding policy, each with the request id
+   * and value it was read with. Entries with a null value were unknown when
+   * built and equal nothing read later. Returns null when the price is
+   * older than a newer read of the book it depends on (`overtaken`), or
+   * `confirm` when a deposit it asserts needs the book read first.
    */
-  function askState(op) {
-    if (!op?.snapshot) return 'valid';
+  function buildSnapshot(current, data, priceSeq) {
+    const wallet = isAddress(data?.walletAddress) ? data.walletAddress.toLowerCase() : null;
+    // `own`: read by this price itself, and observed at its request id.
+    const entries = [{ key: priceKeyOf(current), seq: priceSeq, value: priceValue(data), own: true }];
+    if (!wallet) return { entries };
+    entries.push({ key: `xdai:${wallet}`, seq: priceSeq, value: decimal(data.walletXdaiWei) ?? null, own: true });
+    entries.push({ key: `xbzz:${wallet}`, seq: priceSeq, value: decimal(data.walletBzzPlur) ?? null, own: true });
+    if (current.kind === 'deposit') {
+      entries.push({ key: `book:${wallet}`, seq: priceSeq, value: bookPolicy(data) ?? null, own: true });
+    } else if (current.kind === 'buy') {
+      // A buy's settlement deposit depends on the book's policy, which the
+      // price alone doesn't name (Ant v0.5.81: the shortfall of a managed
+      // book, the target for one to deploy, nothing when unmanaged or when
+      // its balance couldn't be read). Bound to the book as read, whether
+      // or not it agrees; where it contradicts the price, the newer wins.
+      const deposit = toBigInt(decimal(data.settlementDepositPlur) ?? null) ?? 0n;
+      const seen = observations.get(`book:${wallet}`);
+      // Not read yet, or unreadable: read first, whatever the deposit (a
+      // zero can be any policy's, Ant's unread balance included).
+      if (!seen || seen.failed) return { entries, confirm: true };
+      {
+        const fits = (policy) =>
+          policy === 'unmanaged' ? deposit === 0n
+            : policy === 'deploy' ? true
+              : deposit === 0n || deposit === toBigInt(policy.slice(policy.indexOf(':') + 1));
+        if (fits(seen.value)) entries.push({ key: `book:${wallet}`, seq: seen.seq, value: seen.value });
+        else if (seen.seq > priceSeq) return { entries, overtaken: true };
+        else {
+          // The price read the book after that read: what it implies.
+          const implied = seen.value.startsWith('deploy:') ? `deploy:${deposit}` : `managed:${deposit}`;
+          entries.push({ key: `book:${wallet}`, seq: priceSeq, value: implied, own: true });
+        }
+      }
+    } else if (current.batchObs) {
+      entries.push(current.batchObs);
+      if (current.params.depth != null && current.roomObs) entries.push(current.roomObs);
+    }
+    return { entries };
+  }
+
+  /**
+   * The one decider (Codex rounds 35, 36): whether what an ask, or an
+   * approval, stands on still holds. `mode` 'ask' reads the operation's
+   * snapshot; 'authorization' the one its approval was given on, where the
+   * payer's xDAI rising toward the need (the funding it waits for) is the
+   * one change allowed. `fresh`: inputs that must have been read again
+   * since (the final check's). Answers 'valid'; 'failed', a newer read of an
+   * input (or one required afresh) couldn't be read; or 'changed', a newer
+   * observation differs from the value it stands on (exact, before any
+   * rounding; unknown equals nothing).
+   */
+  function askState(op, mode = 'ask', { fresh = null } = {}) {
+    const entries = mode === 'authorization' ? op?.approvedSnapshot : op?.snapshot;
+    if (!Array.isArray(entries) || entries.length === 0) return 'changed';
     if (op.kind === 'extend' && expiredIds.has(op.params.batchId)) return 'changed';
     let failed = false;
-    for (const entry of op.snapshot) {
+    for (const entry of entries) {
       const seen = observations.get(entry.key);
-      if (!seen || seen.seq <= entry.seq) continue;
-      if (seen.failed) failed = true;
-      else if (seen.value !== entry.value) return 'changed';
+      const newer = Boolean(seen) && seen.seq > entry.seq;
+      if (!newer) {
+        if (fresh?.has(entry.key)) failed = true;
+        continue;
+      }
+      if (seen.failed) {
+        failed = true;
+        continue;
+      }
+      if (entry.value !== null && seen.value === entry.value) continue;
+      const rising = mode === 'authorization' && entry.key.startsWith('xdai:') && entry.value !== null && BigInt(seen.value) >= BigInt(entry.value);
+      if (rising) continue;
+      return 'changed';
     }
     return failed ? 'failed' : 'valid';
   }
   function askValid(op) {
     return askState(op) === 'valid';
   }
+  // Whether the approval still authorizes the next write: it holds, on the
+  // snapshot it was given on, and covers what this price spends.
+  function authorized(op) {
+    return Boolean(op.approval) && askState(op, 'authorization') === 'valid' && covers(op.approval, spendRecord(op));
+  }
 
-  // Run on every new observation: an ask a newer one contradicts is
-  // withdrawn (the open approval closed, the figure gone, the price read
-  // again); one an input of couldn't be read loses its funding instructions
-  // only, until a readable observation comes.
+  // Run on every new observation. While asking or waiting for funds: an ask
+  // a newer read contradicts is withdrawn (the open approval closed, the
+  // figure gone, the price read again), and an approval whose snapshot is
+  // contradicted goes with it; one an input of couldn't be read loses its
+  // funding instructions only. While executing, the last check before the
+  // budget opens decides (execute).
   function checkAsk() {
     const current = operation;
-    if (!current?.snapshot || !(current.phase === APPROVING_PHASE || current.phase === 'awaiting-funds')) return;
+    if (!current || !(current.phase === APPROVING_PHASE || current.phase === 'awaiting-funds')) return;
     if (current.kind === 'extend' && expiredIds.has(current.params.batchId)) {
       withdrawAsk(current);
       failOperation(current, 'batch-expired');
       return;
     }
+    if (current.approval && current.approvedSnapshot && askState(current, 'authorization') === 'changed') {
+      dropApproval(current);
+      figuresChanged(current);
+      return;
+    }
+    if (!current.snapshot) return;
     const state = askState(current);
     if (state === 'valid') return;
     if (state === 'failed') {
@@ -4504,25 +4676,25 @@ function createPublishSetupService({
     }
     figuresChanged(current);
   }
-  // The final check after an approval found its inputs changed, or couldn't
-  // read them: the approval goes (nothing was spent), and the user is asked
-  // again on the new figures.
-  function refuseApproval(current) {
-    current.finalCheck = false;
+  function dropApproval(current) {
     current.approval = null;
     current.approvedSnapshot = null;
-    current.snapshot = null;
-    withdrawFigure(current);
-    current.notice = { kind: 'figures-changed' };
-    emit();
-    scheduleQuote(current, 0);
+    current.finalCheck = false;
+  }
+  // The approval no longer holds where it is checked (the final check, or
+  // right before the budget opens): it goes, nothing is spent, and the user
+  // is asked again on the new figures.
+  function refuseApproval(current) {
+    dropApproval(current);
+    current.executed = false;
+    if (current.phase === 'executing') current.phase = 'quoting';
+    figuresChanged(current);
   }
 
   function figuresChanged(current) {
     withdrawAsk(current);
     if (current.phase === APPROVING_PHASE) current.phase = 'quoting';
     withdrawFigure(current);
-    current.snapshot = null;
     // A read on its way from before owns nothing now.
     current.priceRead = {};
     current.notice = { kind: 'figures-changed' };
@@ -4565,6 +4737,7 @@ function createPublishSetupService({
     // This price's request id: the inputs it carries are observations from
     // then, older than any read asked since (Codex round 35).
     const priceSeq = nextObs();
+    const priceAt = now();
     // The final check after an approval that stated a room fact reads the
     // list again with the price (an extension's list was just read).
     const roomCheck = current.finalCheck && current.kind !== 'extend' && (current.approvedSnapshot ?? []).some((entry) => entry.key === 'room');
@@ -4592,7 +4765,7 @@ function createPublishSetupService({
         return;
       }
       // The final check after an approval couldn't read the inputs again:
-      // refused, nothing spent, asked again (round 35).
+      // refused, nothing spent, asked again (rounds 35, 36).
       if (current.finalCheck) {
         refuseApproval(current);
         return;
@@ -4607,6 +4780,75 @@ function createPublishSetupService({
       return;
     }
 
+    // A price that says nothing Freedom can use: no figure stands, and after
+    // an approval the final check refuses (Codex round 36: unknown equals
+    // nothing).
+    const unreadable = () => {
+      if (current.finalCheck) {
+        refuseApproval(current);
+        return;
+      }
+      current.quote = null;
+      current.snapshot = null;
+      if (current.phase === 'awaiting-funds') current.phase = 'quoting';
+      current.notice = { kind: 'unreadable-price' };
+      emit();
+      scheduleQuote(current);
+    };
+
+    // The snapshot this price builds, checked by the one decider against
+    // what was read since, before anything is decided on it (Codex round
+    // 36): a superseded answer never asks, shows, pays or ends the
+    // operation.
+    let built = buildSnapshot(current, res.data, priceSeq);
+    if (built.confirm) {
+      // A deposit the price asserts on a book whose policy isn't known:
+      // the book is read first, and the price judged against it.
+      const bookSeq = nextObs();
+      const bookOf = nodeNow();
+      const bookRes = await api.getSettlementDeposit();
+      if (operation !== current || !QUOTING_PHASES.has(current.phase) || !owns()) return;
+      // Asked for the book: its policy is what this read records.
+      if (sameNode(bookOf) && isAddress(res.data?.walletAddress)) {
+        const sameWallet = bookRes?.ok && isAddress(bookRes.data?.walletAddress) && bookRes.data.walletAddress.toLowerCase() === res.data.walletAddress.toLowerCase();
+        observe(`book:${res.data.walletAddress.toLowerCase()}`, bookSeq, sameWallet ? bookPolicy(bookRes.data) : undefined, { check: false });
+      }
+      built = buildSnapshot(current, res.data, priceSeq);
+      if (built.confirm) {
+        if (current.finalCheck) {
+          refuseApproval(current);
+          return;
+        }
+        withdrawFigure(current);
+        current.notice = { kind: 'figures-unconfirmed' };
+        emit();
+        scheduleQuote(current);
+        return;
+      }
+    }
+    const standing = built.overtaken ? 'changed' : askState({ kind: current.kind, params: current.params, snapshot: built.entries });
+    if (standing !== 'valid') {
+      if (current.finalCheck) {
+        refuseApproval(current);
+        return;
+      }
+      withdrawFigure(current);
+      emit();
+      scheduleQuote(current, standing === 'changed' ? 0 : REQUOTE_MS);
+      return;
+    }
+    // Its own facts, observed at its request id.
+    for (const entry of built.entries) {
+      if (entry.own) observe(entry.key, priceSeq, entry.value === null ? undefined : entry.value, { check: false });
+    }
+    // A top-up's price is an account read too: shown, in the one order, if
+    // nothing newer has answered (it replaces orderedDepositRead's own).
+    if (current.kind === 'deposit' && !accountSuperseded(priceSeq)) {
+      accountApplied = priceSeq;
+      accountFailedAt = null;
+      account = { ...accountFromDeposit(res.data, priceAt), seq: priceSeq };
+    }
+
     if (current.kind === 'deposit') {
       // Only the node's own word that it has none ends a top-up; a missing
       // or malformed address is no price (chequebookStateOf).
@@ -4616,11 +4858,7 @@ function createPublishSetupService({
         return;
       }
       if (book === 'unknown') {
-        current.quote = null;
-        if (current.phase === 'awaiting-funds') current.phase = 'quoting';
-        current.notice = { kind: 'unreadable-price' };
-        emit();
-        scheduleQuote(current);
+        unreadable();
         return;
       }
       // The deposit's destination, bound by the approval and the chain bridge.
@@ -4647,11 +4885,7 @@ function createPublishSetupService({
           return;
         }
         if (need !== true) {
-          current.quote = null;
-          if (current.phase === 'awaiting-funds') current.phase = 'quoting';
-          current.notice = { kind: 'unreadable-price' };
-          emit();
-          scheduleQuote(current);
+          unreadable();
           return;
         }
       }
@@ -4675,54 +4909,34 @@ function createPublishSetupService({
     if (!quote) {
       // A price that contradicts itself says the one before is stale too:
       // its figure goes until a readable one comes.
-      current.quote = null;
-      if (current.phase === 'awaiting-funds') current.phase = 'quoting';
-      current.notice = { kind: 'unreadable-price' };
-      emit();
-      scheduleQuote(current);
+      unreadable();
       return;
     }
-    // Its inputs against what was read since (Codex round 35): a newer
-    // observation that differs, or failed, makes this price older than what
-    // is known, so it is never shown, asked about or paid; one priced afresh.
-    const facts = priceFacts(current, res.data, quote);
-    const overtaken = facts.some((fact) => {
-      const seen = observations.get(fact.key);
-      return seen && seen.seq > priceSeq && (seen.failed || seen.value !== fact.value);
-    });
-    if (overtaken) {
-      withdrawFigure(current);
-      emit();
-      scheduleQuote(current, 0);
-      return;
-    }
-    for (const fact of facts) observe(fact.key, priceSeq, fact.value, { check: false });
     // After an approval, the final check before spending: the same inputs
-    // read again. One that differs refuses: nothing spent, asked again.
+    // read again (the price; the list, for a buy or resize; the batch, for
+    // an extension), by the one decider on the approved snapshot. One that
+    // differs, failed, or wasn't read again refuses: nothing spent, asked
+    // again (Codex rounds 35, 36).
     if (current.finalCheck) {
-      const approved = new Map((current.approvedSnapshot ?? []).map((entry) => [entry.key, entry.value]));
-      const differs = facts.some((fact) => approved.has(fact.key) && approved.get(fact.key) !== fact.value);
-      const roomNowSeen = observations.get('room');
-      const roomDiffers = approved.has('room') && (roomNowSeen?.failed ? null : roomNowSeen?.value ?? null) !== approved.get('room');
-      // An extension's batch as its own list just read it.
-      const batchKey = current.kind === 'extend' ? `batch:${current.params.batchId}` : null;
-      const batchDiffers = batchKey && approved.has(batchKey) && current.batchObs?.value !== approved.get(batchKey);
-      if (differs || roomDiffers || batchDiffers) {
+      const fresh = new Set([priceKeyOf(current)]);
+      if (current.kind === 'extend') fresh.add(`batch:${current.params.batchId}`);
+      if ((current.approvedSnapshot ?? []).some((entry) => entry.key === 'room')) fresh.add('room');
+      current.finalCheck = false;
+      if (askState(current, 'authorization', { fresh }) !== 'valid') {
         refuseApproval(current);
         return;
       }
-      current.finalCheck = false;
     }
     current.quote = quote;
-    current.snapshot = [
-      ...facts.map((fact) => ({ ...fact, seq: priceSeq })),
-      ...(current.kind === 'extend' && current.batchObs ? [current.batchObs] : []),
-    ];
+    current.snapshot = built.entries;
     current.pricedBy = pricedBy;
     current.notice = null;
-    // A figure up for an older price that no longer covers this one goes at
-    // once, before the wallet read below, so nothing shows it meanwhile.
-    if (current.phase === 'awaiting-funds' && !covers(current.approval, spendRecord(current))) {
+    // An approval whose snapshot no longer holds authorizes nothing (Codex
+    // round 36): asked again, even for a price it would cover.
+    if (current.approval && askState(current, 'authorization') === 'changed') dropApproval(current);
+    // A figure up for an older price this approval no longer authorizes
+    // goes at once, before the wallet read below, so nothing shows it.
+    if (current.phase === 'awaiting-funds' && !authorized(current)) {
       current.phase = 'quoting';
       emit();
     }
@@ -4745,7 +4959,6 @@ function createPublishSetupService({
       // Contradicted while the wallet was read (a landing): never shown or
       // asked about; priced afresh.
       if (!askValid(current)) {
-        current.snapshot = null;
         withdrawFigure(current);
         scheduleQuote(current, 0);
         return;
@@ -4764,10 +4977,19 @@ function createPublishSetupService({
       }
     }
     current.withheld = null;
-    // Asked on the first price, and again on one above what was approved.
-    // Covered: decided here, nothing awaited between this price's checks
-    // and what follows (a landing's read can't slip in between).
-    if (!covers(current.approval, spendRecord(current))) {
+    // An approval an input of couldn't be read again since authorizes
+    // nothing yet: no figure, no write, until a readable read.
+    if (current.approval && askState(current, 'authorization') === 'failed') {
+      withdrawFigure(current);
+      current.notice = { kind: 'figures-unconfirmed' };
+      emit();
+      scheduleQuote(current);
+      return;
+    }
+    // Asked on the first price, and again on one the approval no longer
+    // authorizes. Authorized: decided here, nothing awaited between this
+    // price's checks and what follows.
+    if (!authorized(current)) {
       await approvedNow(current, () => quoteAgain(current), { read, quote });
       return;
     }
@@ -5144,6 +5366,8 @@ function createPublishSetupService({
 
   return {
     getState,
+    beginListRead,
+    recordListRead,
     outcomeOf,
     dismissPaymentNote,
     dismissUnresolved,
@@ -5226,6 +5450,8 @@ function getPublishSetupService() {
       },
     });
     antManager.onStatusChange(() => service.handleNodeStatus());
+    // Storage's own list read is batch evidence too (Codex round 36).
+    require('./stamp-service').setListObserver({ begin: service.beginListRead, record: service.recordListRead });
     // A stop clears the registry after its status notice: the same
     // transition, so a purchase stops asking for xDAI then too (#1571).
     require('../service-registry').onServiceChange((name) => {

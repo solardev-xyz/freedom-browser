@@ -338,11 +338,12 @@ export function describeBrowsingCredit(credit, setupState) {
       view.status = `${view.status ? `${view.status} ` : ''}Your node reports the deposit at its target, so there is nothing to top up now.`;
     }
   }
-  // Freedom tops up only the node it runs: in place of the top-up, where to
-  // do it, at any level, full credit included (#1571).
+  // Freedom tops up only the node it runs (#1571): where the credit is low
+  // and a top-up would come up, that fact in its place; never where else to
+  // do it, and nothing at full credit (Codex round 36).
   if (managedOutside(setupState)) {
+    if (view.level !== 'ok') view.status = `${view.status ? `${view.status} ` : ''}${MANAGED_OUTSIDE_DEPOSIT}`;
     view.showTopUp = false;
-    view.status = `${view.status ? `${view.status} ` : ''}${MANAGED_OUTSIDE_DEPOSIT}`;
   }
   // A swap or a top-up that may still land: the card's Top Up opens the
   // deposit screen, which lists them and asks the user to say they checked

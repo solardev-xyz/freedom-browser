@@ -81,6 +81,7 @@ let buyMoreBtn;
 let payView;
 let payLabel;
 let payAmount;
+let payAmountLabel;
 let payBalance;
 let payDeposit;
 let payDepositText;
@@ -199,6 +200,7 @@ export function initPublishSetup() {
   payView = document.getElementById('publish-setup-pay');
   payLabel = document.getElementById('publish-pay-label');
   payAmount = document.getElementById('publish-pay-amount');
+  payAmountLabel = document.getElementById('publish-pay-amount-label');
   payBalance = document.getElementById('publish-pay-balance');
   payDeposit = document.getElementById('publish-pay-deposit');
   payDepositText = document.getElementById('publish-pay-deposit-text');
@@ -924,8 +926,10 @@ function payableQuote(op, state = setupState) {
 function renderPay(state, op) {
   const quote = payableQuote(op);
   if (payLabel) payLabel.textContent = describeOperationTarget(op, state);
-  // What the wallet lacks, rounded up to the cent, and said so (round 35).
+  // What the wallet lacks, rounded up to the cent, and said so (round 35);
+  // its "Send to your Swarm node" label goes with the instructions (round 36).
   if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI, rounded up to the cent` : 'Getting a price…';
+  show(payAmountLabel, Boolean(quote));
   // The node wallet's balance, as the Nodes card reads it, only for the
   // wallet asked to be paid, and said as last known when that read is old:
   // a payment already sent shows there once it arrives.

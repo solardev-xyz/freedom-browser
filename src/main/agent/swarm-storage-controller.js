@@ -112,18 +112,14 @@ function summary(op, node = null) {
     return { ...base, state: 'held', withheld: op.withheld ?? null, notice: op.notice ?? 'Freedom is checking this price before it asks for any payment.' };
   }
   if (op.phase === 'awaiting-funds') {
-    // The approved quote's own payer and shortfall, not the sidebar's
-    // separate balance read, which may be missing or another node's.
-    const quote = op.quote;
-    const short = quote && quote.sufficientFunds === false && /^[1-9]\d*$/.test(String(quote.xdaiToSendWei ?? ''));
+    // Where and how much to send live in Freedom's publishing setup, which
+    // follows main and withdraws them when the figures change (Codex round
+    // 36): a figure handed to the agent can't be taken back from its reply,
+    // so none is.
     return {
       ...base,
       state: 'awaiting_funds',
-      walletAddress: quote?.walletAddress ?? null,
-      sendXdai: short ? (quote.send?.display ?? null) : null,
-      sendWei: short ? (quote.send?.wei ?? null) : null,
-      // What the node lacks, rounded up to the cent for sending (round 35).
-      ...(short ? { sendRounded: 'up to the cent' } : {}),
+      payIn: 'publishing-setup',
       notice: op.notice ?? null,
     };
   }

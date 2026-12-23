@@ -6,8 +6,9 @@
  * it already has.
  */
 
-export const MANAGED_OUTSIDE_STORAGE = "Freedom doesn't run this Swarm node. Buy storage for it where it runs.";
-export const MANAGED_OUTSIDE_DEPOSIT = "Freedom doesn't run this Swarm node. Top up its deposit where it runs.";
+// A fact, never where else to buy or top up (Codex round 36), as main says it.
+export const MANAGED_OUTSIDE_STORAGE = "Freedom doesn't buy storage or top up a Swarm node it doesn't run.";
+export const MANAGED_OUTSIDE_DEPOSIT = MANAGED_OUTSIDE_STORAGE;
 
 /** Whether the publish setup state's node is one Freedom doesn't run. */
 export function managedOutside(state) {

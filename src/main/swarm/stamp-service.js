@@ -137,9 +137,26 @@ function normalizeCoreBatch(batch, now = Date.now()) {
   return normalized;
 }
 
+// Who else in main reads what this list shows (Codex round 36): the setup
+// service, which keeps batch evidence from every trusted reader, ordered by
+// request. `{ begin() -> token, record(token, rawBatches | null) }`.
+let listObserver = null;
+function setListObserver(observer) {
+  listObserver = observer && typeof observer.begin === 'function' && typeof observer.record === 'function' ? observer : null;
+}
+
 /** The batches through the core's `swarm.stamps`, normalized. */
 async function getStampsFromCore() {
-  const batches = await require('../core/swarm-own-calls').swarmOwnCalls().stamps();
+  const observer = listObserver;
+  const token = observer ? observer.begin() : null;
+  let batches;
+  try {
+    batches = await require('../core/swarm-own-calls').swarmOwnCalls().stamps();
+  } catch (err) {
+    observer?.record(token, null);
+    throw err;
+  }
+  observer?.record(token, Array.isArray(batches) ? batches : null);
   if (!Array.isArray(batches)) throw new Error("The core's swarm.stamps answer is not a list");
   const now = Date.now();
   return batches.map((batch) => normalizeCoreBatch(batch, now));
@@ -166,4 +183,6 @@ module.exports = {
   normalizeBatch,
   normalizeCoreBatch,
   registerSwarmIpc,
+  setListObserver,
+  getStampsFromCore,
 };

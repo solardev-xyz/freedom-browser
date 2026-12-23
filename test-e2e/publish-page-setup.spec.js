@@ -185,7 +185,7 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
     await expect(panel.locator('#body')).toContainText('Set aside for network fees');
     await expect(panel.locator('#body')).toContainText('0.015 xDAI');
     await expect(panel.locator('#body')).toContainText(WALLET);
-    await expect(window.locator('#publish-executing-title')).toHaveText('Approve the Purchase');
+    await expect(window.locator('#publish-executing-title')).toHaveText('Review the Purchase');
     await decideInPanel(electronApp, { heading: 'Buy Storage', approve: false, panel });
     await expect(window.locator('#publish-setup-plans')).toBeVisible();
     expect(await electronApp.evaluate(() => globalThis.__fakeAnt.state.buys)).toEqual([]);

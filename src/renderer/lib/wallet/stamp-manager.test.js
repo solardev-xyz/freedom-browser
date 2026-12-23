@@ -2944,7 +2944,7 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     for (const registryMode of ['external', 'reused']) {
       const { visible, elements } = await load({ state: dry({ canBuy: false, node: { status: 'running', registryMode } }), stamps: [BATCH] });
       expect(visible('stamp-managed-outside')).toBe(true);
-      expect(elements['stamp-managed-outside'].textContent).toBe("Freedom doesn't run this Swarm node. Buy storage for it where it runs.");
+      expect(elements['stamp-managed-outside'].textContent).toBe("Freedom doesn't buy storage or top up a Swarm node it doesn't run.");
       expect(visible('stamp-deposit-topup')).toBe(false);
       expect(visible('stamp-buy-another-btn')).toBe(false);
     }

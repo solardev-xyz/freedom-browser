@@ -8,10 +8,18 @@ const {
   activityProgress,
   buildAgentOutcome,
   createToolReceipt,
+  errorExplanation,
   normalizeAttachmentReceipt,
   normalizePublicationReceipt,
   normalizeWorkspaceReceipt,
 } = require('./agent-progress');
+
+// Round 36: postage errors state what was found, about the selected batch,
+// never that no usable batch exists anywhere or that one should be bought.
+test('postage errors are about the selected batch and its room', () => {
+  expect(errorExplanation(ERROR_CODES.POSTAGE_UNAVAILABLE)).toBe('The selected postage batch is not usable now.');
+  expect(errorExplanation(ERROR_CODES.POSTAGE_CAPACITY_INSUFFICIENT)).toBe('The postage batch has less than 1.5× room for this upload.');
+});
 
 describe('Agent progress projection', () => {
   test('cancellation does not certify that a dispatched action had no effects', () => {

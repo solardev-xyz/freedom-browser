@@ -154,11 +154,11 @@ class SwarmPostageReadiness {
     const unconfirmed = ttl < 0 && local.usable === true;
     const indeterminate = ttl < 0 && local.usable !== true && local.expired === false;
     if (!Number.isFinite(ttl) || (ttl <= 0 && !unconfirmed && !indeterminate)) {
-      throw Object.assign(new Error('The postage batch has expired. Inspect postage before publishing.'), { code: 'POSTAGE_UNAVAILABLE', permanent: true });
+      throw Object.assign(new Error('The selected postage batch has expired.'), { code: 'POSTAGE_UNAVAILABLE', permanent: true });
     }
     const remaining = local.remainingBytes;
     if (!Number.isFinite(remaining) || remaining < bytes * 1.5) {
-      throw Object.assign(new Error('The selected postage batch lacks sufficient effective capacity. Inspect postage; do not repeat a purchase automatically.'), { code: 'POSTAGE_CAPACITY_INSUFFICIENT', permanent: true });
+      throw Object.assign(new Error(`The selected postage batch has less than 1.5× room for this upload: it needs about ${Math.ceil(bytes * 1.5)} bytes with that margin, and the batch has ${Number.isFinite(remaining) ? remaining : 'an unknown number of'} bytes.`), { code: 'POSTAGE_CAPACITY_INSUFFICIENT', permanent: true });
     }
     // Ant reports start=0. Count actual advancing blocks from our first
     // confirmed contract read rather than treating that placeholder as age.

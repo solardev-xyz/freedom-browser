@@ -445,14 +445,15 @@ describe("the batch choice over the core's list is the JS backend's", () => {
 
   // What the deleted JS backend's choice (swarm-service.js `selectBestBatch`)
   // answered for each list, with `requireCapacity` and without:
-  // a batch ID, null, or its error. The core's choice must answer the same.
+  // a batch ID, null, or its error. The core's choice must answer the same;
+  // its words state what was measured, never a purchase (round 36).
   const NONE = {
-    message: 'No usable postage batch is available. Check your stamps before publishing.',
+    message: 'No listed postage batch is usable now.',
     code: 'POSTAGE_UNAVAILABLE',
     capacity: { uploadBytes: 1000, requiredBytes: 1500, largestRemainingBytes: 0 },
   };
   const NO_ROOM = {
-    message: 'No postage batch has enough capacity for this upload. Select or purchase a suitable batch.',
+    message: 'No listed postage batch has 1.5× room for this upload: it needs about 6000000 bytes with that margin, and the most room a usable batch has is 40890 bytes.',
     code: 'POSTAGE_CAPACITY_INSUFFICIENT',
     capacity: { uploadBytes: 4_000_000, requiredBytes: 6_000_000, largestRemainingBytes: 40890 },
   };

@@ -388,6 +388,8 @@ describe('the pay step offers a payment only while the wallet is short now', () 
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-pay-status'].textContent).toBe('The figures changed — review again.');
     expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
+    // Its "Send to your Swarm node" label goes with the instructions (round 36).
+    expect(ctx.visible('publish-pay-amount-label')).toBe(false);
     expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
     expect(ctx.elements['publish-pay-fund-link'].disabled).toBe(true);
     expect(ctx.visible('publish-pay-instructions')).toBe(false);
@@ -397,6 +399,7 @@ describe('the pay step offers a payment only while the wallet is short now', () 
     const ctx = await load({ state: payState() });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI, rounded up to the cent');
+    expect(ctx.visible('publish-pay-amount-label')).toBe(true);
     expect(ctx.elements['publish-pay-wallet'].disabled).toBe(false);
   });
 });
@@ -1220,7 +1223,7 @@ test('on a Swarm node Freedom does not run, Setup says where to buy storage, and
     state.readiness = { ok: true, key: 'ready', reason: null, message: 'Ready to publish.' };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-setup-node-text'].textContent).toBe("Freedom doesn't run this Swarm node. Buy storage for it where it runs.");
+    expect(ctx.elements['publish-setup-node-text'].textContent).toBe("Freedom doesn't buy storage or top up a Swarm node it doesn't run.");
     expect(ctx.visible('publish-setup-node')).toBe(true);
     expect(ctx.visible('publish-setup-plans')).toBe(false);
     // Its storage, to look at only (round 12, finding 5).

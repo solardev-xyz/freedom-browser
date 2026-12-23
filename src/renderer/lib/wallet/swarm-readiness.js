@@ -139,8 +139,8 @@ export function describeExecuting(operation) {
   // (publish-setup-service.js): the decision is there, not here.
   if (operation?.phase === 'approving') {
     return {
-      title: 'Approve the Purchase',
-      text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it until you do; rejecting it there, or Cancel here, cancels it.',
+      title: 'Review the Purchase',
+      text: 'Review it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it unless you approve it there; rejecting it there, or Cancel here, cancels it.',
     };
   }
   if (operation?.phase === 'confirming') {
@@ -255,11 +255,11 @@ export function describePublishCta(state, credit = null) {
   // A node Freedom doesn't run (external, or found running on port 1633) is
   // someone else's to fund (#1571): its storage is there to look at only.
   if (mode === 'reused' || mode === 'external') {
-    return status === 'running' ? cta('View Storage', "Freedom doesn't run this node: buy storage where it runs", 'storage') : hidden;
+    return status === 'running' ? cta('View Storage', "Freedom doesn't buy storage for a node it doesn't run", 'storage') : hidden;
   }
   const op = state.operation;
   if (op?.phase === 'approving')
-    return cta('Approve the Purchase', 'Waiting for you in the approvals panel');
+    return cta('Review the Purchase', 'Waiting for you in the approvals panel');
   if (op?.phase === 'executing') {
     const doing = { deposit: 'Topping Up the Deposit…', extend: 'Extending Storage…' }[op.request?.kind] ?? 'Buying Storage…';
     return cta(doing, 'This takes about a minute');

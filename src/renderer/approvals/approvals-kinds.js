@@ -1556,7 +1556,7 @@
       if (view.noRoomListed === true) {
         body.append(ui.note(`When Freedom read your node's list${readAt}, none of the storage it listed had room for new uploads. ${SITE_STORAGE}`));
       } else if (view.roomUnconfirmed === true) {
-        body.append(ui.note(`Freedom couldn't read your node's list${readAt}, so it doesn't know whether the storage listed there has room. ${SITE_STORAGE}`));
+        body.append(ui.note(`Freedom couldn't confirm whether the listed storage had room. ${SITE_STORAGE}`));
       }
       if (view.action === 'extend') {
         if (view.batch !== null) body.append(ui.own('Storage batch', view.batch));

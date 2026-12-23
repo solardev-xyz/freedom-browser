@@ -126,8 +126,8 @@ describe('swarm-readiness view helpers', () => {
     // Whatever the kind, the approvals panel decides before anything is paid.
     for (const kind of ['buy', 'extend', 'deposit']) {
       expect(mod.describeExecuting({ phase: 'approving', request: { kind } })).toEqual({
-        title: 'Approve the Purchase',
-        text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it until you do; rejecting it there, or Cancel here, cancels it.',
+        title: 'Review the Purchase',
+        text: 'Review it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it unless you approve it there; rejecting it there, or Cancel here, cancels it.',
       });
     }
     expect(
@@ -292,7 +292,7 @@ describe('swarm-readiness view helpers', () => {
           stateWith({ operation: { phase: 'approving', quote: { send: { display: '0.46' } } } })
         )
       ).toMatchObject({
-        label: 'Approve the Purchase',
+        label: 'Review the Purchase',
         hint: 'Waiting for you in the approvals panel',
         target: 'setup',
       });
@@ -398,6 +398,8 @@ describe('swarm-readiness view helpers', () => {
           target: 'storage',
         });
       }
+      // Its hint a fact, never where else to buy (round 36).
+      expect(mod.describePublishCta(stateWith({ node: { status: 'running', registryMode } })).hint).toBe("Freedom doesn't buy storage for a node it doesn't run");
       // Not while it doesn't run.
       expect(mod.describePublishCta(stateWith({ node: { status: 'error', registryMode } })).visible).toBe(false);
     }

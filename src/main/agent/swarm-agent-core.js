@@ -166,9 +166,12 @@ function chooseBatch(batches, estimatedSizeBytes, { requireCapacity = false } = 
     }
   }
   if (!best && requireCapacity) {
+    // What was measured, never a purchase (Codex round 36): the upload's
+    // size with the margin the publisher needs, and the room observed on
+    // the listed batches.
     const message = usableCount
-      ? 'No postage batch has enough capacity for this upload. Select or purchase a suitable batch.'
-      : 'No usable postage batch is available. Check your stamps before publishing.';
+      ? `No listed postage batch has 1.5× room for this upload: it needs about ${Math.ceil(requiredBytes)} bytes with that margin, and the most room a usable batch has is ${largestRemaining} bytes.`
+      : 'No listed postage batch is usable now.';
     throw Object.assign(new Error(message), {
       code: usableCount ? 'POSTAGE_CAPACITY_INSUFFICIENT' : 'POSTAGE_UNAVAILABLE',
       capacity: {

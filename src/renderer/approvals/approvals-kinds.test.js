@@ -1139,7 +1139,8 @@ describe('the wallet\'s own kinds', () => {
     const unconfirmed = { ...WALLET['wallet.swarm_storage'], roomUnconfirmed: true, roomAt: readAt };
     expect(checkMessage(message('wallet.swarm_storage', unconfirmed)).valid).toBe(true);
     const unconfirmedText = render('wallet.swarm_storage', unconfirmed).body.textContent;
-    expect(unconfirmedText.startsWith("Freedom couldn't read your node's list at 09:41, so it doesn't know whether the storage listed there has room. Storage a site bought for this wallet can still appear after a restore")).toBe(true);
+    // Round 36: unconfirmed, as it is (a failed read, or two that disagree).
+    expect(unconfirmedText.startsWith("Freedom couldn't confirm whether the listed storage had room. Storage a site bought for this wallet can still appear after a restore")).toBe(true);
     expect(unconfirmedText).not.toContain('none of the storage it listed');
     expect(checkMessage(message('wallet.swarm_storage', { ...noRoom, roomAt: 'soon' })).valid).toBe(false);
     // A buy beside an open top-up (round 32): listed, with why.

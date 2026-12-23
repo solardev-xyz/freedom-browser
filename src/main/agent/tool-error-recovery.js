@@ -35,7 +35,7 @@ function recoveryForToolError(code, operation) {
   if (code === 'WORKSPACE_AUDIT_FINDINGS') return step('inspect_outcome',
     'Read the advisory report. This audit completed with findings; do not repeat it merely because the exit status is nonzero. Apply only task-authorized compatible fixes and verify afterwards.');
   if (['POSTAGE_CAPACITY_INSUFFICIENT', 'POSTAGE_UNAVAILABLE'].includes(code)) return step('inspect_outcome',
-    'Check existing stamps and pending purchases. Compare the reported upload requirement with effective capacity, not theoretical capacity or usable alone. Propose sufficient capacity and obtain approval before buying or changing a batch; never repeat a completed purchase.');
+    'Report what was measured: the upload requirement with its 1.5× margin, and the room the listed batches have (effective capacity, not theoretical capacity or usable alone). Check pending purchases. Do not recommend buying or changing a batch; if the user asks for one, they approve it in Freedom, and a completed purchase is never repeated.');
   if (/DECLINED|CANCELLED|ABORT_ERR/.test(code)) return step('stop',
     'Stop this action. Do not retry, request the same permission again, or use a workaround unless the user gives a new instruction. Earlier effects may remain.');
   if (code === 'PROJECT_READ_ONLY') return step('request_permission',

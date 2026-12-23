@@ -752,7 +752,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     await expect(panel.locator('#body')).toContainText('Set aside for network fees');
     await expect(panel.locator('#body')).toContainText('0.005 xDAI');
     await expect(panel.locator('#body')).toContainText("Your node's wallet needs 0.06 xDAI more.");
-    await expect(window.locator('#publish-executing-title')).toHaveText('Approve the Purchase');
+    await expect(window.locator('#publish-executing-title')).toHaveText('Review the Purchase');
     expect((await fakeAnt(electronApp)).deposits).toEqual([]);
     await shoot(window, 'deposit-amount-approving');
     await decideInPanel(electronApp, { heading: 'Top Up Deposit', panel });
