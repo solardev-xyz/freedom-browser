@@ -158,12 +158,19 @@ export function describeDone(operation) {
   if (operation?.result?.supersededBy != null) {
     // Which attempt verified, and that this retry stopped: never that no
     // other payment went out (another attempt may still have paid).
-    const which = operation.result.first === true ? 'The first attempt' : 'An earlier attempt';
+    // All composed by main from the facts as read: which attempt, how many
+    // payments are verified, any other that may still land, and what this
+    // retry itself spent (its own verified swap, say).
+    const result = operation.result;
     const what = kind === 'deposit' ? 'top-up' : 'purchase';
-    const others = operation.result.othersMayHavePaid === true
+    const which = result.verifiedPayments >= 2
+      ? `${result.verifiedPayments} payments of this ${what} are verified on Gnosis Chain`
+      : `${result.first === true ? 'The first attempt' : 'An earlier attempt'} of this ${what} is verified on Gnosis Chain`;
+    const others = result.othersMayHavePaid === true
       ? ' Another attempt of it may still have paid: Check Deposit lists any payments that may still land.'
       : '';
-    return `${which} of this ${what} is verified on Gnosis Chain, so Freedom stopped this retry.${others}`;
+    const own = typeof operation.spendNote === 'string' && operation.spendNote ? ` ${operation.spendNote}` : '';
+    return `${which}, so Freedom stopped this retry.${others}${own}`;
   }
   if (kind === 'deposit') {
     if (operation?.result?.alreadyFull) return 'The chequebook deposit is already full.';
@@ -174,14 +181,19 @@ export function describeDone(operation) {
       return 'The node sent no transfer for this top-up, so it added nothing to the chequebook deposit. Any swap it made first is listed on Check Deposit until Freedom confirms it.';
     }
     const amount = operation?.request?.amountPlur ? formatXbzz(operation.request.amountPlur) : null;
+    // A Try Again whose own payment landed beside an earlier verified one:
+    // both are said (main counts distinct verified transfers).
+    const twice = operation?.result?.verifiedPayments >= 2
+      ? ` ${operation.result.verifiedPayments} payments of this top-up are verified on Gnosis Chain, so the deposit got more than one: check it.`
+      : '';
     // The node says it sent it, but no verified receipt says so yet (#1571):
     // never "added" before that proof.
     if (operation?.result?.pending) {
       return `Your node started the top-up${amount ? ` of ${amount} xBZZ` : ''}, and it may have been sent, but Freedom hasn't confirmed it on Gnosis Chain yet. Check Deposit lists it while it waits for confirmation.`;
     }
-    return amount
+    return (amount
       ? `Added ${amount} xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.`
-      : 'The chequebook deposit is topped up. Uploads and faster downloads can pay for bandwidth again.';
+      : 'The chequebook deposit is topped up. Uploads and faster downloads can pay for bandwidth again.') + twice;
   }
   if (kind === 'extend') return 'Your storage is extended.';
   if (operation?.result?.slow) {

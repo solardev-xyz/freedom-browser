@@ -272,16 +272,12 @@ const OWNER_GONE_MESSAGE =
 const OWNER_GONE_AFTER_WRITE_MESSAGE =
   'The window where you chose this purchase closed while Freedom was trying it again, so it stopped.';
 /** Why a purchase stopped when its window closed: nothing sent, or a retry stopped after a write. */
-// What `op` is known to have spent (publish-setup's spendEvidence), for the
-// messages built outside the service's closure.
-function spendOfOp(op) {
-  if (op?.verifiedSwap === true) return 'swapped';
-  return op?.dispatched === true || op?.writing === true ? 'maybe' : 'none';
-}
-
-function ownerGoneMessage(op) {
-  const spend = spendOfOp(op);
-  return spend === 'none' ? OWNER_GONE_MESSAGE : `${OWNER_GONE_AFTER_WRITE_MESSAGE} ${describeSpend(spend)}`;
+// A failure is kept as facts (its reason, and the operation's evidence
+// beside it), and its words are composed from them each time they're read
+// (composeFailure), so no saved sentence outlives a change of evidence.
+// These name the facts of the stops whose words depend on that evidence.
+function ownerGoneMessage() {
+  return { fact: 'owner-gone' };
 }
 const BRIDGE_UNCERTAIN = /Broadcast outcome uncertain; reconcile the signed transaction/;
 const BRIDGE_UNCERTAIN_STORAGE_MESSAGE =
@@ -294,9 +290,9 @@ const LIST_UNREADABLE_MESSAGE =
   "Freedom couldn't read your Swarm node's storage right before paying, so it didn't pay.";
 /** `message`, and what an earlier attempt of the same purchase may have spent, or that nothing was. */
 // A stop before this attempt's write, with what the purchase is known to
-// have spent before it (spend-wording.js).
-function withEarlierAttempt(op, message) {
-  return `${message} ${describeSpend(spendOfOp(op))}`;
+// have spent before it (spend-wording.js, composed on read).
+function withEarlierAttempt(_op, message) {
+  return { fact: 'earlier', text: message };
 }
 const LEGACY_NODE_MESSAGE =
   "This Swarm node can't hold a purchase to the price you approve. Freedom buys storage and tops up the deposit only on Ant 0.5.80 or newer.";
@@ -473,6 +469,7 @@ const BRIDGE_REFUSAL_REASONS = new Set([
   'The network fee is too high',
   'The refill goes somewhere else',
   "Freedom couldn't record the refill",
+  'An earlier attempt of this purchase is verified, so Freedom stopped this one',
   'No refill was approved for the chequebook',
   "Freedom can't read this week's refills",
   "The refill is above the chequebook's refill cap",
@@ -575,8 +572,6 @@ function classifyChainFailure(res, kind) {
   return dropped ? 'uncertain' : 'unmined';
 }
 
-// After its retries: what may have been paid by then is said from the
-// operation's evidence (spend-wording.js), never assumed.
 /** A decimal xDAI figure as wei, or null. */
 function decimalToWei(text) {
   const match = /^(\d{1,30})(?:\.(\d{1,18}))?$/.exec(String(text ?? ''));
@@ -584,20 +579,36 @@ function decimalToWei(text) {
   return BigInt(match[1]) * 10n ** 18n + BigInt((match[2] ?? '').padEnd(18, '0'));
 }
 
-function droppedBeforePaymentMessage(label, spend) {
-  return `${label} failed: the connection to Gnosis Chain dropped, and Freedom stopped trying again. ${describeSpend(spend)}`;
+// After its retries: what may have been paid by then is said from the
+// operation's evidence (spend-wording.js, composed on read), never assumed.
+function droppedBeforePaymentMessage(label) {
+  return { fact: 'dropped-before', label };
 }
 
-// The swap helper's one-time setup failed ("prepare swap"): no swap was made.
-function helperSetupMessage(label, spend) {
-  const earlier = spend === 'swapped' ? ` ${describeSpend(spend)}` : '';
-  return `${label} failed while your Swarm node was setting up its one-time swap helper, before this attempt swapped anything; that setup's network fee may have gone out.${earlier} Try again in a few minutes.`;
+// The swap helper's one-time setup failed ("prepare swap"): as the node
+// reports it, with what is known of the purchase's swaps (composed on read).
+function helperSetupMessage(label) {
+  return { fact: 'helper', label };
 }
 
 // The swap may have gone out, and nothing says whether it landed: it may
 // still. Waiting is no proof, so the user checks.
 function swapUnclearMessage(label) {
-  return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Unchanged balances can still mean it is pending, and a change alone may be unrelated. A purchase or top-up that needs another swap waits until Freedom confirms this one, or until you say you checked; any xBZZ it got stays in the node wallet.`;
+  return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Unchanged balances can still mean it is pending, and a change alone may be unrelated. A purchase or top-up that needs another swap waits until Freedom confirms this one, or until you say you checked; any xBZZ it got goes to the node wallet.`;
+}
+
+// A swap step's failure with no swap of it on record to hold anything on:
+// unknown, said without a hold.
+function swapUnrecordedMessage(label) {
+  return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Check the node wallet before buying again.`;
+}
+
+function swapRevertedMessage(label) {
+  return `${label} failed while your Swarm node was swapping xDAI for xBZZ: the swap reverted on Gnosis Chain, as Freedom verified, so it got no xBZZ; its network fee may have gone out.`;
+}
+
+function swapReleasedMessage(label) {
+  return `${label} failed while your Swarm node was swapping xDAI for xBZZ: the swap was never sent.`;
 }
 
 // A failure whose swap was verified after it ended.
@@ -1146,11 +1157,11 @@ function createPublishSetupService({
   // those that may have (sent, unknown): kept apart from the recent
   // outcomes, which keep only 16, for as long as any chain can be retried.
   const attemptsPaid = new Set();
-  const attemptsMaybe = new Set();
+  const attemptsUnknown = new Set();
   function pruneAttempts() {
-    if (attemptsPaid.size + attemptsMaybe.size <= 4096) return;
+    if (attemptsPaid.size + attemptsUnknown.size <= 4096) return;
     const live = new Set([...(operation?.retryChain ?? []), ...[...retryChains.values()].flat()]);
-    for (const set of [attemptsPaid, attemptsMaybe]) for (const id of set) if (!live.has(id)) set.delete(id);
+    for (const set of [attemptsPaid, attemptsUnknown]) for (const id of set) if (!live.has(id)) set.delete(id);
   }
   let walletReadSeq = 0;
   let walletAppliedSeq = 0;
@@ -1208,7 +1219,9 @@ function createPublishSetupService({
       case 503:
         return 'The Swarm node is still connecting to Gnosis Chain. This can take a few minutes after it starts.';
       case 504:
-        return 'Gnosis Chain did not confirm the transaction in time. It may still go through.';
+        // Only a write has a transaction to speak of; a price read's 504 is
+        // a node that didn't answer.
+        return op ? 'Gnosis Chain did not confirm the transaction in time. It may still go through.' : 'The Swarm node did not answer in time.';
       case 502:
         return chainFailureText(said, label);
       default:
@@ -1228,19 +1241,24 @@ function createPublishSetupService({
     const parts = said.split(': ');
     const steps = parts.filter((part) => KNOWN_STEPS.has(part));
     if (steps.length === 0) return `${label} failed on Gnosis Chain.`;
-    const cause = /ran out of gas/i.test(said) && MINED_FAILED.test(said)
-      ? 'the transaction ran out of gas'
-      : MINED_FAILED.test(said)
-        ? 'the transaction reverted'
-      : /insufficient funds for gas/i.test(said)
-        ? 'the RPC refused it: insufficient funds for gas'
-        : SEND_REFUSED.test(said)
-          ? 'the RPC refused the transaction'
-          : SENT_NOT_CONFIRMED.some((re) => re.test(said))
-            ? 'the transaction was sent, but not confirmed'
-            : /(?:^|: )(?:rpc: )?http: /.test(said)
-              ? 'the connection to Gnosis Chain dropped'
-              : 'the node reported an error';
+    // Said as the node reports it: Freedom verified none of it. Its own
+    // bridge's uncertain broadcast is a send that may have happened, never
+    // a known one.
+    const cause = BRIDGE_UNCERTAIN.test(said)
+      ? "your node couldn't confirm whether it sent the transaction, so it may have gone out"
+      : /ran out of gas/i.test(said) && MINED_FAILED.test(said)
+        ? 'your node reports the transaction ran out of gas'
+        : MINED_FAILED.test(said)
+          ? 'your node reports the transaction reverted'
+          : /insufficient funds for gas/i.test(said)
+            ? 'the RPC refused it: insufficient funds for gas'
+            : SEND_REFUSED.test(said)
+              ? 'the RPC refused the transaction'
+              : SENT_NOT_CONFIRMED.some((re) => re.test(said))
+                ? "your node reports it sent the transaction, but it wasn't confirmed"
+                : /(?:^|: )(?:rpc: )?http: /.test(said)
+                  ? 'the connection to Gnosis Chain dropped'
+                  : 'the node reported an error';
     return `${label} failed on Gnosis Chain at "${steps.at(-1)}": ${cause}.`;
   }
 
@@ -1336,7 +1354,26 @@ function createPublishSetupService({
     if (!opTransfers.has(opId)) opTransfers.set(opId, new Map());
     opTransfers.get(opId).set(key, state);
   };
-  const dropTransfer = (opId, key) => opTransfers.get(opId)?.delete(key);
+  // Handed back (never sent): kept as that, so the operation still knows it
+  // when its answer comes later (compose: a release before, during or after
+  // a lost answer says the same).
+  const dropTransfer = (opId, key) => {
+    if (opTransfers.get(opId)?.has(key)) opTransfers.get(opId).set(key, 'released');
+  };
+  // Each operation's swaps of this run and what is known of each ('out',
+  // 'landed', 'reverted' or 'released'), by admission: facts the words
+  // about it are composed from each time they're read.
+  const opSwaps = new Map();
+  const noteSwap = (opId, key, state) => {
+    if (opId === null || opId === undefined || key === null || key === undefined) return;
+    if (!opSwaps.has(opId)) opSwaps.set(opId, new Map());
+    // A settled swap stays settled: a late admission or give-back of the
+    // same key doesn't undo its receipt.
+    const was = opSwaps.get(opId).get(key);
+    if (was === 'landed' || was === 'reverted') return;
+    opSwaps.get(opId).set(key, state);
+  };
+  const swapsOf = (op) => [...(opSwaps.get(op?.id)?.values() ?? [])];
   for (const record of deposits.landed()) {
     landings.set(landingKey(record.wallet, record.chequebook), { amountPlur: record.amountPlur, at: record.settledAt, seq: 0 });
   }
@@ -1385,6 +1422,11 @@ function createPublishSetupService({
     // (each settled, or past its day), it is no longer blocked, and says so.
     const stopping = op.blockedBy ? blockedList(op) : null;
     const cleared = stopping !== null && stopping.length === 0;
+    // Its failure's words, composed from its facts now.
+    const failed = composeFailure(op);
+    const spend = spendEvidence(op);
+    // A failed Try Again main would refuse: an attempt of its chain verified.
+    const retryLanded = op.phase === 'failed' ? landedAttemptOf(op.retryChain) : null;
     return {
       id: op.id,
       kind: op.kind,
@@ -1392,24 +1434,31 @@ function createPublishSetupService({
       phase: op.phase,
       // What an uncertain failure asks the user to check: 'wallet' (the node
       // wallet's balances, for a swap that may be pending), else null.
-      check: op.check ?? null,
+      check: failed.check,
       // Where and how much to send only while main asks for it; a price
       // otherwise (pricingOnly).
       quote: payable ? op.quote : pricingOnly(op.quote),
-      // A hold's own notice ends with the hold (a cancel, a stop).
-      notice: withheld && !op.notice ? WITHHELD_NOTICES[withheld] : !withheld && op.withheld && op.notice === WITHHELD_NOTICES[op.withheld] ? null : op.notice,
+      // A hold's own notice ends with the hold (a cancel, a stop); a node's
+      // answer is composed again with the evidence now.
+      notice: withheld && !op.notice ? WITHHELD_NOTICES[withheld] : !withheld && op.withheld && op.notice === WITHHELD_NOTICES[op.withheld] ? null : op.noticeFact && op.notice === op.noticeFact.text ? nodeErrorText(op.noticeFact.res, op.noticeFact.label, { notice: true, op }) : op.notice,
       // What is known of what it paid (spendEvidence): 'none' (never sent
       // to the node), 'swapped' (a swap of it verified on chain) or 'maybe'
       // (sent, with nothing verified: it may have paid fees or swapped).
       spend: spendEvidence(op),
       // A failed Try Again main would refuse (an earlier attempt of it
       // verified): no Try Again is offered on it.
-      retryRefused: op.phase === 'failed' && landedAttemptOf(op.retryChain) !== null,
+      retryRefused: retryLanded !== null,
+      // Why, from the facts now: which attempt verified (or how many
+      // payments are), and any other that may still have paid.
+      retryNote: retryLanded !== null ? retryLandedWords(op.retryChain, retryLanded, op.id) : null,
+      // What it is known to have spent, in words, where the result itself
+      // doesn't say it (a failure, a retry that stopped).
+      spendNote: (op.phase === 'failed' || op.result?.supersededBy != null) && spend !== 'none' ? describeSpend(spend) : null,
       // Why a short figure is not asked for: a key in WITHHELD_NOTICES.
       withheld,
-      error: cleared ? BLOCK_CLEARED_MESSAGE : op.error,
-      uncertain: op.uncertain,
-      result: op.result,
+      error: cleared ? BLOCK_CLEARED_MESSAGE : failed.error,
+      uncertain: failed.uncertain,
+      result: composeResult(op),
       // Whether this is a figure to pay now (payableNow): every screen and
       // the Agent offer a payment only on it.
       payable,
@@ -1458,6 +1507,10 @@ function createPublishSetupService({
     if (event.type === 'admitted') {
       // A transfer counts only for the top-up whose budget let it out.
       if (transfer && current?.kind !== 'deposit') return undefined;
+      // A Try Again whose earlier attempt has since been verified: its
+      // transfer is refused before it leaves (a write already sent to the
+      // node, approved before that receipt). A swap it made stays its own.
+      if (transfer && current && landedAttemptOf(current.retryChain) !== null) return 'stopped';
       const { kept } = book.admit({
         opId: event.opId,
         admission: event.admission ?? null,
@@ -1477,6 +1530,7 @@ function createPublishSetupService({
         return false;
       }
       if (transfer) noteTransfer(event.opId, event.admission ?? event.hash, 'out');
+      else noteSwap(event.opId, event.admission ?? event.hash, 'out');
     } else if (event.type === 'sent' || event.type === 'uncertain') {
       book.markSent(event.opId, event.admission ?? null, event.hash, { uncertain: event.type === 'uncertain' });
     } else if (event.type === 'released') {
@@ -1484,6 +1538,7 @@ function createPublishSetupService({
       // budget's room, so the definite release is kept on the operation's
       // counters (spentOf) instead, by its own amount.
       keepReleaseAfterRetirement(book, event, transfer);
+      if (!transfer) noteSwap(event.opId, event.admission ?? event.hash, 'released');
       if (book.giveBack(event.opId, event.admission ?? null, event.hash) && transfer) {
         dropTransfer(event.opId, event.admission ?? event.hash);
         // The last of its transfers may decide its result now.
@@ -1618,7 +1673,7 @@ function createPublishSetupService({
         void refresh({ withAccount: true, freshAccount: true });
       }
     }
-    if (book === swaps && landed) for (const record of settledNow) noteVerifiedSwap(record.opId);
+    if (book === swaps) for (const record of settledNow) noteSwap(record.opId, record.admission ?? record.hash, landed ? 'landed' : 'reverted');
     // A price read before this landing may count what it paid as missing:
     // never shown or asked about; the next read prices afresh.
     if (landed) quoteOvertaken();
@@ -1830,12 +1885,12 @@ function createPublishSetupService({
       op.landed = true;
       const changes = landedNow(op);
       if (changes) {
-        Object.assign(op, changes);
+        applyChanges(op, changes);
         recordOutcome(op);
       }
       return;
     }
-    const ended = outcomes.get(opId);
+    const ended = endedView(opId);
     const changes = ended?.kind === 'deposit' ? landedNow(ended) : null;
     if (changes) correctOutcome(opId, changes);
     supersedeRetriesOf(opId);
@@ -1851,13 +1906,13 @@ function createPublishSetupService({
     const waiting = (ended) => (ended.phase === 'failed' && ended.uncertain) || (ended.phase === 'done' && ended.result?.pending === true);
     const op = operation && operation.id === opId && operation.kind === 'deposit' ? operation : null;
     if (op) {
-      if (waiting(op)) {
-        Object.assign(op, changes);
+      if (waiting(publicOperation(op))) {
+        applyChanges(op, changes);
         recordOutcome(op);
       }
       return;
     }
-    const ended = outcomes.get(opId);
+    const ended = endedView(opId);
     if (ended?.kind === 'deposit' && waiting(ended)) correctOutcome(opId, changes);
   }
 
@@ -1871,46 +1926,41 @@ function createPublishSetupService({
       operationReverted(opId);
       return;
     }
-    if (transfersOf({ id: opId }).length > 0) return;
+    if (transfersOf({ id: opId }).some((state) => state !== 'released')) return;
     // None of its transfers went out. A result waiting for one had nothing
     // to wait for; a failure unsure of one is sure of it now, and unsure
     // only of a swap of it still open, if any. That proves no target was
     // met, so the failure stays one.
     const swapOpen = swaps.ofOperation(opId).some((record) => swaps.isOpen(record));
-    const changesFor = (ended) => {
-      if (ended.phase === 'done' && ended.result?.pending === true) return { result: { deposit: true, nothingSent: true } };
-      if (ended.phase !== 'failed' || ended.uncertain !== true || ended.blocked === true) return null;
+    const changesFor = (view, raw) => {
+      if (view.phase === 'done' && view.result?.pending === true) return { result: { deposit: true, nothingSent: true } };
+      // Its words are composed from these very facts: told again, as they are.
+      if (raw.failure?.fact === 'deposit') return view.phase === 'failed' ? {} : null;
+      if (view.phase !== 'failed' || view.uncertain !== true || view.blocked === true) return null;
       return swapOpen
         ? { error: swapUnclearMessage(actionLabel('deposit')), check: 'wallet', uncertain: true }
         : { error: TRANSFER_UNSENT_MESSAGE, check: null, uncertain: false };
     };
     const op = operation && operation.id === opId && operation.kind === 'deposit' ? operation : null;
     if (op) {
-      const changes = changesFor(op);
+      const changes = changesFor(publicOperation(op), op);
       if (changes) {
-        Object.assign(op, changes);
+        applyChanges(op, changes);
         recordOutcome(op);
       }
       return;
     }
-    const ended = outcomes.get(opId);
-    const changes = ended?.kind === 'deposit' ? changesFor(ended) : null;
+    const raw = outcomes.get(opId);
+    const changes = raw?.kind === 'deposit' ? changesFor(endedView(opId), raw) : null;
     if (changes) correctOutcome(opId, changes);
   }
 
-  // A recorded outcome corrected, and every end listener told.
+  // A recorded outcome corrected (its facts), and every end listener told.
   function correctOutcome(opId, changes) {
-    const ended = outcomes.get(opId);
-    if (!ended) return;
-    const next = { ...ended, ...changes };
-    outcomes.set(opId, next);
-    for (const listener of endListeners) {
-      try {
-        listener({ ...next });
-      } catch (err) {
-        log.warn(`[PublishSetup] an operation's end listener failed: ${err?.message || err}`);
-      }
-    }
+    const raw = outcomes.get(opId);
+    if (!raw) return;
+    applyChanges(raw, changes);
+    tellEnded(endedView(opId));
   }
 
   // What top-up `current`'s transfers came to (opTransfers): its own
@@ -1925,8 +1975,15 @@ function createPublishSetupService({
   // Whether every transfer of top-up `current` the bridge let out (at least
   // one) was verified reverted.
   function attemptReverted(current) {
-    const states = transfersOf(current);
+    const states = transfersOf(current).filter((state) => state !== 'released');
     return states.length > 0 && states.every((state) => state === 'reverted');
+  }
+
+  // Whether every transfer of top-up `current` the bridge admitted (at
+  // least one) was handed back unsent.
+  function attemptReleased(current) {
+    const states = transfersOf(current);
+    return states.length > 0 && states.every((state) => state === 'released');
   }
 
   // Whether a transfer of top-up `current` may have gone out: the bridge let
@@ -1934,7 +1991,7 @@ function createPublishSetupService({
   // the budget, which a node stop closes (and its counters with it) before
   // Ant's answer is handled.
   function transferLetOut(current) {
-    return transfersOf(current).some((state) => state !== 'reverted');
+    return transfersOf(current).some((state) => state === 'out' || state === 'landed');
   }
 
   // The open payments of `wallet` (by default the node wallet last read;
@@ -2684,24 +2741,44 @@ function createPublishSetupService({
   // or replaced by another purchase, is not mistaken for a rejection.
   const outcomes = new Map();
   const endListeners = new Set();
+  // An ended operation is kept as its facts (the operation as it ended),
+  // and what it says is composed from them, with the evidence of now, each
+  // time it is read (endedView).
   function recordOutcome(op, phase = op.phase) {
-    // The ended phase decides what it says: a cancelled or replaced figure
-    // is no payment, and a hold ends with it.
-    const ended = { ...publicOperation({ ...op, phase }), phase };
-    if (ended.spend !== 'none' || ended.uncertain === true) attemptsMaybe.add(op.id);
-    outcomes.set(op.id, ended);
+    const raw = { ...op, phase };
+    outcomes.set(op.id, raw);
     while (outcomes.size > 16) outcomes.delete(outcomes.keys().next().value);
-    // A top-up's transfer evidence lives as long as something can still be
-    // corrected by it: the operation on screen, or a kept outcome.
-    for (const opId of opTransfers.keys()) {
-      if (opId !== operation?.id && !outcomes.has(opId)) opTransfers.delete(opId);
-    }
+    const ended = endedView(op.id);
+    if (ended.uncertain === true) attemptsUnknown.add(op.id);
+    pruneEvidence();
+    pruneAttempts();
+    tellEnded(ended);
+  }
+
+  // A recorded outcome as every reader gets it: composed now. The ended
+  // phase decides what it says: a cancelled or replaced figure is no
+  // payment, and a hold ends with it.
+  function endedView(opId) {
+    const raw = outcomes.get(opId);
+    return raw ? { ...publicOperation(raw), phase: raw.phase } : null;
+  }
+
+  function tellEnded(ended) {
     for (const listener of endListeners) {
       try {
         listener({ ...ended });
       } catch (err) {
         log.warn(`[PublishSetup] an operation's end listener failed: ${err?.message || err}`);
       }
+    }
+  }
+
+  // An operation's evidence lives as long as something can still read it:
+  // the operation on screen, a kept outcome, or a Try Again chain.
+  function pruneEvidence() {
+    const live = new Set([operation?.id, ...outcomes.keys(), ...(operation?.retryChain ?? []), ...[...retryChains.values()].flat()]);
+    for (const map of [opTransfers, opSwaps]) {
+      for (const opId of map.keys()) if (!live.has(opId)) map.delete(opId);
     }
   }
 
@@ -2713,8 +2790,7 @@ function createPublishSetupService({
 
   /** How operation `opId` ended (done, failed or cancelled), or null. */
   function outcomeOf(opId) {
-    const ended = outcomes.get(opId);
-    return ended ? { ...ended } : null;
+    return endedView(opId);
   }
 
   function finishOperation(current, result) {
@@ -2838,9 +2914,15 @@ function createPublishSetupService({
     stopConfirmPoll();
     current.phase = 'failed';
     current.withheld = null;
-    current.error = message;
+    // Facts, not a sentence: the reason it stopped, and whether that
+    // reason leaves the outcome unknown; the words are composed on read.
+    current.failure = typeof message === 'string' ? { fact: 'text', text: message, uncertain } : { ...message, uncertain: message.uncertain ?? uncertain };
+    const composed = composeFailure(current);
+    current.error = composed.error;
     current.notice = null;
-    current.uncertain = uncertain;
+    current.noticeFact = null;
+    current.uncertain = composed.uncertain;
+    current.check = composed.check;
     current.blocked = Boolean(blocked);
     // What it pays, for the list of what stops it: computed live, so a
     // payment that settles or turns into a note leaves it.
@@ -3019,9 +3101,89 @@ function createPublishSetupService({
   // it verified on chain, or a write of it sent to the node. The bridge's
   // budget counters (reservations, gas) prove nothing either way, and go
   // with its budget.
-  // (A write on its way counts as reached: its payments can be out already.)
+  // From the operation's facts: a swap of it verified on chain; a write of
+  // it that reached the node (or is on its way: its payments can be out
+  // already); or none.
   function spendEvidence(op) {
-    return spendOfOp(op);
+    if (op?.verifiedSwap === true || swapsOf(op).includes('landed')) return 'swapped';
+    return op?.dispatched === true || op?.writing === true ? 'maybe' : 'none';
+  }
+
+  // The parts of a node's answer its words are composed from.
+  function answerFacts(res) {
+    if (!res || typeof res !== 'object') return res ?? null;
+    return {
+      ok: res.ok === true,
+      status: res.status,
+      message: typeof res.message === 'string' ? res.message : null,
+      data: res.data && typeof res.data === 'object' ? { message: typeof res.data.message === 'string' ? res.data.message : undefined, code: res.data.code } : null,
+      notSent: res.notSent === true,
+      timedOut: res.timedOut === true,
+      unreachable: res.unreachable === true,
+    };
+  }
+
+  // A failure's words, whether it leaves the outcome unknown, and what to
+  // check, composed from its facts and the operation's evidence now.
+  function composeFailure(op) {
+    const f = op?.failure;
+    if (!f) return { error: op?.error ?? null, uncertain: op?.uncertain === true, check: op?.check ?? null };
+    const spend = spendEvidence(op);
+    const plain = (error, uncertain = f.uncertain === true, check = op.check ?? null) => ({ error, uncertain, check });
+    switch (f.fact) {
+      case 'earlier':
+        return plain(`${f.text} ${describeSpend(spend)}`);
+      case 'owner-gone':
+        return plain(spend === 'none' ? OWNER_GONE_MESSAGE : `${OWNER_GONE_AFTER_WRITE_MESSAGE} ${describeSpend(spend)}`, false);
+      case 'dropped-before':
+        return plain(`${f.label} failed: the connection to Gnosis Chain dropped, and Freedom stopped trying again. ${describeSpend(spend)}`, false);
+      case 'helper': {
+        const verified = spend === 'swapped' ? ` ${describeSpend('swapped')}` : '';
+        return plain(`${f.label} failed while your Swarm node was setting up its one-time swap helper, before this attempt's swap, as it reports; that setup's network fee may have gone out.${verified} Try again in a few minutes.`, false);
+      }
+      case 'node':
+        return plain(nodeErrorText(f.res, f.label, { op }));
+      case 'swap':
+        return composeSwapFailure(op, f.label);
+      case 'deposit':
+        return composeDepositFailure(op, f.text);
+      default:
+        return plain(f.text ?? op.error ?? null);
+    }
+  }
+
+  // A swap step's failure, by what is known of the operation's swaps now: a
+  // hold only while one of them is still open.
+  function composeSwapFailure(op, label) {
+    const states = swapsOf(op);
+    if (states.includes('out')) return { error: swapUnclearMessage(label), uncertain: true, check: 'wallet' };
+    if (states.includes('landed')) return { error: swapLandedAfterFailureMessage(label), uncertain: false, check: 'wallet' };
+    if (states.includes('reverted')) return { error: swapRevertedMessage(label), uncertain: false, check: null };
+    if (states.includes('released')) return { error: swapReleasedMessage(label), uncertain: false, check: null };
+    return { error: swapUnrecordedMessage(label), uncertain: true, check: 'wallet' };
+  }
+
+  // A top-up's unknown answer, by what is known of its transfers now: every
+  // one handed back is a top-up never sent, every one let out verified
+  // reverted added nothing, and a swap still open is what to check.
+  function composeDepositFailure(op, text) {
+    const swapOut = swapsOf(op).includes('out');
+    if (attemptReleased(op)) {
+      return swapOut
+        ? { error: swapUnclearMessage(actionLabel('deposit')), uncertain: true, check: 'wallet' }
+        : { error: TRANSFER_UNSENT_MESSAGE, uncertain: false, check: null };
+    }
+    if (attemptReverted(op) && !transferLetOut(op)) return { error: TRANSFER_REVERTED_PLAIN_MESSAGE, uncertain: false, check: null };
+    return { error: text, uncertain: true, check: op.check ?? (swapOut && !transferLetOut(op) ? 'wallet' : null) };
+  }
+
+  // Changes to an operation or its recorded outcome, a sentence turned into
+  // a fact (composeFailure).
+  function applyChanges(target, changes) {
+    Object.assign(target, changes);
+    if (Object.hasOwn(changes, 'error')) {
+      target.failure = changes.error == null ? null : { fact: 'text', text: changes.error, uncertain: changes.uncertain === true };
+    }
   }
 
   // What the bridge counted for `op`: its live budget, or what was kept of
@@ -3045,19 +3207,57 @@ function createPublishSetupService({
     return (chain ?? []).find((id) => attemptsPaid.has(id)) ?? null;
   }
 
-  // Another attempt of the chain than `landed` that may have paid: its own
-  // payment still open, or sent with an unknown outcome.
-  function othersMayHavePaid(chain, landed) {
-    return (chain ?? []).some(
-      (id) => id !== landed && (attemptsMaybe.has(id) || deposits.ofOperation(id).some((record) => deposits.isOpen(record)) || swaps.ofOperation(id).some((record) => swaps.isOpen(record)))
-    );
+  // Another attempt than those verified that may still have paid, from
+  // the facts now: a transfer or swap of it still out (or its record open),
+  // or an outcome of it still unknown. Possible fees alone are not this.
+  function othersMayHavePaid(ids) {
+    return (ids ?? []).some((id) => {
+      if (transfersOf({ id }).includes('landed')) return false;
+      if (transfersOf({ id }).includes('out') || swapsOf({ id }).includes('out')) return true;
+      if (deposits.ofOperation(id).some((record) => deposits.isOpen(record)) || swaps.ofOperation(id).some((record) => swaps.isOpen(record))) return true;
+      // A recorded failure still unknown, its words composed from its facts
+      // now (composeFailure alone: no result composition, so no loop).
+      const raw = outcomes.get(id);
+      return raw ? raw.phase === 'failed' && composeFailure(raw).uncertain === true : attemptsUnknown.has(id);
+    });
   }
 
-  // Which attempt verified, and any other that may still have paid, in words.
-  function retryLandedWords(chain, landed) {
-    const which = landed === chain?.[0] ? 'The first attempt' : 'An earlier attempt';
-    const others = othersMayHavePaid(chain, landed) ? ' Another attempt of it may still have paid: Check Deposit lists any payments that may still land.' : '';
-    return `${which} of this purchase is verified on Gnosis Chain, so Freedom stopped this retry.${others}`;
+  // How many distinct transfers of these attempts are verified landed.
+  function verifiedPaymentsOf(ids) {
+    return (ids ?? []).reduce((count, id) => count + transfersOf({ id }).filter((state) => state === 'landed').length, 0);
+  }
+
+  // A result with what is composed of its facts now: a stopped retry's
+  // which attempt, whether another may still have paid, and the count of
+  // verified payments of its chain; a retry's own payment, that count too.
+  function composeResult(op) {
+    const result = op.result;
+    if (!result || typeof result !== 'object') return result ?? null;
+    const chain = op.retryChain ?? [];
+    if (result.supersededBy != null) {
+      const ids = [...chain, op.id];
+      return {
+        ...result,
+        first: result.supersededBy === chain[0],
+        othersMayHavePaid: othersMayHavePaid(ids.filter((id) => id !== result.supersededBy)),
+        verifiedPayments: verifiedPaymentsOf(ids),
+      };
+    }
+    if (op.kind === 'deposit' && chain.length > 0) return { ...result, verifiedPayments: verifiedPaymentsOf([...chain, op.id]) };
+    return result;
+  }
+
+  // What is known of a Try Again's chain, in words: which attempt verified
+  // (or how many payments are), that Freedom stopped this retry, and any
+  // other attempt that may still have paid.
+  function retryLandedWords(chain, landed, self = null) {
+    const ids = [...(chain ?? []), ...(self !== null ? [self] : [])];
+    const verified = verifiedPaymentsOf(ids);
+    const which = verified >= 2
+      ? `${verified} payments of this purchase are verified on Gnosis Chain`
+      : `${landed === chain?.[0] ? 'The first attempt' : 'An earlier attempt'} of this purchase is verified on Gnosis Chain`;
+    const others = othersMayHavePaid(ids.filter((id) => id !== landed)) ? ' Another attempt of it may still have paid: Check Deposit lists any payments that may still land.' : '';
+    return `${which}, so Freedom stopped this retry.${others}`;
   }
 
   // A Try Again whose earlier attempt has since been verified done ends as
@@ -3067,12 +3267,8 @@ function createPublishSetupService({
     const landed = landedAttemptOf(current.retryChain);
     if (landed === null) return false;
     withdrawAsk(current);
-    finishOperation(current, {
-      ...(current.kind === 'deposit' ? { deposit: true } : {}),
-      supersededBy: landed,
-      first: landed === current.retryChain[0],
-      othersMayHavePaid: othersMayHavePaid(current.retryChain, landed),
-    });
+    // Facts only: which attempt it is; the rest is composed on read.
+    finishOperation(current, { ...(current.kind === 'deposit' ? { deposit: true } : {}), supersededBy: landed });
     return true;
   }
 
@@ -3081,38 +3277,15 @@ function createPublishSetupService({
   function supersedeRetriesOf(opId) {
     const current = operation;
     if (current && current.phase === 'failed' && !current.uncertain && spendEvidence(current) === 'none' && current.retryChain?.includes(opId)) {
-      finishOperation(current, {
-        ...(current.kind === 'deposit' ? { deposit: true } : {}),
-        supersededBy: opId,
-        first: opId === current.retryChain[0],
-        othersMayHavePaid: othersMayHavePaid(current.retryChain, opId),
-      });
+      finishOperation(current, { ...(current.kind === 'deposit' ? { deposit: true } : {}), supersededBy: opId });
     }
     for (const [id, chain] of retryChains) {
-      const ended = outcomes.get(id);
+      const ended = endedView(id);
       if (!ended || id === current?.id || !chain.includes(opId)) continue;
       if (ended.phase === 'failed' && ended.uncertain !== true && ended.spend === 'none') {
-        correctOutcome(id, { phase: 'done', result: { ...(ended.kind === 'deposit' ? { deposit: true } : {}), supersededBy: opId, first: opId === chain[0], othersMayHavePaid: othersMayHavePaid(chain, opId) }, error: null, notice: null, uncertain: false, check: null });
+        correctOutcome(id, { phase: 'done', result: { ...(ended.kind === 'deposit' ? { deposit: true } : {}), supersededBy: opId }, error: null, notice: null, uncertain: false, check: null });
       }
     }
-  }
-
-  // A swap of operation `opId` verified on chain: kept on it, and on its
-  // recorded outcome if it has ended.
-  function noteVerifiedSwap(opId) {
-    if (opId == null) return;
-    // A failure that said it couldn't tell whether its swap went through
-    // now says it did (its own outcome stays as it is).
-    const landedWords = (ended) => (ended.phase === 'failed' && ended.error === swapUnclearMessage(actionLabel(ended.kind)) ? swapLandedAfterFailureMessage(actionLabel(ended.kind)) : ended.error);
-    if (operation?.id === opId) {
-      operation.verifiedSwap = true;
-      if (operation.phase === 'failed') {
-        operation.error = landedWords(operation);
-        recordOutcome(operation);
-      }
-    }
-    const ended = outcomes.get(opId);
-    if (ended && operation?.id !== opId) outcomes.set(opId, { ...ended, spend: 'swapped', error: landedWords(ended) });
   }
 
   /** The panel's ask for `op`, if one is open, withdrawn. */
@@ -3392,7 +3565,7 @@ function createPublishSetupService({
     if (res.ok) {
       const batchId = normalizeBatchId(res.data?.batchID);
       log.info(
-        `[PublishSetup] ${actionLabel(current.kind)} succeeded${batchId ? `: batch ${batchId}` : ''}`
+        `[PublishSetup] ${actionLabel(current.kind)} answered${batchId ? `: batch ${batchId}` : ' without a batch'}`
       );
       // Done, in Ant's word, which is no proof: any swap it made, and its
       // transfer, stay open until their verified receipts settle them.
@@ -3464,12 +3637,12 @@ function createPublishSetupService({
       if (minedFailureAt(res.message || '', 'deposit transfer')) {
         // Ant's word only, from its own unverified receipt.
         log.warn(`[PublishSetup] ${label}: the node reports its transfer reverted, unverified: ${res.message}`);
-        failOperation(current, TRANSFER_REPORTED_REVERTED_MESSAGE, { uncertain: true });
+        failOperation(current, { fact: 'deposit', text: TRANSFER_REPORTED_REVERTED_MESSAGE }, { uncertain: true });
         return;
       }
       log.warn(`[PublishSetup] ${label}: a transfer went out, unconfirmed: ${res.message}`);
       // A chosen amount names it; a top-up to the target has none to name.
-      failOperation(current, current.params.amountPlur ? DEPOSIT_UNCONFIRMED_MESSAGE : DEPOSIT_AMBIGUOUS_MESSAGE, { uncertain: true });
+      failOperation(current, { fact: 'deposit', text: current.params.amountPlur ? DEPOSIT_UNCONFIRMED_MESSAGE : DEPOSIT_AMBIGUOUS_MESSAGE }, { uncertain: true });
       return;
     }
     // Paid already, whatever the status says: the bridge let this purchase's
@@ -3533,6 +3706,9 @@ function createPublishSetupService({
       // Ant's own words say how much to send to its account, which only a
       // verified price may say (#1571): a neutral word until then.
       current.notice = nodeErrorText(res, label, { notice: true, op: current });
+      // Its words come from the node's answer and the operation's evidence:
+      // composed again on read while this notice stands.
+      current.noticeFact = { res: answerFacts(res), label, text: current.notice };
       emit();
       scheduleQuote(current);
       return;
@@ -3586,9 +3762,10 @@ function createPublishSetupService({
     if (
       (current.kind === 'buy' || current.kind === 'extend') &&
       chainFailure === 'failed' &&
-      (spentOf(current)?.storagePlur ?? 0n) > 0n &&
-      !(minedFailed && !/(?:^|: )resize storage: /.test(res.message || ''))
+      (spentOf(current)?.storagePlur ?? 0n) > 0n
     ) {
+      // The bridge let this batch payment out: a revert the node reports
+      // (its unverified receipt) doesn't cancel that, so it stays unknown.
       chainFailure = 'unmined';
     }
     // Nothing known of what this write let out (no budget, none kept), at a
@@ -3614,7 +3791,7 @@ function createPublishSetupService({
     // made, only the setup's network fee may have gone out.
     if ((chainFailure === 'swap' || chainFailure === 'swap-unclear') && failedAt === 'prepare swap') {
       log.warn(`[PublishSetup] ${label}: the swap helper's setup failed: ${res.message}`);
-      failOperation(current, helperSetupMessage(label, spendEvidence(current)));
+      failOperation(current, helperSetupMessage(label));
       return;
     }
     if (chainFailure === 'swap' || chainFailure === 'swap-unclear') {
@@ -3623,7 +3800,7 @@ function createPublishSetupService({
       // admission, lists it meanwhile.
       current.check = 'wallet';
       log.warn(`[PublishSetup] ${label}: the swap's outcome is unknown: ${res.message}`);
-      failOperation(current, swapUnclearMessage(label), { uncertain: true });
+      failOperation(current, { fact: 'swap', label }, { uncertain: true });
       return;
     }
 
@@ -3647,9 +3824,7 @@ function createPublishSetupService({
         current,
         // A top-up has its own advice: check the chequebook's deposit.
         current.kind === 'deposit'
-          ? current.ambiguousAnswer
-            ? DEPOSIT_AMBIGUOUS_MESSAGE
-            : droppedAfterPaymentMessage('deposit')
+          ? { fact: 'deposit', text: current.ambiguousAnswer ? DEPOSIT_AMBIGUOUS_MESSAGE : droppedAfterPaymentMessage('deposit') }
           : bridgeUncertain
             ? BRIDGE_UNCERTAIN_STORAGE_MESSAGE
             : chainFailure === 'uncertain'
@@ -3661,7 +3836,7 @@ function createPublishSetupService({
     }
 
     log.warn(`[PublishSetup] ${label} failed: ${res.status} ${res.message || ''}`);
-    failOperation(current, nodeErrorText(res, label, { op: current }));
+    failOperation(current, { fact: 'node', res: answerFacts(res), label });
   }
 
   // Checked right before every write, after its last await (the payer's
@@ -3694,7 +3869,7 @@ function createPublishSetupService({
     if (!swap && !transfer) return false;
     if (swap && !transfer) current.check = 'wallet';
     log.warn(`[PublishSetup] ${label}: a payment of this write may have gone out: not tried again`);
-    failOperation(current, transfer ? DEPOSIT_AMBIGUOUS_MESSAGE : swapUnclearMessage(label), { uncertain: true });
+    failOperation(current, transfer ? { fact: 'deposit', text: DEPOSIT_AMBIGUOUS_MESSAGE } : { fact: 'swap', label }, { uncertain: true });
     return true;
   }
 
@@ -3745,7 +3920,7 @@ function createPublishSetupService({
   function scheduleTransientRetry(current, label) {
     if (disposed) return;
     if (current.transientRetries >= MAX_TRANSIENT_RETRIES) {
-      failOperation(current, droppedBeforePaymentMessage(label, spendEvidence(current)));
+      failOperation(current, droppedBeforePaymentMessage(label));
       return;
     }
     // Still `executing`, so the screen keeps saying the purchase is on its
@@ -4007,7 +4182,7 @@ function createPublishSetupService({
     if (node.registryMode !== 'bundled') {
       return { ok: false, error: MANAGED_OUTSIDE_MESSAGE, managedOutside: true };
     }
-    const parsed = parseRequest(request);
+    let parsed = parseRequest(request);
     if (parsed.error) return { ok: false, error: parsed.error };
     // Try Again on a failed result: only while that result is still the one
     // on screen and still failed (main may have settled it since, a receipt
@@ -4022,6 +4197,9 @@ function createPublishSetupService({
       retryChain = [...(operation.retryChain ?? []), operation.id];
       const landed = landedAttemptOf(retryChain);
       if (landed !== null) return { ok: false, error: retryLandedWords(retryChain, landed), stale: true, landed: true };
+      // Exactly the failed result's own request, whatever else came with it.
+      parsed = parseRequest(operation.request);
+      if (parsed.error) return { ok: false, error: parsed.error };
     }
     // The user said they checked the open payments a screen showed them
     // (Check Deposit's or Storage's "I checked, top up anyway", Setup's "I

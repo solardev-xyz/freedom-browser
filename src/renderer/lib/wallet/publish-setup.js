@@ -296,7 +296,11 @@ export function initPublishSetup() {
     // Beside a check first, the second button tries again (as drawn); after
     // an open payment stopped it, with the user's word that they checked.
     const op = setupState?.operation;
-    if (op?.retryRefused === true) void dismissOperation();
+    // Close, as on the done view: leave this result and the screen.
+    if (op?.retryRefused === true) {
+      void dismissOperation();
+      closePublishSetup();
+    }
     else if (reviewing) retryOperation({ acknowledged: blockedIds });
     else if (checkFirst(op)) retryOperation();
     // A plain failure: leave this result, by its id (a newer purchase
@@ -558,7 +562,10 @@ function render() {
     // Main would refuse a Try Again here (an earlier attempt of it is
     // verified): none is offered, and the screen says why.
     const noRetry = op.retryRefused === true;
-    const message = `${op.error || 'The purchase failed.'}${noRetry ? ' An earlier attempt of it is verified on Gnosis Chain, so Freedom won\'t try it again.' : ''}`;
+    // Main's words, composed from the facts as read: which attempt verified
+    // and any other payment that may still land (retryNote).
+    const note = noRetry ? op.retryNote || 'An earlier attempt of it is verified on Gnosis Chain, so Freedom stopped this retry.' : '';
+    const message = `${op.error || 'The purchase failed.'}${note ? ` ${note}` : ''}`;
     const listed = describeOpenPayments(blockedBy);
     show(failedUncertain, uncertain);
     show(failedText, !uncertain);
@@ -808,6 +815,8 @@ async function loadPlans() {
   } catch (err) {
     if (requestId !== plansRequestId) return;
     plans = [{ error: err.message || 'Could not get prices from the Swarm node.' }];
+    // A failure is of that node too: no new read until the retry interval.
+    plansNodeRead = readOf;
   } finally {
     if (requestId === plansRequestId) {
       plansLoading = false;
