@@ -370,9 +370,17 @@ async function getBeeWalletAddress() {
  * @returns {Promise<{ address: string|null, locked: boolean }>}
  */
 async function getPublicBeeWallet() {
-  // One snapshot of the vault: none, unlocked, or locked.
-  const status = await vaultBackend.status();
-  if (!status.exists && !(await hasVault())) return { address: null, locked: false };
+  // One snapshot of the vault, used throughout: none, unlocked, or locked.
+  // With the core down, the vault file says whether there is one, and its
+  // keys can't be derived (as hasVault reads it).
+  let status;
+  try {
+    status = await vaultBackend.status();
+  } catch (err) {
+    if (err.code !== 'core_unavailable') throw err;
+    status = { exists: fs.existsSync(path.join(getIdentityDataDir(), VAULT_FILE)), unlocked: false };
+  }
+  if (!status.exists) return { address: null, locked: false };
   if (status.unlocked) {
     const derived = await deriveAddresses();
     return { address: derived?.bee_wallet ?? null, locked: false };

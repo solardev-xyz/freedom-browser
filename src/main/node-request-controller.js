@@ -50,17 +50,37 @@ const WALLET_SPENDING_ROUTE =
 const PAYMENT_READ_ROUTE = /^\/v0\/(?:storage\/quote|settlement\/deposit)(?:\/|$)/i;
 const PAYMENT_FIELDS = Object.freeze(['walletAddress', 'xdaiToSendWei']);
 
+const PAYMENT_READ_UNAVAILABLE = JSON.stringify({
+  unavailable: "Freedom doesn't return this price read here. swarm_storage gives the price, and says what to send once it has checked the node's wallet.",
+});
+
+function isPaymentRead(service, request) {
+  return service === 'ant' && PAYMENT_READ_ROUTE.test(String(request?.path ?? '').split('?')[0]);
+}
+
 function withoutPaymentFields(service, request, body) {
-  if (service !== 'ant' || !PAYMENT_READ_ROUTE.test(String(request.path).split('?')[0])) return body;
+  if (!isPaymentRead(service, request)) return body;
   let parsed;
   try {
     parsed = JSON.parse(body);
   } catch {
-    return body;
+    return PAYMENT_READ_UNAVAILABLE;
   }
-  if (!parsed || typeof parsed !== 'object') return body;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return PAYMENT_READ_UNAVAILABLE;
   for (const field of PAYMENT_FIELDS) delete parsed[field];
   return JSON.stringify(parsed);
+}
+
+// A stored response as the Agent may see it: a price read's payment details
+// out (also one kept by an earlier version), its length recounted.
+function agentResponse(service, request, response) {
+  if (!response || !isPaymentRead(service, request)) return response;
+  const body = withoutPaymentFields(service, request, response.body ?? '');
+  if (body === response.body) return response;
+  const bytes = Buffer.byteLength(body, 'utf8');
+  const headers = { ...(response.headers || {}) };
+  if ('content-length' in headers) headers['content-length'] = String(bytes);
+  return Object.freeze({ ...response, headers: Object.freeze(headers), body, bytes });
 }
 
 function isWalletSpendingWrite(service, request) {
@@ -463,14 +483,14 @@ class NodeRequestController {
         const body =
           input.request.method === 'HEAD'
             ? ''
-            : withoutPaymentFields(input.service, input.request, await readBoundedResponse(response, this.maxResponseBytes));
-        const normalizedResponse = Object.freeze({
+            : await readBoundedResponse(response, this.maxResponseBytes);
+        const normalizedResponse = agentResponse(input.service, input.request, Object.freeze({
           status: response.status,
           statusText: response.statusText || '',
           headers: Object.freeze(safeResponseHeaders(response.headers)),
           body,
           bytes: Buffer.byteLength(body, 'utf8'),
-        });
+        }));
         const operation = this.operationStore.markResponded(operationId, normalizedResponse);
         return { kind: 'result', value: this.#operationResult(operation) };
       } catch (error) {
@@ -527,7 +547,7 @@ class NodeRequestController {
         path: operation.request.path,
       }),
       operation: publicOperation,
-      ...(operation.response && { response: operation.response }),
+      ...(operation.response && { response: agentResponse(operation.service, operation.request, operation.response) }),
       summary: Object.freeze({
         operationId: operation.operationId,
         state: operation.state,
@@ -538,7 +558,7 @@ class NodeRequestController {
         path: operation.request.path,
         ...(operation.response && {
           status: operation.response.status,
-          bytes: operation.response.bytes,
+          bytes: agentResponse(operation.service, operation.request, operation.response).bytes,
         }),
       }),
     });

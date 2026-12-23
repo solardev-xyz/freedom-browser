@@ -18,6 +18,7 @@
 import { state } from '../state.js';
 import { truncateAddress } from './wallet-utils.js';
 import { walletState } from './wallet-state.js';
+import { isUsableAddress } from './identity-gate.js';
 import { describePublishCta, formatSwarmMode } from './swarm-readiness.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openStampManager } from './stamp-manager.js';
@@ -457,7 +458,10 @@ function renderCredit() {
 // Balances of a wallet that isn't the identity's: whose, and the actual
 // reason, not a promise of work that isn't under way.
 function describeOtherWallet(reported) {
-  const base = `These are the balances of the wallet your node runs on now (${reported}), not your identity's.`;
+  // Known to differ, or not comparable (the identity's address unknown).
+  const base = setupState?.ownWallet
+    ? `These are the balances of the wallet your node runs on now (${reported}), not your identity's.`
+    : `These are the balances of the wallet your node reports (${reported}); whether it's your identity's isn't known yet.`;
   const mode = setupState?.node?.registryMode;
   if (mode === 'external' || mode === 'reused') return `${base} Freedom doesn't run this node.`;
   const reason = setupState?.ownWalletReason;
@@ -475,17 +479,19 @@ function updateSwarmBalances() {
   const reported = typeof account?.walletAddress === 'string' ? account.walletAddress.toLowerCase() : null;
   const own = typeof setupState?.ownWallet === 'string' ? setupState.ownWallet.toLowerCase() : null;
   const otherWallet = reported !== null && reported !== own;
-  swarmWalletIdEl?.classList.toggle('hidden', otherWallet);
-  swarmWalletCopyEl?.classList.toggle('hidden', otherWallet);
   // The header shows, and Copy copies, the one verified address: the
   // identity's own, once main has read it (after an unlock, say).
-  if (!otherWallet && typeof setupState?.ownWallet === 'string' && setupState.ownWallet) {
+  if (!otherWallet && isUsableAddress(setupState?.ownWallet)) {
     walletState.fullAddresses.swarm = setupState.ownWallet;
     if (swarmWalletIdEl) {
       swarmWalletIdEl.textContent = truncateAddress(setupState.ownWallet);
       swarmWalletIdEl.title = setupState.ownWallet;
     }
   }
+  // Nothing to show or copy (no address known yet): neither shows.
+  const headerHidden = otherWallet || !isUsableAddress(walletState.fullAddresses.swarm);
+  swarmWalletIdEl?.classList.toggle('hidden', headerHidden);
+  swarmWalletCopyEl?.classList.toggle('hidden', headerHidden);
   if (swarmWalletOtherEl) {
     swarmWalletOtherEl.textContent = otherWallet ? describeOtherWallet(reported) : '';
     swarmWalletOtherEl.classList.toggle('hidden', !otherWallet);

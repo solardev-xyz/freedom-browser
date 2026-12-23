@@ -2932,8 +2932,10 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
   test("the profile's public Bee wallet: derived while unlocked, the vault metadata's while locked, and locked with none kept", async () => {
     const backend = makeVaultBackendMock({ exists: false, unlocked: false });
     const mgr = loadIdentityManager(dataDirs, null, backend);
-    // No vault yet: no address, and not a locked vault.
+    // No vault yet: no address, and not a locked vault, from one status read.
+    backend.status.mockClear?.();
     await expect(mgr.getPublicBeeWallet()).resolves.toEqual({ address: null, locked: false });
+    if (backend.status.mock) expect(backend.status).toHaveBeenCalledTimes(1);
     await mgr.createNewVault('password-123');
     // Unlocked: the derived key, whatever the metadata says.
     const STORED = '0x' + 'be'.repeat(20);
