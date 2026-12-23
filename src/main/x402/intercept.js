@@ -1209,10 +1209,14 @@ async function detectPaymentRequiredHandler(
   }
 }
 
+// An EVM transaction hash. The receipt row links it to a block explorer,
+// so anything else a server puts in the header is not stored as one.
+const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+
 // onHeadersReceived (chained after detect). On a successful retry the
-// server sends a PAYMENT-RESPONSE header carrying base64-encoded
-// settlement metadata (incl. txHash). The receipt logger persists this
-// to the Payments-tab ledger.
+// server sends a PAYMENT-RESPONSE header carrying a base64-encoded x402
+// SettleResponse (`success`, `transaction` = the tx hash, `network`,
+// `payer`). The receipt logger persists this to the Payments-tab ledger.
 //
 // Gated on `awaitingResponse` so we don't touch headers on every
 // subresource fetch — the Map.has check is the fast-path miss for
@@ -1224,7 +1228,7 @@ function paymentResponseLoggingHandler(details) {
   if (!expected) return null;
   awaitingResponse.delete(details.id);
 
-  const success = isStatus2xx(details.statusLine);
+  let success = isStatus2xx(details.statusLine);
   let txHash = null;
   // V1 servers ship the settlement header as `X-PAYMENT-RESPONSE`; V2 drops
   // the `X-` prefix. Prefer the version matching what we signed, fall back
@@ -1237,7 +1241,13 @@ function paymentResponseLoggingHandler(details) {
   if (value) {
     try {
       const decoded = JSON.parse(Buffer.from(value, 'base64').toString('utf-8'));
-      if (typeof decoded.txHash === 'string') txHash = decoded.txHash;
+      // An x402 `SettleResponse` names the hash `transaction` (V1 and V2
+      // alike); `txHash` is kept as a fallback for servers that used it.
+      // A failed settlement says `success: false` (and may carry an empty
+      // `transaction`): never a settled receipt, even on a 2xx.
+      if (decoded?.success === false) success = false;
+      const hash = decoded?.transaction || decoded?.txHash;
+      if (typeof hash === 'string' && TX_HASH_RE.test(hash)) txHash = hash;
     } catch {
       log.warn(
         `[x402:settled] PAYMENT-RESPONSE on ${sanitizeUrlForLog(details.url)} could not be decoded`
