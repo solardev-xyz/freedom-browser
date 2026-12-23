@@ -156,9 +156,14 @@ export function describeDone(operation) {
   // A Try Again whose earlier attempt proved to have gone through: that
   // attempt is the result, and nothing of this one was sent (#1571).
   if (operation?.result?.supersededBy != null) {
-    return kind === 'deposit'
-      ? 'The top-up you tried again went through after all: Freedom has verified its payment on Gnosis Chain, so it sent no second one. Check Deposit shows it.'
-      : 'The purchase you tried again went through after all, so Freedom sent no second one. Storage shows it.';
+    // Which attempt verified, and that this retry stopped: never that no
+    // other payment went out (another attempt may still have paid).
+    const which = operation.result.first === true ? 'The first attempt' : 'An earlier attempt';
+    const what = kind === 'deposit' ? 'top-up' : 'purchase';
+    const others = operation.result.othersMayHavePaid === true
+      ? ' Another attempt of it may still have paid: Check Deposit lists any payments that may still land.'
+      : '';
+    return `${which} of this ${what} is verified on Gnosis Chain, so Freedom stopped this retry.${others}`;
   }
   if (kind === 'deposit') {
     if (operation?.result?.alreadyFull) return 'The chequebook deposit is already full.';

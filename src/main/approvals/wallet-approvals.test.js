@@ -892,13 +892,17 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     expect(env.prompts[2].view).toMatchObject({ action: 'deposit', deposit: '5000000000000000', reserve: '15000000000000000', toSend: '10000000000000000' });
 
     // Beside open payments (#1571): listed.
-    const open = [{ kind: 'deposit', amount: '1000000000000000', at: 1797000000000, hash: '0x1111111111111111111111111111111111111111111111111111111111111111' }];
+    // The bridge's word that it was sent reaches the card, and only that (round 22).
+    const open = [
+      { kind: 'deposit', amount: '1000000000000000', at: 1797000000000, hash: '0x1111111111111111111111111111111111111111111111111111111111111111', sent: true },
+      { kind: 'swap', amount: '432000000000000000', at: 1797000000001, hash: null, sent: false },
+    ];
     await env.approvals.confirmStorage(
       request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', open })
     );
     expect(env.prompts[3].view.open).toEqual(open);
     // All of them, past eight (round 10): 65, the newest included, and an external ceiling marked.
-    const many = Array.from({ length: 65 }, (_, i) => ({ kind: 'deposit', amount: String(i + 1), at: 1797000000000 + i, hash: null }));
+    const many = Array.from({ length: 65 }, (_, i) => ({ kind: 'deposit', amount: String(i + 1), at: 1797000000000 + i, hash: null, sent: false }));
     await env.approvals.confirmStorage(request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', open: many }));
     expect(env.prompts.at(-1).view.open).toEqual(many);
     expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);

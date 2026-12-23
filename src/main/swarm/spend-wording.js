@@ -12,10 +12,10 @@
  */
 function describeSpend(spend) {
   if (spend === 'swapped') {
-    return 'A swap of xDAI for xBZZ for this purchase is verified on Gnosis Chain; the xBZZ stays in your node wallet.';
+    return 'A swap of xDAI for xBZZ for this purchase is verified on Gnosis Chain; its xBZZ went to your node wallet.';
   }
   if (spend === 'none') return 'Nothing was spent.';
-  return "An attempt of this purchase reached your Swarm node, which may have paid network fees or swapped xDAI for xBZZ: check the node wallet's History and Check Deposit before buying again.";
+  return "An attempt of this purchase may have reached your Swarm node, which may then have paid network fees or swapped xDAI for xBZZ: check the node wallet's History and Check Deposit before buying again.";
 }
 
 module.exports = { describeSpend };

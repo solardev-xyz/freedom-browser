@@ -972,7 +972,9 @@ describe('round 8 on #1565', () => {
         await until(() => ['done', 'failed'].includes(phase(w)));
         if (accepted === true) {
           expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, check: 'wallet' });
-          expect(why(w)).toMatch(/couldn't tell whether the swap went through/);
+          // Freedom's own receipt check verifies the swap after Ant gave up:
+          // the failure then says the swap landed (round 22).
+          expect(why(w)).toMatch(/couldn't tell whether the swap went through|swap of xDAI for xBZZ, which is now verified on Gnosis Chain/);
         } else {
           expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, check: null });
         }

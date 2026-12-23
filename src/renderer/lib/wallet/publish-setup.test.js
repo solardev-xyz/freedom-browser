@@ -1320,12 +1320,14 @@ describe('round 20-21: prices of an earlier visit', () => {
 describe('round 21: results and refusals', () => {
   test("a Try Again ended as its first attempt's result shows the done view with that said: no Try Again on it", async () => {
     const state = payState();
-    state.operation = { id: 14, phase: 'done', request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, supersededBy: 12 }, quote: null, error: null };
+    state.operation = { id: 14, phase: 'done', request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, supersededBy: 12, first: true, othersMayHavePaid: true }, quote: null, error: null };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
     expect(ctx.visible('publish-setup-done')).toBe(true);
     expect(ctx.visible('publish-setup-failed')).toBe(false);
-    expect(ctx.elements['publish-done-text'].textContent).toMatch(/went through after all/);
+    // Which attempt verified, that this retry stopped, and that another may
+    // still have paid: never "sent no second one" (round 22).
+    expect(ctx.elements['publish-done-text'].textContent).toBe('The first attempt of this top-up is verified on Gnosis Chain, so Freedom stopped this retry. Another attempt of it may still have paid: Check Deposit lists any payments that may still land.');
   });
 
   test("an earlier visit's refusal never clears the error this visit opens with", async () => {
@@ -1342,5 +1344,37 @@ describe('round 21: results and refusals', () => {
     await ctx.mod.openPublishSetup({ error: 'A new error from Manage Storage.' });
     expect(ctx.elements['publish-setup-error'].textContent).toBe('A new error from Manage Storage.');
     expect(ctx.visible('publish-setup-error')).toBe(true);
+  });
+});
+
+describe('round 22: no Try Again main would refuse, and prices of another node', () => {
+  test("a failed Try Again whose earlier attempt is verified offers no Try Again: Check Deposit and Close, and says why", async () => {
+    const state = payState();
+    state.operation = { id: 15, phase: 'failed', uncertain: true, check: null, blocked: false, retryRefused: true, error: "Freedom couldn't tell whether the top-up went through.", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Close');
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toMatch(/earlier attempt of it is verified on Gnosis Chain, so Freedom won't try it again/);
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).not.toHaveBeenCalled();
+    expect(window.publishSetup.dismiss).toHaveBeenCalledWith(15);
+  });
+
+  test('prices drawn for another node (its run or URL) are read again', async () => {
+    const starter = { id: 'starter', title: 'Starter', depth: 20, days: 30 };
+    const base = { canBuy: true, readiness: readiness('needs-storage'), plans: [starter], node: { status: 'running', registryMode: 'bundled', read: '1:0' } };
+    const ctx = await load({ state: base });
+    window.publishSetup.getPlans.mockResolvedValue({ plans: [{ id: 'starter', quote: { price: { display: '0.33' } } }] });
+    await ctx.mod.openPublishSetup({ plans: true });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
+    ctx.emitState({ ...base, node: { ...base.node, read: '1:0' } });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
+    ctx.emitState({ ...base, node: { ...base.node, read: '1:1' } });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(2);
   });
 });

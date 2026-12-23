@@ -118,6 +118,9 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       at: entry.at,
       hash: hash ?? (legacyHash ? legacyHash.toLowerCase() : null),
       state: STATES.has(entry.state) ? entry.state : entry.landed === true ? 'landed' : 'open',
+      // The bridge's word that it sent it, kept apart from the hold (an
+      // uncertain broadcast is held too): older records have none.
+      sent: entry.sent === true,
       uncertain: entry.uncertain === true,
       settledAt: Number.isFinite(entry.settledAt) ? entry.settledAt : Number.isFinite(entry.landedAt) ? entry.landedAt : null,
       dismissed: entry.dismissed === true,
@@ -163,6 +166,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       at: record.at,
       hash: record.hash,
       state: record.state,
+      sent: record.sent === true,
       uncertain: record.uncertain,
       settledAt: record.settledAt,
       dismissed: record.dismissed,
@@ -247,6 +251,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       at: now(),
       hash: hash ? hash.toLowerCase() : null,
       state: 'admitted',
+      sent: false,
       uncertain: false,
       settledAt: null,
       dismissed: false,
@@ -286,7 +291,10 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
     const record = ownRecord(opId, admission, hash);
     if (!record || !isOpen(record)) return;
     record.state = 'open';
+    // Sent only on a definite send: an uncertain broadcast may still come
+    // back unsent.
     if (uncertain) record.uncertain = true;
+    else record.sent = true;
     save();
   }
 
@@ -406,7 +414,7 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
 
   function publicRecord(record) {
     // `sent`: the bridge said it sent it; before that it was only admitted.
-    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, at: record.at, hash: record.hash, sent: record.state === 'open' };
+    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, at: record.at, hash: record.hash, sent: record.sent === true };
   }
 
   load();

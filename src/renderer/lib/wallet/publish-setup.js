@@ -117,6 +117,8 @@ let showPlans = false;
 let plans = null;
 let plansLoading = false;
 let plansRequestId = 0;
+// The node (run and URL, main's `node.read`) the prices on screen are of.
+let plansNodeRead = null;
 // Each opening of the screen: an answer (a price list, a refusal) from an
 // earlier one changes nothing on this one.
 let visit = 0;
@@ -294,7 +296,8 @@ export function initPublishSetup() {
     // Beside a check first, the second button tries again (as drawn); after
     // an open payment stopped it, with the user's word that they checked.
     const op = setupState?.operation;
-    if (reviewing) retryOperation({ acknowledged: blockedIds });
+    if (op?.retryRefused === true) void dismissOperation();
+    else if (reviewing) retryOperation({ acknowledged: blockedIds });
     else if (checkFirst(op)) retryOperation();
     // A plain failure: leave this result, by its id (a newer purchase
     // another window put up stays).
@@ -552,7 +555,10 @@ function render() {
     reviewing = blockedBy.length > 0;
     blockedIds = blockedBy.map((payment) => payment.id);
     const uncertain = checkFirst(op) || reviewing;
-    const message = op.error || 'The purchase failed.';
+    // Main would refuse a Try Again here (an earlier attempt of it is
+    // verified): none is offered, and the screen says why.
+    const noRetry = op.retryRefused === true;
+    const message = `${op.error || 'The purchase failed.'}${noRetry ? ' An earlier attempt of it is verified on Gnosis Chain, so Freedom won\'t try it again.' : ''}`;
     const listed = describeOpenPayments(blockedBy);
     show(failedUncertain, uncertain);
     show(failedText, !uncertain);
@@ -560,8 +566,8 @@ function render() {
     if (failedText) failedText.textContent = message;
     if (failedRetryBtn) {
       // The label and the click go by the same decision (failedPrimary).
-      failedPrimary = !uncertain ? 'retry' : walletCheck(state) ? 'wallet' : 'check';
-      failedRetryBtn.textContent = !uncertain
+      failedPrimary = noRetry ? 'check' : !uncertain ? 'retry' : walletCheck(state) ? 'wallet' : 'check';
+      failedRetryBtn.textContent = !uncertain && !noRetry
         ? 'Try Again'
         : failedPrimary === 'wallet'
           ? 'Check Node Wallet'
@@ -570,7 +576,7 @@ function render() {
             : 'Check Storage';
     }
     if (failedCancelBtn) {
-      failedCancelBtn.textContent = reviewing ? 'I checked, continue anyway' : uncertain ? 'Try Again' : 'Cancel';
+      failedCancelBtn.textContent = noRetry ? 'Close' : reviewing ? 'I checked, continue anyway' : uncertain ? 'Try Again' : 'Cancel';
     }
   }
 }
@@ -609,7 +615,10 @@ function renderNode(state) {
 
 function renderPlans() {
   const failed = Boolean(plans?.some((p) => p.error));
-  const stale = failed && Date.now() - plansLoadedAt >= PLANS_RETRY_MS;
+  // Prices drawn for another node (another run or URL) are read again.
+  const nodeRead = setupState?.node?.read ?? null;
+  const otherNode = plans !== null && plansNodeRead !== nodeRead;
+  const stale = otherNode || (failed && Date.now() - plansLoadedAt >= PLANS_RETRY_MS);
   if ((!plans || stale) && !plansLoading) void loadPlans();
   if (!planList) return;
 
@@ -790,10 +799,12 @@ function renderCustom() {
 async function loadPlans() {
   const requestId = ++plansRequestId;
   plansLoading = true;
+  const readOf = setupState?.node?.read ?? null;
   try {
     const result = await window.publishSetup?.getPlans();
     if (requestId !== plansRequestId) return;
     plans = result?.plans || [];
+    plansNodeRead = readOf;
   } catch (err) {
     if (requestId !== plansRequestId) return;
     plans = [{ error: err.message || 'Could not get prices from the Swarm node.' }];
