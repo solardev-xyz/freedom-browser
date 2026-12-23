@@ -24,8 +24,18 @@ const KINDS = ['tab', 'window', 'screen'];
 
 const COPY = {
   tab: { list: 'Tabs', none: 'No tabs to share', loading: 'Looking for tabs…' },
-  window: { list: 'Windows', none: 'No windows to share', loading: 'Looking for windows…' },
-  screen: { list: 'Screens', none: 'No screens to share', loading: 'Looking for screens…' },
+  window: {
+    list: 'Windows',
+    none: 'No windows to share',
+    loading: 'Looking for windows…',
+    dismissed: 'No window chosen',
+  },
+  screen: {
+    list: 'Screens',
+    none: 'No screens to share',
+    loading: 'Looking for screens…',
+    dismissed: 'No screen chosen',
+  },
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -369,6 +379,14 @@ async function showKind(kind, { focusTab = false } = {}) {
   }
   if (result.blocked === 'screen-recording') {
     paneEl.appendChild(renderScreenRecordingBlocked());
+    return;
+  }
+  // The desktop's own picker (Wayland) was closed without a choice: the
+  // user cancelled, nothing failed (#1585).
+  if (result.dismissed) {
+    paneEl.appendChild(
+      renderEmpty(COPY[kind].dismissed, 'Switch panes and back to choose again, or share a tab.')
+    );
     return;
   }
   if (result.error) {

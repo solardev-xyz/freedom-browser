@@ -350,6 +350,18 @@ function listTabs(entry) {
   return tabs;
 }
 
+// Whether windows and screens come from the desktop's own picker (the
+// xdg-desktop-portal dialog) rather than a list Freedom shows. The same test
+// WebRTC applies before it picks its PipeWire capturer: a Wayland session
+// type and a Wayland display, both. Read on every call so a test can set it.
+function usesSystemPicker(platform = process.platform, env = process.env) {
+  if (platform !== 'linux') return false;
+  const type = String(env.XDG_SESSION_TYPE || '')
+    .trim()
+    .toLowerCase();
+  return type.startsWith('wayland') && Boolean(String(env.WAYLAND_DISPLAY || '').trim());
+}
+
 async function listDesktopSources(kind) {
   const stub = testStub();
   if (typeof stub?.sources === 'function') {
@@ -374,7 +386,8 @@ async function listDesktopSources(kind) {
  * The sources one pane of the picker offers. Windows and screens need macOS's
  * Screen Recording permission; without it the pane says so instead.
  *
- * @returns {Promise<{kind, sources: Object[], blocked?: string, error?: boolean}|null>}
+ * @returns {Promise<{kind, sources: Object[], blocked?: string, error?: boolean,
+ *   dismissed?: boolean}|null>}
  */
 async function listSources({ id, kind, senderId }) {
   const entry = pickerFor(id, senderId);
@@ -391,6 +404,12 @@ async function listSources({ id, kind, senderId }) {
       sources = await listDesktopSources(kind);
     } catch (err) {
       log.warn(`[screen-share] listing ${kind}s failed:`, err?.message || err);
+      // On Wayland the list comes from the desktop's own picker (GNOME's
+      // screen-sharing dialog), and Electron reports that dialog cancelled
+      // with the same error as a failure. Cancelling is what the user did,
+      // so the pane says nothing was chosen rather than that Freedom failed
+      // (#1585).
+      if (usesSystemPicker()) return { kind, sources: [], dismissed: true };
       return { kind, sources: [], error: true };
     }
     if (!pickers.has(id)) return null;

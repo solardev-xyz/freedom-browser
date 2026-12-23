@@ -401,6 +401,42 @@ describe('screen sharing (#951)', () => {
       expect(tabs.sources).toHaveLength(1);
     });
 
+    // #1585: on Wayland, getSources is GNOME's own picker, and cancelling it
+    // rejects like a failure. The pane must not call that a failure.
+    describe('when listing windows or screens fails', () => {
+      const realEnv = { ...process.env };
+      afterEach(() => {
+        process.env = { ...realEnv };
+      });
+
+      const listAfterFailure = async (env) => {
+        load();
+        setPlatform('linux');
+        process.env = { ...realEnv, XDG_SESSION_TYPE: '', WAYLAND_DISPLAY: '', ...env };
+        desktopCapturer.getSources.mockRejectedValue(new Error('Failed to get sources.'));
+        const host = makeHost();
+        ask(tabFor(host));
+        const { id } = openedPicker(host);
+        return invoke(IPC.SCREEN_SHARE_LIST_SOURCES, host, { id, kind: 'screen' });
+      };
+
+      test('on Wayland it reads as the system picker dismissed', async () => {
+        expect(
+          await listAfterFailure({ XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' })
+        ).toEqual({ kind: 'screen', sources: [], dismissed: true });
+      });
+
+      // Without both, WebRTC lists sources itself and no system picker shows,
+      // so a rejection is a failure.
+      test.each([
+        [{ XDG_SESSION_TYPE: 'x11' }],
+        [{ XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }],
+        [{ XDG_SESSION_TYPE: 'wayland' }],
+      ])('elsewhere it is still an error (%o)', async (env) => {
+        expect(await listAfterFailure(env)).toEqual({ kind: 'screen', sources: [], error: true });
+      });
+    });
+
     test('a Mac that declines the first Screen Recording prompt gets the same notice', async () => {
       load({ screenAccess: 'not-determined', sources: [] });
       setPlatform('darwin');
