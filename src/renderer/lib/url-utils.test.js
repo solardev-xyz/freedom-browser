@@ -1646,3 +1646,42 @@ describe('hostPortAddressUrl (#1582)', () => {
     ).toBe('mailto:someone@example.com');
   });
 });
+
+// #1582: a gateway address typed without `http://` is the same gateway URL as
+// its `http://` spelling, so formatIpfsUrl claims it (ipfs:// display, the
+// node-unavailable page) instead of formatBzzUrl loading it as a plain page.
+describe('formatIpfsUrl reads a scheme-less gateway address like its http:// form (#1582)', () => {
+  const prefix = 'http://127.0.0.1:8080/ipfs/';
+  const cid = 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
+
+  test.each([
+    `127.0.0.1:8080/ipfs/${cid}`,
+    `127.0.0.1:8080/ipfs/${cid}/docs/index.html?x=1#top`,
+    `localhost:8080/ipfs/${cid}/`,
+    `[::1]:8080/ipfs/${cid}`,
+    '127.0.0.1:8080/ipns/example.com/page',
+  ])('%s', (input) => {
+    const scheme = formatIpfsUrl(input, prefix);
+    expect(scheme).not.toBeNull();
+    expect(scheme).toEqual(formatIpfsUrl(`http://${input}`, prefix));
+  });
+
+  test('a scheme-like host qualifies only once the address bar allows it', () => {
+    const input = `myhost:8080/ipfs/${cid}`;
+    expect(formatIpfsUrl(input, prefix)).toBeNull();
+    expect(formatIpfsUrl(input, prefix, { allowSchemeLikeHost: true })).toEqual(
+      formatIpfsUrl(`http://${input}`, prefix)
+    );
+  });
+
+  test.each([
+    '127.0.0.1:8080',
+    'localhost:8000/path',
+    `localhost:8080@evil.example/ipfs/${cid}`,
+    `localhost:8080\\evil.example/ipfs/${cid}`,
+    `user@localhost:8080/ipfs/${cid}`,
+  ])('%s is not claimed as IPFS', (input) => {
+    expect(formatIpfsUrl(input, prefix)).toBeNull();
+    expect(formatIpfsUrl(input, prefix, { allowSchemeLikeHost: true })).toBeNull();
+  });
+});

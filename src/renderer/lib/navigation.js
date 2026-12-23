@@ -2212,8 +2212,19 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     return displayValue;
   };
 
-  // Try IPFS (ipfs://, ipns://, or raw CID)
-  const ipfsTarget = formatIpfsUrl(value, state.ipfsRoutePrefix);
+  // A typed `name:<port>` that main declined to open as an app link because
+  // no OS handler is registered for `name:` is a host and port (#1582). Only
+  // on that answer: a blocked scheme, a failed launch or a failed IPC, and
+  // every caller other than a commit of the bar, keep reading it as a scheme.
+  // The IPFS and Swarm branches below share it, so a gateway address typed
+  // without `http://` reads the same in both.
+  const allowSchemeLikeHost =
+    !!options.commitsAddressBar &&
+    !!options.externalProtocolChecked &&
+    options.externalProtocolDeclined === 'no-handler';
+
+  // Try IPFS (ipfs://, ipns://, raw CID, or a gateway URL)
+  const ipfsTarget = formatIpfsUrl(value, state.ipfsRoutePrefix, { allowSchemeLikeHost });
   if (ipfsTarget) {
     // Node disabled or not running: surface the friendly "node not running"
     // page rather than letting webview.loadURL hit the ipfs: handler, which
@@ -2315,17 +2326,8 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     syncTargetBzzBase(null);
   };
 
-  // Try Swarm/bzz
-  // A typed `name:<port>` that main declined to open as an app link because
-  // no OS handler is registered for `name:` is a host and port (#1582). Only
-  // on that answer: a blocked scheme, a failed launch or a failed IPC, and
-  // every caller other than a commit of the bar, keep reading it as a scheme.
-  const target = formatBzzUrl(value, state.bzzRoutePrefix, {
-    allowSchemeLikeHost:
-      !!options.commitsAddressBar &&
-      !!options.externalProtocolChecked &&
-      options.externalProtocolDeclined === 'no-handler',
-  });
+  // Try Swarm/bzz (`allowSchemeLikeHost`: see the IPFS branch above)
+  const target = formatBzzUrl(value, state.bzzRoutePrefix, { allowSchemeLikeHost });
   if (target) {
     const hashMatch = target.displayValue.match(/^bzz:\/\/([a-fA-F0-9]+)/);
     // `bzz:` is a standard scheme, so Chromium parses its host like a web

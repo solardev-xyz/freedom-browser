@@ -939,7 +939,7 @@ export const deriveIpfsBaseFromUrl = (input) => {
  * @param {string} ipfsRoutePrefix - Gateway prefix like "http://127.0.0.1:8080/ipfs/"
  * @returns {object|null} Object with targetUrl, displayValue, baseUrl, protocol
  */
-export const formatIpfsUrl = (input, ipfsRoutePrefix) => {
+export const formatIpfsUrl = (input, ipfsRoutePrefix, { allowSchemeLikeHost = false } = {}) => {
   const raw = (input || '').trim();
   if (!raw) {
     return null;
@@ -966,8 +966,14 @@ export const formatIpfsUrl = (input, ipfsRoutePrefix) => {
     };
   }
 
+  // A scheme-less gateway address (`127.0.0.1:8080/ipfs/<cid>`) is the same
+  // gateway URL as its `http://` spelling, so read it as that (#1582).
+  // Without this `new URL()` throws on it, or reads `localhost:` as a scheme,
+  // and `formatBzzUrl` would load it as a plain http page.
+  const hostPortUrl = hostPortAddressUrl(raw, { allowSchemeLikeHost });
+
   try {
-    const asUrl = new URL(raw);
+    const asUrl = new URL(hostPortUrl || raw);
 
     // Check if it's already a gateway URL
     const derivedBase = deriveIpfsBaseFromUrl(asUrl);

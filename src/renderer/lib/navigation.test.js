@@ -278,7 +278,11 @@ const loadNavigationModule = async (options = {}) => {
         baseUrl: `${prefix}${hash}/`,
       };
     }),
-    formatIpfsUrl: jest.fn((input, prefix) => {
+    formatIpfsUrl: jest.fn((input, prefix, options) => {
+      // A scheme-less gateway address (#1582) goes through the real parser.
+      if (actualUrlUtils.hostPortAddressUrl(input, { allowSchemeLikeHost: true })) {
+        return actualUrlUtils.formatIpfsUrl(input, prefix, options);
+      }
       // Both `ipfs://` and `ipns://` are 7-char schemes, so slice(7) is shared.
       if (!input.startsWith('ipfs://') && !input.startsWith('ipns://')) return null;
       return {
@@ -2039,6 +2043,37 @@ describe('navigation', () => {
 
       expect(global.window.externalProtocol.openFromAddressBar).toHaveBeenCalledWith('myhost:3000');
       expect(ctx.activeRef.tab.webview.loadURL).not.toHaveBeenCalledWith('http://myhost:3000');
+    });
+
+    // R1-M1: the scheme-less spelling of a gateway URL is IPFS, like its
+    // `http://` spelling, not a plain http page.
+    test('a typed gateway host:port/ipfs/<cid> loads as IPFS', async () => {
+      const ctx = await load({ opened: false, reason: 'no-handler' });
+      const cid = 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
+      const gateway = `127.0.0.1:8080/ipfs/${cid}/docs`;
+      ctx.state.ipfsRoutePrefix = 'http://127.0.0.1:8080/ipfs/';
+
+      ctx.mod.loadTarget(gateway, null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+
+      expect(global.window.externalProtocol.openFromAddressBar).not.toHaveBeenCalled();
+      expect(ctx.urlUtilsMocks.formatIpfsUrl).toHaveReturnedWith(
+        expect.objectContaining({ protocol: 'ipfs', displayValue: `ipfs://${cid}/docs` })
+      );
+      expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith(`ipfs://${cid}/docs`);
+      expect(ctx.activeRef.tab.webview.loadURL).not.toHaveBeenCalledWith(`http://${gateway}`);
+      expect(ctx.elements.addressInput.value).toBe(`ipfs://${cid}/docs`);
+
+      ctx.mod.loadTarget(`myhost:8080/ipfs/${cid}`, null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+
+      expect(global.window.externalProtocol.openFromAddressBar).toHaveBeenCalledWith(
+        `myhost:8080/ipfs/${cid}`
+      );
+      // Another gateway than the node's own: IPFS too, shown as its URL.
+      expect(ctx.urlUtilsMocks.formatIpfsUrl).toHaveLastReturnedWith(
+        expect.objectContaining({ protocol: 'ipfs', baseUrl: `http://myhost:8080/ipfs/${cid}/` })
+      );
     });
 
     test('a scheme:digits app link with a handler still opens in its app', async () => {
@@ -4103,7 +4138,8 @@ describe('navigation', () => {
 
       expect(ctx.urlUtilsMocks.formatIpfsUrl).toHaveBeenCalledWith(
         rawHref,
-        ctx.state.ipfsRoutePrefix
+        ctx.state.ipfsRoutePrefix,
+        { allowSchemeLikeHost: false }
       );
       expect(ctx.tabsMocks.createTab).not.toHaveBeenCalled();
     });
@@ -4248,7 +4284,8 @@ describe('navigation', () => {
       expect(ctx.electronAPI.openUrlInNewWindow).not.toHaveBeenCalled();
       expect(ctx.urlUtilsMocks.formatIpfsUrl).toHaveBeenCalledWith(
         rawHref,
-        ctx.state.ipfsRoutePrefix
+        ctx.state.ipfsRoutePrefix,
+        { allowSchemeLikeHost: false }
       );
     });
   });
