@@ -154,7 +154,7 @@ async function load({ state, stamps = [], node = {} }) {
     return {
       walletState,
       registerScreenHider: jest.fn(),
-      takeSidebar: jest.fn(() => walletState.identityView.classList.add('hidden')),
+      takeSidebar: jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; }),
     };
   });
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));

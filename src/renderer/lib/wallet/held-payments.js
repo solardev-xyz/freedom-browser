@@ -145,8 +145,16 @@ export async function waitingPaymentBehind(chainId, sender) {
   );
 }
 
+// Each list read, numbered: only the latest one's answer is applied, so an
+// older read finishing last never replaces the list, selection or badge a
+// newer one painted (#1599).
+let listReads = 0;
+
 export async function refreshHeldPayments() {
-  waiting = await listWaitingPayments();
+  const read = ++listReads;
+  const list = await listWaitingPayments();
+  if (read !== listReads) return;
+  waiting = list;
   if (active && !waiting.some((payment) => payment.intentId === active.intentId)) active = null;
   row?.classList.toggle('hidden', waiting.length === 0);
   if (countBadge) countBadge.textContent = String(waiting.length);
@@ -173,7 +181,7 @@ export async function openHeldPayments() {
   await refreshHeldPayments();
   if (request !== openRequest || turn !== currentSidebarTurn() || isSignatureInFlight()) return;
   if (walletState.identityView?.classList.contains('hidden')) return;
-  takeSidebar();
+  if (!takeSidebar()) return;
   screen?.classList.remove('hidden');
   render();
 }
@@ -508,7 +516,7 @@ async function speedUpActivation(payment, { unlocked = false } = {}) {
     const before = openRequest;
     const takeBack = () => {
       if (openRequest !== before + 1 || walletState.identityView?.classList.contains('hidden')) return;
-      takeSidebar();
+      if (!takeSidebar()) return;
       screen?.classList.remove('hidden');
     };
     try {

@@ -11,7 +11,8 @@
  * `wallet:safe-discarded` and `wallet:safe-signing-closed`.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn } from './wallet-state.js';
+import { isSignatureInFlight } from './signature-flight.js';
 import { escapeHtml, truncateAddress, formatRawTokenBalance } from './wallet-utils.js';
 import { refreshBalances } from './balance-display.js';
 import { bindExplorerLink } from './explorer-link.js';
@@ -46,6 +47,9 @@ export async function openSafeSigningBoard(safeIndex) {
 }
 
 async function openPanelBoard(safeIndex) {
+  // The sidebar's turn as the board opens: its summary of an executed send
+  // takes the sidebar only if no screen took it since (#1599).
+  const turn = currentSidebarTurn();
   let result;
   try {
     result = await window.wallet.safeBoard(safeIndex);
@@ -55,18 +59,23 @@ async function openPanelBoard(safeIndex) {
   const outcome = result?.success ? result.outcome : null;
   if (!result?.success) console.error('[SafeSigning] The board did not open:', result?.error);
   if (outcome?.outcome === 'executed' && typeof outcome.executed?.hash === 'string') {
-    executed = {
-      display: outcome.display || {},
-      hash: outcome.executed.hash,
-      explorerUrl: outcome.executed.explorerUrl || null,
-    };
-    hideAllSubscreens();
-    takeSidebar();
-    screen?.classList.remove('hidden');
-    renderSuccess();
+    // The summary only on a sidebar nobody took meanwhile, and never over a
+    // live device confirmation (hideAllSubscreens would refuse it, loudly):
+    // the executed send is told all the same, and History has it.
+    if (turn === currentSidebarTurn() && !isSignatureInFlight()) {
+      executed = {
+        display: outcome.display || {},
+        hash: outcome.executed.hash,
+        explorerUrl: outcome.executed.explorerUrl || null,
+      };
+      hideAllSubscreens();
+      takeSidebar();
+      screen?.classList.remove('hidden');
+      renderSuccess();
+    }
     window.dispatchEvent(
       new CustomEvent('wallet:safe-executed', {
-        detail: { safeIndex, safeTxHash: outcome.safeTxHash, hash: executed.hash },
+        detail: { safeIndex, safeTxHash: outcome.safeTxHash, hash: outcome.executed.hash },
       })
     );
     return;

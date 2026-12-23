@@ -5,7 +5,7 @@
  * Accessible by clicking the connection banner info area.
  */
 
-import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar } from './wallet-state.js';
+import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import { isSignatureInFlight } from './signature-flight.js';
 import { open as openSidebarPanel } from '../sidebar.js';
 import { updateConnectionBanner, disconnectDapp } from './dapp-connect.js';
@@ -198,9 +198,11 @@ function signatureInFlightBlocks(what) {
 
 export async function showDappPermissions(permissionKey) {
   if (signatureInFlightBlocks('dapp permissions')) return;
+  // Read first: a screen that took the sidebar meanwhile keeps it (#1599).
+  const turn = currentSidebarTurn();
 
   const permission = await window.dappPermissions.getPermission(permissionKey);
-  if (!permission) return;
+  if (!permission || turn !== currentSidebarTurn()) return;
 
   if (signatureInFlightBlocks('dapp permissions')) return;
   hideAllSubscreens();
@@ -218,7 +220,7 @@ export async function showDappPermissions(permissionKey) {
 
   renderTxRules(txRulesOf(permission));
 
-  takeSidebar();
+  if (!takeSidebar()) return;
   dappPermsScreen?.classList.remove('hidden');
   openSidebarPanel();
 }
@@ -319,39 +321,52 @@ async function handleDappDisconnect() {
 
 export async function showSwarmPermissions(permissionKey, options = {}) {
   if (signatureInFlightBlocks('swarm permissions')) return;
+  // Read first: a screen that took the sidebar meanwhile (its own unlock
+  // prompt aside) keeps it (#1599).
+  const turn = currentSidebarTurn();
 
   const permission = await window.swarmPermissions.getPermission(permissionKey);
   if (!permission) return;
 
-  const unlocked = await ensurePublisherIdentityUnlocked(permissionKey);
-  if (!unlocked) {
-    return;
-  }
+  const unlockedTurn = await ensurePublisherIdentityUnlocked(permissionKey, turn);
+  if (unlockedTurn === null || unlockedTurn !== currentSidebarTurn()) return;
 
   if (signatureInFlightBlocks('swarm permissions')) return;
   hideAllSubscreens();
-  swarmPermsKey = permissionKey;
-  if (swarmPermsSite) swarmPermsSite.textContent = permissionKey;
+  // Claimed before the rest loads, so no screen starts from the home
+  // meanwhile; one that takes the sidebar anyway keeps it.
+  if (!takeSidebar()) return;
+  const claim = currentSidebarTurn();
+  let shown = false;
+  try {
+    swarmPermsKey = permissionKey;
+    if (swarmPermsSite) swarmPermsSite.textContent = permissionKey;
 
-  if (swarmPermsPublishToggle) swarmPermsPublishToggle.checked = permission.autoApprove?.publish === true;
-  if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = permission.autoApprove?.feeds === true;
-  if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = permission.autoApprove?.signing === true;
-  syncSwarmRuleToggles();
-  if (swarmPermsMessagingToggle) {
-    swarmPermsMessagingToggle.checked = await window.swarmPermissions.hasMessagingGrant(permissionKey);
-    syncSwarmMessagingToggle();
-  }
-  await refreshSwarmStorageToggle(permissionKey);
-  await renderActGrants(permissionKey);
-  await renderManifestGrant(permissionKey);
-  await refreshSwarmIdentitySection();
+    if (swarmPermsPublishToggle) swarmPermsPublishToggle.checked = permission.autoApprove?.publish === true;
+    if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = permission.autoApprove?.feeds === true;
+    if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = permission.autoApprove?.signing === true;
+    syncSwarmRuleToggles();
+    if (swarmPermsMessagingToggle) {
+      swarmPermsMessagingToggle.checked = await window.swarmPermissions.hasMessagingGrant(permissionKey);
+      syncSwarmMessagingToggle();
+    }
+    await refreshSwarmStorageToggle(permissionKey);
+    await renderActGrants(permissionKey);
+    await renderManifestGrant(permissionKey);
+    await refreshSwarmIdentitySection();
 
-  takeSidebar();
-  swarmPermsScreen?.classList.remove('hidden');
-  openSidebarPanel();
+    if (claim !== currentSidebarTurn() || isSignatureInFlight()) return;
+    swarmPermsScreen?.classList.remove('hidden');
+    shown = true;
+    openSidebarPanel();
 
-  if (options.focusIdentity) {
-    document.getElementById('swarm-perms-identity-section')?.scrollIntoView({ block: 'nearest' });
+    if (options.focusIdentity) {
+      document.getElementById('swarm-perms-identity-section')?.scrollIntoView({ block: 'nearest' });
+    }
+  } finally {
+    // A load that failed, its claim still standing: back to the home rather
+    // than an empty sidebar.
+    if (!shown && claim === currentSidebarTurn() && !isSignatureInFlight()) closeSwarmPerms();
   }
 }
 
@@ -520,14 +535,23 @@ async function handleSwarmDisconnect() {
   closeSwarmPerms();
 }
 
-async function ensurePublisherIdentityUnlocked(permissionKey) {
+/**
+ * Unlock the vault for `permissionKey` if it is locked. Resolves the sidebar
+ * turn to compare against afterwards: `turn` when no prompt was needed, the
+ * unlock prompt's own when one was shown; null when it wasn't unlocked, or
+ * another screen took the sidebar before the prompt would have.
+ */
+async function ensurePublisherIdentityUnlocked(permissionKey, turn) {
   try {
     const status = await window.identity.getStatus();
-    if (status.isUnlocked) return true;
-    await showVaultUnlock(permissionKey);
-    return true;
+    if (status.isUnlocked) return turn;
+    if (turn !== currentSidebarTurn()) return null;
+    const unlocking = showVaultUnlock(permissionKey);
+    const promptTurn = currentSidebarTurn();
+    await unlocking;
+    return promptTurn;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -586,8 +610,16 @@ async function activateSwarmIdentity(identity) {
 async function createSwarmAppScopedIdentity() {
   if (!swarmPermsKey) return;
   swarmPermsScreen?.classList.add('hidden');
+  const creating = showPublisherIdentityCreate(swarmPermsKey);
+  // The creation screen's turn: one after it is another screen's, which
+  // keeps the sidebar whether the creation ends saved or dismissed.
+  const turn = currentSidebarTurn();
   try {
-    const state = await showPublisherIdentityCreate(swarmPermsKey);
+    const state = await creating;
+    if (turn !== currentSidebarTurn() || !takeSidebar()) {
+      swarmPermsKey = null;
+      return;
+    }
     swarmPermsScreen?.classList.remove('hidden');
     if (state) {
       swarmPermsIdentityState = state;
@@ -598,7 +630,10 @@ async function createSwarmAppScopedIdentity() {
     }
   } catch (err) {
     console.error('[PermissionManage] Publisher identity creation dismissed:', err);
-    closeSwarmPerms();
+    // A tab change or the sidebar closing dismissed it: the home is back.
+    // Another screen took the sidebar: it keeps it, home stays hidden.
+    if (turn === currentSidebarTurn() && !isSignatureInFlight()) closeSwarmPerms();
+    else swarmPermsKey = null;
   }
 }
 
@@ -606,16 +641,25 @@ export async function showX402Permissions(originKey) {
   if (signatureInFlightBlocks('x402 permissions')) return;
 
   hideAllSubscreens();
+  // Claimed before the caps load, so no screen starts from the home
+  // meanwhile; one that takes the sidebar anyway keeps it (#1599).
+  if (!takeSidebar()) return;
+  const claim = currentSidebarTurn();
+  let shown = false;
+  try {
+    x402PermsKey = originKey;
+    if (x402PermsSite) x402PermsSite.textContent = originKey;
+    setX402PermsError('');
 
-  x402PermsKey = originKey;
-  if (x402PermsSite) x402PermsSite.textContent = originKey;
-  setX402PermsError('');
+    await renderX402Permissions();
 
-  await renderX402Permissions();
-
-  takeSidebar();
-  x402PermsScreen?.classList.remove('hidden');
-  openSidebarPanel();
+    if (claim !== currentSidebarTurn() || isSignatureInFlight()) return;
+    x402PermsScreen?.classList.remove('hidden');
+    shown = true;
+    openSidebarPanel();
+  } finally {
+    if (!shown && claim === currentSidebarTurn() && !isSignatureInFlight()) closeX402Perms();
+  }
 }
 
 async function renderX402Permissions() {

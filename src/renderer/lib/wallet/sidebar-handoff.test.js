@@ -1,70 +1,170 @@
 /**
- * One sidebar handoff (Codex round 18 on #1571): every screen that takes the
- * sidebar goes through wallet-state.js takeSidebar(), which ends the Send
- * session, so an older Send's opening, preparation, MAX or unlock writes
- * nothing and opens nothing over it. A screen that hid the wallet home
- * itself would bypass that, as Create Wallet, Connect Ledger and Phone,
- * Create Safe, Held Payments, the Safe pending list, Setup, Manage Storage
- * and Deposit did. The active account is likewise set in one place
- * (wallet-selector.js setActiveAccount), where a real change ends the
- * session too.
+ * One sidebar handoff (Codex rounds 18 and 19 on #1571 and #1599): every
+ * screen that takes the sidebar goes through wallet-state.js takeSidebar(),
+ * which ends the Send session (a Send screen still up goes with its opener's
+ * callback) and hides the wallet home, and is refused while a signature is
+ * in flight. A screen that hid the home itself would bypass all of that, as
+ * Create Wallet, Connect Ledger and Phone, Create Safe, Held Payments, the
+ * Safe pending list, Setup, Manage Storage and Deposit once did. The active
+ * account is likewise set in one place (wallet-selector.js
+ * setActiveAccount), where a real change ends the session too.
+ *
+ * The scans read every renderer module, not just this folder, and look for
+ * the ways a home hide can hide: an alias of the element, a toggle, the
+ * `hidden` property or attribute, a lookup by its id.
  */
 
 const fs = require('fs');
 const path = require('path');
 
-const walletModules = () =>
-  fs
-    .readdirSync(__dirname)
-    .filter((name) => name.endsWith('.js') && !name.endsWith('.test.js'))
-    .map((name) => ({ name, source: fs.readFileSync(path.join(__dirname, name), 'utf8') }));
+const RENDERER = path.join(__dirname, '..', '..');
 
-test('no wallet screen hides the wallet home itself: each takes the sidebar through takeSidebar()', () => {
-  const offenders = walletModules()
-    .filter(({ name }) => name !== 'wallet-state.js')
-    .filter(({ source }) => /identityView\??\.classList\.add\(\s*['"]hidden['"]\s*\)/.test(source))
-    .map(({ name }) => name);
-  expect(offenders).toEqual([]);
-});
+function rendererModules(dir = RENDERER) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === 'vendor' || entry.name === 'node_modules' ? [] : rendererModules(full);
+    if (!entry.name.endsWith('.js') || entry.name.endsWith('.test.js')) return [];
+    return [{ name: path.relative(RENDERER, full).split(path.sep).join('/'), source: fs.readFileSync(full, 'utf8') }];
+  });
+}
 
-test('the screens named in round 18 call it', () => {
-  const callers = new Set(walletModules().filter(({ source }) => /\btakeSidebar\(\)/.test(source)).map(({ name }) => name));
-  for (const name of [
-    'create-wallet.js',
-    'connect-ledger.js',
-    'connect-phone.js',
-    'create-safe.js',
-    'held-payments.js',
-    'safe-pending-list.js',
-    'publish-setup.js',
-    'stamp-manager.js',
-    'chequebook-deposit.js',
-    'receive.js',
-    'wallet-settings.js',
-    'send.js',
-  ]) {
-    expect(callers).toContain(name);
+const modules = rendererModules();
+const source = (name) => modules.find((module) => module.name === name).source;
+
+// The writes that may hide the home, each with why it isn't a takeover.
+const ALLOWED_HOME_WRITES = new Map([
+  // The handoff itself.
+  ['lib/wallet/wallet-state.js', ["walletState.identityView?.classList.add('hidden');"]],
+  // The coordinator's view mode: setup, unlock and private views have no
+  // home, and entering the identity view leaves a screen that is up alone.
+  ['lib/wallet-ui.js', ["walletState.identityView?.classList.toggle('hidden', view !== 'identity' || sidebarScreenUp());"]],
+  // A close: back to the view the sidebar shows (no home in the setup view).
+  ['lib/wallet/radicle-connection.js', ["walletState.identityView?.classList.toggle('hidden', walletState.viewMode !== 'identity');"]],
+]);
+
+test('no renderer module hides the wallet home but the handoff (and two view-mode toggles, allowed by line)', () => {
+  const offenders = [];
+  for (const { name, source: text } of modules) {
+    const allowed = ALLOWED_HOME_WRITES.get(name) || [];
+    text.split('\n').forEach((line, i) => {
+      const hides =
+        /identityView\??\.classList\.(add|toggle)\(\s*['"]hidden['"]/.test(line) ||
+        /identityView\??\.(hidden\s*=|setAttribute\(\s*['"]hidden['"])/.test(line);
+      if (hides && !allowed.includes(line.trim())) offenders.push(`${name}:${i + 1}: ${line.trim()}`);
+    });
   }
-});
-
-test('no module but the selector assigns the active account: activation, a reload and a switch all go through setActiveAccount', () => {
-  const offenders = walletModules()
-    .filter(({ name }) => name !== 'wallet-selector.js' && name !== 'wallet-state.js')
-    .filter(({ source }) => /activeWalletIndex\s*=(?!=)/.test(source))
-    .map(({ name }) => name);
   expect(offenders).toEqual([]);
 });
 
-test('takeSidebar ends the Send session, hides the home and moves the sidebar turn on', async () => {
+test('nothing holds the home element under another name, or looks it up by id, but the places that only read it', () => {
+  const ALLOWED = new Map([
+    ['lib/wallet-ui.js', ["walletState.identityView = document.getElementById('sidebar-identity');", 'const home = walletState.identityView;']],
+    ['lib/sidebar.js', ["watchHomeView(document.getElementById('sidebar-identity'));"]],
+  ]);
+  const offenders = [];
+  for (const { name, source: text } of modules) {
+    const allowed = ALLOWED.get(name) || [];
+    text.split('\n').forEach((line, i) => {
+      const aliases = /=\s*walletState\.identityView\b/.test(line) || /['"]#?sidebar-identity['"]/.test(line);
+      if (aliases && !line.trim().startsWith('*') && !allowed.includes(line.trim())) offenders.push(`${name}:${i + 1}: ${line.trim()}`);
+    });
+  }
+  expect(offenders).toEqual([]);
+});
+
+test('every handoff is checked: a refused one (a signature in flight) shows nothing, except right after hideAllSubscreens(), which already refused', () => {
+  const bare = [];
+  for (const { name, source: text } of modules) {
+    text.split('\n').forEach((line, i) => {
+      if (/^\s*takeSidebar\(\);/.test(line)) {
+        const before = text.split('\n').slice(Math.max(0, i - 12), i).join('\n');
+        if (!/hideAllSubscreens\(\);/.test(before)) bare.push(`${name}:${i + 1}`);
+      }
+    });
+  }
+  expect(bare).toEqual([]);
+});
+
+// The body of function `fn` in `text`, up to its closing brace at column 0.
+function functionBody(text, fn) {
+  const start = text.search(new RegExp(`(async\\s+)?function\\s+${fn}\\s*\\(`));
+  if (start < 0) return null;
+  const end = text.indexOf('\n}\n', start);
+  return text.slice(start, end < 0 ? undefined : end);
+}
+
+test.each([
+  ['lib/wallet/create-wallet.js', 'openCreateWallet'],
+  ['lib/wallet/connect-ledger.js', 'openConnectLedger'],
+  ['lib/wallet/connect-phone.js', 'openConnectPhone'],
+  ['lib/wallet/create-safe.js', 'openCreateSafe'],
+  ['lib/wallet/held-payments.js', 'openHeldPayments'],
+  ['lib/wallet/safe-pending-list.js', 'openSafePendingList'],
+  ['lib/wallet/publish-setup.js', 'openPublishSetup'],
+  ['lib/wallet/stamp-manager.js', 'openStampManager'],
+  ['lib/wallet/chequebook-deposit.js', 'openChequebookDeposit'],
+  ['lib/wallet/receive.js', 'openReceive'],
+  ['lib/wallet/wallet-settings.js', 'openWalletSettings'],
+  ['lib/wallet/send.js', 'openSend'],
+  ['lib/wallet/export-mnemonic.js', 'openExportMnemonic'],
+  ['lib/wallet/account-list.js', 'openSubscreen'],
+  ['lib/wallet/publisher-identities.js', 'openPublisherIdentities'],
+  ['lib/wallet/publisher-identities.js', 'openOriginIdentityDetail'],
+  ['lib/wallet/publisher-identities.js', 'createAppScopedIdentityForDetail'],
+  ['lib/wallet/publisher-identity-create.js', 'showPublisherIdentityCreate'],
+  ['lib/wallet/permission-manage.js', 'showDappPermissions'],
+  ['lib/wallet/permission-manage.js', 'showSwarmPermissions'],
+  ['lib/wallet/permission-manage.js', 'showX402Permissions'],
+  ['lib/wallet/permission-manage.js', 'createSwarmAppScopedIdentity'],
+  ['lib/wallet/dapp-x402.js', 'showApproval'],
+  ['lib/wallet/siwe-signin.js', 'show'],
+  ['lib/wallet/vault-unlock.js', 'showVaultUnlock'],
+  ['lib/wallet/safe-signing.js', 'openPanelBoard'],
+])('%s %s takes the sidebar through takeSidebar()', (name, fn) => {
+  const body = functionBody(source(name), fn);
+  expect(body).not.toBeNull();
+  expect(body).toMatch(/\btakeSidebar\(\)/);
+});
+
+test('the active account (index and address) is written in setActiveAccount alone', () => {
+  const writes = [];
+  for (const { name, source: text } of modules) {
+    text.split('\n').forEach((line, i) => {
+      if (/\b(activeWalletIndex|fullAddresses\.wallet)\s*=(?!=)/.test(line)) writes.push({ name, line: line.trim(), at: i });
+    });
+  }
+  const selector = source('lib/wallet/wallet-selector.js');
+  const body = functionBody(selector, 'setActiveAccount');
+  expect(writes.length).toBeGreaterThan(0);
+  for (const write of writes) {
+    expect(write.name).toBe('lib/wallet/wallet-selector.js');
+    expect(body).toContain(write.line);
+  }
+  expect(selector.split(/\b(?:activeWalletIndex|fullAddresses\.wallet)\s*=(?!=)/).length - 1).toBe(writes.length);
+});
+
+test('takeSidebar ends the Send session as a takeover, hides the home and moves the sidebar turn on; refused in flight', async () => {
   jest.resetModules();
   const state = await import('./wallet-state.js');
+  const flight = await import('./signature-flight.js');
   const ender = jest.fn();
   state.registerSendSessionEnder(ender);
   const add = jest.fn();
   state.walletState.identityView = { classList: { add } };
   const turn = state.currentSidebarTurn();
-  state.takeSidebar();
-  expect(ender).toHaveBeenCalledWith({ account: false });
+  expect(state.takeSidebar()).toBe(true);
+  // A takeover: Send's own screen goes too, its opener told it was handed off.
+  expect(ender).toHaveBeenCalledWith({ account: false, takeover: true });
   expect(add).toHaveBeenCalledWith('hidden');
   expect(state.currentSidebarTurn()).toBe(turn + 1);
+
+  const token = {};
+  flight.beginSignatureFlight(token);
+  ender.mockClear();
+  add.mockClear();
+  expect(state.takeSidebar()).toBe(false);
+  expect(ender).not.toHaveBeenCalled();
+  expect(add).not.toHaveBeenCalled();
+  expect(state.currentSidebarTurn()).toBe(turn + 1);
+  flight.endSignatureFlight(token);
 });

@@ -108,6 +108,9 @@ let failedRetryBtn;
 let failedCancelBtn;
 
 let isOpen = false;
+// Which opening of the screen this is: a reason written after an await
+// goes only on the visit it was meant for.
+let setupVisit = 0;
 let setupState = null;
 // The user asked for the plan list although the node can already publish.
 let showPlans = false;
@@ -319,7 +322,8 @@ export async function openPublishSetup({
 } = {}) {
   if (refuseSubscreenWhileInFlight('Publish setup screen')) return;
 
-  takeSidebar();
+  if (!takeSidebar()) return;
+  setupVisit += 1;
   screen?.classList.remove('hidden');
   isOpen = true;
   requestOrigin = typeof origin === 'string' && origin ? origin : null;
@@ -1048,6 +1052,9 @@ async function payFromWallet() {
   if (!quote) return;
   show(payWalletError, false);
 
+  // The operation this payment is for: Setup comes back to it, and says why
+  // Send didn't open, only while it is still the one on screen.
+  const opId = setupState?.operation?.id ?? null;
   closePublishSetup();
   const result = await openSend({
     recipient: quote.walletAddress,
@@ -1055,7 +1062,7 @@ async function payFromWallet() {
     tokenKey: XDAI_TOKEN_KEY,
     tokenSymbol: 'xDAI',
     amount: quote.send.display,
-    onClose: returnFromSend,
+    onClose: (how) => returnFromSend(how, opId),
     // Right before it signs, Send checks this is still the identity's own
     // node key.
     ownKey: true,
@@ -1068,7 +1075,12 @@ async function payFromWallet() {
     // the approvals panel instead, which explains itself: Setup stays
     // closed rather than reopening behind it, as for a Safe send's board.
     if (result?.board || !isWalletHomeShown()) return;
-    await openPublishSetup();
+    const reopening = openPublishSetup();
+    const visit = setupVisit;
+    await reopening;
+    // Another visit since, or another operation on screen: the reason is
+    // this payment's, and goes nowhere else.
+    if (!isOpen || visit !== setupVisit || (visibleOperation(setupState)?.id ?? null) !== opId) return;
     if (payWalletError) {
       payWalletError.textContent = result?.reason || 'The Send screen could not open.';
       show(payWalletError, true);
@@ -1076,13 +1088,15 @@ async function payFromWallet() {
   }
 }
 
-function returnFromSend({ back = false } = {}) {
+function returnFromSend({ back = false } = {}, opId = null) {
   // Only the user's own way out of Send (Back, Done, Close) comes back
   // here, and at once, while nothing else can come between. A tab the user
   // picked or a closed sidebar (closeAllSubscreens), another screen, a Safe
-  // send's board or another account closed it otherwise: stay away.
+  // send's board or another account closed it otherwise: stay away. And
+  // only to the operation this payment was for (#1599).
   if (!back) return;
-  if (isSidebarVisible() && isWalletHomeShown() && visibleOperation(setupState)) {
+  const op = visibleOperation(setupState);
+  if (isSidebarVisible() && isWalletHomeShown() && op && op.id === opId) {
     void openPublishSetup();
   }
 }

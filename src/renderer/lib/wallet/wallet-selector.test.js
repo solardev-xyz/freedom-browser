@@ -39,7 +39,8 @@ test('a wallet:records-changed broadcast reloads the stored wallet list (#1065)'
       getActiveIndex: jest.fn(async () => ({ success: true, index: SAFE.index })),
     },
   };
-  jest.doMock('./wallet-state.js', () => ({ walletState, endSendSession: jest.fn(), activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}` }));
+  const endSendSession = jest.fn();
+  jest.doMock('./wallet-state.js', () => ({ walletState, endSendSession, noteAccountChange: () => endSendSession({ account: true }), accountKeyOf: (index, address) => `${index}:${address || ''}`, activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}` }));
   jest.doMock('./wallet-utils.js', () => ({ escapeHtml: (text) => String(text) }));
   jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn(), forgetBalances: jest.fn() }));
   jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard }));
@@ -63,7 +64,7 @@ test('a wallet switch ends the Send session, so an opening for the account befor
   const walletState = { derivedWallets: [{ index: 1, address: '0x1' }], activeWalletIndex: 0, fullAddresses: {} };
   global.document = createDocument();
   global.window = { addEventListener: jest.fn(), wallet: { setActiveWallet: jest.fn(async () => ({ success: true })) } };
-  jest.doMock('./wallet-state.js', () => ({ walletState, endSendSession, activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}` }));
+  jest.doMock('./wallet-state.js', () => ({ walletState, endSendSession, noteAccountChange: () => endSendSession({ account: true }), accountKeyOf: (index, address) => `${index}:${address || ''}`, activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}` }));
   jest.doMock('./wallet-utils.js', () => ({ escapeHtml: (text) => String(text), truncateAddress: (a) => a }));
   jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn(), forgetBalances: jest.fn() }));
   jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard: jest.fn() }));
@@ -94,7 +95,8 @@ describe('the active account, set in one place', () => {
     };
     jest.doMock('./wallet-state.js', () => ({
       walletState,
-      endSendSession,
+      noteAccountChange: () => endSendSession({ account: true }),
+      accountKeyOf: (index, address) => `${index}:${address || ''}`,
       activeAccountKey: () => `${walletState.activeWalletIndex}:${walletState.fullAddresses.wallet || ''}`,
     }));
     jest.doMock('./wallet-utils.js', () => ({ escapeHtml: (text) => String(text) }));
@@ -146,5 +148,96 @@ describe('the active account, set in one place', () => {
     expect(walletState.fullAddresses.wallet).toBe(A.address);
     expect(forgetBalances).not.toHaveBeenCalled();
     expect(refreshBalances).not.toHaveBeenCalled();
+  });
+
+  // Codex round 19 on #1599, finding 2: writes in order, complete accounts.
+  const C = { index: 2, name: 'Third', address: '0x' + 'c'.repeat(40) };
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((res) => (resolve = res));
+    return { promise, resolve };
+  };
+
+  test('two selections go to main one at a time, in the order asked: the later one lands last', async () => {
+    const walletState = { derivedWallets: [A, B, C], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod } = await load(walletState);
+    const toB = deferred();
+    const toC = deferred();
+    window.wallet.setActiveWallet = jest.fn().mockImplementationOnce(() => toB.promise).mockImplementationOnce(() => toC.promise);
+    const first = mod.selectWallet(B.index);
+    const second = mod.selectWallet(C.index);
+    await Promise.resolve();
+    expect(window.wallet.setActiveWallet.mock.calls).toEqual([[B.index]]);
+    toB.resolve({ success: true });
+    await first;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(window.wallet.setActiveWallet.mock.calls).toEqual([[B.index], [C.index]]);
+    toC.resolve({ success: true });
+    await second;
+    expect(walletState.activeWalletIndex).toBe(C.index);
+    expect(walletState.fullAddresses.wallet).toBe(C.address);
+  });
+
+  test('a later selection main refuses leaves the earlier successful one standing', async () => {
+    const walletState = { derivedWallets: [A, B, C], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod } = await load(walletState);
+    window.wallet.setActiveWallet = jest.fn().mockResolvedValueOnce({ success: true }).mockResolvedValueOnce({ success: false, error: 'No such account' });
+    await Promise.all([mod.selectWallet(B.index), mod.selectWallet(C.index)]);
+    expect(walletState.activeWalletIndex).toBe(B.index);
+    expect(walletState.fullAddresses.wallet).toBe(B.address);
+  });
+
+  test("main's active index missing from the list (or the list unread): no half account, no Send session ended, no balances read", async () => {
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod, endSendSession, forgetBalances, refreshBalances } = await load(walletState);
+    window.wallet.getDerivedWallets = jest.fn(async () => ({ success: false, error: 'core busy' }));
+    window.wallet.getActiveIndex = jest.fn(async () => ({ success: true, index: 9 }));
+    await mod.loadDerivedWallets();
+    // Read again rather than show half of it, then left as it was.
+    expect(window.wallet.getActiveIndex.mock.calls.length).toBeGreaterThan(1);
+    expect(walletState.activeWalletIndex).toBe(0);
+    expect(walletState.fullAddresses.wallet).toBe(A.address);
+    expect(endSendSession).not.toHaveBeenCalled();
+    expect(forgetBalances).not.toHaveBeenCalled();
+    expect(refreshBalances).not.toHaveBeenCalled();
+  });
+
+  test('of two overlapping reloads, only the later one applies', async () => {
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod } = await load(walletState);
+    const older = deferred();
+    window.wallet.getActiveIndex = jest.fn().mockImplementationOnce(() => older.promise).mockResolvedValue({ success: true, index: B.index });
+    const first = mod.loadDerivedWallets();
+    await mod.loadDerivedWallets();
+    expect(walletState.activeWalletIndex).toBe(B.index);
+    older.resolve({ success: true, index: A.index });
+    await first;
+    expect(walletState.activeWalletIndex).toBe(B.index);
+  });
+
+  // Finding 4: an added account selects itself only while still wanted.
+  test('an added account is kept but selects nothing once its add screen is left, or another selection was asked for since the add began', async () => {
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod } = await load(walletState);
+    const left = { index: 5, name: 'Left', address: '0x' + '5'.repeat(40) };
+    await expect(mod.activateAddedWallet(left, { since: mod.selectionMark(), stillWanted: () => false })).resolves.toBe(false);
+    expect(walletState.derivedWallets).toContainEqual(left);
+    const overtaken = { index: 6, name: 'Overtaken', address: '0x' + '6'.repeat(40) };
+    const since = mod.selectionMark();
+    await mod.selectWallet(B.index);
+    await expect(mod.activateAddedWallet(overtaken, { since, stillWanted: () => true })).resolves.toBe(false);
+    expect(walletState.derivedWallets).toContainEqual(overtaken);
+    expect(window.wallet.setActiveWallet.mock.calls).toEqual([[B.index]]);
+    expect(walletState.activeWalletIndex).toBe(B.index);
+  });
+
+  test('an added account still wanted is selected, and its balances are read at once', async () => {
+    const walletState = { derivedWallets: [A, B], activeWalletIndex: 0, fullAddresses: { wallet: A.address } };
+    const { mod, refreshBalances, forgetBalances } = await load(walletState);
+    const added = { index: 7, name: 'Added', address: '0x' + '7'.repeat(40) };
+    await expect(mod.activateAddedWallet(added, { since: mod.selectionMark(), stillWanted: () => true })).resolves.toBe(true);
+    expect(walletState.activeWalletIndex).toBe(7);
+    expect(forgetBalances).toHaveBeenCalledTimes(1);
+    expect(refreshBalances).toHaveBeenCalledTimes(1);
   });
 });

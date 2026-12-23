@@ -52,6 +52,8 @@ const loadSendTestApi = async () => {
   }));
   jest.doMock('./balance-display.js', () => ({
     refreshBalances: jest.fn(),
+    balancesKnown: jest.fn(() => true),
+    onBalancesShown: jest.fn(),
     getTokensWithBalance: jest.fn(() => []),
     getChainsWithBalance: jest.fn(() => []),
     sortTokens: jest.fn((tokens) => tokens),
@@ -330,6 +332,7 @@ const SEND_ELEMENT_IDS = [
   'send-review-error', 'send-explorer-link', 'send-done-btn', 'send-error-text',
   'send-retry-btn', 'wallet-send-btn', 'send-review-fee-max', 'send-review-fee-note',
   'send-fee-warning', 'send-fee-warning-text', 'send-pending-cancel',
+  'wallet-send-error', 'wallet-send-error-text',
 ];
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -381,7 +384,10 @@ async function loadSendScreen({
   cancelSend = async () => ({ success: true }),
   // The assets with a balance on the chain: the native coin unless a test says.
   tokens = null,
+  // Whether the account's balances are read yet (balance-display.js).
+  balancesKnown = true,
 } = {}) {
+  const balanceListeners = [];
   jest.resetModules();
   // The screen arms focus/balance-refresh timers we don't care about here;
   // faking them keeps no handles alive past the test.
@@ -435,6 +441,8 @@ async function loadSendScreen({
   jest.doMock('./balance-display.js', () => ({
     refreshBalances: jest.fn(),
     forgetBalances: jest.fn(),
+    balancesKnown: jest.fn(() => balancesKnown),
+    onBalancesShown: jest.fn((fn) => balanceListeners.push(fn)),
     getTokensWithBalance: jest.fn(() => tokens || [token]),
     getChainsWithBalance: jest.fn(() => chains),
     sortTokens: jest.fn((tokens) => tokens),
@@ -457,7 +465,7 @@ async function loadSendScreen({
   const mod = await import('./send.js');
   mod.initSend();
 
-  return { mod, state, flight, elements, send };
+  return { mod, state, flight, elements, send, balanceListeners };
 }
 
 describe('send screen sidebar ownership', () => {
@@ -591,7 +599,7 @@ describe('send screen sidebar ownership', () => {
     // A dApp prompt (connect, sign) hides every sub-screen.
     state.hideAllSubscreens();
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledWith({ handedOff: true });
+    expect(onClose).toHaveBeenCalledWith({ handedOff: true, back: false });
 
     // A later close (another Send, the coordinator) must not fire it again:
     // the publish setup would reopen over whatever the user went to.
@@ -2644,5 +2652,392 @@ describe('round 18: one sidebar handoff, one review at a time', () => {
     mod.closeSend();
     expect(onClose).toHaveBeenLastCalledWith({ handedOff: false, back: false });
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});
+
+// Codex's first look at #1599 (round 19): an account change during Confirm,
+// a Safe read main answers as failed, balances still loading, and a handoff
+// that retires Send's screen with its callback.
+describe('round 19: one account per Send, from open to result', () => {
+  afterEach(() => {
+    jest.dontMock('./balance-display.js');
+    jest.dontMock('../tabs.js');
+    jest.dontMock('./safe-signing.js');
+    jest.dontMock('./safe-status.js');
+    jest.dontMock('./vault-unlock.js');
+    jest.dontMock('./publisher-identity-create.js');
+    jest.dontMock('./publisher-identity-selector.js');
+    delete global.document;
+    delete global.window;
+    delete global.CustomEvent;
+    jest.useRealTimers();
+  });
+
+  const BALANCE = { formatted: '10', raw: '10000000000000000000' };
+  const WALLET_A = { index: 0, type: 'ledger', name: 'Ledger A', address: ADDRESS };
+  const WALLET_B = { index: 1, type: 'ledger', name: 'Ledger B', address: '0x' + 'b1'.repeat(20) };
+  const settle = async (times = 6) => {
+    for (let i = 0; i < times; i += 1) await flush();
+  };
+  const shown = (elements, id) => !elements[id].classList.contains('hidden');
+  const continueToReview = async (elements) => {
+    elements['send-continue-btn'].dispatch('click');
+    await settle();
+    expect(shown(elements, 'send-review-view')).toBe(true);
+  };
+  // A Ledger account A with the real selector beside it, B one click away.
+  const onLedgerA = async (options) => {
+    const screen = await loadSendScreen(options);
+    jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard: jest.fn() }));
+    const selector = await import('./wallet-selector.js');
+    screen.state.walletState.derivedWallets = [WALLET_A, WALLET_B];
+    window.wallet.setActiveWallet = jest.fn().mockResolvedValue({ success: true });
+    return { ...screen, selector };
+  };
+  const reviewOnA = async (ctx, onClose) => {
+    await ctx.mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45', onClose });
+    await continueToReview(ctx.elements);
+  };
+  const approvalsAsked = () => window.wallet.confirmSigning.mock.calls.filter(([kind]) => kind === 'wallet-send').length;
+
+  // 1 · An account change during Confirm
+  test('B committed while A’s Confirm parses its amount: no approval is asked for, nothing sent, and only Close is left, its opener not told Back', async () => {
+    const ctx = await onLedgerA();
+    const onClose = jest.fn();
+    await reviewOnA(ctx, onClose);
+    const parse = deferred();
+    window.wallet.parseAmount = jest.fn(() => parse.promise);
+    ctx.elements['send-confirm-btn'].dispatch('click');
+    await flush();
+    await ctx.selector.selectWallet(WALLET_B.index);
+    // The device flight keeps its screen through the switch.
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(true);
+    parse.resolve({ success: true, value: '1000' });
+    await settle();
+    expect(approvalsAsked()).toBe(0);
+    expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(shown(ctx.elements, 'send-error-view')).toBe(true);
+    expect(ctx.elements['send-error-text'].textContent).toContain('account changed');
+    expect(ctx.elements['send-retry-btn'].textContent).toBe('Close');
+    ctx.elements['send-retry-btn'].dispatch('click');
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(false);
+    expect(onClose).toHaveBeenLastCalledWith({ handedOff: false, back: false });
+  });
+
+  test("B committed while A's approval is asked: the approval runs its course and its payment's outcome shows, then Try Again closes rather than reopen A's form", async () => {
+    const ctx = await onLedgerA();
+    const onClose = jest.fn();
+    await reviewOnA(ctx, onClose);
+    const approval = deferred();
+    window.wallet.confirmSigning = jest.fn((kind) => (kind === 'wallet-send' ? approval.promise : Promise.resolve({ success: true, token: 't' })));
+    ctx.elements['send-confirm-btn'].dispatch('click');
+    await settle(3);
+    expect(approvalsAsked()).toBe(1);
+    await ctx.selector.selectWallet(WALLET_B.index);
+    approval.resolve({ success: true, token: 'confirm-token', cancellable: true });
+    await settle(3);
+    expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    ctx.send.resolve({ success: false, error: 'Refused on the device' });
+    await settle(3);
+    expect(shown(ctx.elements, 'send-error-view')).toBe(true);
+    expect(ctx.elements['send-error-text'].textContent).toBe('Refused on the device');
+    expect(ctx.elements['send-retry-btn'].textContent).toBe('Close');
+    ctx.elements['send-retry-btn'].dispatch('click');
+    expect(shown(ctx.elements, 'send-input-view')).toBe(false);
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(false);
+    expect(onClose).toHaveBeenLastCalledWith({ handedOff: false, back: false });
+  });
+
+  test("B committed while A's Ledger waits: the screen stays for the device's answer, a failure is shown, and Try Again doesn't reuse A's form", async () => {
+    const ctx = await onLedgerA();
+    const onClose = jest.fn();
+    await reviewOnA(ctx, onClose);
+    ctx.elements['send-confirm-btn'].dispatch('click');
+    await settle(3);
+    expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    await ctx.selector.selectWallet(WALLET_B.index);
+    expect(shown(ctx.elements, 'send-pending-view')).toBe(true);
+    ctx.send.resolve({ success: false, error: 'Rejected on the Ledger' });
+    await settle(3);
+    expect(ctx.elements['send-error-text'].textContent).toBe('Rejected on the Ledger');
+    ctx.elements['send-retry-btn'].dispatch('click');
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(false);
+    expect(onClose).toHaveBeenLastCalledWith({ handedOff: false, back: false });
+    expect(approvalsAsked()).toBe(1);
+  });
+
+  test('a switch that lands just after a payment went out leaves its receipt up; Done tells the opener nothing about coming back', async () => {
+    const ctx = await onLedgerA();
+    const onClose = jest.fn();
+    await reviewOnA(ctx, onClose);
+    ctx.elements['send-confirm-btn'].dispatch('click');
+    await settle(3);
+    ctx.send.resolve({ success: true, hash: '0xfeed', explorerUrl: 'https://ex/0xfeed' });
+    await settle(3);
+    expect(shown(ctx.elements, 'send-success-view')).toBe(true);
+    await ctx.selector.selectWallet(WALLET_B.index);
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(true);
+    expect(shown(ctx.elements, 'send-success-view')).toBe(true);
+    ctx.elements['send-done-btn'].dispatch('click');
+    expect(onClose).toHaveBeenLastCalledWith({ handedOff: false, back: false });
+  });
+
+  test("a switch while A's review is up closes it: a review is a form, not a result", async () => {
+    const ctx = await onLedgerA();
+    const onClose = jest.fn();
+    await reviewOnA(ctx, onClose);
+    await ctx.selector.selectWallet(WALLET_B.index);
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(false);
+    expect(onClose).toHaveBeenLastCalledWith({ handedOff: false, back: false });
+  });
+
+  // 2 · A reload that read before a commit
+  test("a reload whose index read predates the switch to B neither puts A back nor closes B's Send", async () => {
+    const ctx = await onLedgerA();
+    const list = deferred();
+    window.wallet.getDerivedWallets = jest.fn().mockImplementationOnce(() => list.promise).mockResolvedValue({ success: true, wallets: [WALLET_A, WALLET_B] });
+    window.wallet.getActiveIndex = jest.fn().mockResolvedValueOnce({ success: true, index: WALLET_A.index }).mockResolvedValue({ success: true, index: WALLET_B.index });
+    const reloading = ctx.selector.loadDerivedWallets();
+    await ctx.selector.selectWallet(WALLET_B.index);
+    await ctx.mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    list.resolve({ success: true, wallets: [WALLET_A, WALLET_B] });
+    await reloading;
+    expect(ctx.state.walletState.activeWalletIndex).toBe(WALLET_B.index);
+    expect(ctx.state.walletState.fullAddresses.wallet).toBe(WALLET_B.address);
+    expect(shown(ctx.elements, 'sidebar-send')).toBe(true);
+  });
+
+  // 3 · Main's own failure answer for a Safe's state
+  const onSafe = async () => {
+    const safeBoard = jest.fn();
+    jest.doMock('./safe-signing.js', () => ({ openSafeSigningBoard: safeBoard }));
+    const screen = await loadSendScreen();
+    screen.state.walletState.derivedWallets = [{ index: 7, type: 'safe', deployed: { 100: true } }];
+    screen.state.walletState.activeWalletIndex = 7;
+    const read = deferred();
+    window.wallet.safeState = jest.fn(() => read.promise);
+    return { ...screen, safeBoard, read };
+  };
+
+  test("a Safe opening that main answers { success: false } resolves `failed`: no form, no board, and the Send button says why on the wallet home", async () => {
+    const { mod, elements, safeBoard, read } = await onSafe();
+    elements['wallet-send-error'].classList.add('hidden');
+    elements['wallet-send-btn'].dispatch('click');
+    read.resolve({ success: false, error: 'The core could not read this Safe', code: 'SAFE_READ' });
+    await settle(3);
+    expect(safeBoard).not.toHaveBeenCalled();
+    expect(shown(elements, 'sidebar-send')).toBe(false);
+    expect(shown(elements, 'wallet-send-error')).toBe(true);
+    expect(elements['wallet-send-error-text'].textContent).toContain("Couldn't check whether this Safe");
+    // A later open that works clears it.
+    window.wallet.safeState = jest.fn().mockResolvedValue({ success: true, state: null });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    expect(shown(elements, 'wallet-send-error')).toBe(false);
+  });
+
+  test('the same failure after another screen took the sidebar is `superseded`, and an ethereum: link says nothing then', async () => {
+    const { mod, state, elements, read } = await onSafe();
+    elements['wallet-send-error'].classList.add('hidden');
+    const opening = mod.openLinkSend({ chainId: 100, recipient: ADDRESS, amount: '1' });
+    state.takeSidebar();
+    read.resolve({ success: false, error: 'busy' });
+    await expect(opening).resolves.toMatchObject({ opened: false, superseded: true });
+    expect(shown(elements, 'wallet-send-error')).toBe(false);
+  });
+
+  test('an ethereum: link whose Safe read fails says why on the wallet home', async () => {
+    const { mod, elements, read } = await onSafe();
+    elements['wallet-send-error'].classList.add('hidden');
+    const opening = mod.openLinkSend({ chainId: 100, recipient: ADDRESS, amount: '1' });
+    read.resolve({ success: false, error: 'busy' });
+    await expect(opening).resolves.toMatchObject({ opened: false, failed: true });
+    expect(shown(elements, 'wallet-send-error')).toBe(true);
+  });
+
+  // 6 · Balances still loading
+  test("a form opened while the account's balances load shows no figure and declines nothing, then picks its asset and amount when they arrive", async () => {
+    const native = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, state, elements, balanceListeners } = await loadSendScreen({ balancesKnown: false, tokens: [] });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', tokenSymbol: 'xDAI', recipient: ADDRESS, amount: '0.45' });
+    expect(elements['send-asset-name'].textContent).toBe('Loading…');
+    expect(elements['send-balance-hint'].textContent).toBe('');
+    expect(elements['send-amount-error'].textContent).toBe('');
+    expect(elements['send-amount'].value).toBe('');
+    const balances = await import('./balance-display.js');
+    balances.balancesKnown.mockReturnValue(true);
+    balances.getTokensWithBalance.mockReturnValue([native]);
+    state.walletState.currentBalances = { 'gnosis-native': BALANCE };
+    balanceListeners.forEach((fn) => fn());
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+    expect(elements['send-amount'].value).toBe('0.45');
+    expect(elements['send-balance-hint'].textContent).toBe('Available: 10 xDAI');
+  });
+
+  test('a form the user changed before the balances arrived keeps what the user did', async () => {
+    const native = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, state, elements, balanceListeners } = await loadSendScreen({ balancesKnown: false, tokens: [] });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', tokenSymbol: 'xDAI', recipient: ADDRESS, amount: '0.45' });
+    elements['send-amount'].value = '2';
+    elements['send-amount'].dispatch('input');
+    const balances = await import('./balance-display.js');
+    balances.balancesKnown.mockReturnValue(true);
+    balances.getTokensWithBalance.mockReturnValue([native]);
+    state.walletState.currentBalances = { 'gnosis-native': BALANCE };
+    balanceListeners.forEach((fn) => fn());
+    expect(elements['send-amount'].value).toBe('2');
+  });
+
+  test("no asset on a new form: no figure from the form or account before", async () => {
+    const native = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, state, elements } = await loadSendScreen({ tokens: [native] });
+    state.walletState.currentBalances = { 'gnosis-native': BALANCE };
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    expect(elements['send-balance-hint'].textContent).toBe('Available: 10 xDAI');
+    mod.closeSend();
+    const balances = await import('./balance-display.js');
+    balances.getTokensWithBalance.mockReturnValue([]);
+    state.walletState.currentBalances = {};
+    await mod.openSend({ chainId: 100, recipient: ADDRESS });
+    expect(elements['send-asset-name'].textContent).toBe('No assets');
+    expect(elements['send-balance-hint'].textContent).toBe('');
+  });
+
+  // 8 · The handoff retires Send's screen with its callback
+  test('another screen taking the sidebar hides a Send still up and tells its opener, together; a newer Send does the same to an older one', async () => {
+    const { mod, state, elements } = await loadSendScreen();
+    const first = jest.fn();
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1', onClose: first });
+    const second = jest.fn();
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '2', onClose: second });
+    expect(first).toHaveBeenCalledWith({ handedOff: true, back: false });
+    expect(shown(elements, 'sidebar-send')).toBe(true);
+    expect(state.takeSidebar()).toBe(true);
+    expect(shown(elements, 'sidebar-send')).toBe(false);
+    expect(second).toHaveBeenCalledWith({ handedOff: true, back: false });
+  });
+
+  test("the handoff is refused while Send's signature is in flight: Send stays the one screen up", async () => {
+    const { mod, state, elements } = await loadSendScreen();
+    await confirmFromReview(mod, elements);
+    await settle(3);
+    expect(state.takeSidebar()).toBe(false);
+    expect(shown(elements, 'sidebar-send')).toBe(true);
+    expect(shown(elements, 'send-pending-view')).toBe(true);
+  });
+
+  test('a review retired in place confirms nothing, whatever its button still shows', async () => {
+    const { mod, state, elements } = await loadSendScreen();
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    await continueToReview(elements);
+    state.endSendSession();
+    elements['send-confirm-btn'].dispatch('click');
+    await settle(3);
+    expect(approvalsAsked()).toBe(0);
+    expect(window.wallet.parseAmount).toHaveBeenCalledTimes(1);
+  });
+
+  test('Publisher Identities answering late leaves a Send started meanwhile the one screen up, and still working', async () => {
+    jest.doMock('./vault-unlock.js', () => ({ showVaultUnlock: jest.fn() }));
+    jest.doMock('./publisher-identity-create.js', () => ({ showPublisherIdentityCreate: jest.fn() }));
+    jest.doMock('./publisher-identity-selector.js', () => ({
+      BEE_WALLET_IDENTITY_ID: 'bee',
+      getActivePublisherIdentity: jest.fn(),
+      identityLabel: jest.fn(),
+      renderPublisherIdentitySelector: jest.fn(),
+    }));
+    const { mod, state, elements } = await loadSendScreen();
+    const identities = await import('./publisher-identities.js');
+    identities.initPublisherIdentities();
+    const origins = deferred();
+    window.swarmFeedStore = { getAllOrigins: jest.fn(() => origins.promise) };
+    const opening = identities.openPublisherIdentities();
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    const turn = state.currentSidebarTurn();
+    origins.resolve([]);
+    await opening;
+    expect(state.currentSidebarTurn()).toBe(turn);
+    expect(shown(elements, 'sidebar-send')).toBe(true);
+    await continueToReview(elements);
+  });
+
+  // Review and MAX leftovers
+  test('a new review starts its unlock empty: no password or error from the review before', async () => {
+    const { mod, state, elements } = await loadSendScreen();
+    state.walletState.derivedWallets = [{ index: 0, type: 'software' }];
+    window.identity = {
+      getStatus: jest.fn().mockResolvedValue({ isUnlocked: false }),
+      getVaultMeta: jest.fn().mockResolvedValue({ userKnowsPassword: true }),
+      unlock: jest.fn().mockResolvedValue({ success: false, error: 'Incorrect password' }),
+    };
+    window.quickUnlock = { canUseTouchId: jest.fn().mockResolvedValue(false), isEnabled: jest.fn().mockResolvedValue(false) };
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    await continueToReview(elements);
+    elements['send-password-input'].value = 'wrong';
+    elements['send-password-submit'].dispatch('click');
+    await settle(3);
+    expect(shown(elements, 'send-unlock-error')).toBe(true);
+    elements['send-password-input'].value = 'half-typed';
+    elements['send-edit-btn'].dispatch('click');
+    await continueToReview(elements);
+    expect(elements['send-password-input'].value).toBe('');
+    expect(shown(elements, 'send-unlock-error')).toBe(false);
+  });
+
+  test('an unlock by hand within the 100 ms leaves the automatic Touch ID prompt out', async () => {
+    const { mod, state, elements } = await loadSendScreen();
+    state.walletState.derivedWallets = [{ index: 0, type: 'software' }];
+    window.identity = {
+      getStatus: jest.fn().mockResolvedValue({ isUnlocked: false }),
+      getVaultMeta: jest.fn().mockResolvedValue({ userKnowsPassword: true }),
+      unlock: jest.fn().mockResolvedValue({ success: true }),
+    };
+    window.quickUnlock = {
+      canUseTouchId: jest.fn().mockResolvedValue(true),
+      isEnabled: jest.fn().mockResolvedValue(true),
+      unlock: jest.fn().mockResolvedValue({ success: true }),
+    };
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    await continueToReview(elements);
+    elements['send-password-input'].value = 'secret';
+    elements['send-password-submit'].dispatch('click');
+    await settle(3);
+    await jest.advanceTimersByTimeAsync(100);
+    expect(window.quickUnlock.unlock).not.toHaveBeenCalled();
+  });
+
+  test("a review whose vault state can't be read is locked, whatever the review before left", async () => {
+    const { mod, state, elements } = await loadSendScreen();
+    state.walletState.derivedWallets = [{ index: 0, type: 'software' }];
+    window.identity = { getStatus: jest.fn().mockResolvedValueOnce({ isUnlocked: true }).mockRejectedValue(new Error('core down')) };
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    await continueToReview(elements);
+    expect(shown(elements, 'send-unlock-section')).toBe(false);
+    elements['send-edit-btn'].dispatch('click');
+    await continueToReview(elements);
+    expect(shown(elements, 'send-unlock-section')).toBe(true);
+    expect(elements['send-confirm-btn'].disabled).toBe(true);
+  });
+
+  test("MAX takes main's failure answer for a gas price as a failure: the fallback figure, not the whole balance", async () => {
+    const { mod, state, elements } = await loadSendScreen();
+    state.walletState.currentBalances = { 'gnosis-native': BALANCE };
+    window.wallet.getGasPrice = jest.fn().mockResolvedValue({ success: false, error: 'rpc down' });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '' });
+    elements['send-max-btn'].dispatch('click');
+    await settle(3);
+    expect(elements['send-amount'].value).toBe(String(10 - 0.0001));
+  });
+
+  test("an ethereum: link's amount for a Safe goes on the Safe's own chain's coin", async () => {
+    const native = { key: '100:native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, state, elements } = await loadSendScreen({ tokens: [native] });
+    state.walletState.derivedWallets = [{ index: 7, type: 'safe', deployed: { 100: true } }];
+    state.walletState.activeWalletIndex = 7;
+    window.wallet.safeState = jest.fn().mockResolvedValue({ success: true, state: null });
+    const balances = await import('./balance-display.js');
+    balances.getTokensWithBalance.mockImplementation((chainId) => (chainId === 100 ? [native] : []));
+    await mod.openLinkSend({ chainId: 1, recipient: ADDRESS, amount: '0.5' });
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+    expect(elements['send-amount'].value).toBe('0.5');
   });
 });

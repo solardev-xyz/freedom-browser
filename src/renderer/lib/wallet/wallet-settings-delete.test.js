@@ -49,8 +49,8 @@ async function loadSettings(wallet, { deleteWallet = jest.fn(async () => ({ succ
     activeWalletIndex: wallet.index,
   };
   const selectWallet = jest.fn(async () => {});
-  const takeSidebar = jest.fn(() => walletState.identityView.classList.add('hidden'));
-  jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), takeSidebar }));
+  const takeSidebar = jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; });
+  jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), onAccountChange: jest.fn(), takeSidebar }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: jest.fn(() => false) }));
   jest.doMock('./wallet-selector.js', () => ({ selectWallet, loadDerivedWallets: jest.fn(async () => {}) }));
   const mod = await import('./wallet-settings.js');

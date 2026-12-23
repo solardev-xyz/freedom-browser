@@ -103,3 +103,68 @@ test('Receive takes the sidebar through the one handoff: the home goes and the s
   expect(state.walletState.identityView.classList.contains('hidden')).toBe(true);
   expect(elements['sidebar-receive'].classList.contains('hidden')).toBe(false);
 });
+
+// Codex round 19 on #1599, finding 7: Copy's confirmation belongs to its
+// visit and press, a failed copy confirms nothing, and a change of account
+// closes the screen.
+describe('Copy, and a change of account', () => {
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] }));
+  afterEach(() => jest.useRealTimers());
+
+  const label = (elements) => elements['receive-copy-btn'].children[0]?.textContent;
+  async function withLabel() {
+    const ctx = await loadReceive();
+    const span = createElement('span', { textContent: 'Copy Address' });
+    ctx.elements['receive-copy-btn'].appendChild(span);
+    ctx.elements['receive-copy-btn'].querySelector = () => span;
+    return ctx;
+  }
+
+  test("a copy that answers after Receive was left and reopened confirms nothing on the new visit", async () => {
+    const { mod, elements } = await withLabel();
+    let answer;
+    window.electronAPI.copyText = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    void mod.openReceive();
+    elements['receive-copy-btn'].dispatch('click');
+    mod.closeReceive();
+    void mod.openReceive();
+    answer({ success: true });
+    await flush();
+    expect(label(elements)).toBe('Copy Address');
+    expect(elements['receive-copy-btn'].classList.contains('copied')).toBe(false);
+  });
+
+  test("main's own failure answer confirms nothing", async () => {
+    const { mod, elements } = await withLabel();
+    window.electronAPI.copyText = jest.fn().mockResolvedValue({ success: false, error: 'No text provided' });
+    void mod.openReceive();
+    elements['receive-copy-btn'].dispatch('click');
+    await flush();
+    expect(label(elements)).toBe('Copy Address');
+  });
+
+  test("an earlier press's timer doesn't clear a later confirmation", async () => {
+    const { mod, elements } = await withLabel();
+    window.electronAPI.copyText = jest.fn().mockResolvedValue({ success: true });
+    void mod.openReceive();
+    elements['receive-copy-btn'].dispatch('click');
+    await flush();
+    await jest.advanceTimersByTimeAsync(1500);
+    elements['receive-copy-btn'].dispatch('click');
+    await flush();
+    await jest.advanceTimersByTimeAsync(600);
+    expect(label(elements)).toBe('Copied!');
+    await jest.advanceTimersByTimeAsync(1500);
+    expect(label(elements)).toBe('Copy Address');
+  });
+
+  test('another account active while Receive is up closes it: no address of the account before stays on offer', async () => {
+    const { mod, state, elements } = await withLabel();
+    void mod.openReceive();
+    expect(elements['sidebar-receive'].classList.contains('hidden')).toBe(false);
+    state.walletState.fullAddresses.wallet = B;
+    state.noteAccountChange();
+    expect(elements['sidebar-receive'].classList.contains('hidden')).toBe(true);
+    expect(state.walletState.identityView.classList.contains('hidden')).toBe(false);
+  });
+});

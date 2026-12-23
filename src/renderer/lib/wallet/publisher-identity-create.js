@@ -44,7 +44,12 @@ export function showPublisherIdentityCreate(origin) {
     if (labelInput) labelInput.value = '';
     hideError();
 
-    takeSidebar();
+    // Refused while a signature owns the sidebar: the request ends there.
+    if (!takeSidebar()) {
+      pending = null;
+      reject({ code: 4001, message: 'Another signature is waiting for confirmation' });
+      return;
+    }
     screen?.classList.remove('hidden');
     setTimeout(() => labelInput?.focus(), 0);
   });

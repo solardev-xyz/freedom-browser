@@ -16,12 +16,34 @@ export function initBalanceDisplay() {
   balanceErrorEl = document.getElementById('balance-error');
 }
 
-// Each balance read, numbered as it starts (cached or fresh): its answer is
-// shown only while its address is still the active account's, and only if
-// no later read's answer was shown first. A late answer for account A can't
-// replace B's balances, nor an older answer a newer one (#1571).
-let balanceReads = 0;
-let balancesShown = 0;
+// Balance answers, per account generation (forgetBalances starts a new one):
+// an answer shows only while its address is still the active account's and
+// its generation current. Fresh reads are numbered as they start, and only
+// the latest one's answer to arrive yet shows: an older answer never
+// replaces a newer one (#1571). A cached answer is provisional: it shows
+// only until a fresh one has, and holds back no fresh read under way
+// (#1599).
+let balanceGeneration = 0;
+let freshReads = 0;
+let freshShown = 0;
+// Whether a fresh answer has shown in this generation: a cached one doesn't then.
+let freshInGeneration = false;
+// The address whose balances are shown, or null while the active account's
+// are still to be read (loading, not zero).
+let balancesAddress = null;
+const balanceListeners = [];
+
+const sameAddress = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+
+/** Whether the balances shown are the active account's (read, not loading). */
+export function balancesKnown() {
+  return balancesAddress !== null && sameAddress(balancesAddress, walletState.fullAddresses.wallet);
+}
+
+/** Run `fn` each time the active account's balances are shown. */
+export function onBalancesShown(fn) {
+  balanceListeners.push(fn);
+}
 
 /**
  * Forget the balances shown: the active account changed. Until the new
@@ -29,8 +51,10 @@ let balancesShown = 0;
  * check) goes by the account before's, and no read still out for it shows.
  */
 export function forgetBalances() {
-  balanceReads += 1;
-  balancesShown = balanceReads;
+  balanceGeneration += 1;
+  freshShown = freshReads;
+  freshInGeneration = false;
+  balancesAddress = null;
   walletState.currentBalances = {};
   renderAssetList();
 }
@@ -46,7 +70,7 @@ export async function refreshBalances(forceRefresh = false) {
 
   if (!userAddress) return;
 
-  const read = ++balanceReads;
+  const read = { fresh: ++freshReads, generation: balanceGeneration };
   hideBalanceError();
 
   try {
@@ -214,17 +238,26 @@ export function renderAssetList() {
 }
 
 /**
- * Display user wallet balances in the Wallet tab: read `read`'s answer for
- * `address`, unless the account has changed or a later read shows already.
+ * Display user wallet balances in the Wallet tab: `read`'s answer for
+ * `address`, unless the account has changed since, or a newer fresh answer
+ * shows already (for a cached answer: any fresh one).
  */
 function displayUserBalances(read, address, balances) {
   if (!balances) return;
-  if (address !== walletState.fullAddresses.wallet || read < balancesShown) return;
-  balancesShown = read;
+  if (!sameAddress(address, walletState.fullAddresses.wallet) || read.generation !== balanceGeneration) return;
+  if (read.fresh === null) {
+    if (freshInGeneration) return;
+  } else {
+    if (read.fresh < freshShown) return;
+    freshShown = read.fresh;
+    freshInGeneration = true;
+  }
+  balancesAddress = address;
 
   // Store balances and re-render to show only non-zero assets
   walletState.currentBalances = balances;
   renderAssetList();
+  balanceListeners.forEach((fn) => fn());
 }
 
 /**
@@ -235,7 +268,7 @@ export async function loadCachedBalances() {
 
   if (!userAddress) return;
 
-  const read = ++balanceReads;
+  const read = { fresh: null, generation: balanceGeneration };
   try {
     const userResult = await window.wallet.getBalancesCached(userAddress);
 

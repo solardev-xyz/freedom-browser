@@ -207,7 +207,7 @@ export function initStampManager() {
 export async function openStampManager() {
   if (refuseSubscreenWhileInFlight('Stamp manager screen')) return;
 
-  takeSidebar();
+  if (!takeSidebar()) return;
   stampManagerScreen?.classList.remove('hidden');
   isOpen = true;
   loadedKey = null;

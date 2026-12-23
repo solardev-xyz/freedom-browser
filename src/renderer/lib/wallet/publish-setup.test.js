@@ -114,7 +114,7 @@ async function load({ state, openSendResult = { opened: true } }) {
   const identityView = new FakeElement();
   const walletState = { identityView };
   const openSend = jest.fn().mockResolvedValue(openSendResult);
-  const takeSidebar = jest.fn(() => identityView.classList.add('hidden'));
+  const takeSidebar = jest.fn(() => { identityView.classList.add('hidden'); return true; });
   jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), takeSidebar }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
   jest.doMock('./send.js', () => ({ openSend }));
@@ -619,6 +619,27 @@ describe('paying from the Freedom wallet', () => {
     expect(ctx.visible('sidebar-publish-setup')).toBe(true);
     expect(ctx.visible('publish-pay-wallet-error')).toBe(true);
     expect(ctx.elements['publish-pay-wallet-error'].textContent).toBe(reason);
+  });
+
+  // Codex round 19 on #1599: the return and the reason belong to the
+  // operation this payment was for.
+  test("Back on Send doesn't bring Setup back for another operation than the one paid", async () => {
+    const { openSend, visible, emitState } = await openPay();
+    emitState({ ...payState(), operation: { ...payState().operation, id: 31 } });
+    openSend.mock.calls[0][0].onClose({ handedOff: false, back: true });
+    expect(visible('sidebar-publish-setup')).toBe(false);
+  });
+
+  test("a reason for a Send that didn't open is written only on the visit, and for the operation, it was meant for", async () => {
+    const reason = "Couldn't check whether this Safe has a transaction waiting for signatures. Try again.";
+    const ctx = await load({ state: payState(), openSendResult: { opened: false, failed: true, reason } });
+    await ctx.mod.openPublishSetup();
+    // Setup's read on reopening says another operation is up now.
+    window.publishSetup.getState.mockResolvedValue({ ...payState(), operation: { ...payState().operation, id: 32 } });
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(true);
+    expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
   });
 
   test('Setup takes the sidebar through the one handoff, which ends a Send still opening', async () => {

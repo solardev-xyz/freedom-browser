@@ -329,6 +329,8 @@ async function loadDappX402(options = {}) {
   global.document = document;
   global.HTMLInputElement = FakeInputElement;
 
+  // The sidebar's turn: one more each time a screen takes it.
+  const sidebar = { turn: 0 };
   jest.doMock('./wallet-state.js', () => ({
     walletState: {
       identityView,
@@ -337,7 +339,8 @@ async function loadDappX402(options = {}) {
     },
     registerScreenHider: jest.fn((fn) => screenHiders.push(fn)),
     hideAllSubscreens,
-    takeSidebar: jest.fn(() => identityView.classList.add('hidden')),
+    currentSidebarTurn: jest.fn(() => sidebar.turn),
+    takeSidebar: jest.fn(() => { sidebar.turn += 1; identityView.classList.add('hidden'); return true; }),
   }));
   jest.doMock('../sidebar.js', () => ({
     open: openSidebarPanel,
@@ -359,6 +362,7 @@ async function loadDappX402(options = {}) {
 
   return {
     mod,
+    sidebar,
     document,
     elements: document.elements,
     electronAPI,
@@ -380,6 +384,32 @@ describe('dapp-x402 approval card lifecycle', () => {
     global.document = originalDocument;
     global.HTMLInputElement = originalHtmlInputElement;
     jest.restoreAllMocks();
+  });
+
+  // Codex round 19 on #1599, finding 8: the card claims the sidebar before
+  // its unlock state is read; a screen that takes it meanwhile keeps it.
+  test('a screen that takes the sidebar while the card reads its unlock state keeps it: the card shows nothing, is answered, and the home stays hidden', async () => {
+    const ctx = await loadDappX402();
+    let status;
+    global.window.identity.getStatus = jest.fn(() => new Promise((resolve) => (status = resolve)));
+    ctx.elements['sidebar-x402-approval'].classList.add('hidden');
+    const opening = ctx.approvalNeededHandlers[0]({
+      webContentsId: 7,
+      detectionId: 'event-det',
+      url: 'https://pay.example/article',
+      resourceType: 'image',
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+    ctx.sidebar.turn += 1; // an ethereum: link's Send, say
+    status({ isUnlocked: true });
+    await opening;
+    await flushMicrotasks();
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(true);
+    expect(ctx.electronAPI.x402Reject).toHaveBeenCalledWith({ detectionId: 'det-1' });
+    expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+    expect(ctx.openSidebarPanel).not.toHaveBeenCalled();
   });
 
   test('renders an approval card from the approval-needed event and submits the selected grant', async () => {

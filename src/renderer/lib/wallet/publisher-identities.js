@@ -5,8 +5,8 @@
  * publisher identity.
  */
 
-import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
-import { refuseSubscreenWhileInFlight } from './signature-flight.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
+import { refuseSubscreenWhileInFlight, isSignatureInFlight } from './signature-flight.js';
 import { escapeHtml } from './wallet-utils.js';
 import { showVaultUnlock } from './vault-unlock.js';
 import { showPublisherIdentityCreate } from './publisher-identity-create.js';
@@ -62,12 +62,16 @@ export function initPublisherIdentities() {
 
 export async function openPublisherIdentities() {
   if (refuseSubscreenWhileInFlight('Publisher identities screen')) return;
+  // The list is read first: a screen that took the sidebar meanwhile (a
+  // Send the user started, say) keeps it, and this opens nothing (#1599).
+  const turn = currentSidebarTurn();
 
   await reloadEntries();
+  if (turn !== currentSidebarTurn()) return;
   if (filterInput) filterInput.value = '';
   showPublisherIdentityList();
 
-  takeSidebar();
+  if (!takeSidebar()) return;
   screen?.classList.remove('hidden');
 }
 
@@ -144,13 +148,15 @@ function showPublisherIdentityList() {
 }
 
 async function openOriginIdentityDetail(origin, note = '') {
-  const unlocked = await ensurePublisherIdentityUnlocked(origin);
-  if (!unlocked) return;
+  // After the unlock (its own prompt excepted), only if no screen took the
+  // sidebar meanwhile.
+  const turn = await ensurePublisherIdentityUnlocked(origin, currentSidebarTurn());
+  if (turn === null || turn !== currentSidebarTurn()) return;
 
   activeDetailOrigin = origin;
   listView?.classList.add('hidden');
   detailView?.classList.remove('hidden');
-  takeSidebar();
+  if (!takeSidebar()) return;
   screen?.classList.remove('hidden');
   if (detailOrigin) detailOrigin.textContent = origin;
 
@@ -184,14 +190,23 @@ function renderIdentityDetail(note) {
   }
 }
 
-async function ensurePublisherIdentityUnlocked(origin) {
+/**
+ * Unlock the vault for `origin` if it is locked. Resolves the sidebar turn
+ * to compare against afterwards: `turn` when no prompt was needed, the
+ * unlock prompt's own when one was shown; null when it wasn't unlocked, or
+ * another screen took the sidebar before the prompt would have.
+ */
+async function ensurePublisherIdentityUnlocked(origin, turn) {
   try {
     const status = await window.identity.getStatus();
-    if (status.isUnlocked) return true;
-    await showVaultUnlock(origin);
-    return true;
+    if (status.isUnlocked) return turn;
+    if (turn !== currentSidebarTurn()) return null;
+    const unlocking = showVaultUnlock(origin);
+    const promptTurn = currentSidebarTurn();
+    await unlocking;
+    return promptTurn;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -213,8 +228,16 @@ async function activateIdentityForDetail(identity) {
 async function createAppScopedIdentityForDetail() {
   if (!activeDetailOrigin) return;
   screen?.classList.add('hidden');
+  const creating = showPublisherIdentityCreate(activeDetailOrigin);
+  // The creation screen's turn: one after it is another screen's, which
+  // keeps the sidebar whether the creation ends saved or dismissed.
+  const turn = currentSidebarTurn();
   try {
-    const state = await showPublisherIdentityCreate(activeDetailOrigin);
+    const state = await creating;
+    if (turn !== currentSidebarTurn() || !takeSidebar()) {
+      resetDetailState();
+      return;
+    }
     screen?.classList.remove('hidden');
     detailView?.classList.remove('hidden');
     listView?.classList.add('hidden');
@@ -229,7 +252,11 @@ async function createAppScopedIdentityForDetail() {
     }
   } catch (err) {
     console.error('[PublisherIdentities] Publisher identity creation dismissed:', err);
-    closePublisherIdentities();
+    // A tab change or the sidebar closing dismissed it (the coordinator
+    // closes this screen too): the home is back. Another screen dismissed it
+    // by taking the sidebar: that screen keeps it, home stays hidden.
+    if (turn === currentSidebarTurn() && !isSignatureInFlight()) closePublisherIdentities();
+    else resetDetailState();
   }
 }
 

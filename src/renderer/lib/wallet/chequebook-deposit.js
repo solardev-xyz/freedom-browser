@@ -127,7 +127,7 @@ export function initChequebookDeposit() {
 export async function openChequebookDeposit() {
   if (refuseSubscreenWhileInFlight('Chequebook deposit screen')) return;
 
-  takeSidebar();
+  if (!takeSidebar()) return;
   depositScreen?.classList.remove('hidden');
   isOpen = true;
 

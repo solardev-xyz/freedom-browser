@@ -19,7 +19,7 @@
  * entirely in main — the approval card never fires for that case.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -376,9 +376,13 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   }
 
   hideAllSubscreens();
+  // The card claims the sidebar now, before its unlock state is read: no
+  // screen starts from the home meanwhile (#1599).
+  if (!takeSidebar()) return;
+  const claim = currentSidebarTurn();
   resetGrantEditor();
 
-  pending = {
+  const card = {
     webContentsId,
     detectionId: details.detectionId ?? detectionId ?? null,
     resourceType: resourceType ?? null,
@@ -390,11 +394,25 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
     selectedAcceptIndex: details.initialSelectionIndex ?? 0,
     signing: false,
   };
+  pending = card;
 
   renderCard();
   await checkUnlockState();
 
-  takeSidebar();
+  if (pending !== card) return;
+  // Another surface's signature began meanwhile (not this card's own Pay):
+  // the detection stays with main and is offered again the next time the
+  // page asks, as above.
+  if (isSignatureInFlight() && !card.signing) {
+    pending = null;
+    return;
+  }
+  // Another screen took the sidebar meanwhile: it keeps it, and this card
+  // is answered as its screen hider would have answered it.
+  if (claim !== currentSidebarTurn()) {
+    reject({ restoreHome: false }).catch((err) => console.error('[x402] superseded reject failed:', err));
+    return;
+  }
   screen?.classList.remove('hidden');
   openSidebarPanel();
 }
@@ -939,15 +957,17 @@ function handleApprovalResult({ detectionId, success, error, cancelled }) {
   restoreCardWithError(pending, error);
 }
 
-async function reject() {
+// `restoreHome`: false when another screen has the sidebar now, so the home
+// stays hidden behind it.
+async function reject({ restoreHome = true } = {}) {
   if (!pending) {
-    closeAndReset();
+    closeAndReset({ restoreHome });
     return;
   }
   const id = pending.webContentsId;
   const detectionId = pending.detectionId;
   const isSubresource = pending.resourceType && pending.resourceType !== 'mainFrame';
-  closeAndReset();
+  closeAndReset({ restoreHome });
   try {
     if (isSubresource && detectionId) {
       // Subresource flow: settle the pending approval Promise so the
@@ -992,9 +1012,9 @@ function findWebviewByWebContentsId(webContentsId) {
   return null;
 }
 
-function closeAndReset() {
+function closeAndReset({ restoreHome = true } = {}) {
   screen?.classList.add('hidden');
-  walletState.identityView?.classList.remove('hidden');
+  if (restoreHome) walletState.identityView?.classList.remove('hidden');
   // The card is gone, so whatever signature it owned is settled — release
   // the sidebar (no-op unless this card holds the lock).
   endSignatureFlight(pending);

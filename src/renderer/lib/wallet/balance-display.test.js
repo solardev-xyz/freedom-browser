@@ -1,4 +1,4 @@
-import { startBalanceRefresh, loadCachedBalances, refreshBalances } from './balance-display.js';
+import { startBalanceRefresh, loadCachedBalances, refreshBalances, forgetBalances, balancesKnown, onBalancesShown } from './balance-display.js';
 import { walletState } from './wallet-state.js';
 
 beforeEach(() => jest.useFakeTimers());
@@ -92,5 +92,65 @@ describe('balance replies, per account and in order', () => {
     answer(0, NINETY_NINE);
     await older;
     expect(walletState.currentBalances).toEqual(ONE);
+  });
+});
+
+// Codex round 19 on #1599, findings 5 and 6: a cached answer is provisional,
+// and the balances shown say whose they are (loading is not zero).
+describe('cached answers, and whose balances are shown', () => {
+  const A = '0x' + 'a'.repeat(40);
+  const CACHED = { native: { formatted: '5' } };
+  const FRESH = { native: { formatted: '7' } };
+  let fresh;
+  let cached;
+  beforeEach(() => {
+    fresh = [];
+    cached = [];
+    global.document = { hidden: false, getElementById: () => null };
+    global.window = {
+      wallet: {
+        getBalances: jest.fn(() => new Promise((resolve) => fresh.push(resolve))),
+        getBalancesCached: jest.fn(() => new Promise((resolve) => cached.push(resolve))),
+      },
+    };
+    walletState.fullAddresses = { wallet: A, swarm: null };
+    forgetBalances();
+  });
+
+  test('a cached answer arriving after a fresh one shows nothing', async () => {
+    const live = refreshBalances();
+    const disk = loadCachedBalances();
+    fresh[0]({ success: true, balances: FRESH });
+    await live;
+    cached[0]({ success: true, balances: CACHED });
+    await disk;
+    expect(walletState.currentBalances).toEqual(FRESH);
+  });
+
+  test('a cached answer started after a fresh read, and arriving first, holds that read back from nothing', async () => {
+    const live = refreshBalances();
+    const disk = loadCachedBalances();
+    cached[0]({ success: true, balances: CACHED });
+    await disk;
+    expect(walletState.currentBalances).toEqual(CACHED);
+    fresh[0]({ success: true, balances: FRESH });
+    await live;
+    expect(walletState.currentBalances).toEqual(FRESH);
+  });
+
+  test("not known while the active account's are still to be read; known once shown, and listeners hear it", async () => {
+    const heard = jest.fn();
+    onBalancesShown(heard);
+    expect(balancesKnown()).toBe(false);
+    const live = refreshBalances();
+    fresh[0]({ success: true, balances: FRESH });
+    await live;
+    expect(balancesKnown()).toBe(true);
+    expect(heard).toHaveBeenCalledTimes(1);
+    // Another account's address in an answer's casing is still that account.
+    walletState.fullAddresses.wallet = A.toUpperCase().replace('0X', '0x');
+    expect(balancesKnown()).toBe(true);
+    forgetBalances();
+    expect(balancesKnown()).toBe(false);
   });
 });

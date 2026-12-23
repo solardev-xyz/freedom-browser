@@ -174,7 +174,7 @@ const loadScreen = async ({ world = null } = {}) => {
     return {
       walletState,
       registerScreenHider: jest.fn(),
-      takeSidebar: jest.fn(() => walletState.identityView.classList.add('hidden')),
+      takeSidebar: jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; }),
     };
   });
   jest.doMock('./signature-flight.js', () => ({
@@ -183,6 +183,7 @@ const loadScreen = async ({ world = null } = {}) => {
   jest.doMock('./wallet-selector.js', () => ({
     loadDerivedWallets: jest.fn(async () => {}),
     activateAddedWallet: jest.fn(async () => {}),
+    selectionMark: jest.fn(() => 0),
   }));
   jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn() }));
   jest.doMock('./wallet-utils.js', () => ({
@@ -421,6 +422,26 @@ describe('connect ledger, through main and the core', () => {
       expect(ctx.accountsView.classList.contains('hidden')).toBe(false);
     };
 
+    // Codex round 19 on #1599, finding 4: an add finishing after the user
+    // left keeps its account, and no longer selects it.
+    test('leaving the screen while an add waits keeps the account added, and no longer wants it selected', async () => {
+      await open();
+      await toAccountsStep();
+      let stillWanted = null;
+      ctx.activateAddedWallet.mockImplementation(async (_wallet, options) => {
+        stillWanted = options.stillWanted;
+        return false;
+      });
+      ctx.choose(ctx.listed()[0]);
+      ctx.submitBtn.dispatch('click');
+      await ctx.mod.closeConnectLedger();
+      await driver.settled(ctx);
+      await flushMicrotasks();
+      expect(ctx.addAccount).toHaveBeenCalled();
+      expect(ctx.activateAddedWallet).toHaveBeenCalledTimes(1);
+      expect(stillWanted()).toBe(false);
+    });
+
     test('the account is added, and the success step shows its address', async () => {
       const onDevice = deviceAccount('device-a', live(0)).address;
       await open();
@@ -438,7 +459,9 @@ describe('connect ledger, through main and the core', () => {
       expect(ctx.resultName.textContent).toBe('My Stax');
       expect(ctx.resultAddress.textContent).toBe(onDevice);
       expect(ctx.activateAddedWallet).toHaveBeenCalledWith(
-        expect.objectContaining({ address: onDevice })
+        expect.objectContaining({ address: onDevice }),
+        // Selected only while this visit still wants it (#1599).
+        expect.objectContaining({ since: 0, stillWanted: expect.any(Function) })
       );
       // The device showed the address for the user to confirm, and the
       // core wrote the record.

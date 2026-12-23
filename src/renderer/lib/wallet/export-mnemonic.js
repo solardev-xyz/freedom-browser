@@ -83,7 +83,7 @@ function setupExportMnemonicListeners() {
 async function openExportMnemonic() {
   if (refuseSubscreenWhileInFlight('Recovery phrase screen')) return;
 
-  takeSidebar();
+  if (!takeSidebar()) return;
   exportMnemonicScreen?.classList.remove('hidden');
 
   await configureUnlockUI();

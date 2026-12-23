@@ -4,7 +4,7 @@
  * Multi-wallet dropdown, switching, loadDerivedWallets.
  */
 
-import { walletState, endSendSession, activeAccountKey } from './wallet-state.js';
+import { walletState, noteAccountChange, activeAccountKey, accountKeyOf } from './wallet-state.js';
 import { escapeHtml } from './wallet-utils.js';
 import { refreshBalances, forgetBalances } from './balance-display.js';
 import { refreshSafeStatusCard } from './safe-status.js';
@@ -204,9 +204,15 @@ function renderWalletList() {
   });
 }
 
+// Each row button's pending reset: a second copy restarts it, so an earlier
+// copy's timer never clears the later confirmation.
+const copyResets = new WeakMap();
+
 async function handleCopyWalletAddress(address, buttonEl) {
   try {
-    await window.electronAPI.copyText(address);
+    const result = await window.electronAPI.copyText(address);
+    // Main's own failure answer copied nothing: no confirmation.
+    if (result?.success === false) throw new Error(result.error || 'Copy failed');
 
     buttonEl.classList.add('copied');
     buttonEl.innerHTML = `
@@ -215,7 +221,8 @@ async function handleCopyWalletAddress(address, buttonEl) {
       </svg>
     `;
 
-    setTimeout(() => {
+    clearTimeout(copyResets.get(buttonEl));
+    copyResets.set(buttonEl, setTimeout(() => {
       buttonEl.classList.remove('copied');
       buttonEl.innerHTML = `
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -223,10 +230,34 @@ async function handleCopyWalletAddress(address, buttonEl) {
           <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
         </svg>
       `;
-    }, 1500);
+    }, 1500));
   } catch (err) {
     console.error('[WalletUI] Copy address failed:', err);
   }
+}
+
+// Account writes (a selection, an added account's activation) go to main one
+// at a time, in the order asked for: their replies can't land reversed, and
+// a later refused selection leaves an earlier successful one standing
+// (#1599).
+let selectionQueue = Promise.resolve();
+function queueSelection(task) {
+  const run = selectionQueue.then(task);
+  selectionQueue = run.catch(() => {});
+  return run;
+}
+// Selections asked for: an added account is selected only if none was asked
+// for since its add began (selectionMark).
+let selectionsAsked = 0;
+// Account writes committed here: a reload whose reads were out meanwhile
+// may predate one, and reads again.
+let accountCommits = 0;
+// Reloads, numbered as they start: only the latest one's answer applies.
+let reloads = 0;
+
+/** A mark to compare later: whether any selection was asked for since. */
+export function selectionMark() {
+  return selectionsAsked;
 }
 
 /**
@@ -234,48 +265,56 @@ async function handleCopyWalletAddress(address, buttonEl) {
  * switch to another account has happened (setActiveAccount): picking the
  * account already active, or a switch main refuses, leaves it be.
  */
-export async function selectWallet(index) {
+export function selectWallet(index) {
   closeWalletDropdown();
+  selectionsAsked += 1;
+  return queueSelection(async () => {
+    try {
+      const result = await window.wallet.setActiveWallet(index);
+      if (!result.success) {
+        throw new Error(result.error);
+      }
 
-  try {
-    const result = await window.wallet.setActiveWallet(index);
-    if (!result.success) {
-      throw new Error(result.error);
-    }
-
-    const selectedWallet = walletState.derivedWallets.find(w => w.index === index);
-    setActiveAccount(index, selectedWallet);
-
-    if (selectedWallet) {
+      const selectedWallet = walletState.derivedWallets.find(w => w.index === index);
+      if (!selectedWallet) {
+        // Main switched to an account this window doesn't list (yet): its
+        // list and active account are read again, rather than half of one
+        // shown.
+        await loadDerivedWallets();
+        return;
+      }
+      setActiveAccount(index, selectedWallet);
       refreshBalances();
+    } catch (err) {
+      console.error('[WalletUI] Failed to select wallet:', err);
     }
-  } catch (err) {
-    console.error('[WalletUI] Failed to select wallet:', err);
-  }
+  });
 }
 
 /**
- * Make account `index` the active one here: its index, the selector's
- * display (when its record `wallet` is known) and its address move
- * together, in this one place. Another account than the one before (index
- * or address) ends the Send session, so an opening or preparation for the
- * account before writes nothing and a form still up for it closes, and
- * drops the balances read for it, so nothing of the new account's is
- * checked against them (#1571). The same account again changes neither: a
- * reload or a reselection doesn't cut a lookup short. Returns whether the
- * account changed from another one already shown.
+ * Make account `index`, whose record is `wallet`, the active one here: its
+ * index, address and selector display move together, in this one place, and
+ * only for a complete account (the record of that very index). Another
+ * account than the one before (index or address) is a change of account
+ * (noteAccountChange): the Send session ends, so an opening or preparation
+ * for the account before writes nothing, a form still up for it closes, and
+ * the screens showing it close; and the balances read for it are dropped, so
+ * nothing of the new account's is checked against them (#1571, #1599). The
+ * same account again changes neither: a reload or a reselection doesn't cut
+ * a lookup short. Returns whether the account changed from another one
+ * already shown.
  */
-export function setActiveAccount(index, wallet = null) {
-  const before = activeAccountKey();
+export function setActiveAccount(index, wallet) {
+  if (!wallet || wallet.index !== index) return false;
+  accountCommits += 1;
   const shown = Boolean(walletState.fullAddresses.wallet);
+  const changed = accountKeyOf(index, wallet.address) !== activeAccountKey();
+  // The account before is done with before the new one is installed.
+  if (changed) noteAccountChange();
   walletState.activeWalletIndex = index;
-  if (wallet) {
-    updateWalletSelectorDisplay(wallet);
-    walletState.fullAddresses.wallet = wallet.address || '';
-  }
-  if (activeAccountKey() === before) return false;
-  endSendSession({ account: true });
-  if (!shown) return false;
+  walletState.fullAddresses.wallet = wallet.address || '';
+  updateWalletSelectorDisplay(wallet);
+  if (!changed || !shown) return false;
   forgetBalances();
   return true;
 }
@@ -299,43 +338,67 @@ export function updateWalletSelectorDisplay(wallet) {
 }
 
 /**
- * Register a freshly added device account locally and switch to it —
- * the shared tail of the connect-ledger / connect-phone add flows.
- * walletState's index, selector display, and fullAddresses must move
- * together, so the sequence lives in one place.
+ * Register a freshly added account (a Ledger's, a phone's, a new Safe) and
+ * switch to it: the shared tail of the add flows. The record is kept
+ * whatever happens; the switch only while it is still wanted, that is while
+ * the add's screen is up (`stillWanted`) and no other selection was asked
+ * for since the add began (`since`, a selectionMark() taken then). Leaving
+ * the add, or choosing another account meanwhile, selects nothing (#1599).
+ * A switch reads the new account's balances at once, not at a later Done.
+ * Resolves whether it switched.
  */
-export async function activateAddedWallet(wallet) {
-  walletState.derivedWallets.push(wallet);
-
-  const activated = await window.wallet.setActiveWallet(wallet.index);
-  if (activated.success) {
-    setActiveAccount(wallet.index, wallet);
-  }
+export async function activateAddedWallet(wallet, { since = selectionsAsked, stillWanted = () => true } = {}) {
+  if (!walletState.derivedWallets.some((w) => w.index === wallet.index)) walletState.derivedWallets.push(wallet);
+  if (!stillWanted() || selectionsAsked !== since) return false;
+  const mine = ++selectionsAsked;
+  return queueSelection(async () => {
+    if (!stillWanted() || selectionsAsked !== mine) return false;
+    const activated = await window.wallet.setActiveWallet(wallet.index);
+    if (!activated?.success) return false;
+    if (setActiveAccount(wallet.index, wallet)) refreshBalances();
+    return true;
+  });
 }
 
+const activeRecord = () => walletState.derivedWallets.find((w) => w.index === walletState.activeWalletIndex) || null;
+
 /**
- * Load derived wallets list
+ * Load derived wallets list, and main's active account (another window may
+ * have switched it). Both reads are applied together, and only if they are
+ * current and agree: a newer reload answers instead, an account written
+ * here meanwhile has the reads done again, and an active index with no
+ * record in the list (two reads of different moments) is read again rather
+ * than half an account shown. With no agreeing answer, the account shown
+ * stays as it is (#1599).
  */
 export async function loadDerivedWallets() {
-  try {
-    const [walletsResult, activeResult] = await Promise.all([
-      window.wallet.getDerivedWallets(),
-      window.wallet.getActiveIndex(),
-    ]);
-
-    if (walletsResult.success) {
-      walletState.derivedWallets = walletsResult.wallets;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const reload = ++reloads;
+    const commits = accountCommits;
+    let walletsResult;
+    let activeResult;
+    try {
+      [walletsResult, activeResult] = await Promise.all([
+        window.wallet.getDerivedWallets(),
+        window.wallet.getActiveIndex(),
+      ]);
+    } catch (err) {
+      console.error('[WalletUI] Failed to load derived wallets:', err);
+      return null;
     }
+    if (reload !== reloads) return activeRecord();
+    if (commits !== accountCommits) continue;
 
-    const index = activeResult.success ? activeResult.index : walletState.activeWalletIndex;
-    const activeWallet = walletState.derivedWallets.find(w => w.index === index);
-    // Main's active account, which another window may have switched: the
-    // balances shown are read again for it.
-    if (setActiveAccount(index, activeWallet)) refreshBalances();
+    const wallets = walletsResult?.success ? walletsResult.wallets : walletState.derivedWallets;
+    const index = activeResult?.success ? activeResult.index : walletState.activeWalletIndex;
+    const record = wallets.find((w) => w.index === index);
+    if (!record) continue;
 
-    return activeWallet;
-  } catch (err) {
-    console.error('[WalletUI] Failed to load derived wallets:', err);
-    return null;
+    if (walletsResult?.success) walletState.derivedWallets = walletsResult.wallets;
+    // Main's active account: a change reads its balances again.
+    if (setActiveAccount(index, record)) refreshBalances();
+    return record;
   }
+  console.warn("[WalletUI] The account list and main's active account didn't agree: the account shown stays as it is.");
+  return activeRecord();
 }

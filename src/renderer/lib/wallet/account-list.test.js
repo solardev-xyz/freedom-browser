@@ -6,7 +6,8 @@ jest.mock('./wallet-state.js', () => {
   return {
     walletState,
     registerScreenHider: jest.fn(),
-    takeSidebar: jest.fn(() => walletState.identityView?.classList.add('hidden')),
+    currentSidebarTurn: jest.fn(() => 0),
+    takeSidebar: jest.fn(() => { walletState.identityView?.classList.add('hidden'); return true; }),
   };
 });
 jest.mock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: jest.fn(() => false) }));

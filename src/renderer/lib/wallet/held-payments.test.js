@@ -597,6 +597,21 @@ describe('payments waiting: opening the list', () => {
     delete global.getComputedStyle;
   });
 
+  // Codex round 19 on #1599, finding 9: an older list read finishing last
+  // doesn't replace what a newer one painted.
+  test("an older list read that answers last doesn't replace the newer list or its badge", async () => {
+    const { mod, elements } = await load([held()]);
+    const older = deferred();
+    window.wallet.intentsList.mockReturnValueOnce(older.promise).mockResolvedValueOnce({ success: true, intents: [] });
+    const first = mod.refreshHeldPayments();
+    await mod.refreshHeldPayments();
+    expect(elements['held-payments-count'].textContent).toBe('0');
+    older.resolve({ success: true, intents: [held(), held({ intentId: 'another', nonce: 8 })] });
+    await first;
+    expect(elements['held-payments-count'].textContent).toBe('0');
+    expect(elements['held-payments-row'].classList.contains('hidden')).toBe(true);
+  });
+
   test('a late list for an opening called off (Back, or a screen hider) opens nothing', async () => {
     const first = await delayedOpening([held()]);
     first.mod.closeHeldPayments();

@@ -52,11 +52,15 @@ const loadBoard = async () => {
   };
   global.document = createDocument({ elementsById });
 
+  // The sidebar's turn: one more each time a screen takes it.
+  const sidebar = { turn: 0 };
+  const hideAllSubscreens = jest.fn();
   jest.doMock('./wallet-state.js', () => ({
     walletState: { identityView },
     registerScreenHider: jest.fn(),
-    hideAllSubscreens: jest.fn(),
-    takeSidebar: jest.fn(() => identityView.classList.add('hidden')),
+    hideAllSubscreens,
+    currentSidebarTurn: jest.fn(() => sidebar.turn),
+    takeSidebar: jest.fn(() => { sidebar.turn += 1; identityView.classList.add('hidden'); return true; }),
   }));
   jest.doMock('./wallet-utils.js', () => ({
     escapeHtml: (text) => String(text ?? ''),
@@ -71,7 +75,8 @@ const loadBoard = async () => {
   const mod = await import('./safe-signing.js');
   mod.initSafeSigning();
 
-  return { mod, screen, identityView, walletMocks, ledger: global.window.ledger };
+  const flight = await import('./signature-flight.js');
+  return { mod, screen, identityView, walletMocks, sidebar, hideAllSubscreens, flight, ledger: global.window.ledger };
 };
 
 // Design 0005, A, and design 0016 (SAFE-3, the plan's point 8): the core
@@ -130,6 +135,43 @@ describe('safe signing board — main runs it in the approvals panel (0011 APS-3
     expect(global.document.getElementById('safe-signing-title').textContent).toBe('Transaction sent');
     expect(global.document.getElementById('safe-signing-content').innerHTML).toContain('https://gnosisscan.io/tx/0xexec');
     expect(events()).toEqual([['wallet:safe-executed', { safeIndex: 5, safeTxHash: '0xsafetx', hash: '0xexec' }]]);
+  });
+
+  // Codex round 19 on #1599, finding 8: the summary of an executed send
+  // takes the sidebar only if nobody took it since the board opened, and
+  // never over a live device confirmation (which used to throw, unseen).
+  const EXECUTED = {
+    success: true,
+    outcome: {
+      outcome: 'executed',
+      safeTxHash: '0xsafetx',
+      display: { toAddress: '0xabc', formattedAmount: '1', symbol: 'xDAI' },
+      executed: { hash: '0xexec', explorerUrl: 'https://gnosisscan.io/tx/0xexec' },
+    },
+  };
+
+  test('executed after another screen took the sidebar: no summary over it, the event all the same', async () => {
+    const env = await loadPanelBoard();
+    await env.mod.openSafeSigningBoard(5);
+    env.sidebar.turn += 1; // a Send the user started meanwhile
+    env.reply.resolve(EXECUTED);
+    await flushMicrotasks();
+    expect(env.screen.classList.contains('hidden')).toBe(true);
+    expect(env.hideAllSubscreens).not.toHaveBeenCalled();
+    expect(events()).toEqual([['wallet:safe-executed', { safeIndex: 5, safeTxHash: '0xsafetx', hash: '0xexec' }]]);
+  });
+
+  test('executed while a device confirmation owns the sidebar: no summary, no throw, the event all the same', async () => {
+    const env = await loadPanelBoard();
+    await env.mod.openSafeSigningBoard(5);
+    const token = {};
+    env.flight.beginSignatureFlight(token);
+    env.reply.resolve(EXECUTED);
+    await flushMicrotasks();
+    expect(env.screen.classList.contains('hidden')).toBe(true);
+    expect(env.hideAllSubscreens).not.toHaveBeenCalled();
+    expect(events()).toEqual([['wallet:safe-executed', { safeIndex: 5, safeTxHash: '0xsafetx', hash: '0xexec' }]]);
+    env.flight.endSignatureFlight(token);
   });
 
   test('discarded in the panel: the discard event, then closed', async () => {

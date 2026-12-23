@@ -232,11 +232,14 @@ async function loadPermissionManage(options = {}) {
     },
   };
 
+  // The sidebar's turn: one more each time a screen takes it.
+  const sidebar = { turn: 0 };
   jest.doMock('./wallet-state.js', () => ({
     walletState: { identityView },
     hideAllSubscreens,
     registerScreenHider,
-    takeSidebar: jest.fn(() => identityView.classList.add('hidden')),
+    currentSidebarTurn: jest.fn(() => sidebar.turn),
+    takeSidebar: jest.fn(() => { sidebar.turn += 1; identityView.classList.add('hidden'); return true; }),
   }));
   jest.doMock('../sidebar.js', () => ({ open: openSidebarPanel }));
   jest.doMock('./dapp-connect.js', () => ({
@@ -257,6 +260,7 @@ async function loadPermissionManage(options = {}) {
 
   return {
     mod,
+    sidebar,
     document,
     elements: document.elements,
     identityView,
@@ -583,5 +587,123 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
     await toggle.fire('change');
     expect(global.window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('bzz://aaaa', type, false);
     expect(toggle.disabled).toBe(true);
+  });
+});
+
+// Codex round 19 on #1599, finding 8: a permission screen whose data comes
+// late leaves a screen that took the sidebar meanwhile in charge.
+describe('permission screens that load before they show', () => {
+  afterEach(() => {
+    global.window = originalWindow;
+    global.document = originalDocument;
+  });
+  const visible = (ctx, id) => !ctx.elements[id].classList.contains('hidden');
+
+  test('dapp permissions read after another screen took the sidebar show nothing', async () => {
+    const ctx = await loadPermissionManage();
+    let answer;
+    global.window.dappPermissions.getPermission = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    ctx.elements['sidebar-dapp-permissions'].classList.add('hidden');
+    const opening = ctx.mod.showDappPermissions('https://app.example');
+    ctx.sidebar.turn += 1; // a Send the user started, say
+    answer({ walletIndex: 0, autoApprove: { signing: false } });
+    await opening;
+    expect(visible(ctx, 'sidebar-dapp-permissions')).toBe(false);
+    expect(ctx.hideAllSubscreens).not.toHaveBeenCalled();
+  });
+
+  test("x402 caps claim the sidebar before loading; a screen that takes it meanwhile keeps it, the home staying hidden behind it", async () => {
+    const ctx = await loadPermissionManage();
+    let answer;
+    ctx.electronAPI.x402GetAllPermissions = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    ctx.elements['sidebar-x402-permissions'].classList.add('hidden');
+    const opening = ctx.mod.showX402Permissions('https://pay.example');
+    expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+    ctx.sidebar.turn += 1;
+    answer({ success: true, permissions: [] });
+    await opening;
+    expect(visible(ctx, 'sidebar-x402-permissions')).toBe(false);
+    expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+  });
+
+  test('x402 caps that fail to load, the claim still standing, give the home back rather than an empty sidebar', async () => {
+    const ctx = await loadPermissionManage();
+    ctx.electronAPI.x402GetAllPermissions = jest.fn().mockRejectedValue(new Error('main busy'));
+    ctx.elements['sidebar-x402-permissions'].classList.add('hidden');
+    await expect(ctx.mod.showX402Permissions('https://pay.example')).rejects.toThrow('main busy');
+    expect(visible(ctx, 'sidebar-x402-permissions')).toBe(false);
+    expect(ctx.identityView.classList.contains('hidden')).toBe(false);
+  });
+});
+
+// Codex round 19 on #1599, finding 10: the Swarm permission screen's return
+// from creating a publisher identity goes through the handoff, and a
+// dismissal by another screen leaves that screen in charge.
+describe('back from creating a publisher identity', () => {
+  afterEach(() => {
+    jest.dontMock('./publisher-identity-selector.js');
+    jest.dontMock('./publisher-identity-create.js');
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+
+  async function openSwarmWithCreate() {
+    let createApp = null;
+    let child = null;
+    jest.doMock('./publisher-identity-selector.js', () => ({
+      BEE_WALLET_IDENTITY_ID: 'bee',
+      getActivePublisherIdentity: jest.fn(() => null),
+      identityLabel: jest.fn(() => 'Identity'),
+      renderPublisherIdentitySelector: jest.fn((_el, _state, options) => (createApp = options.onCreateAppScoped)),
+    }));
+    let sidebar = null;
+    jest.doMock('./publisher-identity-create.js', () => ({
+      // The creation screen takes the sidebar, as the real one does.
+      showPublisherIdentityCreate: jest.fn(() => {
+        sidebar.turn += 1;
+        return new Promise((resolve, reject) => (child = { resolve, reject }));
+      }),
+    }));
+    const ctx = await loadPermissionManage();
+    sidebar = ctx.sidebar;
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    Object.assign(global.window.swarmPermissions, {
+      getPermission: jest.fn().mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: {} }),
+      hasMessagingGrant: jest.fn().mockResolvedValue(false),
+    });
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities: [{ id: 'a', mode: 'app-scoped', stored: true }] }),
+    };
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    expect(ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden')).toBe(false);
+    const creating = createApp();
+    return { ...ctx, creating, child: () => child };
+  }
+
+  test('dismissed by another screen taking the sidebar: the home stays hidden behind that screen', async () => {
+    const ctx = await openSwarmWithCreate();
+    ctx.sidebar.turn += 1; // a Send from an ethereum: link, say
+    ctx.child().reject({ code: 4001, message: 'User dismissed publisher identity creation' });
+    await ctx.creating;
+    expect(ctx.identityView.classList.contains('hidden')).toBe(true);
+    expect(ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden')).toBe(true);
+  });
+
+  test('dismissed by a tab change (the sidebar left with nobody taking it): back to the home', async () => {
+    const ctx = await openSwarmWithCreate();
+    ctx.child().reject({ code: 4001, message: 'User dismissed publisher identity creation' });
+    await ctx.creating;
+    expect(ctx.identityView.classList.contains('hidden')).toBe(false);
+  });
+
+  test('saved: the permission screen comes back through the handoff', async () => {
+    const ctx = await openSwarmWithCreate();
+    const turn = ctx.sidebar.turn;
+    ctx.child().resolve({ activeIdentityId: 'b', identities: [] });
+    await ctx.creating;
+    expect(ctx.sidebar.turn).toBe(turn + 1);
+    expect(ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden')).toBe(false);
   });
 });

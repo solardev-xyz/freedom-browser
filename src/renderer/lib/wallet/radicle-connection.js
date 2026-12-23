@@ -161,7 +161,7 @@ export async function showRadiclePermissions(permissionKey) {
   if (permsSite) permsSite.textContent = permissionKey;
   renderWritesRule(permission.autoApprove?.signing === true);
 
-  takeSidebar();
+  if (!takeSidebar()) return;
   document.getElementById('sidebar-setup-cta')?.classList.add('hidden');
   permsScreen?.classList.remove('hidden');
   openSidebarPanel();

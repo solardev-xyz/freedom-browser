@@ -16,7 +16,7 @@
 
 import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
-import { loadDerivedWallets, activateAddedWallet } from './wallet-selector.js';
+import { loadDerivedWallets, activateAddedWallet, selectionMark } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
 import { showInlineError, hideInlineError } from './wallet-utils.js';
 import { renderDeviceAccountList, existingWalletAddresses } from './device-account-list.js';
@@ -91,10 +91,15 @@ export function initConnectLedger() {
   submitBtn?.addEventListener('click', handleAddAccount);
 }
 
+// Which visit of the screen this is: an add that finishes after the user
+// left it, or came back for another, keeps its account and selects nothing.
+let openVisit = 0;
+
 export async function openConnectLedger() {
   if (refuseSubscreenWhileInFlight('Connect Ledger screen')) return;
+  openVisit += 1;
 
-  takeSidebar();
+  if (!takeSidebar()) return;
   screen?.classList.remove('hidden');
 
   resetFlowState();
@@ -328,6 +333,9 @@ async function handleAddAccount() {
   // there to confirm), and the core answers discovery LEDGER_BUSY
   // meanwhile: the screen stops polling until the add settles.
   adding = true;
+  // This visit, and no selection since: what may select the account added.
+  const visit = openVisit;
+  const since = selectionMark();
   stopDetectLoop();
   setDiscoveryControlsDisabled(true);
   // The core reads the address with the display on: the user confirms it
@@ -352,7 +360,10 @@ async function handleAddAccount() {
     if (resultName) resultName.textContent = result.wallet.name;
     if (resultAddress) resultAddress.textContent = result.wallet.address;
 
-    await activateAddedWallet(result.wallet);
+    await activateAddedWallet(result.wallet, {
+      since,
+      stillWanted: () => visit === openVisit && Boolean(screen) && !screen.classList.contains('hidden'),
+    });
     showStep('success');
   } catch (err) {
     console.error('[ConnectLedger] Failed to add account:', err);

@@ -5,7 +5,7 @@
  * for a phone account its phone hasn't shown it holds (#1078).
  */
 
-import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, onAccountChange } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { selectWallet, loadDerivedWallets } from './wallet-selector.js';
 
@@ -64,6 +64,11 @@ export function initWalletSettings(switchTab) {
 
   // Register screen hider
   registerScreenHider(() => walletSettingsScreen?.classList.add('hidden'));
+  // Another account active: this screen showed, and Delete and Check on
+  // Phone would act on, the one before, so it closes (#1599).
+  onAccountChange(() => {
+    if (walletSettingsScreen && !walletSettingsScreen.classList.contains('hidden')) closeWalletSettings();
+  });
 
   setupWalletSettingsScreen();
 }
@@ -121,7 +126,7 @@ function openWalletSettings() {
   }
 
   // Wallet Settings takes the sidebar: a Send still opening or preparing ends.
-  takeSidebar();
+  if (!takeSidebar()) return;
   walletSettingsScreen?.classList.remove('hidden');
 
   if (walletSettingsName) {

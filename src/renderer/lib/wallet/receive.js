@@ -4,7 +4,7 @@
  * QR code display, copy address.
  */
 
-import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, onAccountChange } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 
 // DOM references
@@ -18,8 +18,12 @@ let receiveCopyBtn;
 // one (another account's address, say) is not put on this one.
 let receiveVisit = 0;
 // The address this visit shows: the QR, its description and Copy are all
-// this one, whatever the active account becomes meanwhile.
+// this one. A change of account closes the screen (initReceive).
 let shownAddress = '';
+// The latest Copy press and its pending label reset: an earlier press's
+// answer or timer never confirms, or clears, a later one.
+let copyAttempt = 0;
+let copyReset = null;
 
 export function initReceive() {
   receiveScreen = document.getElementById('sidebar-receive');
@@ -32,6 +36,12 @@ export function initReceive() {
   registerScreenHider(() => {
     receiveVisit += 1;
     receiveScreen?.classList.add('hidden');
+    resetCopyButton();
+  });
+  // Another account active: this screen's address is the one before's, so
+  // it closes rather than offer it (#1599).
+  onAccountChange(() => {
+    if (receiveScreen && !receiveScreen.classList.contains('hidden')) closeReceive();
   });
 
   setupReceiveScreen();
@@ -62,10 +72,11 @@ export async function openReceive() {
   }
 
   // Receive takes the sidebar: a Send still opening or preparing ends.
-  takeSidebar();
+  if (!takeSidebar()) return;
   receiveScreen?.classList.remove('hidden');
   const visit = ++receiveVisit;
   shownAddress = address;
+  resetCopyButton();
 
   if (receiveAddress) {
     receiveAddress.textContent = address;
@@ -78,7 +89,7 @@ export async function openReceive() {
 
   const dataUrl = await generateThemedQr(address);
   // Only on this visit, and only while this is still the account's address.
-  if (visit !== receiveVisit || address !== walletState.fullAddresses.wallet) return;
+  if (visit !== receiveVisit || address.toLowerCase() !== String(walletState.fullAddresses.wallet || '').toLowerCase()) return;
   if (dataUrl && receiveQrImage) {
     receiveQrImage.src = dataUrl;
     receiveQrImage.alt = `QR Code for ${address}`;
@@ -121,7 +132,14 @@ export function closeReceive() {
   receiveVisit += 1;
   receiveScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
+  resetCopyButton();
+}
 
+/** Copy Address as at rest, any press before forgotten. */
+function resetCopyButton() {
+  copyAttempt += 1;
+  clearTimeout(copyReset);
+  copyReset = null;
   if (receiveCopyBtn) {
     receiveCopyBtn.classList.remove('copied');
     const span = receiveCopyBtn.querySelector('span');
@@ -132,16 +150,25 @@ export function closeReceive() {
 async function handleReceiveCopyAddress() {
   // The address on screen, as its QR shows it.
   if (!shownAddress) return;
+  const attempt = ++copyAttempt;
+  const visit = receiveVisit;
 
   try {
-    await window.electronAPI.copyText(shownAddress);
+    const result = await window.electronAPI.copyText(shownAddress);
+    // Main's own failure answer copied nothing.
+    if (result?.success === false) throw new Error(result.error || 'Copy failed');
+    // Confirmed only on the visit, and for the press, it belongs to.
+    if (attempt !== copyAttempt || visit !== receiveVisit) return;
 
     if (receiveCopyBtn) {
       receiveCopyBtn.classList.add('copied');
       const span = receiveCopyBtn.querySelector('span');
       if (span) span.textContent = 'Copied!';
 
-      setTimeout(() => {
+      clearTimeout(copyReset);
+      copyReset = setTimeout(() => {
+        if (attempt !== copyAttempt) return;
+        copyReset = null;
         receiveCopyBtn.classList.remove('copied');
         if (span) span.textContent = 'Copy Address';
       }, 2000);

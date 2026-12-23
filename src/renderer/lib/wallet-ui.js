@@ -8,7 +8,7 @@
 import { showOnboarding } from './onboarding.js';
 import { open as openSidebarPanel, isFeatureEnabled as isSidebarFeatureEnabled } from './sidebar.js';
 import { isPrivateWindow } from './private-mode.js';
-import { walletState, takeSidebar } from './wallet/wallet-state.js';
+import { walletState, takeSidebar, hideAllSubscreens } from './wallet/wallet-state.js';
 import { isSignatureInFlight, onSignatureFlightChange } from './wallet/signature-flight.js';
 import { truncateAddress, timeAgo } from './wallet/wallet-utils.js';
 import { describeRadicleIdentity } from './wallet/radicle-identity.js';
@@ -42,7 +42,7 @@ import { initHeldPayments, closeHeldPayments } from './wallet/held-payments.js';
 import { initPublishSetup, openPublishSetup, closePublishSetup } from './wallet/publish-setup.js';
 import { initStampManager, openStampManager, closeStampManager } from './wallet/stamp-manager.js';
 import { initChequebookDeposit, closeChequebookDeposit } from './wallet/chequebook-deposit.js';
-import { initRadicleConnection, updateRadicleConnectionBanner } from './wallet/radicle-connection.js';
+import { initRadicleConnection, updateRadicleConnectionBanner, closeRadiclePerms } from './wallet/radicle-connection.js';
 import { initSwarmConnect, updateSwarmConnectionBanner } from './wallet/swarm-connect.js';
 import { initVaultUnlock } from './wallet/vault-unlock.js';
 import { identityViewFor, queuesPageRequest, refreshesOnOpen } from './wallet/identity-gate.js';
@@ -224,6 +224,14 @@ function setupCoordinatorListeners() {
   // approval screen is up, so it gets the same treatment as the close
   // button: visibly dead while a device confirmation owns the sidebar.
   const tabs = Array.from(document.querySelectorAll('.sidebar-tab'));
+  // A view switch that waited for a device confirmation goes ahead once it
+  // is answered.
+  onSignatureFlightChange((inFlight) => {
+    if (inFlight || deferredView === null) return;
+    const view = deferredView;
+    deferredView = null;
+    showView(view);
+  });
   onSignatureFlightChange((inFlight) => {
     tabs.forEach(tab => {
       tab.disabled = inFlight;
@@ -305,6 +313,34 @@ function sidebarScreenUp() {
 }
 
 /**
+ * Whether a prompt a page waits on has the sidebar: a modal screen (vault
+ * unlock, SIWE, an x402 card), which covers the tabs and the close button.
+ */
+function sidebarPromptUp() {
+  return Boolean(document.querySelector('#sidebar .sidebar-modal:not(.hidden)'));
+}
+
+// A view switch away from the identity that waited for a device
+// confirmation to be answered (showView): applied once it is.
+let deferredView = null;
+
+// Run `fn` once the wallet home is showing again (a prompt closed): a
+// destination that had to wait goes there then. One waiter at a time.
+let homeWaiter = null;
+function whenHomeShown(fn) {
+  const home = walletState.identityView;
+  if (!home || typeof MutationObserver !== 'function') return;
+  homeWaiter?.disconnect();
+  homeWaiter = new MutationObserver(() => {
+    if (home.classList.contains('hidden')) return;
+    homeWaiter?.disconnect();
+    homeWaiter = null;
+    fn();
+  });
+  homeWaiter.observe(home, { attributes: true, attributeFilter: ['class'] });
+}
+
+/**
  * Show a specific view. Leaving the identity view hands the sidebar over:
  * the identity's screens close (none stays up over the setup or unlock
  * step) and takeSidebar() ends the Send session, so a Send still opening
@@ -315,9 +351,20 @@ function sidebarScreenUp() {
  */
 function showView(view) {
   if (walletState.viewMode === 'identity' && view !== 'identity') {
+    // A live device confirmation owns the sidebar: the switch waits for it
+    // to be answered, rather than changing mode with its screen still up.
+    if (isSignatureInFlight()) {
+      deferredView = view;
+      return;
+    }
     closeAllSubscreens();
+    // The prompts a page waits on (vault unlock, SIWE, an x402 card) stay up
+    // through a tab change, but can't be answered without the identity:
+    // their hiders answer them now.
+    hideAllSubscreens();
     takeSidebar();
   }
+  deferredView = null;
   walletState.viewMode = view;
   setupCta?.classList.toggle('hidden', view !== 'setup');
   unlockCta?.classList.toggle('hidden', view !== 'unlock');
@@ -510,6 +557,14 @@ let pendingPublishSetupTarget = null;
  */
 export function openPublishSetupFromPage(target = 'setup') {
   pendingPublishSetupTarget = null;
+  // A prompt a page waits on has the sidebar: this click's destination waits
+  // for it, as one made before the identity was ready does.
+  if (walletState.viewMode === 'identity' && isSidebarFeatureEnabled() && (sidebarPromptUp() || isSignatureInFlight())) {
+    pendingPublishSetupTarget = target === 'storage' ? 'storage' : 'setup';
+    openSidebarPanel();
+    whenHomeShown(resumePendingPublishSetup);
+    return true;
+  }
   if (openPublishSetupFlow(target)) return true;
   if (!isSidebarFeatureEnabled()) return false;
   if (queuesPageRequest(walletState.viewMode)) {
@@ -522,6 +577,14 @@ export function openPublishSetupFromPage(target = 'setup') {
 function resumePendingPublishSetup() {
   const target = pendingPublishSetupTarget;
   if (!target || walletState.viewMode !== 'identity') return;
+  // A prompt a page waits on, or a device confirmation, has the sidebar:
+  // the destination is kept, and opens once the home shows again, rather
+  // than switching tabs under the prompt (#1599). A sidebar close or a
+  // dismissed onboarding still drops it.
+  if (sidebarPromptUp() || isSignatureInFlight()) {
+    whenHomeShown(resumePendingPublishSetup);
+    return;
+  }
   pendingPublishSetupTarget = null;
   openPublishSetupFlow(target);
 }
@@ -645,6 +708,13 @@ function closeAllSubscreens() {
   closeDappPerms();
   closeSwarmPerms();
   closeX402Perms();
+  // Its screen hider isn't run here (no hideAllSubscreens): closed like its
+  // siblings. The vault unlock, SIWE and x402 cards are left up on purpose:
+  // prompts a page is waiting on, which survive a tab change or a closed
+  // sidebar and are there when it opens again (modal, they cover the tabs
+  // and the close button anyway). Leaving the identity view answers them
+  // (showView).
+  closeRadiclePerms();
   closePublisherIdentities();
   closePublisherIdentityCreate({ reject: true });
 }

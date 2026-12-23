@@ -40,8 +40,9 @@ async function loadList(states) {
     return {
       walletState,
       registerScreenHider: jest.fn(),
-      takeSidebar: jest.fn(() => walletState.identityView.classList.add('hidden')),
+      takeSidebar: jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; }),
       currentSidebarTurn: jest.fn(() => 0),
+      endSendSession: jest.fn(),
     };
   });
   jest.doMock('./wallet-utils.js', () => ({
@@ -113,4 +114,35 @@ test('an ordinary open takes the sidebar through the one handoff', async () => {
   await mod.openSafePendingList();
   expect(ws.takeSidebar).toHaveBeenCalledTimes(1);
   expect(ws.walletState.identityView.classList.contains('hidden')).toBe(true);
+});
+
+// Codex round 19 on #1599, finding 9: a tab change or the sidebar closing
+// ends an opening still reading, and two presses ask for one board.
+test('a read that answers after the list was closed (a tab change, the sidebar closing), even before it showed, opens nothing', async () => {
+  for (const states of [[state(5), state(6)], [state(5)]]) {
+    const { mod, openSafeSigningBoard } = await loadList(states);
+    const ws = await import('./wallet-state.js');
+    let answer;
+    window.wallet.safePendingList = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    const opening = mod.openSafePendingList();
+    mod.closeSafePendingList();
+    answer({ success: true, states });
+    await opening;
+    expect(ws.takeSidebar).not.toHaveBeenCalled();
+    expect(openSafeSigningBoard).not.toHaveBeenCalled();
+  }
+});
+
+test('two presses on one pending transaction ask for one board, the later one, and end a Send still opening', async () => {
+  const { mod, openSafeSigningBoard } = await loadList([state(5)]);
+  const ws = await import('./wallet-state.js');
+  const answers = [];
+  window.wallet.safePendingList = jest.fn(() => new Promise((resolve) => answers.push(resolve)));
+  const first = mod.openSafePendingList();
+  const second = mod.openSafePendingList();
+  answers[1]({ success: true, states: [state(5)] });
+  answers[0]({ success: true, states: [state(5)] });
+  await Promise.all([first, second]);
+  expect(openSafeSigningBoard).toHaveBeenCalledTimes(1);
+  expect(ws.endSendSession).toHaveBeenCalledTimes(1);
 });

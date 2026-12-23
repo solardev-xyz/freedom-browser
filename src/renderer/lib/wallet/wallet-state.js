@@ -3,7 +3,7 @@
  * All submodules import and mutate the same object reference — no stale reads.
  */
 
-import { assertNoSignatureInFlight } from './signature-flight.js';
+import { assertNoSignatureInFlight, isSignatureInFlight } from './signature-flight.js';
 
 export const walletState = {
   // Identity
@@ -58,11 +58,31 @@ export function registerSendSessionEnder(fn) {
 }
 
 /**
- * End the Send session. `account`: the active account changed, so a Send
- * screen still up for the account before closes too.
+ * End the Send session. `takeover`: another screen takes the sidebar, so
+ * Send's own screen goes too and its opener hears it handed off. `account`:
+ * the active account changed (noteAccountChange), so a form still up for the
+ * account before closes, and a Confirm under way remembers the change.
  */
-export function endSendSession({ account = false } = {}) {
-  sendSessionEnder?.({ account });
+export function endSendSession({ account = false, takeover = false } = {}) {
+  sendSessionEnder?.({ account, takeover });
+}
+
+// Screens that show one account (Receive, Wallet Settings): told when the
+// active account changes, they close rather than act for the account before.
+const accountListeners = [];
+
+export function onAccountChange(fn) {
+  accountListeners.push(fn);
+}
+
+/**
+ * The active account changed (wallet-selector.js setActiveAccount, the one
+ * place that sets it): the Send session ends as for a handoff, and every
+ * screen showing the account before closes (#1599).
+ */
+export function noteAccountChange() {
+  endSendSession({ account: true });
+  accountListeners.forEach((fn) => fn());
 }
 
 // One more each time a screen takes the sidebar (takeSidebar): an opener
@@ -77,18 +97,32 @@ export function currentSidebarTurn() {
 /**
  * The one way a screen takes the sidebar: the Send session ends, so nothing
  * an earlier Send still awaits (an opening's Safe state, a Continue, MAX, an
- * unlock) opens over this screen or writes into it, and the wallet home goes
- * (#1571). Every opener calls this rather than hiding the home itself.
+ * unlock) opens over this screen or writes into it; a Send screen still up
+ * goes with its opener's callback, told it was handed off; and the wallet
+ * home goes (#1571, #1599). Every opener calls this rather than hiding the
+ * home itself.
+ *
+ * Refused (false) while a signature is in flight: that screen owns the
+ * sidebar until its device prompt is answered (signature-flight.js), and the
+ * caller shows nothing. An opener that waited before taking the sidebar
+ * checks the turn (currentSidebarTurn) it started on first.
  */
 export function takeSidebar() {
+  if (isSignatureInFlight()) return false;
   sidebarTurn += 1;
-  endSendSession();
+  endSendSession({ takeover: true });
   walletState.identityView?.classList.add('hidden');
+  return true;
 }
 
-/** The active account, as one value to compare: its index and address. */
+/** An account, as one value to compare: its index and address. */
+export function accountKeyOf(index, address) {
+  return `${index}:${String(address || '').toLowerCase()}`;
+}
+
+/** The active account, as one value to compare. */
 export function activeAccountKey() {
-  return `${walletState.activeWalletIndex}:${String(walletState.fullAddresses.wallet || '').toLowerCase()}`;
+  return accountKeyOf(walletState.activeWalletIndex, walletState.fullAddresses.wallet);
 }
 
 /**

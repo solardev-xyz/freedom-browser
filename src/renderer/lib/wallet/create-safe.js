@@ -16,7 +16,7 @@
  */
 
 import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
-import { loadDerivedWallets, activateAddedWallet } from './wallet-selector.js';
+import { loadDerivedWallets, activateAddedWallet, selectionMark } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
 import { truncateAddress, isSafeAccount, showInlineError, hideInlineError } from './wallet-utils.js';
 import { renderDeviceAccountList } from './device-account-list.js';
@@ -79,8 +79,14 @@ export function initCreateSafe() {
   presetButtons.forEach((btn) => btn.addEventListener('click', () => selectPreset(btn)));
 }
 
+// Which visit of the screen this is: a Safe created after the user left
+// the screen, or came back for another, keeps its account and selects
+// nothing.
+let openVisit = 0;
+
 export function openCreateSafe() {
-  takeSidebar();
+  openVisit += 1;
+  if (!takeSidebar()) return;
   screen?.classList.remove('hidden');
 
   resetFlowState();
@@ -302,6 +308,9 @@ function updateSubmitState() {
 
 async function handleCreate() {
   if (selectedOwners.length !== ownersNeeded || phoneChecking) return;
+  // This visit, and no selection since: what may select the account added.
+  const visit = openVisit;
+  const since = selectionMark();
 
   if (submitBtn) {
     submitBtn.disabled = true;
@@ -324,7 +333,10 @@ async function handleCreate() {
     if (resultName) resultName.textContent = result.wallet.name;
     if (resultAddress) resultAddress.textContent = result.wallet.address;
 
-    await activateAddedWallet(result.wallet);
+    await activateAddedWallet(result.wallet, {
+      since,
+      stillWanted: () => visit === openVisit && Boolean(screen) && !screen.classList.contains('hidden'),
+    });
     showStep('success');
   } catch (err) {
     console.error('[CreateSafe] Failed to create account:', err);

@@ -9,7 +9,7 @@
  * screen only holds main's token for it.
  */
 
-import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { loadDerivedWallets } from './wallet-selector.js';
 import { truncateAddress } from './wallet-utils.js';
@@ -173,9 +173,11 @@ function accountRow(account, { from, note } = {}) {
   return row;
 }
 
+/** Show `screen` through the handoff; false (nothing shown) while a signature owns the sidebar. */
 function openSubscreen(screen) {
-  takeSidebar();
+  if (!takeSidebar()) return false;
   show(screen, true);
+  return true;
 }
 
 function closeSubscreen(screen) {
@@ -205,7 +207,7 @@ async function openExportAccounts() {
   if (refuseSubscreenWhileInFlight('Export account list screen')) return;
   resetExport();
   const request = exportRequest;
-  openSubscreen(exportScreen);
+  if (!openSubscreen(exportScreen)) return;
   showExportStep('list');
 
   const save = $('export-accounts-save');
@@ -307,11 +309,14 @@ function showUnlockError(message) {
 async function chooseAccountListFile() {
   if (refuseSubscreenWhileInFlight('Import account list screen')) return;
   const request = ++importRequest;
+  // The dialog is main's: a screen that took the sidebar while it was up
+  // keeps it.
+  const turn = currentSidebarTurn();
   const result = await window.wallet.openAccountList();
-  if (request !== importRequest) return;
+  if (request !== importRequest || turn !== currentSidebarTurn()) return;
   if (result?.success && result.canceled) return;
 
-  openSubscreen(importScreen);
+  if (!openSubscreen(importScreen)) return;
   if (!result?.success) {
     importToken = null;
     showImportInvalid(

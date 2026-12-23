@@ -15,6 +15,7 @@ const { createElement } = require('../../../test/helpers/fake-dom.js');
 const ADDRESS = '0x' + '12'.repeat(20);
 const REAL = new Set(['./wallet/wallet-state.js', './wallet/identity-gate.js', './wallet/signature-flight.js']);
 const SCREEN_UP = '#sidebar .sidebar-subscreen:not(.hidden)';
+const PROMPT_UP = '#sidebar .sidebar-modal:not(.hidden)';
 
 // Each stubbed module: every named export is a jest.fn, the same one each time.
 const stubs = {};
@@ -32,29 +33,61 @@ const stubModule = (spec) => {
   );
 };
 
-async function loadWalletUi({ screenUp = false } = {}) {
+async function loadWalletUi({ screenUp = false, promptUp = false } = {}) {
   jest.resetModules();
   const source = fs.readFileSync(path.join(__dirname, 'wallet-ui.js'), 'utf8');
   const specs = [...new Set([...source.matchAll(/from '(\.[^']+)'/g)].map((match) => match[1]))];
   for (const spec of specs) if (!REAL.has(spec)) jest.doMock(spec, () => stubModule(spec));
   // A sidebar screen (a site's prompt, a wallet screen), up or not.
-  const screen = createElement('div', { classes: screenUp ? [] : ['hidden'] });
+  const screen = createElement('div', { classes: screenUp || promptUp ? [] : ['hidden'] });
+  // A prompt a page waits on (a sidebar-modal screen), up or not.
+  const prompt = createElement('div', { classes: promptUp ? [] : ['hidden'] });
   const tabBar = createElement('div', { classes: ['hidden'] });
+  const documentListeners = {};
+  const home = createElement('div', { classes: ['hidden'] });
   global.document = {
-    getElementById: () => null,
+    getElementById: (id) => (id === 'sidebar-identity' ? home : null),
     querySelector: (selector) => {
       if (selector === SCREEN_UP) return screen.classList.contains('hidden') ? null : screen;
+      if (selector === PROMPT_UP) return prompt.classList.contains('hidden') ? null : prompt;
       if (selector === '.sidebar-tabs') return tabBar;
       return null;
     },
     querySelectorAll: () => [],
-    addEventListener: jest.fn(),
+    addEventListener: jest.fn((type, fn) => (documentListeners[type] = fn)),
+  };
+  // Mutation observers, run by hand.
+  const observers = [];
+  global.MutationObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+      this.live = false;
+      observers.push(this);
+    }
+    observe() {
+      this.live = true;
+    }
+    disconnect() {
+      this.live = false;
+    }
   };
   global.window = { identity: { getStatus: jest.fn(), getVaultMeta: jest.fn().mockResolvedValue({}) } };
   const state = await import('./wallet/wallet-state.js');
-  state.walletState.identityView = createElement('div', { classes: ['hidden'] });
+  state.walletState.identityView = home;
+  const flight = await import('./wallet/signature-flight.js');
   const ui = await import('./wallet-ui.js');
-  return { ui, state, screen, tabBar };
+  // The coordinator's own start, for the tests that need its listeners.
+  const init = async (status) => {
+    stubs['./wallet/balance-display.js'].loadChainRegistry = jest.fn().mockResolvedValue();
+    stubs['./wallet/recent-payments.js'].refreshRecentPayments = jest.fn().mockResolvedValue();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    stubs['./sidebar.js'].isFeatureEnabled = jest.fn(() => true);
+    window.identity.getStatus.mockResolvedValue(status);
+    ui.initWalletUi();
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
+  const mutate = () => observers.filter((observer) => observer.live).forEach((observer) => observer.callback([]));
+  return { ui, state, flight, screen, prompt, tabBar, init, documentListeners, mutate };
 }
 
 beforeEach(() => {
@@ -66,6 +99,7 @@ afterEach(() => {
   for (const spec of Object.keys(stubs)) jest.dontMock(spec);
   delete global.document;
   delete global.window;
+  delete global.MutationObserver;
   jest.restoreAllMocks();
 });
 
@@ -115,4 +149,51 @@ test('a view switch that stays off the identity view hands nothing over', async 
   expect(state.walletState.viewMode).toBe('unlock');
   expect(endSend).not.toHaveBeenCalled();
   expect(stubs['./wallet/send.js']?.closeSend ?? jest.fn()).not.toHaveBeenCalled();
+});
+
+// Codex round 19 on #1599, the view switches' gaps.
+test('leaving the identity view closes Radicle permissions with its siblings, and answers the prompts a page waits on (their hiders)', async () => {
+  const { ui, state } = await loadWalletUi();
+  state.walletState.viewMode = 'identity';
+  const promptHider = jest.fn();
+  state.registerScreenHider(promptHider);
+  window.identity.getStatus.mockResolvedValue(lockedLegacyStatus);
+  await ui.updateIdentityState();
+  expect(stubs['./wallet/radicle-connection.js'].closeRadiclePerms).toHaveBeenCalled();
+  expect(promptHider).toHaveBeenCalled();
+});
+
+test('a switch away from the identity view waits while a device confirmation owns the sidebar, then goes ahead once it is answered', async () => {
+  const { ui, state, flight, init } = await loadWalletUi();
+  await init(identityStatus);
+  expect(state.walletState.viewMode).toBe('identity');
+  const closeSend = (stubs['./wallet/send.js'].closeSend = jest.fn());
+  const token = {};
+  flight.beginSignatureFlight(token);
+  window.identity.getStatus.mockResolvedValue(lockedLegacyStatus);
+  await ui.updateIdentityState();
+  expect(state.walletState.viewMode).toBe('identity');
+  expect(closeSend).not.toHaveBeenCalled();
+  flight.endSignatureFlight(token);
+  expect(state.walletState.viewMode).toBe('unlock');
+  expect(closeSend).toHaveBeenCalled();
+});
+
+test("a page's request queued before the identity was ready waits while a prompt a page waits on is up, then opens once the home shows again", async () => {
+  const { ui, state, prompt, init, documentListeners, mutate } = await loadWalletUi();
+  await init({ hasVault: false });
+  expect(state.walletState.viewMode).toBe('setup');
+  expect(ui.openPublishSetupFromPage('storage')).toBe(true);
+  const openStampManager = (stubs['./wallet/stamp-manager.js'].openStampManager = jest.fn());
+  // A site's vault unlock comes up; then the identity becomes ready.
+  prompt.classList.remove('hidden');
+  window.identity.getStatus.mockResolvedValue(identityStatus);
+  await documentListeners['identity-ready']();
+  expect(state.walletState.viewMode).toBe('identity');
+  expect(openStampManager).not.toHaveBeenCalled();
+  // The prompt answered: the home shows again, and the request goes there.
+  prompt.classList.add('hidden');
+  state.walletState.identityView.classList.remove('hidden');
+  mutate();
+  expect(openStampManager).toHaveBeenCalledTimes(1);
 });

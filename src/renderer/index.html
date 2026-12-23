@@ -2821,6 +2821,10 @@
                       <span>Receive</span>
                     </button>
                   </div>
+                  <!-- Why Send didn't open from here (send.js) -->
+                  <div class="balance-error hidden" id="wallet-send-error" role="alert">
+                    <span class="balance-error-text" id="wallet-send-error-text"></span>
+                  </div>
 
                   <!-- Safe account status (activation / needs-funds blocking states) -->
                   <div id="safe-status-card" class="safe-status-card hidden"></div>
@@ -2956,6 +2960,8 @@
                         <span class="node-balance-symbol">xDAI</span>
                         <span class="node-balance-value" id="swarm-balance-xdai">--</span>
                       </div>
+                      <!-- Why the top-up didn't open (node-status.js) -->
+                      <p class="swarm-credit-status hidden" id="swarm-topup-error" data-level="warn"></p>
                       <div class="node-balance-row">
                         <span class="node-balance-symbol">xBZZ</span>
                         <span class="node-balance-value" id="swarm-balance-xbzz">--</span>

@@ -284,7 +284,7 @@ async function show(challenge) {
   setControlsEnabled(true);
   updateApprove();
 
-  takeSidebar();
+  if (!takeSidebar()) return;
   screen.classList.remove('hidden');
   openSidebarPanel();
 

@@ -6,7 +6,7 @@
 
 import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
-import { loadDerivedWallets, setActiveAccount } from './wallet-selector.js';
+import { loadDerivedWallets, activateAddedWallet, selectionMark } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
 import { presetWalletPath } from './wallet-path-presets.js';
 
@@ -178,10 +178,16 @@ function resetWalletPathForm() {
   showWalletPathError('');
 }
 
+// Which visit of the screen this is: a wallet created after the user left
+// the screen, or came back for another, keeps its account and selects
+// nothing.
+let openVisit = 0;
+
 export async function openCreateWallet() {
   if (refuseSubscreenWhileInFlight('Create wallet screen')) return;
+  openVisit += 1;
 
-  takeSidebar();
+  if (!takeSidebar()) return;
   createWalletScreen?.classList.remove('hidden');
 
   resetCreateWalletState();
@@ -329,6 +335,9 @@ async function handleCreateWalletSubmit() {
   creatingWallet = true;
   syncCreateWalletSubmit();
   if (createWalletSubmitBtn) createWalletSubmitBtn.textContent = 'Creating…';
+  // This visit, and no selection since: what may select the account added.
+  const visit = openVisit;
+  const since = selectionMark();
 
   try {
     // Only null means the default account: '' is a path that isn't finished.
@@ -341,8 +350,6 @@ async function handleCreateWalletSubmit() {
       throw new Error(result.error);
     }
 
-    walletState.derivedWallets.push(result.wallet);
-
     if (createWalletResultName) {
       createWalletResultName.textContent = result.wallet.name;
     }
@@ -354,8 +361,12 @@ async function handleCreateWalletSubmit() {
       createWalletResultPath.classList.toggle('hidden', !result.wallet.path);
     }
 
-    // The new account becomes the active one here.
-    setActiveAccount(result.wallet.index, result.wallet);
+    // The new account is kept, and becomes the active one while still
+    // wanted (activateAddedWallet), main's too.
+    await activateAddedWallet(result.wallet, {
+      since,
+      stillWanted: () => visit === openVisit && Boolean(createWalletScreen) && !createWalletScreen.classList.contains('hidden'),
+    });
 
     showCreateWalletStep('success');
   } catch (err) {
