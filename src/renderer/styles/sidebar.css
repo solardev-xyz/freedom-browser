@@ -2920,12 +2920,6 @@
   width: 130px;
 }
 
-.x402-perm-input::-webkit-outer-spin-button,
-.x402-perm-input::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-
 .x402-perm-input-suffix {
   position: absolute;
   right: 10px;

@@ -100,3 +100,36 @@ test.each([
     expect(payload.payload[key].from).toBe(new Wallet(TEST_PRIVATE_KEY).address);
   }
 );
+
+// A 402 that declares the gas sponsoring extensions still pays: with no
+// `readContract` on Freedom's signer the library signs no approval or
+// permit, so `extensions` is only the server's echo and passes the
+// post-sign check. If a future signer gains those capabilities, the
+// library's own signed additions make the check refuse the payload.
+test('a real Permit2 payment against a 402 declaring gas sponsoring is queued with only the echo', async () => {
+  const extensions = {
+    eip2612GasSponsoring: { info: { description: 'sponsored', version: '1' }, schema: {} },
+    erc20ApprovalGasSponsoring: { info: { description: 'sponsored', version: '1' }, schema: {} },
+  };
+  const requirements = {
+    ...requirementsFor({ name: 'USD Coin', version: '2', assetTransferMethod: 'permit2' }),
+    extensions,
+  };
+  // The library says it is skipping the sponsored approval: that is the
+  // behaviour this test pins, so expect the warning instead of printing it.
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  await signAndQueueRetry(7, {
+    detection: { url: URL_PAID, requirements, resourceType: 'xhr' },
+    authorizedBy: 'manual',
+  });
+
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/gas sponsoring is advertised/));
+  warn.mockRestore();
+
+  const payload = decodeQueuedPayload();
+  expect(payload).not.toBeNull();
+  expect(payload.extensions).toEqual(extensions);
+  expect(payload.payload.permit2Authorization.permitted.token.toLowerCase()).toBe(
+    requirements.accepts[0].asset.toLowerCase()
+  );
+});

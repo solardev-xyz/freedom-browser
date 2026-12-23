@@ -87,20 +87,52 @@ function assertPaymentAllowed(selectedAccept, tuple, origin, authorizedBy) {
 }
 
 /**
- * The signed authorization must pay exactly the approved amount to the
- * approved recipient. Both EVM `exact` payload shapes are checked
- * (EIP-3009 `authorization`, Permit2 `permit2Authorization`); anything
- * else is refused rather than dispatched unchecked.
+ * Key-order-independent JSON of a plain value, for comparing what the
+ * server declared with what the library put on the signed payload.
  */
-function assertSignedAsApproved(payload, selectedAccept, tuple) {
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/**
+ * The signed authorization must pay exactly the approved amount of the
+ * approved asset to the approved recipient. Both EVM `exact` payload
+ * shapes are checked (EIP-3009 `authorization`, Permit2
+ * `permit2Authorization`); anything else is refused rather than
+ * dispatched unchecked. EIP-3009 binds the asset through the signing
+ * domain (`verifyingContract` is the accept's asset); Permit2 names the
+ * token in the signed message, so it is compared here.
+ *
+ * The payload's `extensions` may only echo what the server declared in
+ * the 402. The library adds its own signed material there for the gas
+ * sponsoring extensions (an EIP-2612 permit, or a signed
+ * `approve(Permit2, maxUint256)` transaction for
+ * `erc20ApprovalGasSponsoring`), which grants far more than the one
+ * payment the user approved. Freedom's signer cannot produce those today
+ * (no `readContract`, see client.js), but if it ever can, such a payload
+ * is refused here instead of going out unexamined.
+ */
+function assertSignedAsApproved(payload, selectedAccept, tuple, declaredExtensions) {
   const inner = payload?.payload;
   let value;
   let to;
+  let sameAsset = false;
   if (inner?.authorization) {
     ({ value, to } = inner.authorization);
+    sameAsset = true;
   } else if (inner?.permit2Authorization) {
     value = inner.permit2Authorization.permitted?.amount;
     to = inner.permit2Authorization.witness?.to;
+    const token = inner.permit2Authorization.permitted?.token;
+    sameAsset = typeof token === 'string' && token.toLowerCase() === tuple.asset;
   }
   let sameAmount = false;
   try { sameAmount = value != null && BigInt(value) === BigInt(tuple.amount); } catch { /* not a number */ }
@@ -108,7 +140,10 @@ function assertSignedAsApproved(payload, selectedAccept, tuple) {
     typeof to === 'string' &&
     typeof selectedAccept.payTo === 'string' &&
     to.toLowerCase() === selectedAccept.payTo.toLowerCase();
-  if (!sameAmount || !sameRecipient) {
+  const onlyDeclaredExtensions =
+    payload?.extensions == null ||
+    canonicalJson(payload.extensions) === canonicalJson(declaredExtensions ?? null);
+  if (!sameAmount || !sameRecipient || !sameAsset || !onlyDeclaredExtensions) {
     log.error('[x402:sign] signed authorization does not match the approved payment; not dispatching');
     throw new Error('Refusing to pay: the signed payment does not match the approved one');
   }
@@ -251,7 +286,7 @@ async function signAndQueueRetry(webContentsId, opts = {}) {
   }
 
   assertCustody();
-  assertSignedAsApproved(payload, selectedAccept, tuple);
+  assertSignedAsApproved(payload, selectedAccept, tuple, detected.requirements?.extensions);
   const headerValue = Buffer.from(JSON.stringify(payload)).toString('base64');
   const headerName = outgoingHeaderForVersion(detected.requirements.x402Version);
   const payTo = selectedAccept.payTo ?? null;

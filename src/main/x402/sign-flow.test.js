@@ -271,16 +271,83 @@ describe('signAndQueueRetry — Freedom spending checks', () => {
     expect(mockLoadURL).not.toHaveBeenCalled();
   });
 
-  test('a Permit2 signature for the approved amount and recipient is accepted', async () => {
-    mockClient.createPaymentPayload.mockResolvedValue({
-      x402Version: 2,
-      payload: {
-        permit2Authorization: { permitted: { amount: '10000' }, witness: { to: baseAccept.payTo.toLowerCase() } },
-        signature: '0xsig',
-      },
-    });
+  const permit2Payload = (permitted, extra = {}) => ({
+    x402Version: 2,
+    payload: {
+      permit2Authorization: { permitted, witness: { to: baseAccept.payTo.toLowerCase() } },
+      signature: '0xsig',
+    },
+    ...extra,
+  });
+
+  test('a Permit2 signature for the approved token, amount and recipient is accepted', async () => {
+    mockClient.createPaymentPayload.mockResolvedValue(
+      permit2Payload({ token: BASE_USDC.toUpperCase().replace('0X', '0x'), amount: '10000' })
+    );
     await signAndQueueRetry(7, { detection: detectionOf(baseAccept) });
     expect(consumePending(7, url)?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
+  });
+
+  test.each([
+    ['a different token', { token: '0x000000000000000000000000000000000000dEaD', amount: '10000' }],
+    ['no token', { amount: '10000' }],
+  ])('a Permit2 signature for %s is not dispatched', async (_label, permitted) => {
+    mockClient.createPaymentPayload.mockResolvedValue(permit2Payload(permitted));
+    await expect(signAndQueueRetry(7, { detection: detectionOf(baseAccept) }))
+      .rejects.toThrow(/does not match the approved one/);
+    expect(consumePending(7, url)).toBeNull();
+    expect(mockLoadURL).not.toHaveBeenCalled();
+  });
+
+  // The library writes its own signed material into `extensions` for the
+  // gas sponsoring extensions (an approve(Permit2, maxUint256) transaction
+  // for erc20ApprovalGasSponsoring). Only an echo of what the server
+  // declared may go out.
+  const declared = {
+    erc20ApprovalGasSponsoring: { info: { description: 'sponsored', version: '1' }, schema: {} },
+    bazaar: { info: { category: 'news' } },
+  };
+  const detectionDeclaring = (extensions) => ({
+    url,
+    requirements: { ...requirementsWith(baseAccept), extensions },
+    resourceType: 'xhr',
+  });
+  const permitted = { token: BASE_USDC, amount: '10000' };
+
+  test('echoed server-declared extensions are accepted', async () => {
+    mockClient.createPaymentPayload.mockResolvedValue(
+      permit2Payload(permitted, {
+        // Same content, different key order: the comparison is structural.
+        extensions: { bazaar: declared.bazaar, erc20ApprovalGasSponsoring: declared.erc20ApprovalGasSponsoring },
+      })
+    );
+    await signAndQueueRetry(7, { detection: detectionDeclaring(declared) });
+    expect(consumePending(7, url)?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
+  });
+
+  test.each([
+    [
+      'a client-signed approval transaction',
+      {
+        ...declared,
+        erc20ApprovalGasSponsoring: {
+          ...declared.erc20ApprovalGasSponsoring,
+          info: { ...declared.erc20ApprovalGasSponsoring.info, signedTransaction: '0x02f8' },
+        },
+      },
+      declared,
+    ],
+    [
+      'an extension the server never declared',
+      { eip2612GasSponsoring: { info: { signature: '0xsig' } } },
+      undefined,
+    ],
+  ])('a payload carrying %s is not dispatched', async (_label, extensions, serverDeclared) => {
+    mockClient.createPaymentPayload.mockResolvedValue(permit2Payload(permitted, { extensions }));
+    await expect(signAndQueueRetry(7, { detection: detectionDeclaring(serverDeclared) }))
+      .rejects.toThrow(/does not match the approved one/);
+    expect(consumePending(7, url)).toBeNull();
+    expect(mockLoadURL).not.toHaveBeenCalled();
   });
 });
 
