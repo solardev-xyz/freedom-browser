@@ -1556,7 +1556,8 @@
         ui.note('Your node pays in xBZZ from its wallet, and swaps xDAI for any it lacks.')
       );
       if (view.toSend !== null) {
-        body.append(ui.note(`Your node's wallet needs ${xdai(view.toSend)} more. The purchase goes ahead once it arrives.`));
+        // What happens next is a check, never a promise (Codex round 27).
+        body.append(ui.note(`Your node's wallet needs ${xdai(view.toSend)} more. Once it arrives, Freedom checks the balance and the price again before the purchase goes ahead.`));
       }
       if (view.action === 'buy' && view.immutable === true) {
         body.append(ui.note("Once this storage is full, it can't take more uploads, and nothing in it is overwritten."));

@@ -18,7 +18,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
-import { openPayments, paymentNotes, landedUnread, settledPayments, describeOpenPayments, describePaymentNotes, describeSettledPayments } from './swap-check.js';
+import { openPayments, paymentNotes, landedUnread, settledPayments, describeOpenPayments, describePaymentNotes, describeSettledPayments, dismissibleNotes } from './swap-check.js';
 import { managedOutside, MANAGED_OUTSIDE_DEPOSIT } from './managed-node.js';
 import {
   DEPOSIT_PRESETS,
@@ -108,7 +108,7 @@ export function initChequebookDeposit() {
   depositBtn?.addEventListener('click', () => handleTopUp());
   // The notes shown, dismissed: they hold nothing back already.
   dismissNotesBtn?.addEventListener('click', () => {
-    for (const note of shownNotes) void window.publishSetup?.dismissPaymentNote?.(note.id);
+    for (const note of dismissibleNotes(shownNotes)) void window.publishSetup?.dismissPaymentNote?.(note.id);
   });
 
   window.publishSetup?.onState((state) => {
@@ -225,7 +225,9 @@ function render() {
   const settled = freshRead ? settledPayments(setupState) : [];
   if (settledText) settledText.textContent = describeSettledPayments(settled);
   settledText?.classList.toggle('hidden', settled.length === 0);
-  dismissNotesBtn?.classList.toggle('hidden', notes.length === 0);
+  // Offered only for notes it can clear: one a shown result keeps says so
+  // on its line instead (Codex round 27).
+  dismissNotesBtn?.classList.toggle('hidden', dismissibleNotes(notes).length === 0);
   // No top-up on a balance that can't be read now: it says nothing current.
   if (stale || (!account && failedNow)) {
     if (depositText) depositText.textContent = holdBackText({ account, open, landed, failed: failedNow || setupState?.accountError === true });
@@ -251,11 +253,14 @@ function render() {
   if (!account) {
     text = ['Checking the deposit…', known].filter(Boolean).join(' ');
   } else if (!chequebook) {
-    // No chequebook, as the node said; or one Freedom couldn't read.
+    // No chequebook only on the node's word ('absent'); anything else is one
+    // Freedom couldn't read (main's chequebookState, Codex round 27). A
+    // purchase sets one up only where Freedom can buy.
+    const absent = account.chequebookState === 'absent';
     text = [
-      account.chequebookRead === false
-        ? "Freedom couldn't read your node's chequebook just now."
-        : 'Your node reports no chequebook yet. Your first storage purchase sets one up.',
+      absent
+        ? `Your node reports no chequebook yet.${setupState?.canBuy && !managedOutside(setupState) ? ' Your first storage purchase sets one up.' : ''}`
+        : "Freedom couldn't read your node's chequebook just now.",
       known,
     ].filter(Boolean).join(' ');
   } else if (chequebook.managed === false) {
@@ -272,16 +277,18 @@ function render() {
     text = [landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');
   } else if (chequebook.needsTopUp === true) {
     // The node's own figures, agreeing (main's depositNeed).
-    text =
-      'Your node reports the deposit below its target. Top it up to keep paying peers for downloads and uploads; you pay in xDAI, like for storage.';
+    // What happens next is the next check, never a prediction of how it is
+    // paid (Codex round 27).
+    text = 'Your node reports the deposit below its target. Freedom reads the price of a top-up before it asks you to approve one.';
   } else if (amountMode) {
-    text =
-      'Add xBZZ to pay peers for faster downloads and for uploads. You pay in xDAI; your node swaps it for any xBZZ it lacks.';
+    text = 'Add xBZZ to the deposit your node pays peers from. Freedom reads the price of the amount before it asks you to approve it.';
   } else if (chequebook.needsTopUp === false) {
-    text = 'Your node reports the deposit at its target. Your node tops it up by itself when you buy storage.';
+    text = 'Your node reports the deposit at its target.';
   } else {
-    // An absent flag, or figures that contradict each other, say nothing.
-    text = "Your node's figures don't say whether the deposit needs a top-up.";
+    // An absent flag, or figures that contradict each other, say nothing,
+    // and a top-up to the target, priced only on figures that agree, isn't
+    // offered on them.
+    text = "Your node's figures don't say whether the deposit needs a top-up, so no top-up to its target is offered now.";
   }
   if (depositText) depositText.textContent = text;
   acknowledging = checkFirst ? open.map((payment) => payment.id) : null;
@@ -327,7 +334,7 @@ function render() {
   const canTopUp =
     amountKnown &&
     Boolean(chequebook) &&
-    (chequebook.needsTopUp !== false || checkFirst) &&
+    (chequebook.needsTopUp === true || checkFirst) &&
     chequebook.managed !== false &&
     setupState?.canBuy;
   if (depositBtn) {
@@ -383,16 +390,20 @@ async function handleTopUp() {
   if (depositBtn) depositBtn.disabled = true;
   let error = null;
   let open = null;
+  let about = null;
   try {
     const result = await window.publishSetup?.arm(request);
     // Refused on open payments: their ids, which Setup lists live.
     if (result && !result.ok && result.blocked === true && Array.isArray(result.open)) open = result.open.map((payment) => payment.id);
-    else if (result && !result.ok) error = result.error || 'Could not start the top-up.';
+    else if (result && !result.ok) {
+      error = result.error || 'Could not start the top-up.';
+      about = result.operation ?? null;
+    }
   } catch (err) {
     error = err?.message || 'Could not start the top-up.';
   } finally {
     if (depositBtn) depositBtn.disabled = false;
   }
   closeChequebookDeposit();
-  openPublishSetup({ error, open });
+  openPublishSetup({ error, open, about });
 }

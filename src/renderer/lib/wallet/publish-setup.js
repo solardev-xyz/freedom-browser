@@ -19,7 +19,7 @@ import { openSend } from './send.js';
 import { generateThemedQr } from './receive.js';
 import { openStampManager } from './stamp-manager.js';
 import { GNOSIS_CHAIN_ID, XDAI_TOKEN_KEY } from './funding-actions.js';
-import { describeOpenPayments } from './swap-check.js';
+import { describeOpenPayments, describeTransactions } from './swap-check.js';
 import { managedOutside, MANAGED_OUTSIDE_STORAGE } from './managed-node.js';
 import {
   buildFundUrl,
@@ -291,6 +291,8 @@ export function initPublishSetup() {
 
   window.publishSetup?.onState((state) => {
     setupState = state;
+    // Main's own state, pushed while this visit is open: as fresh as a read.
+    if (isOpen && state) visitRead = visit;
     if (isOpen) render();
   });
 }
@@ -312,6 +314,9 @@ export async function openPublishSetup({
   // A start the opener's screen had refused on open payments: their ids,
   // listed live here (never the refusal's prose) until none still applies.
   open = null,
+  // The result a refusal speaks of (main's `operation`: its id and phase):
+  // the refusal stands only while that result shows as it was.
+  about = null,
 } = {}) {
   if (refuseSubscreenWhileInFlight('Publish setup screen')) return;
 
@@ -337,6 +342,10 @@ export async function openPublishSetup({
   if (handedIds.length > 0) {
     refusedOpen = { opId: null, ids: handedIds, phase: null, visit, tied: true, byPayments: true };
     startError = null;
+  } else if (startError && about && about.id != null) {
+    // Tied at once to the result main named: one that already changed (a
+    // rejection in the panel before this screen read main) drops it.
+    refusedOpen = { opId: about.id, ids: [], phase: about.phase ?? null, visit, tied: true };
   }
   shownFinishedOpId = null;
   show(payWalletError, false);
@@ -344,16 +353,21 @@ export async function openPublishSetup({
 
   render();
   const opened = visit;
+  let read = false;
   try {
-    setupState = (await window.publishSetup?.getState()) || setupState;
+    const fresh = await window.publishSetup?.getState();
+    if (fresh) {
+      setupState = fresh;
+      read = true;
+    }
   } catch (err) {
     console.error('[PublishSetup] Failed to read setup state:', err);
   }
   if (opened !== visit) return;
-  // Main's state for this visit is in: a refusal handed over may clear on
-  // it now (not on an older cached list), and a plain one belongs to the
-  // result on screen, going when that result changes.
-  visitRead = visit;
+  // Main's state for this visit is in (a read that failed isn't: a refusal
+  // handed over may clear only on main's own state, read or pushed since):
+  // a plain one belongs to the result on screen, going when that changes.
+  if (read) visitRead = visit;
   if (startError && !refusedOpen.tied) {
     const shown = visibleOperation(setupState);
     refusedOpen = { opId: shown?.id ?? null, ids: [], phase: shown?.phase ?? null, visit, tied: true };
@@ -559,7 +573,10 @@ function render() {
   // screen and its own Reject cancels the purchase. Cancel serves where the
   // panel isn't over it: another window, a lost panel, a sidebar out of view.
   show(executingCancelBtn, view === 'executing' && op?.phase === 'approving');
-  if (view === 'done' && doneText) doneText.textContent = describeDone(op, state);
+  // The result's own transactions, as main keeps them (each with its hash,
+  // account and verified state), beside its words: never a pointer to a list
+  // that changes with the account read now (Codex round 27).
+  if (view === 'done' && doneText) doneText.textContent = [describeDone(op, state), describeTransactions(op)].filter(Boolean).join(' ');
   if (view === 'failed') {
     // In review: stopped by open payments (main's live list), or a Try Again
     // main refused on some (those of them still open now). Each listed, and
@@ -571,7 +588,7 @@ function render() {
     const uncertain = checkFirst(op) || reviewing;
     // Main's words, composed from the facts as read: the reason, and the
     // outcome's one sentence.
-    const message = op.error || 'The purchase failed.';
+    const message = [op.error || 'The purchase failed.', describeTransactions(op)].filter(Boolean).join(' ');
     const listed = describeOpenPayments(blockedBy);
     show(failedUncertain, uncertain);
     show(failedText, !uncertain);

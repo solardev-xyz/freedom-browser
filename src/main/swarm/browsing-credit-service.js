@@ -383,10 +383,11 @@ function createBrowsingCreditService({
     if (addressCache && now() - addressCache.at < BALANCE_MAX_AGE_MS) return addressCache.address;
     const res = await api.getChequebookAddress();
     if (!res.ok) return addressCache?.address;
+    // One reading of the node's answer (Codex round 27): an address, null
+    // for the zero address (the node said it has none), false for anything
+    // else (missing or malformed: unknown, never "none").
     const raw = res.data?.chequebookAddress;
-    const address = typeof raw === 'string' && ADDRESS.test(raw) && !ZERO_ADDRESS.test(raw)
-      ? raw.toLowerCase()
-      : null;
+    const address = typeof raw !== 'string' || !ADDRESS.test(raw) ? false : ZERO_ADDRESS.test(raw) ? null : raw.toLowerCase();
     addressCache = { at: now(), address };
     return address;
   }
@@ -424,6 +425,10 @@ function createBrowsingCreditService({
     const address = await readChequebookAddress();
     if (address === undefined) return;
     const at = now();
+    if (address === false) {
+      chequebook = { at, address: null, unknown: true };
+      return;
+    }
     if (!address) {
       chequebook = { at, address: null };
       return;
@@ -457,6 +462,7 @@ function createBrowsingCreditService({
 
   function publicChequebook() {
     if (!chequebook) return undefined;
+    if (chequebook.unknown) return { unknown: true };
     if (!chequebook.address) return null;
     return {
       address: chequebook.address,

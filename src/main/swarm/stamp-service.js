@@ -23,7 +23,7 @@
  */
 
 const { ipcMain } = require('electron');
-const { isPendingStamp, isPropagatingStamp } = require('./swarm-service');
+const { isPendingStamp, isPropagatingStamp, isFullStamp } = require('./swarm-service');
 const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
 
@@ -102,6 +102,13 @@ function normalizeBatch(batch, raw = null) {
     // the oldest stamps in a full bucket. It overstates what was stored, up
     // to 2^bucketDepth times.
     fullness: Math.min(1, Math.max(0, usageRaw)),
+    // Whether its fullest bucket is full, by the node's own figures
+    // (swarm-service.js isFullStamp; the core's usage without them), and
+    // so whether it can take new stamps without overwriting any: the one
+    // reading the card, its key, the move picker and main's move check
+    // share (Codex round 27 on #1571).
+    full: raw ? isFullStamp(raw) : usageRaw >= 1,
+    takesNewStamps: batch.usable === true && !(raw ? isFullStamp(raw) : usageRaw >= 1),
     // How many chunks the node stamped with the batch, each once (Ant's
     // `stampedChunks`, freedom-hq/pinnow#17), or null when the node
     // doesn't say. A mutable batch undercounts once a bucket fills: the

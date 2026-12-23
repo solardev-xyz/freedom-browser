@@ -55,6 +55,7 @@ describe('swarm_storage', () => {
       state: 'done',
       outcome: 'done',
       result: { batchId: 'b'.repeat(64) },
+      transactions: [],
     });
   });
 
@@ -129,9 +130,15 @@ describe('swarm_storage', () => {
 
   // Round 24: main's outcome, one of three, is what the Agent is told.
   test('round 20: a purchase cancelled after a payment may have gone out says so in the one sentence, never "nothing was sent"', async () => {
-    const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', outcome: 'may-have-gone-out' } } });
+    // A failure carries its own transactions too (round 27).
+    const failedTx = { kind: 'swap', amount: '432000000000000000', hash: '0x' + '8'.repeat(64), wallet: '0x' + '2'.repeat(40), chequebook: null, sent: true, state: 'waiting' };
+    const failing = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'buy', phase: 'failed', outcome: 'may-have-gone-out', error: 'Buying storage: your node reported an error. A payment for this purchase may have gone out.', transactions: [failedTx] } } });
+    expect(await controllerWith(failing).request({ action: 'buy', planId: 'starter' })).toMatchObject({ state: 'failed', outcome: 'may-have-gone-out', transactions: [failedTx] });
+    // With its own transaction, as main composed it (round 27).
+    const tx = { kind: 'deposit', amount: '10000000000000000', hash: '0x' + '7'.repeat(64), wallet: '0x' + '2'.repeat(40), chequebook: '0x' + '3'.repeat(40), sent: true, state: 'reverted' };
+    const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', outcome: 'may-have-gone-out', transactions: [tx] } } });
     const answer = await controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' });
-    expect(answer).toEqual({ action: 'deposit', operationId: 7, kind: 'deposit', phase: 'cancelled', state: 'cancelled', outcome: 'may-have-gone-out', message: 'The purchase was rejected or cancelled. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.' });
+    expect(answer).toEqual({ action: 'deposit', operationId: 7, kind: 'deposit', phase: 'cancelled', state: 'cancelled', outcome: 'may-have-gone-out', message: 'The purchase was rejected or cancelled. A payment for this purchase may have gone out.', transactions: [tx] });
   });
 
   test('round 20: "nothing was sent" only for a purchase main says sent nothing; with no outcome said, never', async () => {
@@ -142,7 +149,7 @@ describe('swarm_storage', () => {
     expect(answer).toMatchObject({ state: 'cancelled', outcome: 'may-have-gone-out' });
     // A failure with no outcome said is never "nothing sent" either.
     const bare = fakeSetup({ phases: [{ phase: 'failed' }] });
-    await expect(controllerWith(bare).request({ action: 'buy', planId: 'starter' })).resolves.toMatchObject({ state: 'failed', outcome: 'may-have-gone-out', error: 'A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.' });
+    await expect(controllerWith(bare).request({ action: 'buy', planId: 'starter' })).resolves.toMatchObject({ state: 'failed', outcome: 'may-have-gone-out', error: 'A payment for this purchase may have gone out.' });
   });
 
   test('where to send xDAI is said only while Freedom runs the node: never for one it does not, in the answer or a status read (#1571)', async () => {

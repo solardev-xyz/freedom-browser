@@ -8,12 +8,13 @@
  * - 'nothing-sent': it failed, and the evidence shows that Freedom's chain
  *   bridge let no transfer, swap or batch payment of it out;
  * - 'may-have-gone-out': it failed (or was cancelled) in any other way. One
- *   sentence says so, with no counts and no account of each attempt, and
- *   points to where each kind of payment shows: Check Deposit lists top-ups
- *   and swaps, and Storage shows storage the node bought.
+ *   sentence says so, with no counts and no account of each attempt. What
+ *   the result knows of its own payments it carries itself (its
+ *   `transactions`, each with its hash, account and verified state), never
+ *   a pointer to a list that changes with the account read now (Codex
+ *   round 27).
  */
 const NOTHING_SENT = 'Nothing was sent for this purchase.';
-const MAY_HAVE_GONE_OUT =
-  'A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.';
+const MAY_HAVE_GONE_OUT = 'A payment for this purchase may have gone out.';
 
 module.exports = { NOTHING_SENT, MAY_HAVE_GONE_OUT };

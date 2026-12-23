@@ -368,8 +368,9 @@ test.describe('Nodes tab: browsing credit (#488)', () => {
         creditState: credit({ ...legacy, chequebook: balance(0, 1000) }),
         setup: setupState({ needsTopUp: false }),
       });
+      // The node's report of its deposit, nothing of cheques (#1571).
       await expect(window.locator('#swarm-credit-status')).toContainText(
-        'still reads full on chain until peers cash'
+        'Your node reports the deposit at its target, so there is nothing to top up now.'
       );
       await expect(window.locator('#swarm-credit-topup-cta')).toBeHidden();
     });
@@ -850,7 +851,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     await window.click('#chequebook-deposit-btn');
     const panel = await approvalsPage(electronApp);
     await expect(panel.locator('#body')).toContainText('Up to 0.055 xDAI', { timeout: 15_000 });
-    await expect(panel.locator('#body')).not.toContainText('more. The purchase goes ahead');
+    await expect(panel.locator('#body')).not.toContainText('more. Once it arrives');
     expect((await fakeAnt(electronApp)).deposits).toEqual([]);
     await decideInPanel(electronApp, { heading: 'Top Up Deposit', panel });
     await expect(window.locator('#publish-done-text')).toBeVisible({ timeout: 15_000 });

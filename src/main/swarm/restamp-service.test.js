@@ -289,6 +289,18 @@ describe('startMove', () => {
     expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(2);
   });
 
+  // Codex round 27: on its fresh read, by the picker's own rule.
+  test('refuses a batch whose fullest bucket is full, of either kind, on its fresh read', async () => {
+    for (const immutableFlag of [true, false]) {
+      mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: true, immutableFlag, utilization: 16, depth: 20, bucketDepth: 16 }] }));
+      await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
+        ok: false,
+        error: 'That batch has no room left. Pick another one.',
+      });
+    }
+    expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+  });
+
   test('refuses a batch that is not usable, or not the node’s', async () => {
     mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: false }] }));
     await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({

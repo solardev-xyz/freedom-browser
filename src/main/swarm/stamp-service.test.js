@@ -55,8 +55,25 @@ describe('stamp-service', () => {
         expiresApprox: null,
         relay: null,
         fullness: 0.255,
+        full: false,
+        takesNewStamps: true,
         stampedChunks: null,
       });
+    });
+
+    // Codex round 27: whether it is full, and so whether it takes new stamps,
+    // from the node's own figures (swarm-service.js isFullStamp), for either
+    // kind; the core's usage only without them.
+    test.each([
+      ['a mutable batch whose fullest bucket is full', { immutableFlag: false, utilization: 64, depth: 22, bucketDepth: 16 }, { full: true, takesNewStamps: false }],
+      ['an immutable one one stamp short', { immutableFlag: true, utilization: 63, depth: 22, bucketDepth: 16 }, { full: false, takesNewStamps: true }],
+    ])('%s', (_label, raw, expected) => {
+      const batch = makeBatch({ immutableFlag: raw.immutableFlag, usage: 0.99 });
+      expect(normalizeBatch(batch, { batchID: 'abc123', usable: true, ...raw })).toMatchObject(expected);
+    });
+
+    test('without the node’s figures, a usage of 1 is full', () => {
+      expect(normalizeBatch(makeBatch({ usage: 1 }))).toMatchObject({ full: true, takesNewStamps: false });
     });
 
     test("sizes a batch by Swarm's table for its depth, not the batch's own older figure (#1257)", () => {
@@ -98,6 +115,8 @@ describe('stamp-service', () => {
         expiresApprox: null,
         relay: null,
         fullness: 0,
+        full: false,
+        takesNewStamps: true,
         stampedChunks: null,
       });
     });

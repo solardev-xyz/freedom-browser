@@ -22,7 +22,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
-import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes } from './swap-check.js';
+import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes, dismissibleNotes } from './swap-check.js';
 import { managedOutside, MANAGED_OUTSIDE_STORAGE } from './managed-node.js';
 import { formatDays, formatStorageSize } from './swarm-readiness.js';
 import { createTab } from '../tabs.js';
@@ -136,6 +136,10 @@ let uploadsReadId = 0;
 let uploadsRequestId = 0;
 // The batches the cards on screen show, which the move offers read.
 let shownBatches = [];
+// Each open move form's check of its picked batch against the batches shown
+// now: one that can no longer take new stamps leaves the picker (Codex
+// round 27).
+const openMoveChecks = new Set();
 // Each card's place for its move offer, by batch ID.
 const moveSlots = new Map();
 // The move main runs, or ran last, as last read; and the poll that reads it.
@@ -163,7 +167,7 @@ export function initStampManager() {
   notesText = document.getElementById('stamp-payment-notes');
   dismissNotesBtn = document.getElementById('stamp-dismiss-notes');
   dismissNotesBtn?.addEventListener('click', () => {
-    for (const note of shownNotes) void window.publishSetup?.dismissPaymentNote?.(note.id);
+    for (const note of dismissibleNotes(shownNotes)) void window.publishSetup?.dismissPaymentNote?.(note.id);
   });
   moveStatusEl = document.getElementById('stamp-move-status');
   unpaidContainer = document.getElementById('stamp-unpaid-uploads');
@@ -355,7 +359,7 @@ function renderDepositWarning() {
   shownNotes = paymentNotes(setupState);
   if (notesText) notesText.textContent = describePaymentNotes(shownNotes);
   notesText?.classList.toggle('hidden', shownNotes.length === 0);
-  dismissNotesBtn?.classList.toggle('hidden', shownNotes.length === 0);
+  dismissNotesBtn?.classList.toggle('hidden', dismissibleNotes(shownNotes).length === 0);
   if (depositTopUpBtn) depositTopUpBtn.textContent = checkFirst ? 'I checked, top up anyway' : 'Top Up Deposit';
   depositTopUpBtn?.classList.toggle('hidden', !(dry || (checkFirst && !unread)) || !setupState?.canBuy);
 }
@@ -505,7 +509,8 @@ async function startOperation(request) {
   const blocked = result && !result.ok && result.blocked === true && Array.isArray(result.open);
   const error = result && !result.ok && !blocked ? result.error || 'Could not start.' : null;
   closeStampManager();
-  openPublishSetup({ error, open: blocked ? result.open.map((payment) => payment.id) : null });
+  // With the result a refusal speaks of, so Setup drops it once that changes.
+  openPublishSetup({ error, open: blocked ? result.open.map((payment) => payment.id) : null, about: error ? (result.operation ?? null) : null });
 }
 
 // ============================================
@@ -526,6 +531,12 @@ function cardSignature(batch) {
     batch.sizeBytes,
     stored === null ? batch.usagePercent : formatStoredSize(stored),
     batch.fullness >= NEARLY_FULL,
+    // Whether it is full, and of which kind, from main's one reading
+    // (stamp-service.js `full`, `takesNewStamps`): a batch that fills
+    // between refreshes is drawn again (Codex round 27).
+    isFull(batch),
+    batch.isMutable === true,
+    batch.takesNewStamps === true,
     batch.fundedBy || null,
     batch.relay || null,
     batch.depth,
@@ -557,6 +568,7 @@ function renderBatchList(stamps, { stale = false } = {}) {
   renderLoadingStatus();
   renderEmptyText();
   shownBatches = stamps;
+  for (const check of openMoveChecks) check();
   if (signature === renderedSignature) {
     renderUploads();
     setActionsLive(!stale);
@@ -578,8 +590,8 @@ function createCard(batch) {
   const card = document.createElement('div');
   card.className = 'stamp-batch-card';
   // Full and immutable: nothing more can be stored with it, so not usable
-  // to publish (readiness's own test, `hasRoom`, #1571).
-  const fullImmutable = batch.usable && batch.isMutable === false && batch.fullness >= 1;
+  // to publish (readiness's own test, `canPublishWith`, #1571).
+  const fullImmutable = batch.usable && batch.isMutable === false && isFull(batch);
   const status = fullImmutable ? 'full' : batch.usable ? 'usable' : batch.pending ? 'pending' : 'unusable';
   if (status === 'unusable' || status === 'full') card.classList.add('unusable');
 
@@ -768,13 +780,18 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
           : `Expires in ${left}. After that, what you stored with it stops being kept on Swarm.`
     );
   }
-  if (batch.fullness >= NEARLY_FULL) {
-    // A mutable batch keeps taking uploads, over its oldest ones.
-    const full = batch.fullness >= 1
+  if (batch.fullness >= NEARLY_FULL || isFull(batch)) {
+    // A mutable batch keeps taking uploads, each over an earlier stamp in a
+    // full bucket (not necessarily the oldest upload): said the same before
+    // and once it is full (Codex round 27).
+    const overwrites = 'new uploads can overwrite earlier ones stored with it';
+    const full = isFull(batch)
       ? batch.isMutable === true
-        ? 'Full: new uploads replace the oldest ones stored with it.'
+        ? `Full: ${overwrites}.`
         : 'Full: nothing more can be stored with it.'
-      : 'Nearly full: once it is, nothing more can be stored with it.';
+      : batch.isMutable === true
+        ? `Nearly full: once it is, ${overwrites}.`
+        : 'Nearly full: once it is, nothing more can be stored with it.';
     let next = '';
     if (site) next = ` ${site} may offer more space.`;
     else if (canMakeBigger) next = ' Make it bigger, or buy more storage.';
@@ -1058,20 +1075,32 @@ function maybePaid(upload) {
   );
 }
 
-// Where uploads can move, longest-lasting first: a usable batch with room
-// that outlives the one they leave (`from`, if any). A full batch is left
-// out: an immutable one takes no more, and a mutable one would overwrite
-// the oldest of what it keeps.
+// Whether a batch's fullest bucket is full, by main's one reading
+// (stamp-service.js `full`; the fullness figure for a batch drawn without
+// it).
+function isFull(batch) {
+  return typeof batch.full === 'boolean' ? batch.full : batch.fullness >= 1;
+}
+
+// Whether a batch can take new stamps without overwriting any: main's one
+// predicate (swarm-service.js takesNewStamps, as stamp-service.js reads it).
+function takesNewStamps(batch) {
+  return typeof batch.takesNewStamps === 'boolean' ? batch.takesNewStamps : batch.usable === true && !isFull(batch);
+}
+
+// Where uploads can move, longest-lasting first: a batch that can take new
+// stamps without overwriting any (takesNewStamps), outliving the one they
+// leave (`from`, if any). A full batch is left out: an immutable one takes
+// no more, and a mutable one would overwrite.
 function moveTargets(from = null) {
   const fromId = from ? batchKey(from.batchId) : null;
   return shownBatches
     .filter(
       (b) =>
-        b.usable === true &&
+        takesNewStamps(b) &&
         b.batchId &&
         batchKey(b.batchId) !== fromId &&
-        b.ttlSeconds > (from ? from.ttlSeconds : 0) &&
-        !(b.fullness >= 1)
+        b.ttlSeconds > (from ? from.ttlSeconds : 0)
     )
     .sort((a, b) => b.ttlSeconds - a.ttlSeconds);
 }
@@ -1241,12 +1270,20 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
   label.textContent = 'Move to';
   const select = document.createElement('select');
   select.className = 'ui-field__control';
-  targets.forEach((batch) => {
-    const option = document.createElement('option');
-    option.value = batch.batchId;
-    option.textContent = targetLabel(batch);
-    select.appendChild(option);
-  });
+  // The batches offered, as the picker lists them now.
+  let offered = targets;
+  const fillTargets = (batches) => {
+    const picked = select.value;
+    select.innerHTML = '';
+    batches.forEach((batch) => {
+      const option = document.createElement('option');
+      option.value = batch.batchId;
+      option.textContent = targetLabel(batch);
+      select.appendChild(option);
+    });
+    if (batches.some((batch) => batch.batchId === picked)) select.value = picked;
+  };
+  fillTargets(targets);
   select.value = targets[0].batchId;
   field.append(label, select);
   const target = document.createElement('div');
@@ -1273,12 +1310,40 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
 
   const actions = document.createElement('div');
   actions.className = 'stamp-batch-actions';
+  // The picker against the batches shown now: a batch that can no longer
+  // take new stamps (it filled, or went) leaves it; with none left, Move
+  // goes off and Cancel shows what is still offered.
+  const checkTargets = () => {
+    if (!form.isConnected) {
+      openMoveChecks.delete(checkTargets);
+      return;
+    }
+    const eligible = new Set(shownBatches.filter(takesNewStamps).map((batch) => batchKey(batch.batchId)));
+    const before = select.value;
+    offered = offered.filter((batch) => eligible.has(batchKey(batch.batchId)));
+    fillTargets(offered);
+    const left = offered.map((batch) => batch.batchId);
+    if (left.length === 0) {
+      moveBtn.dataset.stale = 'true';
+      moveBtn.disabled = true;
+      errorEl.textContent = 'No batch shown can take these uploads now. Cancel shows what is still offered.';
+      errorEl.classList.remove('hidden');
+    } else if (!left.includes(before)) {
+      select.value = left[0];
+      errorEl.textContent = 'The batch you picked can no longer take new uploads. Check the one picked now.';
+      errorEl.classList.remove('hidden');
+    }
+  };
+  openMoveChecks.add(checkTargets);
   const close = () => {
+    openMoveChecks.delete(checkTargets);
     slot.dataset.formOpen = '';
     done();
     setActionsLive(actionsLive);
   };
   const moveBtn = moveButton('Move', async () => {
+    // Nothing left to move to: never sent.
+    if (offered.length === 0) return;
     moveBtn.disabled = true;
     const refused = await requestMove(
       moving.map((upload) => upload.reference),

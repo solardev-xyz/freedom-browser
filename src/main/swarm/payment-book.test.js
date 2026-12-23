@@ -193,14 +193,15 @@ describe('payment book (#1571): only proof settles a payment', () => {
   test("an earlier build's open copy beside its settled one is settled on load", () => {
     const at = 1_800_000_000_000 - 60_000;
     const store = createMemoryPendingStore([
-      { owner: 'old:1', admission: 1, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at, hash: HASH_A, state: 'open' },
+      // Admitted after the transaction was verified (round 27): dated by the transaction.
+      { owner: 'old:1', admission: 1, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at: at + 30_000, hash: HASH_A, state: 'open' },
       { owner: 'old:2', admission: 2, wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: TENTH, at, hash: HASH_A, state: 'landed', settledAt: at + 1 },
     ]);
     const { book } = world({ store });
     expect(book.open()).toEqual([]);
     expect(book.due()).toEqual([]);
-    expect(book.settledList()).toEqual([expect.objectContaining({ hash: HASH_A, state: 'landed' })]);
-    expect(store.load().every((entry) => entry.state === 'landed')).toBe(true);
+    expect(book.settledList()).toEqual([expect.objectContaining({ hash: HASH_A, state: 'landed', at, settledAt: at + 1 })]);
+    expect(store.load().every((entry) => entry.state === 'landed' && entry.at === at)).toBe(true);
   });
 
   test('records of an operation whose result still shows are neither pruned (past the cap, past their day) nor dismissed', () => {
@@ -361,9 +362,9 @@ describe('payment book (#1571): only proof settles a payment', () => {
     const shown = () => book.blocking().map((record) => book.publicRecord(record));
     const expected = [
       // Kept from before, with no word that it was sent: "started" (round 22).
-      { id: `${kind}|old:1|${HASH_A}`, kind, amountPlur: null, amountWei: null, at: now - 3000, hash: HASH_A, sent: false },
-      { id: `${kind}|old:2|at:${now - 2000}`, kind, amountPlur: null, amountWei: null, at: now - 2000, hash: null, sent: false },
-      { id: `${kind}|old:3|#4|${HASH_B}`, kind, ...amounts, at: now - 1000, hash: HASH_B, sent: false },
+      { id: `${kind}|old:1|${HASH_A}`, kind, amountPlur: null, amountWei: null, at: now - 3000, hash: HASH_A, sent: false, kept: false },
+      { id: `${kind}|old:2|at:${now - 2000}`, kind, amountPlur: null, amountWei: null, at: now - 2000, hash: null, sent: false, kept: false },
+      { id: `${kind}|old:3|#4|${HASH_B}`, kind, ...amounts, at: now - 1000, hash: HASH_B, sent: false, kept: false },
     ];
     expect(shown()).toEqual(expected);
     // Saved so at once: the next start reads the same, quoted figures gone for good.
@@ -478,6 +479,7 @@ describe('payment book (#1571): only proof settles a payment', () => {
       hash: HASH_A,
       // Admitted only: not yet sent, on the bridge's word.
       sent: false,
+      kept: false,
     });
     expect(swaps.byId(`swap|run-1:1|#4|${HASH_A}`)).toBe(swaps.open()[0]);
   });

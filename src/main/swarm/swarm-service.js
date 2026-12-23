@@ -54,12 +54,39 @@ function isPropagatingStamp(batch) {
  * only the immutable kind is full here.
  */
 function isFullImmutableStamp(batch) {
-  if (batch?.immutableFlag !== true) return false;
-  const { utilization, depth, bucketDepth } = batch;
+  return batch?.immutableFlag === true && isFullStamp(batch);
+}
+
+/**
+ * Whether a batch's fullest bucket is full, of either kind, from the node's
+ * raw `/stamps` JSON: `utilization` at `2^(depth - bucketDepth)`. An
+ * immutable one then refuses a stamp; a mutable one takes it over an
+ * earlier stamp in that bucket.
+ */
+function isFullStamp(batch) {
+  const { utilization, depth, bucketDepth } = batch ?? {};
   if (![utilization, depth, bucketDepth].every(Number.isInteger) || depth < bucketDepth) {
     return false;
   }
   return utilization >= 2 ** (depth - bucketDepth);
+}
+
+/**
+ * The batch predicates, one each, for every surface (Codex round 27 on
+ * #1571), over the node's raw `/stamps` JSON:
+ *
+ *   - canPublishWith: uploads can stamp with it: usable, and not a full
+ *     immutable one (the core's batch choice skips those; a full mutable
+ *     one stamps over earlier stamps). Readiness counts these.
+ *   - takesNewStamps: it can take new stamps without overwriting any:
+ *     usable and not full, of either kind. A move's destination, on the
+ *     Storage screen and in main's check before the move starts.
+ */
+function canPublishWith(batch) {
+  return isUsableStamp(batch) && !isFullImmutableStamp(batch);
+}
+function takesNewStamps(batch) {
+  return isUsableStamp(batch) && !isFullStamp(batch);
 }
 
 /**
@@ -80,4 +107,7 @@ module.exports = {
   isPendingStamp,
   isPropagatingStamp,
   isFullImmutableStamp,
+  isFullStamp,
+  canPublishWith,
+  takesNewStamps,
 };

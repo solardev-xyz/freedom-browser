@@ -155,10 +155,18 @@ test('Check Node Wallet opens a collapsed card to the wallet, which says the swa
 // away while it lists a payment of Freedom's (a first purchase's swap).
 test('with no chequebook, the chequebook row still opens Check Deposit while a payment is listed, and hides with none', async () => {
   const { elements, visible, push } = await load(
-    held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: false, chequebook: null })
+    held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: false, chequebookState: 'absent', chequebook: null })
   );
   expect(visible('swarm-chequebook-group')).toBe(true);
   expect(elements['swarm-chequebook-address'].textContent).toBe('None yet');
+  // No address, no Copy (round 27).
+  expect(visible('swarm-chequebook-copy')).toBe(false);
+  // Unread, missing or malformed is unknown, never "None yet" (round 27).
+  push(held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: false, chequebookState: 'unknown', chequebook: null }));
+  expect(elements['swarm-chequebook-address'].textContent).toBe('Unknown');
+  push({ ...held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: false, chequebookState: 'absent', chequebook: null }), account: null });
+  expect(elements['swarm-chequebook-address'].textContent).toBe('Unknown');
+  push(held({ walletAddress: WALLET, xdai: '0.9', bzz: '0', stale: false, chequebookState: 'absent', chequebook: null }));
   elements['swarm-topup-chequebook'].click();
   const { openChequebookDeposit } = await import('./chequebook-deposit.js');
   expect(openChequebookDeposit).toHaveBeenCalledTimes(1);

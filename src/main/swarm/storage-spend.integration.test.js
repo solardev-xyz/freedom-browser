@@ -566,7 +566,7 @@ test('a transfer whose broadcast is uncertain stays counted, and the top-up is r
     await until(() => ['done', 'failed'].includes(phase(w)));
     expect(spentAtFailure.depositPlur).toBe(100_000_000_000_000n);
     expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
-    expect(why(w)).toBe('Topping up the deposit stopped at the "deposit transfer" step: your node couldn\'t confirm whether it sent the transaction. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.');
+    expect(why(w)).toBe('Topping up the deposit stopped at the "deposit transfer" step: your node couldn\'t confirm whether it sent the transaction. A payment for this purchase may have gone out.');
   } finally {
     await w.done();
   }
@@ -797,7 +797,12 @@ describe('round 7 on #1565', () => {
       w.service.arm({ kind: 'deposit' }, { sender: { once() {} } });
       await until(() => ['done', 'failed'].includes(phase(w)));
       expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
-      expect(why(w)).toMatch(/Check Deposit lists top-ups and swaps/);
+      // The result carries its own transfer, from the real bridge: hash,
+      // account and state, whatever the list for the account read now
+      // (round 27).
+      expect(w.service.getState().operation.transactions).toEqual([
+        { kind: 'deposit', amount: DEPOSIT.toString(), hash: expect.stringMatching(/^0x[0-9a-f]{64}$/), wallet: w.wallet.address.toLowerCase(), chequebook: CHEQUEBOOK.toLowerCase(), sent: false, state: 'waiting' },
+      ]);
       expect(why(w)).not.toMatch(/restart/i);
       // No balance settles the open top-up, neither a small unrelated credit
       // nor the full shortfall: only its verified receipt would (round 14).
@@ -979,7 +984,7 @@ describe('round 8 on #1565', () => {
           // One outcome, whatever the swap's receipt says by the time it is
           // read: the payment list says that (round 24).
           expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'may-have-gone-out' });
-          expect(why(w)).toBe('Buying storage stopped at the "swap xDAI for xBZZ" step: your node reported an error. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.');
+          expect(why(w)).toBe('Buying storage stopped at the "swap xDAI for xBZZ" step: your node reported an error. A payment for this purchase may have gone out.');
         } else {
           expect(w.service.getState().operation).toMatchObject({ phase: 'failed', outcome: 'nothing-sent' });
         }
@@ -1321,7 +1326,7 @@ describe('round 9 on #1571: recording a payment is a condition of sending it, an
         await until(() => w.service.getState().payments.open.length === 0);
         // The answer was lost, so one outcome, on screen and in its outcome,
         // also once dismissed; the given-back transfer leaves the list (round 24).
-        const plain = { phase: 'failed', outcome: 'may-have-gone-out', error: "Cannot reach the Swarm node. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought." };
+        const plain = { phase: 'failed', outcome: 'may-have-gone-out', error: "Cannot reach the Swarm node. A payment for this purchase may have gone out." };
         expect(w.service.getState().operation).toMatchObject(plain);
         expect(w.service.outcomeOf(opId)).toMatchObject(plain);
         w.service.dismiss(opId);

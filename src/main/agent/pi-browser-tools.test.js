@@ -248,6 +248,16 @@ describe('Pi browser tool adapter', () => {
     });
   });
 
+  // Round 27 on #1571: the storage tool says what a result carries of its
+  // own payments, and what a done top-up's flags mean.
+  test("describes the storage tool's transactions and a done top-up's pending flag, with no pointer to a list read for the account now", async () => {
+    const tools = await createFreedomBrowserTools({ sdk: createSdk(), controller: { execute: jest.fn() }, tabId: 'tab_assigned' });
+    const description = tools.find((tool) => tool.name === OPERATIONS.SWARM_STORAGE)?.description;
+    expect(description).toContain('`transactions` lists the top-ups and swaps Freedom recorded for that purchase');
+    expect(description).toContain("`result.pending` means Freedom hasn't verified its transfer yet");
+    expect(description).not.toContain('Check Deposit in Freedom lists');
+  });
+
   test('describes task tabs as a cross-site workspace capability', async () => {
     const tools = await createFreedomBrowserTools({
       sdk: createSdk(),
