@@ -149,6 +149,9 @@ const SHORTCUTS = [
     description: 'Reload This Page',
     settingsLabel: 'Reload this page',
     defaultAccelerator: 'CmdOrCtrl+R',
+    // F5 reloads in every Windows and Linux browser (#1585). Not on macOS,
+    // where Chrome and Safari leave F5 alone and Cmd+R is the reload key.
+    aliases: [{ accelerator: 'F5', platforms: ['win32', 'linux'] }],
     context: 'both',
     category: 'Page',
     editable: true,

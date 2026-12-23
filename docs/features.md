@@ -175,7 +175,7 @@ See [contract-hosted applications](protocols/onchain-apps.md) for the origin mod
   - `Ctrl+Shift+PageUp`: Move tab left
   - `Cmd+1` / `Cmd+2` / `Cmd+3` / `Cmd+4` / `Cmd+5` / `Cmd+6` / `Cmd+7` / `Cmd+8` (`Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` / `Ctrl+5` / `Ctrl+6` / `Ctrl+7` / `Ctrl+8` on Windows and Linux): Select tab 1–8 of the window (nothing happens if there are fewer tabs; Linux also accepts `Alt+1` to `Alt+8`, as Chrome does). Bound to the digit keys themselves, so on AZERTY and other layouts where the digits need Shift, the unshifted key in that position works. One exception on French AZERTY: there the `6` key types `-` unshifted, so that press zooms out instead, whether the page or the toolbar has focus (and still does if Select tab 6 is remapped to another chord). As with `Ctrl+-` on a US layout, a page that handles that key itself can keep it. On Czech the `1` key types `+`, and that press still selects tab 1 (Zoom in keeps its own `=` key there)
   - `Cmd+9` / `Ctrl+9`: Select the last tab, however many there are (Linux also accepts `Alt+9`)
-  - `Cmd+R` / `Ctrl+R`: Reload (from cache)
+  - `Cmd+R` / `Ctrl+R` / `F5` (Windows and Linux): Reload (from cache)
   - `Cmd+Shift+R` / `Ctrl+Shift+R`: Hard reload (bypass cache)
   - `Cmd+F` / `Ctrl+F`: Find in page
   - `Cmd+=` / `Ctrl+=` / `Cmd+Shift+=` / `Ctrl+Shift+=` / `Cmd+Plus` / `Ctrl+Plus`: Zoom in (steps the active page 10% up to 500%)

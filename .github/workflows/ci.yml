@@ -615,7 +615,8 @@ jobs:
       # Issue #556 rides along: Next/Previous Tab must switch on every press from
       # a focused page. Same shape — a main-process-delivered press on all three
       # platforms (the leg that runs on macOS, where #556 was reported), real X11
-      # presses via xdotool on Linux.
+      # presses via xdotool on Linux. F5 reloading on Windows and Linux (#1585)
+      # is checked the same way, in reload-shortcut.spec.js.
       # xdotool sends the real Ctrl+W: Playwright's own key dispatch goes
       # through CDP into the renderer and never reaches a menu accelerator.
       # setxkbmap (x11-xkb-utils) switches the xvfb display to the French and
@@ -632,9 +633,9 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js
+            xvfb-run -a npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js test-e2e/reload-shortcut.spec.js
           else
-            npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js
+            npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js test-e2e/reload-shortcut.spec.js
           fi
 
       # ── was the `e2e-profiles` job ──

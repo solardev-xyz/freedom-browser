@@ -119,6 +119,30 @@ describe('shortcut registry', () => {
   test('aliases filter by platform', () => {
     expect(getAliasAccelerators('tab.close', 'win32')).toEqual(['Ctrl+F4']);
     expect(getAliasAccelerators('tab.close', 'linux')).toEqual(['Ctrl+F4']);
+    // F5 reloads on Windows and Linux; macOS leaves it alone (#1585).
+    expect(getAliasAccelerators('page.reload', 'win32')).toEqual(['F5']);
+    expect(getAliasAccelerators('page.reload', 'linux')).toEqual(['F5']);
+    expect(getAliasAccelerators('page.reload', 'darwin')).toEqual([]);
+
+    // A remap to F5 made before it reloaded is dropped there, with a notice,
+    // and kept on macOS, where F5 stays free.
+    for (const platform of ['win32', 'linux']) {
+      const drops = [];
+      expect(
+        sanitizeOverrides({ 'view.toggleSidebar': 'F5' }, platform, {
+          onDrop: (drop) => drops.push(drop),
+        })
+      ).toEqual({});
+      expect(drops).toEqual([
+        expect.objectContaining({
+          id: 'view.toggleSidebar',
+          conflict: expect.objectContaining({ id: 'page.reload', fixed: true }),
+        }),
+      ]);
+    }
+    expect(sanitizeOverrides({ 'view.toggleSidebar': 'F5' }, 'darwin')).toEqual({
+      'view.toggleSidebar': 'F5',
+    });
     expect(getAliasAccelerators('tab.close', 'darwin')).toEqual([]);
     expect(getAliasAccelerators('tab.next', 'darwin')).toEqual(['Ctrl+Tab', 'Cmd+Shift+]']);
     expect(getAliasAccelerators('tab.next', 'linux')).toEqual(['Ctrl+Tab']);
