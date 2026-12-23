@@ -107,11 +107,14 @@ export function showVaultUnlock(permissionKey) {
 
     openSidebarPanel();
 
-    checkUnlockMethods();
+    checkUnlockMethods(pending);
   });
 }
 
-async function checkUnlockMethods() {
+// Every answer (the methods read, an unlock, its failure) is for the
+// request it was asked for: a replacement is never completed, or shown an
+// error, by an earlier one's answer (#1599).
+async function checkUnlockMethods(request = pending) {
   try {
     const canUseTouchId = await window.quickUnlock.canUseTouchId();
     const touchIdEnabled = await window.quickUnlock.isEnabled();
@@ -119,6 +122,7 @@ async function checkUnlockMethods() {
 
     const vaultMeta = await window.identity.getVaultMeta();
     const userKnowsPassword = vaultMeta?.userKnowsPassword ?? true;
+    if (pending !== request) return;
 
     touchIdBtn?.classList.toggle('hidden', !hasTouchId);
 
@@ -136,6 +140,7 @@ async function checkUnlockMethods() {
     }
   } catch (err) {
     console.error('[VaultUnlock] Failed to check unlock methods:', err);
+    if (pending !== request) return;
     touchIdBtn?.classList.add('hidden');
     passwordLink?.classList.add('hidden');
     passwordSection?.classList.remove('hidden');
@@ -143,16 +148,18 @@ async function checkUnlockMethods() {
 }
 
 async function handleTouchIdUnlock() {
+  const request = pending;
+  if (!request) return;
   try {
     const result = await window.quickUnlock.unlock();
     if (!result.success) {
       throw new Error(result.error || 'Touch ID failed');
     }
 
-    onUnlockSuccess();
+    onUnlockSuccess(request);
   } catch (err) {
     console.error('[VaultUnlock] Touch ID unlock failed:', err);
-    if (err.message !== 'Touch ID cancelled') {
+    if (pending === request && err.message !== 'Touch ID cancelled') {
       showError(err.message || 'Touch ID failed');
     }
   }
@@ -161,6 +168,8 @@ async function handleTouchIdUnlock() {
 async function handlePasswordUnlock() {
   const password = passwordInput?.value;
   if (!password) return;
+  const request = pending;
+  if (!request) return;
 
   try {
     const result = await window.identity.unlock(password);
@@ -168,15 +177,15 @@ async function handlePasswordUnlock() {
       throw new Error(result.error || 'Incorrect password');
     }
 
-    onUnlockSuccess();
+    onUnlockSuccess(request);
   } catch (err) {
     console.error('[VaultUnlock] Password unlock failed:', err);
-    showError(err.message || 'Failed to unlock');
+    if (pending === request) showError(err.message || 'Failed to unlock');
   }
 }
 
-function onUnlockSuccess() {
-  if (!pending) return;
+function onUnlockSuccess(request) {
+  if (!pending || pending !== request) return;
   const { resolve } = pending;
   pending = null;
   close();

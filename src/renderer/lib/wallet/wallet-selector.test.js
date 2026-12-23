@@ -4,7 +4,7 @@
  * `matched` must drop the Safe owner warning without a manual reload.
  */
 
-const { createDocument } = require('../../../../test/helpers/fake-dom.js');
+const { createDocument, createElement } = require('../../../../test/helpers/fake-dom.js');
 
 const originalWindow = global.window;
 const originalDocument = global.document;
@@ -323,5 +323,60 @@ describe('the active account, set in one place', () => {
     expect(walletState.activeWalletIndex).toBe(7);
     expect(forgetBalances).toHaveBeenCalledTimes(1);
     expect(refreshBalances).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A row's Copy button (#1599): a new press clears the confirmation before
+// it, and only the latest press's answer confirms.
+describe("a row's Copy button", () => {
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] }));
+  afterEach(() => jest.useRealTimers());
+
+  async function loadCopy() {
+    jest.resetModules();
+    global.document = createDocument();
+    const answers = [];
+    global.window = { addEventListener: jest.fn(), electronAPI: { copyText: jest.fn(() => new Promise((resolve) => answers.push(resolve))) }, wallet: {} };
+    jest.doMock('./wallet-state.js', () => ({
+      walletState: { derivedWallets: [], activeWalletIndex: 0, fullAddresses: {} },
+      noteAccountChange: jest.fn(),
+      accountKeyOf: (index, address) => `${index}:${address || ''}`,
+      activeAccountKey: () => '0:',
+    }));
+    jest.doMock('./wallet-utils.js', () => ({ escapeHtml: (text) => String(text), truncateAddress: (a) => a }));
+    jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn(), forgetBalances: jest.fn() }));
+    jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard: jest.fn() }));
+    const mod = await import('./wallet-selector.js');
+    const button = createElement('button');
+    return { copy: (address) => mod.__test__.handleCopyWalletAddress(address, button), button, answers };
+  }
+  const flushAll = () => new Promise((resolve) => setImmediate(resolve));
+
+  test('an older press succeeding after a newer one failed confirms nothing', async () => {
+    const { copy, button, answers } = await loadCopy();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const first = copy('0xabc');
+    const second = copy('0xabc');
+    answers[1]({ success: false, error: 'Clipboard busy' });
+    await second;
+    answers[0]({ success: true });
+    await first;
+    await flushAll();
+    expect(button.classList.contains('copied')).toBe(false);
+  });
+
+  test('a new press clears the confirmation of the one before at once, and its own shows for 1.5 s', async () => {
+    const { copy, button, answers } = await loadCopy();
+    const first = copy('0xabc');
+    answers[0]({ success: true });
+    await first;
+    expect(button.classList.contains('copied')).toBe(true);
+    const second = copy('0xabc');
+    expect(button.classList.contains('copied')).toBe(false);
+    answers[1]({ success: true });
+    await second;
+    expect(button.classList.contains('copied')).toBe(true);
+    jest.advanceTimersByTime(1500);
+    expect(button.classList.contains('copied')).toBe(false);
   });
 });

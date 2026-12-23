@@ -33,7 +33,7 @@ async function load() {
   global.document = createDocument({ elementsById: elements });
   global.window = {
     quickUnlock: { canUseTouchId: jest.fn(async () => false), isEnabled: jest.fn(async () => false) },
-    identity: { getVaultMeta: jest.fn(async () => ({ userKnowsPassword: true })) },
+    identity: { getVaultMeta: jest.fn(async () => ({ userKnowsPassword: true })), unlock: jest.fn(async () => ({ success: true })) },
   };
   const hiders = [];
   jest.doMock('./wallet-state.js', () => ({
@@ -61,4 +61,31 @@ test('a second unlock while the first is on screen: the first is superseded, the
   expect(outcome).toBe('pending');
   expect(elements['sidebar-vault-unlock'].classList.contains('hidden')).toBe(false);
   expect(elements['vault-unlock-site'].textContent).toBe('https://b.example');
+});
+
+test.each([
+  ['succeeds', { success: true }],
+  ['fails', { success: false, error: 'Incorrect password' }],
+])("A's password submitted, then B replaces A, then A's answer %s: B stays up, unanswered, with no error", async (_label, answer) => {
+  const { mod, elements } = await load();
+  let release;
+  global.window.identity.unlock = jest.fn(() => new Promise((resolve) => (release = resolve)));
+  const first = mod.showVaultUnlock('https://a.example');
+  first.catch(() => {});
+  elements['vault-unlock-password-input'].value = 'pw-a';
+  elements['vault-unlock-password-submit'].dispatch('click');
+  const second = mod.showVaultUnlock('https://b.example');
+  let outcome = 'pending';
+  second.then(() => (outcome = 'resolved'), (err) => (outcome = err.message));
+  release(answer);
+  for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  expect(outcome).toBe('pending');
+  expect(elements['sidebar-vault-unlock'].classList.contains('hidden')).toBe(false);
+  expect(elements['vault-unlock-error'].textContent || '').toBe('');
+  // B's own submission answers B.
+  global.window.identity.unlock = jest.fn(async () => ({ success: true }));
+  elements['vault-unlock-password-input'].value = 'pw-b';
+  elements['vault-unlock-password-submit'].dispatch('click');
+  for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  expect(outcome).toBe('resolved');
 });

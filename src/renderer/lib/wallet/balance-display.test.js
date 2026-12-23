@@ -191,3 +191,44 @@ describe('reads that fail, and the registry arriving last', () => {
     expect(shown).toHaveBeenCalledTimes(1);
   });
 });
+
+// Codex's fourth review of #1599: two cached reads answering reversed, and a
+// failure from before an A → B → A switch.
+describe('cached reads in order, and failures per generation', () => {
+  const A = '0x' + 'a'.repeat(40);
+  const B = '0x' + 'b'.repeat(40);
+  beforeEach(() => {
+    global.document = { hidden: false, getElementById: () => null };
+    walletState.fullAddresses = { wallet: A, swarm: null };
+    walletState.currentBalances = {};
+  });
+
+  test('of two cached reads, the older answering last shows nothing', async () => {
+    const replies = [];
+    global.window = { wallet: { getBalancesCached: jest.fn(() => new Promise((resolve) => replies.push(resolve))), getBalances: jest.fn() } };
+    forgetBalances();
+    const older = loadCachedBalances();
+    const newer = loadCachedBalances();
+    replies[1]({ success: true, balances: { native: { formatted: '5' } } });
+    await newer;
+    replies[0]({ success: true, balances: { native: { formatted: '1' } } });
+    await older;
+    expect(walletState.currentBalances).toEqual({ native: { formatted: '5' } });
+  });
+
+  test("a read for A failing after A → B → A tells the form nothing", async () => {
+    let fail;
+    global.window = { wallet: { getBalances: jest.fn(() => new Promise((resolve) => (fail = resolve))) } };
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const failed = jest.fn();
+    onBalancesFailed(failed);
+    const reading = refreshBalances();
+    walletState.fullAddresses = { wallet: B, swarm: null };
+    forgetBalances();
+    walletState.fullAddresses = { wallet: A, swarm: null };
+    forgetBalances();
+    fail({ success: false, error: 'rpc down' });
+    await reading;
+    expect(failed).not.toHaveBeenCalled();
+  });
+});

@@ -113,6 +113,7 @@ function resetFlowState() {
   phoneCheckOffered = false;
   phoneChecking = false;
   phoneCheckAttempt += 1; // a check still out answers into nothing
+  creating = false; // a creation still out is the visit before's
   lastCheckedName = null;
   if (nameInput) nameInput.value = '';
   hideInlineError(errorEl);
@@ -308,11 +309,16 @@ function toggleOwner(index) {
 }
 
 function updateSubmitState() {
-  if (submitBtn) submitBtn.disabled = selectedOwners.length !== ownersNeeded || phoneChecking;
+  // Off while a creation runs: an owner or preset change can't offer a
+  // second one (#1599).
+  if (submitBtn) submitBtn.disabled = selectedOwners.length !== ownersNeeded || phoneChecking || creating;
 }
 
+// A creation pressed and not yet answered, on this visit.
+let creating = false;
+
 async function handleCreate() {
-  if (selectedOwners.length !== ownersNeeded || phoneChecking) return;
+  if (selectedOwners.length !== ownersNeeded || phoneChecking || creating) return;
   // This visit, and no selection since: what may select the account added.
   const visit = openVisit;
   const since = selectionMark();
@@ -322,6 +328,7 @@ async function handleCreate() {
     submitBtn.textContent = 'Creating…';
   }
   hideInlineError(errorEl);
+  creating = true;
 
   try {
     const result = await window.wallet.createSafe(
@@ -351,6 +358,7 @@ async function handleCreate() {
     console.error('[CreateSafe] Failed to create account:', err);
     if (visit === openVisit) showInlineError(errorEl, err.message || 'Failed to create the account');
   } finally {
+    if (visit === openVisit) creating = false;
     if (submitBtn && visit === openVisit) {
       submitBtn.textContent = 'Create Account';
       updateSubmitState();

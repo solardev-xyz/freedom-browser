@@ -5,9 +5,9 @@
  * for a phone account its phone hasn't shown it holds (#1078).
  */
 
-import { walletState, registerScreenHider, takeSidebar, onAccountChange, activeAccountKey, currentSidebarTurn } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, onAccountChange, currentSidebarTurn } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
-import { selectWallet, loadDerivedWallets, selectionMark, removeRecord } from './wallet-selector.js';
+import { loadDerivedWallets, removeRecord } from './wallet-selector.js';
 
 // DOM references
 let walletSettingsScreen;
@@ -180,13 +180,9 @@ async function handleWalletSettingsDelete() {
   if (!activeWallet || activeWallet.index === 0) {
     return;
   }
-  // What this press is for, and when (#1599): the account (another one
-  // selected meanwhile, here or in another window, is the user's), the
-  // selections asked for so far (one asked for since, even one main hasn't
-  // answered yet, is the user's too), and this screen's visit and the
-  // sidebar's turn (a screen or tab opened since keeps the sidebar).
-  const account = activeAccountKey();
-  const since = selectionMark();
+  // This screen's visit and the sidebar's turn when pressed (#1599): a
+  // screen, tab or account opened since keeps the sidebar, and hears
+  // nothing of this press.
   const visit = settingsVisit;
   const turn = currentSidebarTurn();
   const stillHere = () => visit === settingsVisit && turn === currentSidebarTurn();
@@ -209,7 +205,8 @@ async function handleWalletSettingsDelete() {
     const result = await window.wallet.deleteWallet(activeWallet.index);
     if (!result.success && QUIET_DELETE_CODES.has(result.code)) return;
     if (!result.success && result.code) {
-      alert(result.error);
+      // Said only on the visit it was pressed in (#1599).
+      if (stillHere()) alert(result.error);
       return;
     }
     if (!result.success) {
@@ -219,33 +216,20 @@ async function handleWalletSettingsDelete() {
     // Out of the list as a list write, so a reload read before it can't
     // bring the account back.
     removeRecord(activeWallet.index);
-    // Another account chosen meanwhile (here, asked for or done): main's
-    // active account and list are read again, after it, never forced back
-    // to the default.
-    const chosenSince = () => account !== activeAccountKey() || selectionMark() !== since;
-    if (chosenSince()) {
-      void loadDerivedWallets();
-      return;
+    // This visit's own screen and tab first, while it is still the user's.
+    if (stillHere()) {
+      closeWalletSettings();
+      if (switchTabFn) switchTabFn('wallet');
     }
-    // Main's own active account: one another window chose is kept; only a
-    // deleted active account falls back to the default.
-    const mainActive = await window.wallet.getActiveIndex?.().catch(() => null);
-    if (chosenSince()) {
-      void loadDerivedWallets();
-      return;
-    }
-    if (mainActive?.success && Number.isInteger(mainActive.index) && mainActive.index !== activeWallet.index) {
-      await loadDerivedWallets();
-    } else {
-      await selectWallet(0);
-    }
-
-    if (!stillHere()) return;
-    closeWalletSettings();
-    if (switchTabFn) switchTabFn('wallet');
+    // Main moves its active account off a deleted one itself (to the
+    // default) and keeps any other: this window reads main's account and
+    // list again, after any choice made meanwhile, and chooses nothing for
+    // it. A read that fails is read again (loadDerivedWallets) rather than
+    // taken for a deleted account (#1599).
+    await loadDerivedWallets();
   } catch (err) {
     console.error('[WalletUI] Failed to delete wallet:', err);
-    alert(`Failed to delete wallet: ${err.message}`);
+    if (stillHere()) alert(`Failed to delete wallet: ${err.message}`);
   }
 }
 

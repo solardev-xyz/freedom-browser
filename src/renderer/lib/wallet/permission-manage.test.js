@@ -245,6 +245,7 @@ async function loadPermissionManage(options = {}) {
     showHomeIfUnowned: jest.fn(() => {
       if (!sidebar.successor) identityView.classList.remove('hidden');
     }),
+    holdSidebar: jest.fn(() => () => {}),
     takeSidebar: jest.fn(() => { sidebar.turn += 1; identityView.classList.add('hidden'); return true; }),
   }));
   jest.doMock('../sidebar.js', () => ({ open: openSidebarPanel }));
@@ -397,6 +398,24 @@ describe('permission-manage x402 subscreen', () => {
     expect(ctx.identityView.classList.contains('hidden')).toBe(false);
   });
 
+  test("a cap edit on A refused after B's screen opened: no error on B, and B's list isn't redrawn", async () => {
+    const ctx = await loadPermissionManage();
+    await ctx.mod.showX402Permissions('https://pay.example');
+    const capInput = ctx.elements['x402-perms-list'].children[0].querySelector('input');
+    let answer;
+    ctx.electronAPI.x402UpdatePermission.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    capInput.value = '5';
+    const editing = capInput.fire('change');
+    await Promise.resolve();
+    await ctx.mod.showX402Permissions('https://other.example');
+    const reads = ctx.electronAPI.x402GetAllPermissions.mock.calls.length;
+    answer({ success: false, error: 'Not a narrowing.' });
+    await editing;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ctx.elements['x402-perms-error'].classList.contains('hidden')).toBe(true);
+    expect(ctx.electronAPI.x402GetAllPermissions.mock.calls.length).toBe(reads);
+  });
+
   // Codex's second review of #1599: a screen that took the sidebar while the
   // revoke ran keeps it; the home isn't put back over it.
   test('a revoke answered after another screen took the sidebar leaves the home hidden', async () => {
@@ -440,6 +459,50 @@ describe('permission-manage: the signing rule can only be turned off here (0011 
     await Promise.resolve();
     expect(global.window.dappPermissions.setSigningAutoApprove).toHaveBeenCalledWith('https://app.example', false);
     expect(toggle.disabled).toBe(true);
+  });
+
+  // Codex's fourth review of #1599: a late answer for site A changes
+  // nothing on site B's screen, opened meanwhile.
+  test("A's signing rule turned off, answered after B's screen opened: B's control is left as B's", async () => {
+    const ctx = await loadPermissionManage();
+    const toggle = ctx.elements['dapp-perms-signing-toggle'];
+    global.window.dappPermissions.getPermission.mockResolvedValue({ walletIndex: 0, autoApprove: { signing: true } });
+    await ctx.mod.showDappPermissions('https://a.example');
+    let answer;
+    global.window.dappPermissions.setSigningAutoApprove = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    toggle.checked = false;
+    const turningOff = toggle.fire('change');
+    await ctx.mod.showDappPermissions('https://b.example');
+    expect(toggle.checked).toBe(true);
+    expect(toggle.disabled).toBe(false);
+    answer({ success: true });
+    await turningOff;
+    await Promise.resolve();
+    expect(global.window.dappPermissions.setSigningAutoApprove).toHaveBeenCalledWith('https://a.example', false);
+    expect(toggle.disabled).toBe(false);
+  });
+
+  test("A's transaction rule removed, its list answering after B's screen opened: B's rules stay on screen", async () => {
+    const ctx = await loadPermissionManage();
+    const rule = { to: '0x' + '12'.repeat(20), selector: '0xa9059cbb', chainId: 100 };
+    const ruleB = { to: '0x' + '34'.repeat(20), selector: '0x095ea7b3', chainId: 100 };
+    const withRules = (rules) => ({ walletIndex: 0, autoApprove: { signing: false, transactions: rules } });
+    global.window.dappPermissions.getPermission.mockResolvedValue(withRules([rule]));
+    await ctx.mod.showDappPermissions('https://a.example');
+    const list = ctx.elements['dapp-perms-tx-list'];
+    const removeA = list.children.at(-1).children.at(-1);
+    let reread;
+    global.window.dappPermissions.getPermission.mockImplementationOnce(() => new Promise((resolve) => (reread = resolve)));
+    const removing = removeA.fire ? removeA.fire('click') : removeA.dispatch('click');
+    await Promise.resolve();
+    global.window.dappPermissions.getPermission.mockResolvedValue(withRules([ruleB]));
+    await ctx.mod.showDappPermissions('https://b.example');
+    const rowsB = list.children.length;
+    reread(withRules([]));
+    await removing;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(global.window.dappPermissions.removeTransactionAutoApprove).toHaveBeenCalledWith('https://a.example', rule.to, rule.selector, rule.chainId);
+    expect(list.children.length).toBe(rowsB);
   });
 
   // freedom-core design 0012, Q9 (APB-2): "Always allow" stores the limited
@@ -770,10 +833,25 @@ describe('back from creating a publisher identity', () => {
   test('dismissed by another screen taking the sidebar: the home stays hidden behind that screen', async () => {
     const ctx = await openSwarmWithCreate();
     ctx.sidebar.turn += 1; // a Send from an ethereum: link, say
+    ctx.sidebar.successor = true;
     ctx.child().reject({ code: 4001, message: 'User dismissed publisher identity creation' });
     await ctx.creating;
     expect(ctx.identityView.classList.contains('hidden')).toBe(true);
     expect(ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden')).toBe(true);
+  });
+
+  // Codex's fourth review of #1599, §7: the account changed while the
+  // child was up (the turn moved, nothing took the screen): the sidebar
+  // isn't left empty.
+  test.each([
+    ['cancelled', (child) => child.resolve(null)],
+    ['saved', (child) => child.resolve({ activeIdentityId: 'b', identities: [{ id: 'b', mode: 'app-scoped', stored: true }] })],
+  ])('%s after the account changed while the child was up: the home comes back', async (_label, finish) => {
+    const ctx = await openSwarmWithCreate();
+    ctx.sidebar.turn += 1; // the account committed: no screen took over
+    finish(ctx.child());
+    await ctx.creating;
+    expect(ctx.identityView.classList.contains('hidden')).toBe(false);
   });
 
   test('dismissed by a tab change (the sidebar left with nobody taking it): back to the home', async () => {

@@ -665,6 +665,26 @@ describe('paying from the Freedom wallet', () => {
     expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
   });
 
+  // Codex's fourth review of #1599: the same operation, but a later visit
+  // (Setup closed and opened again while the reason was on its way).
+  test("a Send that didn't open, its reason answering after Setup was closed and opened again for the same operation: said on neither", async () => {
+    const reason = "Couldn't check whether this Safe has a transaction waiting for signatures. Try again.";
+    const ctx = await load({ state: payState(), openSendResult: { opened: false, failed: true, reason } });
+    await ctx.mod.openPublishSetup();
+    let reread;
+    window.publishSetup.getState.mockImplementationOnce(() => new Promise((resolve) => (reread = resolve)));
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    // Setup, reopening for the failed Send, is closed and opened again by
+    // the user before its state read answers.
+    ctx.mod.closePublishSetup();
+    await ctx.mod.openPublishSetup();
+    reread(payState());
+    await flush();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(true);
+    expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
+  });
+
   test('Setup takes the sidebar through the one handoff, which ends a Send still opening', async () => {
     const ctx = await load({ state: payState() });
     await ctx.mod.openPublishSetup();
@@ -1398,4 +1418,21 @@ describe('round 23: a price read that fails for a node', () => {
     await flush();
     expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
   });
+});
+
+// Codex's fourth review of #1599: Setup's opening read of the state is the
+// visit's, and never older than a state main pushed meanwhile.
+test("the opening state read answering after main pushed a newer state: the pushed one stays on screen", async () => {
+  const { mod, elements, visible, emitState } = await load({ state: { canBuy: true, readiness: readiness('ready'), plans: [] } });
+  let answer;
+  window.publishSetup.getState = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+  const opening = mod.openPublishSetup();
+  // Main pushes that storage is needed now; the opening read answers with
+  // the ready state it read before.
+  emitState({ canBuy: true, readiness: readiness('needs-storage'), plans: [] });
+  expect(visible('publish-setup-ready')).toBe(false);
+  answer({ canBuy: true, readiness: readiness('ready'), plans: [] });
+  await opening;
+  expect(visible('publish-setup-ready')).toBe(false);
+  void elements;
 });

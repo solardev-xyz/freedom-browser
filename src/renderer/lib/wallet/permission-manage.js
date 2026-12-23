@@ -5,7 +5,7 @@
  * Accessible by clicking the connection banner info area.
  */
 
-import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation, showHomeIfUnowned } from './wallet-state.js';
+import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation, showHomeIfUnowned, holdSidebar } from './wallet-state.js';
 import { isSignatureInFlight } from './signature-flight.js';
 import { open as openSidebarPanel } from '../sidebar.js';
 import { updateConnectionBanner, disconnectDapp } from './dapp-connect.js';
@@ -76,19 +76,24 @@ export function initPermissionManage() {
   // Signing auto-approve is turned on only from a signing prompt main shows
   // (freedom-core design 0011, PRQ-5a): here it can only be turned off.
   dappPermsSigningToggle?.addEventListener('change', async () => {
-    if (!dappPermsKey) return;
+    const origin = dappPermsKey;
+    if (!origin) return;
     if (dappPermsSigningToggle.checked) {
       dappPermsSigningToggle.checked = false;
       dappPermsSigningToggle.disabled = true;
       return;
     }
+    // For the site it was pressed on; its answer changes the control only
+    // while that site's visit is still up (#1599).
+    const current = dappVisitOf(origin);
     try {
-      await window.dappPermissions.setSigningAutoApprove(dappPermsKey, false);
+      await window.dappPermissions.setSigningAutoApprove(origin, false);
     } catch (err) {
       console.error('[WalletUI] Turning signing auto-approve off failed:', err);
     }
+    if (!current()) return;
     dappPermsSigningToggle.disabled = true;
-    updateConnectionBanner(dappPermsKey);
+    updateConnectionBanner(origin);
   });
 
   // Swarm permission screen
@@ -207,6 +212,7 @@ export async function showDappPermissions(permissionKey) {
 
   if (signatureInFlightBlocks('dapp permissions')) return;
   hideAllSubscreens();
+  dappVisit += 1;
   dappPermsKey = permissionKey;
   if (dappPermsSite) dappPermsSite.textContent = permissionKey;
 
@@ -293,13 +299,18 @@ function renderTxRules(rules) {
     const removeBtn = document.createElement('button');
     removeBtn.className = 'perms-tx-remove';
     removeBtn.textContent = 'Remove';
+    // The row's own site: removed there, and the list read again for it,
+    // written only while that site's visit is up (#1599).
+    const origin = dappPermsKey;
     removeBtn.addEventListener('click', async () => {
+      const current = dappVisitOf(origin);
       await window.dappPermissions.removeTransactionAutoApprove(
-        dappPermsKey, rule.to, rule.selector, rule.chainId
+        origin, rule.to, rule.selector, rule.chainId
       );
-      const updated = await window.dappPermissions.getPermission(dappPermsKey);
+      const updated = await window.dappPermissions.getPermission(origin);
+      if (!current()) return;
       renderTxRules(txRulesOf(updated));
-      updateConnectionBanner(dappPermsKey);
+      updateConnectionBanner(origin);
     });
 
     row.appendChild(info);
@@ -308,7 +319,15 @@ function renderTxRules(rules) {
   }
 }
 
+// Each dApp permission screen's site, as one visit (#1599).
+let dappVisit = 0;
+const dappVisitOf = (origin) => {
+  const visit = dappVisit;
+  return () => dappVisit === visit && dappPermsKey === origin;
+};
+
 export function closeDappPerms() {
+  dappVisit += 1;
   dappPermsScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
   dappPermsKey = null;
@@ -342,6 +361,9 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
   // meanwhile; one that takes the sidebar anyway keeps it.
   if (!takeSidebar()) return;
   const claim = currentSidebarTurn();
+  // Held while it loads: an older opener giving the home back finds it
+  // taken (#1599).
+  const releaseHold = holdSidebar();
   let shown = false;
   try {
     swarmVisit += 1;
@@ -377,6 +399,7 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
   } finally {
     // A load that failed, its claim still standing: back to the home rather
     // than an empty sidebar.
+    releaseHold();
     if (!shown && !isSignatureInFlight()) {
       if (claim === currentSidebarTurn()) closeSwarmPerms();
       // Its turn lost to something that took no screen (an account change,
@@ -673,31 +696,45 @@ async function createSwarmAppScopedIdentity() {
   // keeps the sidebar whether the creation ends saved or dismissed.
   const turn = currentSidebarTurn();
   const ours = () => swarmPermsKey === origin;
+  // Set once this screen is back (reclaimed): its visit from then on is
+  // the one a later failure checks (#1599).
+  let current = null;
   try {
     const state = await creating;
     if (turn !== currentSidebarTurn() || !ours() || !takeSidebar()) {
       if (ours()) swarmPermsKey = null;
+      // Its turn went to something that took no screen (an account
+      // change): the home again rather than an empty sidebar.
+      showHomeIfUnowned();
       return;
     }
-    // Back on this site's screen: its visit from here on.
-    const current = swarmVisitOf(origin);
+    current = swarmVisitOf(origin);
     swarmPermsScreen?.classList.remove('hidden');
     if (state) {
+      // The creation turned the site's feed auto-approve off itself
+      // (publisher-identity-create.js): the screen says so.
       swarmPermsIdentityState = state;
-      await disableFeedAutoApprove(origin, current);
-      if (!current()) return;
+      if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = false;
+      syncSwarmRuleToggles();
+      updateSwarmConnectionBanner(origin);
       renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. Feed auto-approve was turned off.`);
     } else {
       await refreshSwarmIdentitySection('', current);
     }
   } catch (err) {
     console.error('[PermissionManage] Publisher identity creation dismissed:', err);
+    // Back on its screen already: only that visit's own failure is its to
+    // handle, never a newer visit's.
+    if (current) return;
     // A tab change or the sidebar closing dismissed it: the home is back.
     // Another screen took the sidebar: it keeps it, home stays hidden.
     // Another site's screen up by then is that site's.
     if (!ours()) return;
     if (turn === currentSidebarTurn() && !isSignatureInFlight()) closeSwarmPerms();
-    else swarmPermsKey = null;
+    else {
+      swarmPermsKey = null;
+      showHomeIfUnowned();
+    }
   }
 }
 
@@ -709,8 +746,10 @@ export async function showX402Permissions(originKey) {
   // meanwhile; one that takes the sidebar anyway keeps it (#1599).
   if (!takeSidebar()) return;
   const claim = currentSidebarTurn();
+  const releaseHold = holdSidebar();
   let shown = false;
   try {
+    x402Visit += 1;
     x402PermsKey = originKey;
     if (x402PermsSite) x402PermsSite.textContent = originKey;
     setX402PermsError('');
@@ -722,6 +761,7 @@ export async function showX402Permissions(originKey) {
     shown = true;
     openSidebarPanel();
   } finally {
+    releaseHold();
     if (!shown && !isSignatureInFlight()) {
       if (claim === currentSidebarTurn()) closeX402Perms();
       // Its turn lost to something that took no screen (an account change,
@@ -977,6 +1017,9 @@ function formatRelativeFuture(seconds) {
 
 async function saveX402Patch(perm, patch) {
   setX402PermsError('');
+  // The site's screen this edit was made on: its error and refresh are
+  // written only while that visit is up (#1599).
+  const current = x402VisitOf(x402PermsKey);
   try {
     const edit = {
       origin: perm.origin,
@@ -994,15 +1037,23 @@ async function saveX402Patch(perm, patch) {
   } catch (err) {
     const message = err?.message || 'Could not update this auto-pay cap.';
     console.error('[x402] permission update failed:', err);
+    if (!current()) return false;
     setX402PermsError(message);
     await refreshX402PermissionViews();
     return false;
   }
   // The detail subscreen and the wallet-tab banner both need a refreshed
   // view; fire them concurrently rather than awaiting sequentially.
-  await refreshX402PermissionViews();
+  if (current()) await refreshX402PermissionViews();
   return true;
 }
+
+// Each x402 permission screen's site, as one visit (#1599).
+let x402Visit = 0;
+const x402VisitOf = (origin) => {
+  const visit = x402Visit;
+  return () => x402Visit === visit && x402PermsKey === origin;
+};
 
 async function refreshX402PermissionViews() {
   await Promise.all([
@@ -1018,6 +1069,7 @@ function setX402PermsError(message) {
 }
 
 export function closeX402Perms() {
+  x402Visit += 1;
   x402PermsScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
   x402PermsKey = null;

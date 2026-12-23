@@ -82,6 +82,7 @@ export function onAccountChange(fn) {
  */
 export function noteAccountChange() {
   sidebarTurn += 1;
+  if (claims.size) noticeClaims();
   endSendSession({ account: true });
   accountListeners.forEach((fn) => fn());
 }
@@ -106,6 +107,7 @@ export function currentSidebarTurn() {
  */
 export function startNavigation() {
   sidebarTurn += 1;
+  if (claims.size) noticeClaims();
   return sidebarTurn;
 }
 
@@ -125,55 +127,98 @@ export function startNavigation() {
 export function takeSidebar() {
   if (isSignatureInFlight()) return false;
   sidebarTurn += 1;
+  if (claims.size) noticeClaims();
   endSendSession({ takeover: true });
   walletState.identityView?.classList.add('hidden');
   return true;
 }
 
-// Prompts a page waits on that have claimed the sidebar and are still
-// reading before they show (an x402 card's unlock state): counted as up,
-// so a link doesn't open Send under one about to appear (#1599).
-let promptClaims = 0;
+// The claims on the sidebar by screens that took it and are still reading
+// before they show, each for the sidebar's turn it was taken in (#1599). A
+// claim stops counting as soon as the turn moves on (a dismissal, a newer
+// screen, an account change), so one abandoned while it reads holds
+// nothing. `prompt`: a page's prompt (an x402 card), which a link waits for.
+const claims = new Set();
 
 const claimListeners = new Set();
+let claimNoticeQueued = false;
 
-/**
- * Hold a prompt's claim until the returned release is called (once). The
- * last release tells `onPromptClaimsReleased` listeners: a link or a page's
- * request waiting on it goes ahead, the home already showing or not.
- */
-export function holdPromptClaim() {
-  promptClaims += 1;
+// Told after the handoff under way has finished (a replacement claims the
+// sidebar in the same turn its hiders release the one before), never in
+// the middle of it.
+function noticeClaims() {
+  if (claimNoticeQueued) return;
+  claimNoticeQueued = true;
+  queueMicrotask(() => {
+    claimNoticeQueued = false;
+    if (sidebarClaimed()) return;
+    claimListeners.forEach((fn) => fn());
+  });
+}
+
+function hold(prompt) {
+  const claim = { turn: sidebarTurn, prompt };
+  claims.add(claim);
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    promptClaims -= 1;
-    if (promptClaims === 0) claimListeners.forEach((fn) => fn());
+    claims.delete(claim);
+    noticeClaims();
   };
 }
 
-/** Called each time the last prompt claim is released. Returns the unsubscriber. */
+/**
+ * Hold a page prompt's claim until the returned release is called (once):
+ * a link waits for it. Released, or its turn gone, the
+ * `onPromptClaimsReleased` listeners hear it once the handoff is over.
+ */
+export function holdPromptClaim() {
+  return hold(true);
+}
+
+/** Hold the sidebar for a screen still loading before it shows (#1599). */
+export function holdSidebar() {
+  return hold(false);
+}
+
+/** Called when no claim counts any more. Returns the unsubscriber. */
 export function onPromptClaimsReleased(fn) {
   claimListeners.add(fn);
   return () => claimListeners.delete(fn);
+}
+
+const current = (claim) => claim.turn === sidebarTurn;
+
+function sidebarClaimed() {
+  for (const claim of claims) if (current(claim)) return true;
+  return false;
 }
 
 /**
  * The wallet home again, when nothing has the sidebar: an opener that lost
  * its turn to something that took no screen (an account change, a request
  * that failed) leaves the sidebar usable rather than empty (#1599).
- * Whatever screen is up keeps it.
+ * Whatever screen is up keeps it, and so does a screen that took it and is
+ * still loading.
  */
 export function showHomeIfUnowned() {
   if (walletState.viewMode !== 'identity' || !walletState.identityView) return false;
+  if (sidebarClaimed()) return false;
   if (typeof document !== 'undefined' && document.querySelector?.('#sidebar .sidebar-subscreen:not(.hidden)')) return false;
   walletState.identityView.classList.remove('hidden');
   return true;
 }
 
+/** Whether a page's prompt has claimed the sidebar, on this turn. */
 export function promptClaimPending() {
-  return promptClaims > 0;
+  for (const claim of claims) if (claim.prompt && current(claim)) return true;
+  return false;
+}
+
+/** Whether anything has claimed the sidebar on this turn (a prompt, or a loading screen). */
+export function sidebarClaimPending() {
+  return sidebarClaimed();
 }
 
 /** An account, as one value to compare: its index and address. */

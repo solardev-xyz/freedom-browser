@@ -290,8 +290,10 @@ test("a page's request queued behind a card's claim goes once the claim is relea
   expect(ui.openPublishSetupFromPage('storage')).toBe(true);
   expect(openStampManager).not.toHaveBeenCalled();
   expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_BUSY);
-  // The card is displaced (a tab picked): its claim goes, the home stays.
+  // The card is displaced (a tab picked): its claim goes, the home stays;
+  // the request goes once that handoff is over.
   release();
+  await Promise.resolve();
   expect(openStampManager).toHaveBeenCalledTimes(1);
   expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_OK);
 });
@@ -328,4 +330,63 @@ test("a page's request queued before the identity was ready, then the user picks
   state.walletState.identityView.classList.remove('hidden');
   mutate();
   expect(openStampManager).not.toHaveBeenCalled();
+});
+
+// Codex's fourth review of #1599, §4: a card's claim counts only on the
+// turn it was taken in, and waiters hear it once a handoff is over.
+test("the sidebar closed while a card still reads: its claim no longer makes a link busy, or keeps a site's route to Setup out", async () => {
+  const { ui, state, init, documentListeners } = await loadWalletUi();
+  await init(identityStatus);
+  stubs['./wallet/send.js'].openLinkSend = jest.fn();
+  stubs['./wallet/publish-setup.js'].openPublishSetup = jest.fn(() => true);
+  state.holdPromptClaim(); // never released: the card's read hangs
+  expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_BUSY);
+  documentListeners['sidebar-closed']();
+  expect(ui.openSendFlow({ recipient: ADDRESS, chainId: 100, amount: '1' })).toBe(ui.SEND_FLOW_OK);
+});
+
+test.each([
+  ['storage', 'stamp-manager.js', 'openStampManager'],
+  ['setup', 'publish-setup.js', 'openPublishSetup'],
+])("a page's %s request queued behind card A: B replacing A doesn't take it; it opens once, after B ends", async (target, module, opener) => {
+  const { ui, state, init } = await loadWalletUi();
+  await init(identityStatus);
+  const open = (stubs[`./wallet/${module}`][opener] = jest.fn(() => true));
+  const releaseA = state.holdPromptClaim();
+  expect(ui.openPublishSetupFromPage(target)).toBe(true);
+  expect(open).not.toHaveBeenCalled();
+  // B's handoff, in one turn: A's hider gives the home back and releases
+  // A's claim, then B takes the sidebar and claims it.
+  state.walletState.identityView.classList.remove('hidden');
+  releaseA();
+  state.takeSidebar();
+  const releaseB = state.holdPromptClaim();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(open).not.toHaveBeenCalled();
+  // B answered: the home is back, and its claim goes.
+  state.walletState.identityView.classList.remove('hidden');
+  releaseB();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+test("leaving the identity view while its data is read: that read writes nothing", async () => {
+  const { ui, state } = await loadWalletUi();
+  const loadDerivedWallets = (stubs['./wallet/wallet-selector.js'].loadDerivedWallets = jest.fn(async () => {}));
+  let data;
+  window.identity.getStatus
+    .mockResolvedValueOnce(identityStatus) // the view's status read
+    .mockImplementationOnce(() => new Promise((resolve) => (data = resolve))) // the identity data read
+    .mockResolvedValue(lockedLegacyStatus);
+  const first = ui.updateIdentityState();
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  expect(state.walletState.viewMode).toBe('identity');
+  await ui.updateIdentityState();
+  expect(state.walletState.viewMode).toBe('unlock');
+  data(identityStatus);
+  await first;
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  expect(loadDerivedWallets).not.toHaveBeenCalled();
 });

@@ -16,7 +16,7 @@
  * that tab is active; a challenge from a background tab waits for it.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn, sidebarClaimPending } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -203,8 +203,20 @@ function park() {
   if (!current) return;
   const tabId = current.challenge.webContentsId;
   if (!current.dead && !waiting.has(tabId)) waiting.set(tabId, current.challenge);
+  parkedTabs.add(tabId);
   current = null;
   closeDropdown();
+}
+
+// Tabs whose challenge was parked because the user moved on (another
+// screen, a dismissal): it comes back only onto a free sidebar, never over
+// the screen the user opened (#1599).
+const parkedTabs = new Set();
+
+function sidebarTaken() {
+  if (sidebarClaimPending()) return true;
+  const up = document.querySelector?.('#sidebar .sidebar-subscreen:not(.hidden)');
+  return Boolean(up && up !== screen);
 }
 
 function scheduleRetry() {
@@ -220,7 +232,7 @@ async function tryShow() {
   const guestId = activeGuestId();
   const queued = guestId === null ? null : waiting.get(guestId);
   if (!queued) return;
-  if (isSignatureInFlight() || isDappPromptShowing()) {
+  if (isSignatureInFlight() || isDappPromptShowing() || (parkedTabs.has(guestId) && sidebarTaken())) {
     scheduleRetry();
     return;
   }
@@ -239,9 +251,18 @@ async function tryShow() {
     // signature ending, a new challenge); otherwise it is tried again soon.
     const newest = !newestFor.has(guestId) || newestFor.get(guestId) === challenge.id;
     if (newest && !waiting.has(guestId)) waiting.set(guestId, challenge);
-    if (!overtaken) scheduleRetry();
+    // Overtaken: parked until the sidebar is free again, checked as it is
+    // tried again (#1599).
+    if (overtaken) parkedTabs.add(guestId);
+    scheduleRetry();
     return;
   }
+  if (parkedTabs.has(guestId) && sidebarTaken()) {
+    if (!waiting.has(guestId)) waiting.set(guestId, challenge);
+    scheduleRetry();
+    return;
+  }
+  parkedTabs.delete(guestId);
   // A newer challenge for the tab came while this one was read: it goes.
   if (newestFor.has(guestId) && newestFor.get(guestId) !== challenge.id) return;
   await show(challenge);
@@ -419,25 +440,29 @@ function unlocked() {
   updateApprove();
 }
 
+// The unlocks answer for the card they were pressed on: a newer card is
+// never unlocked, nor shown an error, by an older one's answer (#1599).
 async function unlockWithTouchId() {
+  const card = current;
   try {
     const result = await window.quickUnlock.unlock();
     if (!result?.success) throw new Error(result?.error || 'Touch ID failed');
-    unlocked();
+    if (current === card) unlocked();
   } catch (err) {
-    if (err.message !== 'Touch ID cancelled') showUnlockError(err.message || 'Touch ID failed');
+    if (current === card && err.message !== 'Touch ID cancelled') showUnlockError(err.message || 'Touch ID failed');
   }
 }
 
 async function unlockWithPassword() {
   const password = passwordInput?.value;
   if (!password) return;
+  const card = current;
   try {
     const result = await window.identity.unlock(password);
     if (!result?.success) throw new Error(result?.error || 'Incorrect password');
-    unlocked();
+    if (current === card) unlocked();
   } catch (err) {
-    showUnlockError(err.message || 'Failed to unlock');
+    if (current === card) showUnlockError(err.message || 'Failed to unlock');
   }
 }
 

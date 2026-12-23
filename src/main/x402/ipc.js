@@ -22,11 +22,13 @@
  *     which it spends against exactly this detection, entry, account and
  *     grant, and it writes the per-origin allowance the token binds.
  *
- *   x402:cancel({webContentsId, navigate?}) — discard the detected
- *     payment and step the webview back one history entry (or
+ *   x402:cancel({webContentsId, detectionId?, navigate?}) — discard the
+ *     detected payment and step the webview back one history entry (or
  *     about:blank if no back stack). `navigate: false` only discards:
  *     the renderer then runs the Back itself so it is counted as a
- *     history traversal.
+ *     history traversal. With `detectionId`, never while the tab holds
+ *     another detection: a newer one (another page's 402 on the tab) is
+ *     left, nothing navigates, and the answer says `stale`.
  *
  *   x402:get-receipts({limit?}) — recent payments for the Payments tab.
  *
@@ -628,7 +630,9 @@ function registerX402Ipc() {
       clearBalanceCache(address);
       const balances = await getAllBalances(address);
       broadcastBalances(id, address, balances);
-      return { success: true };
+      // The account read: a card read for another one reads itself again
+      // (dapp-x402.js, #1599).
+      return { success: true, address };
     } catch (err) {
       log.warn(`[x402:refresh-balances] failed: ${err.message}`);
       return { success: false, error: err.message };
@@ -641,6 +645,12 @@ function registerX402Ipc() {
     const id = args.webContentsId;
     if (!guestHostedBy(event.sender, id)) {
       return { success: false, error: NOT_THIS_WINDOW };
+    }
+    // The card's own detection only: a Reject on an older card never ends
+    // the tab's newer detection, nor steps its page back (#1599).
+    const current = getDetectedPayment(id);
+    if (args.detectionId != null && current && (current.detectionId ?? null) !== args.detectionId) {
+      return { success: false, stale: true, error: 'This payment is no longer the page\'s' };
     }
     clearDetectedPayment(id);
     // The renderer drives the Back itself when it can (through

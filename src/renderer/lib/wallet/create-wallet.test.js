@@ -323,3 +323,30 @@ describe('create wallet — a reopened screen', () => {
     expect(ctx.elements['create-wallet-unlock'].classList.contains('hidden')).toBe(true);
   });
 });
+
+describe('create wallet — the delayed Touch ID prompt', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+
+  test('the screen closed before the automatic Touch ID prompt: no prompt over what is up now', async () => {
+    const ctx = await loadScreen();
+    await ctx.mod.closeCreateWallet();
+    window.identity.getStatus = jest.fn(async () => ({ isUnlocked: false }));
+    window.identity.getVaultMeta = jest.fn(async () => ({ userKnowsPassword: true }));
+    window.quickUnlock = { canUseTouchId: jest.fn(async () => true), isEnabled: jest.fn(async () => true), unlock: jest.fn(async () => ({ success: true })) };
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    await ctx.mod.closeCreateWallet();
+    jest.advanceTimersByTime(200);
+    await flushMicrotasks();
+    expect(window.quickUnlock.unlock).not.toHaveBeenCalled();
+  });
+});

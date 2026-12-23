@@ -807,8 +807,13 @@ describe('signing handlers require a main-side confirmation', () => {
       expect(result).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
     }
     expect(asked()).toBe(before);
-    // The card read for main's account is asked as before.
-    const same = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', null, X402_PAYMENT, { expectAccount: { index: 4 } });
+    // The card read for main's account, named by its index and address, is
+    // asked as before; the same index with another address is not.
+    getActiveWalletIndex.mockReturnValue(11);
+    const otherAddress = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', null, X402_PAYMENT, { expectAccount: { index: 11, address: '0x' + '12'.repeat(20) } });
+    expect(otherAddress).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
+    expect(asked()).toBe(before);
+    const same = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', null, X402_PAYMENT, { expectAccount: { index: 11, address: '0x' + '11'.repeat(20) } });
     expect(same.success).toBe(true);
     expect(asked()).toBe(before + 1);
   });

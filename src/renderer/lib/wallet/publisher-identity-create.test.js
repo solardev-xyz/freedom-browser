@@ -34,6 +34,7 @@ async function load() {
   global.document = createDocument({ elementsById: elements });
   const created = [];
   global.window = {
+    swarmPermissions: { setAutoApprove: jest.fn(async () => true) },
     swarmFeedStore: {
       createAppScopedIdentity: jest.fn(
         (origin, options) => new Promise((resolve) => created.push(() => resolve({ origin, label: options.label })))
@@ -106,4 +107,19 @@ test("Save pressed twice (Enter and the button): one identity; and a newer reque
   created[0]();
   await flush();
   expect(elements['publisher-identity-create-save'].disabled).toBe(true);
+});
+
+// Codex's fourth review of #1599, §7: a creation activated on site A turns
+// off A's feed auto-approve itself, whatever happened to the screens: a
+// Save cancelled while it ran, and B's screen up by then, included.
+test("a Save cancelled while it ran, B's creation screen up by its end: A's feed rule is turned off, B's left", async () => {
+  const { mod, elements, created, save } = await load();
+  void mod.showPublisherIdentityCreate('https://a.example');
+  await save('A');
+  elements['publisher-identity-create-cancel'].dispatch('click');
+  void mod.showPublisherIdentityCreate('https://b.example');
+  created[0]();
+  await flush();
+  expect(window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('https://a.example', 'feeds', false);
+  expect(window.swarmPermissions.setAutoApprove).not.toHaveBeenCalledWith('https://b.example', expect.anything(), expect.anything());
 });

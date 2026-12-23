@@ -345,6 +345,27 @@ describe('x402:get-details', () => {
     expect(mockGetToken).toHaveBeenCalledWith('8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913');
   });
 
+  // #1599: the details name the payer they were read for, so Pay can name
+  // it to main; none when main reads no address (a locked vault).
+  test('names the payer the card was read for: its index and address, or none with no address', async () => {
+    const detect = () =>
+      require('./intercept').detectPaymentRequiredHandler({
+        webContentsId: 42,
+        url: 'https://api.example/article',
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        responseHeaders: { 'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(v2Detected().requirements)).toString('base64')] },
+      });
+    detect();
+    mockGetActiveWalletIndex.mockReturnValue(3);
+    mockGetActiveWalletAddress.mockResolvedValueOnce('0x' + '3c'.repeat(20));
+    const read = await ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42 });
+    expect(read.account).toEqual({ index: 3, address: '0x' + '3c'.repeat(20) });
+    mockGetActiveWalletAddress.mockResolvedValueOnce(null);
+    const locked = await ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42 });
+    expect(locked.account).toBeNull();
+    mockGetActiveWalletIndex.mockReturnValue(0);
+  });
+
   test('returns null asset when the token is not in the allowlist', async () => {
     require('./intercept').detectPaymentRequiredHandler({
       webContentsId: 42,
@@ -2265,6 +2286,39 @@ describe('x402:cancel', () => {
     expect(loadURL).toHaveBeenCalledWith('about:blank');
   });
 
+  // #1599: a card names its detection; an older card's Reject leaves the
+  // tab's newer detection, and its page, alone.
+  test("a cancel naming an older detection than the tab's leaves the newer one and navigates nothing", async () => {
+    require('./intercept').detectPaymentRequiredHandler({
+      webContentsId: 42,
+      url: 'https://api.example/article',
+      statusLine: 'HTTP/1.1 402 Payment Required',
+      responseHeaders: {
+        'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(v2Detected().requirements)).toString('base64')],
+      },
+    });
+    const current = intercept.getDetectedPayment(42);
+    const goBack = jest.fn();
+    const loadURL = jest.fn().mockResolvedValue();
+    webContents.fromId.mockReturnValue(hostedTab({ canGoBack: () => true, goBack, loadURL }));
+
+    const stale = await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42, detectionId: 'an-older-detection' });
+    expect(stale).toMatchObject({ success: false, stale: true });
+    expect(intercept.getDetectedPayment(42)).toBe(current);
+    expect(goBack).not.toHaveBeenCalled();
+    expect(loadURL).not.toHaveBeenCalled();
+
+    const own = await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42, detectionId: current.detectionId ?? null });
+    expect(own.success).toBe(true);
+    expect(intercept.getDetectedPayment(42)).toBeNull();
+    expect(goBack).toHaveBeenCalledTimes(1);
+    // With no detection left on the tab, the card's own Reject still goes
+    // back (the renderer checks the page is still the card's).
+    const none = await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42, detectionId: current.detectionId ?? null });
+    expect(none.success).toBe(true);
+    expect(goBack).toHaveBeenCalledTimes(2);
+  });
+
   // The renderer runs the Back itself (through goBackInHistory, so the
   // gateway offer counts it as a traversal) and asks main only to clear.
   test('navigate: false clears the detection without navigating', async () => {
@@ -2311,7 +2365,9 @@ describe('x402:refresh-balances', () => {
 
     const result = await ipcHandlers['x402:refresh-balances'](senderEvent(42));
 
-    expect(result).toEqual({ success: true });
+    // The account read, so a card read for another one reads itself again
+    // (#1599).
+    expect(result).toEqual({ success: true, address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' });
     expect(mockClearBalanceCache).toHaveBeenCalledWith(expect.any(String));
     expect(mockGetAllBalances).toHaveBeenCalledTimes(1);
     expect(sidebarSend).toHaveBeenCalledWith('x402:balances-updated', expect.objectContaining({

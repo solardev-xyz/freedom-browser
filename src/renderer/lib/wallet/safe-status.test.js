@@ -236,6 +236,20 @@ describe('a locked activation', () => {
     expect(ctx.wallet.activateSafe.mock.calls).toEqual([[7]]);
   });
 
+  test('answered locked after a Send took the sidebar: its Activate button is usable again, not left "Activating…"', async () => {
+    const ctx = await loadCard();
+    let answer;
+    ctx.wallet.activateSafe.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const pressing = ctx.click('safe-status-activate');
+    expect(ctx.buttons['safe-status-activate'].textContent).toBe('Activating…');
+    ctx.sidebar.turn += 1;
+    answer(LOCKED);
+    await pressing;
+    await flushMicrotasks();
+    expect(ctx.buttons['safe-status-activate'].disabled).toBe(false);
+    expect(ctx.buttons['safe-status-activate'].textContent).toBe('Activate');
+  });
+
   test('another Safe selected during its unlock: no retry', async () => {
     const ctx = await loadCard();
     ctx.wallet.activateSafe.mockResolvedValueOnce(LOCKED);

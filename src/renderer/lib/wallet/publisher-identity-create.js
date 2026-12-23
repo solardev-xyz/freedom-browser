@@ -91,6 +91,11 @@ async function handleSave() {
       label,
       activate: true,
     });
+    // Activated on its site: that site's feed auto-approve goes off with it,
+    // here, whatever screen is up by now (cancelled, superseded, or another
+    // site's), so it never depends on a parent getting its screen back
+    // (#1599).
+    await turnOffFeedAutoApprove(request.origin);
     // That request was answered already (cancelled, or superseded): the
     // identity is created all the same, and the newer screen stays.
     if (pending !== request) return;
@@ -103,6 +108,14 @@ async function handleSave() {
     request.saving = false;
     // Freed for this request (still up, or done); a newer one set its own.
     if (saveBtn && (pending === request || pending === null)) saveBtn.disabled = false;
+  }
+}
+
+async function turnOffFeedAutoApprove(origin) {
+  try {
+    await window.swarmPermissions?.setAutoApprove?.(origin, 'feeds', false);
+  } catch (err) {
+    console.error('[PublisherIdentityCreate] Turning feed auto-approve off failed:', err);
   }
 }
 

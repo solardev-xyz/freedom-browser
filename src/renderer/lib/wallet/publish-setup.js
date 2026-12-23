@@ -310,6 +310,7 @@ export function initPublishSetup() {
   nodeActionBtn?.addEventListener('click', () => restartNode());
 
   window.publishSetup?.onState((state) => {
+    statePushes += 1;
     setupState = state;
     if (isOpen) render();
   });
@@ -356,13 +357,21 @@ export async function openPublishSetup({
   void window.publishSetup?.watch('publish-setup', true);
 
   render();
+  // This visit's read: written only on this visit, and only if main pushed
+  // no newer state while it was read (#1599).
+  const openedVisit = setupVisit;
+  const pushes = statePushes;
   try {
-    setupState = (await window.publishSetup?.getState()) || setupState;
+    const state = await window.publishSetup?.getState();
+    if (state && openedVisit === setupVisit && pushes === statePushes) setupState = state;
   } catch (err) {
     console.error('[PublishSetup] Failed to read setup state:', err);
   }
-  if (isOpen) render();
+  if (isOpen && openedVisit === setupVisit) render();
 }
+
+// Each state main pushed (onState): a read started before one is older.
+let statePushes = 0;
 
 /**
  * An uncertain result whose swap main still holds for the node's wallet: it

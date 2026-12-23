@@ -351,6 +351,29 @@ describe("the Safe screen's Check on Phone (an unchecked phone owner, refused by
     return { core, elements, createSafe, checkAccount, loadDerivedWallets, rows, pick, shown, openCreateSafe };
   };
 
+  // Codex's fourth review of #1599: while a creation runs, changing an
+  // owner offers no second one.
+  test('an owner changed while a creation runs: Create stays off until it answers', async () => {
+    const screen = await loadSafeScreen([MAIN, { ...PHONE, addressCheck: 'matched' }, { index: 3, name: 'Third', address: '0x' + '33'.repeat(20), type: 'mnemonic' }]);
+    const { elements, createSafe, pick } = screen;
+    pick(MAIN.index);
+    pick(PHONE.index);
+    let answer;
+    createSafe.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+    expect(elements['create-safe-submit'].disabled).toBe(true);
+    pick(PHONE.index);
+    pick(3);
+    expect(elements['create-safe-submit'].disabled).toBe(true);
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+    expect(createSafe).toHaveBeenCalledTimes(1);
+    answer({ success: false, error: 'RPC down' });
+    await flushMicrotasks();
+    expect(elements['create-safe-submit'].disabled).toBe(false);
+  });
+
   test('refused for an unchecked phone owner: Check on Phone there, then the same Safe is created', async () => {
     const screen = await loadSafeScreen([MAIN, { ...PHONE, addressCheck: 'unchecked' }]);
     const { core, elements, createSafe, checkAccount, loadDerivedWallets, pick, rows, shown } = screen;

@@ -688,6 +688,22 @@ describe('send screen sidebar ownership', () => {
   };
   const OTHER_FORM = { chainId: 100, tokenKey: 'gnosis-native', recipient: '0x' + 'ab'.repeat(20), amount: '9' };
 
+  test("a Safe proposal saved after its screen moved to another Send: nothing more on that Send, and the pending row hears it", async () => {
+    const { mod, elements } = await safeScreen();
+    let saved;
+    window.wallet.safeSend = jest.fn(() => new Promise((resolve) => (saved = resolve)));
+    await confirmFromReview(mod, elements);
+    for (let i = 0; i < 6; i += 1) await flush();
+    expect(window.wallet.safeSend).toHaveBeenCalledTimes(1);
+    mod.closeSend();
+    await mod.openSend(OTHER_FORM);
+    window.dispatchEvent.mockClear();
+    saved({ success: true });
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'wallet:send-closed' }));
+    expect(elements['send-input-view'].classList.contains('hidden')).toBe(false);
+  });
+
   test('a Safe send whose approval comes after the screen moved to another Send stops there: nothing of the other form is used or sent', async () => {
     const { mod, elements } = await safeScreen();
     let approve;
@@ -1271,6 +1287,9 @@ describe('send screen sidebar ownership', () => {
     elements['send-edit-btn'].dispatch('click');
     elements['send-chain-btn'].dispatch('click');
     elements['send-chain-list'].children[1].dispatch('click');
+    // Another network's currency: the amount is entered again (#1599).
+    elements['send-amount'].value = '1';
+    elements['send-amount'].dispatch('input');
     elements['send-continue-btn'].dispatch('click');
     await flush();
 
@@ -1827,6 +1846,26 @@ describe('send review: a payment that would wait behind a held one (D11)', () =>
       expect({ intents, shown: shown(elements) }).toEqual({ intents, shown: false });
     }
   });
+
+  // Codex's fourth review of #1599: a review left by Edit hears nothing of
+  // its held-payment read.
+  test('a held-payment read answering after Edit shows no warning on the form or a hidden review', async () => {
+    const loaded = await loadSendScreen();
+    const { mod, state, elements } = loaded;
+    elements['send-held-warning'] = createElement('div', { classes: ['hidden'] });
+    elements['send-held-warning-text'] = createElement('span');
+    state.walletState.registeredChains[100].nativeSymbol = 'xDAI';
+    let answer;
+    window.wallet.intentsList = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 3; i += 1) await flush();
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
+    elements['send-edit-btn'].dispatch('click');
+    answer({ success: true, intents: [waiting()] });
+    for (let i = 0; i < 3; i += 1) await flush();
+    expect(shown(elements)).toBe(false);
+  });
 });
 
 describe('send review: the fee check at confirmation (design 0005, A)', () => {
@@ -1869,6 +1908,23 @@ describe('send review: the fee check at confirmation (design 0005, A)', () => {
     await flush();
     await flush();
   };
+
+  test("a fee check answering after Edit writes nothing: no warning, no figure on a review that isn't up", async () => {
+    const loaded = await loadSendScreen();
+    const { mod, state, elements } = loaded;
+    state.walletState.registeredChains[100].nativeSymbol = 'xDAI';
+    window.wallet.intentsList = jest.fn().mockResolvedValue({ success: true, intents: [] });
+    let answer;
+    window.wallet.feeCheck = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 3; i += 1) await flush();
+    elements['send-edit-btn'].dispatch('click');
+    answer({ success: true, feeCheck: ABOVE });
+    for (let i = 0; i < 3; i += 1) await flush();
+    expect(shown(elements['send-fee-warning'])).toBe(false);
+    expect(elements['send-fee-warning-text'].textContent).not.toContain('20×');
+  });
 
   test('the review shows the most the payment can cost, and how its fee compares', async () => {
     const { elements } = await review();
@@ -3041,6 +3097,64 @@ describe('round 19: one account per Send, from open to result', () => {
     window.wallet.buildErc20Data = jest.fn().mockResolvedValue({ success: true, data: '0xa9059cbb' });
     await continueToReview(elements);
     expect(elements['send-review-amount'].textContent).toBe(`2 ${other.symbol}`);
+  });
+
+  // Codex's fourth review of #1599, §8: a network picked by hand carries
+  // no amount over to whichever asset comes first there.
+  test.each([
+    ["a link's amount", null],
+    ['an amount typed', '3'],
+  ])('%s, then only the network changed: the amount goes, and Continue asks for one', async (_label, typed) => {
+    const eth = { key: '1:native', symbol: 'ETH', decimals: 18, address: null, chainId: 1 };
+    const xdai = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null, chainId: 100 };
+    const { mod, state, elements } = await loadSendScreen({
+      chains: [{ chainId: 1, name: 'Ethereum' }, { chainId: 100, name: 'Gnosis' }],
+      tokens: null,
+    });
+    const balances = await import('./balance-display.js');
+    balances.getTokensWithBalance.mockImplementation((chainId) => (chainId === 1 ? [eth] : chainId === 100 ? [xdai] : [eth, xdai]));
+    state.walletState.currentBalances = { '1:native': BALANCE, 'gnosis-native': BALANCE };
+    await mod.openLinkSend({ chainId: 1, recipient: ADDRESS, amount: '2' });
+    expect(elements['send-asset-name'].textContent).toBe('ETH');
+    expect(elements['send-amount'].value).toBe('2');
+    if (typed) {
+      elements['send-amount'].value = typed;
+      elements['send-amount'].dispatch('input');
+    }
+    elements['send-chain-btn'].dispatch('click');
+    elements['send-chain-list'].children.at(-1).dispatch('click');
+    expect(elements['send-chain-name'].textContent).toBe('Gnosis');
+    expect(elements['send-asset-name'].textContent).toBe('xDAI');
+    expect(elements['send-amount'].value).toBe('');
+    elements['send-continue-btn'].dispatch('click');
+    await settle();
+    expect(shown(elements, 'send-review-view')).toBe(false);
+    expect(window.wallet.parseAmount).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['only an ERC-20 funded', { key: 'gnosis-xbzz', symbol: 'xBZZ', decimals: 16, address: '0x' + 'db'.repeat(20), chainId: 100 }],
+    ['a custom token also called xDAI', { key: 'gnosis-fake', symbol: 'xDAI', decimals: 18, address: '0x' + 'fa'.repeat(20), chainId: 100 }],
+  ])("a Safe's same-chain link with no value, an amount typed while loading, then %s: no proposal without a pick", async (_label, other) => {
+    jest.doMock('./safe-signing.js', () => ({ openSafeSigningBoard: jest.fn(async () => ({ opened: true })) }));
+    const { mod, state, elements, balanceListeners } = await loadSendScreen({ balancesKnown: false, tokens: [] });
+    state.walletState.derivedWallets = [{ index: 7, type: 'safe', deployed: { 100: true } }];
+    state.walletState.activeWalletIndex = 7;
+    window.wallet.safeState = jest.fn().mockResolvedValue({ success: true, state: null });
+    window.wallet.safeSend = jest.fn().mockResolvedValue({ success: true });
+    await mod.openLinkSend({ chainId: 100, recipient: ADDRESS });
+    elements['send-amount'].value = '2';
+    elements['send-amount'].dispatch('input');
+    const balances = await import('./balance-display.js');
+    balances.balancesKnown.mockReturnValue(true);
+    balances.getTokensWithBalance.mockReturnValue([other]);
+    state.walletState.currentBalances = { [other.key]: BALANCE };
+    balanceListeners.forEach((fn) => fn());
+    elements['send-continue-btn'].dispatch('click');
+    await settle();
+    expect(shown(elements, 'send-review-view')).toBe(false);
+    expect(window.wallet.parseAmount).not.toHaveBeenCalled();
+    expect(window.wallet.safeSend).not.toHaveBeenCalled();
   });
 
   test("no asset on a new form: no figure from the form or account before", async () => {

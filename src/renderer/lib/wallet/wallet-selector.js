@@ -428,8 +428,9 @@ export async function loadDerivedWallets() {
         window.wallet.getActiveIndex(),
       ]);
     } catch (err) {
+      // Read again, as for an answer that doesn't agree (#1599).
       console.error('[WalletUI] Failed to load derived wallets:', err);
-      return null;
+      continue;
     }
     if (reload !== reloads) return activeRecord();
     if (commits !== accountCommits || writes !== listWrites) continue;
@@ -452,3 +453,6 @@ export async function loadDerivedWallets() {
   console.warn("[WalletUI] The account list and main's active account didn't agree: the account shown stays as it is.");
   return activeRecord();
 }
+
+// For tests: the row Copy handler, without the row's generated markup.
+export const __test__ = { handleCopyWalletAddress };

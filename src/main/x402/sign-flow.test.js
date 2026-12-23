@@ -1044,6 +1044,54 @@ describe('signAndQueueRetry — authorization freshness', () => {
     expect(intercept.getDetectedPayment(7)?.detectionId).not.toBe(first.detectionId);
   });
 
+  // Codex's fourth review of #1599: a manual page payment signed slowly,
+  // the tab having moved on to a newer page (and its 402) meanwhile, loads
+  // nothing over it, stashes nothing, and leaves the newer detection.
+  test("a manual page payment whose tab moved on while it was signed: the old page isn't loaded over the new one, and the new 402 stays", async () => {
+    const requirementsFor = (payTo) => ({
+      x402Version: 2,
+      resource: { url: URL_ },
+      accepts: [{ scheme: 'exact', network: 'eip155:8453', amount: '10000', asset: BASE_USDC, payTo, maxTimeoutSeconds: 60, extra: { name: 'USD Coin', version: '2' } }],
+    });
+    const detect = (id, url, payTo) =>
+      intercept.detectPaymentRequiredHandler({
+        id,
+        webContentsId: 7,
+        url,
+        resourceType: 'mainFrame',
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        responseHeaders: { 'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify({ ...requirementsFor(payTo), resource: { url } })).toString('base64')] },
+      });
+    detect(9101, URL_, '0x209693Bc6afc0C5328bA36FaF03C514EF312287C');
+    const first = intercept.getDetectedPayment(7);
+    expect(first.resourceType).toBe('mainFrame');
+    signsValidUntil(nowSeconds() + 60);
+    const confirmation = await approved(first);
+    // The device takes its time.
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    const original = mockCore.x402.authorize;
+    const spy = jest.spyOn(mockCore.x402, 'authorize').mockImplementation(async (...args) => {
+      await held;
+      return original.apply(mockCore.x402, args);
+    });
+    try {
+      const paying = signAndQueueRetry(7, { confirmation });
+      // Meanwhile the tab commits another page, which asks for its own payment.
+      const NEWER = 'https://api.example/other';
+      intercept.settlePendingPaymentsOnNavigation(7, NEWER, 402);
+      detect(9102, NEWER, '0x' + '33'.repeat(20));
+      const newer = intercept.getDetectedPayment(7);
+      release();
+      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      expect(mockLoadURL).not.toHaveBeenCalled();
+      expect(await consumePending(7, URL_)).toBeNull();
+      expect(intercept.getDetectedPayment(7)).toBe(newer);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test('dispatches normally when the authorization still has runway', async () => {
     signsValidUntil(nowSeconds() + 60);
     const d = detection();

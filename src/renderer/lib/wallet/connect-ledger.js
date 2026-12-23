@@ -110,6 +110,7 @@ export async function openConnectLedger() {
 export async function closeConnectLedger() {
   if (!screen || screen.classList.contains('hidden')) return;
 
+  openVisit += 1;
   stopDetectLoop();
   screen.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
@@ -158,8 +159,11 @@ async function detectTick() {
   if (!screen || screen.classList.contains('hidden')) return;
   // No poll while an add waits on the device (handleAddAccount).
   if (adding) return;
+  // This visit's detection: a reopened screen runs its own (#1599).
+  const visit = openVisit;
 
   const loaded = await loadAccountsPage(true, setDetectFailure);
+  if (visit !== openVisit) return;
   if (loaded) {
     showStep('accounts');
   } else {
@@ -231,6 +235,7 @@ async function reloadAccounts() {
  */
 async function loadAccountsPage(replace, onFailure = showError) {
   if (adding) return true;
+  const visit = openVisit;
   if (loadMoreBtn) loadMoreBtn.disabled = true;
   try {
     const result = await window.ledger.getAccounts({
@@ -239,8 +244,10 @@ async function loadAccountsPage(replace, onFailure = showError) {
       count: ACCOUNTS_PER_PAGE,
     });
     // A page asked for before an add started and answered while it waits
-    // is dropped: the list the user chose from stays as it was.
+    // is dropped: the list the user chose from stays as it was. So is one
+    // asked for on an earlier visit (#1599).
     if (adding) return true;
+    if (visit !== openVisit) return false;
     if (!result.success) {
       onFailure(result.error || 'Failed to read accounts from the device', result.code);
       return false;
@@ -263,10 +270,10 @@ async function loadAccountsPage(replace, onFailure = showError) {
     return true;
   } catch (err) {
     console.error('[ConnectLedger] Account load failed:', err);
-    onFailure(err.message);
+    if (visit === openVisit) onFailure(err.message);
     return false;
   } finally {
-    if (loadMoreBtn) loadMoreBtn.disabled = adding;
+    if (loadMoreBtn && visit === openVisit) loadMoreBtn.disabled = adding;
   }
 }
 

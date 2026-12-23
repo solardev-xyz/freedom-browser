@@ -8,7 +8,7 @@
 import { showOnboarding } from './onboarding.js';
 import { open as openSidebarPanel, isFeatureEnabled as isSidebarFeatureEnabled } from './sidebar.js';
 import { isPrivateWindow } from './private-mode.js';
-import { walletState, takeSidebar, hideAllSubscreens, startNavigation, promptClaimPending, onPromptClaimsReleased } from './wallet/wallet-state.js';
+import { walletState, takeSidebar, hideAllSubscreens, startNavigation, promptClaimPending, onPromptClaimsReleased, sidebarClaimPending } from './wallet/wallet-state.js';
 import { isSignatureInFlight, onSignatureFlightChange } from './wallet/signature-flight.js';
 import { truncateAddress, timeAgo } from './wallet/wallet-utils.js';
 import { describeRadicleIdentity } from './wallet/radicle-identity.js';
@@ -387,6 +387,9 @@ function showView(view) {
       deferredView = view;
       return;
     }
+    // Leaving the identity: an identity data read still on its way writes
+    // nothing (#1599).
+    identityDataReads += 1;
     closeAllSubscreens();
     // The prompts a page waits on (vault unlock, SIWE, an x402 card) stay up
     // through a tab change, but can't be answered without the identity:
@@ -401,7 +404,9 @@ function showView(view) {
   setupCta?.classList.toggle('hidden', view !== 'setup');
   unlockCta?.classList.toggle('hidden', view !== 'unlock');
   privateNotice?.classList.toggle('hidden', view !== 'private');
-  walletState.identityView?.classList.toggle('hidden', view !== 'identity' || sidebarScreenUp());
+  // A screen up, or one that took the sidebar and is still loading (a
+  // page's card reading its unlock state), keeps the home hidden (#1599).
+  walletState.identityView?.classList.toggle('hidden', view !== 'identity' || sidebarScreenUp() || sidebarClaimPending());
 
   // Only the identity view has tabs to switch between.
   const tabBar = document.querySelector('.sidebar-tabs');
@@ -466,7 +471,8 @@ async function loadIdentityData() {
     renderRadicleIdentity(status);
 
     // Update security status
-    await updateSecurityStatus();
+    await updateSecurityStatus(() => read === identityDataReads);
+    if (read !== identityDataReads) return;
 
     // Load cached balances first (instant display), then refresh in background
     if (walletState.fullAddresses.wallet || walletState.fullAddresses.swarm) {
@@ -511,9 +517,11 @@ async function refreshRadicleIdentity() {
 /**
  * Update security status display
  */
-async function updateSecurityStatus() {
+// `isCurrent`: whether the read that asked is still the latest (#1599).
+async function updateSecurityStatus(isCurrent = () => true) {
   try {
     const vaultMeta = await window.identity.getVaultMeta();
+    if (!isCurrent()) return;
 
     if (passwordValueEl) {
       if (vaultMeta?.userKnowsPassword === false) {
@@ -537,6 +545,7 @@ async function updateSecurityStatus() {
   try {
     const canUseTouchId = await window.quickUnlock.canUseTouchId();
     const isEnabled = await window.quickUnlock.isEnabled();
+    if (!isCurrent()) return;
 
     if (!canUseTouchId) {
       touchIdValueEl.textContent = 'Not available';

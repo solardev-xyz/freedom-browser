@@ -3,10 +3,12 @@
   - MAX is ready again as soon as you type an amount or pick another asset
   - Another screen, or another wallet, while Send opens or before you confirm discards that payment's form; an approval already asked for runs its course, and its outcome is shown
   - A payment reviewed on one wallet, in Send or on a site's payment card, is never asked for from another
-  - An amount typed while balances load goes only on the asset asked for, or on one you pick
+  - An amount typed while balances load goes only on the asset asked for, or on one you pick; changing the network clears the amount
   - Balances, MAX and the Receive QR code no longer show the previous wallet after a switch
   - Switching tabs after Pay from Your Freedom Wallet no longer brings Setup back over your tab
   - A Safe opened from an `ethereum:` link for another network fills in no amount, and says why
   - A Safe transaction saved whose signing board didn't open says where to pick it up
-  - An older payment card on a tab no longer steps back a newer page on that tab
+  - An older payment card on a tab no longer cancels, steps back or reloads over a newer page on that tab
+  - A site's payment card read while the vault was locked can be paid once you unlock
   - Activating a Safe after unlocking the vault activates that Safe, not one selected meanwhile
+  - Deleting a wallet never picks another for you over one you or another window chose

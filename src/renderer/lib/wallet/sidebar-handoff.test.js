@@ -37,7 +37,8 @@ const ALLOWED_HOME_WRITES = new Map([
   ['lib/wallet/wallet-state.js', ["walletState.identityView?.classList.add('hidden');"]],
   // The coordinator's view mode: setup, unlock and private views have no
   // home, and entering the identity view leaves a screen that is up alone.
-  ['lib/wallet-ui.js', ["walletState.identityView?.classList.toggle('hidden', view !== 'identity' || sidebarScreenUp());"]],
+  // A screen that took the sidebar and is still loading keeps it too.
+  ['lib/wallet-ui.js', ["walletState.identityView?.classList.toggle('hidden', view !== 'identity' || sidebarScreenUp() || sidebarClaimPending());"]],
   // A close: back to the view the sidebar shows (no home in the setup view).
   ['lib/wallet/radicle-connection.js', ["walletState.identityView?.classList.toggle('hidden', walletState.viewMode !== 'identity');"]],
 ]);
@@ -192,4 +193,30 @@ test('takeSidebar ends the Send session as a takeover, hides the home and moves 
   expect(add).not.toHaveBeenCalled();
   expect(state.currentSidebarTurn()).toBe(turn + 1);
   flight.endSignatureFlight(token);
+});
+
+// Codex's fourth review of #1599, §4: the home comes back only when nothing
+// has the sidebar: no screen up, and no screen that took it and is still
+// loading on this turn.
+test('showHomeIfUnowned: not over a screen still loading on this turn; yes once its turn has gone', async () => {
+  jest.resetModules();
+  const state = await import('./wallet-state.js');
+  const home = { classList: { hidden: true, remove() { this.hidden = false; }, add() { this.hidden = true; }, contains() { return this.hidden; } } };
+  state.walletState.identityView = home;
+  state.walletState.viewMode = 'identity';
+  global.document = { querySelector: () => null };
+  try {
+    state.takeSidebar();
+    const release = state.holdSidebar();
+    expect(state.showHomeIfUnowned()).toBe(false);
+    expect(home.classList.hidden).toBe(true);
+    // An account change moves the turn: the loading screen's hold no
+    // longer counts, and the home comes back.
+    state.noteAccountChange();
+    expect(state.showHomeIfUnowned()).toBe(true);
+    expect(home.classList.hidden).toBe(false);
+    release();
+  } finally {
+    delete global.document;
+  }
 });

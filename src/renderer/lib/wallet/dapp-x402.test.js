@@ -429,6 +429,16 @@ describe('dapp-x402 approval card lifecycle', () => {
   const settleAll = async () => {
     for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
   };
+  const twoOffers = () => [
+    createAccept(),
+    createAccept({
+      accept: { amount: '3000000000000000000', asset: '0xDAI', network: 'base', payTo: '0x1111111111111111111111111111111111111111' },
+      tuple: { amount: '3000000000000000000', chainId: 8453 },
+      balanceKey: '8453:0xDAI',
+      asset: { symbol: 'DAI', decimals: 18 },
+      balance: '9000000000000000000',
+    }),
+  ];
   const detailsFor = (input) => ({
     success: true,
     detectionId: input.detectionId,
@@ -574,6 +584,152 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(ctx.claims[0]).toHaveBeenCalled();
     status({ isUnlocked: true });
     await opening;
+  });
+
+  test("a page payment refused because the tab moved on while it was signed: the old card goes, and the tab's own newer 402 is offered", async () => {
+    const ctx = await loadDappX402();
+    ctx.electronAPI.x402GetDetails = jest.fn(async (input) => detailsFor({ detectionId: input.detectionId ?? 'newer' }));
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'older', url: 'https://pay.example/older', resourceType: 'mainFrame' });
+    await settleAll();
+    ctx.electronAPI.x402Approve.mockResolvedValueOnce({ success: false, code: 'X402_STALE_AUTO_PAY', error: 'Not paid: the tab left the page while the payment was signed' });
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenLastCalledWith({ webContentsId: 7, detectionId: null });
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/newer');
+    expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
+  });
+
+  // Codex's fourth review of #1599, §3: a card read with no account (the
+  // vault locked) reads itself again once the unlock opens one; Refresh
+  // finding another account does too; and an edited grant never follows a
+  // changed payer or offer.
+  const A = { index: 0, address: '0x' + 'a1'.repeat(20) };
+  const B = { index: 1, address: '0x' + 'b1'.repeat(20) };
+
+  test("a card read locked, with no account and nothing fundable: unlocked, it is read again for the account and can pay", async () => {
+    const ctx = await loadDappX402({ identityStatus: { isUnlocked: false } });
+    let unlocked = false;
+    global.window.identity.getStatus = jest.fn(async () => ({ isUnlocked: unlocked }));
+    global.window.identity.unlock = jest.fn(async () => {
+      unlocked = true;
+      return { success: true };
+    });
+    ctx.electronAPI.x402GetDetails = jest
+      .fn()
+      .mockResolvedValueOnce({ ...detailsFor({ detectionId: 'det-a' }), accepts: [createAccept({ balance: null, fundable: false })], account: null })
+      .mockResolvedValue({ ...detailsFor({ detectionId: 'det-a' }), account: A });
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'det-a', url: 'https://pay.example/det-a', resourceType: 'image' });
+    await settleAll();
+    expect(ctx.elements['x402-approval-approve'].disabled).toBe(true);
+    ctx.elements['x402-approval-password-input'].value = 'pw';
+    await ctx.elements['x402-approval-password-submit'].fire('click');
+    await settleAll();
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(2);
+    expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
+    await ctx.elements['x402-approval-approve'].fire('click');
+    expect(ctx.wallet.confirmSigning).toHaveBeenCalledWith('x402-payment', null, expect.any(Object), { expectAccount: A });
+  });
+
+  test('unlocked, but a newer card replaced it while it was read again: the newer card is left as it is', async () => {
+    const ctx = await loadDappX402({ identityStatus: { isUnlocked: false } });
+    let unlocked = false;
+    global.window.identity.getStatus = jest.fn(async () => ({ isUnlocked: unlocked }));
+    global.window.identity.unlock = jest.fn(async () => {
+      unlocked = true;
+      return { success: true };
+    });
+    let reread;
+    ctx.electronAPI.x402GetDetails = jest
+      .fn()
+      .mockResolvedValueOnce({ ...detailsFor({ detectionId: 'det-a' }), account: null })
+      .mockImplementationOnce(() => new Promise((resolve) => (reread = resolve)))
+      .mockResolvedValue({ ...detailsFor({ detectionId: 'det-b' }), account: B });
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'det-a', url: 'https://pay.example/det-a', resourceType: 'image' });
+    await settleAll();
+    ctx.elements['x402-approval-password-input'].value = 'pw';
+    void ctx.elements['x402-approval-password-submit'].fire('click');
+    await settleAll();
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 8, detectionId: 'det-b', url: 'https://pay.example/det-b', resourceType: 'image' });
+    await settleAll();
+    reread({ ...detailsFor({ detectionId: 'det-a' }), account: A });
+    await settleAll();
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/det-b');
+    await ctx.elements['x402-approval-approve'].fire('click');
+    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.objectContaining({ detectionId: 'det-b' }), { expectAccount: B });
+  });
+
+  test.each([
+    ['succeeds', async () => ({ success: true })],
+    ['fails', async () => ({ success: false, error: 'Incorrect password' })],
+  ])("a password unlock pressed on card A that %s after card B replaced it changes nothing on B", async (_label, answer) => {
+    const ctx = await loadDappX402({ identityStatus: { isUnlocked: false } });
+    ctx.electronAPI.x402GetDetails = jest.fn(async (input) => ({ ...detailsFor(input), account: A }));
+    let release;
+    global.window.identity.unlock = jest.fn(() => new Promise((resolve) => (release = resolve)));
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'det-a', url: 'https://pay.example/det-a', resourceType: 'image' });
+    await settleAll();
+    ctx.elements['x402-approval-password-input'].value = 'pw-a';
+    void ctx.elements['x402-approval-password-submit'].fire('click');
+    await settleAll();
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 8, detectionId: 'det-b', url: 'https://pay.example/det-b', resourceType: 'image' });
+    await settleAll();
+    ctx.elements['x402-approval-password-input'].value = 'typed-for-b';
+    const statusCalls = global.window.identity.getStatus.mock.calls.length;
+    release(await answer());
+    await settleAll();
+    expect(ctx.elements['x402-approval-password-input'].value).toBe('typed-for-b');
+    expect(ctx.elements['x402-approval-unlock-error'].textContent || '').toBe('');
+    expect(global.window.identity.getStatus.mock.calls.length).toBe(statusCalls);
+    expect(ctx.elements['x402-approval-url'].textContent).toBe('https://pay.example/det-b');
+  });
+
+  test("Refresh with main on another account than the card's: the card is read again for it", async () => {
+    const ctx = await loadDappX402();
+    let active = A;
+    ctx.electronAPI.x402GetDetails = jest.fn(async (input) => ({
+      ...detailsFor(input),
+      accepts: [createAccept({ fundable: active === B, balance: active === B ? '9000000' : '0' })],
+      account: active,
+    }));
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'det-a', url: 'https://pay.example/det-a', resourceType: 'image' });
+    await settleAll();
+    expect(ctx.elements['x402-approval-approve'].disabled).toBe(true);
+    active = B;
+    ctx.electronAPI.x402RefreshBalances.mockResolvedValue({ success: true, address: B.address });
+    await ctx.elements['x402-approval-insufficient-refresh'].fire('click');
+    await settleAll();
+    expect(ctx.electronAPI.x402GetDetails).toHaveBeenCalledTimes(2);
+    expect(ctx.elements['x402-approval-approve'].disabled).toBe(false);
+    expect(ctx.elements['x402-approval-error'].textContent).toContain('0xb1b1');
+  });
+
+  test.each([
+    ['the payer changed, the offers the same', (input) => ({ ...detailsFor(input), accepts: twoOffers(), account: B }), 1],
+    ['the same payer, the chosen offer gone', (input) => ({ ...detailsFor(input), accepts: [twoOffers()[0]], account: A }), 0],
+  ])('read again with %s: the edited grant goes, and the chosen offer stays only while it is listed', async (_label, again, selected) => {
+    const ctx = await loadDappX402();
+    ctx.electronAPI.x402GetDetails = jest
+      .fn()
+      .mockImplementationOnce(async (input) => ({ ...detailsFor(input), accepts: twoOffers(), account: A }))
+      .mockImplementation(async (input) => again(input));
+    ctx.wallet.confirmSigning = jest
+      .fn()
+      .mockResolvedValueOnce({ success: false, code: 'ACCOUNT_CHANGED', error: 'changed' })
+      .mockResolvedValue({ success: true, token: 't', expiresAt: 1 });
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'det-a', url: 'https://pay.example/det-a', resourceType: 'image' });
+    await settleAll();
+    // Pick the second offer, and edit a grant.
+    const radio = new FakeInputElement();
+    radio.name = 'x402-chooser';
+    radio.value = '1';
+    await ctx.elements['x402-approval-chooser-options'].fire('change', { target: radio });
+    ctx.elements['x402-approval-grant-toggle'].checked = true;
+    ctx.elements['x402-approval-grant-cap-input'].value = '10';
+    await ctx.elements['x402-approval-approve'].fire('click');
+    await settleAll();
+    expect(ctx.elements['x402-approval-grant-toggle'].checked).toBe(false);
+    await ctx.elements['x402-approval-approve'].fire('click');
+    expect(ctx.wallet.confirmSigning).toHaveBeenLastCalledWith('x402-payment', null, expect.objectContaining({ acceptIndex: selected, grant: null }), expect.any(Object));
   });
 
   // Codex's third review of #1599, 3: Pay names the account the card was
@@ -1124,10 +1280,14 @@ describe('dapp-x402 approval card lifecycle', () => {
   // A mainFrame Cancel must step back through goBackInHistory, not a
   // main-process goBack(): the gateway offer (#70) reads the traversal
   // count to keep a gateway page reached by Back where it is.
-  const fakeWebview = (webContentsId, { canGoBack = true } = {}) => ({
+  const fakeWebview = (webContentsId, { canGoBack = true, url = 'https://pay.example/article' } = {}) => ({
     getWebContentsId: () => webContentsId,
     canGoBack: jest.fn(() => canGoBack),
     goBack: jest.fn(),
+    url,
+    getURL: jest.fn(function () {
+      return this.url;
+    }),
   });
 
   const cancelMainFrameCard = async (ctx) => {
@@ -1157,6 +1317,7 @@ describe('dapp-x402 approval card lifecycle', () => {
 
     expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith({
       webContentsId: 7,
+      detectionId: 'det-1',
       navigate: false,
     });
     expect(paying.goBack).toHaveBeenCalledTimes(1);
@@ -1171,7 +1332,58 @@ describe('dapp-x402 approval card lifecycle', () => {
 
     await cancelMainFrameCard(ctx);
 
-    expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith({ webContentsId: 7 });
+    expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith({ webContentsId: 7, detectionId: 'det-1' });
+    expect(paying.goBack).not.toHaveBeenCalled();
+  });
+
+  // Codex's fourth review of #1599, §2: Reject on a visible card A, with B's
+  // 402 already on the tab (its details still being read), ends nothing of
+  // B: main is asked for A's detection only, and no Back runs.
+  test.each([
+    ['with history', true],
+    ['without history', false],
+  ])("Reject on a visible card whose tab has a newer 402 (%s): main is asked for its own detection, and nothing steps back", async (_label, canGoBack) => {
+    const paying = fakeWebview(7, { canGoBack });
+    const ctx = await loadDappX402({ webviews: [paying] });
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(false);
+    // B's 402 arrives on the tab; main has replaced the tab's record, and
+    // B's details are still being read.
+    let newerDetails;
+    ctx.electronAPI.x402GetDetails = jest.fn(() => new Promise((resolve) => (newerDetails = resolve)));
+    void ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'newer', url: 'https://pay.example/newer', resourceType: 'mainFrame' });
+    ctx.electronAPI.x402Cancel.mockResolvedValue({ success: false, stale: true });
+    await ctx.elements['x402-approval-reject'].fire('click');
+    await flushMicrotasks();
+    expect(ctx.electronAPI.x402Cancel).toHaveBeenCalledWith(expect.objectContaining({ webContentsId: 7, detectionId: 'det-1' }));
+    expect(paying.goBack).not.toHaveBeenCalled();
+    newerDetails({ success: true, detectionId: 'newer', url: 'https://pay.example/newer', accepts: [createAccept()], initialSelectionIndex: 0 });
+  });
+
+  test("Reject while the tab is already on another page than the card's: no Back", async () => {
+    const paying = fakeWebview(7, { canGoBack: true, url: 'https://elsewhere.example/' });
+    const ctx = await loadDappX402({ webviews: [paying] });
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    await ctx.elements['x402-approval-reject'].fire('click');
+    await flushMicrotasks();
+    expect(paying.goBack).not.toHaveBeenCalled();
+  });
+
+  test('Reject whose cancel answers after the page navigated: no Back over the new page', async () => {
+    const paying = fakeWebview(7, { canGoBack: true });
+    const ctx = await loadDappX402({ webviews: [paying] });
+    await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    let answer;
+    ctx.electronAPI.x402Cancel.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const rejecting = ctx.elements['x402-approval-reject'].fire('click');
+    await flushMicrotasks();
+    paying.url = 'https://elsewhere.example/';
+    answer({ success: true });
+    await rejecting;
+    await flushMicrotasks();
     expect(paying.goBack).not.toHaveBeenCalled();
   });
 });

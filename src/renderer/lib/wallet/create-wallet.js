@@ -76,7 +76,12 @@ export function initCreateWallet() {
   createWalletDoneBtn = document.getElementById('create-wallet-done');
 
   // Register screen hider
-  registerScreenHider(() => createWalletScreen?.classList.add('hidden'));
+  // Hidden by another screen: this visit is over, and its delayed Touch ID
+  // prompt or answers open nothing over that screen (#1599).
+  registerScreenHider(() => {
+    if (createWalletScreen && !createWalletScreen.classList.contains('hidden')) openVisit += 1;
+    createWalletScreen?.classList.add('hidden');
+  });
 
   setupCreateWalletSubscreen();
 }
@@ -211,6 +216,7 @@ export async function closeCreateWallet() {
   // Guard: skip network requests if screen is already hidden
   if (!createWalletScreen || createWalletScreen.classList.contains('hidden')) return;
 
+  openVisit += 1;
   resetCreateWalletState();
 
   createWalletScreen?.classList.add('hidden');

@@ -265,7 +265,7 @@ let sendOwnKey = null;
 let sendOpenOptions = null;
 // The asset the opener named by its key (applySendOpenOptions).
 let sendRequestedAsset = null;
-const UNTOUCHED = Object.freeze({ recipient: false, amount: false, asset: false });
+const UNTOUCHED = Object.freeze({ recipient: false, amount: false, asset: false, chain: false });
 let sendTouched = UNTOUCHED;
 function touchSendField(field) {
   if (!sendTouched[field]) sendTouched = { ...sendTouched, [field]: true };
@@ -762,9 +762,12 @@ function resetSendState() {
 
 function showSendInputView() {
   // Back on the form (Edit, Try Again, a new screen): the review is over,
-  // and nothing still on its way for it writes. No result is up either.
+  // and nothing still on its way for it writes, its fee check and held
+  // payment warning included (#1599). No result is up either.
   sendReview = null;
   sendResult = null;
+  heldWarningRequest += 1;
+  sendFeeCheck?.reset();
   sendInputView?.classList.remove('hidden');
   sendReviewView?.classList.add('hidden');
   sendPendingView?.classList.add('hidden');
@@ -1111,7 +1114,10 @@ export function openLinkSend({ recipient, chainId, amount } = {}) {
       // contract on Gnosis than the one the link meant (#1599).
       return openSendFromWallet({ recipient, linkChainMismatch: chainId, linkHadAmount: Boolean(amount) });
     }
-    return openSendFromWallet({ recipient, amount, ...(amount ? { tokenKey: `${GNOSIS_CHAIN_ID}:native` } : {}) });
+    // A link for the Safe's own chain is for its coin, with or without a
+    // value: an amount typed while the balances load goes on nothing else
+    // unless the user picks it (#1599).
+    return openSendFromWallet({ recipient, amount, tokenKey: `${GNOSIS_CHAIN_ID}:native` });
   }
   const chain = Number.isInteger(chainId) ? chainId : null;
   return openSendFromWallet({ recipient, chainId, amount, ...(chain !== null ? { tokenKey: `${chain}:native` } : amount ? { nativeAmount: true } : {}) });
@@ -1216,9 +1222,11 @@ function refreshUntouchedForm() {
   updateSendBalanceHint();
   // An asset or chain the user picked is theirs, and an opener's amount is
   // in the opener's asset: nothing more comes from the options then.
-  if (!sendOpenOptions || sendTouched.asset || sendPrep) return;
+  if (!sendOpenOptions || sendTouched.asset || sendTouched.chain || sendPrep) return;
   if (!sendScreen || sendScreen.classList.contains('hidden') || sendInputView?.classList.contains('hidden')) return;
-  const needsAsset = !sendTxState.selectedToken;
+  // No asset yet, or one chosen in place of the asked-for asset before it
+  // was known (a cached list): picked again now (#1599).
+  const needsAsset = !sendTxState.selectedToken || requestedAssetMissing();
   const needsAmount = Boolean(sendOpenOptions.amount) && !sendTouched.amount && !sendAmountInput?.value;
   if (!needsAsset && !needsAmount) return;
   if (!sendTouched.amount) clearSendError('amount');
@@ -1299,7 +1307,17 @@ function pickSendChain(chainId) {
     closeSendChainDropdown();
     return;
   }
-  touchSendField('asset');
+  // A network picked is not an asset picked (#1599): the form is the
+  // user's now (the opener's chain and asset no longer come back), and the
+  // amount, in the currency before, goes rather than land on whichever
+  // asset comes first on the new network.
+  touchSendField('chain');
+  sendRequestedAsset = null;
+  if (sendAmountInput?.value) {
+    sendAmountInput.value = '';
+    sendTxState.amount = '';
+    showSendError('amount', 'The network changed: enter the amount again, in the asset shown.');
+  }
   selectSendChain(chainId);
 }
 

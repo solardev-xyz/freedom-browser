@@ -470,9 +470,11 @@ async function showClaimedCard(claim, { webContentsId, detectionId, url, resourc
     displace(card);
     return;
   }
-  releaseCardClaim();
+  // Shown first, then the claim goes: nothing waiting on it (a link, a
+  // page's queued Setup) runs in between and opens under or over it.
   screen?.classList.remove('hidden');
   openSidebarPanel();
+  releaseCardClaim();
 }
 
 /**
@@ -507,7 +509,7 @@ function renderCard() {
   // A Ledger or phone account signs each payment on the device (the
   // identity core's device path, cored 0.19.0): auto-pay can skip this
   // dialog, never the device's confirmation, so the card says so.
-  const confirmWhere = deviceLabel(walletState.activeWalletIndex);
+  const confirmWhere = deviceLabel(cardAccountIndex(pending));
   ledgerNoteEl?.classList.toggle('hidden', !confirmWhere);
   if (ledgerNoteEl && confirmWhere) {
     ledgerNoteEl.textContent = `Auto-pay skips this dialog, but every payment still needs a confirmation on ${confirmWhere}.`;
@@ -773,11 +775,17 @@ async function refreshInsufficientBalances() {
   insufficientRefreshBtn.disabled = true;
   if (label) label.textContent = 'Refreshing…';
   try {
+    const card = pending;
     const result = await window.electronAPI.x402RefreshBalances({
-      webContentsId: pending.webContentsId,
+      webContentsId: card.webContentsId,
     });
     if (!result?.success) {
       console.warn('[x402] refresh-balances failed:', result?.error);
+    } else if (pending === card && result.address && !sameAccountAddress(card.account?.address, result.address)) {
+      // The user's Refresh, with main on another account than the card's
+      // (or the card read with none): the card is read again for it
+      // (#1599). Balances main sends unasked stay filtered.
+      await rereadCard(card, { reason: 'refresh' });
     }
   } catch (err) {
     console.error('[x402] refresh-balances threw:', err);
@@ -817,7 +825,7 @@ async function checkUnlockState(isCurrent = () => true) {
     // vault key, no unlock gate (short-circuit skips the status IPC): the
     // identity core's device path uses no key of its own.
     if (
-      isDeviceAccount(walletState.activeWalletIndex) ||
+      isDeviceAccount(cardAccountIndex(pending)) ||
       (await window.identity.getStatus()).isUnlocked
     ) {
       state = { unlocked: true };
@@ -894,6 +902,9 @@ async function handleTouchIdUnlock() {
     if (!current()) return;
     hideUnlockError();
     await checkUnlockState(current);
+    // Read with no account (the vault was locked): read again now, for
+    // the account the unlock opened (#1599).
+    if (current() && !card.account) await rereadCard(card, { reason: 'unlocked' });
   } catch (err) {
     if (current() && err?.message !== 'Touch ID cancelled') {
       showUnlockError(err?.message || 'Touch ID failed');
@@ -913,6 +924,7 @@ async function handlePasswordUnlock() {
     if (passwordInput) passwordInput.value = '';
     hideUnlockError();
     await checkUnlockState(current);
+    if (current() && !card.account) await rereadCard(card, { reason: 'unlocked' });
   } catch (err) {
     if (current()) showUnlockError(err?.message || 'Failed to unlock');
   }
@@ -967,7 +979,7 @@ async function approve() {
   } catch (err) {
     if (err?.code === 'ACCOUNT_CHANGED') {
       settleFlight(request);
-      await rereadCard(request);
+      await rereadCard(request, { reason: 'account' });
       return;
     }
     restoreCardWithError(request, err?.message || 'Payment approval failed.');
@@ -992,6 +1004,17 @@ async function approve() {
     return;
   }
 
+  // The tab moved on to another page while the payment was signed: nothing
+  // was paid or loaded (main, #1599). This card is the old page's; the
+  // tab's own 402 now, ignored while the device signed, is offered instead.
+  if (result?.code === 'X402_STALE_AUTO_PAY' && pending === request) {
+    settleFlight(request);
+    closeAndReset();
+    showApproval({ webContentsId: request.webContentsId, detectionId: null, url: null, resourceType: request.resourceType }).catch(
+      (err) => console.error('[x402] offering the tab\'s newer payment failed:', err)
+    );
+    return;
+  }
   restoreCardWithError(request, result?.error);
 }
 
@@ -1003,7 +1026,7 @@ function lockCardForFlight() {
   approveBtn.disabled = true;
   rejectBtn.disabled = true;
   if (backBtn) backBtn.disabled = true;
-  approveBtn.textContent = signingButtonLabel(walletState.activeWalletIndex);
+  approveBtn.textContent = signingButtonLabel(cardAccountIndex(pending));
 }
 
 // Settle a request's claim on the sidebar. Identity-scoped: a stale
@@ -1041,15 +1064,30 @@ function restoreCardWithError(request, error) {
   }
 }
 
-const ACCOUNT_CHANGED_TEXT =
-  'The active account changed since this card was read. It now shows the account selected now: check it, then press Pay again.';
+// The account a card pays from: the one main read it for, else the
+// window's (#1599).
+const cardAccountIndex = (card) => (Number.isInteger(card?.account?.index) ? card.account.index : walletState.activeWalletIndex);
+
+const sameAccept = (a, b) => {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+};
+
+const REREAD_FAILED_TEXT = "The payment couldn't be read again. Try again in a moment.";
 
 /**
- * Main refused Pay: the card was read for another account than its active
- * one (or none). The card is read again, for the account active now, and
- * says so; nothing was asked or paid (#1599).
+ * Read the card again for main's account now (#1599): main refused Pay
+ * because another account is active (`reason: 'account'`), the vault was
+ * unlocked on a card read with none (`'unlocked'`), or Refresh found
+ * another account (`'refresh'`). The offer chosen stays chosen while main
+ * still lists it; an edited grant goes whenever the payer or the offer
+ * changed, so no cap follows another token or chain. Nothing was asked or
+ * paid; a second Pay is needed.
  */
-async function rereadCard(request) {
+async function rereadCard(request, { reason = 'account' } = {}) {
   let details = null;
   try {
     details = await window.electronAPI.x402GetDetails({
@@ -1061,18 +1099,34 @@ async function rereadCard(request) {
   }
   if (pending !== request) return;
   if (!details?.success) {
-    restoreCardWithError(request, ACCOUNT_CHANGED_TEXT);
+    restoreCardWithError(request, REREAD_FAILED_TEXT);
     return;
   }
-  request.accepts = details.accepts ?? [];
-  request.selectedAcceptIndex = details.initialSelectionIndex ?? 0;
+  const chosen = request.accepts?.[request.selectedAcceptIndex]?.accept;
+  const accepts = details.accepts ?? [];
+  const kept = chosen ? accepts.findIndex((entry) => sameAccept(entry.accept, chosen)) : -1;
+  const payerChanged = !sameAccountAddress(request.account?.address, details.account?.address);
+  request.accepts = accepts;
+  request.selectedAcceptIndex = kept >= 0 ? kept : details.initialSelectionIndex ?? 0;
   request.account = details.account ?? null;
+  if (payerChanged || kept < 0) resetGrantEditor();
   approveBtn.textContent = 'Pay';
   renderCard();
   rejectBtn.disabled = false;
   if (backBtn) backBtn.disabled = false;
   await checkUnlockState(() => pending === request);
-  if (pending === request) showError(ACCOUNT_CHANGED_TEXT);
+  if (pending !== request) return;
+  const payer = request.account?.address ? truncateAddress(request.account.address) : null;
+  if (reason === 'unlocked' && !payerChanged) return;
+  if (payerChanged && payer) {
+    showError(
+      `${reason === 'account' ? 'The active account changed. ' : ''}This payment is now read for ${payer}${kept < 0 ? ', and its options changed: check the one selected' : ''}. Press Pay again to pay from it.`
+    );
+  } else if (kept < 0) {
+    showError('The payment options changed: check the one selected, then press Pay again.');
+  } else if (reason === 'account') {
+    showError('The active account changed. Check the payment, then press Pay again.');
+  }
 }
 
 // Finalises the subresource "Signing..." state when the detector's
@@ -1106,6 +1160,7 @@ async function reject({ restoreHome = true } = {}) {
   }
   const id = pending.webContentsId;
   const detectionId = pending.detectionId;
+  const cardPage = pending.url;
   const isSubresource = pending.resourceType && pending.resourceType !== 'mainFrame';
   closeAndReset({ restoreHome });
   try {
@@ -1126,16 +1181,39 @@ async function reject({ restoreHome = true } = {}) {
       // straight back off the page the user asked to return to. Main
       // keeps the navigation only as the fallback (no history, or no
       // matching guest in this window).
+      // Named by its detection: main ends it only while the tab's
+      // detection is still this card's, and the Back runs only after that,
+      // with the page still the one it was (no newer 402 or navigation on
+      // the tab since, #1599).
       const webview = findWebviewByWebContentsId(id);
       if (webview?.canGoBack?.()) {
-        await window.electronAPI.x402Cancel({ webContentsId: id, navigate: false });
-        goBackInHistory(webview);
+        const page = webviewUrl(webview);
+        const cancelled = await window.electronAPI.x402Cancel({ webContentsId: id, detectionId, navigate: false });
+        if (cancelled?.success && !cancelled.stale && webviewUrl(webview) === page && samePage(page, cardPage)) {
+          goBackInHistory(webview);
+        }
       } else {
-        await window.electronAPI.x402Cancel({ webContentsId: id });
+        await window.electronAPI.x402Cancel({ webContentsId: id, detectionId });
       }
     }
   } catch (err) {
     console.error('[x402] reject/cancel failed:', err);
+  }
+}
+
+// Whether the tab is on the card's own page (a fragment aside): a tab that
+// moved on is never stepped back (#1599).
+function samePage(current, cardUrl) {
+  if (!cardUrl || current === null) return true;
+  const strip = (url) => String(url).split('#')[0];
+  return strip(current) === strip(cardUrl);
+}
+
+function webviewUrl(webview) {
+  try {
+    return webview.getURL?.() ?? null;
+  } catch {
+    return null;
   }
 }
 

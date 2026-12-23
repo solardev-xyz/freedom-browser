@@ -156,6 +156,7 @@ async function loadCard({ activeGuestId = 7, unlocked = true, wallets } = {}) {
     hideAllSubscreens: jest.fn(() => hiders.forEach((fn) => fn())),
     takeSidebar: jest.fn(() => { sidebar.turn += 1; walletState.identityView?.classList.add('hidden'); return true; }),
     currentSidebarTurn: jest.fn(() => sidebar.turn),
+    sidebarClaimPending: jest.fn(() => false),
   }));
   jest.doMock('../sidebar.js', () => ({ open: jest.fn() }));
   const recordFor = (index) => (wallets || defaultWallets).find((w) => w.index === index);
@@ -589,6 +590,39 @@ describe('a challenge read overtaken', () => {
     await ctx.switchTo(3);
     await ctx.switchTo(7);
     expect(ctx.shown()).toBe(true);
+  });
+
+  test("parked by a Send, then its tab left and shown again with the Send still up: it waits, and comes back once the Send is gone", async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      const ctx = await loadCard();
+      let reply;
+      ctx.electronAPI.siweGetChallenge.mockImplementationOnce(() => new Promise((resolve) => (reply = resolve)));
+      const hider = jest.fn();
+      ctx.hiders.push(hider);
+      await ctx.arrive(challenge());
+      // A Send the user opened: it took the sidebar, and is up.
+      ctx.sidebar.turn += 1;
+      const sendScreen = { id: 'sidebar-send' };
+      let sendUp = true;
+      global.document.querySelector = (selector) => (selector === '#sidebar .sidebar-subscreen:not(.hidden)' && sendUp ? sendScreen : null);
+      reply(challenge());
+      await settle();
+      expect(ctx.shown()).toBe(false);
+      await ctx.switchTo(3);
+      await ctx.switchTo(7);
+      jest.advanceTimersByTime(3000);
+      await settle();
+      expect(hider).not.toHaveBeenCalled();
+      expect(ctx.shown()).toBe(false);
+      // The Send is closed: the next try shows the card.
+      sendUp = false;
+      jest.advanceTimersByTime(1000);
+      await settle();
+      expect(ctx.shown()).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("parked again, it never takes the place of a newer challenge for its tab", async () => {

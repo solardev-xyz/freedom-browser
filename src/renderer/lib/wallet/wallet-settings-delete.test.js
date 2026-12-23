@@ -111,10 +111,12 @@ test("main's refusal of a Safe's removal is said as main gave it", async () => {
 
 // Codex's second review of #1599: a deletion answered after another account
 // was selected leaves that account, and the tab, as the user left them.
+// #1599: the window chooses no account after a deletion; main moves a
+// deleted active account to the default itself, and the window reads it.
 test.each([
-  ['still the account deleted', false, 1],
+  ['still the account deleted', false, 0],
   ['another account selected meanwhile', true, 0],
-])('a deletion answered with %s', async (_label, movedOn, selections) => {
+])('a deletion answered with %s: no account chosen here, main read again', async (_label, movedOn, selections) => {
   let answer;
   const deleteWallet = jest.fn(() => new Promise((resolve) => (answer = resolve)));
   const { press, walletState, selectWallet } = await loadSettings({ index: 1, name: 'Spare', address: '0x02', type: 'mnemonic' }, { deleteWallet });
@@ -127,6 +129,8 @@ test.each([
   answer({ success: true });
   await flushMicrotasks();
   expect(selectWallet).toHaveBeenCalledTimes(selections);
+  const { loadDerivedWallets } = await import('./wallet-selector.js');
+  expect(loadDerivedWallets).toHaveBeenCalled();
   // Deleted from the list either way.
   expect(walletState.derivedWallets.map((w) => w.index)).toEqual([0, 2]);
   expect(walletState.activeWalletIndex).toBe(movedOn ? 2 : 1);
@@ -206,6 +210,9 @@ describe('a deletion answered late, with the real selector', () => {
     };
     const answer = async () => {
       main.list = main.list.filter((w) => w.index !== A.index);
+      // Main moves a deleted active account to the default itself
+      // (identity-manager.test.js, 'resets active wallet').
+      if (main.active === A.index) main.active = 0;
       deleted({ success: true });
       for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
     };
@@ -254,21 +261,71 @@ describe('a deletion answered late, with the real selector', () => {
     expect(ctx.walletState.derivedWallets.map((w) => w.index)).not.toContain(A.index);
   });
 
-  test('the deleted account still active, the default selected; a tab picked meanwhile keeps its tab and screen', async () => {
+  test("the deleted account still active, a tab picked meanwhile: main's default read back, and the tab and screen left as they are", async () => {
     const ctx = await withSelector();
     await ctx.press();
     ctx.sidebar.turn += 1; // a tab picked, the account unchanged
     await ctx.answer();
-    expect(window.wallet.setActiveWallet.mock.calls).toEqual([[0]]);
+    expect(window.wallet.setActiveWallet).not.toHaveBeenCalled();
+    expect(ctx.walletState.activeWalletIndex).toBe(0);
     expect(ctx.switchTab).not.toHaveBeenCalled();
   });
 
-  test('the deleted account still active and nothing else done: the default selected, Settings closed and the Wallet tab shown', async () => {
+  test("the deleted account still active and nothing else done: Settings closed, the Wallet tab shown, and main's default read back", async () => {
     const ctx = await withSelector();
     await ctx.press();
     await ctx.answer();
-    expect(window.wallet.setActiveWallet.mock.calls).toEqual([[0]]);
+    expect(window.wallet.setActiveWallet).not.toHaveBeenCalled();
     expect(ctx.switchTab).toHaveBeenCalledWith('wallet');
     expect(ctx.elements['sidebar-wallet-settings'].classList.contains('hidden')).toBe(true);
+    expect(ctx.walletState.activeWalletIndex).toBe(0);
+    expect(ctx.walletState.fullAddresses.wallet).toBe(MAIN.address);
+  });
+
+  // Codex's fourth review of #1599, §5: main's active account unknown (its
+  // read failing) is no reason to choose the default over another window's.
+  test.each([
+    ['rejects', () => Promise.reject(new Error('ipc gone'))],
+    ['answers a failure', async () => ({ success: false, error: 'busy' })],
+    ['answers no index', async () => ({ success: true })],
+  ])("main's active-account read that %s: nothing chosen here, and another window's B is read once main answers", async (_label, failing) => {
+    const ctx = await withSelector();
+    await ctx.press();
+    ctx.main.active = B.index; // another window's choice
+    window.wallet.getActiveIndex.mockImplementationOnce(failing);
+    await ctx.answer();
+    for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(window.wallet.setActiveWallet).not.toHaveBeenCalled();
+    expect(ctx.walletState.activeWalletIndex).toBe(B.index);
+  });
+
+  test("a reload whose list was read before the removal, answering between the removal and main's next answer, never brings the account back", async () => {
+    const ctx = await withSelector();
+    await ctx.press();
+    let olderList;
+    let heldIndex;
+    window.wallet.getDerivedWallets.mockImplementationOnce(() => new Promise((resolve) => (olderList = resolve)));
+    window.wallet.getActiveIndex.mockImplementationOnce(() => new Promise((resolve) => (heldIndex = resolve)));
+    const reload = ctx.selector.loadDerivedWallets();
+    await ctx.answer();
+    olderList({ success: true, wallets: [MAIN, A, B] });
+    heldIndex({ success: true, index: A.index });
+    await reload;
+    for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(ctx.walletState.derivedWallets.map((w) => w.index)).not.toContain(A.index);
+    expect(ctx.walletState.activeWalletIndex).toBe(0);
+  });
+
+  test('the Safe check answered after the screen was left: nothing asked or said', async () => {
+    const ctx = await withSelector();
+    ctx.walletState.derivedWallets = [MAIN, { ...A, type: 'safe' }, B];
+    let state;
+    window.wallet.safeState.mockImplementationOnce(() => new Promise((resolve) => (state = resolve)));
+    await ctx.press();
+    ctx.mod.closeWalletSettings();
+    state({ state: { safeTxHash: '0x1' } });
+    for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(window.wallet.deleteWallet).not.toHaveBeenCalled();
+    expect(global.alert).not.toHaveBeenCalled();
   });
 });

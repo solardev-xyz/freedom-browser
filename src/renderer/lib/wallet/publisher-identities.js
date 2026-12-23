@@ -5,7 +5,7 @@
  * publisher identity.
  */
 
-import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation, showHomeIfUnowned } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight, isSignatureInFlight } from './signature-flight.js';
 import { escapeHtml } from './wallet-utils.js';
 import { showVaultUnlock } from './vault-unlock.js';
@@ -160,6 +160,7 @@ async function openOriginIdentityDetail(origin, note = '') {
   if (turn === null || turn !== currentSidebarTurn()) return;
 
   activeDetailOrigin = origin;
+  detailVisit += 1;
   listView?.classList.add('hidden');
   detailView?.classList.remove('hidden');
   if (!takeSidebar()) return;
@@ -169,22 +170,33 @@ async function openOriginIdentityDetail(origin, note = '') {
   await refreshDetail(note);
 }
 
+// Each site detail shown, as one visit: one more each time a detail opens
+// or the detail is left. What a detail reads or does is written only on
+// the visit it started on (#1599).
+let detailVisit = 0;
+const detailVisitOf = (origin) => {
+  const visit = detailVisit;
+  return () => detailVisit === visit && activeDetailOrigin === origin;
+};
+
 async function refreshDetail(note = '') {
-  // The site this read is for: written only while its detail is still the
-  // one up, never under another site's (#1599).
+  // The site this read is for: written only while its detail visit is
+  // still the one up, never under another site's or a newer visit (#1599).
   const origin = activeDetailOrigin;
   if (!origin) return;
-  const state = await loadOrCreateIdentityState(origin);
-  if (activeDetailOrigin !== origin) return;
+  const current = detailVisitOf(origin);
+  const state = await loadOrCreateIdentityState(origin, current);
+  if (!current()) return;
   activeDetailState = state;
   renderIdentityDetail(note);
 }
 
-async function loadOrCreateIdentityState(origin) {
+async function loadOrCreateIdentityState(origin, current = () => true) {
   let state = await window.swarmFeedStore.getOriginIdentities(origin);
   if (!state?.activeIdentityId) {
     state = await window.swarmFeedStore.createAppScopedIdentity(origin);
-    cachedEntries = await reloadEntries();
+    const entries = await reloadEntries();
+    if (current()) cachedEntries = entries;
   }
   return state;
 }
@@ -228,38 +240,44 @@ async function activateIdentityForDetail(identity) {
   const origin = activeDetailOrigin;
   if (!origin || !identity) return;
   if (identity.id === activeDetailState?.activeIdentityId) return;
+  const current = detailVisitOf(origin);
 
   const state =
     identity.id === BEE_WALLET_IDENTITY_ID
       ? await window.swarmFeedStore.ensureAntWalletIdentity(origin, { activate: true })
       : await window.swarmFeedStore.activateFeedIdentity(origin, identity.id);
-  if (activeDetailOrigin === origin) activeDetailState = state;
+  if (current()) activeDetailState = state;
 
   await disableFeedAutoApprove(origin);
-  cachedEntries = await reloadEntries();
-  if (activeDetailOrigin !== origin) return;
+  const entries = await reloadEntries();
+  if (!current()) return;
+  cachedEntries = entries;
   renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(state))} is now active. Feed auto-approve was turned off.`);
 }
 
 async function createAppScopedIdentityForDetail() {
-  // The site this creation is for, kept through its follow-ups: the
-  // auto-approve turned off is its own, and the detail is written only
-  // while it is still that site's, on this return's turn (#1599).
+  // The site this creation is for: the detail is written only while it is
+  // still that site's visit (#1599). The site's feed auto-approve is turned
+  // off by the creation itself (publisher-identity-create.js).
   const origin = activeDetailOrigin;
   if (!origin) return;
+  const visit = detailVisit;
   screen?.classList.add('hidden');
   const creating = showPublisherIdentityCreate(origin);
   // The creation screen's turn: one after it is another screen's, which
   // keeps the sidebar whether the creation ends saved or dismissed.
   const turn = currentSidebarTurn();
-  const ours = () => activeDetailOrigin === origin;
+  const ours = () => activeDetailOrigin === origin && detailVisit === visit;
+  let back = null;
   try {
     const state = await creating;
     if (turn !== currentSidebarTurn() || !ours() || !takeSidebar()) {
       if (ours()) resetDetailState();
+      // Its turn went to something that took no screen: the home again.
+      showHomeIfUnowned();
       return;
     }
-    const back = currentSidebarTurn();
+    back = currentSidebarTurn();
     const current = () => ours() && back === currentSidebarTurn();
     screen?.classList.remove('hidden');
     detailView?.classList.remove('hidden');
@@ -267,22 +285,28 @@ async function createAppScopedIdentityForDetail() {
 
     if (state) {
       activeDetailState = state;
-      await disableFeedAutoApprove(origin);
-      cachedEntries = await reloadEntries();
+      const entries = await reloadEntries();
       if (!current()) return;
+      cachedEntries = entries;
       renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. Feed auto-approve was turned off.`);
     } else {
       await refreshDetail();
     }
   } catch (err) {
     console.error('[PublisherIdentities] Publisher identity creation dismissed:', err);
+    // Back on its screen already: a later failure is not a dismissal, and
+    // never touches a newer visit.
+    if (back !== null) return;
     // A tab change or the sidebar closing dismissed it (the coordinator
     // closes this screen too): the home is back. Another screen dismissed it
     // by taking the sidebar: that screen keeps it, home stays hidden.
     // Another site's detail up by then is that site's.
     if (!ours()) return;
     if (turn === currentSidebarTurn() && !isSignatureInFlight()) closePublisherIdentities();
-    else resetDetailState();
+    else {
+      resetDetailState();
+      showHomeIfUnowned();
+    }
   }
 }
 
@@ -301,6 +325,7 @@ async function reloadEntries() {
 }
 
 function resetDetailState() {
+  detailVisit += 1;
   activeDetailOrigin = null;
   activeDetailState = null;
   if (detailSelector) detailSelector.innerHTML = '';

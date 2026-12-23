@@ -28,6 +28,10 @@ let freshReads = 0;
 let freshShown = 0;
 // Whether a fresh answer has shown in this generation: a cached one doesn't then.
 let freshInGeneration = false;
+// Cached reads, numbered like the fresh ones: of two answering reversed,
+// the older one shows nothing (#1599).
+let cacheReads = 0;
+let cacheShown = 0;
 // The address whose balances are shown, or null while the active account's
 // are still to be read (loading, not zero).
 let balancesAddress = null;
@@ -60,6 +64,7 @@ const balancesFailed = () => failureListeners.forEach((fn) => fn());
 export function forgetBalances() {
   balanceGeneration += 1;
   freshShown = freshReads;
+  cacheShown = cacheReads;
   freshInGeneration = false;
   balancesAddress = null;
   walletState.currentBalances = {};
@@ -90,11 +95,13 @@ export async function refreshBalances(forceRefresh = false) {
       displayUserBalances(read, userAddress, userResult.balances);
     } else {
       console.error('[WalletUI] Failed to fetch user balances:', userResult?.error);
-      if (sameAddress(userAddress, walletState.fullAddresses.wallet)) balancesFailed();
+      if (read.generation === balanceGeneration && sameAddress(userAddress, walletState.fullAddresses.wallet)) balancesFailed();
     }
   } catch (err) {
     console.error('[WalletUI] Failed to refresh balances:', err);
-    if (sameAddress(userAddress, walletState.fullAddresses.wallet)) balancesFailed();
+    // Only a failure of this account's generation: one for the account
+    // before an A → B → A switch is no news for the form now (#1599).
+    if (read.generation === balanceGeneration && sameAddress(userAddress, walletState.fullAddresses.wallet)) balancesFailed();
   }
 }
 
@@ -259,6 +266,8 @@ function displayUserBalances(read, address, balances) {
   if (!sameAddress(address, walletState.fullAddresses.wallet) || read.generation !== balanceGeneration) return;
   if (read.fresh === null) {
     if (freshInGeneration) return;
+    if (read.cache < cacheShown) return;
+    cacheShown = read.cache;
   } else {
     if (read.fresh < freshShown) return;
     freshShown = read.fresh;
@@ -280,7 +289,7 @@ export async function loadCachedBalances() {
 
   if (!userAddress) return;
 
-  const read = { fresh: null, generation: balanceGeneration };
+  const read = { fresh: null, cache: ++cacheReads, generation: balanceGeneration };
   try {
     const userResult = await window.wallet.getBalancesCached(userAddress);
 

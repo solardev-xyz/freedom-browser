@@ -355,6 +355,12 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   const opts = waitsForLedger(given) ? await waitOutLedgerSend(webContentsId, given) : given;
   const detected = opts.detection ?? getDetectedPayment(webContentsId);
   if (!detected) throw new Error('No pending x402 payment for this tab');
+  // The page that asked: its mark from the 402 when the record has one,
+  // else the tab's commits now, read in this same turn as the Pay (a
+  // manual payment's record carries none). A tab that moves on while the
+  // payment is signed gets neither the header nor the old page reloaded
+  // over the new one (#1599).
+  const pageMark = Number.isInteger(detected.navigationMark) ? detected.navigationMark : navigationMark(webContentsId);
   // A slot for its history record, reserved in this turn, before the core
   // is asked: with none left, nothing is charged, signed or spent.
   held.historySlot = reserveHistorySlot();
@@ -486,7 +492,7 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // And whether the tab is still on the navigation that asked: one that
   // moved on while the device signed gets neither the header nor a reload
   // of the old page, and the charge goes back (withheld, by the caller).
-  if (Number.isInteger(detected.navigationMark) && navigatedAwaySince(webContentsId, detected, detected.navigationMark)) {
+  if (navigatedAwaySince(webContentsId, detected, pageMark)) {
     throw Object.assign(new Error('Not paid: the tab left the page while the payment was signed'), { code: STALE_AUTO_PAY });
   }
 
@@ -522,7 +528,9 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // our own copy and clearing here would erase whatever detection has
   // since taken its place (e.g. a second 402 that fired during our async
   // sign and is now showing in the sidebar).
-  if (!opts.detection) {
+  // And only while the tab's record is still the one signed: a newer 402
+  // that came while the device signed stays for its own card (#1599).
+  if (!opts.detection && getDetectedPayment(webContentsId) === detected) {
     clearDetectedPayment(webContentsId);
   }
 

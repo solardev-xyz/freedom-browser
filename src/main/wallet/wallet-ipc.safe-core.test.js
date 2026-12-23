@@ -265,6 +265,27 @@ describe('the wallet board: opened, then ended', () => {
     expect(sender.removeListener).toHaveBeenCalledWith('destroyed', forget);
   });
 
+  test("another window's refused collection leaves the end for the window that opened it; of two collections from it before the end, one gets it", async () => {
+    let opened;
+    let finish;
+    mockBoards = {
+      openWalletBoard: jest.fn((_w, _s, { onOpened }) => {
+        opened = onOpened;
+        return new Promise((resolve) => (finish = resolve));
+      }),
+    };
+    const answer = handlers['wallet:safe-board']({ sender: WINDOW }, 7);
+    opened();
+    const { boardId } = await answer;
+    await expect(handlers['wallet:safe-board-end']({ sender: { id: 99, windowId: 4 } }, boardId)).resolves.toMatchObject({ success: false });
+    const first = handlers['wallet:safe-board-end']({ sender: WINDOW }, boardId);
+    const second = handlers['wallet:safe-board-end']({ sender: WINDOW }, boardId);
+    finish({ outcome: 'executed' });
+    const answers = await Promise.all([first, second]);
+    expect(answers.filter((a) => a.success === true)).toEqual([{ success: true, outcome: { outcome: 'executed' } }]);
+    expect(answers.filter((a) => a.success === false)).toHaveLength(1);
+  });
+
   test("another window doesn't get a board's end", async () => {
     let opened;
     mockBoards = {

@@ -178,6 +178,24 @@ describe('safe signing board — main runs it in the approvals panel (0011 APS-3
     }
   });
 
+  test('executed with its summary held back: the balances are still read again', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      const env = await loadPanelBoard();
+      await env.mod.openSafeSigningBoard(5);
+      env.sidebar.turn += 1; // another screen took the sidebar
+      env.reply.resolve(EXECUTED);
+      await flushMicrotasks();
+      expect(env.screen.classList.contains('hidden')).toBe(true);
+      const { refreshBalances } = await import('./balance-display.js');
+      expect(refreshBalances).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(3000);
+      expect(refreshBalances).toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('executed after another screen took the sidebar: no summary over it, the event all the same', async () => {
     const env = await loadPanelBoard();
     await env.mod.openSafeSigningBoard(5);

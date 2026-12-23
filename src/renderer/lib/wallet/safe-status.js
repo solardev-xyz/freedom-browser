@@ -336,11 +336,21 @@ async function handleActivate(target = null) {
     // The unlock only for this Safe, still active, with the sidebar still
     // as it was: another Safe selected or a Send opened meanwhile keeps
     // it, and nothing is asked for that Safe (#1599).
-    if (!stillOurs() || turn !== currentSidebarTurn()) return;
+    if (!stillOurs() || turn !== currentSidebarTurn()) {
+      // Its button, still this press's, is given back (#1599).
+      releaseActivateButton(button);
+      return;
+    }
     try {
-      await showVaultUnlock('Activate your multi-owner account');
-      // Retried for this Safe, only while it is still the active account.
-      if (!stillOurs()) return;
+      const unlocking = showVaultUnlock('Activate your multi-owner account');
+      // The unlock's own turn: retried only on its return, for this Safe,
+      // still the active account.
+      const unlockTurn = currentSidebarTurn();
+      await unlocking;
+      if (!stillOurs() || unlockTurn !== currentSidebarTurn()) {
+        releaseActivateButton(button);
+        return;
+      }
       return handleActivate(wallet);
     } catch {
       // user cancelled — fall through to the re-rendered card
@@ -376,6 +386,14 @@ async function handleActivate(target = null) {
       showInlineError(document.getElementById('safe-status-error'), result.error);
     }
   }
+}
+
+// A press's Activate button, if it is still the one in the card and still
+// waiting: usable again.
+function releaseActivateButton(button) {
+  if (!button || document.getElementById('safe-status-activate') !== button) return;
+  button.disabled = false;
+  button.textContent = 'Activate';
 }
 
 function render(html) {
