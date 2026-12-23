@@ -405,25 +405,52 @@ describe('screen sharing (#951)', () => {
     // rejects like a failure. The pane must not call that a failure.
     describe('when listing windows or screens fails', () => {
       const realEnv = { ...process.env };
+      const WAYLAND = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' };
       afterEach(() => {
         process.env = { ...realEnv };
+        jest.restoreAllMocks();
       });
 
-      const listAfterFailure = async (env) => {
+      // `afterMs`: how long getSources took to reject, as the clock sees it.
+      const listAfterFailure = async (env, { kind = 'screen', afterMs = 4000 } = {}) => {
         load();
         setPlatform('linux');
         process.env = { ...realEnv, XDG_SESSION_TYPE: '', WAYLAND_DISPLAY: '', ...env };
-        desktopCapturer.getSources.mockRejectedValue(new Error('Failed to get sources.'));
+        let clock = 1000;
+        jest.spyOn(performance, 'now').mockImplementation(() => clock);
+        desktopCapturer.getSources.mockImplementation(async () => {
+          clock += afterMs;
+          throw new Error('Failed to get sources.');
+        });
         const host = makeHost();
         ask(tabFor(host));
         const { id } = openedPicker(host);
-        return invoke(IPC.SCREEN_SHARE_LIST_SOURCES, host, { id, kind: 'screen' });
+        return invoke(IPC.SCREEN_SHARE_LIST_SOURCES, host, { id, kind });
       };
 
-      test('on Wayland it reads as the system picker dismissed', async () => {
-        expect(
-          await listAfterFailure({ XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' })
-        ).toEqual({ kind: 'screen', sources: [], dismissed: true });
+      test.each(['screen', 'window'])(
+        'on Wayland, closing the system picker reads as dismissed (%s)',
+        async (kind) => {
+          expect(await listAfterFailure(WAYLAND, { kind })).toEqual({
+            kind,
+            sources: [],
+            dismissed: true,
+          });
+        }
+      );
+
+      // Electron rejects a cancel and a portal/PipeWire failure the same way.
+      // A rejection before anyone could have answered a dialog is a failure.
+      test.each([
+        [0, { error: true }],
+        [499, { error: true }],
+        [500, { dismissed: true }],
+      ])('on Wayland, a rejection after %i ms reads as %o', async (afterMs, expected) => {
+        expect(await listAfterFailure(WAYLAND, { afterMs })).toEqual({
+          kind: 'screen',
+          sources: [],
+          ...expected,
+        });
       });
 
       // Without both, WebRTC lists sources itself and no system picker shows,

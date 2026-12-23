@@ -300,9 +300,21 @@ describe('screen-share picker', () => {
     const pane = await showPane('screen', { kind: 'screen', sources: [], dismissed: true });
     expect(pane.querySelector('.ui-callout--danger')).toBeNull();
     expect(pane.querySelector('.ui-empty-state__title').textContent).toBe('No screen chosen');
-    expect(pane.querySelector('.ui-empty-state__text').textContent).toBe(
-      'Switch panes and back to choose again, or share a tab.'
-    );
+    expect(pane.querySelectorAll('.ui-empty-state__text').map((p) => p.textContent)).toEqual([
+      'Switch panes and back to choose again, or share a tab.',
+      'If no system dialog appeared, this desktop cannot share screens with Freedom.',
+    ]);
+  });
+
+  // A slow portal failure also arrives as dismissed; the pane says what to
+  // suspect when no dialog showed.
+  test('a dismissed window pane names windows in both lines', async () => {
+    const pane = await showPane('window', { kind: 'window', sources: [], dismissed: true });
+    expect(pane.querySelector('.ui-empty-state__title').textContent).toBe('No window chosen');
+    expect(pane.querySelectorAll('.ui-empty-state__text').map((p) => p.textContent)).toEqual([
+      'Switch panes and back to choose again, or share a tab.',
+      'If no system dialog appeared, this desktop cannot share windows with Freedom.',
+    ]);
   });
 
   test('a real listing failure still shows the error', async () => {

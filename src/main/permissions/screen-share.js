@@ -362,6 +362,11 @@ function usesSystemPicker(platform = process.platform, env = process.env) {
   return type.startsWith('wayland') && Boolean(String(env.WAYLAND_DISPLAY || '').trim());
 }
 
+// The quickest a person can see the desktop's own picker and close it.
+// A rejection sooner than this came before any dialog could have been
+// answered: the portal or PipeWire is missing or broken, not a cancel.
+const SYSTEM_PICKER_MIN_ANSWER_MS = 500;
+
 async function listDesktopSources(kind) {
   const stub = testStub();
   if (typeof stub?.sources === 'function') {
@@ -398,18 +403,27 @@ async function listSources({ id, kind, senderId }) {
     sources = listTabs(entry);
   } else {
     if (screenRecordingBlocked()) return { kind, sources: [], blocked: 'screen-recording' };
+    const startedAt = performance.now();
     try {
       // On a Mac that has not been asked yet, this is what raises macOS's own
       // Screen Recording prompt, as Chrome's picker does.
       sources = await listDesktopSources(kind);
     } catch (err) {
-      log.warn(`[screen-share] listing ${kind}s failed:`, err?.message || err);
+      const elapsedMs = Math.round(performance.now() - startedAt);
+      log.warn(
+        `[screen-share] listing ${kind}s failed after ${elapsedMs} ms:`,
+        err?.message || err
+      );
       // On Wayland the list comes from the desktop's own picker (GNOME's
-      // screen-sharing dialog), and Electron reports that dialog cancelled
-      // with the same error as a failure. Cancelling is what the user did,
-      // so the pane says nothing was chosen rather than that Freedom failed
-      // (#1585).
-      if (usesSystemPicker()) return { kind, sources: [], dismissed: true };
+      // screen-sharing dialog). Electron 45 reports that dialog cancelled
+      // with the same "Failed to get sources." as a portal or PipeWire
+      // failure (both reach HandleFailure in electron_api_desktop_capturer.cc),
+      // so only timing tells them apart: a rejection faster than anyone could
+      // answer a dialog is a failure. A slow failure still reads as a cancel;
+      // the pane's text says what to suspect when no dialog appeared (#1585).
+      if (usesSystemPicker() && elapsedMs >= SYSTEM_PICKER_MIN_ANSWER_MS) {
+        return { kind, sources: [], dismissed: true };
+      }
       return { kind, sources: [], error: true };
     }
     if (!pickers.has(id)) return null;

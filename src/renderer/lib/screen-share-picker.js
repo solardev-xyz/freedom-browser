@@ -381,12 +381,22 @@ async function showKind(kind, { focusTab = false } = {}) {
     paneEl.appendChild(renderScreenRecordingBlocked());
     return;
   }
-  // The desktop's own picker (Wayland) was closed without a choice: the
-  // user cancelled, nothing failed (#1585).
+  // The desktop's own picker (Wayland) was closed without a choice. Usually
+  // the user cancelled, but a slow portal failure looks the same to Freedom,
+  // so the text says what it means when no dialog appeared (#1585).
   if (result.dismissed) {
-    paneEl.appendChild(
-      renderEmpty(COPY[kind].dismissed, 'Switch panes and back to choose again, or share a tab.')
+    const empty = renderEmpty(
+      COPY[kind].dismissed,
+      'Switch panes and back to choose again, or share a tab.'
     );
+    empty.appendChild(
+      el(
+        'p',
+        'ui-empty-state__text',
+        `If no system dialog appeared, this desktop cannot share ${COPY[kind].list.toLowerCase()} with Freedom.`
+      )
+    );
+    paneEl.appendChild(empty);
     return;
   }
   if (result.error) {
