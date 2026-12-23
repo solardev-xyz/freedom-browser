@@ -857,6 +857,10 @@ html:not([data-platform='darwin']) #sidebar-touchid-status {
 
 .password-input {
   flex: 1;
+  /* A text input's automatic minimum width is its default 20-character size
+     (about 207px with this padding), so in a row beside an Unlock button it
+     would not shrink and pushed the button past the 320px sidebar (#1584). */
+  min-width: 0;
   padding: 12px;
   font-size: 14px;
   color: var(--text);

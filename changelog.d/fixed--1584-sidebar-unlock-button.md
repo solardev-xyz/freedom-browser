@@ -1,0 +1,1 @@
+- The Unlock button no longer runs off the edge of the wallet sidebar when a locked vault prompt asks for your password ([#1584](https://github.com/solardev-xyz/freedom-browser/issues/1584))
