@@ -5,6 +5,7 @@ const {
   startAntChainBridge,
   MAX_ACTIVE,
   MAX_QUEUED,
+  MAX_CONNECTIONS,
   antShrinksLogScanOn,
   rankLogScanError,
   logScanRangeCap,
@@ -632,23 +633,29 @@ function holdRouter() {
   };
 }
 const balanceOf = (n) => rpc('eth_getBalance', [`0x${n.toString(16)}`, 'latest']);
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+// Real time, so a loopback request has reached the server (and the queue).
+const arrive = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 test('bounds simultaneous requests including work still settling', async () => {
   const { reached } = holdRouter();
-  const pending = Array.from({ length: MAX_ACTIVE + MAX_QUEUED }, () =>
-    post(bridge.url, rpc()).catch(() => null)
+  // Two more than run and wait together: exactly those two are refused,
+  // whichever order they arrive in.
+  const outcomes = Array.from({ length: MAX_ACTIVE + MAX_QUEUED + 2 }, () =>
+    post(bridge.url, rpc()).then(
+      (r) => r.status,
+      () => 'closed'
+    )
   );
   await reached(MAX_ACTIVE);
-  // Let the rest reach the queue.
-  for (let i = 0; i < 20; i += 1) await settle();
-  expect((await post(bridge.url, rpc())).status).toBe(503);
+  const refused = [];
+  for (const outcome of outcomes) outcome.then((status) => status === 503 && refused.push(status));
+  while (refused.length < 2) await arrive();
   expect(router.request).toHaveBeenCalledTimes(MAX_ACTIVE);
   expect(log.warn).toHaveBeenCalledWith(
     `[Ant chain] Refused 1 request: queue full (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`
   );
   await bridge.close();
-  await Promise.all(pending);
+  expect((await Promise.all(outcomes)).filter((o) => o === 503)).toHaveLength(2);
   // Queued requests were dropped on close, never routed.
   expect(router.request).toHaveBeenCalledTimes(MAX_ACTIVE);
 });
@@ -661,7 +668,7 @@ test('a burst past the active limit waits for a slot instead of being refused (#
   const { held, reached } = holdRouter();
   const responses = Array.from({ length: 13 }, (_, n) => post(bridge.url, balanceOf(n)));
   await reached(MAX_ACTIVE);
-  for (let i = 0; i < 20; i += 1) await settle();
+  await arrive();
   expect(router.request).toHaveBeenCalledTimes(MAX_ACTIVE);
   // Answer in turn; each freed slot goes to the oldest waiter.
   for (let answered = 0; answered < 13; answered += 1) {
@@ -682,7 +689,7 @@ test('queued requests are admitted first come, first served', async () => {
   for (let n = 100; n < 104; n += 1) {
     queued.push(post(bridge.url, balanceOf(n)));
     // Each one in the queue before the next arrives.
-    for (let i = 0; i < 10; i += 1) await settle();
+    await arrive();
   }
   for (let i = 0; i < 4; i += 1) {
     held[i].resolve({ result: '0x1' });
@@ -724,11 +731,11 @@ test('a client that gives up while queued leaves the queue unrouted', async () =
   });
   gone.on('error', () => {});
   gone.end(JSON.stringify(balanceOf(200)));
-  for (let i = 0; i < 20; i += 1) await settle();
+  await arrive();
   const after = post(bridge.url, balanceOf(201));
-  for (let i = 0; i < 20; i += 1) await settle();
+  await arrive();
   gone.destroy();
-  for (let i = 0; i < 20; i += 1) await settle();
+  await arrive();
   held[0].resolve({ result: '0x1' });
   await reached(MAX_ACTIVE + 1);
   // The freed slot went to the request behind it, not the abandoned one.
@@ -738,6 +745,25 @@ test('a client that gives up while queued leaves the queue unrouted', async () =
   await Promise.all(first);
   expect(router.request).toHaveBeenCalledTimes(MAX_ACTIVE + 1);
   expect(log.warn).not.toHaveBeenCalled();
+});
+
+test('connections past the cap are logged when Node drops them', async () => {
+  const net = require('node:net');
+  const { port } = new URL(bridge.url);
+  const sockets = [];
+  try {
+    for (let i = 0; i < MAX_CONNECTIONS + 1; i += 1) {
+      const socket = net.connect(Number(port), '127.0.0.1');
+      socket.on('error', () => {});
+      sockets.push(socket);
+    }
+    while (!log.warn.mock.calls.length) await arrive();
+    expect(log.warn).toHaveBeenCalledWith(
+      `[Ant chain] Refused 1 request: too many connections (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`
+    );
+  } finally {
+    for (const socket of sockets) socket.destroy();
+  }
 });
 
 test('closing the bridge ends queued requests without routing them', async () => {
@@ -751,7 +777,7 @@ test('closing the bridge ends queued requests without routing them', async () =>
     )
   );
   await reached(MAX_ACTIVE);
-  for (let i = 0; i < 20; i += 1) await settle();
+  await arrive();
   await bridge.close();
   const outcomes = await Promise.all(pending);
   expect(outcomes).not.toContain(200);

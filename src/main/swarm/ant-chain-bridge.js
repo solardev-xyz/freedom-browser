@@ -770,6 +770,7 @@ module.exports = {
   startAntChainBridge,
   MAX_ACTIVE,
   MAX_QUEUED,
+  MAX_CONNECTIONS,
   antShrinksLogScanOn,
   rankLogScanError,
   logScanRangeCap,
