@@ -118,8 +118,8 @@ An update covers all three, not only npm:
   names to update with the pinned family left out, and confirm the lockfile
   diff has no `@earendil-works/` version change.
 - **A transitive advisory under an exact pin takes an override.** When the
-  pinned package itself pins the vulnerable version (Pi 1.10.0 pins
-  `minimatch` 11.0.9 exactly), upgrading the parent does not help; add an
+  pinned package itself pins the vulnerable version (Pi 1.10.0 pinned
+  `minimatch` 11.0.9 exactly; 1.11.0 caught up), upgrading the parent does not help; add an
   `overrides` entry scoped to that parent, within the same major. When the
   parent's own pin catches up, drop the override in the bump that does it:
   a leftover caret range re-resolves to the newest release and moves the
