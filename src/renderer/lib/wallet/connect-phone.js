@@ -15,7 +15,7 @@
  * needed (a Safe owner, or Check on Phone in Wallet Settings).
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { loadDerivedWallets, activateAddedWallet } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
 import { showInlineError, hideInlineError } from './wallet-utils.js';
@@ -76,7 +76,7 @@ export function initConnectPhone() {
 }
 
 export async function openConnectPhone() {
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   screen?.classList.remove('hidden');
 
   resetFlowState();

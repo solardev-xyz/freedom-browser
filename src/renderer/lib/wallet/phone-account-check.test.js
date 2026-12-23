@@ -58,7 +58,7 @@ describe('Wallet Settings phone check', () => {
       activeWalletIndex: wallet.index,
     };
     const loadDerivedWallets = jest.fn(async () => {});
-    jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), endSendSession: jest.fn() }));
+    jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), takeSidebar: jest.fn(() => walletState.identityView?.classList.add('hidden')) }));
     jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: jest.fn(() => false) }));
     jest.doMock('./wallet-selector.js', () => ({ selectWallet: jest.fn(), loadDerivedWallets }));
 
@@ -159,15 +159,19 @@ describe('the wallet list and the Safe screen', () => {
     global.window = { addEventListener: () => {} };
     global.document = createDocument({ elementsById });
     const renderDeviceAccountList = jest.fn();
-    jest.doMock('./wallet-state.js', () => ({
-      walletState: {
+    jest.doMock('./wallet-state.js', () => {
+      const walletState = {
         identityView: createElement('div'),
         derivedWallets: WALLETS,
         activeWalletIndex: 0,
         fullAddresses: {},
-      },
-      registerScreenHider: jest.fn(),
-    }));
+      };
+      return {
+        walletState,
+        registerScreenHider: jest.fn(),
+        takeSidebar: jest.fn(() => walletState.identityView.classList.add('hidden')),
+      };
+    });
     jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn() }));
     jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard: jest.fn() }));
     jest.doMock('./device-account-list.js', () => ({ renderDeviceAccountList }));
@@ -300,7 +304,7 @@ describe("the Safe screen's Check on Phone (an unchecked phone owner, refused by
     });
     const activateAddedWallet = jest.fn(async () => {});
     const renderDeviceAccountList = jest.fn();
-    jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), endSendSession: jest.fn() }));
+    jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), takeSidebar: jest.fn(() => walletState.identityView?.classList.add('hidden')) }));
     jest.doMock('./wallet-selector.js', () => ({ loadDerivedWallets, activateAddedWallet }));
     jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn() }));
     jest.doMock('./device-account-list.js', () => ({ renderDeviceAccountList }));

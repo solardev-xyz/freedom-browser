@@ -2,7 +2,7 @@
  * Shared publisher identity creation screen.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { registerScreenHider, takeSidebar } from './wallet-state.js';
 
 let screen;
 let backBtn;
@@ -44,7 +44,7 @@ export function showPublisherIdentityCreate(origin) {
     if (labelInput) labelInput.value = '';
     hideError();
 
-    walletState.identityView?.classList.add('hidden');
+    takeSidebar();
     screen?.classList.remove('hidden');
     setTimeout(() => labelInput?.focus(), 0);
   });

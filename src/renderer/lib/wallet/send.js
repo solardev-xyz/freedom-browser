@@ -4,7 +4,7 @@
  * Full send flow: input, chain/asset selectors, review, confirm.
  */
 
-import { walletState, registerScreenHider, registerSendSessionEnder } from './wallet-state.js';
+import { walletState, registerScreenHider, registerSendSessionEnder, takeSidebar, activeAccountKey } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -109,29 +109,55 @@ let sendOpening = 0;
 // The latest MAX estimate (handleSendMax): an older one, or one whose
 // asset, amount or screen changed meanwhile, writes nothing.
 let sendMaxRun = null;
+// The review on screen (handleSendContinue), one per Continue: Edit, a new
+// Continue or another screen retires it, and an unlock, a Touch ID prompt
+// or a fee line still on its way for it writes nothing then. `unlocking`:
+// an unlock of this review is under way, so a second press waits for it.
+let sendReview = null;
 
 /**
- * End the Send session: another screen takes the sidebar (Receive, Wallet
- * Settings, a wallet switch, a hider), so whatever an earlier Send still
- * awaits (an opening's Safe state, a Continue, MAX, an unlock, a fee or a
- * board) writes nothing and opens nothing (#1571).
+ * End the Send session: another screen takes the sidebar (takeSidebar, a
+ * hider), the screen closes or opens again, or the account changes, so
+ * whatever an earlier Send still awaits (an opening's Safe state, a
+ * Continue, MAX, an unlock, a fee or a board) writes nothing and opens
+ * nothing, and the controls it held busy are free again (#1571). A live
+ * device confirmation owns the screen until it is answered, and its flow
+ * paints its own result (signature-flight.js). `account`: the active
+ * account changed, so a form still up for the one before closes.
  */
-function endSendSession() {
+function endSendSession({ account = false } = {}) {
+  if (sendFlight) return;
   sendEpoch += 1;
   sendOpening += 1;
-  sendPrep = null;
-  sendMaxRun = null;
+  abandonSendPrep();
+  abandonSendMax();
+  sendReview = null;
+  if (sendBackBtn) sendBackBtn.disabled = false;
+  if (account && sendScreen && !sendScreen.classList.contains('hidden')) closeSend();
 }
 registerSendSessionEnder(endSendSession);
 
-// An edit to what Continue prepares (the recipient, the asset): the
-// preparation on its way writes nothing, and Continue is ready again.
+// An edit to what Continue prepares (the recipient, the amount, MAX, the
+// asset, the chain): the preparation on its way writes nothing, and
+// Continue is ready again.
 function abandonSendPrep() {
   if (!sendPrep) return;
   sendPrep = null;
   if (sendContinueBtn) {
     sendContinueBtn.disabled = false;
     sendContinueBtn.textContent = 'Continue';
+  }
+}
+
+// An edit that replaces what MAX is working out (a typed amount, another
+// asset or chain, Continue): MAX writes nothing, and its button is ready
+// again at once rather than when its gas price answers.
+function abandonSendMax() {
+  if (!sendMaxRun) return;
+  sendMaxRun = null;
+  if (sendMaxBtn) {
+    sendMaxBtn.textContent = 'MAX';
+    sendMaxBtn.disabled = false;
   }
 }
 
@@ -258,7 +284,7 @@ function setupSendScreen() {
   }
 
   if (sendBackBtn) {
-    sendBackBtn.addEventListener('click', () => closeSend());
+    sendBackBtn.addEventListener('click', () => closeSend({ back: true }));
   }
 
   if (sendChainBtn) {
@@ -291,8 +317,11 @@ function setupSendScreen() {
   if (sendAmountInput) {
     sendAmountInput.addEventListener('input', () => {
       clearSendError('amount');
-      // A typed amount replaces a MAX still being worked out.
-      sendMaxRun = null;
+      // A typed (or deleted) amount replaces the one a preparation on its
+      // way has taken, and a MAX still being worked out: Review shows only
+      // what a Continue took from the form as it is.
+      abandonSendPrep();
+      abandonSendMax();
     });
   }
 
@@ -333,7 +362,7 @@ function setupSendScreen() {
   }
 
   if (sendDoneBtn) {
-    sendDoneBtn.addEventListener('click', () => closeSend());
+    sendDoneBtn.addEventListener('click', () => closeSend({ back: true }));
   }
 
   bindExplorerLink(sendExplorerLink, () => sendExplorerLink.href, createTab);
@@ -378,9 +407,11 @@ export function updateSendAvailability() {
 /**
  * Open the Send screen, pre-filled from `options` (recipient, chainId,
  * tokenKey/tokenSymbol, amount). `options.onClose` runs once when the screen
- * closes again. Resolves `{ opened: true }`, or `{ opened: false, reason }`
- * when Send is not available, so a programmatic opener can say why instead
- * of the click doing nothing.
+ * closes again (closeSend). Resolves `{ opened: true }`, or `{ opened: false,
+ * reason }` when Send is not available, so a programmatic opener can say why
+ * instead of the click doing nothing; with `superseded` when another screen
+ * or account took over while it opened, and `board` when a Safe's waiting
+ * transaction went to its board in the approvals panel instead.
  */
 export async function openSend(options = {}) {
   if (!walletState.fullAddresses.wallet) {
@@ -395,12 +426,13 @@ export async function openSend(options = {}) {
     return { opened: false, reason: blockedReason };
   }
 
-  // This opening, taken before its first await: a newer open, a close, or
-  // another screen taking the sidebar while it waits leaves it opening
-  // nothing (no form reset, no old board).
+  // This opening and its account, taken before its first await: a newer
+  // open, a close, another screen taking the sidebar or another account
+  // while it waits leaves it opening nothing (no form reset, no old board).
   const opening = ++sendOpening;
   const epoch = sendEpoch;
-  const superseded = () => opening !== sendOpening || epoch !== sendEpoch;
+  const account = activeAccountKey();
+  const superseded = () => opening !== sendOpening || epoch !== sendEpoch || account !== activeAccountKey();
 
   // One pending SafeTx per Safe: while one is waiting for signatures,
   // Send routes to its board instead of starting a second one.
@@ -412,6 +444,7 @@ export async function openSend(options = {}) {
       openSafeSigningBoard(safe.index);
       return {
         opened: false,
+        board: true,
         reason:
           'This Safe already has a transaction waiting for signatures. Finish or discard it first.',
       };
@@ -429,6 +462,8 @@ export async function openSend(options = {}) {
     return { opened: false, reason: 'Another signature is waiting for confirmation.' };
   }
 
+  // The handoff: this Send takes the sidebar, as every screen does.
+  takeSidebar();
   resetSendState();
   applySendOpenOptions(options);
   sendCloseCallback = typeof options.onClose === 'function' ? options.onClose : null;
@@ -444,11 +479,13 @@ export async function openSend(options = {}) {
     sendMaxBtn.disabled = false;
   }
 
-  walletState.identityView?.classList.add('hidden');
   sendScreen?.classList.remove('hidden');
 
   showSendInputView();
+  // Focus goes to this screen's form, if it is still the one up.
+  const screen = sendEpoch;
   setTimeout(() => {
+    if (screen !== sendEpoch) return;
     if (options.recipient) {
       sendAmountInput?.focus();
     } else {
@@ -459,12 +496,14 @@ export async function openSend(options = {}) {
 }
 
 /**
- * Close the Send screen. `handedOff` marks a close whose sidebar another
- * screen takes over at once (a Safe send moving to its signing board): the
- * opener's `onClose` learns this, so it does not paint its own screen back
- * over the new one.
+ * Close the Send screen. The opener's `onClose` learns how: `back`, the
+ * user's own way out of this screen (Back, Done, Close), the one close after
+ * which an opener may show its screen again; `handedOff`, a close whose
+ * sidebar another screen takes over at once (a Safe send moving to its
+ * signing board). Neither is a tab the user picked or a closed sidebar
+ * (the coordinator's closeAllSubscreens), or another account.
  */
-export function closeSend({ handedOff = false } = {}) {
+export function closeSend({ handedOff = false, back = false } = {}) {
   // Same ownership rule as the screen hider, on the other teardown path:
   // Back, a sidebar close and the coordinator's closeAllSubscreens() all
   // land here. Resetting state under a live device prompt would strand the
@@ -484,7 +523,7 @@ export function closeSend({ handedOff = false } = {}) {
   const onClose = sendCloseCallback;
   sendCloseCallback = null;
   sendOwnKey = null;
-  onClose?.({ handedOff });
+  onClose?.({ handedOff, back: back && !handedOff });
 }
 
 /** The opener's own-key payment, if the reviewed transfer `form` is still it. */
@@ -512,7 +551,7 @@ async function checkOwnKey(own) {
 function resetSendState() {
   sendFailedIntent = null;
   sendPaymentClosed = false;
-  sendEpoch += 1;
+  endSendSession();
   sendTxState = {
     selectedToken: null,
     recipient: '',
@@ -551,6 +590,9 @@ function resetSendState() {
 }
 
 function showSendInputView() {
+  // Back on the form (Edit, Try Again, a new screen): the review is over,
+  // and nothing still on its way for it writes.
+  sendReview = null;
   sendInputView?.classList.remove('hidden');
   sendReviewView?.classList.add('hidden');
   sendPendingView?.classList.add('hidden');
@@ -619,6 +661,9 @@ function ledgerSendCancels() {
  */
 async function handleSendCancel() {
   if (!sendFlight || !sendPendingCancelBtn || sendPendingCancelBtn.disabled) return;
+  // This send's flight: a refusal that comes back once a later send waits
+  // leaves that send's Cancel be.
+  const flight = sendFlight;
   sendPendingCancelBtn.disabled = true;
   sendPendingCancelBtn.textContent = 'Cancelling…';
   let result = null;
@@ -627,7 +672,7 @@ async function handleSendCancel() {
   } catch (err) {
     console.error('[WalletUI] The cancel did not reach main:', err);
   }
-  if (!result?.success && sendFlight && sendPendingCancelBtn) {
+  if (!result?.success && sendFlight === flight && sendPendingCancelBtn) {
     sendPendingCancelBtn.disabled = false;
     sendPendingCancelBtn.textContent = 'Cancel';
   }
@@ -742,7 +787,7 @@ function failureOf(result) {
  */
 async function handleSendRetry() {
   if (sendPaymentClosed) {
-    closeSend();
+    closeSend({ back: true });
     return;
   }
   const intent = sendFailedIntent;
@@ -945,13 +990,26 @@ function renderSendChainList() {
       ` : ''}
     `;
 
-    item.addEventListener('click', () => selectSendChain(chain.chainId));
+    item.addEventListener('click', () => pickSendChain(chain.chainId));
     sendChainList.appendChild(item);
   }
 }
 
+// The user's pick in the chain list. The chain already selected changes
+// nothing: a preparation or MAX on its way for it goes on.
+function pickSendChain(chainId) {
+  if (chainId === sendTxState.chainId) {
+    closeSendChainDropdown();
+    return;
+  }
+  selectSendChain(chainId);
+}
+
 function selectSendChain(chainId) {
   closeSendChainDropdown();
+  // Another chain: a preparation or a MAX for the one before writes nothing.
+  abandonSendPrep();
+  abandonSendMax();
 
   sendTxState.chainId = chainId;
 
@@ -1049,16 +1107,26 @@ function renderSendAssetList() {
       ` : ''}
     `;
 
-    item.addEventListener('click', () => selectSendAsset(token));
+    item.addEventListener('click', () => pickSendAsset(token));
     sendAssetList.appendChild(item);
   }
+}
+
+// The user's pick in the asset list. The asset already selected changes
+// nothing: a preparation or MAX on its way for it goes on.
+function pickSendAsset(token) {
+  if (token.key === sendTxState.selectedToken?.key) {
+    closeSendAssetDropdown();
+    return;
+  }
+  selectSendAsset(token);
 }
 
 function selectSendAsset(token) {
   closeSendAssetDropdown();
   // Another asset: a preparation or a MAX for the one before writes nothing.
   abandonSendPrep();
-  sendMaxRun = null;
+  abandonSendMax();
 
   sendTxState.selectedToken = token;
 
@@ -1105,20 +1173,26 @@ async function handleSendMax() {
   const balance = walletState.currentBalances[tokenKey];
 
   if (balance && balance.formatted) {
-    // This MAX, for this screen and asset: superseded by another MAX, a
-    // typed amount, another asset or another screen, it writes nothing.
-    const run = {};
-    sendMaxRun = run;
-    const epoch = sendEpoch;
-    const token = sendTxState.selectedToken;
-    const current = () => sendMaxRun === run && epoch === sendEpoch && sendTxState.selectedToken === token;
-    // For ERC-20 tokens, use full balance
+    // MAX edits the amount, so it ends a preparation on its way, as typing
+    // does: Review shows only what a Continue took from the form.
+    abandonSendPrep();
+    // For ERC-20 tokens, use full balance: at once, so nothing waits.
     if (sendTxState.selectedToken.address !== null) {
+      abandonSendMax();
       sendAmountInput.value = balance.formatted;
       clearSendError('amount');
       updateSendContinueButton();
       return;
     }
+
+    // This MAX, for this screen and asset: superseded by another MAX, a
+    // typed amount, another asset, a Continue or another screen, it writes
+    // nothing.
+    const run = {};
+    sendMaxRun = run;
+    const epoch = sendEpoch;
+    const token = sendTxState.selectedToken;
+    const current = () => sendMaxRun === run && epoch === sendEpoch && sendTxState.selectedToken === token;
 
     // For native tokens, estimate actual gas cost
     const chainId = sendTxState.selectedToken.chainId;
@@ -1283,6 +1357,10 @@ function clearSendError(field) {
 }
 
 async function handleSendContinue() {
+  // Continue takes the amount on the form as it is: a MAX still being
+  // worked out is dropped, so its figure can't replace the one this
+  // preparation reviews (#1571).
+  abandonSendMax();
   const recipientClass = classifyRecipient();
   if (!recipientClass.ok || !validateAmount()) {
     return;
@@ -1359,13 +1437,14 @@ async function handleSendContinue() {
     ) {
       sendTxState.recipientResolution = reverseResult;
     }
-    populateSendReview();
+    // This review: its own, until Edit, a new Continue or another screen.
+    const review = { unlocking: false };
+    sendReview = review;
+    populateSendReview(review);
     showSendReviewView();
     if (autoUnlock) {
-      const reviewedState = sendTxState;
-      const reviewedEpoch = sendEpoch;
       setTimeout(() => {
-        if (sendTxState === reviewedState && reviewedEpoch === sendEpoch && !sendReviewView?.classList.contains('hidden')) {
+        if (review === sendReview && !sendReviewView?.classList.contains('hidden')) {
           handleSendTouchIdUnlock();
         }
       }, 100);
@@ -1550,8 +1629,9 @@ async function estimateTransactionGas(isStale = () => false) {
   sendTxState.estimatedFee = estimatedFeeWei.toString();
 }
 
-function populateSendReview() {
+function populateSendReview(review) {
   const token = sendTxState.selectedToken;
+  const current = () => review === sendReview;
   const chain = walletState.registeredChains[sendTxState.chainId];
 
   if (sendReviewTo) {
@@ -1580,8 +1660,7 @@ function populateSendReview() {
     sendFeeCheck?.reset();
     renderSendConfirmLabel();
     syncSendConfirm();
-    const reviewEpoch = sendEpoch;
-    renderSafeFeePayer(sendReviewFee, safe.index, () => reviewEpoch === sendEpoch);
+    renderSafeFeePayer(sendReviewFee, safe.index, current);
     if (sendReviewTotal) sendReviewTotal.textContent = `${sendTxState.amount} ${token?.symbol || ''}`;
     return;
   }
@@ -1595,6 +1674,7 @@ function populateSendReview() {
     sendFeeCheck
       ?.load(sendFeeFields(), chain?.nativeSymbol || 'ETH')
       .then(() => {
+        if (!current()) return;
         renderSendConfirmLabel();
         syncSendConfirm();
       })
@@ -1812,12 +1892,18 @@ async function configureSendUnlockUI(isStale = () => false) {
   }
 }
 
+// An unlock belongs to the review it was asked on: Edit, a new Continue or
+// another screen retires that review, and its answer, success or failure,
+// writes nothing on the next one. One attempt per review at a time: Enter
+// and the button pressed together ask once.
 async function handleSendTouchIdUnlock() {
-  const epoch = sendEpoch;
+  const review = sendReview;
+  if (!review || review.unlocking) return;
+  review.unlocking = true;
   try {
     const result = await window.quickUnlock.unlock();
-    // Another screen's now: its lock display is its own.
-    if (epoch !== sendEpoch) return;
+    // Another review's, or another screen's, now: its lock display is its own.
+    if (review !== sendReview) return;
     if (!result.success) {
       throw new Error(result.error || 'Touch ID cancelled');
     }
@@ -1825,25 +1911,29 @@ async function handleSendTouchIdUnlock() {
     sendUnlockSection?.classList.add('hidden');
     setSendLocked(false);
   } catch (err) {
-    if (epoch !== sendEpoch) return;
+    if (review !== sendReview) return;
     console.error('[WalletUI] Send Touch ID unlock failed:', err);
     if (err.message !== 'Touch ID cancelled') {
       showSendError('unlock', err.message || 'Touch ID failed');
     }
+  } finally {
+    review.unlocking = false;
   }
 }
 
 async function handleSendPasswordUnlock() {
+  const review = sendReview;
+  if (!review || review.unlocking) return;
   const password = sendPasswordInput?.value;
   if (!password) {
     showSendError('unlock', 'Please enter your password');
     return;
   }
 
-  const epoch = sendEpoch;
+  review.unlocking = true;
   try {
     const result = await window.identity.unlock(password);
-    if (epoch !== sendEpoch) return;
+    if (review !== sendReview) return;
     if (!result.success) {
       throw new Error(result.error || 'Incorrect password');
     }
@@ -1852,9 +1942,11 @@ async function handleSendPasswordUnlock() {
     setSendLocked(false);
     clearSendError('unlock');
   } catch (err) {
-    if (epoch !== sendEpoch) return;
+    if (review !== sendReview) return;
     console.error('[WalletUI] Send password unlock failed:', err);
     showSendError('unlock', err.message || 'Failed to unlock');
+  } finally {
+    review.unlocking = false;
   }
 }
 

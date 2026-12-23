@@ -19,7 +19,7 @@
  * batch has expired. Main runs the move; this screen shows its progress.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes } from './swap-check.js';
@@ -207,7 +207,7 @@ export function initStampManager() {
 export async function openStampManager() {
   if (refuseSubscreenWhileInFlight('Stamp manager screen')) return;
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   stampManagerScreen?.classList.remove('hidden');
   isOpen = true;
   loadedKey = null;

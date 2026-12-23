@@ -4,7 +4,7 @@
  * QR code display, copy address.
  */
 
-import { walletState, registerScreenHider, endSendSession } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 
 // DOM references
@@ -14,6 +14,13 @@ let receiveQrImage;
 let receiveAddress;
 let receiveCopyBtn;
 
+// Which visit of the screen this is: a QR still being drawn for an earlier
+// one (another account's address, say) is not put on this one.
+let receiveVisit = 0;
+// The address this visit shows: the QR, its description and Copy are all
+// this one, whatever the active account becomes meanwhile.
+let shownAddress = '';
+
 export function initReceive() {
   receiveScreen = document.getElementById('sidebar-receive');
   receiveBackBtn = document.getElementById('receive-back');
@@ -22,7 +29,10 @@ export function initReceive() {
   receiveCopyBtn = document.getElementById('receive-copy-btn');
 
   // Register screen hider
-  registerScreenHider(() => receiveScreen?.classList.add('hidden'));
+  registerScreenHider(() => {
+    receiveVisit += 1;
+    receiveScreen?.classList.add('hidden');
+  });
 
   setupReceiveScreen();
 }
@@ -44,25 +54,34 @@ function setupReceiveScreen() {
 
 export async function openReceive() {
   if (refuseSubscreenWhileInFlight('Receive screen')) return;
-  // Receive takes the sidebar: a Send still opening or preparing ends.
-  endSendSession();
 
-  if (!walletState.fullAddresses.wallet) {
+  const address = walletState.fullAddresses.wallet;
+  if (!address) {
     console.error('[WalletUI] No wallet address available');
     return;
   }
 
-  walletState.identityView?.classList.add('hidden');
+  // Receive takes the sidebar: a Send still opening or preparing ends.
+  takeSidebar();
   receiveScreen?.classList.remove('hidden');
+  const visit = ++receiveVisit;
+  shownAddress = address;
 
   if (receiveAddress) {
-    receiveAddress.textContent = walletState.fullAddresses.wallet;
+    receiveAddress.textContent = address;
+  }
+  // No earlier visit's code stays up while this one's is drawn.
+  if (receiveQrImage) {
+    receiveQrImage.removeAttribute('src');
+    receiveQrImage.alt = '';
   }
 
-  const dataUrl = await generateThemedQr(walletState.fullAddresses.wallet);
+  const dataUrl = await generateThemedQr(address);
+  // Only on this visit, and only while this is still the account's address.
+  if (visit !== receiveVisit || address !== walletState.fullAddresses.wallet) return;
   if (dataUrl && receiveQrImage) {
     receiveQrImage.src = dataUrl;
-    receiveQrImage.alt = `QR Code for ${walletState.fullAddresses.wallet}`;
+    receiveQrImage.alt = `QR Code for ${address}`;
   }
 }
 
@@ -99,6 +118,7 @@ export async function generateThemedQr(text) {
 }
 
 export function closeReceive() {
+  receiveVisit += 1;
   receiveScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
 
@@ -110,10 +130,11 @@ export function closeReceive() {
 }
 
 async function handleReceiveCopyAddress() {
-  if (!walletState.fullAddresses.wallet) return;
+  // The address on screen, as its QR shows it.
+  if (!shownAddress) return;
 
   try {
-    await window.electronAPI.copyText(walletState.fullAddresses.wallet);
+    await window.electronAPI.copyText(shownAddress);
 
     if (receiveCopyBtn) {
       receiveCopyBtn.classList.add('copied');

@@ -16,7 +16,7 @@
  * that tab is active; a challenge from a background tab waits for it.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -284,7 +284,7 @@ async function show(challenge) {
   setControlsEnabled(true);
   updateApprove();
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   screen.classList.remove('hidden');
   openSidebarPanel();
 

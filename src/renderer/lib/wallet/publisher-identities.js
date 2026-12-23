@@ -5,7 +5,7 @@
  * publisher identity.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { escapeHtml } from './wallet-utils.js';
 import { showVaultUnlock } from './vault-unlock.js';
@@ -67,7 +67,7 @@ export async function openPublisherIdentities() {
   if (filterInput) filterInput.value = '';
   showPublisherIdentityList();
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   screen?.classList.remove('hidden');
 }
 
@@ -150,7 +150,7 @@ async function openOriginIdentityDetail(origin, note = '') {
   activeDetailOrigin = origin;
   listView?.classList.add('hidden');
   detailView?.classList.remove('hidden');
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   screen?.classList.remove('hidden');
   if (detailOrigin) detailOrigin.textContent = origin;
 

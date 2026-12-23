@@ -32,7 +32,7 @@
  * (D11).
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import {
   escapeHtml,
   timeAgo,
@@ -161,17 +161,19 @@ let openRequest = 0;
  * Open the list from the identity view. Not while a device prompt owns
  * the sidebar (signature-flight.js), and, since the list is fetched first,
  * only if nothing else took the sidebar meanwhile: the request is still
- * the current one, no signature began, and the identity view is still the
- * screen showing.
+ * the current one, no signature began, no screen took the sidebar since
+ * (even one closed again), and the identity view is still the screen
+ * showing.
  */
 export async function openHeldPayments() {
   if (isSignatureInFlight()) return;
   openRequest += 1;
   const request = openRequest;
+  const turn = currentSidebarTurn();
   await refreshHeldPayments();
-  if (request !== openRequest || isSignatureInFlight()) return;
+  if (request !== openRequest || turn !== currentSidebarTurn() || isSignatureInFlight()) return;
   if (walletState.identityView?.classList.contains('hidden')) return;
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   screen?.classList.remove('hidden');
   render();
 }
@@ -506,7 +508,7 @@ async function speedUpActivation(payment, { unlocked = false } = {}) {
     const before = openRequest;
     const takeBack = () => {
       if (openRequest !== before + 1 || walletState.identityView?.classList.contains('hidden')) return;
-      walletState.identityView?.classList.add('hidden');
+      takeSidebar();
       screen?.classList.remove('hidden');
     };
     try {

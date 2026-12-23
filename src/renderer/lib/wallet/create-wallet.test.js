@@ -85,10 +85,14 @@ const loadScreen = async () => {
   };
   global.document = createDocument({ elementsById: elements });
 
-  jest.doMock('./wallet-state.js', () => ({
-    walletState: { identityView: createElement('div'), derivedWallets: [], fullAddresses: {} },
-    registerScreenHider: jest.fn(),
-  }));
+  jest.doMock('./wallet-state.js', () => {
+    const walletState = { identityView: createElement('div'), derivedWallets: [], fullAddresses: {} };
+    return {
+      walletState,
+      registerScreenHider: jest.fn(),
+      takeSidebar: jest.fn(() => walletState.identityView.classList.add('hidden')),
+    };
+  });
   jest.doMock('./signature-flight.js', () => ({
     refuseSubscreenWhileInFlight: jest.fn(() => false),
   }));

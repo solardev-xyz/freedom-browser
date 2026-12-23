@@ -107,10 +107,14 @@ async function load({ depositAmount = false, credit } = {}) {
       getState: jest.fn(() => credit ?? Promise.resolve({ depositAmount })),
     },
   };
-  jest.doMock('./wallet-state.js', () => ({
-    walletState: { identityView: new FakeElement() },
-    registerScreenHider: jest.fn(),
-  }));
+  jest.doMock('./wallet-state.js', () => {
+    const walletState = { identityView: new FakeElement() };
+    return {
+      walletState,
+      registerScreenHider: jest.fn(),
+      takeSidebar: jest.fn(() => walletState.identityView.classList.add('hidden')),
+    };
+  });
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
   jest.doMock('./publish-setup.js', () => ({ openPublishSetup: jest.fn() }));
   const mod = await import('./chequebook-deposit.js');

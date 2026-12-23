@@ -4,9 +4,9 @@
  * Create wallet subscreen with unlock.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
-import { loadDerivedWallets, updateWalletSelectorDisplay } from './wallet-selector.js';
+import { loadDerivedWallets, setActiveAccount } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
 import { presetWalletPath } from './wallet-path-presets.js';
 
@@ -181,7 +181,7 @@ function resetWalletPathForm() {
 export async function openCreateWallet() {
   if (refuseSubscreenWhileInFlight('Create wallet screen')) return;
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   createWalletScreen?.classList.remove('hidden');
 
   resetCreateWalletState();
@@ -354,9 +354,8 @@ async function handleCreateWalletSubmit() {
       createWalletResultPath.classList.toggle('hidden', !result.wallet.path);
     }
 
-    walletState.activeWalletIndex = result.wallet.index;
-    updateWalletSelectorDisplay(result.wallet);
-    walletState.fullAddresses.wallet = result.wallet.address || '';
+    // The new account becomes the active one here.
+    setActiveAccount(result.wallet.index, result.wallet);
 
     showCreateWalletStep('success');
   } catch (err) {

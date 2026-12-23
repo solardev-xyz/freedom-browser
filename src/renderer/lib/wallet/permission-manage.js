@@ -5,7 +5,7 @@
  * Accessible by clicking the connection banner info area.
  */
 
-import { walletState, hideAllSubscreens, registerScreenHider } from './wallet-state.js';
+import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { isSignatureInFlight } from './signature-flight.js';
 import { open as openSidebarPanel } from '../sidebar.js';
 import { updateConnectionBanner, disconnectDapp } from './dapp-connect.js';
@@ -218,7 +218,7 @@ export async function showDappPermissions(permissionKey) {
 
   renderTxRules(txRulesOf(permission));
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   dappPermsScreen?.classList.remove('hidden');
   openSidebarPanel();
 }
@@ -346,7 +346,7 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
   await renderManifestGrant(permissionKey);
   await refreshSwarmIdentitySection();
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   swarmPermsScreen?.classList.remove('hidden');
   openSidebarPanel();
 
@@ -613,7 +613,7 @@ export async function showX402Permissions(originKey) {
 
   await renderX402Permissions();
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   x402PermsScreen?.classList.remove('hidden');
   openSidebarPanel();
 }

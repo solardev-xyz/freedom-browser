@@ -9,7 +9,7 @@
  * screen only holds main's token for it.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { loadDerivedWallets } from './wallet-selector.js';
 import { truncateAddress } from './wallet-utils.js';
@@ -174,7 +174,7 @@ function accountRow(account, { from, note } = {}) {
 }
 
 function openSubscreen(screen) {
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   show(screen, true);
 }
 

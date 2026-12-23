@@ -56,6 +56,7 @@ const loadBoard = async () => {
     walletState: { identityView },
     registerScreenHider: jest.fn(),
     hideAllSubscreens: jest.fn(),
+    takeSidebar: jest.fn(() => identityView.classList.add('hidden')),
   }));
   jest.doMock('./wallet-utils.js', () => ({
     escapeHtml: (text) => String(text ?? ''),

@@ -12,7 +12,7 @@
  * (safe-signing.js).
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import { escapeHtml, walletRecord, timeAgo } from './wallet-utils.js';
 import { openSafeSigningBoard, summaryLine } from './safe-signing.js';
 
@@ -76,9 +76,16 @@ function showStoreNotice(message) {
   if (storeNoticeText) storeNoticeText.textContent = message || '';
 }
 
+/**
+ * Open the pending list, or the board of the one pending transaction. The
+ * list is read first, so only if no screen took the sidebar meanwhile (even
+ * one closed again) and the wallet home is still the screen showing.
+ */
 export async function openSafePendingList() {
+  const turn = currentSidebarTurn();
   const result = await window.wallet.safePendingList();
   if (!result.success) return;
+  if (turn !== currentSidebarTurn() || walletState.identityView?.classList.contains('hidden')) return;
 
   // A single pending transaction needs no overview — go straight to it.
   if (result.states.length === 1) {
@@ -87,7 +94,7 @@ export async function openSafePendingList() {
   }
 
   renderList(result.states);
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   screen?.classList.remove('hidden');
 }
 

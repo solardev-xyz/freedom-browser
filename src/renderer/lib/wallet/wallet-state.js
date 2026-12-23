@@ -40,7 +40,8 @@ export const walletState = {
   identityView: null,
 };
 
-// Registry of screen-hide functions for hideAllSubscreens
+// Registry of screen-hide functions for hideAllSubscreens. Hiding them is
+// not taking the sidebar: the screen that takes it calls takeSidebar().
 const screenHiders = [];
 
 export function registerScreenHider(fn) {
@@ -48,16 +49,46 @@ export function registerScreenHider(fn) {
 }
 
 // Send's session ender (send.js registers it): a screen that takes the
-// sidebar (Receive, Wallet Settings, a wallet switch) ends the Send session,
-// so nothing an earlier Send still awaits writes or opens (#1571).
+// sidebar (takeSidebar) or a change of account ends the Send session, so
+// nothing an earlier Send still awaits writes or opens (#1571).
 let sendSessionEnder = null;
 
 export function registerSendSessionEnder(fn) {
   sendSessionEnder = fn;
 }
 
-export function endSendSession() {
-  sendSessionEnder?.();
+/**
+ * End the Send session. `account`: the active account changed, so a Send
+ * screen still up for the account before closes too.
+ */
+export function endSendSession({ account = false } = {}) {
+  sendSessionEnder?.({ account });
+}
+
+// One more each time a screen takes the sidebar (takeSidebar): an opener
+// that waits before it shows (a list it reads first) shows nothing once the
+// sidebar was taken since, even by a screen that has closed again.
+let sidebarTurn = 0;
+
+export function currentSidebarTurn() {
+  return sidebarTurn;
+}
+
+/**
+ * The one way a screen takes the sidebar: the Send session ends, so nothing
+ * an earlier Send still awaits (an opening's Safe state, a Continue, MAX, an
+ * unlock) opens over this screen or writes into it, and the wallet home goes
+ * (#1571). Every opener calls this rather than hiding the home itself.
+ */
+export function takeSidebar() {
+  sidebarTurn += 1;
+  endSendSession();
+  walletState.identityView?.classList.add('hidden');
+}
+
+/** The active account, as one value to compare: its index and address. */
+export function activeAccountKey() {
+  return `${walletState.activeWalletIndex}:${String(walletState.fullAddresses.wallet || '').toLowerCase()}`;
 }
 
 /**

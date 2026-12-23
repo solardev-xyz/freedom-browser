@@ -149,10 +149,14 @@ async function load({ state, stamps = [], node = {} }) {
       ...node,
     },
   };
-  jest.doMock('./wallet-state.js', () => ({
-    walletState: { identityView: new FakeElement() },
-    registerScreenHider: jest.fn(),
-  }));
+  jest.doMock('./wallet-state.js', () => {
+    const walletState = { identityView: new FakeElement() };
+    return {
+      walletState,
+      registerScreenHider: jest.fn(),
+      takeSidebar: jest.fn(() => walletState.identityView.classList.add('hidden')),
+    };
+  });
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
   jest.doMock('./publish-setup.js', () => ({ openPublishSetup: jest.fn() }));
   const createTab = jest.fn();

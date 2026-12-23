@@ -75,6 +75,7 @@ async function load({ viewMode = 'identity', activeUrl = ORIGIN, rule = true } =
     walletState: { identityView, viewMode },
     hideAllSubscreens,
     registerScreenHider,
+    takeSidebar: jest.fn(() => identityView.classList.add('hidden')),
   }));
   jest.doMock('./signature-flight.js', () => ({ isSignatureInFlight: () => false }));
   jest.doMock('../sidebar.js', () => ({ open: openSidebarPanel, isVisible: () => true }));

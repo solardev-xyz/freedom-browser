@@ -19,7 +19,7 @@
  * entirely in main — the approval card never fires for that case.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
@@ -394,7 +394,7 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   renderCard();
   await checkUnlockState();
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   screen?.classList.remove('hidden');
   openSidebarPanel();
 }

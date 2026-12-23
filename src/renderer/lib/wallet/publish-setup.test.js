@@ -114,7 +114,8 @@ async function load({ state, openSendResult = { opened: true } }) {
   const identityView = new FakeElement();
   const walletState = { identityView };
   const openSend = jest.fn().mockResolvedValue(openSendResult);
-  jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn() }));
+  const takeSidebar = jest.fn(() => identityView.classList.add('hidden'));
+  jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), takeSidebar }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
   jest.doMock('./send.js', () => ({ openSend }));
   const openChequebookDeposit = jest.fn();
@@ -138,7 +139,7 @@ async function load({ state, openSendResult = { opened: true } }) {
   const emit = (type, detail) => (windowListeners[type] || []).forEach((fn) => fn({ detail }));
   // Main pushes a new state, as its onState subscription delivers it.
   const emitState = (next) => window.publishSetup.onState.mock.calls[0][0](next);
-  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, openOrFocusInternalPage, generateThemedQr, visible, emit, emitState };
+  return { mod, elements, identityView, takeSidebar, openSend, openChequebookDeposit, openStampManager, openOrFocusInternalPage, generateThemedQr, visible, emit, emitState };
 }
 
 afterEach(() => {
@@ -543,12 +544,12 @@ describe('paying from the Freedom wallet', () => {
     return ctx;
   }
 
-  test('comes back after Send closes', async () => {
+  test('comes back at once after Back (or Done) on Send', async () => {
     const { openSend, visible } = await openPay();
     expect(visible('sidebar-publish-setup')).toBe(false);
 
-    openSend.mock.calls[0][0].onClose({ handedOff: false });
-    await jest.advanceTimersByTimeAsync(0);
+    // send.js's Back, Done and Close: the user's own way out.
+    openSend.mock.calls[0][0].onClose({ handedOff: false, back: true });
     expect(visible('sidebar-publish-setup')).toBe(true);
   });
 
@@ -556,34 +557,50 @@ describe('paying from the Freedom wallet', () => {
     const { openSend, visible } = await openPay();
 
     // send.js closes with handedOff, then the board takes the sidebar.
-    // The close alone settles it: no timer is left to race the board.
-    openSend.mock.calls[0][0].onClose({ handedOff: true });
+    openSend.mock.calls[0][0].onClose({ handedOff: true, back: false });
     await jest.advanceTimersByTimeAsync(0);
     expect(visible('sidebar-publish-setup')).toBe(false);
   });
 
-  test('stays away when another screen took the sidebar before the timer', async () => {
+  // Codex round 18 on #1571: switching tabs after Send opened closed it
+  // with no word of how, and Setup came back over the tab the user picked.
+  test('stays away when a tab the user picked (or a closed sidebar) closed Send', async () => {
     const { openSend, visible, identityView } = await openPay();
 
-    openSend.mock.calls[0][0].onClose({ handedOff: false });
-    identityView.classList.add('hidden');
+    // closeAllSubscreens' close: no Back, no handoff, and the home shows.
+    openSend.mock.calls[0][0].onClose({ handedOff: false, back: false });
     await jest.advanceTimersByTimeAsync(0);
+    expect(identityView.classList.contains('hidden')).toBe(false);
     expect(visible('sidebar-publish-setup')).toBe(false);
   });
 
-  test('does not paint over a Safe board that openSend opened instead', async () => {
+  test('stays away after Back when another screen has the sidebar', async () => {
+    const { openSend, visible, identityView } = await openPay();
+
+    identityView.classList.add('hidden');
+    openSend.mock.calls[0][0].onClose({ handedOff: false, back: true });
+    expect(visible('sidebar-publish-setup')).toBe(false);
+  });
+
+  // Codex round 18 on #1571: a Safe's waiting transaction opens its board in
+  // the approvals panel, leaving the home showing; Setup came back behind it.
+  test("doesn't reopen behind a Safe board openSend opened instead, though the home still shows", async () => {
     const ctx = await load({
       state: payState(),
-      openSendResult: { opened: false, reason: 'This Safe already has a transaction waiting.' },
+      openSendResult: { opened: false, board: true, reason: 'This Safe already has a transaction waiting.' },
     });
     await ctx.mod.openPublishSetup();
-    ctx.openSend.mockImplementation(async () => {
-      ctx.identityView.classList.add('hidden'); // the board's open
-      return { opened: false, reason: 'This Safe already has a transaction waiting.' };
-    });
     ctx.elements['publish-pay-wallet'].dispatch('click');
     await flush();
+    expect(ctx.identityView.classList.contains('hidden')).toBe(false);
     expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+    expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
+  });
+
+  test('Setup takes the sidebar through the one handoff, which ends a Send still opening', async () => {
+    const ctx = await load({ state: payState() });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.takeSidebar).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -35,7 +35,15 @@ async function loadList(states) {
     wallet: { safePendingList: jest.fn(async () => ({ success: true, states })) },
     addEventListener: jest.fn(),
   };
-  jest.doMock('./wallet-state.js', () => ({ walletState: { identityView: createElement('div') }, registerScreenHider: jest.fn() }));
+  jest.doMock('./wallet-state.js', () => {
+    const walletState = { identityView: createElement('div') };
+    return {
+      walletState,
+      registerScreenHider: jest.fn(),
+      takeSidebar: jest.fn(() => walletState.identityView.classList.add('hidden')),
+      currentSidebarTurn: jest.fn(() => 0),
+    };
+  });
   jest.doMock('./wallet-utils.js', () => ({
     escapeHtml: (text) => String(text ?? ''),
     walletRecord: (index) => ({ name: `Account ${index}` }),
@@ -77,4 +85,32 @@ test('the note alone', async () => {
   expect(mod.standingNote(state(5, { setupChanged: [] }))).toBe(' · account changed outside Freedom');
   expect(mod.standingNote(state(5))).toBe('');
   expect(mod.standingNote(state(5, { older: false }))).toBe('');
+});
+
+// Codex round 18 on #1571: the list is read before it shows, and took the
+// home whatever happened meanwhile.
+test.each([
+  ['a screen took the sidebar meanwhile, even one closed again', (ws) => ws.currentSidebarTurn.mockReturnValue(1)],
+  ['the wallet home is no longer the screen showing', (ws) => ws.walletState.identityView.classList.add('hidden')],
+])('a read that answers once %s opens nothing: no list, no board', async (_label, meanwhile) => {
+  for (const states of [[state(5), state(6)], [state(5)]]) {
+    const { mod, openSafeSigningBoard } = await loadList(states);
+    const ws = await import('./wallet-state.js');
+    let answer;
+    window.wallet.safePendingList = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    const opening = mod.openSafePendingList();
+    meanwhile(ws);
+    answer({ success: true, states });
+    await opening;
+    expect(ws.takeSidebar).not.toHaveBeenCalled();
+    expect(openSafeSigningBoard).not.toHaveBeenCalled();
+  }
+});
+
+test('an ordinary open takes the sidebar through the one handoff', async () => {
+  const { mod } = await loadList([state(5), state(6)]);
+  const ws = await import('./wallet-state.js');
+  await mod.openSafePendingList();
+  expect(ws.takeSidebar).toHaveBeenCalledTimes(1);
+  expect(ws.walletState.identityView.classList.contains('hidden')).toBe(true);
 });

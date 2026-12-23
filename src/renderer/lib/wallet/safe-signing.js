@@ -11,7 +11,7 @@
  * `wallet:safe-discarded` and `wallet:safe-signing-closed`.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar } from './wallet-state.js';
 import { escapeHtml, truncateAddress, formatRawTokenBalance } from './wallet-utils.js';
 import { refreshBalances } from './balance-display.js';
 import { bindExplorerLink } from './explorer-link.js';
@@ -61,7 +61,7 @@ async function openPanelBoard(safeIndex) {
       explorerUrl: outcome.executed.explorerUrl || null,
     };
     hideAllSubscreens();
-    walletState.identityView?.classList.add('hidden');
+    takeSidebar();
     screen?.classList.remove('hidden');
     renderSuccess();
     window.dispatchEvent(

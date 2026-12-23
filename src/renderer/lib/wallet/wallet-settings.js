@@ -5,7 +5,7 @@
  * for a phone account its phone hasn't shown it holds (#1078).
  */
 
-import { walletState, registerScreenHider, endSendSession } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { selectWallet, loadDerivedWallets } from './wallet-selector.js';
 
@@ -113,8 +113,6 @@ function setupWalletSettingsScreen() {
 
 function openWalletSettings() {
   if (refuseSubscreenWhileInFlight('Wallet settings screen')) return;
-  // Wallet Settings takes the sidebar: a Send still opening or preparing ends.
-  endSendSession();
 
   const activeWallet = walletState.derivedWallets.find(w => w.index === walletState.activeWalletIndex);
   if (!activeWallet) {
@@ -122,7 +120,8 @@ function openWalletSettings() {
     return;
   }
 
-  walletState.identityView?.classList.add('hidden');
+  // Wallet Settings takes the sidebar: a Send still opening or preparing ends.
+  takeSidebar();
   walletSettingsScreen?.classList.remove('hidden');
 
   if (walletSettingsName) {

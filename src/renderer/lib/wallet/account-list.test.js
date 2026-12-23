@@ -1,7 +1,14 @@
 // What the account list screens say (#1037). The screens themselves are
 // covered end to end in test-e2e/wallet-account-list.spec.js.
 
-jest.mock('./wallet-state.js', () => ({ walletState: {}, registerScreenHider: jest.fn() }));
+jest.mock('./wallet-state.js', () => {
+  const walletState = {};
+  return {
+    walletState,
+    registerScreenHider: jest.fn(),
+    takeSidebar: jest.fn(() => walletState.identityView?.classList.add('hidden')),
+  };
+});
 jest.mock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: jest.fn(() => false) }));
 jest.mock('./wallet-selector.js', () => ({ loadDerivedWallets: jest.fn() }));
 

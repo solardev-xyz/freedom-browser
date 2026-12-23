@@ -578,6 +578,25 @@ describe('payments waiting: opening the list', () => {
     expect(shown(elements)).toBe(false);
   });
 
+  // Codex round 18 on #1571: the home showing again at the answer doesn't
+  // mean nothing happened meanwhile; Receive took the sidebar (through the
+  // one handoff) and the user came back.
+  test('a late list after another screen took the sidebar and closed again opens nothing', async () => {
+    const { elements, opening, release } = await delayedOpening([held()]);
+    document.documentElement = { getAttribute: () => 'dark' };
+    global.getComputedStyle = () => ({ getPropertyValue: () => '' });
+    window.wallet.generateQR = jest.fn().mockResolvedValue({ success: true, dataUrl: 'data:qr' });
+    const receive = await import('./receive.js');
+    await receive.openReceive();
+    receive.closeReceive();
+    const state = await import('./wallet-state.js');
+    expect(state.walletState.identityView.classList.contains('hidden')).toBe(false);
+    release();
+    await opening;
+    expect(shown(elements)).toBe(false);
+    delete global.getComputedStyle;
+  });
+
   test('a late list for an opening called off (Back, or a screen hider) opens nothing', async () => {
     const first = await delayedOpening([held()]);
     first.mod.closeHeldPayments();

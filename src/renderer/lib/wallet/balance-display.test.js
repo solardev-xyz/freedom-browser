@@ -1,4 +1,4 @@
-import { startBalanceRefresh, loadCachedBalances } from './balance-display.js';
+import { startBalanceRefresh, loadCachedBalances, refreshBalances } from './balance-display.js';
 import { walletState } from './wallet-state.js';
 
 beforeEach(() => jest.useFakeTimers());
@@ -37,4 +37,60 @@ test.each([
   walletState.fullAddresses = { wallet: '0xabc', swarm: null };
   await loadCachedBalances();
   expect(window.wallet.getBalances).toHaveBeenCalledTimes(calls);
+});
+
+// Codex round 18 on #1571: a balance reply for account A, or an older one
+// for the same account, replaced the newer balances shown, and with them
+// Send's MAX and its balance check.
+describe('balance replies, per account and in order', () => {
+  const A = '0x' + 'a'.repeat(40);
+  const B = '0x' + 'b'.repeat(40);
+  const ONE = { native: { formatted: '1' } };
+  const NINETY_NINE = { native: { formatted: '99' } };
+  let replies;
+  beforeEach(() => {
+    replies = [];
+    global.document = { hidden: false, getElementById: () => null };
+    global.window = {
+      wallet: {
+        getBalances: jest.fn((address) => new Promise((resolve) => replies.push({ address, resolve }))),
+      },
+    };
+    walletState.fullAddresses = { wallet: A, swarm: null };
+    walletState.currentBalances = {};
+  });
+  const answer = (i, balances) => replies[i].resolve({ success: true, balances });
+
+  test("a reply for A that comes once B is the account shows nothing, before B's own or after it", async () => {
+    const forA = refreshBalances();
+    walletState.fullAddresses.wallet = B;
+    answer(0, NINETY_NINE);
+    await forA;
+    expect(walletState.currentBalances).toEqual({});
+    const forB = refreshBalances();
+    answer(1, ONE);
+    await forB;
+    expect(walletState.currentBalances).toEqual(ONE);
+  });
+
+  test("a late reply for A doesn't replace B's balances shown", async () => {
+    const forA = refreshBalances();
+    walletState.fullAddresses.wallet = B;
+    const forB = refreshBalances();
+    answer(1, ONE);
+    await forB;
+    answer(0, NINETY_NINE);
+    await forA;
+    expect(walletState.currentBalances).toEqual(ONE);
+  });
+
+  test('two reads for one account: the older reply, arriving last, replaces nothing', async () => {
+    const older = refreshBalances();
+    const newer = refreshBalances();
+    answer(1, ONE);
+    await newer;
+    answer(0, NINETY_NINE);
+    await older;
+    expect(walletState.currentBalances).toEqual(ONE);
+  });
 });

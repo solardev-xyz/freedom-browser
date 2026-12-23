@@ -13,7 +13,7 @@
  * shows and main unlocks from; this screen serves the chrome's own steps.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar } from './wallet-state.js';
 import { isSignatureInFlight, signatureInFlightError } from './signature-flight.js';
 import { open as openSidebarPanel } from '../sidebar.js';
 
@@ -99,7 +99,7 @@ export function showVaultUnlock(permissionKey) {
     if (passwordInput) passwordInput.value = '';
 
     hideAllSubscreens();
-    walletState.identityView?.classList.add('hidden');
+    takeSidebar();
     screen?.classList.remove('hidden');
 
     openSidebarPanel();

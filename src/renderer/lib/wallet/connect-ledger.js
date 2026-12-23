@@ -14,7 +14,7 @@
  * detect step shows as a wait, not a failure, polling on.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { loadDerivedWallets, activateAddedWallet } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
@@ -94,7 +94,7 @@ export function initConnectLedger() {
 export async function openConnectLedger() {
   if (refuseSubscreenWhileInFlight('Connect Ledger screen')) return;
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   screen?.classList.remove('hidden');
 
   resetFlowState();

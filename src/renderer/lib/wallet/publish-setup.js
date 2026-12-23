@@ -13,7 +13,7 @@
  * purchase goes through as soon as the payment arrives.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openSend } from './send.js';
 import { generateThemedQr } from './receive.js';
@@ -311,7 +311,7 @@ export async function openPublishSetup({
 } = {}) {
   if (refuseSubscreenWhileInFlight('Publish setup screen')) return;
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   screen?.classList.remove('hidden');
   isOpen = true;
   requestOrigin = typeof origin === 'string' && origin ? origin : null;
@@ -1040,9 +1040,10 @@ async function payFromWallet() {
     // Another screen opened while Send was opening: that screen has the
     // sidebar, and Setup stays closed.
     if (result?.superseded) return;
-    // A Safe with a transaction already waiting opens its signing board
-    // instead; that board explains itself and keeps the sidebar.
-    if (!isWalletHomeShown()) return;
+    // A Safe with a transaction already waiting opens its signing board in
+    // the approvals panel instead, which explains itself: Setup stays
+    // closed rather than reopening behind it, as for a Safe send's board.
+    if (result?.board || !isWalletHomeShown()) return;
     await openPublishSetup();
     if (payWalletError) {
       payWalletError.textContent = result?.reason || 'The Send screen could not open.';
@@ -1051,16 +1052,15 @@ async function payFromWallet() {
   }
 }
 
-function returnFromSend({ handedOff = false } = {}) {
-  // A Safe send hands the sidebar to its signing board: stay away.
-  if (handedOff) return;
-  // A sidebar close also closes Send; only come back while the user is here
-  // and no other screen has taken the sidebar meanwhile.
-  setTimeout(() => {
-    if (isSidebarVisible() && isWalletHomeShown() && visibleOperation(setupState)) {
-      void openPublishSetup();
-    }
-  }, 0);
+function returnFromSend({ back = false } = {}) {
+  // Only the user's own way out of Send (Back, Done, Close) comes back
+  // here, and at once, while nothing else can come between. A tab the user
+  // picked or a closed sidebar (closeAllSubscreens), another screen, a Safe
+  // send's board or another account closed it otherwise: stay away.
+  if (!back) return;
+  if (isSidebarVisible() && isWalletHomeShown() && visibleOperation(setupState)) {
+    void openPublishSetup();
+  }
 }
 
 // The wallet home is what a closed sub-screen leaves behind; any other

@@ -20,7 +20,7 @@
  * where the identity view's banners would be out of sight).
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar } from './wallet-state.js';
 import { isSignatureInFlight } from './signature-flight.js';
 import { open as openSidebarPanel, isVisible as isSidebarVisible } from '../sidebar.js';
 import { getPermissionKey } from '../origin-utils.js';
@@ -161,7 +161,7 @@ export async function showRadiclePermissions(permissionKey) {
   if (permsSite) permsSite.textContent = permissionKey;
   renderWritesRule(permission.autoApprove?.signing === true);
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   document.getElementById('sidebar-setup-cta')?.classList.add('hidden');
   permsScreen?.classList.remove('hidden');
   openSidebarPanel();

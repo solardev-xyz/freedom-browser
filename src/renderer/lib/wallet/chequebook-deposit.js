@@ -15,7 +15,7 @@
  * same xDAI pay step and its guards run either way.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes } from './swap-check.js';
@@ -127,7 +127,7 @@ export function initChequebookDeposit() {
 export async function openChequebookDeposit() {
   if (refuseSubscreenWhileInFlight('Chequebook deposit screen')) return;
 
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   depositScreen?.classList.remove('hidden');
   isOpen = true;
 

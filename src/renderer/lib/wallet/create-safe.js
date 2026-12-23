@@ -15,7 +15,7 @@
  * and the name, so the user creates the account again once it matches.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { loadDerivedWallets, activateAddedWallet } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
 import { truncateAddress, isSafeAccount, showInlineError, hideInlineError } from './wallet-utils.js';
@@ -80,7 +80,7 @@ export function initCreateSafe() {
 }
 
 export function openCreateSafe() {
-  walletState.identityView?.classList.add('hidden');
+  takeSidebar();
   screen?.classList.remove('hidden');
 
   resetFlowState();

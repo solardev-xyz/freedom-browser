@@ -4,9 +4,9 @@
  * Multi-wallet dropdown, switching, loadDerivedWallets.
  */
 
-import { walletState, endSendSession } from './wallet-state.js';
+import { walletState, endSendSession, activeAccountKey } from './wallet-state.js';
 import { escapeHtml } from './wallet-utils.js';
-import { refreshBalances } from './balance-display.js';
+import { refreshBalances, forgetBalances } from './balance-display.js';
 import { refreshSafeStatusCard } from './safe-status.js';
 
 // DOM references
@@ -230,12 +230,12 @@ async function handleCopyWalletAddress(address, buttonEl) {
 }
 
 /**
- * Select a wallet
+ * Select a wallet. A Send opening or preparing meanwhile ends only once the
+ * switch to another account has happened (setActiveAccount): picking the
+ * account already active, or a switch main refuses, leaves it be.
  */
 export async function selectWallet(index) {
   closeWalletDropdown();
-  // Another account: a Send still opening for the one before ends.
-  endSendSession();
 
   try {
     const result = await window.wallet.setActiveWallet(index);
@@ -243,18 +243,41 @@ export async function selectWallet(index) {
       throw new Error(result.error);
     }
 
-    walletState.activeWalletIndex = index;
     const selectedWallet = walletState.derivedWallets.find(w => w.index === index);
+    setActiveAccount(index, selectedWallet);
 
     if (selectedWallet) {
-      updateWalletSelectorDisplay(selectedWallet);
-      walletState.fullAddresses.wallet = selectedWallet.address || '';
-
       refreshBalances();
     }
   } catch (err) {
     console.error('[WalletUI] Failed to select wallet:', err);
   }
+}
+
+/**
+ * Make account `index` the active one here: its index, the selector's
+ * display (when its record `wallet` is known) and its address move
+ * together, in this one place. Another account than the one before (index
+ * or address) ends the Send session, so an opening or preparation for the
+ * account before writes nothing and a form still up for it closes, and
+ * drops the balances read for it, so nothing of the new account's is
+ * checked against them (#1571). The same account again changes neither: a
+ * reload or a reselection doesn't cut a lookup short. Returns whether the
+ * account changed from another one already shown.
+ */
+export function setActiveAccount(index, wallet = null) {
+  const before = activeAccountKey();
+  const shown = Boolean(walletState.fullAddresses.wallet);
+  walletState.activeWalletIndex = index;
+  if (wallet) {
+    updateWalletSelectorDisplay(wallet);
+    walletState.fullAddresses.wallet = wallet.address || '';
+  }
+  if (activeAccountKey() === before) return false;
+  endSendSession({ account: true });
+  if (!shown) return false;
+  forgetBalances();
+  return true;
 }
 
 /**
@@ -286,9 +309,7 @@ export async function activateAddedWallet(wallet) {
 
   const activated = await window.wallet.setActiveWallet(wallet.index);
   if (activated.success) {
-    walletState.activeWalletIndex = wallet.index;
-    updateWalletSelectorDisplay(wallet);
-    walletState.fullAddresses.wallet = wallet.address || '';
+    setActiveAccount(wallet.index, wallet);
   }
 }
 
@@ -306,15 +327,11 @@ export async function loadDerivedWallets() {
       walletState.derivedWallets = walletsResult.wallets;
     }
 
-    if (activeResult.success) {
-      walletState.activeWalletIndex = activeResult.index;
-    }
-
-    const activeWallet = walletState.derivedWallets.find(w => w.index === walletState.activeWalletIndex);
-    if (activeWallet) {
-      updateWalletSelectorDisplay(activeWallet);
-      walletState.fullAddresses.wallet = activeWallet.address || '';
-    }
+    const index = activeResult.success ? activeResult.index : walletState.activeWalletIndex;
+    const activeWallet = walletState.derivedWallets.find(w => w.index === index);
+    // Main's active account, which another window may have switched: the
+    // balances shown are read again for it.
+    if (setActiveAccount(index, activeWallet)) refreshBalances();
 
     return activeWallet;
   } catch (err) {

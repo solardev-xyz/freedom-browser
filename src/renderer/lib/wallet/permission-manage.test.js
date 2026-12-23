@@ -236,6 +236,7 @@ async function loadPermissionManage(options = {}) {
     walletState: { identityView },
     hideAllSubscreens,
     registerScreenHider,
+    takeSidebar: jest.fn(() => identityView.classList.add('hidden')),
   }));
   jest.doMock('../sidebar.js', () => ({ open: openSidebarPanel }));
   jest.doMock('./dapp-connect.js', () => ({

@@ -16,6 +16,25 @@ export function initBalanceDisplay() {
   balanceErrorEl = document.getElementById('balance-error');
 }
 
+// Each balance read, numbered as it starts (cached or fresh): its answer is
+// shown only while its address is still the active account's, and only if
+// no later read's answer was shown first. A late answer for account A can't
+// replace B's balances, nor an older answer a newer one (#1571).
+let balanceReads = 0;
+let balancesShown = 0;
+
+/**
+ * Forget the balances shown: the active account changed. Until the new
+ * account's own are read, nothing (an asset list, Send's MAX or its balance
+ * check) goes by the account before's, and no read still out for it shows.
+ */
+export function forgetBalances() {
+  balanceReads += 1;
+  balancesShown = balanceReads;
+  walletState.currentBalances = {};
+  renderAssetList();
+}
+
 /**
  * Refresh the user wallet's balances. The Swarm node wallet's balances come
  * from the publish setup state (node-status.js), so the node card has one
@@ -27,6 +46,7 @@ export async function refreshBalances(forceRefresh = false) {
 
   if (!userAddress) return;
 
+  const read = ++balanceReads;
   hideBalanceError();
 
   try {
@@ -36,7 +56,7 @@ export async function refreshBalances(forceRefresh = false) {
     const userResult = await window.wallet.getBalances(userAddress);
 
     if (userResult?.success) {
-      displayUserBalances(userResult.balances);
+      displayUserBalances(read, userAddress, userResult.balances);
     } else if (userResult) {
       console.error('[WalletUI] Failed to fetch user balances:', userResult.error);
     }
@@ -194,10 +214,13 @@ export function renderAssetList() {
 }
 
 /**
- * Display user wallet balances in the Wallet tab
+ * Display user wallet balances in the Wallet tab: read `read`'s answer for
+ * `address`, unless the account has changed or a later read shows already.
  */
-function displayUserBalances(balances) {
+function displayUserBalances(read, address, balances) {
   if (!balances) return;
+  if (address !== walletState.fullAddresses.wallet || read < balancesShown) return;
+  balancesShown = read;
 
   // Store balances and re-render to show only non-zero assets
   walletState.currentBalances = balances;
@@ -212,11 +235,12 @@ export async function loadCachedBalances() {
 
   if (!userAddress) return;
 
+  const read = ++balanceReads;
   try {
     const userResult = await window.wallet.getBalancesCached(userAddress);
 
     if (userResult?.success && userResult.balances) {
-      displayUserBalances(userResult.balances);
+      displayUserBalances(read, userAddress, userResult.balances);
     }
     const cacheMiss = !(userResult?.success && userResult.balances);
     if (cacheMiss && walletIsVisible()) await refreshBalances();

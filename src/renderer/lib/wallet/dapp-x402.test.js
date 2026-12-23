@@ -337,6 +337,7 @@ async function loadDappX402(options = {}) {
     },
     registerScreenHider: jest.fn((fn) => screenHiders.push(fn)),
     hideAllSubscreens,
+    takeSidebar: jest.fn(() => identityView.classList.add('hidden')),
   }));
   jest.doMock('../sidebar.js', () => ({
     open: openSidebarPanel,

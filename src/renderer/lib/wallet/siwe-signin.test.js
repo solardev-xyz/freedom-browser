@@ -151,6 +151,7 @@ async function loadCard({ activeGuestId = 7, unlocked = true, wallets } = {}) {
     walletState,
     registerScreenHider: (fn) => hiders.push(fn),
     hideAllSubscreens: jest.fn(() => hiders.forEach((fn) => fn())),
+    takeSidebar: jest.fn(() => walletState.identityView?.classList.add('hidden')),
   }));
   jest.doMock('../sidebar.js', () => ({ open: jest.fn() }));
   const recordFor = (index) => (wallets || defaultWallets).find((w) => w.index === index);
