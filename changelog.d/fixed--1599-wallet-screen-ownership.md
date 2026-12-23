@@ -1,0 +1,6 @@
+- The wallet's Send and Receive screens no longer show slow work left over from an earlier screen or wallet ([#1599](https://github.com/solardev-xyz/freedom-browser/pull/1599))
+  - Changing the amount or pressing MAX while Continue prepares means pressing Continue again
+  - MAX is ready again as soon as you type an amount or pick another asset
+  - Opening another screen, or switching wallets, while Send opens no longer brings Send up afterwards
+  - Balances, MAX and the Receive QR code always belong to the wallet now selected
+  - Switching tabs after Pay from Your Freedom Wallet no longer brings Setup back over your tab
