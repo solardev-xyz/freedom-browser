@@ -1372,7 +1372,8 @@ jobs:
       # rest of the transfer (`downloads`, #309), the application menu's
       # History menu, which reads private-window state (`history-menu`, #584),
       # and the Swarm ACT prompt a page's `window.swarm.openAct` raises
-      # (`swarm-open-act`, #648). `screen-share.spec.js` (#951) drives the
+      # (`swarm-open-act`, #648), and the Confirm Publish prompt's owner row
+      # (`swarm-publish-owner-row`, #1585). `screen-share.spec.js` (#951) drives the
       # screen-share picker from a real click on a guest, shares a real tab and
       # checks a page that skips the picker is stopped: the gesture gate, the
       # display-media handover and tab capture only exist in a running app.
@@ -1391,6 +1392,7 @@ jobs:
             test-e2e/onion-start-tor.spec.js \
             test-e2e/page-providers-early.spec.js \
             test-e2e/swarm-open-act.spec.js \
+            test-e2e/swarm-publish-owner-row.spec.js \
             test-e2e/private-tab-color.spec.js \
             test-e2e/chrome-input-focus.spec.js \
             test-e2e/sidebar-subscreen-headers.spec.js \

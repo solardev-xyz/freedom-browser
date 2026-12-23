@@ -3440,7 +3440,10 @@ html:not([data-platform='darwin']) #sidebar-touchid-status {
 .swarm-publish-row {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  /* A long value (an owner address) wraps: the label keeps its width and a
+     gap from it, and sits on the value's first line (#1585). */
+  align-items: baseline;
+  gap: 12px;
   padding: 6px 0;
 }
 
@@ -3449,6 +3452,7 @@ html:not([data-platform='darwin']) #sidebar-touchid-status {
 }
 
 .swarm-publish-label {
+  flex-shrink: 0;
   font-size: 13px;
   color: var(--muted);
 }
