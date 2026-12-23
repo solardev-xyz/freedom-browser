@@ -1480,6 +1480,10 @@ function createPublishSetupService({
     } else if (event.type === 'sent' || event.type === 'uncertain') {
       book.markSent(event.opId, event.admission ?? null, event.hash, { uncertain: event.type === 'uncertain' });
     } else if (event.type === 'released') {
+      // Handed back after its budget retired: the bridge can't return that
+      // budget's room, so the definite release is kept on the operation's
+      // counters (spentOf) instead, by its own amount.
+      keepReleaseAfterRetirement(book, event, transfer);
       if (book.giveBack(event.opId, event.admission ?? null, event.hash) && transfer) {
         dropTransfer(event.opId, event.admission ?? event.hash);
         // The last of its transfers may decide its result now.
@@ -1490,6 +1494,24 @@ function createPublishSetupService({
     }
     emit();
     return true;
+  }
+
+  // A give-back of operation `event.opId`'s payment once its budget retired
+  // (a node stop during the write): what its counters kept goes down by
+  // that payment's own amount, as a live budget's would. An amount it can't
+  // tell leaves them as they are (still may have paid).
+  function keepReleaseAfterRetirement(book, event, transfer) {
+    const op = operation && operation.id === event.opId ? operation : null;
+    if (!op?.spentSnapshot || spendPolicy.spent?.(op.id)) return;
+    const hash = typeof event.hash === 'string' ? event.hash.toLowerCase() : null;
+    const record = book
+      .ofOperation(event.opId)
+      .find((entry) => book.isOpen(entry) && (event.admission != null ? entry.admission === event.admission : hash !== null && entry.hash === hash));
+    const amount = toBigInt(transfer ? record?.amountPlur : record?.amountWei);
+    if (amount === null) return;
+    const field = transfer ? 'depositPlur' : 'swapXdaiWei';
+    const left = (op.spentSnapshot[field] ?? 0n) - amount;
+    op.spentSnapshot = { ...op.spentSnapshot, [field]: left > 0n ? left : 0n };
   }
 
   // A bigint or decimal string as a decimal string, or null.

@@ -3372,8 +3372,10 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       forget(id) {
         spent.delete(id);
       },
-      releaseTransfer(id, hash, number) {
-        spent.set(id, { swapXdaiWei: 0n, gasWei: 0n, storagePlur: 0n, depositPlur: 0n });
+      // `retired`: its budget is gone, so only the release is told (the
+      // real policy can't return a retired budget's room).
+      releaseTransfer(id, hash, number, { retired = false } = {}) {
+        if (!retired) spent.set(id, { swapXdaiWei: 0n, gasWei: 0n, storagePlur: 0n, depositPlur: 0n });
         tell({ type: 'released', kind: 'transfer', opId: id, wallet: WALLET, hash, admission: admission(id, hash, number) });
       },
     };
@@ -3592,6 +3594,41 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.service.arm({ kind: 'deposit', amountPlur: TENTH, retryOf: second.id }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/verified on Gnosis Chain, so Freedom stopped this retry/) });
     await settle();
     expect(ctx.api.topUpSettlementDeposit.mock.calls.length).toBe(writes);
+  });
+
+  test("round 22: a top-up's transfer handed back after a node stop retired its budget, before the write's lost answer, ends as one handed back with a live budget does: never 'may have reached your chequebook'", async () => {
+    const hash = `0x${'5'.repeat(64)}`;
+    const run = async (retireFirst) => {
+      const policy = eventPolicy();
+      const ctx = setup({ spendPolicy: policy });
+      ctx.api.getSettlementDeposit.mockResolvedValue(FUNDED_WALLET_BOOK());
+      ctx.api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+        const id = ctx.service.getState().operation.id;
+        policy.admitTransfer(id, hash, '1000000000000000', { sent: false });
+        if (retireFirst) {
+          // The node process goes: its budget retires, then the bridge hands
+          // the transfer back (which a retired budget can't count).
+          policy.close.mockImplementation((closing) => policy.forget(closing));
+          ctx.node.startedAt = 'another';
+          ctx.service.handleNodeStatus();
+          expect(policy.spent(id)).toBeNull();
+          policy.releaseTransfer(id, hash, undefined, { retired: true });
+        } else {
+          policy.releaseTransfer(id, hash);
+        }
+        return LOST;
+      });
+      ctx.node.startedAt = 'first';
+      ctx.service.handleNodeStatus();
+      ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
+      await settle();
+      const op = ctx.service.getState().operation;
+      return { phase: op.phase, uncertain: op.uncertain, error: op.error };
+    };
+    const live = await run(false);
+    const retired = await run(true);
+    expect(retired).toEqual(live);
+    expect(retired.error).not.toMatch(/may have reached your chequebook/);
   });
 
   test.each(['before the next click', 'while its approval is open'])("round 22: a first top-up verified after sixteen refused retries (out of the recent results) still stops the next Try Again, %s", async (when) => {
