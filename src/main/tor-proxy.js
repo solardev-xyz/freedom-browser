@@ -8,13 +8,16 @@
  * needs proxying, and SOCKS5 does remote DNS so the name resolves at Tor.
  *
  * Why not a PAC script (#1580): Chromium evaluates a PAC in a separate proxy
- * resolver process and hands it the request's network partition key, whose
- * top-frame site is the page's origin. On Linux that process is forked from
- * the zygote, which never learns Electron's privileged schemes, so it cannot
- * decode a `bzz://`/`ipfs://`/`ipns://` origin, rejects the request, and the
- * mandatory PAC fails every request such a page makes with
- * ERR_MANDATORY_PROXY_CONFIGURATION_FAILED. A fixed proxy with a bypass list
- * is decided in the network service itself, with no resolver process.
+ * resolver process. Observed on Electron 45.8.1 on Linux (2026-12-23): every
+ * request in a tab whose top frame is `bzz://`/`ipfs://`/`ipns://` (an http
+ * iframe in such a tab included, a bzz iframe under an http tab not) is
+ * rejected there (`Message ... rejected by interface
+ * proxy_resolver.mojom.ProxyResolver`), and the mandatory PAC fails it with
+ * ERR_MANDATORY_PROXY_CONFIGURATION_FAILED. With `--no-zygote` the same
+ * request works, and the zygote is started without Electron's
+ * `--standard-schemes`; so, it seems, the resolver forked from it cannot
+ * decode the dweb top-frame site it is handed with each request. A fixed
+ * proxy with a bypass list needs no resolver process.
  */
 
 const log = require('./logger');

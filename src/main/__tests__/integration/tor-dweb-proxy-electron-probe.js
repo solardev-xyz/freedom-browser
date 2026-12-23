@@ -5,8 +5,8 @@
  * Chromium's proxy resolution for requests *made by pages*: with Tor on, a
  * `bzz://`/`ipfs://` page's request to an ordinary web server failed with
  * ERR_MANDATORY_PROXY_CONFIGURATION_FAILED on Linux while the same request from
- * an `http(s)://` page worked. The `.onion` PAC was evaluated in a resolver
- * process forked from the zygote, which cannot decode a dweb top-frame origin.
+ * an `http(s)://` page worked: the `.onion` PAC's resolver process rejected
+ * every request from a tab with a dweb top frame (see `src/main/tor-proxy.js`).
  *
  * It registers the dweb schemes with the app's own privileges, serves a page
  * on each, and from each page fetches:
@@ -169,34 +169,47 @@ async function pagesOn(targetSession, originPort) {
   return out;
 }
 
-async function main() {
-  const results = {};
-  const originPort = await startOrigin();
-  const socksPort = await startSocks(originPort);
-  const endpoint = `127.0.0.1:${socksPort}`;
+// Hosts whose route the test pins: every onion spelling to SOCKS5, the rest
+// DIRECT (the bypass list's own unit test covers the full space in JS).
+const RESOLVE_HOSTS = [
+  ONION_HOST,
+  `${ONION_HOST}.`,
+  `${ONION_HOST}..`,
+  'FREEDOMPROBE.ONION',
+  `sub.${ONION_HOST}`,
+  'onion',
+  'onion.',
+  CLEARNET_HOST,
+  `${CLEARNET_HOST}.`,
+  'xonion',
+  'onion.com',
+  'n',
+  'nion',
+  '65.109.31.252',
+  '[2a01:4f9::2]',
+];
 
-  const ses = session.defaultSession;
-  serveDwebPages(ses);
+function closedPort() {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
 
-  // Tor on, normal window: the real apply.
-  await applyOnionProxy(ses, endpoint);
-  results.resolveProxy = {
-    clearnet: await ses.resolveProxy(`https://${CLEARNET_HOST}/`),
-    onion: await ses.resolveProxy(`https://${ONION_HOST}/`),
-    onionTrailingDot: await ses.resolveProxy(`https://${ONION_HOST}./`),
-  };
-  results.normal = await pagesOn(ses, originPort);
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
-  // A Tor window: everything through Tor, dweb pages included.
-  const torSession = session.fromPartition('freedom-tor-dweb-probe');
-  serveDwebPages(torSession);
-  await applyTorWindowProxy(torSession, endpoint);
-  results.torWindow = await pagesOn(torSession, originPort);
-
-  // The control: the PAC the fix replaced, verbatim, on a session of its own
-  // and last (once its resolver has failed, that session's
-  // closeAllConnections() never settles). Recorded, not asserted, so an
-  // Electron that fixes the resolver process does not fail this suite.
+async function pacControl(endpoint, originPort) {
   const controlSession = session.fromPartition('freedom-tor-dweb-pac-control');
   serveDwebPages(controlSession);
   const pac = [
@@ -216,7 +229,54 @@ async function main() {
   const control = await fetchFromPage(controlSession, 'bzz://freedomprobe/', {
     clearnet: `http://${CLEARNET_HOST}:${originPort}/api`,
   });
-  results.pacControl = control.clearnet;
+  return control.clearnet;
+}
+
+async function main() {
+  const results = {};
+  const originPort = await startOrigin();
+  const socksPort = await startSocks(originPort);
+  const endpoint = `127.0.0.1:${socksPort}`;
+
+  const ses = session.defaultSession;
+  serveDwebPages(ses);
+
+  // Tor on, normal window: the real apply.
+  await applyOnionProxy(ses, endpoint);
+  // Chromium's own reading of the bypass list, host by host.
+  results.resolveProxy = {};
+  for (const host of RESOLVE_HOSTS) {
+    results.resolveProxy[host] = await ses.resolveProxy(`https://${host}/`);
+  }
+  results.normal = await pagesOn(ses, originPort);
+
+  // A Tor window: everything through Tor, dweb pages included.
+  const torSession = session.fromPartition('freedom-tor-dweb-probe');
+  serveDwebPages(torSession);
+  await applyTorWindowProxy(torSession, endpoint);
+  results.torWindow = await pagesOn(torSession, originPort);
+
+  // Fail closed: the same normal-window config pointed at a port nothing
+  // listens on. `.onion` must error, not fall back to DIRECT (the host
+  // resolver would hand the probe's origin the request); clearnet is unaffected.
+  const deadSession = session.fromPartition('freedom-tor-dweb-dead-socks');
+  serveDwebPages(deadSession);
+  await applyOnionProxy(deadSession, `127.0.0.1:${await closedPort()}`);
+  results.deadSocks = await fetchFromPage(deadSession, 'bzz://freedomprobe/', {
+    clearnet: `http://${CLEARNET_HOST}:${originPort}/api`,
+    onion: `http://${ONION_HOST}:${originPort}/api`,
+  });
+
+  // The control: the PAC the fix replaced, verbatim, on a session of its own
+  // and last (once its resolver has failed, that session's
+  // closeAllConnections() never settles). Recorded, not asserted, and bounded,
+  // so an Electron that fixes the resolver process, or a runner where this
+  // misbehaves, cannot fail or hang the suite.
+  try {
+    results.pacControl = await withTimeout(pacControl(endpoint, originPort), 15_000);
+  } catch (err) {
+    results.pacControl = { skipped: String(err && err.message) };
+  }
 
   process.stdout.write(`PROBE-RESULT ${JSON.stringify(results)}\n`);
 }

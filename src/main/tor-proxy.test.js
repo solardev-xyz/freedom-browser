@@ -10,8 +10,9 @@ const {
 
 // Chromium's hostname bypass rule: `base::MatchPattern(host, pattern)`, where
 // `*` matches any run of characters (none included) and everything else is
-// literal. The rules use no `?`. `::/0` is an IP block, which only ever
-// matches an IPv6 literal host. The real Electron check of the same rules is
+// literal. The rules use no `?`. `::/0` is an IP block: modelled here as
+// matching IPv6 literals only, which real Electron confirms for the cases
+// that matter (a hostname never, an IPv6 literal yes). The real Electron check of the same rules is
 // src/main/__tests__/integration/tor-dweb-proxy.test.js.
 function ruleMatches(rule, host) {
   if (rule === '::/0') return host.startsWith('[');
