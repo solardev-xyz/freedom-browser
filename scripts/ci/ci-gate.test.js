@@ -707,33 +707,34 @@ describe('the self-hosted Linux runners', () => {
   // Evaluates the small subset of the Actions expression language the
   // runs-on lines use (`contains`, `fromJSON`, `&&`, `||`, `==`, `!=`, string
   // and integer literals, `github.event_name`, `github.run_attempt`,
-  // `matrix.os`, `vars.MACOS_RUNNER`), so the test checks what each line
+  // `github.repository`, the pull request's head repository, `matrix.os`,
+  // `vars.MACOS_RUNNER`), so the test checks what each line
   // resolves to rather than only its text. Anything outside the subset throws
   // instead of evaluating to something plausible. An unset repository variable
   // reads as '' in Actions, which is what `macosRunner` defaults to.
-  const resolve = (value, { event, os, attempt = 1, macosRunner = '' }) => {
+  // `headRepo` only exists on a `pull_request` payload, and is null there too
+  // once a fork is deleted.
+  const REPO = 'solardev-xyz/freedom-browser';
+  const resolve = (value, { event, os, attempt = 1, macosRunner = '', headRepo = null }) => {
     const expr = value.match(/^\$\{\{ (.*) \}\}$/);
     if (!expr) return value;
     const js = expr[1]
       .replace(/\bfromJSON\(('[^']*')\)/g, 'JSON.parse($1)')
       .replace(/\bcontains\(/g, 'contains(')
       .replace(/\bgithub\.event_name\b/g, 'event')
+      .replace(/\bgithub\.event\.pull_request\.head\.repo\.full_name\b/g, 'headRepo')
+      .replace(/\bgithub\.repository\b/g, 'repo')
       .replace(/\bgithub\.run_attempt\b/g, 'attempt')
       .replace(/\bvars\.MACOS_RUNNER\b/g, 'macosRunner')
       .replace(/\bmatrix\.os\b/g, 'os');
     const leftover = js
       .replace(/'[^']*'/g, '')
-      .replace(/\b(JSON\.parse|contains|event|attempt|macosRunner|os|\d+)\b/g, '')
+      .replace(/\b(JSON\.parse|contains|event|attempt|macosRunner|headRepo|repo|os|\d+)\b/g, '')
       .replace(/&&|\|\||==|!=|[(),\s]/g, '');
     if (leftover) throw new Error(`unsupported expression: ${expr[1]}`);
     const contains = (list, item) => Array.isArray(list) && list.includes(item);
-    return new Function('contains', 'event', 'os', 'attempt', 'macosRunner', `return (${js});`)(
-      contains,
-      event,
-      os,
-      attempt,
-      macosRunner
-    );
+    const scope = { contains, event, os, attempt, macosRunner, headRepo, repo: REPO };
+    return new Function(...Object.keys(scope), `return (${js});`)(...Object.values(scope));
   };
 
   const EVENTS = [...ROUTED, 'pull_request', 'pull_request_target', 'schedule', 'workflow_run'];
@@ -741,17 +742,24 @@ describe('the self-hosted Linux runners', () => {
   // re-run or the manual switch can't route a job somewhere new either.
   const ATTEMPTS = [1, 2, 3];
   const MACOS_RUNNERS = ['', 'blacksmith', 'github'];
+  // Where the head branch lives on `event`: this repository, a fork or a
+  // deleted fork for a pull request, no pull request payload otherwise.
+  const headReposOn = (event) =>
+    event.startsWith('pull_request') ? [REPO, 'someone/freedom-browser', null] : [null];
+  // Every combination of the above a run can start with.
+  const RUNS = EVENTS.flatMap((event) =>
+    headReposOn(event).flatMap((headRepo) =>
+      ATTEMPTS.flatMap((attempt) =>
+        MACOS_RUNNERS.map((macosRunner) => ({ event, headRepo, attempt, macosRunner }))
+      )
+    )
+  );
 
-  // Every label a job can resolve to on `event`, one per matrix os, attempt
-  // and `MACOS_RUNNER` value.
+  // Every label a job can resolve to on `event`, one per matrix os and run.
   const labelsOn = (name, event) => {
     const oses = matrixOses(name);
     return (oses.length ? oses : [undefined]).flatMap((os) =>
-      ATTEMPTS.flatMap((attempt) =>
-        MACOS_RUNNERS.map((macosRunner) =>
-          resolve(runsOn(name), { event, os, attempt, macosRunner })
-        )
-      )
+      RUNS.filter((run) => run.event === event).map((run) => resolve(runsOn(name), { ...run, os }))
     );
   };
 
@@ -767,9 +775,9 @@ describe('the self-hosted Linux runners', () => {
   });
 
   it.each(SELF_HOSTED_JOBS)('%s runs on freedom-linux only for the routed events', (name) => {
-    for (const event of EVENTS) {
-      const label = resolve(runsOn(name), { event });
-      if (ROUTED.includes(event)) expect(label).toEqual(['self-hosted', 'freedom-linux']);
+    for (const run of RUNS) {
+      const label = resolve(runsOn(name), run);
+      if (ROUTED.includes(run.event)) expect(label).toEqual(['self-hosted', 'freedom-linux']);
       else expect(label).toBe('ubuntu-latest');
     }
   });
@@ -780,17 +788,13 @@ describe('the self-hosted Linux runners', () => {
       const oses = matrixOses(name);
       expect(oses).toContain('ubuntu-latest');
       for (const os of oses) {
-        for (const event of EVENTS) {
-          for (const attempt of ATTEMPTS) {
-            for (const macosRunner of MACOS_RUNNERS) {
-              const label = resolve(runsOn(name), { event, os, attempt, macosRunner });
-              if (os === 'ubuntu-latest' && ROUTED.includes(event)) {
-                expect(label).toEqual(['self-hosted', 'freedom-linux']);
-              } else if (!isBlacksmith(label)) {
-                // A Blacksmith entry is pinned in its own block below.
-                expect(label).toBe(os);
-              }
-            }
+        for (const run of RUNS) {
+          const label = resolve(runsOn(name), { ...run, os });
+          if (os === 'ubuntu-latest' && ROUTED.includes(run.event)) {
+            expect(label).toEqual(['self-hosted', 'freedom-linux']);
+          } else if (!isBlacksmith(label)) {
+            // A Blacksmith entry is pinned in its own block below.
+            expect(label).toBe(os);
           }
         }
       }
@@ -806,11 +810,17 @@ describe('the self-hosted Linux runners', () => {
     }
   });
 
-  it('resolve to a GitHub-hosted label on every event outside the routed three', () => {
+  it('leave every other run on GitHub-hosted labels, own-branch pull requests on macOS aside', () => {
     for (const name of jobs().keys()) {
-      for (const event of EVENTS.filter((e) => !ROUTED.includes(e))) {
-        for (const label of labelsOn(name, event)) {
-          expect([name, event, isGitHubHosted(label)]).toEqual([name, event, true]);
+      const oses = matrixOses(name);
+      for (const os of oses.length ? oses : [undefined]) {
+        for (const run of RUNS.filter(({ event }) => !ROUTED.includes(event))) {
+          const label = resolve(runsOn(name), { ...run, os });
+          // Never the project's Linux runners; Blacksmith only for a pull
+          // request from this repository (pinned per job below).
+          const ownPullRequest = run.event === 'pull_request' && run.headRepo === REPO;
+          const allowed = isGitHubHosted(label) || (ownPullRequest && isBlacksmith(label));
+          expect([name, os, run, allowed]).toEqual([name, os, run, true]);
         }
       }
     }
@@ -865,7 +875,8 @@ describe('the self-hosted Linux runners', () => {
 
   // Blacksmith's macOS runners (paid, https://github.com/solardev-xyz/freedom-org/issues/28)
   // share these helpers, so they live in this block. The rule: the four macOS
-  // jobs below go to Blacksmith on the routed events only, on attempt 1 only
+  // jobs below go to Blacksmith on the routed events and on pull requests from
+  // this repository's own branches (never a fork's), on attempt 1 only
   // (auto-retry's attempt 2 is the automatic fallback to GitHub), and never
   // when `MACOS_RUNNER` is `github`; everything else keeps its GitHub label.
   describe('and the Blacksmith macOS runners', () => {
@@ -890,21 +901,21 @@ describe('the self-hosted Linux runners', () => {
       },
     ];
     const key = ({ job, os }) => `${job}|${os ?? ''}`;
+    const onBlacksmith = ({ event, headRepo, attempt, macosRunner }) =>
+      (ROUTED.includes(event) || (event === 'pull_request' && headRepo === REPO)) &&
+      attempt === 1 &&
+      macosRunner !== 'github';
 
     it('are reached by exactly the four macOS jobs, and only by their macOS entry', () => {
       const reaching = new Set();
       for (const job of jobs().keys()) {
         const oses = matrixOses(job);
         for (const os of oses.length ? oses : [undefined]) {
-          for (const event of EVENTS) {
-            for (const attempt of ATTEMPTS) {
-              for (const macosRunner of MACOS_RUNNERS) {
-                const label = resolve(runsOn(job), { event, os, attempt, macosRunner });
-                if (isBlacksmith(label)) {
-                  expect(label).toBe(BLACKSMITH_LABEL);
-                  reaching.add(key({ job, os }));
-                }
-              }
+          for (const run of RUNS) {
+            const label = resolve(runsOn(job), { ...run, os });
+            if (isBlacksmith(label)) {
+              expect(label).toBe(BLACKSMITH_LABEL);
+              reaching.add(key({ job, os }));
             }
           }
         }
@@ -913,22 +924,11 @@ describe('the self-hosted Linux runners', () => {
     });
 
     it.each(BLACKSMITH_JOBS.map((entry) => [entry.name, entry]))(
-      '%s: Blacksmith on attempt 1 of a routed event, its GitHub label otherwise',
+      '%s: Blacksmith on attempt 1 of a routed event or own-branch pull request, GitHub otherwise',
       (_name, { job, os, github }) => {
-        for (const event of EVENTS) {
-          for (const attempt of ATTEMPTS) {
-            for (const macosRunner of MACOS_RUNNERS) {
-              const label = resolve(runsOn(job), { event, os, attempt, macosRunner });
-              const blacksmith =
-                ROUTED.includes(event) && attempt === 1 && macosRunner !== 'github';
-              expect([event, attempt, macosRunner, label]).toEqual([
-                event,
-                attempt,
-                macosRunner,
-                blacksmith ? BLACKSMITH_LABEL : github,
-              ]);
-            }
-          }
+        for (const run of RUNS) {
+          const label = resolve(runsOn(job), { ...run, os });
+          expect([run, label]).toEqual([run, onBlacksmith(run) ? BLACKSMITH_LABEL : github]);
         }
       }
     );
@@ -950,18 +950,8 @@ describe('the self-hosted Linux runners', () => {
       const condition = () => block().match(/^ {4}if: (.*)$/m)[1];
 
       it('runs exactly where a Blacksmith job can be queued', () => {
-        for (const event of EVENTS) {
-          for (const attempt of ATTEMPTS) {
-            for (const macosRunner of MACOS_RUNNERS) {
-              const runs = resolve(condition(), { event, attempt, macosRunner });
-              expect([event, attempt, macosRunner, runs]).toEqual([
-                event,
-                attempt,
-                macosRunner,
-                ROUTED.includes(event) && attempt === 1 && macosRunner !== 'github',
-              ]);
-            }
-          }
+        for (const run of RUNS) {
+          expect([run, resolve(condition(), run)]).toEqual([run, onBlacksmith(run)]);
         }
       });
 
