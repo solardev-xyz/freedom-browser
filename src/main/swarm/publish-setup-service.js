@@ -4745,6 +4745,35 @@ function createPublishSetupService({
   function readsNoRate(batch) {
     return Boolean(batch) && batch.exists !== false && typeof batch.batchTTL === 'number' && batch.batchTTL < 0;
   }
+  // A batch's countdown as Ant gives it (v0.5.81 stamps.rs): floor(5 x
+  // balance left per chunk / price) seconds, at an integer price. The newest
+  // positive one read of each batch, at its request id, Ant's placeholder
+  // (no balance read) apart (Codex round 45).
+  const countdowns = new Map();
+  function observeCountdown(seq, id, batch) {
+    const ttl = batch?.batchTTL;
+    if (!Number.isSafeInteger(ttl) || ttl <= 0 || isPlaceholderStamp(batch)) return;
+    const kept = countdowns.get(id);
+    if (!kept || kept.seq < seq) countdowns.set(id, { seq, ttl });
+    checkRemaining(id);
+  }
+  // A countdown newer than the balance left a resize's price showed, that
+  // no price can give from that balance: the balance moved since (a block
+  // passed), so whatever stands on it is priced again. Kept at the
+  // countdown's request id, also when the price answers after it.
+  function checkRemaining(id) {
+    const countdown = countdowns.get(id);
+    const seen = observations.get(`remaining:${id}`);
+    // One older than the balance changes nothing (observe keeps the newer).
+    if (!countdown || !seen || seen.failed || !isDecimal(seen.value)) return;
+    const funds = 5n * BigInt(seen.value);
+    const ttl = BigInt(countdown.ttl);
+    // Some integer price p with funds / (ttl + 1) < p <= funds / ttl.
+    if (funds / ttl > funds / (ttl + 1n)) return;
+    observe(`remaining:${id}`, countdown.seq, REMAINING_MOVED, { check: false });
+  }
+  // A balance left a newer countdown contradicts: no balance.
+  const REMAINING_MOVED = 'moved';
   // A complete read of the node's list (`stamps` null: it failed), asked
   // of `of`: room, and each batch's state by ID, the drained ones kept. A
   // failed read leaves the batch an extension targets unknown too. Checked
@@ -4759,6 +4788,7 @@ function createPublishSetupService({
       if (isExpiredStamp(stamp) && stamp.exists !== false) expiredIds.add(id);
       observe(`batch:${id}`, seq, batchFact(stamp), { check: false });
       observeDepth(seq, id, stamp.depth);
+      observeCountdown(seq, id, stamp);
     }
     if ((stamps ?? []).some(readsNoRate)) observe('rate', seq, undefined, { check: false });
     const target = operation?.kind === 'extend' ? operation.params.batchId : null;
@@ -4786,6 +4816,7 @@ function createPublishSetupService({
       if (isExpiredStamp(stamp) && stamp.exists !== false) expiredIds.add(id);
       observe(`batch:${id}`, seq, batchFact(stamp), { check: false });
       observeDepth(seq, id, stamp.depth);
+      observeCountdown(seq, id, stamp);
     }
     if ((stamps ?? []).some(readsNoRate)) observe('rate', seq, undefined, { check: false });
     const roomShown = Boolean(stamps) && listHasRoom(stamps);
@@ -4919,6 +4950,7 @@ function createPublishSetupService({
   function recordOneBatch(seq, id, stamp) {
     if (stamp && isExpiredStamp(stamp) && stamp.exists !== false) expiredIds.add(id);
     if (stamp) observeDepth(seq, id, stamp.depth);
+    if (stamp) observeCountdown(seq, id, stamp);
     if (readsNoRate(stamp)) observe('rate', seq, undefined, { check: false });
     observe(`batch:${id}`, seq, stamp ? batchFact(stamp) : undefined);
   }
@@ -4936,6 +4968,7 @@ function createPublishSetupService({
     // lookup): the rate unconfirmed too. Its balance there is not apart from
     // the chain's total, so the batch stays unconfirmed as well.
     if (ttl < 0) observe('rate', seq, undefined, { check: false });
+    observeCountdown(seq, id, data);
     observe(`batch:${id}`, seq, ttl > 0 ? 'live' : 'chain-unconfirmed');
   }
   // What the core read of one batch on Gnosis for a site's add (round 39):
@@ -5008,6 +5041,7 @@ function createPublishSetupService({
         const facts = resizeFacts(query, data);
         if (facts.depth !== null) observeDepth(seq, query.batchId, facts.depth);
         if (query.days === '0') observe(`remaining:${query.batchId}`, seq, facts.remaining ?? undefined, { check: false });
+        checkRemaining(query.batchId);
       }
       const rate = rateOf(query, data);
       if (rate !== undefined) observe('rate', seq, rate, { check: false });
@@ -5114,22 +5148,36 @@ function createPublishSetupService({
   // read lacks; zero is ambiguous (at its target, unmanaged, refused, or a
   // balance Ant couldn't read) and says nothing; one above the target the
   // newest deposit read gave leaves that book unconfirmed.
-  // A positive one is kept by payer for the node run, at its request id,
+  // The newest one is kept by payer for the node run, at its request id,
   // also while no deposit read has named that payer's book yet, and
   // reconciled when one does (Codex round 44).
+  // A zero says one thing for sure: no managed book Ant read is short then.
+  // An outstanding positive shortfall of that payer's managed book is
+  // unconfirmed from then, until the book is read again; never taken as a
+  // refill (Codex round 45).
   function observePlanDeposit(seq, data) {
     const deposit = toBigInt(decimal(data.settlementDepositPlur) ?? null);
     const wallet = isAddress(data.walletAddress) ? data.walletAddress.toLowerCase() : null;
-    if (deposit === null || deposit <= 0n || !wallet) return;
+    if (deposit === null || !wallet) return;
     const kept = planDeposits.get(wallet);
     if (!kept || kept.run !== nodeRun || kept.seq < seq) planDeposits.set(wallet, { seq, run: nodeRun, deposit });
-    reconcilePlanDeposit(seq, wallet, deposit);
+    if (deposit > 0n) reconcilePlanDeposit(seq, wallet, deposit);
+    else challengeShortfall(wallet);
   }
   function reconcilePlanDeposit(seq, wallet, deposit) {
     if (bookBasis?.run !== nodeRun || bookBasis.wallet !== wallet) return;
     observe(`book:${wallet}`, seq, deposit <= BigInt(bookBasis.targetPlur) ? `managed:${deposit}` : undefined, { check: false });
   }
-  // The newest positive plan deposit of each payer in this node run.
+  function challengeShortfall(wallet) {
+    const planned = planDeposits.get(wallet);
+    if (planned?.run !== nodeRun || planned.deposit !== 0n) return;
+    const seen = observations.get(`book:${wallet}`);
+    // A zero older than the shortfall changes nothing (observe keeps the
+    // newer).
+    if (!seen || seen.failed || !seen.value.startsWith('managed:')) return;
+    if ((toBigInt(seen.value.slice('managed:'.length)) ?? 0n) > 0n) observe(`book:${wallet}`, planned.seq, undefined, { check: false });
+  }
+  // The newest plan deposit of each payer in this node run.
   const planDeposits = new Map();
   function observeWallet(seq, walletAddress, xdaiWei, bzzPlur) {
     if (!isAddress(walletAddress)) return;
@@ -5201,8 +5249,10 @@ function createPublishSetupService({
         // So is a positive plan deposit of this payer that came before it
         // (Codex round 44): one older than this read changes nothing.
         const planned = planDeposits.get(wallet);
-        if (bookBasis && planned?.run === nodeRun) reconcilePlanDeposit(planned.seq, wallet, planned.deposit);
+        if (bookBasis && planned?.run === nodeRun && planned.deposit > 0n) reconcilePlanDeposit(planned.seq, wallet, planned.deposit);
       }
+      // And a newer zero, against the shortfall this read gives (round 45).
+      challengeShortfall(wallet);
     }
     checkAsk();
   }
@@ -5261,7 +5311,11 @@ function createPublishSetupService({
       return;
     }
     const target = BigInt(bookBasis.targetPlur);
-    observe(`book:${bookBasis.wallet}`, seq, `managed:${(target > total ? target - total : 0n).toString()}`, { check });
+    observe(`book:${bookBasis.wallet}`, seq, `managed:${(target > total ? target - total : 0n).toString()}`, { check: false });
+    // A newer zero plan deposit, against the shortfall this total gives
+    // (round 45).
+    challengeShortfall(bookBasis.wallet);
+    if (check) checkAsk();
   }
 
   /**

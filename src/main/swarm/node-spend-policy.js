@@ -458,6 +458,24 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return { ok: true, release, markUncertain, markSent };
   }
 
+  // Of several open settlements, the first that alone covers `tx`: its
+  // deposit, fee and destination (for a book none is bound to yet, a
+  // factory book this wallet issues, looked up once). Null when none does
+  // or there is just one: that one decides, refusing what it doesn't cover.
+  async function coveringSettlement(settlements, tx, what) {
+    if (settlements.length < 2) return null;
+    let factory;
+    for (const op of settlements) {
+      if (decideInOperation(op, tx, what, undefined).refusal) continue;
+      if (what.kind === 'transfer' && !op.chequebook) {
+        if (factory === undefined) factory = await isPayersChequebook(what.recipient, op.wallet);
+        if (decideInOperation(op, tx, what, factory).refusal) continue;
+      }
+      return op;
+    }
+    return null;
+  }
+
   /**
    * Whether the bridge may broadcast `tx` (an ethers `Transaction`, signed),
    * `{ ok: true }` or `{ ok: false, message }`. What it lets through counts
@@ -471,10 +489,11 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     // never Ant's to spend on its own.
     const candidates = [...operations.values()].filter((candidate) => candidate.active && candidate.wallet === from);
     // A write's own budget first; then a settlement with deposit left (a
-    // spent one stays only for a live release, and blocks nothing).
-    const op =
-      candidates.find((candidate) => !candidate.settlement) ??
-      candidates.find((candidate) => candidate.settlement && candidate.spent.depositPlur < candidate.depositPlur);
+    // spent one stays only for a live release, and blocks nothing): the one
+    // that covers this whole transaction, its destination and fee included,
+    // when more than one is open (Codex round 45). Never two together.
+    const settlements = candidates.filter((candidate) => candidate.settlement && candidate.spent.depositPlur < candidate.depositPlur);
+    const op = candidates.find((candidate) => !candidate.settlement) ?? (await coveringSettlement(settlements, tx, what)) ?? settlements[0];
     // A settlement pays its deposit; a first buy's book deployed meanwhile is
     // what it is with no budget open (its fee bounded on its own), whatever
     // fees the settlement has left (Codex round 39).

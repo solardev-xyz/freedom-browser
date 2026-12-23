@@ -1419,26 +1419,44 @@ describe('round 8 on #1565', () => {
     }
   });
 
-  test('two settlements on one wallet before expiry: a spent first one blocks nothing, the second pays once, Off still refuses more', async () => {
+  // Codex round 45: the first buy's settlement left unused and smaller
+  // (its book short by half the target, its one transfer never sent); a
+  // peer cashes a cheque, and the second buy's settlement is for the whole
+  // target. Its transfer, before the first expires, goes against the one
+  // budget that covers it, the second; one above either allowance alone
+  // is refused, never paid from the two together.
+  test('two settlements on one wallet before expiry: an unused smaller first one blocks nothing, the second pays once, more than either alone is refused', async () => {
     const w = await world({ holdSettlement: true });
     try {
-      // First buy, its settlement spent out (its transfer let through).
+      // Each plan priced with the deposit the book lacks now, less the xBZZ
+      // the wallet holds (the first transfer never sent leaves some), as
+      // Ant does (funding.rs).
+      const base = w.ant.getStorageQuote.getMockImplementation();
+      w.ant.getStorageQuote.mockImplementation(async (args = {}) => {
+        const answer = await base(args);
+        if (args.batchId) return answer;
+        const due = DEPOSIT - w.deposit();
+        const held = BigInt((await w.ant.getSettlementDeposit()).data.walletBzzPlur);
+        const acquire = PER_CHUNK * 2n ** 20n + due - held;
+        return ok({ ...answer.data, settlementDepositPlur: due.toString(), walletBzzPlur: held.toString(), bzzToAcquirePlur: (acquire > 0n ? acquire : 0n).toString() });
+      });
+      w.setDeposit(DEPOSIT / 2n);
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
       await until(() => phase(w) === 'done');
-      const first = await w.settle();
-      expect(first.error).toBeUndefined();
-      // The book spent down to empty again (cheques cashed), so the second
-      // buy adds the deposit too, as its price says (round 37: a deposit is
-      // asked about only on a book that agrees).
+      const firstId = w.service.getState().operation.id;
+      expect(w.policy.spent(`settle:${firstId}`)).toMatchObject({ depositPlur: 0n });
+      // Cheques cashed: the book empty, the whole target due.
       w.setDeposit(0n);
-      // A second buy, finished, its own settlement.
-      w.service.dismiss(w.service.getState().operation.id);
+      w.service.dismiss(firstId);
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
       await until(() => phase(w) === 'done');
-      const second = await w.settle();
-      expect(second.error).toBeUndefined();
-      const more = await w.send(CONTRACTS.BZZ, transfer());
-      expect(more.error.code).toBe(-32003);
+      const secondId = w.service.getState().operation.id;
+      const both = await w.send(CONTRACTS.BZZ, transfer(DEPOSIT + DEPOSIT / 2n));
+      expect(both.error.code).toBe(-32003);
+      const whole = await w.send(CONTRACTS.BZZ, transfer(DEPOSIT));
+      expect(whole.error).toBeUndefined();
+      expect(w.policy.spent(`settle:${secondId}`)).toMatchObject({ depositPlur: DEPOSIT });
+      expect(w.policy.spent(`settle:${firstId}`)).toMatchObject({ depositPlur: 0n });
     } finally {
       await w.done();
     }
