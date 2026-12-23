@@ -1,5 +1,6 @@
 'use strict';
 
+const { carriesPaymentDirections } = require('./swarm/funding-text');
 const crypto = require('crypto');
 const { OPERATIONS, MAX_NODE_RESPONSE_BYTES, canonicalNodeRequestPath } = require('./automation/contract/operations');
 const { AutomationError, ERROR_CODES } = require('./automation/contract/errors');
@@ -58,8 +59,17 @@ function isPaymentRead(service, request) {
   return service === 'ant' && PAYMENT_READ_ROUTE.test(String(request?.path ?? '').split('?')[0]);
 }
 
+// A node message on a price read (an error's `message`, say) that could
+// tell the user to pay goes too: Freedom says what to pay only once it has
+// checked the node's wallet (funding-text.js).
+const PAYMENT_MESSAGE_FIELDS = Object.freeze(['message', 'error', 'reason', 'detail']);
+const PAYMENT_MESSAGE_WITHHELD =
+  "Freedom leaves out this node message: it names a payment Freedom hasn't checked. swarm_storage says what to pay once it has.";
+
 function withoutPaymentFields(service, request, body) {
   if (!isPaymentRead(service, request)) return body;
+  // A HEAD has no body to clean.
+  if (String(request?.method ?? '').toUpperCase() === 'HEAD' && body === '') return body;
   let parsed;
   try {
     parsed = JSON.parse(body);
@@ -68,6 +78,9 @@ function withoutPaymentFields(service, request, body) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return PAYMENT_READ_UNAVAILABLE;
   for (const field of PAYMENT_FIELDS) delete parsed[field];
+  for (const field of PAYMENT_MESSAGE_FIELDS) {
+    if (carriesPaymentDirections(parsed[field])) parsed[field] = PAYMENT_MESSAGE_WITHHELD;
+  }
   return JSON.stringify(parsed);
 }
 
@@ -76,7 +89,8 @@ function withoutPaymentFields(service, request, body) {
 function agentResponse(service, request, response) {
   if (!response || !isPaymentRead(service, request)) return response;
   const body = withoutPaymentFields(service, request, response.body ?? '');
-  if (body === response.body) return response;
+  // Counted again even when unchanged: a body an earlier version cleaned
+  // may still carry the node's original length.
   const bytes = Buffer.byteLength(body, 'utf8');
   const headers = { ...(response.headers || {}) };
   if ('content-length' in headers) headers['content-length'] = String(bytes);
@@ -530,6 +544,8 @@ class NodeRequestController {
 
   #operationResult(operation) {
     const retrySafety = operation.effect === EFFECTS.READ ? 'safe' : 'unsafe';
+    // As the Agent may see it, worked out once (agentResponse).
+    const response = agentResponse(operation.service, operation.request, operation.response);
     const publicOperation = Object.freeze({
       operationId: operation.operationId,
       state: operation.state,
@@ -547,7 +563,7 @@ class NodeRequestController {
         path: operation.request.path,
       }),
       operation: publicOperation,
-      ...(operation.response && { response: agentResponse(operation.service, operation.request, operation.response) }),
+      ...(response && { response }),
       summary: Object.freeze({
         operationId: operation.operationId,
         state: operation.state,
@@ -556,9 +572,9 @@ class NodeRequestController {
         effect: operation.effect,
         method: operation.request.method,
         path: operation.request.path,
-        ...(operation.response && {
-          status: operation.response.status,
-          bytes: agentResponse(operation.service, operation.request, operation.response).bytes,
+        ...(response && {
+          status: response.status,
+          bytes: response.bytes,
         }),
       }),
     });
@@ -575,7 +591,7 @@ class NodeRequestController {
       path: operation.request.path,
       ...(operation.response && {
         status: operation.response.status,
-        bytes: operation.response.bytes,
+        bytes: agentResponse(operation.service, operation.request, operation.response).bytes,
       }),
       ...(operation.error && { error: operation.error }),
       createdAt: operation.createdAt,

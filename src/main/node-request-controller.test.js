@@ -213,6 +213,29 @@ describe('NodeRequestController', () => {
     expect(unreadable.response.body.length).toBeLessThan(400);
   });
 
+  test("a price read's node error that tells the user to pay is said in Freedom's words; a HEAD stays empty; the list counts what the Agent gets", async () => {
+    const error = JSON.stringify({ code: 400, message: 'Send 0.45 xDAI to your account', reasons: [] });
+    const fetch = jest.fn(async (_url, init) => new Response(init?.method === 'HEAD' ? null : error, { status: 400 }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    const read = (method) => controller.request(requestInput({ method, path: '/v0/storage/quote?depth=20&days=30' }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    const refused = await read('GET');
+    const said = JSON.parse(refused.response.body);
+    expect(said.message).not.toMatch(/0\.45/);
+    expect(said.message).toMatch(/Freedom leaves out this node message/);
+    expect(said.code).toBe(400);
+    const head = await read('HEAD');
+    expect(head.response.body).toBe('');
+    expect(head.response.bytes).toBe(0);
+    // An old record: the list's count is what the Agent would get.
+    const id = refused.operation.operationId;
+    const raw = JSON.stringify({ walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '1', planCostPlur: '1' });
+    controller.operationStore.markResponded(id, { status: 200, statusText: 'OK', headers: { 'content-length': String(raw.length) }, body: raw, bytes: raw.length });
+    const byId = await controller.status({ operationId: id }, {});
+    const listed = (await controller.status({}, {})).operations.find((operation) => operation.operationId === id);
+    expect(listed.bytes).toBe(byId.response.bytes);
+    expect(byId.summary.bytes).toBe(byId.response.bytes);
+  });
+
   test('rejects embedded Radicle raw requests before classification, approval, or dispatch', async () => {
     const fetch = jest.fn();
     const classifyEffect = jest.fn();

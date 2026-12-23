@@ -179,21 +179,29 @@ class SwarmStorageController {
     }
     const deadline = Date.now() + this.waitMs;
     for (;;) {
-      if (signal?.aborted) {
-        // Stopping the Agent stops waiting; the user still decides in the panel.
-        const now = svc.getState();
-        return summary(now.operation, now.node);
-      }
       const state = svc.getState();
       const op = state.operation;
+      // Stopping the Agent stops waiting (the user still decides in the
+      // panel): it answers for this purchase, as below, never another.
+      if (signal?.aborted && op?.id === opId) return summary(op, state.node);
       if (!op || op.id !== opId) {
         // Gone from the screen: how it ended, as the setup service recorded it.
         const ended = svc.outcomeOf?.(opId) ?? null;
-        if (ended?.phase === 'cancelled') {
+        if (ended?.phase === 'cancelled' && ended.spentEarlier !== true) {
           throw new AutomationError(
             ERROR_CODES.USER_CANCELLED,
             'The purchase was rejected or cancelled before anything was sent; nothing was spent by it.'
           );
+        }
+        if (ended?.phase === 'cancelled') {
+          return {
+            operationId: opId,
+            kind: ended.kind,
+            phase: 'cancelled',
+            state: 'cancelled',
+            message:
+              "The purchase was cancelled after an earlier step of it paid (a swap of the node's xDAI). Check the node wallet and storage before buying again.",
+          };
         }
         if (ended) return summary(ended);
         return {

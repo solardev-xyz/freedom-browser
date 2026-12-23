@@ -1,4 +1,4 @@
-import { identityViewFor, isUsableAddress, queuesPageRequest } from './identity-gate.js';
+import { identityViewFor, isUsableAddress, queuesPageRequest, refreshesOnOpen } from './identity-gate.js';
 
 const ADDRESS = '0x' + '12'.repeat(20);
 
@@ -33,4 +33,14 @@ test.each([
   ['private', false],
 ])("a page's publishing request made on the %s view waits for the identity: %s", (view, queued) => {
   expect(queuesPageRequest(view)).toBe(queued);
+});
+
+// Codex round 19: a new visit to the legacy unlock reads the identity, and
+// Touch ID's availability, afresh.
+test.each([
+  ['unlock', true],
+  ['identity', false],
+  ['setup', false],
+])('opening the sidebar on the %s view reads the identity again: %s', (view, refreshed) => {
+  expect(refreshesOnOpen(view)).toBe(refreshed);
 });
