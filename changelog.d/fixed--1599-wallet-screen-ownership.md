@@ -13,9 +13,9 @@
   - A sign-in request from a background tab waits for a free sidebar instead of opening over a draft or a closed sidebar
   - Creating or switching a site's publisher identity says when feed auto-approve couldn't be confirmed off, and its switch stays there to try again
   - Changing the Ledger account type while more accounts load lists only the new type's accounts
-  - A site payment held back while you confirmed another is offered once that confirmation ends and nothing else has the sidebar; a payment you refused is never offered again
+  - A site payment held back while you confirmed another is offered once that confirmation ends and nothing else has the sidebar, newest first; a newer payment card on screen is never refused for an older one, and a payment you refused is never offered again
   - An auto-pay waiting for an unlock asks you again if another wallet is active by then
-  - Disconnecting a site, or turning off one of its rules or grants, says so when it fails and keeps the control there to try again
+  - Disconnecting a site, or turning off one of its rules or grants, says so when it fails and keeps the control there to try again; a site's auto-pay allowances that can't be read show as unknown, with Try again, never as none
   - After deleting the wallet shown, the home says it is reading your wallets, with a retry if that fails
   - A site's payment card read while the vault was locked can be paid once you unlock
   - Activating a Safe after unlocking the vault activates that Safe, not one selected meanwhile
