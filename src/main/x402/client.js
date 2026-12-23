@@ -58,6 +58,14 @@ async function createX402Client(walletIndex = 0, { beforeSign } = {}) {
   };
 
   const client = new x402Client();
+  // The library's own spend controls (on by default: at most $1 per
+  // payment, and only its default assets) are off. They refused every
+  // payment above 1 USDC and every token outside the library's list, such
+  // as EURC, even after the user approved it (#1590). Freedom's consent is
+  // the limit instead, enforced in main by sign-flow.js before and after
+  // signing: the user's Pay click on a main-held 402, or the site's cap,
+  // and only for assets in the wallet's token list.
+  client.setSpendControls(false);
   client.register('eip155:*', new ExactEvmScheme(signer));
   for (const network of V1_NETWORKS) {
     client.registerV1(network, new ExactEvmSchemeV1(signer));

@@ -1031,8 +1031,13 @@ async function detectPaymentRequiredHandler(
             return detectPaymentRequiredHandler(details, { requireApproval: true, requestShape });
           }
           if (!isVaultLockedError(err)) {
+            // A failed auto-payment must not be silent (#1590): the page
+            // would just get its 402 back with the reason only in the
+            // log. Hand the charge to the approval card instead, where
+            // the user sees it and any error a retry hits.
             log.error(`[x402:auto-pay] sign failed: ${err.message}\n  stack: ${err.stack}`);
-            return null;
+            if (getDetectedPayment(id)?.detectionId !== detectionId) return null;
+            return detectPaymentRequiredHandler(details, { requireApproval: true, requestShape });
           }
           log.info(`[x402:auto-pay] vault locked — holding subresource open, requesting unlock for ${sanitizeUrlForLog(url)}`);
           notifyVaultUnlockNeeded(id, url);
@@ -1046,9 +1051,10 @@ async function detectPaymentRequiredHandler(
       }
     }
 
-    // MAINFRAME PATH (existing — unchanged). setImmediate so we don't
-    // block Chromium on the vault round-trip; original 402 renders
-    // briefly while wc.loadURL kicks off the retry.
+    // MAINFRAME PATH. setImmediate so we don't block Chromium on the
+    // vault round-trip; original 402 renders briefly while wc.loadURL
+    // kicks off the retry. A failure other than a locked vault hands the
+    // charge to the approval card (below).
     setImmediate(() => {
       // Lazy require to dodge the intercept ↔ sign-flow circular dep.
       const { signAndQueueRetry } = require('./sign-flow');
@@ -1069,6 +1075,8 @@ async function detectPaymentRequiredHandler(
           return;
         }
         log.error(`[x402:auto-pay] failed: ${err.message}\n  cause: ${err.cause?.message || '(none)'}\n  stack: ${err.stack}`);
+        // Not silent (#1590): the same charge goes to the approval card.
+        requestManualApprovalForAutoPay(id, detection);
       });
     });
     return null;

@@ -442,18 +442,53 @@ describe('detectPaymentRequiredHandler', () => {
     }
   });
 
-  test('subresource cap-covered: non-vault-locked sign failure returns null without entering the retry loop', async () => {
+  // #1590: a failed auto-payment is not silent. Anything but a locked vault
+  // hands the same charge to the approval card (no unlock loop), and the
+  // page only gets its 402 if the user then rejects it.
+  test('subresource cap-covered: non-vault-locked sign failure falls back to the approval card', async () => {
     mockGetPermission.mockReturnValueOnce({
       capAmount: '20000', spentAmount: '0',
       createdAt: 1, expiresAt: 9999999999,
     });
     mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(new Error('signTypedData reverted'));
 
-    const result = await detectPaymentRequiredHandler(detail({ resourceType: 'xhr' }));
-    expect(result).toBeNull();
+    const handlerPromise = detectPaymentRequiredHandler(detail({ resourceType: 'xhr' }));
+    await flushRetryMicrotasks();
+
+    expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
     expect(hasPendingUnlockWait(7)).toBe(false);
     expect(mockHostSend).not.toHaveBeenCalledWith('x402:unlock-needed', expect.anything());
+    expect(mockHostSend).toHaveBeenCalledWith('x402:approval-needed', expect.objectContaining({
+      webContentsId: 7,
+      detectionId: 'req-1',
+      resourceType: 'xhr',
+    }));
+    expect(hasPendingApproval('req-1')).toBe(true);
+
+    settlePendingApproval('req-1', { approved: false });
+    expect(await handlerPromise).toBeNull();
     expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
+  });
+
+  test('mainFrame cap-covered: non-vault-locked sign failure falls back to the approval card', async () => {
+    const guest = { hostWebContents: { send: mockHostSend }, getURL: () => 'https://api.example/article' };
+    webContents.fromId.mockImplementation(() => guest);
+    mockGetPermission.mockReturnValue({
+      capAmount: '20000', spentAmount: '0',
+      createdAt: 1, expiresAt: 9999999999,
+    });
+    mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(new Error('signTypedData reverted'));
+
+    await detectPaymentRequiredHandler(detail({ resourceType: 'mainFrame' }));
+    await new Promise((resolve) => setImmediate(resolve));
+    await flushRetryMicrotasks();
+
+    expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
+    expect(mockHostSend).toHaveBeenCalledWith('x402:approval-needed', expect.objectContaining({
+      webContentsId: 7,
+      url: 'https://api.example/article',
+    }));
+    expect(getDetectedPayment(7)?.authorizedBy).toBe('manual');
   });
 
   test('a tab in Agent custody never auto-pays from a covering cap; the charge goes to the approval card', async () => {

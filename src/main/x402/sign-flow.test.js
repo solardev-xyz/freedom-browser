@@ -17,7 +17,24 @@ const mockClient = {
   address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
   createPaymentPayload: jest.fn(),
 };
-const mockCreateClient = jest.fn(async () => mockClient);
+// The fake signer signs whatever accept it is handed, as the real `exact`
+// scheme does: an authorization without `value`/`to` gets them from the
+// requested accept. A test that needs a mismatching signature sets them.
+function signLikeTheScheme(payload, requirements) {
+  const accept = requirements?.accepts?.[0];
+  const auth = payload?.payload?.authorization;
+  if (!accept || !auth || 'value' in auth) return payload;
+  return {
+    ...payload,
+    payload: { ...payload.payload, authorization: { ...auth, value: accept.amount, to: accept.payTo } },
+  };
+}
+const mockSigningClient = {
+  get address() { return mockClient.address; },
+  createPaymentPayload: async (requirements) =>
+    signLikeTheScheme(await mockClient.createPaymentPayload(requirements), requirements),
+};
+const mockCreateClient = jest.fn(async () => mockSigningClient);
 jest.mock('./client', () => ({
   createX402Client: (idx) => mockCreateClient(idx),
 }));
@@ -38,8 +55,13 @@ jest.mock('../payment-history', () => ({
 }));
 jest.mock('./permissions', () => ({
   grant: jest.fn(),
-  getPermission: jest.fn(() => null),
+  getPermission: jest.fn(),
   tryConsume: jest.fn(() => true),
+}));
+const mockGetToken = jest.fn();
+jest.mock('../token-registry', () => ({
+  getToken: (key) => mockGetToken(key),
+  getTokenKey: (chainId, address) => `${chainId}:${address.toLowerCase()}`,
 }));
 
 const intercept = require('./intercept');
@@ -76,6 +98,12 @@ beforeEach(() => {
   mockLoadURL.mockClear();
   permissions.grant.mockClear();
   permissions.tryConsume.mockClear().mockReturnValue(true);
+  // A roomy active cap, so automatic payments are covered unless a test
+  // says otherwise.
+  permissions.getPermission.mockReset().mockReturnValue({
+    capAmount: '1000000000', spentAmount: '0', expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+  mockGetToken.mockReset().mockReturnValue({ symbol: 'USDC', decimals: 6 });
 });
 
 // Inspect the pending-payment slot the way the injector does, to
@@ -166,6 +194,93 @@ describe('signAndQueueRetry — selectedAccept resolution', () => {
       BASE_USDC,
       '10000'
     );
+  });
+});
+
+// #1590: with the library's spend controls off, main is the limit on what
+// gets signed, whatever the renderer sends.
+describe('signAndQueueRetry — Freedom spending checks', () => {
+  const url = 'https://api.example/article';
+  const detectionOf = (accept, extra = {}) => ({
+    url,
+    requirements: requirementsWith(accept),
+    resourceType: 'xhr',
+    ...extra,
+  });
+  const expectNothingSigned = () => {
+    expect(mockClient.createPaymentPayload).not.toHaveBeenCalled();
+    expect(consumePending(7, url)).toBeNull();
+  };
+
+  test('a manual payment above 1 USDC is signed and queued', async () => {
+    await signAndQueueRetry(7, {
+      detection: detectionOf({ ...baseAccept, amount: '5000000' }),
+      authorizedBy: 'manual',
+    });
+    expect(consumePending(7, url)?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
+  });
+
+  test('an asset outside the wallet token list is refused before signing', async () => {
+    mockGetToken.mockReturnValue(null);
+    await expect(signAndQueueRetry(7, { detection: detectionOf(baseAccept) }))
+      .rejects.toThrow(/does not recognise/);
+    expect(mockGetToken).toHaveBeenCalledWith(`8453:${BASE_USDC}`);
+    expectNothingSigned();
+  });
+
+  test('a non-EIP-155 payment is refused before signing', async () => {
+    await expect(signAndQueueRetry(7, {
+      detection: detectionOf({ ...baseAccept, network: 'base' }),
+    })).rejects.toThrow(/unsupported payment network/);
+    expectNothingSigned();
+  });
+
+  test('an automatic payment the cap no longer covers is refused before signing', async () => {
+    permissions.getPermission.mockReturnValue({
+      capAmount: '15000', spentAmount: '10000', expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    await expect(signAndQueueRetry(7, {
+      detection: detectionOf(baseAccept, { custodyVersion: userPageCustodyVersion(7) }),
+      authorizedBy: 'cap',
+    })).rejects.toMatchObject({ code: 'X402_CAP_NOT_COVERING' });
+    expect(permissions.getPermission).toHaveBeenCalledWith('https://api.example', 8453, BASE_USDC);
+    expectNothingSigned();
+  });
+
+  test('an automatic payment with no cap at all is refused before signing', async () => {
+    permissions.getPermission.mockReturnValue(null);
+    await expect(signAndQueueRetry(7, {
+      detection: detectionOf(baseAccept, { custodyVersion: userPageCustodyVersion(7) }),
+      authorizedBy: 'cap',
+    })).rejects.toMatchObject({ code: 'X402_CAP_NOT_COVERING' });
+    expectNothingSigned();
+  });
+
+  test.each([
+    ['a different amount', { value: '10001', to: baseAccept.payTo }],
+    ['a different recipient', { value: '10000', to: '0x000000000000000000000000000000000000dEaD' }],
+    ['no authorization at all', null],
+  ])('a signature for %s is not dispatched', async (_label, authorization) => {
+    mockClient.createPaymentPayload.mockResolvedValue({
+      x402Version: 2,
+      payload: authorization ? { authorization, signature: '0xsig' } : { signature: '0xsig' },
+    });
+    await expect(signAndQueueRetry(7, { detection: detectionOf(baseAccept) }))
+      .rejects.toThrow(/does not match the approved one/);
+    expect(consumePending(7, url)).toBeNull();
+    expect(mockLoadURL).not.toHaveBeenCalled();
+  });
+
+  test('a Permit2 signature for the approved amount and recipient is accepted', async () => {
+    mockClient.createPaymentPayload.mockResolvedValue({
+      x402Version: 2,
+      payload: {
+        permit2Authorization: { permitted: { amount: '10000' }, witness: { to: baseAccept.payTo.toLowerCase() } },
+        signature: '0xsig',
+      },
+    });
+    await signAndQueueRetry(7, { detection: detectionOf(baseAccept) });
+    expect(consumePending(7, url)?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
   });
 });
 

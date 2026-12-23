@@ -31,7 +31,8 @@ const {
   setPendingPayment,
 } = require('./intercept');
 const { grant: grantPermission } = require('./permissions');
-const { tupleFromAccept } = require('./payment-utils');
+const { tupleFromAccept, coverageForAccept } = require('./payment-utils');
+const { getToken, getTokenKey } = require('../token-registry');
 
 /**
  * Runway an EIP-3009 authorization must still have when we hand it to the
@@ -58,6 +59,59 @@ function authorizationRunwaySeconds(payload) {
   const validBefore = Number(payload?.payload?.authorization?.validBefore);
   if (!Number.isFinite(validBefore)) return null;
   return validBefore - Math.floor(Date.now() / 1000);
+}
+
+/**
+ * Freedom's own spending check, run in main before anything is signed.
+ * The x402 library's spend controls are off (see client.js), so this is
+ * what bounds a signature:
+ *   - only EIP-155 payments in an asset from the wallet's token list are
+ *     payable (the approval card shows nothing else as payable either);
+ *   - an automatic payment must still fit in the site's remaining cap for
+ *     this exact entry, read from the cap store now, not when it was
+ *     detected (a vault unlock can sit in between).
+ * A manual payment's consent is the user's Pay click on a main-held 402:
+ * the amount signed is the one the card showed, checked after signing by
+ * `assertSignedAsApproved`.
+ */
+function assertPaymentAllowed(selectedAccept, tuple, origin, authorizedBy) {
+  if (!tuple) throw new Error('Refusing to pay: unsupported payment network');
+  if (!getToken(getTokenKey(tuple.chainId, tuple.asset))) {
+    throw new Error('Refusing to pay: this site asks for an asset Freedom does not recognise');
+  }
+  if (authorizedBy === AUTHORIZED_BY.CAP && !coverageForAccept(origin, selectedAccept)?.covers) {
+    const error = new Error('This payment is not covered by your auto-pay cap for this site.');
+    error.code = 'X402_CAP_NOT_COVERING';
+    throw error;
+  }
+}
+
+/**
+ * The signed authorization must pay exactly the approved amount to the
+ * approved recipient. Both EVM `exact` payload shapes are checked
+ * (EIP-3009 `authorization`, Permit2 `permit2Authorization`); anything
+ * else is refused rather than dispatched unchecked.
+ */
+function assertSignedAsApproved(payload, selectedAccept, tuple) {
+  const inner = payload?.payload;
+  let value;
+  let to;
+  if (inner?.authorization) {
+    ({ value, to } = inner.authorization);
+  } else if (inner?.permit2Authorization) {
+    value = inner.permit2Authorization.permitted?.amount;
+    to = inner.permit2Authorization.witness?.to;
+  }
+  let sameAmount = false;
+  try { sameAmount = value != null && BigInt(value) === BigInt(tuple.amount); } catch { /* not a number */ }
+  const sameRecipient =
+    typeof to === 'string' &&
+    typeof selectedAccept.payTo === 'string' &&
+    to.toLowerCase() === selectedAccept.payTo.toLowerCase();
+  if (!sameAmount || !sameRecipient) {
+    log.error('[x402:sign] signed authorization does not match the approved payment; not dispatching');
+    throw new Error('Refusing to pay: the signed payment does not match the approved one');
+  }
 }
 
 /**
@@ -140,6 +194,7 @@ async function signAndQueueRetry(webContentsId, opts = {}) {
   catch { throw new Error('Refusing to pay: unparseable URL'); }
   if (!origin) throw new Error('Refusing to pay: unnormalisable origin');
   const tuple = tupleFromAccept(selectedAccept);
+  assertPaymentAllowed(selectedAccept, tuple, origin, opts.authorizedBy);
   if (opts.grant) assertValidGrant(opts.grant, tuple);
 
   const assertCustody = () => {
@@ -196,6 +251,7 @@ async function signAndQueueRetry(webContentsId, opts = {}) {
   }
 
   assertCustody();
+  assertSignedAsApproved(payload, selectedAccept, tuple);
   const headerValue = Buffer.from(JSON.stringify(payload)).toString('base64');
   const headerName = outgoingHeaderForVersion(detected.requirements.x402Version);
   const payTo = selectedAccept.payTo ?? null;
