@@ -232,8 +232,30 @@ describe('describeBrowsingCredit', () => {
     // A credit read started since: it decides.
     expect(mod.describeBrowsingCredit(withRead(0, LANDED_AT + 1), landed()).status).toMatch(/^The credit is used up/);
     expect(mod.describeBrowsingCredit(withRead(300, LANDED_AT + 1), landed()).status).toMatch(/^The credit is low/);
-    // Another chequebook's landing says nothing about this one's credit.
-    expect(mod.describeBrowsingCredit(withRead(0, 1), landed({ address: '0x' + 'cd'.repeat(20) })).status).toMatch(/^The credit is used up/);
+    // The account now shows another book: this credit is of an older one,
+    // last known, deciding nothing (round 29).
+    const other = mod.describeBrowsingCredit(withRead(0, 1), landed({ address: '0x' + 'cd'.repeat(20) }));
+    expect(other.status).toBe('The credit shown was read earlier, so it may be out of date.');
+    expect(other.detail).toMatch(/last known$/);
+  });
+
+  // Round 29: an old zero after a failed address lookup isn't current, even
+  // with the account showing a book.
+  test('a zero kept after a failed lookup of the book is last known: no "used up", the tier from the paying report', () => {
+    const kept = withBalance(0);
+    kept.chequebook = { ...kept.chequebook, stale: true };
+    kept.chequebookState = 'unknown';
+    const fresh = { ...setup(), account: { ...setup().account, chequebookState: 'present', stale: false } };
+    const view = mod.describeBrowsingCredit(kept, fresh);
+    expect(view.status).toBe('The credit shown was read earlier, so it may be out of date.');
+    expect(view.status).not.toMatch(/used up|low/);
+    expect(view.tier.value).toBe('paying');
+    expect(view.detail).toMatch(/last known$/);
+    // Even unmarked: a lookup of the book that didn't answer leaves its
+    // figures last known.
+    const unmarked = withBalance(0);
+    unmarked.chequebookState = 'unknown';
+    expect(mod.describeBrowsingCredit(unmarked, fresh).status).toBe('The credit shown was read earlier, so it may be out of date.');
   });
 
   test('on a Swarm node Freedom does not run, the card offers no top-up and says where to do it (#1571)', () => {
@@ -304,7 +326,7 @@ describe('describeBrowsingCredit', () => {
 
   test('no chequebook yet', () => {
     const view = mod.describeBrowsingCredit(credit({ chequebook: null, spend: null }), setup());
-    expect(view.status).toBe('Your node reports no chequebook yet, so downloads use the free tier and may be slow. Your first storage purchase sets one up.');
+    expect(view.status).toBe('Your node reports no chequebook yet, so downloads use the free tier and may be slow. Buying storage normally sets one up.');
     expect(view.tier.value).toBe('free');
     expect(view.spend).toBe('');
     // A node Freedom doesn't buy through: no purchase promised (round 27).

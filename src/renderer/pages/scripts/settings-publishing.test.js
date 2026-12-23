@@ -39,12 +39,14 @@ describe('the Swarm publishing status line', () => {
   // readiness key says.
   test('a done buy whose batch is not usable now sends the row to Storage', () => {
     const unlisted = { readiness: { ok: false, key: 'needs-storage', action: 'buy', message: 'Publishing needs storage. Pick a storage plan to start.' }, operation: { phase: 'done', request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), slow: true, seen: 'unlisted' } } };
-    expect(describePublishingRow(unlisted)).toMatchObject({ action: 'storage' });
+    // Its own words, never readiness's purchase advice from before it.
+    expect(describePublishingRow(unlisted)).toEqual({ text: 'Your node answered that it bought storage. Storage shows the batch as your node lists it.', action: 'storage' });
   });
 
   // Round 28: the Publish page takes the same route.
   test('one route for Settings and the Publish page', () => {
     expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'storage' })).toBe('storage');
+    expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'unresolved' })).toBe('storage');
     expect(publishingRoute({ ok: false, key: 'storage-pending' })).toBe('storage');
     expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'buy' })).toBe('setup');
     expect(publishingRoute({ ok: false, key: 'needs-storage', action: 'check-scan' })).toBe('setup');

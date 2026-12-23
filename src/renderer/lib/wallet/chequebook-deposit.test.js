@@ -220,6 +220,22 @@ test("no top-up is offered until this opening's credit lookup answers", async ()
   expect(screen.topUpOffered()).toBe(true);
 });
 
+// Round 29: the lists are of the account read now, said beside them.
+test('the lists say which account they are for: the one read now, or unknown', async () => {
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state());
+  await opening;
+  expect(screen.elements['chequebook-account'].textContent).toBe('Listed for the account read now: wallet 0x2222…2222, chequebook 0xabab…abab.');
+  // Another account read since (a switch while a result pointed here).
+  screen.push(state({ account: account({ walletAddress: '0x' + '44'.repeat(20), chequebook: { ...book('0', true), address: '0x' + '55'.repeat(20) } }) }));
+  expect(screen.elements['chequebook-account'].textContent).toBe('Listed for the account read now: wallet 0x4444…4444, chequebook 0x5555…5555.');
+  screen.push(state({ account: account({ chequebook: null, chequebookState: 'unknown' }) }));
+  expect(screen.elements['chequebook-account'].textContent).toBe("Listed for the account read now: wallet 0x2222…2222, a chequebook Freedom couldn't read.");
+  screen.push(state({ account: null }));
+  expect(screen.elements['chequebook-account'].textContent).toBe('The account these payments are listed for is unknown just now.');
+});
+
 // Round 28: what the price counts, never a promise of which funds go first.
 test("with a chosen amount, the wallet line says the price counts what the node's wallet holds", async () => {
   const screen = await load({ depositAmount: true });
@@ -477,7 +493,7 @@ test('an open swap on a node with no chequebook yet is listed beside the account
   screen.answers[0](state({ account: account({ chequebook: null }), payments: payments({ open: [swap] }) }));
   await opening;
   expect(screen.text()).toBe(
-    "Your node reports no chequebook yet. Your first storage purchase sets one up. A swap of 0.432 xDAI for xBZZ started at 14:02 (0x77777777…7777), waiting for confirmation. The balance can't tell whether it went through: check it before you pay again."
+    "Your node reports no chequebook yet. Buying storage normally sets one up. A swap of 0.432 xDAI for xBZZ started at 14:02 (0x77777777…7777), waiting for confirmation. The balance can't tell whether it went through: check it before you pay again."
   );
 });
 

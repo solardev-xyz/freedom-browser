@@ -202,6 +202,15 @@ function chequebookExists(credit, setupState) {
   return own;
 }
 
+// Whether the credit's balance is from a successful read of the book there
+// is now: not kept after a failed read (of it or of the book's address),
+// and of the same book the fresh account shows (Codex round 29).
+function balanceIsCurrent(credit, cb, setupState) {
+  if (cb.stale === true || credit.chequebookState !== 'present') return false;
+  const book = setupState?.account?.chequebook?.address;
+  return !(typeof book === 'string' && typeof cb.address === 'string' && book.toLowerCase() !== cb.address.toLowerCase());
+}
+
 const TIER_BADGE = Object.freeze({
   paying: { text: 'Paying peers', value: 'paying' },
   free: { text: 'Free tier', value: 'free' },
@@ -250,7 +259,7 @@ export function describeBrowsingCredit(credit, setupState) {
     // The node's word that it has none; a purchase sets one up only on a
     // node Freedom buys through.
     const buys = credit.support !== 'unmanaged' && !managedOutside(setupState);
-    view.status = `Your node reports no chequebook yet, so ${SLOW}.${buys ? ' Your first storage purchase sets one up.' : ''}`;
+    view.status = `Your node reports no chequebook yet, so ${SLOW}.${buys ? ' Buying storage normally sets one up.' : ''}`;
     return view;
   }
   // There is a book, and no balance of it to show: unread now, or the
@@ -275,9 +284,11 @@ export function describeBrowsingCredit(credit, setupState) {
   // be out of date, and decides no tier.
   const held = view.level !== 'ok' && topUpHeld(setupState);
   const verified = view.level !== 'ok' && !held && verifiedSinceRead(cb, setupState);
-  // A balance kept after a read of it failed is old: it decides no tier
-  // either (Codex round 28).
-  const tier = creditTier(credit, { level: view.level, balanceCurrent: !held && !verified && cb.stale !== true });
+  // A balance kept after a failed read, or of another book, is old: it
+  // decides no tier, and is said as last known (Codex rounds 28 and 29).
+  const old = !balanceIsCurrent(credit, cb, setupState);
+  if (old) view.detail = `${view.detail ? `${view.detail} · ` : ''}last known`;
+  const tier = creditTier(credit, { level: view.level, balanceCurrent: !held && !verified && !old });
   view.tier = TIER_BADGE[tier.value] ?? null;
 
   const tierText = {
@@ -294,11 +305,13 @@ export function describeBrowsingCredit(credit, setupState) {
     view.status = tierText[tier.reason];
   } else if (tier.reason === 'checking' || tier.reason === 'unreported') {
     view.status = '';
-  } else if (held || verified) {
+  } else if (held || verified || (old && view.level !== 'ok')) {
     // The stale balance, then the tier as the node reports it now.
     const stale = held
       ? 'A top-up is waiting for confirmation, so the credit shown may be out of date.'
-      : 'Freedom verified a top-up, so the credit shown may be out of date.';
+      : verified
+        ? 'Freedom verified a top-up, so the credit shown may be out of date.'
+        : 'The credit shown was read earlier, so it may be out of date.';
     view.status = tier.value === 'free' ? `${stale} ${tierText['not-paying']}` : stale;
   } else if (tier.reason === 'empty') {
     view.status = tierText.empty;

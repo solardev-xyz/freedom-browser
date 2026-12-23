@@ -416,6 +416,13 @@ describe('createBrowsingCreditService', () => {
     // Last known, never fresh: what the node has is unknown now.
     expect(again).toMatchObject({ chequebook: null, chequebookState: 'unknown' });
     expect(none.api.getChequebookBalance).not.toHaveBeenCalled();
+    // A balance read before an address lookup that then fails is last known
+    // too (round 29): stale, whatever the account shows.
+    const present = makeService();
+    expect((await present.svc.getState()).chequebook).toMatchObject({ stale: false });
+    present.advance(BALANCE_MAX_AGE_MS);
+    present.api.getChequebookAddress.mockResolvedValue({ ok: false, status: 503 });
+    expect(await present.svc.getState()).toMatchObject({ chequebookState: 'unknown', chequebook: { address: CHEQUEBOOK.toLowerCase(), stale: true } });
   });
 
   test('throttles the chain reads behind the card', async () => {

@@ -57,7 +57,7 @@ const {
   isUsableStamp,
   isPendingStamp,
   isPropagatingStamp,
-  isFullImmutableStamp,
+  isFullStamp,
   canPublishWith,
 } = require('./swarm-service');
 
@@ -280,7 +280,7 @@ const REASON_TEXT = Object.freeze({
   'not-own-batch': "This storage isn't one of your Swarm node's batches, so Freedom won't pay for it.",
   'batch-depth-unknown': "Your Swarm node lists this storage without its size, so Freedom can't check the extension.",
   'size-not-larger': 'Choose a larger size than this storage has now.',
-  'no-chequebook': 'Your node reports no chequebook yet. Your first storage purchase sets one up.',
+  'no-chequebook': 'Your node reports no chequebook yet. Buying storage normally sets one up.',
   'deposit-self-managed': 'This node manages its chequebook deposit through its own configuration.',
   'managed-outside': MANAGED_OUTSIDE_MESSAGE,
 });
@@ -625,9 +625,9 @@ function readNodeReport(message, kind) {
   };
 }
 
-function classifyChainFailure(res, kind) {
+function classifyChainFailure(res, kind, report = null) {
   if (res?.status !== 502 || typeof res.message !== 'string') return 'failed';
-  const report = readNodeReport(res.message, kind);
+  report = report ?? readNodeReport(res.message, kind);
   // Mined and failed: nothing it would have done happened. Since Ant v0.5.81
   // (freedom-hq/ant#364) a receipt that used its whole gas limit reads
   // "transaction ran out of gas: …", and one within 1/64 of it "transaction
@@ -837,22 +837,60 @@ function readSwapInputWei(data) {
  * `reason` is the swarm provider's wire value (`window.swarm` apps see it in
  * `swarm_getCapabilities` and in 4900 errors), so it keeps its four values.
  */
+const STALLED_SEARCH_MESSAGE =
+  'The Swarm node could not finish looking for storage this wallet already owns: Gnosis Chain keeps failing. Check the Gnosis RPC in Settings before buying, or you may pay for storage you already have.';
+const UNRESOLVED_PURCHASE_MESSAGE =
+  "A storage purchase of this wallet may have been paid while your node doesn't list its batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you've checked.";
+
+// The search for this wallet's storage while it holds the plans, in the
+// words Storage shows (scanMessage) and the setup's: the same on every
+// readiness answer.
+function describeSearchHold(rediscovery) {
+  const progress = Number.isInteger(rediscovery.percent) ? rediscovery.percent : null;
+  const done = progress === null ? '' : ` ${progress}% checked.`;
+  if (rediscovery.state === 'retrying') {
+    return { rediscovery: 'retrying', progress, message: `Looking for your existing storage…${done} Gnosis Chain did not answer, so the Swarm node is trying again. If this lasts, check the Gnosis RPC in Settings.` };
+  }
+  if (rediscovery.state === 'unreported') return { rediscovery: 'running', progress: null, message: 'Looking for your existing storage…' };
+  return { rediscovery: 'running', progress, message: `Looking for your existing storage…${done} Storage this wallet already owns is listed here once found.` };
+}
+
 function classifyReadiness({
   node,
   probe,
   runningSince = null,
   rediscovery = null,
   scanStalled = false,
+  // What is known of the search for storage this wallet owns, whatever else
+  // readiness says (Codex round 29): 'pending' (a hold), 'stalled',
+  // 'done' (finished, or not needed for this wallet) or 'unknown'.
+  search = 'unknown',
+  // A purchase of this wallet whose payment may have gone out while its
+  // batch isn't listed (a registration that failed after paying).
+  unresolvedPurchase = false,
   now = Date.now(),
 }) {
   const registryMode = node?.registryMode || 'none';
   const external = registryMode === 'reused' || registryMode === 'external';
+  // The search's own status rides on every answer once the node runs, so
+  // losing peers never hides it (Codex round 29).
+  const holdMessage = rediscovery ? describeSearchHold(rediscovery) : null;
+  const searchFacts = node?.status === 'running'
+    ? {
+        search,
+        searchHold: holdMessage,
+        searchStalledMessage: scanStalled ? STALLED_SEARCH_MESSAGE : null,
+        // Its warning, or null.
+        unresolvedPurchase: unresolvedPurchase === true ? UNRESOLVED_PURCHASE_MESSAGE : null,
+      }
+    : {};
   const result = (key, reason, message, extra = {}) => ({
     ok: key === 'ready',
     key,
     reason,
     message,
     slow: false,
+    ...searchFacts,
     ...extra,
   });
 
@@ -933,6 +971,7 @@ function classifyReadiness({
     // The node is still looking for batches this wallet bought before
     // (rediscoveryHold): offering a plan now invites buying one it owns.
     // Never `slow`: that offers a restart, which starts the scan over.
+    // (describeSearchHold says the same, for every other answer.)
     const progress = Number.isInteger(rediscovery.percent) ? rediscovery.percent : null;
     const done = progress === null ? '' : ` ${progress}% checked.`;
     if (rediscovery.state === 'retrying') {
@@ -976,12 +1015,16 @@ function classifyReadiness({
     // 27): no batches at all is a purchase; a search that couldn't finish
     // is a purchase only after a check (it may buy twice); a batch that
     // exists but can't take uploads is Storage's to show.
-    const action = scanStalled ? 'check-scan' : probe.stamps.total > 0 ? 'storage' : 'buy';
+    // A purchase that may have paid for a batch the node doesn't list comes
+    // first: never "buy" over it (Codex round 29).
+    const action = unresolvedPurchase ? 'unresolved' : scanStalled ? 'check-scan' : probe.stamps.total > 0 ? 'storage' : 'buy';
     return result(
       'needs-storage',
       'no-usable-stamps',
-      scanStalled
-        ? 'The Swarm node could not finish looking for storage this wallet already owns: Gnosis Chain keeps failing. Check the Gnosis RPC in Settings before buying, or you may pay for storage you already have.'
+      unresolvedPurchase
+        ? UNRESOLVED_PURCHASE_MESSAGE
+        : scanStalled
+        ? STALLED_SEARCH_MESSAGE
         : probe.stamps.full > 0
           ? 'Your storage is full. Storage shows ways to get more.'
           : probe.stamps.total > 0
@@ -1264,8 +1307,10 @@ function createPublishSetupService({
         // Ant's own answer (its JSON shape) at 501 from a route it has is
         // its "no write-capable chain" (ant-storage-api.js); any other 501
         // says only which request didn't complete (Codex round 27).
+        // Ant's 501 says what it can't provide, not why (no chain, no wallet
+        // key, no funding support: Codex round 29).
         return isAntAnswer(res)
-          ? `${label}: your Swarm node reports it can't send transactions on Gnosis Chain.`
+          ? `${label}: your Swarm node reports this isn't available on it.`
           : `${label} didn't complete: the Swarm node answered HTTP 501.`;
       case 502:
         return chainFailureText(said, label, res.report ?? readNodeReport(said));
@@ -1286,6 +1331,8 @@ function createPublishSetupService({
     // Freedom's own bridge refusing, at whatever step: its reason, as its
     // spend policy words it.
     if (report.refusal !== null) return `${label}: Freedom refused the transaction (${report.refusal}).`;
+    // No words at all: the status, as for any other (Codex round 29).
+    if (!said) return `${label} didn't complete: the Swarm node answered HTTP 502.`;
     if (report.steps.length === 0) return `${label}: your Swarm node reported an error.`;
     // Said as the node reports it, scoped to its step: Freedom verified none
     // of it, and a step's report says nothing of the purchase's payments.
@@ -1439,19 +1486,16 @@ function createPublishSetupService({
     const listed = [];
     for (const [kind, maps, book] of [['deposit', opTransfers, deposits], ['swap', opSwaps, swaps]]) {
       for (const entry of maps.get(op?.id)?.values() ?? []) {
-        let state = entry.state === 'landed' || entry.state === 'reverted' ? entry.state : entry.state === 'released' ? 'not-sent' : 'waiting';
-        let sent = entry.sent === true;
-        // A give-back is this attempt's: another copy of the same
-        // transaction (another admission) may have been sent, or settled
-        // since, and the transaction is that (Codex round 28).
+        const state = entry.state === 'landed' || entry.state === 'reverted' ? entry.state : entry.state === 'released' ? 'not-sent' : 'waiting';
+        // A give-back is this attempt's own, kept as that; what another
+        // copy of the same transaction (another admission) shows is said
+        // beside it (`elsewhere`: landed, reverted, sent or uncertain), as
+        // evidence about the shared hash (Codex rounds 28 and 29).
+        let elsewhere = null;
         if (state === 'not-sent' && entry.hash) {
           const copies = book.copiesOf(entry.hash);
           const settled = copies.find((copy) => copy.state === 'landed' || copy.state === 'reverted');
-          if (settled) state = settled.state;
-          else if (copies.some((copy) => copy.sent === true)) {
-            state = 'waiting';
-            sent = true;
-          }
+          elsewhere = settled ? settled.state : copies.some((copy) => copy.sent === true) ? 'sent' : copies.some((copy) => copy.uncertain === true) ? 'uncertain' : null;
         }
         listed.push({
           kind,
@@ -1459,8 +1503,9 @@ function createPublishSetupService({
           hash: entry.hash,
           wallet: entry.wallet,
           chequebook: kind === 'deposit' ? entry.chequebook : null,
-          sent,
+          sent: entry.sent === true,
           state,
+          elsewhere,
         });
       }
     }
@@ -2213,18 +2258,41 @@ function createPublishSetupService({
   // Every reader of readiness (the setup state, the swarm provider's
   // pre-flight) classifies through here, so they agree on the hold.
   function currentReadiness() {
+    const rediscovery = rediscoveryHold();
+    // The stalled-scan warning is for a wallet that may own storage.
+    const scanStalled =
+      holdKind() === 'reported' &&
+      isScanStalled() &&
+      !(walletHistory.run === nodeRun && walletHistory.hasHistory === false);
     return classifyReadiness({
       node,
       probe,
       runningSince,
-      rediscovery: rediscoveryHold(),
-      // The stalled-scan warning is for a wallet that may own storage.
-      scanStalled:
-        holdKind() === 'reported' &&
-        isScanStalled() &&
-        !(walletHistory.run === nodeRun && walletHistory.hasHistory === false),
+      rediscovery,
+      scanStalled,
+      search: searchEvidence(rediscovery, scanStalled),
+      unresolvedPurchase: unresolvedPurchaseNow(),
       now: now(),
     });
+  }
+
+  // What is known now of the search for this wallet's storage (Codex round
+  // 29): 'done' only on positive evidence, a probe of the node that says
+  // the scan finished (or none can be running), or a wallet with no history.
+  function searchEvidence(rediscovery, scanStalled) {
+    if (rediscovery) return 'pending';
+    if (scanStalled) return 'stalled';
+    if (!probe || probe.unreachable) return 'unknown';
+    if (walletHistory.run === nodeRun && walletHistory.hasHistory === false) return 'done';
+    return holdKind() === null ? 'done' : 'unknown';
+  }
+
+  // Whether a buy of the wallet read now ended with a payment that may have
+  // gone out (kept from its outcome, `unresolvedPurchases`), so no screen
+  // invites a purchase over it until the user chooses one with the warning.
+  function unresolvedPurchaseNow() {
+    const wallet = account?.walletAddress ?? ownWallet ?? null;
+    return wallet !== null && unresolvedPurchases.has(wallet.toLowerCase());
   }
 
   function getState() {
@@ -2355,7 +2423,8 @@ function createPublishSetupService({
         ? {
             known: true,
             usable: stamps.filter(hasRoom).length,
-            full: stamps.filter((s) => isUsableStamp(s) && isFullImmutableStamp(s)).length,
+            // Full of either kind: Freedom publishes with neither (round 29).
+            full: stamps.filter((s) => isUsableStamp(s) && isFullStamp(s)).length,
             pending: stamps.filter(isPendingStamp).length,
             propagating: stamps.filter(isPropagatingStamp).length,
             total: stamps.length,
@@ -2744,6 +2813,9 @@ function createPublishSetupService({
   // (agent/swarm-storage-controller.js): a result dismissed from the screen,
   // or replaced by another purchase, is not mistaken for a rejection.
   const outcomes = new Map();
+  // Per wallet, the last buy that may have paid for a batch the node may
+  // not list (recordOutcome); cleared only when a new buy is chosen.
+  const unresolvedPurchases = new Map();
   const endListeners = new Set();
   // What each end listener was last told of an operation, by id: told again
   // whenever the evidence changes what its outcome says (retellCorrected).
@@ -2753,6 +2825,13 @@ function createPublishSetupService({
   // it is read (endedView).
   function recordOutcome(op, phase = op.phase) {
     outcomes.set(op.id, { op, phase });
+    // A buy that may have paid: kept for its wallet until the user chooses
+    // another purchase with that warning shown (Codex round 29), however
+    // the result is left (Check Deposit, dismissal, re-entry).
+    if (op.kind === 'buy' && (phase === 'failed' || phase === 'cancelled') && composeEnd(op, phase).outcome === 'may-have-gone-out') {
+      const wallet = (op.approval?.wallet ?? op.quote?.walletAddress ?? null)?.toLowerCase?.() ?? null;
+      if (wallet) unresolvedPurchases.set(wallet, op.id);
+    }
     while (outcomes.size > 16) {
       const oldest = outcomes.keys().next().value;
       outcomes.delete(oldest);
@@ -2833,6 +2912,9 @@ function createPublishSetupService({
     current.withheld = null;
     current.result = result;
     current.notice = null;
+    // A bought batch: the readiness probe from before it is no word on it,
+    // so readiness is read again before any screen takes it (round 29).
+    if (current.kind === 'buy') probe = null;
     recordOutcome(current);
     // A top-up's transfer is settled only by its verified receipt: looked up now.
     if (current.kind === 'deposit') void confirmPendingSwaps({ again: true });
@@ -3591,12 +3673,16 @@ function createPublishSetupService({
     }
 
     const label = actionLabel(current.kind);
+    // The report read once, here, for every decision and the words below
+    // (readNodeReport, carried with the failure: Codex rounds 28 and 29).
+    const message = res.message || '';
+    const report = readNodeReport(message, current.kind);
     // A step after the swap, or the swap's own step with a reverted receipt,
     // in Ant's word only: its verified receipt is looked up now, which alone
     // settles it.
     {
-      const failedMessage = res.message || '';
-      const { step } = readNodeReport(failedMessage, current.kind);
+      const failedMessage = message;
+      const { step } = report;
       const afterSwap =
         res.status === 502 &&
         (AFTER_SWAP_STEPS.includes(step) || /node loop (?:is no longer accepting commands|dropped the batch registration request)/.test(failedMessage));
@@ -3613,7 +3699,7 @@ function createPublishSetupService({
       // Its reason is the node's answer as it reports it; how the transfer
       // ended is Check Deposit's to show.
       log.warn(`[PublishSetup] ${label}: a transfer went out, unconfirmed: ${res.message}`);
-      failOperation(current, { reason: 'node', res: answerFacts(res), label }, { uncertain: true });
+      failOperation(current, { reason: 'node', res: answerFacts(res, report), label }, { uncertain: true });
       return;
     }
     // Paid already, whatever the status says: the bridge let this purchase's
@@ -3637,7 +3723,7 @@ function createPublishSetupService({
     }
     if ((current.kind === 'buy' || current.kind === 'extend') && (registrationLost || (storagePaid && (res.status === 409 || res.status === 503)))) {
       if (current.kind === 'buy') toSettlement(current);
-      failOperation(current, registrationLost ? 'registration-failed' : { reason: 'node', res: answerFacts(res), label, restart: true }, { uncertain: true });
+      failOperation(current, registrationLost ? 'registration-failed' : { reason: 'node', res: answerFacts(res, report), label, restart: true }, { uncertain: true });
       return;
     }
     // Ant's own refusals before it writes anything: its 409 (another node
@@ -3653,7 +3739,7 @@ function createPublishSetupService({
       // let out and unsettled: one answer can come after a swap (the
       // chequebook's catch-up refusal), and the same approval must not pay
       // another (#1571).
-      if (endOnOutstandingPayment(current, label, res)) return;
+      if (endOnOutstandingPayment(current, label, res, report)) return;
       spendPolicy.pause(current.id);
       current.executed = false;
       // The next price says what is missing; the funded quote that led
@@ -3662,22 +3748,19 @@ function createPublishSetupService({
       // Ant's own words say how much to send to its account, which only a
       // verified price may say (#1571): a neutral word until then, composed
       // from the answer on read.
-      current.notice = { kind: 'node', res: answerFacts(res), label };
+      current.notice = { kind: 'node', res: answerFacts(res, report), label };
       emit();
       scheduleQuote(current);
       return;
     }
 
-    let chainFailure = classifyChainFailure(res, current.kind);
+    let chainFailure = classifyChainFailure(res, current.kind, report);
     // Placed by its step, whatever the cause: a failure at a step before
     // anything that moves value is a plain one, said neutrally. At or after
     // a payment, an error, an incomplete answer or a read that couldn't be
     // decoded proves nothing failed (the payment may have mined): only a
     // mined failure or a send the RPC refused is definite. That holds for a
     // top-up whose transfer the bridge let out too.
-    const message = res.message || '';
-    // The report read once: its step, cause and uncertainty (readNodeReport).
-    const report = readNodeReport(message, current.kind);
     const failedAt = report.step;
     const { early } = report;
     // Definite only with evidence at the step that sent the transaction: its
@@ -3731,7 +3814,7 @@ function createPublishSetupService({
     if (chainFailure === 'retry') {
       // Tried again on its own only with nothing of this write let out and
       // unsettled.
-      if (endOnOutstandingPayment(current, label, res)) return;
+      if (endOnOutstandingPayment(current, label, res, report)) return;
       log.warn(`[PublishSetup] ${label}: lost Gnosis Chain before paying: ${res.message}`);
       scheduleTransientRetry(current, label);
       return;
@@ -3801,7 +3884,7 @@ function createPublishSetupService({
   // deposit counter, kept through a budget that retired and reopened). The
   // attempt ends, uncertain, with the node's answer as its reason. True if
   // it ended.
-  function endOnOutstandingPayment(current, label, res) {
+  function endOnOutstandingPayment(current, label, res, report = null) {
     const swap = swaps.ofOperation(current.id).some((record) => swaps.isOpen(record));
     const transfer = deposits.ofOperation(current.id).some((record) => deposits.isOpen(record));
     const charged = current.kind === 'deposit' ? null : spentOf(current);
@@ -3810,7 +3893,7 @@ function createPublishSetupService({
     if (!swap && !transfer && !storagePaid && !transferCharged) return false;
     if (current.kind === 'buy' && storagePaid) toSettlement(current);
     log.warn(`[PublishSetup] ${label}: a payment of this purchase may have gone out, yet Ant answers it stopped before paying: not tried again`);
-    failOperation(current, { reason: 'node', res: answerFacts(res), label, restart: storagePaid }, { uncertain: true });
+    failOperation(current, { reason: 'node', res: answerFacts(res, report), label, restart: storagePaid }, { uncertain: true });
     return true;
   }
 
@@ -4185,6 +4268,9 @@ function createPublishSetupService({
     if (operation) retireBudget(operation);
     // Replaced before it ended, nothing of it sent.
     if (operation && !ENDED_PHASES.has(operation.phase)) cancelledUnsent(operation);
+    // Another purchase, chosen with the warning of one that may have paid
+    // shown (readiness's 'unresolved'): that warning has done its work.
+    if (parsed.kind === 'buy') unresolvedPurchases.clear();
     operation = {
       id: ++opSeq,
       kind: parsed.kind,

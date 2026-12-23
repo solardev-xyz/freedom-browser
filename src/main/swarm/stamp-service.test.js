@@ -74,10 +74,13 @@ describe('stamp-service', () => {
     });
 
     // Round 28: whether it can be published with, from the one predicate.
-    test('a full immutable batch can\'t be published with; a full mutable one can, and neither takes new stamps', () => {
+    // Round 29: as the pinned core chooses, a full batch of either kind is
+    // none to publish with.
+    test('a full batch of either kind can\'t be published with, nor take new stamps; one stamp short can', () => {
       const full = { utilization: 64, depth: 22, bucketDepth: 16 };
       expect(normalizeBatch(makeBatch({ immutableFlag: true, usage: 1 }), { batchID: 'abc123', usable: true, immutableFlag: true, ...full })).toMatchObject({ full: true, publishable: false, takesNewStamps: false });
-      expect(normalizeBatch(makeBatch({ immutableFlag: false, usage: 1 }), { batchID: 'abc123', usable: true, immutableFlag: false, ...full })).toMatchObject({ full: true, publishable: true, takesNewStamps: false });
+      expect(normalizeBatch(makeBatch({ immutableFlag: false, usage: 1 }), { batchID: 'abc123', usable: true, immutableFlag: false, ...full })).toMatchObject({ full: true, publishable: false, takesNewStamps: false });
+      expect(normalizeBatch(makeBatch({ immutableFlag: false, usage: 0.99 }), { batchID: 'abc123', usable: true, immutableFlag: false, ...full, utilization: 63 })).toMatchObject({ full: false, publishable: true, takesNewStamps: true });
     });
 
     test('without the node’s figures, a usage of 1 is full', () => {

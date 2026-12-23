@@ -483,7 +483,10 @@ function currentView(state) {
   // readiness action, decided once: Codex round 28). Its message and
   // Manage Storage show, and Buy More Storage stays the explicit way to
   // plans (`showPlans`).
-  const exists = key === 'ready' || key === 'storage-pending' || (key === 'needs-storage' && state.readiness.action === 'storage');
+  // So does a purchase that may have paid for a batch the node doesn't list,
+  // or a search that couldn't finish: a check first, the plans only as an
+  // explicit choice, with the warning (Codex round 29).
+  const exists = key === 'ready' || key === 'storage-pending' || (key === 'needs-storage' && ['storage', 'unresolved', 'check-scan'].includes(state.readiness.action));
   if (exists && !showPlans) return 'ready';
   if (key === 'ready' || key === 'storage-pending' || key === 'needs-storage') return 'plans';
   return 'node';
@@ -536,8 +539,10 @@ function render() {
   show(errorNote, Boolean(refusalText));
   if (errorNote) errorNote.textContent = refusalText;
   if (originText && requestOrigin) {
+    // The core gives one reason for no storage and too little room: said as
+    // that attempt's, never as a size (Codex round 29).
     originText.textContent = roomShortfall
-      ? `${requestOrigin} tried to publish more than your storage has room for.`
+      ? `${requestOrigin} couldn't publish: no suitable storage batch was available for that attempt.`
       : `${requestOrigin} wants to publish on Swarm. Set up publishing to let it.`;
   }
 
@@ -553,12 +558,17 @@ function render() {
   if (view === 'plans') renderPlans();
   // Ant's search for storage this wallet already owns stopped finishing
   // (a scan that keeps failing): the plans show, with why to look first.
-  const stalled = view === 'plans' && state.readiness?.scanStalled === true;
-  show(plansWarning, stalled);
-  if (plansWarningText) plansWarningText.textContent = stalled ? state.readiness.message : '';
+  // A purchase that may have paid for a batch the node doesn't list warns
+  // there the same way.
+  const planWarning = view === 'plans' ? state?.readiness?.unresolvedPurchase || state?.readiness?.searchStalledMessage || null : null;
+  show(plansWarning, Boolean(planWarning));
+  if (plansWarningText) plansWarningText.textContent = planWarning || '';
+  // Plans past a warning are an explicit choice, named so.
+  const warned = ['unresolved', 'check-scan'].includes(state?.readiness?.action);
+  if (buyMoreBtn) buyMoreBtn.textContent = warned ? 'See Storage Plans Anyway' : 'Buy More Storage';
   if (view === 'ready' && readyText) {
     readyText.textContent = roomShortfall
-      ? 'None of your storage batches has room for that upload. Make one bigger under Manage Storage, or buy more storage.'
+      ? 'Storage shows each batch and its room now.'
       : state.readiness.message;
   }
   if (view === 'pay') renderPay(state, op);

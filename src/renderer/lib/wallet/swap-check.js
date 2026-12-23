@@ -151,9 +151,17 @@ export function describeTransactions(operation) {
     const state = {
       landed: 'landed, by its verified receipt',
       reverted: "reverted, by its verified receipt, so its amount didn't move",
-      'not-sent': 'handed back, never sent',
+      'not-sent': 'handed back, never sent by this purchase',
     }[tx.state] ?? (tx.sent === true ? 'sent, waiting for confirmation' : 'waiting for confirmation');
-    return `${what}${from}${to}${hash}: ${state}`;
+    // The same transaction from another purchase, said beside this one's
+    // own give-back (Codex round 29).
+    const other = {
+      landed: '; the same transaction from another purchase landed, by its verified receipt',
+      reverted: "; the same transaction from another purchase reverted, by its verified receipt",
+      sent: '; the same transaction from another purchase was sent and waits for confirmation',
+      uncertain: '; the same transaction from another purchase may have been sent',
+    }[tx.elsewhere] ?? '';
+    return `${what}${from}${to}${hash}: ${state}${other}`;
   });
   return `Its transactions: ${lines.join('; ')}.`;
 }
