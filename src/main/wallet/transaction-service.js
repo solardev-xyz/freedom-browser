@@ -16,6 +16,50 @@ const ERC20_INTERFACE = new Interface([
   'function transfer(address to, uint256 amount) returns (bool)',
 ]);
 
+// OP-stack chains charge an L1 data fee on top of gasLimit x fee, and the
+// sequencer checks the balance covers it before the transaction runs
+// (op-geth buyGas: value + gasLimit * maxFeePerGas + l1Cost). The fee is
+// read from the GasPriceOracle predeploy.
+const OP_STACK_CHAIN_IDS = new Set([10, 8453, 84532, 11155420]);
+const GAS_PRICE_ORACLE = '0x420000000000000000000000000000000000000F';
+const GAS_PRICE_ORACLE_INTERFACE = new Interface([
+  'function getL1Fee(bytes _data) view returns (uint256)',
+]);
+// The L1 base fee keeps moving after review; reserve three times today's
+// quote so a send that sits on the review screen for a while still fits.
+const L1_FEE_HEADROOM = 3n;
+// Placeholders as large as any real value, so the serialized size (all the
+// L1 fee depends on besides calldata) is an upper bound for the real one.
+const MAX_UINT64 = (1n << 64n) - 1n;
+const MAX_UINT256 = (1n << 256n) - 1n;
+
+/**
+ * L1 data fee to keep back for a transaction on an OP-stack chain, with
+ * headroom; 0 on every other chain. Throws when the oracle cannot answer,
+ * so a caller never mistakes "unknown" for "free".
+ */
+async function estimateL1Fee({ to, data, chainId }) {
+  if (!OP_STACK_CHAIN_IDS.has(Number(chainId))) return 0n;
+  const unsigned = Transaction.from({
+    type: 2,
+    chainId,
+    nonce: Number.MAX_SAFE_INTEGER,
+    to,
+    value: MAX_UINT256,
+    data: data || '0x',
+    gasLimit: MAX_UINT64,
+    maxFeePerGas: MAX_UINT256,
+    maxPriorityFeePerGas: MAX_UINT256,
+  }).unsignedSerialized;
+  const callData = GAS_PRICE_ORACLE_INTERFACE.encodeFunctionData('getL1Fee', [unsigned]);
+  const { result } = await chainData.request(chainId, 'eth_call', [
+    { to: GAS_PRICE_ORACLE, data: callData },
+    'latest',
+  ]);
+  const [fee] = GAS_PRICE_ORACLE_INTERFACE.decodeFunctionResult('getL1Fee', result);
+  return fee * L1_FEE_HEADROOM;
+}
+
 /**
  * Estimate gas for a transaction
  * @param {Object} params - Transaction parameters
@@ -24,9 +68,11 @@ const ERC20_INTERFACE = new Interface([
  * @param {string} params.value - Value in wei (as string)
  * @param {string} [params.data] - Transaction data (for token transfers)
  * @param {number} params.chainId - Chain ID
- * @returns {Promise<{gasLimit: string, error?: string}>}
+ * @param {boolean} [params.includeL1Fee] - Also return `l1Fee`, the L1 data
+ *   fee (with headroom) an OP-stack chain charges on top of gasLimit x fee
+ * @returns {Promise<{gasLimit: string, l1Fee?: string}>}
  */
-async function estimateGas({ from, to, value, data, chainId }) {
+async function estimateGas({ from, to, value, data, chainId, includeL1Fee = false }) {
   try {
     const tx = {
       from,
@@ -44,9 +90,11 @@ async function estimateGas({ from, to, value, data, chainId }) {
     // Add 20% buffer for safety
     const bufferedGas = (gasLimit * 120n) / 100n;
 
-    return {
-      gasLimit: bufferedGas.toString(),
-    };
+    const estimate = { gasLimit: bufferedGas.toString() };
+    if (includeL1Fee) {
+      estimate.l1Fee = (await estimateL1Fee({ to, data, chainId })).toString();
+    }
+    return estimate;
   } catch (err) {
     console.error('[TransactionService] Gas estimation failed:', err);
     throw new Error(`Gas estimation failed: ${err.message}`, { cause: err });

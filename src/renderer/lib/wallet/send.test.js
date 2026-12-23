@@ -245,7 +245,11 @@ const deferred = () => {
 // Drives the real send screen against the real wallet-state/signature-flight
 // modules, so the shared sidebar lock under test is the same instance every
 // other approval surface would see.
-async function loadSendScreen({ chains = [{ chainId: 100, name: 'Gnosis' }], reverseLookup = null } = {}) {
+async function loadSendScreen({
+  chains = [{ chainId: 100, name: 'Gnosis' }],
+  reverseLookup = null,
+  token: tokenOverride = null,
+} = {}) {
   jest.resetModules();
   // The screen arms focus/balance-refresh timers we don't care about here;
   // faking them keeps no handles alive past the test.
@@ -284,7 +288,7 @@ async function loadSendScreen({ chains = [{ chainId: 100, name: 'Gnosis' }], rev
   };
   global.CustomEvent = class { constructor(type, init) { this.type = type; Object.assign(this, init); } };
 
-  const token = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null };
+  const token = tokenOverride || { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null };
   const refreshBalances = jest.fn();
   jest.doMock('./balance-display.js', () => ({
     refreshBalances,
@@ -668,5 +672,174 @@ describe('send screen sidebar ownership', () => {
     expect(middle.preventDefault).toHaveBeenCalled();
     expect(createTab).toHaveBeenLastCalledWith('https://ex/0xfeedface', { background: true });
     expect(createTab).toHaveBeenCalledTimes(2);
+  });
+});
+
+// #1608: MAX of a native coin kept back 21000 gas x maxFeePerGas + 10%, while
+// the transaction went out with the estimated limit + 20%, so every such send
+// failed with "insufficient funds".
+describe('send MAX of a native coin', () => {
+  const { parseUnits, formatUnits } = require('ethers');
+  const BALANCE = 1_000_000_000_000_000_000n; // 1 xDAI
+  // The fee and limits measured in the issue.
+  const FEE = 50_000_024n;
+  const eip1559 = (maxFeePerGas) => ({
+    success: true,
+    type: 'eip1559',
+    maxFeePerGas: String(maxFeePerGas),
+    maxPriorityFeePerGas: '50000000',
+    effectiveGasPrice: String(maxFeePerGas),
+  });
+
+  afterEach(() => {
+    jest.dontMock('./balance-display.js');
+    jest.dontMock('../tabs.js');
+    delete global.document;
+    delete global.window;
+    delete global.CustomEvent;
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  async function openMaxScreen(options = {}) {
+    const screen = await loadSendScreen(options);
+    const token = options.token || { key: 'gnosis-native', decimals: 18 };
+    screen.state.walletState.currentBalances = {
+      [token.key]: options.balance || { formatted: formatUnits(BALANCE, 18), raw: BALANCE.toString() },
+    };
+    // Exact decimal-to-wei, like main's parseAmount, so what is sent is
+    // what the amount field and the review say.
+    window.wallet.parseAmount = jest.fn(async (amount, decimals) => ({
+      success: true,
+      value: parseUnits(amount, decimals).toString(),
+    }));
+    window.wallet.getGasPrice = jest.fn().mockResolvedValue(eip1559(FEE));
+    window.wallet.estimateGas = jest.fn().mockResolvedValue({ success: true, gasLimit: '25200' });
+    await screen.mod.openSend({ chainId: options.chainId || 100, tokenKey: token.key });
+    return screen;
+  }
+
+  const clickMax = async (elements) => {
+    elements['send-max-btn'].dispatch('click');
+    await flush();
+  };
+
+  const continueAndConfirm = async (elements, recipient = ADDRESS) => {
+    elements['send-recipient'].value = recipient;
+    elements['send-continue-btn'].dispatch('click');
+    await flush();
+    await flush();
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
+    elements['send-confirm-btn'].dispatch('click');
+    await flush();
+    expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    return window.wallet.sendTransaction.mock.calls[0][0];
+  };
+
+  const feeOf = (tx) => BigInt(tx.gasLimit) * BigInt(tx.maxFeePerGas || tx.gasPrice);
+
+  test('value + gas limit x maxFeePerGas fits the balance, recipient entered after MAX', async () => {
+    const { elements } = await openMaxScreen();
+    await clickMax(elements);
+    const tx = await continueAndConfirm(elements);
+
+    expect(tx.gasLimit).toBe('25200');
+    expect(BigInt(tx.value) + feeOf(tx)).toBe(BALANCE);
+    // What the review showed is what was sent.
+    expect(elements['send-review-amount'].textContent).toBe(`${formatUnits(tx.value, 18)} xDAI`);
+    expect(elements['send-amount'].value).toBe(formatUnits(tx.value, 18));
+    expect(window.wallet.estimateGas).toHaveBeenCalledWith(expect.objectContaining({ includeL1Fee: true }));
+  });
+
+  test('a fee that rises between MAX and Continue is kept back at its new height', async () => {
+    const { elements } = await openMaxScreen();
+    await clickMax(elements);
+    window.wallet.getGasPrice.mockResolvedValue(eip1559(FEE * 3n));
+    const tx = await continueAndConfirm(elements);
+
+    expect(tx.maxFeePerGas).toBe(String(FEE * 3n));
+    expect(BigInt(tx.value) + feeOf(tx)).toBe(BALANCE);
+  });
+
+  test('a contract recipient that needs more gas for the final value gets the larger limit', async () => {
+    const { elements } = await openMaxScreen();
+    window.wallet.estimateGas
+      .mockResolvedValueOnce({ success: true, gasLimit: '60000', l1Fee: '0' })
+      .mockResolvedValueOnce({ success: true, gasLimit: '65000' });
+    await clickMax(elements);
+    const tx = await continueAndConfirm(elements);
+
+    expect(tx.gasLimit).toBe('65000');
+    expect(BigInt(tx.value) + feeOf(tx)).toBe(BALANCE);
+  });
+
+  test('the L1 data fee is kept back on an OP-stack chain', async () => {
+    const l1Fee = 3_000_000_000n;
+    const { elements } = await openMaxScreen({ chains: [{ chainId: 8453, name: 'Base' }], chainId: 8453 });
+    window.wallet.estimateGas.mockResolvedValue({ success: true, gasLimit: '25200', l1Fee: String(l1Fee) });
+    await clickMax(elements);
+    const tx = await continueAndConfirm(elements);
+
+    expect(BigInt(tx.value) + feeOf(tx) + l1Fee).toBe(BALANCE);
+  });
+
+  test('without a gas price at MAX, Continue still fixes the amount from the real fee', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { elements } = await openMaxScreen();
+    window.wallet.getGasPrice.mockResolvedValueOnce({ success: false, error: 'no price' });
+    await clickMax(elements);
+    expect(elements['send-amount'].value).toBe('0.9999');
+
+    const tx = await continueAndConfirm(elements);
+    expect(BigInt(tx.value) + feeOf(tx)).toBe(BALANCE);
+  });
+
+  test('an amount typed after MAX is sent exactly as typed', async () => {
+    const { elements } = await openMaxScreen();
+    await clickMax(elements);
+    elements['send-amount'].value = '0.5';
+    elements['send-amount'].dispatch('input');
+    const tx = await continueAndConfirm(elements);
+
+    expect(tx.value).toBe(parseUnits('0.5', 18).toString());
+    expect(window.wallet.estimateGas).toHaveBeenCalledTimes(1);
+    expect(window.wallet.estimateGas).not.toHaveBeenCalledWith(expect.objectContaining({ includeL1Fee: true }));
+  });
+
+  test('a balance the fee has outgrown by review never reaches review', async () => {
+    const { elements } = await openMaxScreen({ balance: { formatted: '0.000001', raw: '1000000000000' } });
+    window.wallet.getGasPrice.mockResolvedValueOnce(eip1559(1n));
+    await clickMax(elements);
+    expect(BigInt(parseUnits(elements['send-amount'].value, 18))).toBeGreaterThan(0n);
+
+    elements['send-recipient'].value = ADDRESS;
+    elements['send-continue-btn'].dispatch('click');
+    await flush();
+    await flush();
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+    expect(elements['send-general-error'].textContent).toBe('Not enough xDAI to pay the network fee');
+    expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  test('a Safe sends its whole native balance: the executor pays the fee', async () => {
+    const { state, elements } = await openMaxScreen();
+    state.walletState.derivedWallets = [{ index: 0, type: 'safe' }];
+    await clickMax(elements);
+
+    expect(elements['send-amount'].value).toBe(formatUnits(BALANCE, 18));
+    expect(window.wallet.getGasPrice).not.toHaveBeenCalled();
+  });
+
+  test('token MAX still sends the whole balance', async () => {
+    const usdc = { key: 'gnosis-usdc', symbol: 'USDC', decimals: 6, address: '0x2222222222222222222222222222222222222222' };
+    const { elements } = await openMaxScreen({
+      token: usdc,
+      balance: { formatted: '123.456789', raw: '123456789' },
+    });
+    window.wallet.buildErc20Data = jest.fn().mockResolvedValue({ success: true, data: '0xa9059cbb' });
+    await clickMax(elements);
+    await continueAndConfirm(elements);
+
+    expect(window.wallet.buildErc20Data).toHaveBeenLastCalledWith(ADDRESS, '123456789');
   });
 });

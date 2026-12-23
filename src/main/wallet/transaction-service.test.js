@@ -710,3 +710,46 @@ describe('capability-aware transaction routing', () => {
     jest.useRealTimers();
   });
 });
+
+// #1608: an OP-stack chain also charges an L1 data fee outside gasLimit x fee,
+// which the sequencer checks against the balance up front.
+describe('estimateGas L1 data fee', () => {
+  const ORACLE = '0x420000000000000000000000000000000000000F';
+  const tx = { from: testWallet.address, to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C', value: '1' };
+
+  beforeEach(() => {
+    mockChainRequest.mockReset().mockImplementation(async (_chainId, method, params) => {
+      if (method === 'eth_estimateGas') return { result: '0x5208' };
+      if (method === 'eth_call' && params[0].to === ORACLE) {
+        // getL1Fee(bytes) answers 1,000,000 wei.
+        return { result: '0x' + (1_000_000).toString(16).padStart(64, '0') };
+      }
+      throw new Error(`unexpected ${method}`);
+    });
+  });
+
+  test('reports the oracle fee with headroom on Base when asked', async () => {
+    const estimate = await estimateGas({ ...tx, chainId: 8453, includeL1Fee: true });
+    expect(estimate).toEqual({ gasLimit: '25200', l1Fee: '3000000' });
+    const call = mockChainRequest.mock.calls.find(([, method]) => method === 'eth_call');
+    // getL1Fee(bytes) of an unsigned type-2 transaction to the recipient.
+    expect(call[2][0].data.startsWith('0x49948e0e')).toBe(true);
+    expect(call[2][1]).toBe('latest');
+  });
+
+  test('is zero on a chain without an L1 data fee, and not read unless asked', async () => {
+    expect(await estimateGas({ ...tx, chainId: 100, includeL1Fee: true })).toEqual({ gasLimit: '25200', l1Fee: '0' });
+    expect(await estimateGas({ ...tx, chainId: 8453 })).toEqual({ gasLimit: '25200' });
+    expect(mockChainRequest.mock.calls.some(([, method]) => method === 'eth_call')).toBe(false);
+  });
+
+  test('fails rather than reporting a fee it could not read as free', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockChainRequest.mockImplementation(async (_chainId, method) => {
+      if (method === 'eth_estimateGas') return { result: '0x5208' };
+      throw new Error('oracle unreachable');
+    });
+    await expect(estimateGas({ ...tx, chainId: 8453, includeL1Fee: true })).rejects.toThrow('oracle unreachable');
+    console.error.mockRestore();
+  });
+});
