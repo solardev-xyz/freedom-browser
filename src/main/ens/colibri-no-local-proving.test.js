@@ -4,7 +4,7 @@
  * Colibri 3.2.5 proves a read itself when the configured prover's request
  * fails, asking the package's built-in public beacon API and RPC hosts for
  * the inputs. `colibri-runtime.js` stops that at the one transition into the
- * fallback (see the comment above `refuseLocalProving` there). The first block
+ * fallback, and sets the C core's own `VERIFY_FLAG_NO_LOCAL_FALLBACK` (see the comment above `refuseLocalProving` there). The first block
  * pins the stop's rules against a scripted runtime; the second runs the real
  * WASM client through the worker's own service and client config, with a
  * scripted `fetch` that answers every request itself, so nothing leaves the
@@ -25,6 +25,7 @@ const UNPROOFABLE = 2;
 const LOCAL = 4;
 const CTX = 0x5000;
 const REMOTE_REQUEST = { req_ptr: 0x6000, type: 'prover', method: 'post', encoding: 'ssz' };
+const NO_LOCAL_FALLBACK = 1 << 14; // VERIFY_FLAG_NO_LOCAL_FALLBACK (3.2.5's verify.h)
 
 function scriptedRuntime({ methodType = PROOFABLE, ctx = CTX } = {}) {
   return {
@@ -52,6 +53,16 @@ describe('refuseLocalProving', () => {
       const runtime = refuseLocalProving(raw);
 
       const ctx = runtime.createRpcCtx(...BALANCE, mode);
+      // The C core gets its own stop as well: the read's flags plus
+      // VERIFY_FLAG_NO_LOCAL_FALLBACK.
+      expect(raw.createRpcCtx).toHaveBeenCalledWith(
+        'eth_getBalance',
+        '["0xabc","latest"]',
+        1n,
+        0,
+        2 | NO_LOCAL_FALLBACK,
+        mode
+      );
       // The same question the C core asks when it starts the context.
       expect(raw.getMethodType).toHaveBeenCalledWith(1n, 'eth_getBalance', '["0xabc","latest"]', 2);
       const pending = runtime.executeRpcCtx(ctx);
@@ -110,6 +121,9 @@ describe('refuseLocalProving', () => {
     const raw = scriptedRuntime({ methodType });
     const runtime = refuseLocalProving(raw);
     const ctx = runtime.createRpcCtx(...BALANCE, mode);
+    // The C core's own stop is set for every remote context, and only there.
+    const remote = mode === REMOTE || mode === PROXY;
+    expect(raw.createRpcCtx.mock.calls[0][4]).toBe(remote ? 2 | NO_LOCAL_FALLBACK : 2);
     runtime.executeRpcCtx(ctx);
     runtime.reqSetError(REMOTE_REQUEST, 'HTTP error! Status: 503', 0);
     raw.executeRpcCtx.mockReturnValueOnce({ status: 'error', error: "the core's own" });
@@ -314,6 +328,73 @@ describe('the real Colibri client with a prover that fails (#1059)', () => {
     },
     60_000
   );
+
+  // 3.2.5's fork-schedule refresh (which the worker's clients skip) can be a
+  // context's first request, ahead of the remote proof; the first-execute rule
+  // then tracks nothing. A client that leaves the refresh on, reading through
+  // `rpc()` so no earlier call has refreshed it, shows the C core's own stop
+  // (`VERIFY_FLAG_NO_LOCAL_FALLBACK`, set by the runtime) still holds, and
+  // that without the runtime's stop the same read proves locally.
+  function forkScheduleFirst({ unguarded }) {
+    const source = `
+      const runtime = require(${JSON.stringify(RUNTIME)});
+      if (${unguarded}) {
+        require(${JSON.stringify(path.join(PKG_CJS, 'runtime.js'))}).setRuntimeProvider(() =>
+          require(${JSON.stringify(path.join(PKG_CJS, 'runtime_wasm.js'))}).getWasmRuntime());
+      }
+      const prover = ${JSON.stringify(PROVER)};
+      const fetched = [];
+      globalThis.fetch = async (url, init = {}) => {
+        fetched.push({ url: String(url), method: init.method });
+        return new Response(String(url) === prover ? 'prover down' : 'down', { status: 503 });
+      };
+      const { Colibri, Strategy } = runtime;
+      const store = new Map();
+      (async () => {
+        await Colibri.register_storage({
+          get: (key) => store.get(key) || null,
+          set: (key, value) => store.set(key, Buffer.from(value)),
+          del: (key) => store.delete(key),
+        });
+        const client = new Colibri({
+          chainId: 1, prover: [prover], zk_proof: false, privacy_mode: 'basic',
+          proofStrategy: Strategy.VerifiedOnly, max_latest_age_seconds: 60,
+        });
+        let error = null;
+        try { await client.rpc('eth_getBalance', [${JSON.stringify(ACCOUNT)}, 'latest']); }
+        catch (err) { error = String(err && err.message || err); }
+        return { fetched, error };
+      })().then(
+        (result) => { console.log(JSON.stringify({ probe: true, ...result })); process.exit(0); },
+        (err) => { console.log(JSON.stringify({ probe: true, crash: String(err && err.stack || err) })); process.exit(0); },
+      );
+    `;
+    const stdout = execFileSync(process.execPath, ['-e', source], {
+      encoding: 'utf8',
+      timeout: 60_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const result = JSON.parse(stdout.split('\n').find((l) => l.startsWith('{"probe"')));
+    expect(result.crash).toBeUndefined();
+    return result;
+  }
+
+  test('keeps the stop when the fork-schedule refresh comes before the remote proof', () => {
+    const forkSchedule = ({ url }) => url.endsWith('/eth/v1/config/fork_schedule');
+    const guarded = forkScheduleFirst({ unguarded: false });
+    // The refresh really came first, from the built-in beacon APIs.
+    expect(forkSchedule(guarded.fetched[0])).toBe(true);
+    expect(guarded.fetched.filter((ask) => !forkSchedule(ask))).toEqual([
+      { url: PROVER, method: 'POST' },
+    ]);
+    expect(guarded.error).toContain(`${NO_LOCAL_PROVING_ERROR}: HTTP error! Status: 503`);
+
+    const unguarded = forkScheduleFirst({ unguarded: true });
+    expect(forkSchedule(unguarded.fetched[0])).toBe(true);
+    const proving = unguarded.fetched.filter((ask) => !forkSchedule(ask) && ask.url !== PROVER);
+    expect(builtIn(proving).length).toBeGreaterThan(0);
+    expect(unguarded.error).not.toContain(NO_LOCAL_PROVING_ERROR);
+  }, 60_000);
 
   // Upstream's `rpc()` retries a read without zk proofs, in a fresh context,
   // when the error names a failed "zk sync proof". That retry is a second
