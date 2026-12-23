@@ -138,11 +138,12 @@ function describeToggle(credit) {
  * @param setupState  the publish setup state (for the deposit top-up)
  */
 /**
- * Whether the credit card's balance read (`cb.readAt`, when it started)
- * started at or before the latest landing of a top-up into the same
- * chequebook (main's `payments.landed`): it can't show that top-up.
+ * Whether Freedom verified a top-up into the credit's chequebook at or after
+ * the card's balance read started (`cb.readAt`; main's `payments.landed` is
+ * when Freedom verified it, not when it landed): the balance may not show it.
+ * Said as that, never as an order of landing and reading (Codex round 27).
  */
-function creditReadBeforeLanding(cb, setupState) {
+function verifiedSinceRead(cb, setupState) {
   const landed = setupState?.payments?.landed;
   if (!landed || !Number.isFinite(landed.at)) return false;
   const book = setupState?.account?.chequebook?.address;
@@ -158,6 +159,40 @@ function freshOwnBook(cb, setupState) {
   return typeof book === 'string' && typeof cb?.address === 'string' && book.toLowerCase() === cb.address.toLowerCase();
 }
 
+/**
+ * The credit's tier and why, decided once (Codex round 27 on #1571): the
+ * badge, the status line and the Nodes card all take this. `value` is
+ * 'paying', 'free' or 'unknown'; `reason` names the fact it rests on. Kept
+ * apart: the switch, the node's paying report, and the balance, which
+ * decides only when it is current (no top-up waiting or verified since it
+ * was read: an old zero can't settle the tier now).
+ */
+export function creditTier(credit, { level, balanceCurrent }) {
+  switch (credit?.support) {
+    case 'unsupported':
+      return { value: 'free', reason: 'unsupported' };
+    case 'no-settlement':
+      return { value: 'free', reason: 'ultra-light' };
+    case 'unmanaged':
+      return { value: credit.paying === true ? 'paying' : credit.paying === false ? 'free' : 'unknown', reason: 'unmanaged' };
+    case 'supported':
+      break;
+    default:
+      return { value: 'unknown', reason: 'checking' };
+  }
+  // A switch that reads off beside a node reporting it pays: no tier.
+  if (credit.swapEnable === false) return credit.paying === true ? { value: 'unknown', reason: 'inconsistent' } : { value: 'free', reason: 'switch-off' };
+  const empty = level === 'empty' && balanceCurrent;
+  if (credit.paying === true) return empty ? { value: 'free', reason: 'empty' } : { value: 'paying', reason: 'paying' };
+  if (credit.paying === false) return { value: 'free', reason: empty ? 'empty' : 'not-paying' };
+  return { value: 'unknown', reason: 'unreported' };
+}
+
+const TIER_BADGE = Object.freeze({
+  paying: { text: 'Paying peers', value: 'paying' },
+  free: { text: 'Free tier', value: 'free' },
+});
+
 export function describeBrowsingCredit(credit, setupState) {
   if (!credit || credit.node !== 'running') return { visible: false };
 
@@ -169,7 +204,7 @@ export function describeBrowsingCredit(credit, setupState) {
     available: '--',
     detail: '',
     spend: '',
-    tier: { text: 'Free tier', value: 'free' },
+    tier: TIER_BADGE.free,
     level: 'none',
     status: '',
     showTopUp: false,
@@ -185,8 +220,18 @@ export function describeBrowsingCredit(credit, setupState) {
     view.tier = null;
     return view;
   }
+  // An address the node's answer didn't give in a readable form: unknown,
+  // never "none" (Codex round 27).
+  if (cb?.unknown === true) {
+    view.status = "Freedom couldn't read the node's chequebook just now.";
+    view.tier = null;
+    return view;
+  }
   if (cb === null) {
-    view.status = `This node has no chequebook yet, so ${SLOW}. Your first storage purchase creates and funds it.`;
+    // The node's word that it has none; a purchase sets one up only on a
+    // node Freedom buys through.
+    const buys = credit.support !== 'unmanaged' && !managedOutside(setupState);
+    view.status = `Your node reports no chequebook yet, so ${SLOW}.${buys ? ' Your first storage purchase sets one up.' : ''}`;
     return view;
   }
 
@@ -199,47 +244,41 @@ export function describeBrowsingCredit(credit, setupState) {
   const available = toBigInt(cb.availablePlur) ?? 0n;
   view.level = available < EMPTY_BELOW_PLUR ? 'empty' : available < LOW_BELOW_PLUR ? 'low' : 'ok';
 
-  // The node says whether its cheques pay peers right now (`/node`'s
-  // `settlement.paying`, updated from its funds read every minute); an empty
-  // credit can't write a cheque whatever that read says.
-  const paying = credit.paying === true && view.level !== 'empty';
-  view.tier = paying
-    ? { text: 'Paying peers', value: 'paying' }
-    : { text: 'Free tier', value: 'free' };
+  // Never "used up" or "low" while a top-up may still land, nor from a read
+  // that started before Freedom verified one (#1571): the credit shown may
+  // be out of date, and decides no tier.
+  const held = view.level !== 'ok' && topUpHeld(setupState);
+  const verified = view.level !== 'ok' && !held && verifiedSinceRead(cb, setupState);
+  const tier = creditTier(credit, { level: view.level, balanceCurrent: !held && !verified });
+  view.tier = TIER_BADGE[tier.value] ?? null;
 
-  if (credit.support === 'unsupported') {
-    // This node never spends from the chequebook on downloads.
-    view.costNote = '';
-    view.status = `Paying peers is not supported by this node version, so ${SLOW}.`;
-  } else if (credit.support === 'no-settlement') {
-    view.costNote = '';
-    view.status = `This node cannot pay peers in the mode it runs in (ultra-light), so ${SLOW}.`;
-  } else if (credit.support === 'unmanaged') {
-    if (credit.paying == null) view.tier = null;
-    view.status = 'Whether this node pays peers is set in its own configuration.';
-  } else if (credit.support !== 'supported') {
-    view.tier = null;
+  const tierText = {
+    unsupported: `Paying peers is not supported by this node version, so ${SLOW}.`,
+    'ultra-light': `This node cannot pay peers in the mode it runs in (ultra-light), so ${SLOW}.`,
+    unmanaged: 'Whether this node pays peers is set in its own configuration.',
+    inconsistent: "Freedom can't tell whether this node pays peers: its switch reads off while the node reports paying.",
+    'switch-off': `Paying peers is off, so ${SWAP_OFF}.`,
+    empty: `The credit is used up, so ${SWAP_OFF}.`,
+    'not-paying': `The node is not paying peers yet, so ${SLOW}.`,
+  };
+  if (tier.reason === 'unsupported' || tier.reason === 'ultra-light') view.costNote = '';
+  if (['unsupported', 'ultra-light', 'unmanaged', 'inconsistent', 'switch-off'].includes(tier.reason)) {
+    view.status = tierText[tier.reason];
+  } else if (tier.reason === 'checking' || tier.reason === 'unreported') {
     view.status = '';
-  } else if (credit.swapEnable === false) {
-    view.status = `Paying peers is off, so ${SWAP_OFF}.`;
-  } else if (view.level !== 'ok' && topUpHeld(setupState)) {
-    // Never "used up" or "low" while a top-up may still land (#1571): the
-    // credit shown may be out of date. The deposit screen lists it. What it
-    // says of the tier is the badge's own (`view.tier`), never another.
-    view.status = `A top-up is waiting for confirmation, so the credit shown may be out of date.${paying ? '' : ` Until it shows, ${SWAP_OFF}.`}`;
-  } else if (view.level !== 'ok' && creditReadBeforeLanding(cb, setupState)) {
-    // Nor from this card's own balance read if it started before the latest
-    // top-up into this chequebook landed (the freshness rule): it may not
-    // show it.
-    view.status = `A top-up landed after the credit was read, so the credit shown may be out of date.${paying ? '' : ` Until it shows, ${SWAP_OFF}.`}`;
-  } else if (view.level === 'empty') {
-    view.status = `The credit is used up, so ${SWAP_OFF}.`;
+  } else if (held || verified) {
+    // The stale balance, then the tier as the node reports it now.
+    const stale = held
+      ? 'A top-up is waiting for confirmation, so the credit shown may be out of date.'
+      : 'Freedom verified a top-up, so the credit shown may be out of date.';
+    view.status = tier.value === 'free' ? `${stale} ${tierText['not-paying']}` : stale;
+  } else if (tier.reason === 'empty') {
+    view.status = tierText.empty;
+  } else if (tier.value === 'free') {
+    view.status = tierText['not-paying'];
   } else if (view.level === 'low') {
-    view.status =
-      'The credit is low. When it runs out, downloads and uploads go back to the free tier.';
-  } else if (credit.paying === false) {
-    // Switch on, credit left: the node has not seen the funds yet.
-    view.status = `The node is not paying peers yet, so ${SLOW}.`;
+    // Paying now; the tier the badge doesn't show yet is said as the future.
+    view.status = 'The credit is low. When it runs out, downloads and uploads go back to the free tier.';
   }
 
   const deposit = setupState?.account?.chequebook;
@@ -252,9 +291,10 @@ export function describeBrowsingCredit(credit, setupState) {
     if (canTopUp && deposit.needsTopUp) {
       view.showTopUp = true;
     } else if (deposit && deposit.needsTopUp === false && deposit.managed !== false && freshOwnBook(cb, setupState)) {
-      // An older node's deposit route tops up only to its target, from the
-      // on-chain balance, which only drops once peers cash their cheques.
-      view.status = `${view.status ? `${view.status} ` : ''}The deposit still reads full on chain until peers cash the cheques the node wrote, so there is nothing to top up yet.`;
+      // An older node's deposit route tops up only to its target: on a fresh
+      // read of this credit's own chequebook at its target, nothing to top
+      // up. Why the credit is low beside it is nothing that read says.
+      view.status = `${view.status ? `${view.status} ` : ''}Your node reports the deposit at its target, so there is nothing to top up now.`;
     }
   }
   // Freedom tops up only the node it runs: in place of the top-up, where to

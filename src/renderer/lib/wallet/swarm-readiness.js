@@ -117,6 +117,23 @@ export function describeOperationTitle(operation) {
   }
 }
 
+// What the node last said of a batch it bought (main's `result.seen`), while
+// Freedom checks it and once it stopped: the node's report, never a
+// diagnosis.
+const SEEN_WHILE_CHECKING = Object.freeze({
+  unlisted: "your node doesn't list it yet",
+  pending: 'your node lists it as not usable yet',
+  unreadable: "Freedom couldn't read your node's storage just now",
+});
+const SEEN_AT_END = Object.freeze({
+  usable: 'your node reported it usable',
+  full: 'your node reports it has no room left',
+  'not-propagating': "your node reports it isn't propagating it",
+  unlisted: "your node didn't list it when Freedom last checked",
+  pending: 'your node listed it as not usable yet when Freedom last checked',
+  unreadable: "Freedom couldn't read your node's storage when it last checked",
+});
+
 export function describeExecuting(operation) {
   // Main asks the approvals panel before the node pays for anything
   // (publish-setup-service.js): the decision is there, not here.
@@ -127,9 +144,12 @@ export function describeExecuting(operation) {
     };
   }
   if (operation?.phase === 'confirming') {
+    // Freedom checks the batch with the node and says what it saw last,
+    // nothing before a read (Codex round 27).
+    const seen = SEEN_WHILE_CHECKING[operation.result?.seen] ?? 'nothing read yet';
     return {
-      title: 'Almost Ready',
-      text: 'Your storage is bought. The Swarm network is confirming it, which takes a moment. You can close this screen.',
+      title: 'Checking Your Storage',
+      text: `Your node answered that it bought this storage. Freedom is checking it with your node: ${seen}. You can close this screen.`,
     };
   }
   // Main checks the node and its payer before it sends anything: nothing
@@ -163,12 +183,13 @@ export function describeDone(operation, state = null) {
     // other payment of it shows. Whether the deposit already had enough is
     // nothing this says (only a target read, alreadyFull, establishes that).
     if (operation?.result?.noTransfer) {
-      return 'Your node answered the top-up without a transfer through Freedom. Check Deposit lists any payment it made.';
+      return 'Your node answered the top-up without a transfer through Freedom.';
     }
     const amount = operation?.request?.amountPlur ? formatXbzz(operation.request.amountPlur) : null;
-    // The node's answer, with no verified receipt yet: never "added".
+    // The node's answer, with no verified receipt yet: never "added". Its
+    // transfer is listed with the result (describeTransactions).
     if (operation?.result?.pending) {
-      return `Your node answered the top-up${amount ? ` of ${amount} xBZZ` : ''}. Check Deposit shows its transfer while it waits for confirmation.`;
+      return `Your node answered the top-up${amount ? ` of ${amount} xBZZ` : ''}. Freedom hasn't verified its transfer yet.`;
     }
     // A verified credit, and only that: whether the deposit is at its target,
     // or peers are paid, is for the figures and settings that say so.
@@ -178,10 +199,9 @@ export function describeDone(operation, state = null) {
   }
   if (kind === 'extend') return 'Your storage is extended.';
   // Bought on its own answer: what the node last reported of it, or that
-  // Freedom couldn't confirm it (#1571). Never a failure to buy again on.
-  const seen = operation?.result?.slow !== true
-    ? 'your node reported it usable'
-    : { full: 'your node reports it has no room left', stopped: "your node reports the Swarm network didn't take it" }[operation.result.seen] ?? "Freedom couldn't confirm it is usable";
+  // Freedom couldn't confirm it (#1571, Codex round 27). Never a failure to
+  // buy again on.
+  const seen = SEEN_AT_END[operation?.result?.seen] ?? "Freedom couldn't confirm it is usable";
   // What to do now comes from readiness now, not from that report.
   const now = state?.readiness?.key === 'ready' ? 'You can publish on Swarm now.' : 'Storage shows whether it can be used.';
   return `Your storage is bought; ${seen}. ${now}`;
@@ -245,7 +265,7 @@ export function describePublishCta(state, credit = null) {
     return cta(doing, 'This takes about a minute');
   }
   if (op?.phase === 'confirming') {
-    return cta('Confirming Storage…', 'The network is confirming your storage');
+    return cta('Checking Storage…', 'Freedom is checking your new storage');
   }
   // The same rule as the pay step (publish-setup.js `payableQuote`): only a
   // figure main asks for now (`payable`), the wallet short of it.
@@ -270,9 +290,10 @@ export function describePublishCta(state, credit = null) {
   if (op?.phase === 'failed' && state.readiness?.key !== 'ready') {
     return cta('Publishing Setup', 'The last purchase failed; nothing was sent');
   }
-  // Bought on its own answer, not usable yet: no new plan offered for it.
-  if (op?.phase === 'done' && op.result?.slow === true && state.readiness?.key !== 'ready') {
-    return cta('Manage Storage', "Your storage was bought; it isn't usable yet", 'storage');
+  // Bought on its own answer, and readiness now says it can't publish: no
+  // new plan offered for it, and nothing said of it but where to look.
+  if (op?.phase === 'done' && op.request?.kind === 'buy' && op.result?.batchId && !state.readiness?.ok) {
+    return cta('Manage Storage', 'Storage shows your new batch as your node lists it', 'storage');
   }
 
   switch (state.readiness?.key) {
@@ -282,8 +303,16 @@ export function describePublishCta(state, credit = null) {
       }
       return cta('Manage Storage', 'View and extend your storage', 'storage');
     case 'storage-pending':
-      return cta('Manage Storage', 'New storage is reaching the network', 'storage');
+      // The node's report: a batch still propagating takes uploads (ok); one
+      // without the flag may be new or rejected, so neither is said.
+      return state.readiness.ok
+        ? cta('Manage Storage', 'Uploads wait until your new batch is usable', 'storage')
+        : cta('Manage Storage', "A batch isn't usable yet", 'storage');
     case 'needs-storage':
+      // What to do, as main decided it once (`action`): a batch that exists
+      // is Storage's; a search that couldn't finish is checked first.
+      if (state.readiness.action === 'storage') return cta('Manage Storage', 'None of your storage can be used now', 'storage');
+      if (state.readiness.action === 'check-scan') return cta('Publishing Setup', 'Check before buying: you may own storage already');
       return cta('Set Up Publishing', 'Buy storage to publish on Swarm');
     case 'checking': {
       // Ant is still looking for storage this wallet bought before (#510,

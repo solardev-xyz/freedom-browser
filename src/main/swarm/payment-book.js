@@ -165,6 +165,9 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
       const proof = [...records.values()].find((other) => other.hash === record.hash && !isOpen(other));
       if (!proof) continue;
       record.state = proof.state;
+      // The transaction's own times: a copy admitted after its receipt
+      // never dates it after it was verified (Codex round 27).
+      record.at = proof.at;
       record.settledAt = proof.settledAt;
       reconciled = true;
     }
@@ -475,7 +478,10 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
 
   function publicRecord(record) {
     // `sent`: the bridge said it sent it; before that it was only admitted.
-    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, at: record.at, hash: record.hash, sent: record.sent === true };
+    // `kept`: a result on screen points to it, so it stays listed and can't
+    // be dismissed until that result is gone: the screens say so in place
+    // of a Dismiss that would do nothing (Codex round 27).
+    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, at: record.at, hash: record.hash, sent: record.sent === true, kept: kept(record) };
   }
 
   load();

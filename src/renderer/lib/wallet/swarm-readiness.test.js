@@ -135,13 +135,14 @@ describe('swarm-readiness view helpers', () => {
     ).toBe('Freedom verified a credit of 0.1 xBZZ to the chequebook deposit.');
     // Sent in the node's word, with no verified receipt yet (#1571): never "Added".
     expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, pending: true } })).toBe(
-      'Your node answered the top-up of 0.1 xBZZ. Check Deposit shows its transfer while it waits for confirmation.'
+      "Your node answered the top-up of 0.1 xBZZ. Freedom hasn't verified its transfer yet."
     );
     expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, pending: true } })).not.toMatch(/Added/);
     // A 2xx with no transfer of its own, for a chosen amount or the target (round 11): never "Added".
     for (const request of [{ kind: 'deposit', amountPlur: '1000000000000000' }, { kind: 'deposit' }]) {
       const copy = mod.describeDone({ request, result: { deposit: true, noTransfer: true } });
-      expect(copy).toBe('Your node answered the top-up without a transfer through Freedom. Check Deposit lists any payment it made.');
+      // No promise of another list's rows (round 27).
+      expect(copy).toBe('Your node answered the top-up without a transfer through Freedom.');
       expect(copy).not.toMatch(/Added|topped up|credit/);
     }
     expect(mod.describeDone({ request: { kind: 'deposit' }, result: { alreadyFull: true } })).toBe(
@@ -154,31 +155,48 @@ describe('swarm-readiness view helpers', () => {
     );
   });
 
-  test('a bought batch still reaching the network is not called ready yet', () => {
-    const confirming = { phase: 'confirming', request: { kind: 'buy', planId: 'starter' } };
-    expect(mod.describeExecuting(confirming).title).toBe('Almost Ready');
-    // Bought on its own answer: what the node last reported of it, or that
-    // Freedom couldn't confirm it; what to do now from readiness now (round 26).
+  // Round 27: Freedom checks the batch and says only the last thing the node
+  // said; what to do now comes from readiness now, its action decided once.
+  test('a bought batch is checked, said by the last observation only, through a failed read, a recovery, a loss of peers and dismissal', () => {
+    const checking = (seen) => ({ phase: 'confirming', request: { kind: 'buy', planId: 'starter' }, result: { batchId: 'a'.repeat(64), seen } });
+    expect(mod.describeExecuting(checking(null))).toEqual({
+      title: 'Checking Your Storage',
+      text: 'Your node answered that it bought this storage. Freedom is checking it with your node: nothing read yet. You can close this screen.',
+    });
+    expect(mod.describeExecuting(checking('unreadable')).text).toMatch(/: Freedom couldn't read your node's storage just now\./);
+    expect(mod.describeExecuting(checking('unlisted')).text).toMatch(/: your node doesn't list it yet\./);
+    expect(mod.describeExecuting(checking('pending')).text).toMatch(/: your node lists it as not usable yet\./);
+    expect(mod.describeExecuting(checking(null)).text).not.toMatch(/network/i);
+    expect(mod.describePublishCta(stateWith({ operation: checking(null) }))).toMatchObject({ label: 'Checking Storage…', hint: 'Freedom is checking your new storage', target: 'setup' });
     const buy = (result) => ({ request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), ...result } });
     const ready = { readiness: { ok: true, key: 'ready' } };
-    const notReady = { readiness: { ok: false, key: 'needs-storage' } };
-    expect(mod.describeDone(buy({}), ready)).toBe('Your storage is bought; your node reported it usable. You can publish on Swarm now.');
-    // A stale "usable": readiness now says otherwise, so no "publish now".
-    expect(mod.describeDone(buy({}), notReady)).toBe('Your storage is bought; your node reported it usable. Storage shows whether it can be used.');
-    expect(mod.describeDone(buy({ slow: true, seen: 'unconfirmed' }), notReady)).toBe("Your storage is bought; Freedom couldn't confirm it is usable. Storage shows whether it can be used.");
-    // Usable since that poll: readiness now decides.
-    expect(mod.describeDone(buy({ slow: true, seen: 'unconfirmed' }), ready)).toBe("Your storage is bought; Freedom couldn't confirm it is usable. You can publish on Swarm now.");
-    expect(mod.describeDone(buy({ slow: true, seen: 'stopped' }), notReady)).toBe("Your storage is bought; your node reports the Swarm network didn't take it. Storage shows whether it can be used.");
-    expect(mod.describeDone(buy({ slow: true, seen: 'full' }), notReady)).toBe('Your storage is bought; your node reports it has no room left. Storage shows whether it can be used.');
-    // No state read yet: no "publish now".
-    expect(mod.describeDone(buy({}))).not.toMatch(/publish on Swarm now/);
-    expect(mod.describePublishCta(stateWith({ operation: confirming }))).toMatchObject({
-      label: 'Confirming Storage…',
-      target: 'setup',
-    });
-    expect(
-      mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'storage-pending' } }))
-    ).toMatchObject({ label: 'Manage Storage', target: 'storage' });
+    const lostPeers = { readiness: { ok: false, key: 'connecting' } };
+    // Usable at the last poll; then the node loses its peers: no "publish now".
+    expect(mod.describeDone(buy({ seen: 'usable' }), ready)).toBe('Your storage is bought; your node reported it usable. You can publish on Swarm now.');
+    expect(mod.describeDone(buy({ seen: 'usable' }), lostPeers)).toBe('Your storage is bought; your node reported it usable. Storage shows whether it can be used.');
+    // The deadline after a failed read, then a recovery that makes it usable.
+    expect(mod.describeDone(buy({ slow: true, seen: 'unreadable' }), lostPeers)).toBe("Your storage is bought; Freedom couldn't read your node's storage when it last checked. Storage shows whether it can be used.");
+    expect(mod.describeDone(buy({ slow: true, seen: 'unreadable' }), ready)).toBe("Your storage is bought; Freedom couldn't read your node's storage when it last checked. You can publish on Swarm now.");
+    expect(mod.describeDone(buy({ slow: true, seen: 'pending' }), lostPeers)).toBe('Your storage is bought; your node listed it as not usable yet when Freedom last checked. Storage shows whether it can be used.');
+    // The node's report, never a diagnosis.
+    expect(mod.describeDone(buy({ slow: true, seen: 'not-propagating' }), lostPeers)).toBe("Your storage is bought; your node reports it isn't propagating it. Storage shows whether it can be used.");
+    expect(mod.describeDone(buy({ slow: true, seen: 'not-propagating' }), lostPeers)).not.toMatch(/didn't take|rejected|network/);
+    expect(mod.describeDone(buy({ slow: true, seen: 'full' }), lostPeers)).toBe('Your storage is bought; your node reports it has no room left. Storage shows whether it can be used.');
+    expect(mod.describeDone(buy({ seen: 'usable' }))).not.toMatch(/publish on Swarm now/);
+    // On screen, not ready: where to look, nothing more.
+    expect(mod.describePublishCta(stateWith({ operation: { phase: 'done', request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), slow: true, seen: 'not-propagating' } }, readiness: { ok: false, key: 'needs-storage', action: 'storage' } }))).toMatchObject({ label: 'Manage Storage', hint: 'Storage shows your new batch as your node lists it', target: 'storage' });
+    // Dismissed: readiness's own action, never a purchase over a batch that exists.
+    expect(mod.describePublishCta(stateWith({ operation: null, readiness: { ok: false, key: 'needs-storage', action: 'storage' } }))).toMatchObject({ label: 'Manage Storage', target: 'storage' });
+  });
+
+  test("readiness's action picks the card's button: no batches is a purchase, a search that couldn't finish is a check first, a batch that exists is Storage", () => {
+    const needs = (action) => stateWith({ readiness: { ok: false, key: 'needs-storage', action } });
+    expect(mod.describePublishCta(needs('buy'))).toMatchObject({ label: 'Set Up Publishing', hint: 'Buy storage to publish on Swarm', target: 'setup' });
+    expect(mod.describePublishCta(needs('check-scan'))).toMatchObject({ label: 'Publishing Setup', hint: 'Check before buying: you may own storage already', target: 'setup' });
+    expect(mod.describePublishCta(needs('storage'))).toMatchObject({ label: 'Manage Storage', hint: 'None of your storage can be used now', target: 'storage' });
+    // A batch still propagating takes uploads (ok); one without the flag may be new or rejected.
+    expect(mod.describePublishCta(stateWith({ readiness: { ok: true, key: 'storage-pending' } }))).toMatchObject({ label: 'Manage Storage', hint: 'Uploads wait until your new batch is usable', target: 'storage' });
+    expect(mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'storage-pending' } }))).toMatchObject({ label: 'Manage Storage', hint: "A batch isn't usable yet", target: 'storage' });
   });
 
   test('builds an EIP-681 payment request for a plain xDAI transfer on Gnosis', () => {
@@ -285,8 +303,8 @@ describe('swarm-readiness view helpers', () => {
       // A top-up or an extension on its way says what it is doing.
       expect(mod.describePublishCta(stateWith({ operation: { phase: 'executing', request: { kind: 'deposit' } } }))).toMatchObject({ label: 'Topping Up the Deposit…' });
       expect(mod.describePublishCta(stateWith({ operation: { phase: 'executing', request: { kind: 'extend' } } }))).toMatchObject({ label: 'Extending Storage…' });
-      // A bought batch not usable yet offers no new plan.
-      expect(mod.describePublishCta(stateWith({ operation: { phase: 'done', result: { batchId: 'a'.repeat(64), slow: true } }, readiness: { ok: false, key: 'needs-storage' } }))).toMatchObject({ label: 'Manage Storage', target: 'storage' });
+      // A bought batch not usable now offers no new plan.
+      expect(mod.describePublishCta(stateWith({ operation: { phase: 'done', request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), slow: true } }, readiness: { ok: false, key: 'needs-storage' } }))).toMatchObject({ label: 'Manage Storage', target: 'storage' });
     });
 
     test('stays reachable while the node connects or has failed, so setup can explain', () => {

@@ -105,6 +105,50 @@ export function describeSettledPayments(settled, now = Date.now()) {
 /** Notes in words: open past their day, holding nothing back. */
 export function describePaymentNotes(notes, now = Date.now()) {
   if (notes.length === 0) return '';
-  const lines = notes.map((payment) => describePayment(payment, now));
+  // One a shown result points to stays listed, said on its line in place of
+  // a Dismiss that would do nothing (`kept`, Codex round 27).
+  const lines = notes.map((payment) => `${describePayment(payment, now)}${payment.kept === true ? ' (kept while its purchase’s result is shown)' : ''}`);
   return `Never confirmed: ${lines.join('; ')}. ${notes.length > 1 ? 'They no longer hold' : 'It no longer holds'} back a top-up.`;
+}
+
+/** The notes a Dismiss can clear: those no shown result keeps. */
+export function dismissibleNotes(notes) {
+  return notes.filter((payment) => payment.kept !== true);
+}
+
+/** An address as its ends: "0x1234…5678". */
+function shortAddress(address) {
+  return typeof address === 'string' && address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : '';
+}
+
+/**
+ * A result's own transactions in words (main's `transactions`, Codex round
+ * 27): each with its amount, the account it was made from (and a top-up's
+ * chequebook), its hash and its state, whatever account the screens read
+ * now. With none for a purchase that may have paid, what has no record here.
+ */
+export function describeTransactions(operation) {
+  const transactions = Array.isArray(operation?.transactions) ? operation.transactions : [];
+  if (transactions.length === 0) {
+    // A failure or cancellation that didn't say it sent nothing (a missing
+    // outcome is never "nothing sent") says what has no record here.
+    const ended = operation?.phase === 'failed' || operation?.phase === 'cancelled';
+    return ended && operation.outcome !== 'nothing-sent'
+      ? 'Freedom recorded no top-up or swap of it. Network fees and storage payments have no record here.'
+      : '';
+  }
+  const lines = transactions.map((tx) => {
+    const amount = tx.kind === 'swap' ? (tx.amount ? `${formatXdai(tx.amount)} xDAI` : 'xDAI') : tx.amount ? `${formatXbzz(tx.amount)} xBZZ` : '';
+    const what = tx.kind === 'swap' ? `A swap of ${amount} for xBZZ` : `A top-up${amount ? ` of ${amount}` : ''}`;
+    const from = shortAddress(tx.wallet) ? ` from ${shortAddress(tx.wallet)}` : '';
+    const to = tx.kind === 'deposit' && shortAddress(tx.chequebook) ? ` to chequebook ${shortAddress(tx.chequebook)}` : '';
+    const hash = typeof tx.hash === 'string' ? ` (${tx.hash.slice(0, 10)}…${tx.hash.slice(-4)})` : '';
+    const state = {
+      landed: 'landed, by its verified receipt',
+      reverted: "reverted, by its verified receipt, so its amount didn't move",
+      'not-sent': 'handed back, never sent',
+    }[tx.state] ?? (tx.sent === true ? 'sent, waiting for confirmation' : 'waiting for confirmation');
+    return `${what}${from}${to}${hash}: ${state}`;
+  });
+  return `Its transactions: ${lines.join('; ')}.`;
 }

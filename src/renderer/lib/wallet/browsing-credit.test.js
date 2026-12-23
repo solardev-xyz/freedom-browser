@@ -192,14 +192,14 @@ describe('describeBrowsingCredit', () => {
     const open = { id: 'deposit|a', kind: 'deposit', amountPlur: '1000000000000000', at: 1, hash: null };
     for (const micro of [0, 300]) {
       const view = mod.describeBrowsingCredit(withBalance(micro), { ...setup(), payments: { open: [open], notes: [], landed: null } });
-      // The badge and the status from one tier: an empty credit is the free
-      // tier, a low one still pays (round 26).
-      expect(view.status).toBe(
-        micro === 0
-          ? 'A top-up is waiting for confirmation, so the credit shown may be out of date. Until it shows, downloads use the free tier and may be slow, and large uploads can stall.'
-          : 'A top-up is waiting for confirmation, so the credit shown may be out of date.'
-      );
-      expect(view.tier.value).toBe(micro === 0 ? 'free' : 'paying');
+      // The badge and the status from one tier (round 26), and a balance
+      // that may be out of date settles none (round 27): the node's report
+      // that it pays decides.
+      expect(view.status).toBe('A top-up is waiting for confirmation, so the credit shown may be out of date.');
+      expect(view.tier.value).toBe('paying');
+      // A node that reports it doesn't pay: the free tier, said once.
+      const notPaying = mod.describeBrowsingCredit(withBalance(micro, 1000, { paying: false }), { ...setup(), payments: { open: [open], notes: [], landed: null } });
+      expect([notPaying.tier.value, notPaying.status]).toEqual(['free', 'A top-up is waiting for confirmation, so the credit shown may be out of date. The node is not paying peers yet, so downloads use the free tier and may be slow.']);
       // Its Top Up opens the deposit screen, which lists it and asks the user to say they checked.
       expect(view.showTopUp).toBe(true);
     }
@@ -214,16 +214,16 @@ describe('describeBrowsingCredit', () => {
       view.chequebook = { ...view.chequebook, ...(readAt === undefined ? {} : { readAt }) };
       return view;
     };
-    const SINCE = 'A top-up landed after the credit was read, so the credit shown may be out of date.';
-    const SINCE_FREE = `${SINCE} Until it shows, downloads use the free tier and may be slow, and large uploads can stall.`;
+    // A verification time says nothing of when it landed (round 27).
+    const SINCE = 'Freedom verified a top-up, so the credit shown may be out of date.';
     // The setup's balance read is fresh, but the card's credit read started at or before the
     // receipt (it was out at the confirmation, or it is the cached one a failed refresh kept):
     // neither "used up" nor "low".
     for (const readAt of [LANDED_AT - 1, LANDED_AT, undefined]) {
       for (const micro of [0, 300]) {
         const view = mod.describeBrowsingCredit(withRead(micro, readAt), landed());
-        expect(view.status).toBe(micro === 0 ? SINCE_FREE : SINCE);
-        expect(view.tier.value).toBe(micro === 0 ? 'free' : 'paying');
+        expect(view.status).toBe(SINCE);
+        expect(view.tier.value).toBe('paying');
       }
     }
     // A credit read started since: it decides.
@@ -273,7 +273,9 @@ describe('describeBrowsingCredit', () => {
         setup({ needsTopUp: false })
       );
       expect(view.showTopUp).toBe(false);
-      expect(view.status).toMatch(/still reads full on chain until peers cash/);
+      // The node's report of its deposit, nothing of cheques (round 27).
+      expect(view.status).toMatch(/Your node reports the deposit at its target, so there is nothing to top up now\.$/);
+      expect(view.status).not.toMatch(/cheques|cash/);
       // Figures that don't say (an absent flag, contradicting figures) are no
       // full deposit (round 25 on #1571).
       const unsaid = mod.describeBrowsingCredit(withBalance(0, 1000, legacy), setup({ needsTopUp: null }));
@@ -299,9 +301,30 @@ describe('describeBrowsingCredit', () => {
 
   test('no chequebook yet', () => {
     const view = mod.describeBrowsingCredit(credit({ chequebook: null, spend: null }), setup());
-    expect(view.status).toMatch(/no chequebook yet/);
+    expect(view.status).toBe('Your node reports no chequebook yet, so downloads use the free tier and may be slow. Your first storage purchase sets one up.');
     expect(view.tier.value).toBe('free');
     expect(view.spend).toBe('');
+    // A node Freedom doesn't buy through: no purchase promised (round 27).
+    expect(mod.describeBrowsingCredit(credit({ chequebook: null, support: 'unmanaged' }), setup()).status).not.toMatch(/purchase/);
+    // An address the node gave in no readable form: unknown, never none.
+    const unread = mod.describeBrowsingCredit(credit({ chequebook: { unknown: true } }), setup());
+    expect(unread).toMatchObject({ tier: null, status: "Freedom couldn't read the node's chequebook just now." });
+  });
+
+  // Codex round 27: one tier, its badge and its words from the same facts.
+  test('a switch that reads off beside a node reporting it pays is no tier; a switch on, not paying yet, is the free tier with no "go back"', () => {
+    const inconsistent = mod.describeBrowsingCredit(withBalance(300, 1000, { swapEnable: false, paying: true }), setup());
+    expect(inconsistent.tier).toBeNull();
+    expect(inconsistent.status).toBe("Freedom can't tell whether this node pays peers: its switch reads off while the node reports paying.");
+    const notYet = mod.describeBrowsingCredit(withBalance(300, 1000, { paying: false }), setup());
+    expect([notYet.tier.value, notYet.status]).toEqual(['free', 'The node is not paying peers yet, so downloads use the free tier and may be slow.']);
+    expect(notYet.status).not.toMatch(/go back/);
+    const low = mod.describeBrowsingCredit(withBalance(300), setup());
+    expect([low.tier.value, low.status]).toEqual(['paying', 'The credit is low. When it runs out, downloads and uploads go back to the free tier.']);
+    // The tier decided once is the one exported.
+    expect(mod.creditTier(credit({ swapEnable: false, paying: true }), { level: 'ok', balanceCurrent: true })).toEqual({ value: 'unknown', reason: 'inconsistent' });
+    expect(mod.creditTier(credit({ paying: true }), { level: 'empty', balanceCurrent: false })).toEqual({ value: 'paying', reason: 'paying' });
+    expect(mod.creditTier(credit({ paying: true }), { level: 'empty', balanceCurrent: true })).toEqual({ value: 'free', reason: 'empty' });
   });
 
   test('chequebook not read yet', () => {

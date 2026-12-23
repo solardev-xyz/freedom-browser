@@ -4,7 +4,7 @@
  * on #1571).
  */
 
-const { describePublishingStatus, publishingOperationFirst } = require('./settings-publishing.js');
+const { describePublishingStatus, describePublishingRow } = require('./settings-publishing.js');
 
 const quote = { walletAddress: '0x' + '2'.repeat(40), sufficientFunds: false, xdaiToSendWei: '1', send: { display: '0.1' } };
 
@@ -19,17 +19,28 @@ describe('the Swarm publishing status line', () => {
   });
 
   // Round 26 on #1571: the action under way by its kind, and a purchase
-  // that may have paid outranks readiness.
-  test('an extension or a top-up under way is named as that; a purchase that may have paid is said first', () => {
+  // that may have paid outranks readiness. Round 27: the text and the
+  // button's screen are one decision.
+  test('an extension or a top-up under way is named as that; a purchase that may have paid, or one still priced, is said first', () => {
     expect(describePublishingStatus({ operation: { phase: 'executing', request: { kind: 'deposit' } } })).toBe('Topping up the deposit…');
     expect(describePublishingStatus({ operation: { phase: 'executing', request: { kind: 'extend' } } })).toBe('Extending storage…');
     expect(describePublishingStatus({ operation: { phase: 'executing', request: { kind: 'buy' } } })).toBe('Buying storage…');
-    const paid = { readiness: { ok: true, message: 'Ready to publish.' }, operation: { phase: 'failed', outcome: 'may-have-gone-out' } };
-    expect(publishingOperationFirst(paid)).toBe(true);
-    expect(describePublishingStatus(paid)).toBe('A payment of the last purchase may have gone out. Publishing setup says where to check.');
-    expect(publishingOperationFirst({ ...paid, operation: { phase: 'failed', outcome: 'nothing-sent' } })).toBe(false);
-    expect(publishingOperationFirst({ ...paid, operation: { phase: 'executing', request: { kind: 'deposit' } } })).toBe(true);
-    expect(publishingOperationFirst({ ...paid, operation: null })).toBe(false);
+    const ready = { readiness: { ok: true, key: 'ready', message: 'Ready to publish.' } };
+    for (const phase of ['failed', 'cancelled']) {
+      expect(describePublishingRow({ ...ready, operation: { phase, outcome: 'may-have-gone-out' } })).toEqual({ text: 'A payment of the last purchase may have gone out. Publishing setup lists its transactions.', action: 'setup' });
+    }
+    expect(describePublishingRow({ ...ready, operation: { phase: 'failed', outcome: 'nothing-sent' } })).toEqual({ text: 'Ready to publish.', action: 'storage' });
+    expect(describePublishingRow({ ...ready, operation: { phase: 'quoting', payable: false } })).toEqual({ text: 'Freedom is getting a price for the purchase.', action: 'setup' });
+    expect(describePublishingRow({ ...ready, operation: { phase: 'confirming' } })).toEqual({ text: 'Freedom is checking the storage your node bought.', action: 'setup' });
+    expect(describePublishingRow({ ...ready, operation: null })).toEqual({ text: 'Ready to publish.', action: 'storage' });
+  });
+
+  test("readiness's own action picks the screen: a batch that exists is Storage's, none is the setup's", () => {
+    const needs = (action, message) => ({ readiness: { ok: false, key: 'needs-storage', action, message } });
+    expect(describePublishingRow(needs('storage', "None of your storage can be used to publish now. Storage shows each batch's state."))).toEqual({ text: "None of your storage can be used to publish now. Storage shows each batch's state.", action: 'storage' });
+    expect(describePublishingRow(needs('buy', 'Publishing needs storage. Pick a storage plan to start.'))).toMatchObject({ action: 'setup' });
+    expect(describePublishingRow(needs('check-scan', 'The Swarm node could not finish looking…'))).toMatchObject({ action: 'setup' });
+    expect(describePublishingRow({ readiness: { ok: false, key: 'storage-pending', message: "A batch your node lists isn't usable yet." } })).toMatchObject({ action: 'storage' });
   });
 
   test('a held payment says why', () => {

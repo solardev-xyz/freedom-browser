@@ -1112,12 +1112,14 @@ describe('the wallet\'s own kinds', () => {
       '0.015 xDAI',
       `Your Swarm node's wallet  ${OTHER}`,
       'Gnosis Chain (chain 100)',
-      "Your node's wallet needs 0.12 xDAI more.",
+      // The next check, never a promise that it goes ahead (round 27).
+      "Your node's wallet needs 0.12 xDAI more. Once it arrives, Freedom checks the balance and the price again before the purchase goes ahead.",
       "Once this storage is full, it can't take more uploads",
     ]) {
       expect(text).toContain(expected);
     }
     expect(text).toContain('Set aside for network fees');
+    expect(text).not.toContain('goes ahead once it arrives');
 
     const BATCH = 'cd'.repeat(32);
     const extend = { ...WALLET['wallet.swarm_storage'], action: 'extend', batch: BATCH, size: 2_600_000_000, days: 1, immutable: null, deposit: null, toSend: null };
@@ -1174,6 +1176,10 @@ describe('the wallet\'s own kinds', () => {
     expect(checkMessage(message('wallet.swarm_credit', credit)).valid).toBe(true);
     // With its hash, as on the storage card.
     expect(render('wallet.swarm_credit', credit).body.textContent).toContain('A top-up of 0.1 xBZZ started at 14:05 (0x11111111…1111)');
+    // Sent on the bridge's word: "started at … and sent", as on the storage card (round 27).
+    const creditSent = { ...credit, open: [{ ...credit.open[0], sent: true }] };
+    expect(checkMessage(message('wallet.swarm_credit', creditSent)).valid).toBe(true);
+    expect(render('wallet.swarm_credit', creditSent).body.textContent).toContain('A top-up of 0.1 xBZZ started at 14:05 and sent (0x11111111…1111)');
     // Past the list's bound, the older ones left out are counted, never hidden (round 11).
     const omitted = { ...credit, openOmitted: 6 };
     expect(checkMessage(message('wallet.swarm_credit', omitted)).valid).toBe(true);

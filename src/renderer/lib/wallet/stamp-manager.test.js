@@ -1200,7 +1200,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
   // Round 26 on #1571: a full immutable batch is no batch to publish with,
   // as readiness and the move picker count it; a full mutable one takes
   // uploads over its oldest.
-  test('a full immutable batch reads "Full", not "Usable"; a full mutable one says new uploads replace the oldest', async () => {
+  test('a full immutable batch reads "Full", not "Usable"; a full mutable one says new uploads can overwrite earlier ones, as it said while nearly full', async () => {
     const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
     const { elements, emit } = await load({
       state: sized(),
@@ -1212,9 +1212,28 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
     const [immutable, mutable] = cards(elements);
     expect(immutable.children[0].textContent).toBe('Full');
+    // Nearly full, a mutable batch says the same as once it is full (round 27).
+    const nearly = await load({ state: sized(), stamps: [{ ...BATCH, fundedBy: null, isMutable: true, fullness: 0.9 }] });
+    await nearly.emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    expect(warnings(cards(nearly.elements)[0])[0]).toMatch(/^Nearly full: once it is, new uploads can overwrite earlier ones stored with it\./);
     expect(warnings(immutable)[0]).toMatch(/^Full: nothing more can be stored with it\./);
     expect(mutable.children[0].textContent).toBe('Usable');
-    expect(warnings(mutable)[0]).toMatch(/^Full: new uploads replace the oldest ones stored with it\./);
+    expect(warnings(mutable)[0]).toMatch(/^Full: new uploads can overwrite earlier ones stored with it\./);
+  });
+
+  // Codex round 27: a batch that fills between refreshes, its size and
+  // percentage unchanged, is drawn again from main's one reading.
+  test('a batch that fills between refreshes, size and percentage unchanged, is drawn again as Full', async () => {
+    const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
+    const nearly = { ...BATCH, fundedBy: null, isMutable: false, fullness: 0.996, full: false, takesNewStamps: true, usagePercent: 100 };
+    const { elements, emit } = await load({ state: sized(), stamps: [nearly] });
+    await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    expect(cards(elements)[0].children[0].textContent).toBe('Usable');
+    global.window.swarmNode.getStamps = jest.fn().mockResolvedValue({ success: true, stamps: [{ ...nearly, fullness: 1, full: true, takesNewStamps: false }] });
+    await emit({ ...sized(), operation: { id: 'op-1', phase: 'done' } });
+    await flush();
+    expect(cards(elements)[0].children[0].textContent).toBe('Full');
+    expect(warnings(cards(elements)[0])[0]).toMatch(/^Full: nothing more can be stored with it\./);
   });
 
   test('a content-hash origin is named by the ends of its hash, and links to the whole', async () => {
@@ -1434,6 +1453,39 @@ describe('moving uploads to another batch (#1406)', () => {
       expect(elements['stamp-uploads-error'].classList.contains('hidden')).toBe(true);
       screen.mod.closeStampManager();
     }
+  });
+
+  // Codex round 27: an open picker against the batches shown now.
+  test('a batch that can no longer take new stamps leaves an open move picker; with none left, Move goes off', async () => {
+    const uploads = [upload('1', [EXPIRING], { name: 'my-site' })];
+    const swarmNode = node(uploads, { moveUploads: jest.fn() });
+    const roomy = (batch) => ({ ...batch, full: false, takesNewStamps: true });
+    const { elements, emit } = await open({ state: state(), stamps: [EXPIRING, roomy(SITE_LONGER), roomy(LONGER)], node: swarmNode });
+    const [card] = cards(elements);
+    button(card, 'Move Uploads').listeners.click[0]();
+    const [select] = card.querySelectorAll('ui-field__control');
+    expect(select.value).toBe(LONGER.batchId);
+    // A refresh: the picked batch filled.
+    global.window.swarmNode.getStamps = jest.fn().mockResolvedValue({ success: true, stamps: [EXPIRING, roomy(SITE_LONGER), { ...LONGER, full: true, takesNewStamps: false }] });
+    await emit({ ...state(), operation: { id: 'op-9', phase: 'done' } });
+    await flush();
+    expect(select.children.map((option) => option.value)).toEqual([SITE_LONGER.batchId]);
+    expect(select.value).toBe(SITE_LONGER.batchId);
+    expect(texts(card, '.stamp-extend-custom-error')).toEqual(['The batch you picked can no longer take new uploads. Check the one picked now.']);
+    // Opened again: the full batch isn't offered at all, of either kind.
+    const [cancel] = card.querySelectorAll('.stamp-extend-cancel-btn');
+    cancel.listeners.click[0]();
+    button(card, 'Move Uploads').listeners.click[0]();
+    const [reopened] = card.querySelectorAll('ui-field__control');
+    expect(reopened.children.map((option) => option.value)).toEqual([SITE_LONGER.batchId]);
+    // Then the other too: nothing to move to, and no Move.
+    global.window.swarmNode.getStamps = jest.fn().mockResolvedValue({ success: true, stamps: [EXPIRING, { ...SITE_LONGER, full: true, takesNewStamps: false }, { ...LONGER, full: true, takesNewStamps: false }] });
+    await emit({ ...state(), operation: { id: 'op-10', phase: 'done' } });
+    await flush();
+    expect(reopened.children).toHaveLength(0);
+    expect(button(card, 'Move').disabled).toBe(true);
+    await button(card, 'Move').listeners.click[0]();
+    expect(swarmNode.moveUploads).not.toHaveBeenCalled();
   });
 
   test('an expiring batch offers to move what only it keeps to a batch that lasts longer', async () => {
@@ -2251,15 +2303,16 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     elements['stamp-deposit-topup'].listeners.click[0]();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const { openPublishSetup } = await import('./publish-setup.js');
-    expect(openPublishSetup).toHaveBeenLastCalledWith({ error: null, open: ['deposit|run:1|#3'] });
+    expect(openPublishSetup).toHaveBeenLastCalledWith({ error: null, open: ['deposit|run:1|#3'], about: null });
     // The storage screen again (the refusal took the user to Setup), as a
     // refusal is handed over only by the screen that still has the
     // sidebar (#1599).
     await mod.openStampManager();
-    window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: false, error: 'Freedom is already extending storage. Wait for it to finish.' });
+    // With the result it speaks of (round 27).
+    window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: false, error: 'Freedom is already extending storage. Wait for it to finish.', operation: { id: 3, phase: 'executing' } });
     elements['stamp-deposit-topup'].listeners.click[0]();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(openPublishSetup).toHaveBeenLastCalledWith({ error: 'Freedom is already extending storage. Wait for it to finish.', open: null });
+    expect(openPublishSetup).toHaveBeenLastCalledWith({ error: 'Freedom is already extending storage. Wait for it to finish.', open: null, about: { id: 3, phase: 'executing' } });
   });
 
   // Codex round 26 on #1571: the static warning says what the node reports,
@@ -2297,6 +2350,17 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     window.publishSetup.dismissPaymentNote = jest.fn();
     for (const fn of elements['stamp-dismiss-notes'].listeners.click) fn({ type: 'click' });
     expect(window.publishSetup.dismissPaymentNote).toHaveBeenCalledWith(openTopUp.id);
+    // A note a shown result keeps: no Dismiss for it, and a click clears only
+    // the others (round 27).
+    const keptNote = { ...openTopUp, id: 'deposit|kept', kept: true };
+    await emit(dry({ payments: payments({ notes: [keptNote] }) }));
+    expect(visible('stamp-dismiss-notes')).toBe(false);
+    expect(elements['stamp-payment-notes'].textContent).toContain('(kept while its purchase’s result is shown)');
+    await emit(dry({ payments: payments({ notes: [keptNote, openTopUp] }) }));
+    expect(visible('stamp-dismiss-notes')).toBe(true);
+    window.publishSetup.dismissPaymentNote = jest.fn();
+    for (const fn of elements['stamp-dismiss-notes'].listeners.click) fn({ type: 'click' });
+    expect(window.publishSetup.dismissPaymentNote.mock.calls).toEqual([[openTopUp.id]]);
     // Open again: the click is the acknowledgement.
     await emit(dry({ payments: payments({ open: [openTopUp] }) }));
     window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: true });

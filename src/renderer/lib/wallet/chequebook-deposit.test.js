@@ -69,6 +69,8 @@ const account = (overrides = {}) => ({
   xdai: '0.5',
   xdaiWei: '500000000000000000',
   chequebook: book('0', true),
+  // Main's one reading (chequebookState): 'absent' only on the node's word.
+  chequebookState: overrides.chequebook === null ? 'absent' : 'present',
   readAt: READ_AT,
   stale: false,
   ...overrides,
@@ -399,6 +401,35 @@ test('a payment open past its day is a note: listed with Dismiss, holding nothin
   expect(screen.elements['chequebook-dismiss-notes'].classList.contains('hidden')).toBe(true);
 });
 
+// Round 27: a note a shown result keeps says so on its line; Dismiss is
+// offered only for notes it can clear, and clears only those.
+test('a note its purchase\'s result keeps is marked, never offered a Dismiss that does nothing; in a mixed list Dismiss clears only the others', async () => {
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  const kept = { ...openTopUp({ id: 'deposit|run:1|#1', at: new Date(2026, 11, 19, 9, 30).getTime() }), kept: true };
+  screen.answers[0](state({ payments: payments({ notes: [kept] }) }));
+  await opening;
+  expect(screen.elements['chequebook-payment-notes'].textContent).toBe(
+    'Never confirmed: A top-up of 0.1 xBZZ started at Dec 19, 09:30 (0x77777777…7777) (kept while its purchase’s result is shown). It no longer holds back a top-up.'
+  );
+  expect(screen.elements['chequebook-dismiss-notes'].classList.contains('hidden')).toBe(true);
+  const other = { ...openTopUp({ id: 'deposit|run:1|#2', hash: '0x' + '8'.repeat(64), at: new Date(2026, 11, 19, 9, 40).getTime() }), kept: false };
+  screen.push(state({ payments: payments({ notes: [kept, other] }) }));
+  expect(screen.elements['chequebook-dismiss-notes'].classList.contains('hidden')).toBe(false);
+  window.publishSetup.dismissPaymentNote = jest.fn();
+  screen.elements['chequebook-dismiss-notes'].dispatch('click');
+  expect(window.publishSetup.dismissPaymentNote.mock.calls).toEqual([[other.id]]);
+});
+
+// Round 27: the introduction says what a chequebook is for, not that this
+// node has one.
+test("the screen's introduction doesn't say this node has a chequebook", () => {
+  const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.html'), 'utf8');
+  const start = html.indexOf('data-title="Chequebook Deposit"');
+  const intro = /<p class="stamp-manager-intro">([\s\S]*?)<\/p>/.exec(html.slice(start))[1].replace(/\s+/g, ' ').trim();
+  expect(intro).toBe('A node with a chequebook can pay other nodes for bandwidth from an xBZZ deposit in it: for uploads, and for downloads faster than the free tier. The deposit stays yours until it is spent.');
+});
+
 test('the payments the chain settled are listed, each with whether it landed (round 24)', async () => {
   const screen = await load();
   const opening = screen.mod.openChequebookDeposit();
@@ -472,7 +503,7 @@ test('round 13, finding 5: a book its node tops up by itself still lists what of
 test("a chequebook the node's answer didn't let Freedom read is said as unread, not as missing", async () => {
   const screen = await load();
   const opening = screen.mod.openChequebookDeposit();
-  screen.answers[0](state({ account: { ...account({ chequebook: null }), chequebookRead: false } }));
+  screen.answers[0](state({ account: account({ chequebook: null, chequebookState: 'unknown' }) }));
   await opening;
   expect(screen.text()).toMatch(/^Freedom couldn't read your node's chequebook just now\./);
   expect(screen.text()).not.toMatch(/no chequebook yet/);
@@ -494,15 +525,18 @@ test("the deposit is said to be at its target only on agreeing figures; figures 
   let opening = atTarget.mod.openChequebookDeposit();
   atTarget.answers[0](state({ account: account({ chequebook: book('0.001', false) }) }));
   await opening;
-  expect(atTarget.text()).toBe('Your node reports the deposit at its target. Your node tops it up by itself when you buy storage.');
+  // No prediction of how it is kept topped up (round 27).
+  expect(atTarget.text()).toBe('Your node reports the deposit at its target.');
   expect(atTarget.topUpOffered()).toBe(false);
   const unsaid = await load();
   opening = unsaid.mod.openChequebookDeposit();
   unsaid.answers[0](state({ account: account({ chequebook: book('0', null) }) }));
   await opening;
-  expect(unsaid.text()).toBe("Your node's figures don't say whether the deposit needs a top-up.");
+  // Round 27: a top-up to the target is priced only on figures that agree,
+  // so none is offered on figures that don't say.
+  expect(unsaid.text()).toBe("Your node's figures don't say whether the deposit needs a top-up, so no top-up to its target is offered now.");
   expect(unsaid.text()).not.toMatch(/funded|full|used up/);
-  expect(unsaid.topUpOffered()).toBe(true);
+  expect(unsaid.topUpOffered()).toBe(false);
 });
 
 test("a top-up refused on open payments hands Setup their ids, never main's prose (round 25)", async () => {
@@ -515,13 +549,14 @@ test("a top-up refused on open payments hands Setup their ids, never main's pros
   screen.elements['chequebook-deposit-btn'].dispatch('click');
   await new Promise((resolve) => setTimeout(resolve, 0));
   const { openPublishSetup } = await import('./publish-setup.js');
-  expect(openPublishSetup).toHaveBeenCalledWith({ error: null, open: [other.id] });
-  // Any other refusal goes over as it is.
-  window.publishSetup.arm.mockResolvedValue({ ok: false, error: 'Freedom is already buying storage. Wait for it to finish.' });
+  expect(openPublishSetup).toHaveBeenCalledWith({ error: null, open: [other.id], about: null });
+  // Any other refusal goes over as it is, with the result it speaks of
+  // (round 27).
+  window.publishSetup.arm.mockResolvedValue({ ok: false, error: 'Freedom is already buying storage. Wait for it to finish.', operation: { id: 4, phase: 'executing' } });
   screen.mod.openChequebookDeposit();
   screen.answers[1](state({ account: account({ chequebook: book('0', true) }) }));
   await new Promise((resolve) => setTimeout(resolve, 0));
   screen.elements['chequebook-deposit-btn'].dispatch('click');
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(openPublishSetup).toHaveBeenLastCalledWith({ error: 'Freedom is already buying storage. Wait for it to finish.', open: null });
+  expect(openPublishSetup).toHaveBeenLastCalledWith({ error: 'Freedom is already buying storage. Wait for it to finish.', open: null, about: { id: 4, phase: 'executing' } });
 });

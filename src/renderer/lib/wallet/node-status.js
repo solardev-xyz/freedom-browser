@@ -543,9 +543,13 @@ function updateSwarmBalances() {
   const listed = ['open', 'notes', 'settled'].some((list) => Array.isArray(payments?.[list]) && payments[list].length > 0);
   swarmChequebookGroup?.classList.toggle('hidden', !chequebook && !listed);
   chequebookFullAddress = chequebook?.address || null;
+  // Copy only an address there is.
+  document.getElementById('swarm-chequebook-copy')?.classList.toggle('hidden', !chequebookFullAddress);
   if (!chequebook) {
+    // "None yet" only on the node's word (main's chequebookState 'absent');
+    // missing, malformed or unread is unknown (Codex round 27).
     if (swarmChequebookAddress) {
-      swarmChequebookAddress.textContent = 'None yet';
+      swarmChequebookAddress.textContent = account?.chequebookState === 'absent' ? 'None yet' : 'Unknown';
       swarmChequebookAddress.title = '';
     }
     if (swarmChequebookBalance) swarmChequebookBalance.textContent = '--';

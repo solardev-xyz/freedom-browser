@@ -2225,20 +2225,13 @@ const renderSwarmPublishingRow = (settings, setupState) => {
     return;
   }
 
-  const readiness = setupState.readiness || {};
-  // A purchase under way, or one that may have paid, is said before
-  // readiness (settings-publishing.js, loaded before this script).
+  // The text and the screen its button opens, decided once
+  // (settings-publishing.js, loaded before this script).
   // eslint-disable-next-line no-undef
-  if ((readiness.ok || readiness.key === 'storage-pending') && !publishingOperationFirst(setupState)) {
-    swarmPublishingHelp.textContent = readiness.message;
-    showAction('Manage storage', 'storage');
-    return;
-  }
-
-  // settings-publishing.js, loaded before this script.
-  // eslint-disable-next-line no-undef
-  swarmPublishingHelp.textContent = describePublishingStatus(setupState);
-  showAction('Set up publishing', 'setup');
+  const row = describePublishingRow(setupState);
+  swarmPublishingHelp.textContent = row.text;
+  if (row.action === 'storage') showAction('Manage storage', 'storage');
+  else showAction('Set up publishing', 'setup');
 };
 
 const refreshSwarmPublishingRow = async () => {

@@ -294,7 +294,7 @@ describe('while the approvals panel asks (#1561, one sidebar)', () => {
 describe('an unconfirmed top-up (round 6 on #1565)', () => {
   test('Check Deposit closes this screen, then opens the chequebook deposit: one screen at a time', async () => {
     const state = payState();
-    state.operation = { id: 9, phase: 'failed', outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
+    state.operation = { id: 9, phase: 'failed', outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out.", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
@@ -417,7 +417,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     ['the panel approves', { phase: 'done', result: { deposit: true, pending: true } }],
     ['the panel rejects', null],
   ])('a payment that may have gone out, then a new purchase refused on open payments: it enters review with the list, and "I checked" acknowledges what is drawn; %s (round 24)', async (_label, after) => {
-    const state = failedTopUp({ id: 21, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought." });
+    const state = failedTopUp({ id: 21, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out." });
     state.payments = { open: [STOPPING], notes: [], landed: null };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
@@ -445,7 +445,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     ['confirmed', { open: [], notes: [], landed: null }],
     ['past its day', { open: [], notes: [STOPPING], landed: null }],
   ])('a payment the refusal named that is %s before the click: the review ends, and a new purchase goes plain (round 11)', async (_label, payments) => {
-    const state = failedTopUp({ id: 23, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought." });
+    const state = failedTopUp({ id: 23, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out." });
     state.payments = { open: [STOPPING], notes: [], landed: null };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
@@ -463,7 +463,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
   });
 
   test('round 12, finding 7: a refused start whose result changes before the next click no longer stands above it', async () => {
-    const state = failedTopUp({ id: 25, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought." });
+    const state = failedTopUp({ id: 25, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out." });
     state.payments = { open: [STOPPING], notes: [], landed: null };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
@@ -511,6 +511,45 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(ctx.elements['publish-setup-error'].textContent).toContain('0x77777777…7777');
   });
 
+  // Round 27: a result carries its own transactions, said beside its words.
+  test("a failed result shows its own transactions: amount, account, hash and verified state; a pending top-up's done view too", async () => {
+    const tx = { kind: 'deposit', amount: '1000000000000000', hash: `0x${'7'.repeat(64)}`, wallet: '0x' + '22'.repeat(20), chequebook: '0x' + '33'.repeat(20), sent: true, state: 'reverted' };
+    const ctx = await load({ state: failedTopUp({ outcome: 'may-have-gone-out', error: 'Your Swarm node answered the top-up as done. A payment for this purchase may have gone out.', transactions: [tx] }) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe("Your Swarm node answered the top-up as done. A payment for this purchase may have gone out. Its transactions: A top-up of 0.1 xBZZ from 0x2222…2222 to chequebook 0x3333…3333 (0x77777777…7777): reverted, by its verified receipt, so its amount didn't move.");
+    const done = await load({ state: failedTopUp({ phase: 'done', outcome: 'done', error: null, result: { deposit: true, pending: true }, transactions: [{ ...tx, state: 'waiting' }, { kind: 'swap', amount: '432000000000000000', hash: null, wallet: tx.wallet, chequebook: null, sent: false, state: 'not-sent' }] }) });
+    await done.mod.openPublishSetup();
+    expect(done.elements['publish-done-text'].textContent).toBe("Your node answered the top-up of 0.1 xBZZ. Freedom hasn't verified its transfer yet. Its transactions: A top-up of 0.1 xBZZ from 0x2222…2222 to chequebook 0x3333…3333 (0x77777777…7777): sent, waiting for confirmation; A swap of 0.432 xDAI for xBZZ from 0x2222…2222: handed back, never sent.");
+  });
+
+  // Round 27: a read that failed is no state of main's for this visit; a
+  // push since is.
+  test("a refusal handed over isn't cleared by an older cached list when main's read fails; a push from main decides", async () => {
+    const state = { ...payState(), operation: null, payments: { open: [STOPPING], notes: [], landed: null } };
+    const ctx = await load({ state });
+    ctx.emitState({ ...state, payments: { open: [], notes: [], landed: null } });
+    window.publishSetup.getState.mockRejectedValueOnce(new Error('ipc gone'));
+    await ctx.mod.openPublishSetup({ open: [STOPPING.id] });
+    // Kept through the failed read, so main's push with the row lists it.
+    ctx.emitState(state);
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    expect(ctx.elements['publish-setup-error'].textContent).toContain('0x77777777…7777');
+    ctx.emitState({ ...state, payments: { open: [], notes: [], landed: null } });
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+  });
+
+  // Round 27: a plain refusal names the result it speaks of; one that
+  // changed before this screen read main (a rejection in the panel) drops it.
+  test('a plain refusal tied to a result that changed before the first read is never shown beside it', async () => {
+    const pricing = { ...payState(), operation: { ...payState().operation, phase: 'quoting', payable: false } };
+    const cancelled = { ...pricing, operation: { ...pricing.operation, phase: 'cancelled', outcome: 'may-have-gone-out', error: 'The purchase was cancelled. A payment for this purchase may have gone out.' } };
+    const ctx = await load({ state: pricing });
+    window.publishSetup.getState.mockResolvedValueOnce(cancelled);
+    await ctx.mod.openPublishSetup({ error: 'The purchase on screen may have sent a payment. Cancel it first; its result then says where to check.', about: { id: pricing.operation.id, phase: 'quoting' } });
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    expect(ctx.visible('publish-setup-failed')).toBe(true);
+  });
+
   // Round 26: a plain refusal another screen hands over belongs to the
   // result on screen, and goes when that result changes (a rejection in the
   // panel cancelling it).
@@ -519,7 +558,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     const ctx = await load({ state: pricing });
     await ctx.mod.openPublishSetup({ error: 'The purchase on screen may have sent a payment. Cancel it first; its result then says where to check.' });
     expect(ctx.visible('publish-setup-error')).toBe(true);
-    ctx.emitState({ ...pricing, operation: { ...pricing.operation, phase: 'cancelled', outcome: 'may-have-gone-out', error: 'The purchase was cancelled. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.' } });
+    ctx.emitState({ ...pricing, operation: { ...pricing.operation, phase: 'cancelled', outcome: 'may-have-gone-out', error: 'The purchase was cancelled. A payment for this purchase may have gone out.' } });
     expect(ctx.visible('publish-setup-error')).toBe(false);
     expect(ctx.visible('publish-setup-failed')).toBe(true);
   });
@@ -528,7 +567,8 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     const ctx = await load({ state: failedTopUp({ id: 24, phase: 'done', error: null, result: { deposit: true, noTransfer: true } }) });
     await ctx.mod.openPublishSetup();
     expect(ctx.visible('publish-setup-done')).toBe(true);
-    expect(ctx.elements['publish-done-text'].textContent).toBe('Your node answered the top-up without a transfer through Freedom. Check Deposit lists any payment it made.');
+    // No promise that another list has any payment it made (round 27).
+    expect(ctx.elements['publish-done-text'].textContent).toBe('Your node answered the top-up without a transfer through Freedom.');
     expect(ctx.elements['publish-done-text'].textContent).not.toMatch(/Added/);
   });
 
@@ -548,12 +588,14 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     ['a payment that may have gone out', { outcome: 'may-have-gone-out' }],
     ['no outcome said', { outcome: undefined }],
   ])('%s: Check Deposit first, and Start a New Purchase second, a request of its own (main blocks it on open payments)', async (_label, overrides) => {
-    const ctx = await load({ state: failedTopUp({ ...overrides, error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought." }) });
+    const ctx = await load({ state: failedTopUp({ ...overrides, error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out." }) });
     window.publishSetup.arm.mockResolvedValue({ ok: true });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
-    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe("Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.");
+    // With what the result itself knows of its payments: none recorded here
+    // (round 27).
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe("Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Freedom recorded no top-up or swap of it. Network fees and storage payments have no record here.");
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
     expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
@@ -569,7 +611,7 @@ describe('a swap that may still land (rounds 14–15 on #1568; the open payments
       id: 11,
       phase: 'failed',
       outcome: 'may-have-gone-out',
-      error: 'Topping up the deposit stopped at the "swap xDAI for xBZZ" step: your node reports its connection to Gnosis Chain dropped. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.',
+      error: 'Topping up the deposit stopped at the "swap xDAI for xBZZ" step: your node reports its connection to Gnosis Chain dropped. A payment for this purchase may have gone out.',
       request: { kind: 'deposit', amountPlur: '1000000000000000' },
       quote: null,
       ...overrides,
@@ -1538,7 +1580,7 @@ describe('round 21: results and refusals', () => {
 describe('round 25: a cancellation that may have paid', () => {
   const cancelledState = () => {
     const state = payState();
-    state.operation = { ...state.operation, payable: false, phase: 'cancelled', outcome: 'may-have-gone-out', notice: null, error: 'The purchase was cancelled. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.' };
+    state.operation = { ...state.operation, payable: false, phase: 'cancelled', outcome: 'may-have-gone-out', notice: null, error: 'The purchase was cancelled. A payment for this purchase may have gone out.' };
     return state;
   };
 
@@ -1550,7 +1592,7 @@ describe('round 25: a cancellation that may have paid', () => {
     await flush();
     expect(window.publishSetup.cancel).toHaveBeenCalledWith(30);
     expect(ctx.visible('publish-setup-failed')).toBe(true);
-    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe('The purchase was cancelled. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.');
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe('The purchase was cancelled. A payment for this purchase may have gone out. Freedom recorded no top-up or swap of it. Network fees and storage payments have no record here.');
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Close');
     ctx.elements['publish-failed-cancel'].dispatch('click');
@@ -1569,12 +1611,12 @@ describe('round 22: no Try Again main would refuse, and prices of another node',
     const state = payState();
     state.operation = { id: 15, phase: 'failed', outcome: 'nothing-sent', blocked: false, error: "Topping up the deposit: your Swarm node refused it (HTTP 400). Nothing was sent for this purchase.", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
     const ctx = await load({ state });
-    const refusal = "Freedom doesn't try this purchase again. A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought.";
+    const refusal = "Freedom doesn't try this purchase again. A payment for this purchase may have gone out.";
     window.publishSetup.arm.mockResolvedValueOnce({ ok: false, stale: true, error: refusal });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Try Again');
     // Main's state by then: the result says a payment may have gone out.
-    window.publishSetup.getState.mockResolvedValue({ ...state, operation: { ...state.operation, outcome: 'may-have-gone-out', error: "Topping up the deposit: your Swarm node refused it (HTTP 400). A payment for this purchase may have gone out: Check Deposit lists top-ups and swaps, and Storage shows storage you bought." } });
+    window.publishSetup.getState.mockResolvedValue({ ...state, operation: { ...state.operation, outcome: 'may-have-gone-out', error: "Topping up the deposit: your Swarm node refused it (HTTP 400). A payment for this purchase may have gone out." } });
     ctx.elements['publish-failed-retry'].dispatch('click');
     await flush();
     await flush();

@@ -417,6 +417,11 @@ describe('createBrowsingCreditService', () => {
     const state = await stopped.svc.getState();
     expect(state.chequebook).toBeUndefined();
     expect(stopped.api.getChequebookBalance).not.toHaveBeenCalled();
+
+    // A malformed address is no "none" (round 27 on #1571): unknown, said so.
+    const malformed = makeService({ address: '0x1234' });
+    expect((await malformed.svc.getState()).chequebook).toEqual({ unknown: true });
+    expect(malformed.api.getChequebookBalance).not.toHaveBeenCalled();
   });
 
   test('says when availableBalance is only the on-chain upper bound', async () => {

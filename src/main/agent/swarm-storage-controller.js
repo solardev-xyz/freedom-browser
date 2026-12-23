@@ -77,7 +77,15 @@ function cancelled(op) {
     state: 'cancelled',
     outcome,
     message: `The purchase was rejected or cancelled. ${outcome === 'nothing-sent' ? NOTHING_SENT : MAY_HAVE_GONE_OUT}`,
+    transactions: transactionsOf(op),
   };
+}
+
+// The operation's own transactions as main composed them (each with its
+// hash, account and verified state), never a list read for the account now
+// (Codex round 27). Taken as they are.
+function transactionsOf(op) {
+  return Array.isArray(op?.transactions) ? op.transactions : [];
 }
 
 function summary(op, node = null) {
@@ -86,11 +94,11 @@ function summary(op, node = null) {
   // How it ended, one of three outcomes, and its words, as main composed
   // them from the operation's facts as it was read: taken as they are,
   // never written here (spend-wording.js).
-  if (op.phase === 'done') return { ...base, state: 'done', outcome: 'done', result: op.result ?? null };
+  if (op.phase === 'done') return { ...base, state: 'done', outcome: 'done', result: op.result ?? null, transactions: transactionsOf(op) };
   if (op.phase === 'failed') {
     // Missing evidence is never "nothing sent".
     const outcome = op.outcome === 'nothing-sent' ? 'nothing-sent' : 'may-have-gone-out';
-    return { ...base, state: 'failed', outcome, error: op.error ?? (outcome === 'nothing-sent' ? NOTHING_SENT : MAY_HAVE_GONE_OUT) };
+    return { ...base, state: 'failed', outcome, error: op.error ?? (outcome === 'nothing-sent' ? NOTHING_SENT : MAY_HAVE_GONE_OUT), transactions: transactionsOf(op) };
   }
   if (op.phase === 'cancelled') return cancelled(op);
   // Held: Freedom isn't asking for a payment (the node's wallet isn't the

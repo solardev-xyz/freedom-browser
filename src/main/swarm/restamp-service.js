@@ -44,7 +44,7 @@ const fs = require('fs');
 const path = require('path');
 const log = require('electron-log');
 const antApi = require('./ant-storage-api');
-const { batchIdKey } = require('./swarm-service');
+const { batchIdKey, isUsableStamp, takesNewStamps } = require('./swarm-service');
 // The publish history is the core's (design 0015, "Methods main calls").
 const { coreOps: publishHistory } = require('./publish-history');
 
@@ -574,8 +574,13 @@ async function startMove({ references, batchId, seenMove } = {}) {
   const batch = (Array.isArray(stamps.data?.stamps) ? stamps.data.stamps : []).find(
     (entry) => batchIdKey(entry?.batchID) === target
   );
-  if (!batch || batch.usable !== true) {
+  if (!batch || !isUsableStamp(batch)) {
     return { ok: false, error: 'That batch is not usable. Pick another one.' };
+  }
+  // On this fresh read, by the picker's own rule: a full batch takes no new
+  // stamp without overwriting (swarm-service.js takesNewStamps).
+  if (!takesNewStamps(batch)) {
+    return { ok: false, error: 'That batch has no room left. Pick another one.' };
   }
   const list = readPinList(pins);
   if (!list) return { ok: false, error: PIN_LIST_UNREADABLE };

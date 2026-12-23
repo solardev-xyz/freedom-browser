@@ -61,6 +61,11 @@ describe('Freedom built-in Agent skills', () => {
     expect(content.toString('utf8')).toContain('`GET /stamps`, `GET /batches/<batchID>`');
     expect(content.toString('utf8')).toContain('none says which purchase paid for it');
     expect(content.toString('utf8')).not.toContain('likely');
+    // A result's own transactions, and what a done top-up's flags mean, never
+    // a pointer to a list read for the account now (round 27 on #1571).
+    expect(content.toString('utf8')).toContain('relay that text and its `transactions`');
+    expect(content.toString('utf8')).toContain('`result.pending` means its transfer still waits for a verified receipt');
+    expect(content.toString('utf8')).not.toContain('Check Deposit lists top-ups and swaps');
   });
 
   test.each([
