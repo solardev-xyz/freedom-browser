@@ -2999,7 +2999,7 @@
   align-items: center;
 }
 
-.x402-grant input[type="number"],
+.x402-grant input[type="text"],
 .x402-grant-select {
   background: rgba(127, 127, 127, 0.08);
   border: 1px solid var(--border);
@@ -3010,8 +3010,8 @@
   font-family: inherit;
 }
 
-.x402-grant input[type="number"] {
-  width: 100px;
+.x402-grant input[type="text"] {
+  width: 130px;
   padding-right: 56px;
   text-align: right;
 }
@@ -3020,10 +3020,10 @@
   width: 130px;
 }
 
-.x402-grant input[type="number"]::-webkit-outer-spin-button,
-.x402-grant input[type="number"]::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
+.x402-grant-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--danger);
 }
 
 .x402-grant-input-suffix {

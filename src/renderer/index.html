@@ -4865,12 +4865,16 @@
                              DEFAULT_GRANT_CAP_USDC + the selected entry's
                              asset; keeps the JS as the only source of
                              truth for default copy. -->
+                        <!-- type="text" so the value read at Pay is
+                             exactly the text on screen (a number field
+                             reports "" for text it cannot parse). -->
                         <input
-                          type="number"
+                          type="text"
                           id="x402-approval-grant-cap-input"
-                          min="1"
-                          step="1"
-                          inputmode="numeric"
+                          inputmode="decimal"
+                          autocomplete="off"
+                          spellcheck="false"
+                          aria-describedby="x402-approval-grant-cap-error"
                         />
                         <span
                           class="x402-grant-input-suffix"
@@ -4890,6 +4894,11 @@
                       ></select>
                     </div>
                   </div>
+                  <p
+                    class="x402-grant-error hidden"
+                    id="x402-approval-grant-cap-error"
+                    role="alert"
+                  ></p>
                 </div>
 
                 <div class="dapp-tx-actions">

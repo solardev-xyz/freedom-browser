@@ -1,0 +1,2 @@
+- An x402 auto-pay spend cap below 1 USDC is kept as typed instead of becoming 10 when you click Pay ([#1589](https://github.com/solardev-xyz/freedom-browser/issues/1589))
+  - An invalid cap keeps Pay disabled and says why

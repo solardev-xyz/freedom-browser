@@ -61,6 +61,27 @@ function authorizationRunwaySeconds(payload) {
 }
 
 /**
+ * Refuse an auto-pay grant that is not exactly a cap the user could have
+ * typed for this charge: a positive atomic amount (digit string) that
+ * covers the payment being approved, and a positive window. Checked here,
+ * before anything is signed, so a bad grant stops the payment with a
+ * message on the card instead of being dropped after the charge went out.
+ */
+function assertValidGrant(grant, tuple) {
+  if (!tuple) throw new Error('Refusing to pay: auto-pay is not available for this payment');
+  const { capAmount, windowSeconds } = grant;
+  if (typeof capAmount !== 'string' || !/^\d+$/.test(capAmount) || BigInt(capAmount) === 0n) {
+    throw new Error('Refusing to pay: the spend cap must be more than 0');
+  }
+  if (BigInt(capAmount) < BigInt(tuple.amount)) {
+    throw new Error('Refusing to pay: the spend cap must cover this payment');
+  }
+  if (!Number.isFinite(windowSeconds) || windowSeconds <= 0) {
+    throw new Error('Refusing to pay: invalid auto-pay window');
+  }
+}
+
+/**
  * Sign the currently-detected payment for `webContentsId` and queue a
  * retry of the original URL. Throws on any failure (vault locked, URL
  * unparseable, client error, an authorization that expired while it was
@@ -118,6 +139,8 @@ async function signAndQueueRetry(webContentsId, opts = {}) {
   }
   catch { throw new Error('Refusing to pay: unparseable URL'); }
   if (!origin) throw new Error('Refusing to pay: unnormalisable origin');
+  const tuple = tupleFromAccept(selectedAccept);
+  if (opts.grant) assertValidGrant(opts.grant, tuple);
 
   const assertCustody = () => {
     if (
@@ -175,7 +198,6 @@ async function signAndQueueRetry(webContentsId, opts = {}) {
   assertCustody();
   const headerValue = Buffer.from(JSON.stringify(payload)).toString('base64');
   const headerName = outgoingHeaderForVersion(detected.requirements.x402Version);
-  const tuple = tupleFromAccept(selectedAccept);
   const payTo = selectedAccept.payTo ?? null;
 
   setPendingPayment(

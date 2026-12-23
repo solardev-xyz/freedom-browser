@@ -1037,6 +1037,9 @@ jobs:
       # else can hide or cancel it: a dApp transaction (`dapp-tx-ledger-confirm`),
       # a send (`send-ledger-confirm`), an x402 payment (`x402-payment-in-flight`)
       # and the sidebar chrome above them (`sidebar-in-flight-chrome`).
+      # `x402-spend-cap.spec.js` (#1589) keeps the payment card's auto-pay cap
+      # exactly as typed through the real blur on Pay, and Pay disabled while
+      # the cap is invalid.
       # `safe-send-chain.spec.js` keeps a Safe's send screen on the one chain it
       # is deployed on, and `publisher-identity-selector.spec.js` renders
       # unusable publisher identities as inert. `browsing-credit.spec.js` (#488)
@@ -1069,6 +1072,7 @@ jobs:
             test-e2e/siwe-http-auth.spec.js \
             test-e2e/send-ledger-confirm.spec.js \
             test-e2e/x402-payment-in-flight.spec.js \
+            test-e2e/x402-spend-cap.spec.js \
             test-e2e/sidebar-in-flight-chrome.spec.js \
             test-e2e/safe-send-chain.spec.js \
             test-e2e/publisher-identity-selector.spec.js \

@@ -19,7 +19,12 @@ import {
   renderPublisherIdentitySelector,
 } from './publisher-identity-selector.js';
 import { updateX402ConnectionBanner, disconnectX402 } from './dapp-x402.js';
-import { formatRawTokenBalance, toAtomicUnits, X402_WINDOW_OPTIONS } from './wallet-utils.js';
+import {
+  formatRawTokenBalance,
+  formatTokenAmountExact,
+  validateSpendCap,
+  X402_WINDOW_OPTIONS,
+} from './wallet-utils.js';
 
 // Wallet permission management
 let dappPermsScreen;
@@ -640,18 +645,28 @@ function buildCapField(perm, decimals, symbol) {
   const capWrap = document.createElement('div');
   capWrap.className = 'x402-perm-input-wrap';
   const capInput = document.createElement('input');
-  capInput.type = 'number';
-  capInput.min = '0';
-  capInput.step = '1';
+  // Text, not number: the value read here is exactly the text on screen.
+  capInput.type = 'text';
+  capInput.inputMode = 'decimal';
+  capInput.autocomplete = 'off';
+  capInput.spellcheck = false;
   capInput.className = 'x402-perm-input';
-  capInput.value = atomicToWhole(perm.capAmount, decimals);
+  // Exact, so a 0.02 cap shows as 0.02 and an untouched field saves back
+  // the stored amount unchanged.
+  capInput.value = formatTokenAmountExact(perm.capAmount, decimals);
   capInput.addEventListener('change', async () => {
-    const whole = capInput.value.trim();
-    if (!/^\d+$/.test(whole) || whole === '0') {
-      capInput.value = atomicToWhole(perm.capAmount, decimals);
+    // An invalid entry is never replaced or saved: the stored cap stays
+    // as it was and the field says why.
+    const result = validateSpendCap(capInput.value, decimals, { symbol });
+    if (result.error) {
+      setX402PermsError(`${result.error} The cap was not changed.`);
       return;
     }
-    await saveX402Patch(perm, { capAmount: toAtomicUnits(whole, decimals) });
+    if (result.capAmount === perm.capAmount) {
+      setX402PermsError('');
+      return;
+    }
+    await saveX402Patch(perm, { capAmount: result.capAmount });
   });
   const suffix = document.createElement('span');
   suffix.className = 'x402-perm-input-suffix';
@@ -684,15 +699,6 @@ function buildWindowField(perm) {
   windowField.appendChild(windowLabel);
   windowField.appendChild(windowSelect);
   return windowField;
-}
-
-// Whole-unit view of an atomic-units string ("10000000" with 6 decimals → "10").
-// Truncates fractional sub-units; the cap input only accepts whole units so
-// round-tripping stays lossless.
-function atomicToWhole(atomic, decimals) {
-  const formatted = formatRawTokenBalance(atomic, decimals);
-  if (formatted === '--') return '0';
-  return formatted.split('.')[0].replace(/,/g, '');
 }
 
 function formatHumanAmount(atomic, decimals) {

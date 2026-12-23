@@ -843,16 +843,24 @@ describe('x402:approve permission interactions', () => {
     expect(mockTryConsume).not.toHaveBeenCalled();
   });
 
-  test('a failed grant does not block the sign / pay flow', async () => {
+  test('a grant the store fails to save does not block the sign / pay flow', async () => {
     mockGrant.mockImplementation(() => {
-      throw new Error('windowSeconds must be positive');
+      throw new Error('origin could not be normalised');
     });
+    const result = await ipcHandlers['x402:approve'](senderEvent(42), {
+      grant: { capAmount: '10000000', windowSeconds: 30 * 24 * 60 * 60 },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  // #1589: a grant that is not a valid cap for this charge refuses the
+  // payment, with the reason on the card, before anything is signed.
+  test('an invalid grant refuses the payment before signing', async () => {
     const result = await ipcHandlers['x402:approve'](senderEvent(42), {
       grant: { capAmount: '10000000', windowSeconds: -1 },
     });
-    expect(result.success).toBe(true);
-    // Sign-flow no longer calls tryConsume; the failed grant still
-    // doesn't break the approve flow.
+    expect(result).toEqual({ success: false, error: expect.stringMatching(/window/) });
+    expect(mockGrant).not.toHaveBeenCalled();
   });
 });
 

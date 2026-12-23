@@ -169,6 +169,43 @@ describe('signAndQueueRetry — selectedAccept resolution', () => {
   });
 });
 
+// #1589: the grant from the approval card is checked in main before
+// anything is signed. A cap the user could not have typed for this charge
+// stops the payment with a message instead of being dropped after it.
+describe('signAndQueueRetry — auto-pay grant', () => {
+  const detection = () => ({
+    url: 'https://api.example/article',
+    requirements: requirementsWith(baseAccept),
+    resourceType: 'xhr',
+  });
+  const DAY = 24 * 60 * 60;
+
+  test('stores a cap below one token exactly as given', async () => {
+    await signAndQueueRetry(7, {
+      detection: detection(),
+      grant: { capAmount: '20000', windowSeconds: DAY },
+    });
+    expect(permissions.grant).toHaveBeenCalledWith(
+      'https://api.example', 8453, BASE_USDC, '20000', DAY
+    );
+  });
+
+  test.each([
+    [{ capAmount: '0', windowSeconds: DAY }, /more than 0/],
+    [{ capAmount: '0.02', windowSeconds: DAY }, /more than 0/],
+    [{ capAmount: 20000, windowSeconds: DAY }, /more than 0/],
+    [{ capAmount: '9999', windowSeconds: DAY }, /cover this payment/],
+    [{ capAmount: '20000', windowSeconds: 0 }, /window/],
+  ])('refuses grant %p before signing', async (grant, message) => {
+    await expect(signAndQueueRetry(7, { detection: detection(), grant }))
+      .rejects.toThrow(message);
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(mockClient.createPaymentPayload).not.toHaveBeenCalled();
+    expect(permissions.grant).not.toHaveBeenCalled();
+    expect(consumePending(7, 'https://api.example/article')).toBeNull();
+  });
+});
+
 // The SDK stamps validBefore before it asks the signer to sign, so a slow
 // on-device confirmation can outlive the authorization. Anything the
 // facilitator would refuse (`validBefore < now + 6`) must not be dispatched.
