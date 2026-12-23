@@ -1784,6 +1784,14 @@ describe('window.swarm convenience wrappers', () => {
 
   const wrapperName = (method) => method.replace(/^swarm_/, '');
 
+  // Both lists feed test.each below: a parser miss must not shrink the table.
+  test('both method lists parse', () => {
+    for (const list of [supportedMethods(), documentedMethods()]) {
+      expect(list).toEqual(expect.arrayContaining(['swarm_requestAccess', 'swarm_signIn']));
+      expect(list.length).toBeGreaterThan(25);
+    }
+  });
+
   test('the doc and main list the same methods', () => {
     expect(documentedMethods().sort()).toEqual(supportedMethods().sort());
   });
