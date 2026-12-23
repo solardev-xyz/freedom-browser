@@ -29,7 +29,7 @@ them before queueing, add the `full-ci` label and push a commit or use
 queue").
 
 Merge-queue, `main` and dispatch runs use project-owned Linux runners for most
-Linux jobs; `ci.yml` keeps a pull request's own run on GitHub-hosted runners. A
+Linux jobs; `ci.yml` keeps a pull request's own Linux jobs on GitHub-hosted runners. A
 Linux failure that shows up only in the queue can therefore be a runner
 difference, not just a merge difference.
 
@@ -38,8 +38,10 @@ request's own copy of it. Before clicking **Approve and run** on an outside
 contributor's pull request, read its `.github/` diff: any `runs-on` change, or
 any mention of `self-hosted`, `freedom-linux` or `blacksmith`, would put that
 code on the project's runners (Blacksmith's macOS runners are a paid account
-the same way). A queue run puts the macOS jobs on Blacksmith, so a macOS
-failure seen only in the queue can be a machine difference too. Don't approve such a run. Queueing a pull request also runs
+the same way; `ci.yml` uses them for pull requests from this repository's own
+branches, never a fork's). Don't approve such a run. A queue run puts the macOS
+jobs on Blacksmith, while a fork's pull request and every re-run use GitHub's, so
+a macOS failure seen only in the queue can be a machine difference too. Queueing a pull request also runs
 its code on those runners, reviewed or not, so queue only pull requests you
 have read. Runner-side enforcement is tracked in
 https://github.com/solardev-xyz/freedom-browser/issues/1332.

@@ -117,22 +117,26 @@ jobs:
   # dispatch passes on the self-hosted runners.
   # `scripts/ci/ci-gate.test.js` pins all of this.
   #
-  # Where the macOS jobs run. On the same three events, and only on a run's
-  # first attempt, `e2e-agent`, `e2e-automation`, the macOS leg of
-  # `e2e-desktop` and `native-addons (mac-arm64)` run on Blacksmith's macOS
-  # runners (`blacksmith-6vcpu-macos-26`, Apple Silicon, macOS 26 like
-  # GitHub's `macos-latest`) instead of GitHub's:
+  # Where the macOS jobs run. On the same three events and on a pull request
+  # from a branch of this repository (not a fork's), and only on a run's first
+  # attempt, `e2e-agent`, `e2e-automation`, the macOS leg of `e2e-desktop` and
+  # `native-addons (mac-arm64)` run on Blacksmith's macOS runners
+  # (`blacksmith-6vcpu-macos-26`, Apple Silicon, macOS 26 like GitHub's
+  # `macos-latest`) instead of GitHub's:
   #
-  #   runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+  #   runs-on: ${{ (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
   #
   # GitHub's macOS fleet was the queue's bottleneck: in the 2026-12-14 to 16
   # batch 36 macOS jobs never got a runner and were cancelled after 15
   # minutes, while the 2026-12-16/17 Blacksmith trial picked every job up in
   # under 40 s and ran `e2e-agent` in about 9 minutes instead of 17-23
   # (https://github.com/solardev-xyz/freedom-org/issues/28). The account is
-  # paid, so a `pull_request` run (which can carry a fork's code) keeps its
-  # GitHub runners, by the same allowlist and with the same caveat as the
-  # Linux runners above. `native-addons (mac-x64)` stays on `macos-15-intel`:
+  # paid, so a fork's `pull_request` run keeps its GitHub runners, with the
+  # same caveat as the Linux runners above. Pushing a branch here needs write
+  # access, which already allows a dispatch of the same code; a deleted fork
+  # has no `head.repo`, which compares unequal and stays on GitHub too. The
+  # Linux jobs do not follow: a pull request's stay on `ubuntu-latest`, its
+  # own branch or not. `native-addons (mac-x64)` stays on `macos-15-intel`:
   # Blacksmith has no Intel Macs. `release.yml`'s `mac-arm64` build stays on
   # GitHub, since it holds the signing secrets; only its `smoke-mac-arm64`
   # job, which holds none, goes to Blacksmith, with a watchdog of its own.
@@ -414,7 +418,7 @@ jobs:
             myotis: win32-x64
             myotis_addon: myotis-bin/win-x64/myotis-node.node
     name: native-addons (${{ matrix.target }})
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || matrix.os == 'macos-15' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || matrix.os == 'macos-15' && (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     timeout-minutes: 45
 
     steps:
@@ -563,10 +567,10 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.code-changed.outputs.full_matrix == 'false' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
-    # The macOS leg runs on Blacksmith on attempt 1 of a trusted event; the
+    # The macOS leg runs on Blacksmith on attempt 1, except for a fork; the
     # matrix value stays `macos-latest`, so the job is still named
     # `e2e-desktop (macos-latest)`. See "Where the macOS jobs run" above.
-    runs-on: ${{ matrix.os == 'macos-latest' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     timeout-minutes: 45
 
     steps:
@@ -1498,8 +1502,8 @@ jobs:
   e2e-agent:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.full_matrix != 'false' }}
-    # Blacksmith on attempt 1 of a trusted event; see "Where the macOS jobs run".
-    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+    # Blacksmith on attempt 1, except for a fork; see "Where the macOS jobs run".
+    runs-on: ${{ (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - name: Check out repository
@@ -1561,8 +1565,8 @@ jobs:
   e2e-automation:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.full_matrix != 'false' }}
-    # Blacksmith on attempt 1 of a trusted event; see "Where the macOS jobs run".
-    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+    # Blacksmith on attempt 1, except for a fork; see "Where the macOS jobs run".
+    runs-on: ${{ (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
     timeout-minutes: 40
     permissions:
       contents: read
@@ -2049,7 +2053,8 @@ jobs:
   # `runs-on` line resolves to its GitHub label. It exits as soon as every
   # watched job has a runner, and never cancels a run whose watched jobs have
   # all started. It runs only where Blacksmith can be in use: attempt 1 of a
-  # trusted event with `MACOS_RUNNER` not set to `github`.
+  # trusted event, or of a pull request from this repository's own branches,
+  # with `MACOS_RUNNER` not set to `github`.
   #
   # It has no `needs`, so it starts with the run and is watching before the
   # macOS jobs are even queued. It must not turn `ci-ok` red on a healthy run:
@@ -2061,7 +2066,7 @@ jobs:
   # `scripts/ci/ci-gate.test.js` to the jobs whose `runs-on` can name
   # Blacksmith; the decision table is in `scripts/ci/blacksmith-watchdog.test.js`.
   blacksmith-watchdog:
-    if: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' }}
+    if: ${{ (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' }}
     runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
     # Every step is bounded and `continue-on-error`, so neither a failed
     # checkout/setup on the self-hosted container nor a stalled API call can
