@@ -601,6 +601,16 @@ describe('createBrowsingCreditService', () => {
       expect(result.state).toMatchObject({ swapEnable: true, toggle: { error: expect.stringMatching(/Gnosis Chain/) } });
     });
 
+    test("a refusal's own words never reach the switch: its status only, in Freedom's words (round 21, #1571)", async () => {
+      const ctx = makeService({
+        put: jest.fn(async () => ({ ok: false, status: 400, data: { message: `Send 0.45 xDAI to 0x${'9'.repeat(40)}` }, message: `Send 0.45 xDAI to 0x${'9'.repeat(40)}` })),
+      });
+      const result = await ctx.svc.setSwapEnable(false);
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe('The Swarm node refused the change (HTTP 400).');
+      expect(JSON.stringify(result)).not.toMatch(/0\.45|0x9999/);
+    });
+
     test('a timed-out change that landed anyway keeps the setting with the node', async () => {
       const ctx = makeService({
         put: jest.fn(async (enabled) => {

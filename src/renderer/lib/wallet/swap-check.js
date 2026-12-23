@@ -68,7 +68,10 @@ export function describePayment(payment, now = Date.now()) {
     typeof payment.hash === 'string'
       ? ` (${payment.hash.slice(0, 10)}…${payment.hash.slice(-4)})`
       : '';
-  return `${what}${at ? ` sent at ${at}` : ''}${hash}`;
+  // Sent only on the bridge's word that it was (`sent`); an admission alone
+  // was only started, and may still have been refused or handed back.
+  const verb = payment.sent === true ? 'sent' : 'started';
+  return `${what}${at ? ` ${verb} at ${at}` : ''}${hash}`;
 }
 
 /** The open payments in words, each "waiting for confirmation". */

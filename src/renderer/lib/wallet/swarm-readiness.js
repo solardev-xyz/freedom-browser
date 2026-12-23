@@ -123,7 +123,7 @@ export function describeExecuting(operation) {
   if (operation?.phase === 'approving') {
     return {
       title: 'Approve the Purchase',
-      text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing until you do; rejecting it there, or Cancel here, cancels it.',
+      text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it until you do; rejecting it there, or Cancel here, cancels it.',
     };
   }
   if (operation?.phase === 'confirming') {
@@ -153,6 +153,13 @@ export function describeExecuting(operation) {
 
 export function describeDone(operation) {
   const kind = operation?.request?.kind;
+  // A Try Again whose earlier attempt proved to have gone through: that
+  // attempt is the result, and nothing of this one was sent (#1571).
+  if (operation?.result?.supersededBy != null) {
+    return kind === 'deposit'
+      ? 'The top-up you tried again went through after all: Freedom has verified its payment on Gnosis Chain, so it sent no second one. Check Deposit shows it.'
+      : 'The purchase you tried again went through after all, so Freedom sent no second one. Storage shows it.';
+  }
   if (kind === 'deposit') {
     if (operation?.result?.alreadyFull) return 'The chequebook deposit is already full.';
     // The node answered without a transfer of its own (#1571): nothing was
@@ -165,7 +172,7 @@ export function describeDone(operation) {
     // The node says it sent it, but no verified receipt says so yet (#1571):
     // never "added" before that proof.
     if (operation?.result?.pending) {
-      return `Your node sent the top-up${amount ? ` of ${amount} xBZZ` : ''}, but Freedom hasn't confirmed it on Gnosis Chain yet. Check Deposit lists it while it waits for confirmation.`;
+      return `Your node started the top-up${amount ? ` of ${amount} xBZZ` : ''}, and it may have been sent, but Freedom hasn't confirmed it on Gnosis Chain yet. Check Deposit lists it while it waits for confirmation.`;
     }
     return amount
       ? `Added ${amount} xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.`

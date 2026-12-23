@@ -51,17 +51,20 @@ test('each payment in words: what, how much, when and its hash if known; the lis
   expect(paymentTime(AT, NOW)).toBe('14:05');
   expect(paymentTime(new Date(2026, 11, 20, 9, 30).getTime(), NOW)).toBe('Dec 20, 09:30');
   expect(paymentTime(undefined, NOW)).toBe('');
-  expect(describePayment(topUp, NOW)).toBe('A top-up of 0.1 xBZZ sent at 14:05 (0x77777777…7777)');
-  expect(describePayment(swap, NOW)).toBe('A swap of xDAI for xBZZ sent at 14:05');
+  expect(describePayment(topUp, NOW)).toBe('A top-up of 0.1 xBZZ started at 14:05 (0x77777777…7777)');
+  // Sent only on the bridge's word that it was (round 21, #1571).
+  expect(describePayment({ ...topUp, sent: true }, NOW)).toBe('A top-up of 0.1 xBZZ sent at 14:05 (0x77777777…7777)');
+  expect(describePayment({ ...topUp, sent: false }, NOW)).toBe('A top-up of 0.1 xBZZ started at 14:05 (0x77777777…7777)');
+  expect(describePayment(swap, NOW)).toBe('A swap of xDAI for xBZZ started at 14:05');
   expect(describeOpenPayments([topUp], NOW)).toBe(
-    "A top-up of 0.1 xBZZ sent at 14:05 (0x77777777…7777), waiting for confirmation. The balance can't tell whether it went through: check it before you pay again."
+    "A top-up of 0.1 xBZZ started at 14:05 (0x77777777…7777), waiting for confirmation. The balance can't tell whether it went through: check it before you pay again."
   );
   expect(describeOpenPayments([topUp, swap], NOW)).toContain('they went through');
   expect(describeOpenPayments([], NOW)).toBe('');
   // A swap's own amount is its xDAI, as the bridge saw it.
-  expect(describePayment({ ...swap, amountWei: '432000000000000000' }, NOW)).toBe('A swap of 0.432 xDAI for xBZZ sent at 14:05');
+  expect(describePayment({ ...swap, amountWei: '432000000000000000' }, NOW)).toBe('A swap of 0.432 xDAI for xBZZ started at 14:05');
   expect(describePaymentNotes([topUp], NOW)).toBe(
-    'Never confirmed: A top-up of 0.1 xBZZ sent at 14:05 (0x77777777…7777). It no longer holds back a top-up.'
+    'Never confirmed: A top-up of 0.1 xBZZ started at 14:05 (0x77777777…7777). It no longer holds back a top-up.'
   );
   expect(describePaymentNotes([], NOW)).toBe('');
 });

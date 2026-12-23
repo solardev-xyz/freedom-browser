@@ -250,7 +250,7 @@ const SENT_AT = new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate(),
 const openTopUp = (overrides = {}) => ({ id: `deposit|run:1|${HASH}`, kind: 'deposit', amountPlur: '1000000000000000', at: SENT_AT, hash: HASH, ...overrides });
 const payments = (overrides = {}) => ({ open: [], notes: [], landed: null, ...overrides });
 const OPEN_TEXT =
-  "A top-up of 0.1 xBZZ sent at 14:02 (0x77777777…7777), waiting for confirmation. The balance can't tell whether it went through: check it before you pay again.";
+  "A top-up of 0.1 xBZZ started at 14:02 (0x77777777…7777), waiting for confirmation. The balance can't tell whether it went through: check it before you pay again.";
 
 test('an open top-up: never "used up", even on a fresh zero; it is listed, and the top-up offered is "I checked, top up anyway"', async () => {
   const screen = await load();
@@ -289,7 +289,7 @@ test('a custom amount shows in full, not cut to four decimals', async () => {
   const opening = screen.mod.openChequebookDeposit();
   screen.answers[0](state({ payments: payments({ open: [openTopUp({ amountPlur: '1234567890123456' })] }) }));
   await opening;
-  expect(screen.text()).toMatch(/^A top-up of 0\.1234567890123456 xBZZ sent at 14:02/);
+  expect(screen.text()).toMatch(/^A top-up of 0\.1234567890123456 xBZZ started at 14:02/);
 });
 
 test('a swap that may still land, and a hashless top-up: each listed, and the top-up waits for the acknowledgement', async () => {
@@ -299,7 +299,7 @@ test('a swap that may still land, and a hashless top-up: each listed, and the to
   screen.answers[0](state({ payments: payments({ open: [openTopUp({ hash: null }), swap] }) }));
   await opening;
   expect(screen.text()).toBe(
-    "A top-up of 0.1 xBZZ sent at 14:02, waiting for confirmation. A swap of xDAI for xBZZ sent at 14:02, waiting for confirmation. The balance can't tell whether they went through: check it before you pay again."
+    "A top-up of 0.1 xBZZ started at 14:02, waiting for confirmation. A swap of xDAI for xBZZ started at 14:02, waiting for confirmation. The balance can't tell whether they went through: check it before you pay again."
   );
   expect(screen.elements['chequebook-deposit-btn'].textContent).toBe('I checked, top up anyway');
 });
@@ -340,7 +340,7 @@ test('a payment open past its day is a note: listed with Dismiss, holding nothin
   expect(screen.text()).toMatch(/^The deposit is used up/);
   expect(screen.elements['chequebook-deposit-btn'].textContent).toBe('Top Up Deposit');
   expect(screen.elements['chequebook-payment-notes'].textContent).toBe(
-    'Never confirmed: A top-up of 0.1 xBZZ sent at Dec 19, 09:30 (0x77777777…7777). It no longer holds back a top-up.'
+    'Never confirmed: A top-up of 0.1 xBZZ started at Dec 19, 09:30 (0x77777777…7777). It no longer holds back a top-up.'
   );
   expect(screen.elements['chequebook-payment-notes'].classList.contains('hidden')).toBe(false);
   expect(screen.elements['chequebook-dismiss-notes'].classList.contains('hidden')).toBe(false);
@@ -379,7 +379,7 @@ test('round 12, finding 5: on a node Freedom does not run, its open payments and
     expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
     // A swap too.
     screen.push(state({ ...outside, payments: payments({ open: [openTopUp(), swap] }) }));
-    expect(screen.text()).toMatch(new RegExp(`^${OUTSIDE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} A top-up of 0\\.1 xBZZ .* A swap of xDAI for xBZZ sent at 14:02, waiting for confirmation\\.`));
+    expect(screen.text()).toMatch(new RegExp(`^${OUTSIDE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} A top-up of 0\\.1 xBZZ .* A swap of xDAI for xBZZ started at 14:02, waiting for confirmation\\.`));
     expect(screen.topUpOffered()).toBe(false);
     // Verified landed, the balance read since still on its way.
     screen.push(state({ ...outside, payments: payments({ landed: { amountPlur: '1000000000000000', at: SENT_AT, fresh: false } }) }));

@@ -327,7 +327,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
   };
   const STOPPING = { id: `deposit|run:1|#1|0x${'7'.repeat(64)}`, kind: 'deposit', amountPlur: '1000000000000000', amountWei: null, at: Date.now(), hash: `0x${'7'.repeat(64)}` };
   const OPEN_PAYMENTS =
-    "A top-up your node sent is waiting for confirmation, and the balance can't tell whether it went through. Check the chequebook deposit, which lists it: another top-up waits until Freedom confirms it, or until you say there that you checked.";
+    "A top-up your node started is waiting for confirmation, and the balance can't tell whether it went through. Check the chequebook deposit, which lists it: another top-up waits until Freedom confirms it, or until you say there that you checked.";
 
   test('Try Again repeats the operation on screen', async () => {
     const ctx = await load({ state: failedTopUp() });
@@ -382,7 +382,7 @@ describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () =
     expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
     expect(ctx.visible('publish-failed-uncertain')).toBe(true);
     expect(ctx.elements['publish-failed-uncertain-text'].textContent).toMatch(
-      new RegExp(`^${OPEN_PAYMENTS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} A top-up of 0\\.1 xBZZ sent at \\d{2}:\\d{2} \\(0x77777777…7777\\), waiting for confirmation\\.`)
+      new RegExp(`^${OPEN_PAYMENTS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} A top-up of 0\\.1 xBZZ started at \\d{2}:\\d{2} \\(0x77777777…7777\\), waiting for confirmation\\.`)
     );
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
@@ -1295,21 +1295,52 @@ describe('round 18, B5: the locked pay view', () => {
   });
 });
 
-describe('round 20: prices of an earlier visit', () => {
-  test("a price list still on its way when Setup closes is not the next visit's: it is asked again, and the old answer changes nothing", async () => {
-    const ctx = await load({ state: { canBuy: true, readiness: readiness('needs-storage'), plans: [] } });
+describe('round 20-21: prices of an earlier visit', () => {
+  test("a price list still on its way when Setup closes is not the next visit's: it is asked again, and the old answer never replaces the new one on screen", async () => {
+    const starter = { id: 'starter', title: 'Starter', depth: 20, days: 30 };
+    const ctx = await load({ state: { canBuy: true, readiness: readiness('needs-storage'), plans: [starter] } });
     let answerOld;
     window.publishSetup.getPlans.mockImplementationOnce(() => new Promise((resolve) => (answerOld = resolve)));
     await ctx.mod.openPublishSetup({ plans: true });
     await flush();
     expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
     ctx.mod.closePublishSetup();
-    window.publishSetup.getPlans.mockResolvedValue({ plans: [{ id: 'starter', title: 'Starter', quote: { price: { display: '0.33' } } }] });
+    window.publishSetup.getPlans.mockResolvedValue({ plans: [{ id: 'starter', quote: { price: { display: '0.33' } } }] });
     await ctx.mod.openPublishSetup({ plans: true });
     await flush();
     expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(2);
-    answerOld({ plans: [{ id: 'starter', title: 'Starter', quote: { price: { display: '9.99' } } }] });
+    const label = () => ctx.elements['publish-plan-list'].children[0]?.children?.[0]?.textContent;
+    expect(label()).toBe('Starter · 0.33 xDAI');
+    answerOld({ plans: [{ id: 'starter', quote: { price: { display: '9.99' } } }] });
     await flush();
-    expect(JSON.stringify(Object.values(ctx.elements).map((el) => el.textContent))).not.toContain('9.99');
+    expect(label()).toBe('Starter · 0.33 xDAI');
+  });
+});
+
+describe('round 21: results and refusals', () => {
+  test("a Try Again ended as its first attempt's result shows the done view with that said: no Try Again on it", async () => {
+    const state = payState();
+    state.operation = { id: 14, phase: 'done', request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, supersededBy: 12 }, quote: null, error: null };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.visible('publish-setup-done')).toBe(true);
+    expect(ctx.visible('publish-setup-failed')).toBe(false);
+    expect(ctx.elements['publish-done-text'].textContent).toMatch(/went through after all/);
+  });
+
+  test("an earlier visit's refusal never clears the error this visit opens with", async () => {
+    const starter = { id: 'starter', title: 'Starter', depth: 20, days: 30 };
+    const ctx = await load({ state: { canBuy: true, readiness: readiness('needs-storage'), plans: [starter] } });
+    window.publishSetup.getPlans.mockResolvedValue({ plans: [{ id: 'starter', quote: { price: { display: '0.33' } } }] });
+    window.publishSetup.arm.mockResolvedValue({ ok: false, error: 'The first refusal.' });
+    await ctx.mod.openPublishSetup({ plans: true });
+    await flush();
+    ctx.elements['publish-plan-list'].children[0].dispatch('click');
+    await flush();
+    expect(ctx.elements['publish-setup-error'].textContent).toBe('The first refusal.');
+    ctx.mod.closePublishSetup();
+    await ctx.mod.openPublishSetup({ error: 'A new error from Manage Storage.' });
+    expect(ctx.elements['publish-setup-error'].textContent).toBe('A new error from Manage Storage.');
+    expect(ctx.visible('publish-setup-error')).toBe(true);
   });
 });

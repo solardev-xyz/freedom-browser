@@ -378,7 +378,7 @@ describe('startMove', () => {
         name: null,
         state: 'failed',
         error:
-          'Some of it was not stored again (HTTP 500). Try again.',
+          '3 of its 9 chunks were not stored again (HTTP 500). Try again.',
       },
       { reference: REF_B, name: null, state: 'done', error: null },
     ]);
@@ -869,6 +869,8 @@ describe('describeMoveError', () => {
     [fail(503), 'The Swarm node cannot stamp yet. Try again in a few minutes.'],
     [fail(502), 'The Swarm node could not stamp with this batch. Try again in a few minutes.'],
     [fail(500), 'Some of it was not stored again (HTTP 500). Try again.'],
+    // A partial re-upload's counts, as numbers; never other words of it.
+    [fail(500, 're-upload failed: 3 of 9 chunks not pushed; pay 0x9999'), '3 of its 9 chunks were not stored again (HTTP 500). Try again.'],
   ])('%j', (res, text) => {
     expect(service.describeMoveError(res)).toBe(text);
   });

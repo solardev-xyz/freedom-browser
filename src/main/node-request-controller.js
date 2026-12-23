@@ -99,6 +99,9 @@ function priceReadBody(service, request, response) {
     return PAYMENT_READ_UNAVAILABLE;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return PAYMENT_READ_UNAVAILABLE;
+  // Freedom's own explanation (normalized already, on its way into the
+  // store) stays as it is when read back.
+  if (Object.keys(parsed).length === 1 && parsed.unavailable === JSON.parse(PAYMENT_READ_UNAVAILABLE).unavailable) return PAYMENT_READ_UNAVAILABLE;
   const kept = {};
   for (const [field, valid] of Object.entries(PRICE_FIELDS)) {
     if (Object.hasOwn(parsed, field) && valid(parsed[field])) kept[field] = parsed[field];
@@ -113,9 +116,12 @@ function agentResponse(service, request, response) {
   if (!response || !isPaymentRead(service, request)) return response;
   const body = priceReadBody(service, request, response);
   const bytes = Buffer.byteLength(body, 'utf8');
-  const headers = { ...(response.headers || {}) };
-  if ('content-length' in headers) headers['content-length'] = String(bytes);
-  return Object.freeze({ ...response, headers: Object.freeze(headers), body, bytes });
+  const status = Number.isInteger(Number(response.status)) ? Number(response.status) : 0;
+  // Built from Freedom's own fields only: the status, the normalized body
+  // and headers Freedom writes. The node's reason phrase and header values
+  // never pass.
+  const headers = body ? { 'content-type': 'application/json', 'content-length': String(bytes) } : {};
+  return Object.freeze({ status, statusText: '', headers: Object.freeze(headers), body, bytes });
 }
 
 function isWalletSpendingWrite(service, request) {

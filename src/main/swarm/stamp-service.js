@@ -28,6 +28,19 @@ const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
 
 /** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
+
+/** A relay's host (http, https, ws or wss, a valid host name), or null. */
+function relayHost(relay) {
+  if (typeof relay !== 'string' || relay.length > 2048) return null;
+  try {
+    const url = new URL(relay);
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return null;
+    return /^[a-z0-9.-]{1,253}(?::\d{1,5})?$/i.test(url.host) ? url.host.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 function isExpiredStamp(raw) {
   // A batch the node says is on its way isn't expired, whatever else it says.
   if (!raw || raw.usable === true || raw.propagating === true) return false;
@@ -81,7 +94,8 @@ function normalizeBatch(batch, raw = null) {
     expiresApprox: null,
     // The relay the node uploads this batch's chunks through (Ant's relay
     // upload mode, freedom-hq/ant#345), or null when it pushes them itself.
-    relay: typeof raw?.relay === 'string' ? raw.relay : null,
+    // Only its host, checked: never the string as given (#1571).
+    relay: relayHost(raw?.relay),
     // How full the fullest collision bucket is, 0 to 1 (the batch's
     // `usage`). An immutable batch takes no new chunks at 1, so this is how
     // close it is to full; a mutable one keeps taking them by overwriting

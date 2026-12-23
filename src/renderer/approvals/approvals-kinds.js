@@ -1490,7 +1490,8 @@
         amount: nullable(decimal()),
         at: integer({ min: 0 }),
         hash: nullable(text(66, { pattern: /^0x[0-9a-f]{64}$/ })),
-      })
+        sent: boolean(),
+      }, { optional: ['sent'] })
     )
   );
   const clock = (at) => {
@@ -1503,7 +1504,8 @@
         ? `A swap of ${payment.amount === null ? 'xDAI' : xdai(payment.amount)} for xBZZ`
         : `A top-up${payment.amount === null ? '' : ` of ${xbzz(payment.amount)}`}`;
     const hash = payment.hash ? ` (${payment.hash.slice(0, 10)}…${payment.hash.slice(-4)})` : '';
-    return `${what} sent at ${clock(payment.at)}${hash}`;
+    // Sent only on the bridge's word; an admission alone was only started.
+    return `${what} ${payment.sent === true ? 'sent' : 'started'} at ${clock(payment.at)}${hash}`;
   };
   function appendOpenPayments(open, ui, body, note) {
     if (!open || open.length === 0) return;

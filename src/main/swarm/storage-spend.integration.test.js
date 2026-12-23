@@ -1133,8 +1133,8 @@ describe('round 9 on #1565', () => {
 
   test('Make Bigger: a paid top-up then a mined resize failure says the top-up stands and the size did not change; a reverted top-up is definite', async () => {
     const cases = [
-      ['resize storage: transaction reverted: 0x0', { phase: 'failed', uncertain: true }, /top-up went through/],
-      ['resize storage: transaction ran out of gas: used all of its 1000000 gas limit (receipt status 0x0)', { phase: 'failed', uncertain: true }, /top-up went through/],
+      ['resize storage: transaction reverted: 0x0', { phase: 'failed', uncertain: true }, /reports that its top-up step finished/],
+      ['resize storage: transaction ran out of gas: used all of its 1000000 gas limit (receipt status 0x0)', { phase: 'failed', uncertain: true }, /reports that its top-up step finished/],
       ['extend storage: transaction reverted: 0x0', { phase: 'failed', uncertain: false }, /./],
     ];
     for (const [message, expected, says] of cases) {

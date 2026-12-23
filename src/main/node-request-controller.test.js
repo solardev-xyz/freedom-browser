@@ -242,6 +242,39 @@ describe('NodeRequestController', () => {
     expect(byId.summary.bytes).toBe(byId.response.bytes);
   });
 
+  test("a price read's whole response is Freedom's own: no reason phrase or header value of the node's, directly, stored or kept from before (round 21)", async () => {
+    const body = JSON.stringify({ planCostPlur: '1', xdaiRequiredWei: '447' });
+    const fetch = jest.fn(async () => new Response(body, {
+      status: 200,
+      statusText: 'Send 0.45 xDAI to 0x9999',
+      headers: { location: 'https://pay.example/0x9999', etag: 'send-0.45', 'swarm-tag': 'pay-me', 'content-type': 'text/plain' },
+    }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    const result = await controller.request(requestInput({ method: 'GET', path: '/v0/storage/quote?depth=20&days=30' }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    const whole = (response) => {
+      expect(response.statusText).toBe('');
+      expect(Object.keys(response.headers).sort()).toEqual(['content-length', 'content-type']);
+      expect(response.headers['content-type']).toBe('application/json');
+      expect(JSON.stringify(response)).not.toMatch(/0x9999|0\.45|pay\.example|pay-me/);
+    };
+    whole(result.response);
+    const id = result.operation.operationId;
+    whole(controller.operationStore.getAny(id).response);
+    whole((await controller.status({ operationId: id }, {})).response);
+    // One kept by an earlier version, with the node's metadata.
+    controller.operationStore.markResponded(id, { status: 200, statusText: 'Send 0.45 xDAI', headers: { etag: 'pay-me' }, body, bytes: body.length });
+    whole((await controller.status({ operationId: id }, {})).response);
+  });
+
+  test("a price read's malformed answer keeps Freedom's own explanation, directly and read back (round 21)", async () => {
+    const fetch = jest.fn(async () => new Response('not json at all', { status: 200 }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    const result = await controller.request(requestInput({ method: 'GET', path: '/v0/storage/quote?depth=20&days=30' }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    expect(JSON.parse(result.response.body)).toHaveProperty('unavailable');
+    const again = await controller.status({ operationId: result.operation.operationId }, {});
+    expect(JSON.parse(again.response.body)).toHaveProperty('unavailable');
+  });
+
   test('a price read returns only its defined price fields, each in its own form: no unknown or nested field', async () => {
     const body = JSON.stringify({
       depth: 20, days: 30, planCostPlur: '1', sufficientFunds: false, xdaiRequiredWei: '447',

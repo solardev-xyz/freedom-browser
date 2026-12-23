@@ -127,7 +127,7 @@ describe('swarm_storage', () => {
   });
 
   test.each([
-    ['a swap verified on chain', 'swapped', /swapped the node's xDAI for xBZZ \(verified on Gnosis Chain\)/],
+    ['a swap verified on chain', 'swapped', /A swap of xDAI for xBZZ for this purchase is verified on Gnosis Chain/],
     ['a write sent with nothing verified (a fee, say)', 'maybe', /may have paid network fees or swapped xDAI/],
   ])('round 20: a purchase cancelled after %s says so, from the evidence, never "nothing was spent"', async (_label, spend, words) => {
     const svc = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spend } } });
@@ -138,7 +138,7 @@ describe('swarm_storage', () => {
 
   test('round 20: "nothing was spent" only for a purchase known never sent; with no evidence said, never', async () => {
     const unsent = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled', spend: 'none' } } });
-    await expect(controllerWith(unsent).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({ code: 'USER_CANCELLED', message: expect.stringMatching(/before Freedom sent it; nothing was spent/) });
+    await expect(controllerWith(unsent).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({ code: 'USER_CANCELLED', message: expect.stringMatching(/before Freedom sent it\. Nothing was spent\./) });
     const unknown = fakeSetup({ phases: [null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled' } } });
     const answer = await controllerWith(unknown).request({ action: 'deposit', amountPlur: '10000000000000000' });
     expect(answer.message).not.toMatch(/nothing was spent/);

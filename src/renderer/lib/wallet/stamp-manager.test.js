@@ -986,7 +986,8 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     ...BATCH,
     batchId: 'b'.repeat(64),
     fundedBy: SITE,
-    relay: 'wss://relay.storage.example/chunks/stream',
+    // As main gives it: the relay's checked host only (round 21, #1571).
+    relay: 'relay.storage.example',
     stampedChunks: 28,
     fullness: 0.0625,
   };
@@ -2174,7 +2175,7 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     expect(visible('stamp-deposit-warning')).toBe(false);
     expect(visible('stamp-open-payments')).toBe(true);
     expect(elements['stamp-open-payments'].textContent).toBe(
-      "A top-up of 0.1 xBZZ sent at 14:02 (0x77777777…7777), waiting for confirmation. The balance can't tell whether it went through: check it before you pay again."
+      "A top-up of 0.1 xBZZ started at 14:02 (0x77777777…7777), waiting for confirmation. The balance can't tell whether it went through: check it before you pay again."
     );
     expect(visible('stamp-deposit-topup')).toBe(true);
     expect(elements['stamp-deposit-topup'].textContent).toBe('I checked, top up anyway');
@@ -2184,7 +2185,7 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     expect(visible('stamp-open-payments')).toBe(false);
     expect(elements['stamp-deposit-topup'].textContent).toBe('Top Up Deposit');
     expect(visible('stamp-payment-notes')).toBe(true);
-    expect(elements['stamp-payment-notes'].textContent).toMatch(/^Never confirmed: A top-up of 0\.1 xBZZ sent at 14:02/);
+    expect(elements['stamp-payment-notes'].textContent).toMatch(/^Never confirmed: A top-up of 0\.1 xBZZ started at 14:02/);
     window.publishSetup.dismissPaymentNote = jest.fn();
     for (const fn of elements['stamp-dismiss-notes'].listeners.click) fn({ type: 'click' });
     expect(window.publishSetup.dismissPaymentNote).toHaveBeenCalledWith(openTopUp.id);
@@ -2200,7 +2201,7 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     const swap = { id: 'swap|run:2|at:1', kind: 'swap', amountPlur: null, at: SENT_AT, hash: null };
     const { visible, elements } = await load({ state: dry({ payments: payments({ open: [swap] }) }), stamps: [BATCH] });
     expect(visible('stamp-deposit-warning')).toBe(false);
-    expect(elements['stamp-open-payments'].textContent).toMatch(/^A swap of xDAI for xBZZ sent at 14:02, waiting for confirmation\./);
+    expect(elements['stamp-open-payments'].textContent).toMatch(/^A swap of xDAI for xBZZ started at 14:02, waiting for confirmation\./);
     expect(elements['stamp-deposit-topup'].textContent).toBe('I checked, top up anyway');
   });
 
@@ -2238,7 +2239,7 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
       const note = { ...openTopUp, id: 'deposit|old:1|at:1', hash: null, at: SENT_AT - 2 * 86400_000 };
       const { visible, elements } = await load({ state: { ...selfManaged, payments: payments({ open: [openTopUp], notes: [note] }) }, stamps: [BATCH] });
       expect(visible('stamp-open-payments')).toBe(true);
-      expect(elements['stamp-open-payments'].textContent).toMatch(/^A top-up of 0\.1 xBZZ sent at/);
+      expect(elements['stamp-open-payments'].textContent).toMatch(/^A top-up of 0\.1 xBZZ started at/);
       expect(visible('stamp-payment-notes')).toBe(true);
       expect(visible('stamp-deposit-topup')).toBe(false);
       expect(visible('stamp-deposit-warning')).toBe(false);

@@ -16,6 +16,7 @@
 
 const { AutomationError, ERROR_CODES } = require('../automation/contract/errors');
 const { requestWindowId } = require('../windows/request-window');
+const { describeSpend } = require('../swarm/spend-wording');
 
 const DEFAULT_WAIT_MS = 300_000;
 const DEFAULT_POLL_MS = 500;
@@ -193,7 +194,7 @@ class SwarmStorageController {
         if (ended?.phase === 'cancelled' && ended.spend === 'none') {
           throw new AutomationError(
             ERROR_CODES.USER_CANCELLED,
-            'The purchase was rejected or cancelled before Freedom sent it; nothing was spent by it.'
+            `The purchase was rejected or cancelled before Freedom sent it. ${describeSpend('none')}`
           );
         }
         if (ended?.phase === 'cancelled') {
@@ -202,10 +203,9 @@ class SwarmStorageController {
             kind: ended.kind,
             phase: 'cancelled',
             state: 'cancelled',
-            message:
-              ended.spend === 'swapped'
-                ? "The purchase was cancelled after an earlier attempt of it swapped the node's xDAI for xBZZ (verified on Gnosis Chain). The xBZZ stays in the node wallet; check it before buying again."
-                : "The purchase was cancelled after an earlier attempt of it was sent to the node, which may have paid network fees or swapped xDAI for xBZZ. Check the node wallet's History and Check Deposit before buying again.",
+            // One wording for what is known to be spent (spend-wording.js);
+            // missing evidence is never "nothing".
+            message: `The purchase was cancelled. ${describeSpend(ended.spend === 'swapped' ? 'swapped' : 'maybe')}`,
           };
         }
         if (ended) return summary(ended);

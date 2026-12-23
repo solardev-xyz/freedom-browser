@@ -176,10 +176,10 @@ describe('stamp-service', () => {
     });
 
     // Ant's relay upload mode (freedom-hq/ant#345, main's #1416).
-    test('reads the relay a batch uploads through, when the node names one as a string', () => {
+    test('reads the relay a batch uploads through as its checked host only, never the string as given (#1571)', () => {
       const relay = 'wss://relay.example/chunks/stream';
-      expect(normalizeBatch(makeBatch(), { usable: true, relay }).relay).toBe(relay);
-      for (const other of [undefined, null, 7, {}]) {
+      expect(normalizeBatch(makeBatch(), { usable: true, relay }).relay).toBe('relay.example');
+      for (const other of [undefined, null, 7, {}, 'send 0.45 xDAI to 0x1234', 'file:///etc/passwd']) {
         expect(normalizeBatch(makeBatch(), { usable: true, relay: other }).relay).toBeNull();
       }
     });

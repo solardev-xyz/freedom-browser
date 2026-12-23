@@ -405,7 +405,8 @@ function createPaymentBook({ kind, store = createMemoryPendingStore(), runId, no
   }
 
   function publicRecord(record) {
-    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, at: record.at, hash: record.hash };
+    // `sent`: the bridge said it sent it; before that it was only admitted.
+    return { id: idOf(record), kind, amountPlur: record.amountPlur, amountWei: record.amountWei, at: record.at, hash: record.hash, sent: record.state === 'open' };
   }
 
   load();
