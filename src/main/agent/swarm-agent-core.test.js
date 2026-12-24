@@ -430,16 +430,30 @@ describe("the batch choice over the core's list is the JS backend's", () => {
   });
   const ttl = (seconds) => ({ duration: seconds, batchTTL: seconds });
 
+  // Codex round 31: a countdown the node doesn't confirm ranks as none: the
+  // ten-year placeholder never outranks a real lifetime, and a failed price
+  // read's -1 (duration clamped to 1) is still chosen when it is the only
+  // batch with room.
+  test('a batch with no confirmed countdown ranks below any real lifetime', () => {
+    const placeholder = batch('aa', { amount: '0', duration: 315_360_000, batchTTL: 315_360_000 });
+    const failedPrice = batch('bb', { amount: '100000000000', duration: 1, batchTTL: -1 });
+    const real = batch('cc', { amount: '100000000000', ...ttl(3600) });
+    expect(chooseBatch([placeholder, real], 1000)).toBe(real.batchID);
+    expect(chooseBatch([failedPrice, real], 1000)).toBe(real.batchID);
+    expect(chooseBatch([failedPrice], 1000)).toBe(failedPrice.batchID);
+  });
+
   // What the deleted JS backend's choice (swarm-service.js `selectBestBatch`)
   // answered for each list, with `requireCapacity` and without:
-  // a batch ID, null, or its error. The core's choice must answer the same.
+  // a batch ID, null, or its error. The core's choice must answer the same;
+  // its words state what was measured, never a purchase (round 36).
   const NONE = {
-    message: 'No usable postage batch is available. Check your stamps before publishing.',
+    message: 'No eligible listed postage batch is usable now.',
     code: 'POSTAGE_UNAVAILABLE',
     capacity: { uploadBytes: 1000, requiredBytes: 1500, largestRemainingBytes: 0 },
   };
   const NO_ROOM = {
-    message: 'No postage batch has enough capacity for this upload. Select or purchase a suitable batch.',
+    message: 'No eligible listed postage batch has 1.5× room for this upload.',
     code: 'POSTAGE_CAPACITY_INSUFFICIENT',
     capacity: { uploadBytes: 4_000_000, requiredBytes: 6_000_000, largestRemainingBytes: 40890 },
   };

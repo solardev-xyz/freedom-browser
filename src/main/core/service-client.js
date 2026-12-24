@@ -837,7 +837,9 @@ class ServiceClient extends EventEmitter {
    *   sent only with `idleWatchdogMs` (the core's, design 0015, D5).
    *   `headOpens(method)`: whether a stream request's head opens its body
    *   whatever it says, with no `body: true` (the core's `swarm.body`,
-   *   whose head is `{ bytes }`, design 0015)
+   *   whose head is `{ bytes }`, design 0015). `resultError(result)`: the
+   *   error a response's result stands for, or null for a result (the
+   *   core's success that says its state is unknown, freedom-core #697)
    * @param {Function} options.spawn - child_process.spawn (injectable)
    * @param {string} options.command - path to the binary
    * @param {string[]} options.args - e.g. ['serve', '--data-dir', …]
@@ -2946,8 +2948,13 @@ class ServiceClient extends EventEmitter {
       }
       outcome = { error: new CoreError(error.code, error.message, error.data) };
     } else {
-      outcome = { result: message.result };
+      // A result the service says is no answer (the core's success whose
+      // state is unknown) reaches its caller as that error, and opens no
+      // body.
+      const refused = this.service.resultError?.(message.result) ?? null;
+      outcome = refused ? { error: refused } : { result: message.result };
     }
+    const answered = !outcome.error;
     // A whole response of POOL_EXEMPT_BYTES or more to a request sent with
     // a pool, charged twice its payload as it is decoded, before anything
     // holds it past its frame (design 0015, Results for pages). One main
@@ -2960,7 +2967,7 @@ class ServiceClient extends EventEmitter {
     // any head of a method whose head always does (`headOpens`).
     const opens = Boolean(
       entry.stream &&
-      hasResult &&
+      answered &&
       isObject(message.result) &&
       (message.result.body === true || entry.headOpens)
     );
@@ -2975,7 +2982,7 @@ class ServiceClient extends EventEmitter {
       // answer, and its body's frames are dropped until the terminal.
       if (opens && replied === 'deliver') body = this.openBody(gen, id, entry.signal);
     }
-    if (entry.stream && hasResult) outcome = { result: { result: message.result, body } };
+    if (entry.stream && answered) outcome = { result: { result: message.result, body } };
     // An idle request's watchdog runs on to its body's terminal, if its
     // head opens one, and ends here otherwise.
     if (opens) this.idleProgress(gen, id);

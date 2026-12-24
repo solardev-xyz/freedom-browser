@@ -487,16 +487,21 @@ function paymentOf(fields) {
 }
 
 /**
- * Send a held intent's bytes again (resendIntent) and keep its history row:
- * update the one its earlier send wrote, or write it now if that send failed
- * before it could. Throws as resendIntent does.
- *
- * @param {string} intentId
- * @param {{ hash?: string }} [options] as resendIntent's
+ * A held intent's send (`response`, from resendIntent, replaceIntent or
+ * replaceIntentWith) into its history row, with the intent's own context
+ * read again. The bytes have gone, or their outcome is unknown, whatever
+ * that read does: one that fails (a view too large for one frame,
+ * freedom-core #697; the core gone) leaves the send's answer as it is,
+ * `recorded: false`, as a failed history write does.
  */
-async function resendAndRecord(intentId, options = {}) {
-  const response = await resendIntent(intentId, options);
-  const intent = await getIntentStore().get(intentId);
+async function recordIntentSend(intentId, response) {
+  let intent;
+  try {
+    intent = await getIntentStore().get(intentId);
+  } catch (err) {
+    log.error('[TxRecorder] could not read the intent to record its send:', err.message);
+    return { ...response, recorded: false, recordError: err.message };
+  }
   return recordSend(response, {
     kind: intent?.context?.kind ?? KINDS.WALLET_SEND,
     chainId: response.chainId,
@@ -505,6 +510,18 @@ async function resendAndRecord(intentId, options = {}) {
     origin: intent?.context?.origin ?? null,
     metadata: undefined,
   });
+}
+
+/**
+ * Send a held intent's bytes again (resendIntent) and keep its history row:
+ * update the one its earlier send wrote, or write it now if that send failed
+ * before it could. Throws as resendIntent does.
+ *
+ * @param {string} intentId
+ * @param {{ hash?: string }} [options] as resendIntent's
+ */
+async function resendAndRecord(intentId, options = {}) {
+  return recordIntentSend(intentId, await resendIntent(intentId, options));
 }
 
 /**
@@ -517,16 +534,7 @@ async function resendAndRecord(intentId, options = {}) {
  * @param {import('./signers').Signer} signer
  */
 async function replaceAndRecord(intentId, fees, signer) {
-  const response = await replaceIntent(intentId, fees, signer);
-  const intent = await getIntentStore().get(intentId);
-  return recordSend(response, {
-    kind: intent?.context?.kind ?? KINDS.WALLET_SEND,
-    chainId: response.chainId,
-    fromAddress: response.from,
-    ...paymentOf(intent?.fields),
-    origin: intent?.context?.origin ?? null,
-    metadata: undefined,
-  });
+  return recordIntentSend(intentId, await replaceIntent(intentId, fees, signer));
 }
 
 /**
@@ -540,16 +548,7 @@ async function replaceAndRecord(intentId, fees, signer) {
  * @param {import('./signers').Signer} signer
  */
 async function replaceWithAndRecord(intentId, params, signer) {
-  const response = await replaceIntentWith(intentId, params, signer);
-  const intent = await getIntentStore().get(intentId);
-  return recordSend(response, {
-    kind: intent?.context?.kind ?? KINDS.WALLET_SEND,
-    chainId: response.chainId,
-    fromAddress: response.from,
-    ...paymentOf(intent?.fields),
-    origin: intent?.context?.origin ?? null,
-    metadata: undefined,
-  });
+  return recordIntentSend(intentId, await replaceIntentWith(intentId, params, signer));
 }
 
 // A settled intent's history status, by its label at the finalized block,

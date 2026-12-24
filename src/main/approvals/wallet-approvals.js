@@ -830,8 +830,9 @@ function createWalletApprovals({
    * `wallet.swarm_storage` (publish-setup-service.js). Everything shown is
    * main's: the action (`buy`, `extend` or `deposit`), the node wallet that
    * pays (`wallet`), the chain, the most xDAI it may swap for xBZZ (`cost`,
-   * wei), what it sets aside for network fees (`reserve`, wei), the xDAI still to send
-   * to it (`toSend`), and what it buys: the storage's price in xBZZ
+   * wei), what it sets aside for network fees (`reserve`, wei), whether it
+   * is asked once funds the wallet waited for arrived (`fundsReceived`; it
+   * is only ever asked on a funded price, #1571), and what it buys: the storage's price in xBZZ
    * (`price`, PLUR), a size in bytes (`size`), days (`days`), whether the
    * batch is immutable (`immutable`), the batch extended (`batch`), and the
    * xBZZ deposited in the chequebook (`deposit`, PLUR). `signal`
@@ -870,7 +871,7 @@ function createWalletApprovals({
     chainId,
     cost,
     reserve,
-    toSend = null,
+    fundsReceived = false,
     price = null,
     size = null,
     days = null,
@@ -883,6 +884,18 @@ function createWalletApprovals({
     // A buy of a wallet whose earlier buy may have paid while Freedom can't
     // confirm it produced a batch (Codex round 30): said on the card.
     unresolved = false,
+    // Storage that adds room while no batch the node lists has room: a
+    // site's storage can still appear (Codex round 31), said on the card.
+    noRoomListed = false,
+    // No read established whether a batch has room (Codex round 32): the
+    // caveat said conditionally.
+    roomUnconfirmed = false,
+    // When the list behind either was read (Codex round 35): the card says
+    // what that read found, dated, never what is true now.
+    roomAt = null,
+    // Top-ups of the node's chequebook still open beside a buy that adds to
+    // the deposit (Codex round 32), as `open`.
+    besideOpen = null,
   }) {
     if (!STORAGE_ACTIONS.has(action)) throw new Error(`wallet-approvals: not a storage action: ${action}`);
     if (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet)) {
@@ -895,7 +908,7 @@ function createWalletApprovals({
     if (reserveWei === null) throw new Error('wallet-approvals: no gas reserve for a storage purchase');
     const optional = (value, ok) => (value === null || value === undefined ? null : ok(value) ? value : undefined);
     const fields = {
-      toSend: toSend === null || toSend === undefined ? null : decimal(toSend) ?? undefined,
+      fundsReceived: typeof fundsReceived === 'boolean' ? fundsReceived : undefined,
       price: price === null || price === undefined ? null : decimal(price) ?? undefined,
       size: optional(size, (v) => Number.isSafeInteger(v) && v > 0),
       days: optional(days, (v) => Number.isSafeInteger(v) && v > 0),
@@ -904,6 +917,10 @@ function createWalletApprovals({
       deposit: deposit === null || deposit === undefined ? null : decimal(deposit) ?? undefined,
       open: openOf(open),
       unresolved: typeof unresolved === 'boolean' ? (action === 'buy' && unresolved) : undefined,
+      noRoomListed: typeof noRoomListed === 'boolean' ? (action !== 'deposit' && noRoomListed) : undefined,
+      roomUnconfirmed: typeof roomUnconfirmed === 'boolean' ? (action !== 'deposit' && roomUnconfirmed) : undefined,
+      roomAt: action === 'deposit' ? null : optional(roomAt, (v) => Number.isSafeInteger(v) && v > 0),
+      besideOpen: action === 'buy' ? openOf(besideOpen) : null,
     };
     const bad = Object.keys(fields).find((name) => fields[name] === undefined);
     if (bad) throw new Error(`wallet-approvals: a storage purchase's ${bad} is malformed`);

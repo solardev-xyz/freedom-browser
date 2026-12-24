@@ -276,6 +276,10 @@ test('after a refresh that failed, the lists say they are for the last known acc
   // A fresh answer: the account read now again.
   screen.push(state({ account: account({ readAt: Date.now() + 1000 }) }));
   expect(screen.elements['chequebook-account'].textContent).toBe('Listed for the account read now: wallet 0x2222…2222, chequebook 0xabab…abab.');
+  // Read fine, only before a top-up Freedom has since confirmed (main's
+  // stale, no error): the account is the one read now (round 31).
+  screen.push(state({ accountError: false, account: account({ readAt: Date.now() + 2000, stale: true }) }));
+  expect(screen.elements['chequebook-account'].textContent).toBe('Listed for the account read now: wallet 0x2222…2222, chequebook 0xabab…abab.');
   // A fresh read that never answered: the pushed account is last known.
   const again = await load();
   again.push(state());
@@ -495,7 +499,8 @@ test("the screen's introduction doesn't say this node has a chequebook", () => {
   const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.html'), 'utf8');
   const start = html.indexOf('data-title="Chequebook Deposit"');
   const intro = /<p class="stamp-manager-intro">([\s\S]*?)<\/p>/.exec(html.slice(start))[1].replace(/\s+/g, ' ').trim();
-  expect(intro).toBe('A node with a chequebook can pay other nodes for bandwidth from an xBZZ deposit in it: for uploads, and for downloads faster than the free tier. The deposit stays yours until it is spent.');
+  // And what Freedom's lists cover (round 32).
+  expect(intro).toBe("A node with a chequebook can pay other nodes for bandwidth from an xBZZ deposit in it: for uploads, and for downloads faster than the free tier. The deposit stays yours until it is spent. Freedom lists the top-ups and swaps it starts; your node's automatic refills and a storage purchase's own deposit aren't among them.");
 });
 
 test('the payments the chain settled are listed, each with whether it landed (round 24)', async () => {
@@ -519,14 +524,14 @@ test('on a Swarm node Freedom does not run, the deposit is shown and where to to
     screen.answers[0](state({ canBuy: false, node: { status: 'running', registryMode } }));
     await opening;
     expect(screen.balance()).toBe('0 xBZZ');
-    expect(screen.text()).toBe("Freedom doesn't run this Swarm node. Top up its deposit where it runs.");
+    expect(screen.text()).toBe("Freedom doesn't buy storage or top up a Swarm node it doesn't run.");
     expect(screen.topUpOffered()).toBe(false);
     expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
   }
 });
 
 test('round 12, finding 5: on a node Freedom does not run, its open payments and a landing its balance doesn\'t show yet are said beside where to top up, with no form', async () => {
-  const OUTSIDE = "Freedom doesn't run this Swarm node. Top up its deposit where it runs.";
+  const OUTSIDE = "Freedom doesn't buy storage or top up a Swarm node it doesn't run.";
   const swap = { id: 'swap|run:2|at:1', kind: 'swap', amountPlur: null, at: SENT_AT, hash: null };
   for (const registryMode of ['external', 'reused']) {
     const screen = await load({ depositAmount: true });

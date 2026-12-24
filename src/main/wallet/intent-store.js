@@ -105,7 +105,9 @@
  *   `retire` check `holdsAccountLock` here, for the intent's own account
  *   (`intents.get`), and only then send `lock: true`.
  * - **A lost reply** (`core_unavailable`: the core died or hung with the
- *   request written) leaves the write's outcome unknown. It is never sent
+ *   request written), or a success too large for one frame that says its
+ *   state is unknown (`state_unknown`, freedom-core #697, from cored
+ *   0.47.0), leaves the write's outcome unknown. It is never sent
  *   again: the error goes to the caller, so nothing is broadcast for a
  *   commit or a handoff whose answer didn't come back, and once a core
  *   answers again the listeners hear of the intent (read again with
@@ -143,6 +145,9 @@ const LIMITS = Object.freeze({
 const { RUN_ID } = require('../main-run');
 
 const CORE_UNAVAILABLE = 'core_unavailable';
+// A success too large for one frame, whose state is unknown (freedom-core
+// #697): read again as a lost reply is.
+const { isStateUnknown } = require('../core/core-client');
 
 function intentError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -260,7 +265,7 @@ function createIntentStore({
       try {
         answer = await backend[method](sent);
       } catch (error) {
-        if (error?.code === CORE_UNAVAILABLE) afterLostReply(method, sent);
+        if (error?.code === CORE_UNAVAILABLE || isStateUnknown(error)) afterLostReply(method, sent);
         throw error;
       }
       if (!quiet) notify(sent.intent_id ?? answer?.intent?.intentId ?? null);

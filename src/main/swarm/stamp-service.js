@@ -23,11 +23,9 @@
  */
 
 const { ipcMain } = require('electron');
-const { isPendingStamp, isPropagatingStamp, batchIsFull, canPublishWith, takesNewStamps, hasPlaceholderTtl } = require('./swarm-service');
+const { isPendingStamp, isPropagatingStamp, batchIsFull, canPublishWith, takesNewStamps, hasUnconfirmedTtl, isExpiredStamp } = require('./swarm-service');
 const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
-
-/** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
 
 /** A relay's host (http, https, ws or wss, a valid host name), or null. */
 function relayHost(relay) {
@@ -39,14 +37,6 @@ function relayHost(relay) {
   } catch {
     return null;
   }
-}
-
-function isExpiredStamp(raw) {
-  // A batch the node says is on its way isn't expired, whatever else it says.
-  if (!raw || raw.usable === true || raw.propagating === true) return false;
-  if (raw.exists === false) return true;
-  const ttl = Number(raw.batchTTL);
-  return raw.batchTTL !== null && raw.batchTTL !== undefined && Number.isFinite(ttl) && ttl <= 0;
 }
 
 /**
@@ -71,9 +61,11 @@ function normalizeBatch(batch, raw = null) {
   const remainingBytes = usableBytes
     ? Math.ceil(usableBytes * (1 - usageRaw))
     : plainNumber(batch.remainingSize);
-  // Ant's placeholder lifetime is none (hasPlaceholderTtl, Codex round 30):
-  // nothing is shown or ranked from it, and `ttlKnown` says so.
-  const ttlKnown = !hasPlaceholderTtl(batch) && !hasPlaceholderTtl(raw);
+  // No confirmed countdown (hasUnconfirmedTtl, Codex rounds 30 and 31):
+  // Ant's ten-year placeholder, or a present batch whose raw TTL is negative
+  // (a failed price read, the core's duration clamped to 1). Nothing is
+  // shown, warned about or ranked from it, and `ttlKnown` says so.
+  const ttlKnown = !hasUnconfirmedTtl(batch) && !hasUnconfirmedTtl(raw);
   const ttlSeconds = ttlKnown ? plainNumber(batch.duration) : 0;
   const batchId = typeof batch.batchID === 'string' ? batch.batchID : '';
   // The batch as the predicates read it: the node's own figures, with the
@@ -145,7 +137,11 @@ function normalizeCoreBatch(batch, now = Date.now()) {
   return normalized;
 }
 
-/** The batches through the core's `swarm.stamps`, normalized. */
+/**
+ * The batches through the core's `swarm.stamps`, normalized. The node's own
+ * answer to the core's read is recorded at the read boundary as it comes
+ * (swarm-shell.js, node-read-boundary.js), batches and room alike.
+ */
 async function getStampsFromCore() {
   const batches = await require('../core/swarm-own-calls').swarmOwnCalls().stamps();
   if (!Array.isArray(batches)) throw new Error("The core's swarm.stamps answer is not a list");
@@ -174,4 +170,5 @@ module.exports = {
   normalizeBatch,
   normalizeCoreBatch,
   registerSwarmIpc,
+  getStampsFromCore,
 };

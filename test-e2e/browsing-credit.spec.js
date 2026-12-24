@@ -714,7 +714,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     expect(await fakeAnt(electronApp)).toMatchObject({ swapEnabled: true, setting: true });
   });
 
-  test('top up a chosen amount: priced for that amount, approved in the panel, deposited once paid', async ({
+  test('top up a chosen amount: priced for that amount, paid, then approved in the panel and deposited', async ({
     electronApp,
     window,
   }) => {
@@ -743,33 +743,38 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
 
     await window.click('#chequebook-deposit-btn');
 
-    // The approvals panel asks first, with main's record of the top-up; the
-    // node is told nothing until it is approved there.
-    const panel = await approvalsPage(electronApp);
-    await expect(panel.locator('#heading')).toHaveText('Top Up Deposit', { timeout: 15_000 });
-    await expect(panel.locator('#body')).toContainText('0.25 xBZZ');
-    await expect(panel.locator('#body')).toContainText('Up to 0.055 xDAI');
-    await expect(panel.locator('#body')).toContainText('Set aside for network fees');
-    await expect(panel.locator('#body')).toContainText('0.005 xDAI');
-    await expect(panel.locator('#body')).toContainText("Your node's wallet needs 0.06 xDAI more.");
-    await expect(window.locator('#publish-executing-title')).toHaveText('Approve the Purchase');
-    expect((await fakeAnt(electronApp)).deposits).toEqual([]);
-    await shoot(window, 'deposit-amount-approving');
-    await decideInPanel(electronApp, { heading: 'Top Up Deposit', panel });
-
+    // Short: what to send, advisory, and nothing asked (the owner's
+    // decision, 2026-12-24: no approval waits for funds).
     await expect(window.locator('#publish-pay-label')).toHaveText(
-      'Add 0.25 xBZZ to the chequebook deposit'
+      'Add 0.25 xBZZ to the chequebook deposit',
+      { timeout: 15_000 }
     );
-    await expect(window.locator('#publish-pay-amount')).toHaveText('0.06 xDAI');
+    await expect(window.locator('#publish-pay-amount')).toHaveText('0.06 xDAI, rounded up to the cent');
+    const id = await chromeWindowId(electronApp);
+    expect((await approvalsState(electronApp))[id]?.shown ?? null).toBeNull();
     // Priced by the read: nothing is written while the wallet is short.
     expect((await fakeAnt(electronApp)).deposits).toEqual([]);
     await shoot(window, 'deposit-amount-pay');
 
-    // The xDAI arrives; the next quote (every 6 s) deposits it, once.
+    // The xDAI arrives; the next quote (every 6 s) finds it, and the
+    // approvals panel asks, with main's record of the top-up at that fresh
+    // price; the node is told nothing until it is approved there.
     await electronApp.evaluate(() => {
       globalThis.__fakeAnt.state.walletXdaiWei = 60_000_000_000_000_000n;
     });
-    // Its transfer's verified receipt: a verified credit, and the result's
+    const panel = await approvalsPage(electronApp);
+    await expect(panel.locator('#heading')).toHaveText('Top Up Deposit', { timeout: 15_000 });
+    await expect(panel.locator('#body')).toContainText('Funds received: top up the deposit for 0.25 xBZZ?');
+    await expect(panel.locator('#body')).toContainText('Up to 0.055 xDAI');
+    await expect(panel.locator('#body')).toContainText('Set aside for network fees');
+    await expect(panel.locator('#body')).toContainText('0.005 xDAI');
+    await expect(panel.locator('#body')).not.toContainText('needs');
+    await expect(window.locator('#publish-executing-title')).toHaveText('Review the Purchase');
+    expect((await fakeAnt(electronApp)).deposits).toEqual([]);
+    await shoot(window, 'deposit-amount-approving');
+    await decideInPanel(electronApp, { heading: 'Top Up Deposit', panel });
+
+    // Approved: deposited, once. Its transfer's verified receipt: a verified credit, and the result's
     // own transaction, its account and how it ended (#1571).
     await expect(window.locator('#publish-done-text')).toHaveText(
       'Freedom verified a credit of 0.25 xBZZ to the chequebook deposit. Its transactions: A top-up of 0.25 xBZZ from 0xcdcd…cdcd to chequebook 0xabab…abab (0xe7e7e7e7…0001): landed, by its verified receipt.',
@@ -782,7 +787,6 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
       depositPlur: '2510000000000000',
     });
     // The same price as approved: not asked again.
-    const id = await chromeWindowId(electronApp);
     expect((await approvalsState(electronApp))[id]?.shown ?? null).toBeNull();
     await shoot(window, 'deposit-amount-done');
   });

@@ -80,18 +80,18 @@ describe('swarm_storage', () => {
     expect(await controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' })).toMatchObject({ state: 'done', transactions: [tx] });
   });
 
-  test("a node wallet short of xDAI: the approved quote's payer and shortfall, not the sidebar's balance read", async () => {
+  // Round 36: a figure handed to the Agent can't be withdrawn from its
+  // reply, so it gets none: the publishing setup shows the amount and
+  // address while they hold, following main.
+  test('a node wallet short of xDAI: the Agent is told to pay in the publishing setup, with no figure or address of its own', async () => {
     const QUOTED = '0x' + '2'.repeat(40);
     const quote = { walletAddress: QUOTED, sufficientFunds: false, xdaiToSendWei: '100000000000000000', send: { display: '0.1', wei: '100000000000000000' } };
-    // No sidebar read yet, then a stale one naming another wallet: the quote's wallet either way.
     for (const account of [null, { walletAddress: '0x' + '1'.repeat(40) }]) {
       const svc = fakeSetup({ account, phases: [{ phase: 'awaiting-funds', payable: true, quote }] });
-      await expect(controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 })).resolves.toMatchObject({
-        state: 'awaiting_funds',
-        walletAddress: QUOTED,
-        sendXdai: '0.1',
-        sendWei: '100000000000000000',
-      });
+      const answer = await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
+      expect(answer).toMatchObject({ state: 'awaiting_funds', payIn: 'publishing-setup' });
+      for (const field of ['walletAddress', 'sendXdai', 'sendWei']) expect(answer).not.toHaveProperty(field);
+      expect(JSON.stringify(answer)).not.toMatch(/0\.1|100000000000000000|2222/);
     }
     const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', payable: true, quote }] });
     await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
@@ -262,7 +262,7 @@ describe('swarm_storage', () => {
   });
 
   test('on a Swarm node Freedom does not run, a purchase is unavailable, and nothing is asked (#1571)', async () => {
-    const error = "Freedom doesn't run this Swarm node. Buy storage for it where it runs.";
+    const error = "Freedom doesn't buy storage or top up a Swarm node it doesn't run.";
     const svc = fakeSetup({ armResult: { ok: false, error, managedOutside: true } });
     for (const input of [{ action: 'buy', depth: 20, days: 30 }, { action: 'deposit' }]) {
       await expect(controllerWith(svc).request(input)).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE', message: error });

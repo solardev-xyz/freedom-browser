@@ -214,7 +214,7 @@ describe('views', () => {
     expect(visible('publish-setup-plans')).toBe(true);
     // No batches at all: what the node lists now first, and the plans as an
     // explicit choice (round 30), a site's request included.
-    const NONE = 'Your node lists no storage for this wallet now. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Otherwise, see the storage plans.';
+    const NONE = 'Your node lists no storage for this wallet now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
     const none = await load({ state: { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'none-listed', message: NONE }, plans: [] } });
     await none.mod.openPublishSetup({ origin: 'app.eth', reason: 'no-usable-stamps' });
     expect(none.visible('publish-setup-plans')).toBe(false);
@@ -238,14 +238,17 @@ describe('views', () => {
     expect(elements['publish-setup-node-text'].textContent).toBe("Your Swarm node reports it can't provide what buying storage needs, so Freedom can't buy storage through it.");
     const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.html'), 'utf8');
     const intro = /<div class="hidden" id="publish-setup-plans">[\s\S]*?<p class="publish-setup-intro">([\s\S]*?)<\/p>/.exec(html)[1].replace(/\s+/g, ' ').trim();
-    expect(intro).toBe("Pick a storage plan. Freedom reads its price for your node, counting what the node's wallet already holds; you pay once, in xDAI, for anything missing.");
+    // What is sent, and its rounding, never "once" (round 34).
+    expect(intro).toBe("Pick a storage plan. Freedom reads its price for your node, counting what the node's wallet already holds; anything missing is sent in xDAI, rounded up to the cent.");
+    const note = /<p class="publish-custom-note">([\s\S]*?)<\/p>/.exec(html)[1].replace(/\s+/g, ' ').trim();
+    expect(note).toBe("Sizes are Swarm's estimates of what a batch holds. Each size up doubles the storage's price for the same days.");
   });
 
   // Round 29: a purchase that may have paid for a batch the node doesn't
   // list, or a search that couldn't finish: a check first, the plans only as
   // an explicit choice, with the warning there too.
   test.each([
-    ['unresolved', { unresolvedPurchase: 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you\'ve checked.' }, 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists. Buy again only once you\'ve checked.'],
+    ['unresolved', { unresolvedPurchase: 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists.' }, 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists.'],
     ['check-scan', { scanStalled: true, searchStalledMessage: 'The Swarm node could not finish looking for storage this wallet already owns.' }, 'The Swarm node could not finish looking for storage this wallet already owns.'],
   ])('readiness %s opens on a check, and its plans only by choice, with the warning', async (action, facts, warning) => {
     const state = { canBuy: true, readiness: { ...readiness('needs-storage'), action, message: warning, ...facts }, plans: [] };
@@ -254,7 +257,8 @@ describe('views', () => {
     expect(visible('publish-setup-plans')).toBe(false);
     expect(visible('publish-setup-ready')).toBe(true);
     expect(elements['publish-setup-ready-text'].textContent).toBe(warning);
-    expect(elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans Anyway');
+    // A plain action, never "anyway" (round 35).
+    expect(elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans');
     elements['publish-setup-buy-more'].dispatch('click');
     expect(visible('publish-setup-plans')).toBe(true);
     expect(visible('publish-setup-plans-warning')).toBe(true);
@@ -279,6 +283,36 @@ describe('views', () => {
     }
   );
 
+  // Round 31, blocker 1: only a full batch listed, the search done. The
+  // check view says a site's storage can still appear, the plans carry it,
+  // and once a batch with room appears (a site's, found meanwhile) the plans
+  // give way to the ready view rather than stay up as advice for an
+  // inventory that changed. Plans chosen while room was listed stay.
+  test('a full inventory: the caveat before and on the plans, which give way once room appears', async () => {
+    const SITE = 'Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
+    const full = { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'storage', message: `Your storage is full. ${SITE} Storage shows your batches.`, siteStorageCaveat: SITE, roomListed: false }, plans: [] };
+    const { mod, elements, visible, emitState } = await load({ state: full });
+    await mod.openPublishSetup();
+    expect(visible('publish-setup-ready')).toBe(true);
+    expect(elements['publish-setup-ready-text'].textContent).toContain(SITE);
+    expect(elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans');
+    elements['publish-setup-buy-more'].dispatch('click');
+    expect(visible('publish-setup-plans')).toBe(true);
+    expect(visible('publish-setup-plans-warning')).toBe(true);
+    expect(elements['publish-setup-plans-warning-text'].textContent).toBe(SITE);
+    // B appears: room listed, the plans give way.
+    emitState({ canBuy: true, readiness: { ...readiness('ready'), roomListed: true }, plans: [] });
+    expect(visible('publish-setup-plans')).toBe(false);
+    expect(visible('publish-setup-ready')).toBe(true);
+    expect(elements['publish-setup-buy-more'].textContent).toBe('Buy More Storage');
+    // Chosen with room listed, they stay through a later push.
+    elements['publish-setup-buy-more'].dispatch('click');
+    expect(visible('publish-setup-plans')).toBe(true);
+    expect(visible('publish-setup-plans-warning')).toBe(false);
+    emitState({ canBuy: true, readiness: { ...readiness('ready'), roomListed: true }, plans: [] });
+    expect(visible('publish-setup-plans')).toBe(true);
+  });
+
   test.each(['ready', 'storage-pending'])(
     "the storage screen's Buy button opens on the plan list from %s",
     async (key) => {
@@ -299,6 +333,16 @@ describe('views', () => {
 });
 
 describe('the pay step offers a payment only while the wallet is short now', () => {
+  // Round 33: the deposit a price includes is said as included, never as
+  // something that happens once.
+  test("a price's chequebook deposit is said as what it includes", async () => {
+    const state = payState();
+    state.operation = { ...state.operation, quote: { ...state.operation.quote, depositXbzz: '0.001' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-pay-deposit-text'].textContent).toBe("Includes 0.001 xBZZ for your node's chequebook deposit, which pays other nodes for your uploads' bandwidth. It stays yours until it is spent.");
+  });
+
   test.each([
     ['quoting', { phase: 'quoting' }],
     ['a quote whose wallet holds enough', { quote: { ...payState().operation.quote, sufficientFunds: true, xdaiToSendWei: '0' } }],
@@ -335,10 +379,28 @@ describe('the pay step offers a payment only while the wallet is short now', () 
     expect(ctx.openSend).not.toHaveBeenCalled();
   });
 
+  // Round 35: main withdrew the ask (a newer read differed from the figures
+  // it was built on): its notice, and no amount, QR or way to pay until the
+  // fresh ask.
+  test('round 35: an ask main withdrew shows that the figures changed, and no amount, QR or way to pay', async () => {
+    const state = payState();
+    state.operation = { ...state.operation, phase: 'quoting', payable: false, quote: null, notice: 'The figures changed — review again.' };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-pay-status'].textContent).toBe('The figures changed — review again.');
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
+    // Its "Send to your Swarm node" label goes with the instructions (round 36).
+    expect(ctx.visible('publish-pay-amount-label')).toBe(false);
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-fund-link'].disabled).toBe(true);
+    expect(ctx.visible('publish-pay-instructions')).toBe(false);
+  });
+
   test('awaiting funds with a shortfall: the amount and the ways to pay', async () => {
     const ctx = await load({ state: payState() });
     await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI');
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI, rounded up to the cent');
+    expect(ctx.visible('publish-pay-amount-label')).toBe(true);
     expect(ctx.elements['publish-pay-wallet'].disabled).toBe(false);
   });
 });
@@ -1232,7 +1294,7 @@ test('on a Swarm node Freedom does not run, Setup says where to buy storage, and
     state.readiness = { ok: true, key: 'ready', reason: null, message: 'Ready to publish.' };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-setup-node-text'].textContent).toBe("Freedom doesn't run this Swarm node. Buy storage for it where it runs.");
+    expect(ctx.elements['publish-setup-node-text'].textContent).toBe("Freedom doesn't buy storage or top up a Swarm node it doesn't run.");
     expect(ctx.visible('publish-setup-node')).toBe(true);
     expect(ctx.visible('publish-setup-plans')).toBe(false);
     // Its storage, to look at only (round 12, finding 5).
@@ -1359,14 +1421,16 @@ describe('the pay step, round 15', () => {
   });
 
   test('the ways to pay show as one group for a payable figure, with the node wallet\'s balance and where to check a payment already sent', async () => {
-    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const priced = payState();
+    priced.operation.quote.walletXdai = '0.12';
+    const state = { ...priced, account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
     await flush();
     expect(ctx.visible('publish-pay-instructions')).toBe(true);
-    expect(ctx.elements['publish-pay-balance'].textContent).toBe('Your node wallet holds 0.12 xDAI');
+    expect(ctx.elements['publish-pay-balance'].textContent).toBe('Your node wallet held 0.12 xDAI when this figure was priced');
     expect(ctx.elements['publish-pay-qr'].src).toBe('data:image/png;base64,QR');
-    expect(ctx.elements['publish-pay-status'].textContent).toBe('Waiting for payment… The purchase goes on once your node sees it.');
+    expect(ctx.elements['publish-pay-status'].textContent).toBe("This transfers xDAI to your node wallet. Once it's funded, review the latest price and approve the purchase.");
     ctx.elements['publish-pay-history'].dispatch('click');
     expect(ctx.openOrFocusInternalPage).toHaveBeenCalledWith('payments');
   });
@@ -1445,20 +1509,25 @@ describe('the pay step, round 16', () => {
     ctx.emitState(more);
     await flush();
     expect(ctx.elements['publish-pay-address'].textContent).toBe(NODE_WALLET);
-    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.5 xDAI');
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.5 xDAI, rounded up to the cent');
     // Off the pay view (asking the panel again): nothing of the request stays behind.
     ctx.emitState({ ...payState(), operation: { ...payState().operation, phase: 'approving', payable: false } });
     expect(ctx.elements['publish-pay-address'].textContent).toBe('');
     expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
   });
 
+  // Codex round 38: the balance the figure was priced on, said as of that
+  // read; never a newer or older account read beside it (after a partial
+  // payment, the account read can show a balance the figure isn't on).
   test.each([
-    ['the wallet asked to be paid, read fresh', { walletAddress: NODE_WALLET, xdai: '0.12' }, false, 'Your node wallet holds 0.12 xDAI'],
-    ['the wallet asked to be paid, the last read old', { walletAddress: NODE_WALLET, xdai: '0.12', stale: true }, false, 'Your node wallet held 0.12 xDAI when last read'],
-    ['the wallet asked to be paid, the last read failed', { walletAddress: NODE_WALLET, xdai: '0.12' }, true, 'Your node wallet held 0.12 xDAI when last read'],
-    ['another wallet', { walletAddress: '0x' + '44'.repeat(20), xdai: '0.12' }, false, ''],
-  ])('the balance beside the figure, for %s', async (_label, account, accountError, text) => {
-    const ctx = await load({ state: { ...payState(), account, accountError } });
+    ['an account read newer than the figure', { walletAddress: NODE_WALLET, xdai: '0.3' }, false, '0.12', 'Your node wallet held 0.12 xDAI when this figure was priced'],
+    ['an account read that failed', { walletAddress: NODE_WALLET, xdai: '0.05' }, true, '0.12', 'Your node wallet held 0.12 xDAI when this figure was priced'],
+    ['no account read', null, false, '0', 'Your node wallet held 0 xDAI when this figure was priced'],
+    ['a figure without its balance', { walletAddress: NODE_WALLET, xdai: '0.12' }, false, undefined, ''],
+  ])('the balance beside the figure, with %s', async (_label, account, accountError, walletXdai, text) => {
+    const state = payState();
+    if (walletXdai !== undefined) state.operation.quote.walletXdai = walletXdai;
+    const ctx = await load({ state: { ...state, account, accountError } });
     await ctx.mod.openPublishSetup();
     await flush();
     expect(ctx.elements['publish-pay-balance'].textContent).toBe(text);

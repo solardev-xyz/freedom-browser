@@ -217,7 +217,7 @@ const CASES = [
     },
     check(record) {
       expect(record.genuine.value).toMatchObject({ ready: true, firstConfirmedBlock: 80 });
-      expect(record.expired.error).toMatchObject({ code: 'POSTAGE_UNAVAILABLE', permanent: true });
+      expect(record.expired.error).toMatchObject({ code: 'POSTAGE_SELECTION_UNUSABLE', permanent: true });
       expect(record.full.error).toMatchObject({ code: 'POSTAGE_CAPACITY_INSUFFICIENT', permanent: true });
       expect(record.unread.error).toEqual({ message: "The Swarm node's /chainstate reply is out of schema: block: expected a number" });
     },

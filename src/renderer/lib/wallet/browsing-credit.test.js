@@ -258,17 +258,18 @@ describe('describeBrowsingCredit', () => {
     expect(mod.describeBrowsingCredit(unmarked, fresh).status).toBe('The credit shown was read earlier, so it may be out of date.');
   });
 
-  test('on a Swarm node Freedom does not run, the card offers no top-up and says where to do it (#1571)', () => {
+  test('on a Swarm node Freedom does not run, the card offers no top-up and says so as a fact, only where one would be offered (#1571, round 36)', () => {
     for (const registryMode of ['external', 'reused']) {
       const outside = { ...setup(), canBuy: false, node: { status: 'running', registryMode } };
       const empty = mod.describeBrowsingCredit(withBalance(0), outside);
       expect(empty.showTopUp).toBe(false);
-      expect(empty.status).toMatch(/Freedom doesn't run this Swarm node\. Top up its deposit where it runs\.$/);
+      expect(empty.status).toMatch(/Freedom doesn't buy storage or top up a Swarm node it doesn't run\.$/);
+      expect(empty.status).not.toMatch(/where it runs/);
+      // At full credit no top-up is offered, so nothing is said of one.
       const full = mod.describeBrowsingCredit(withBalance(2000), outside);
       expect(full.showTopUp).toBe(false);
-      // At full credit too (round 12): where to top up, said all the same.
       expect(full.level).toBe('ok');
-      expect(full.status).toBe("Freedom doesn't run this Swarm node. Top up its deposit where it runs.");
+      expect(full.status ?? '').not.toMatch(/top up/i);
     }
   });
 

@@ -30,7 +30,7 @@ async function openPublishPage(window, electronApp) {
 // Main's readiness for an empty list (publish-setup-service.js): what the
 // node lists now, and that a site's storage can still appear (round 30).
 const NONE_LISTED =
-  'Your node lists no storage for this wallet now. If this wallet had storage before, check Storage first: storage a site bought for it can still appear after a restore, as the node looks for that after its own search, which can take several minutes. Otherwise, see the storage plans.';
+  'Your node lists no storage for this wallet now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
 
 // The setup opens on that check; the plans are an explicit choice.
 async function seePlans(window) {
@@ -185,7 +185,7 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
     await expect(panel.locator('#body')).toContainText('Set aside for network fees');
     await expect(panel.locator('#body')).toContainText('0.015 xDAI');
     await expect(panel.locator('#body')).toContainText(WALLET);
-    await expect(window.locator('#publish-executing-title')).toHaveText('Approve the Purchase');
+    await expect(window.locator('#publish-executing-title')).toHaveText('Review the Purchase');
     await decideInPanel(electronApp, { heading: 'Buy Storage', approve: false, panel });
     await expect(window.locator('#publish-setup-plans')).toBeVisible();
     expect(await electronApp.evaluate(() => globalThis.__fakeAnt.state.buys)).toEqual([]);

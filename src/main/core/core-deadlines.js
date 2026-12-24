@@ -130,6 +130,9 @@ const METHOD_CLASSES = Object.freeze({
   'accounts.set_active': VAULT,
   'accounts.rename': VAULT,
   'accounts.remove': VAULT,
+  // cored-v0.47.0: which account the core signs as, by index or address
+  // (freedom-core #696).
+  'accounts.resolve': VAULT,
   'nodes.write_identity': VAULT,
   'nodes.op_status': VAULT,
   'nodes.seal_radicle_key': IMMEDIATE,

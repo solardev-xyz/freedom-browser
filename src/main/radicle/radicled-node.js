@@ -127,6 +127,7 @@ const crypto = require('crypto');
 const { spawn: spawnProcess } = require('child_process');
 const defaultLog = require('../logger');
 const { CoreError, isObject, OUT_OF_MEMORY_EXIT_CODE } = require('../core/service-client');
+const { isStateUnknown } = require('../core/core-client');
 const { confinementLog } = require('../ipfs/ipfsd-client');
 const {
   RadicledClient,
@@ -1175,7 +1176,11 @@ class RadicledNode {
         custody: 'sealed',
       });
     } catch (err) {
-      if (err?.code === 'core_unavailable') this.guard.block('pending_recovery');
+      // A lost reply, or a success too large for one frame whose state is
+      // unknown (freedom-core #697): the home may be part-switched.
+      if (err?.code === 'core_unavailable' || isStateUnknown(err)) {
+        this.guard.block('pending_recovery');
+      }
       this.log.error('[Radicle] The switch to the service failed', { code: err?.code || 'error' });
       this.giveUp(
         `The Radicle data couldn't be switched to the service: ${err?.message || 'error'}`,

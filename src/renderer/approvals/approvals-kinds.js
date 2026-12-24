@@ -1521,7 +1521,9 @@
       chain: SEND_CHAIN,
       cost: decimal(),
       reserve: decimal(),
-      toSend: nullable(decimal()),
+      // Asked once funds the node's wallet waited for arrived (#1571: a
+      // purchase is only ever asked about on a funded price).
+      fundsReceived: boolean(),
       price: nullable(decimal()),
       size: nullable(integer({ min: 1 })),
       days: nullable(integer({ min: 1 })),
@@ -1534,10 +1536,46 @@
       // An earlier buy of this wallet may have paid without Freedom
       // confirming a batch (Codex round 30).
       unresolved: boolean(),
-    }, { optional: ['open', 'unresolved'] }),
+      // Storage that adds room while no batch the node lists has room
+      // (Codex round 31).
+      noRoomListed: boolean(),
+      // No read established whether one has room (Codex round 32).
+      roomUnconfirmed: boolean(),
+      // When the list behind either was read (Codex round 35).
+      roomAt: nullable(integer({ min: 1 })),
+      // Top-ups still open beside a buy that adds to the deposit (round 32).
+      besideOpen: OPEN_PAYMENTS,
+    }, { optional: ['open', 'unresolved', 'noRoomListed', 'roomUnconfirmed', 'roomAt', 'besideOpen'] }),
     heading: (view) => STORAGE_HEADINGS[view.action],
     approve: (view) => STORAGE_APPROVE[view.action],
     render(view, ui, body) {
+      // The wallet held too little when this was chosen, and the funds have
+      // arrived (#1571: asked only on a funded price, a fresh approval).
+      if (view.fundsReceived === true) {
+        const grows = view.action === 'extend' && view.size !== null;
+        const added = view.days !== null ? dayText(view.days) : null;
+        const what =
+          view.action === 'buy'
+            ? `buy ${view.size !== null ? formatStorageSize(view.size) : 'storage'}${added ? ` for ${added}` : ''}`
+            : view.action === 'extend'
+              ? grows
+                ? `grow this storage to ${formatStorageSize(view.size)}${added ? ` and add ${added}` : ''}`
+                : `add ${added ?? 'time'} to this storage`
+              : 'top up the deposit';
+        const amount = view.action === 'deposit' ? (view.deposit !== null ? xbzz(view.deposit) : null) : view.price !== null ? `${grows ? 'up to ' : ''}${xbzz(view.price)}` : null;
+        body.append(ui.note(`Funds received: ${what}${amount ? ` for ${amount}` : ''}?`));
+      }
+      // What the node's list showed when last read, dated, and that a
+      // site's storage can still appear: facts, said before what this adds
+      // (Codex rounds 31, 35). Main withdraws this card when a newer read
+      // differs.
+      const SITE_STORAGE = 'Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
+      const readAt = Number.isSafeInteger(view.roomAt) ? ` at ${clock(view.roomAt)}` : '';
+      if (view.noRoomListed === true) {
+        body.append(ui.note(`When Freedom read your node's list${readAt}, none of the storage it listed had room for new uploads. ${SITE_STORAGE}`));
+      } else if (view.roomUnconfirmed === true) {
+        body.append(ui.note(`Freedom couldn't confirm whether the listed storage had room. ${SITE_STORAGE}`));
+      }
       if (view.action === 'extend') {
         if (view.batch !== null) body.append(ui.own('Storage batch', view.batch));
         if (view.days !== null) body.append(ui.own('Adds', dayText(view.days)));
@@ -1545,16 +1583,30 @@
       } else if (view.action === 'buy') {
         // Said first, before what this one costs: approving buys another.
         if (view.unresolved === true) {
-          body.append(ui.note("An earlier storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. Storage shows what your node lists. Approving buys more storage on top of it; rejecting keeps this warning."));
+          body.append(ui.note("An earlier storage purchase of this wallet may have been paid, and Freedom can't confirm whether it produced a batch. Storage shows what your node lists. Approving authorizes another purchase; rejecting keeps this warning."));
         }
         if (view.size !== null) body.append(ui.own('Size', formatStorageSize(view.size)));
         if (view.days !== null) body.append(ui.own('Duration', dayText(view.days)));
       }
-      if (view.price !== null) body.append(ui.own('Price', xbzz(view.price)));
+      // Growing a batch (Codex round 57): its price is a ceiling. The batch's
+      // balance falls every few seconds, so the price is read again right
+      // before paying, and that is what is paid, never more than this.
+      const growing = view.action === 'extend' && view.size !== null;
+      if (view.price !== null) body.append(ui.own('Price', growing ? `Up to ${xbzz(view.price)}` : xbzz(view.price)));
+      if (growing && view.price !== null) {
+        body.append(ui.note("Your storage's balance falls a little every few seconds, so Freedom reads the price again right before paying and pays that, never more than this."));
+      }
       if (view.deposit !== null) {
         body.append(ui.own(view.action === 'deposit' ? 'Deposit' : 'Chequebook deposit', xbzz(view.deposit)));
       }
-      appendOpenPayments(view.open, ui, body, 'You said you checked these: if they still land, this is paid on top of them.');
+      appendOpenPayments(view.open, ui, body, 'You said you checked these: if they still land, this may be paid on top of them.');
+      if (view.action === 'buy') {
+        appendOpenPayments(view.besideOpen, ui, body, "This purchase adds to your node's chequebook deposit: if these still land, it may be paid on top of them.");
+      }
+      if (view.action === 'deposit') {
+        // What Freedom's lists cover (Codex round 32).
+        body.append(ui.note("Freedom lists the top-ups and swaps it starts. Your node's automatic refills and a storage purchase's own deposit aren't among them."));
+      }
       body.append(
         ui.own('Swapped for xBZZ', `Up to ${xdai(view.cost)}`),
         ui.own('Set aside for network fees', xdai(view.reserve)),
@@ -1562,10 +1614,6 @@
         ui.own('Network', chainText(view.chain)),
         ui.note('Your node pays in xBZZ from its wallet, and swaps xDAI for any it lacks.')
       );
-      if (view.toSend !== null) {
-        // What happens next is a check, never a promise (Codex round 27).
-        body.append(ui.note(`Your node's wallet needs ${xdai(view.toSend)} more. Once it arrives, Freedom checks the balance and the price again before the purchase goes ahead.`));
-      }
       if (view.action === 'buy' && view.immutable === true) {
         body.append(ui.note("Once this storage is full, it can't take more uploads, and nothing in it is overwritten."));
       }

@@ -12,6 +12,7 @@ const os = require('os');
 const { PassThrough, Writable } = require('stream');
 const { CoreClient } = require('../core/core-client');
 const { CoreError, REQUIREMENT_UNMET, RESTART_DELAYS_MS } = require('../core/service-client');
+const { STATE_UNKNOWN, STATE_UNKNOWN_MESSAGE } = require('../core/core-client');
 const { encodeFrame, FrameDecoder, KIND_JSON } = require('../core/frame');
 const { createPageDocuments } = require('./page-documents');
 const { createPageRequests } = require('./page-requests');
@@ -367,6 +368,20 @@ describe('the relay to eip1193.request (0012 APB-4a)', () => {
     };
     expect(await page.ask('net_version', [])).toEqual({
       error: { code: -32603, message: 'main\'s answer isn\'t the decision on this request\'s prompt' },
+    });
+  });
+
+  // freedom-core #697: the core answered a change too large for one frame
+  // (the client's `state_unknown`): it may have been done, so the site hears
+  // the outcome is unknown, never 4001.
+  test("a change whose state is unknown is -32603 with outcome 'unknown'", async () => {
+    const env = setup();
+    const page = env.tab();
+    env.core.script = async () => {
+      throw new CoreError(STATE_UNKNOWN, STATE_UNKNOWN_MESSAGE, { reason: 'reply_too_large' });
+    };
+    expect(await page.ask('wallet_switchEthereumChain', [{ chainId: '0x64' }])).toEqual({
+      error: { code: -32603, message: STATE_UNKNOWN_MESSAGE, data: { outcome: 'unknown' } },
     });
   });
 });
@@ -2727,10 +2742,11 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
 
   function coreSetup() {
     const paid = payments();
-    const safe = { proposed: [], listeners: new Set(), guards: new Map() };
+    const safe = { proposed: [], listeners: new Set(), guards: new Map(), fails: null };
     Object.assign(paid.deps, {
       proposeSiteSafeSend: async (options) => {
         safe.proposed.push(options);
+        if (safe.fails) throw safe.fails;
         return { ...BOARD };
       },
       onSafeSendSettled: (listener) => {
@@ -2860,7 +2876,7 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
               if (method === 'chain.configure') continue;
               const result =
                 method === 'core.hello'
-                  ? { protocol: 2, core_version: '0.46.0', capabilities: ['streams'], safe3: true }
+                  ? { protocol: 2, core_version: '0.47.0', capabilities: ['streams'], safe3: true }
                   : method === 'eip1193.request'
                     ? { result: '0x' + '77'.repeat(32) }
                     : {};
@@ -2998,6 +3014,27 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
     await guard(async () => safe.settle({ safeIndex: SAFE, safeTxHash: SAFE_TX_HASH, outcome: 'executed', hash: EXEC_HASH }));
     expect(await asked).toEqual({ result: EXEC_HASH });
     expect(decided).toBeInstanceOf(Promise);
+  });
+
+  // freedom-core #697: the core's propose answered too large for one frame
+  // (`state_unknown`): the SafeTx may stand, so the site hears the payment's
+  // outcome is unknown, never 4001, and doesn't send it again blindly.
+  test("a propose whose state is unknown tells the site the payment's outcome is unknown", async () => {
+    const { env, safe } = coreSetup();
+    safe.fails = new CoreError(STATE_UNKNOWN, STATE_UNKNOWN_MESSAGE, { reason: 'reply_too_large' });
+    const page = env.tab();
+    asking(env, builtAsk(), (answer) => builtDevice(answer));
+    const asked = page.ask('eth_sendTransaction', [CALL]);
+    await flush();
+    const [shown] = env.prompts();
+    env.decide(shown.handle, true, {});
+    expect(await asked).toEqual({
+      error: {
+        code: -32603,
+        message: "The payment's outcome is unknown: it may have been sent. Check the wallet before retrying.",
+        data: { outcome: 'unknown' },
+      },
+    });
   });
 
   test('a device answer for another SafeTx, another Safe or chain, or in the legacy form: refused, the token burnt, nothing proposed', async () => {

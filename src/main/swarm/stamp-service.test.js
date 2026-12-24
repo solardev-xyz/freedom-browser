@@ -108,6 +108,20 @@ describe('stamp-service', () => {
       expect(normalizeBatch(makeBatch({ duration: 315_360_000, amount: '100000000000' }))).toMatchObject({ ttlSeconds: 315_360_000, ttlKnown: true });
     });
 
+    // Round 31: a failed price read. Ant v0.5.81 answers a present, usable
+    // batch with a positive balance as `batchTTL: -1`, and the core clamps
+    // its duration to 1: no confirmed countdown, never "expires in a
+    // second", and not expired. Gone from chain and drained stay expired.
+    test('a present batch with a negative raw TTL has no confirmed countdown; missing and drained stay expired', () => {
+      const failedPrice = { batchID: 'abc123', usable: true, exists: true, amount: '100000000000', batchTTL: -1, duration: 1 };
+      expect(normalizeBatch(makeBatch({ duration: 1, amount: '100000000000' }), failedPrice)).toMatchObject({ usable: true, expired: false, ttlSeconds: 0, ttlKnown: false });
+      // Not usable at that moment, still present: not expired either.
+      expect(normalizeBatch(makeBatch({ usable: false, duration: 1 }), { ...failedPrice, usable: false })).toMatchObject({ expired: false, ttlKnown: false });
+      // Missing on chain, and drained: expired, as before.
+      expect(normalizeBatch(makeBatch({ usable: false, duration: 1 }), { batchID: 'abc123', usable: false, exists: false, batchTTL: -1 })).toMatchObject({ expired: true });
+      expect(normalizeBatch(makeBatch({ usable: false, duration: 0 }), { batchID: 'abc123', usable: false, exists: true, batchTTL: 0 })).toMatchObject({ expired: true, ttlSeconds: 0, ttlKnown: true });
+    });
+
     test('treats immutableFlag: true as not mutable', () => {
       const batch = makeBatch({ immutableFlag: true });
       expect(normalizeBatch(batch).isMutable).toBe(false);

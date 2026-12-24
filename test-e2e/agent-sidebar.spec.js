@@ -2569,10 +2569,10 @@ test('publication approval offers a private draft link and a stable address, wit
   await expect(window.locator('#agent-approval-allow-conversation')).toBeHidden();
   await expect(summary).toContainText('Private draft link (encrypted)');
   await expect(summary).toContainText(`${batchId.slice(0, 8)}…${batchId.slice(-8)}`);
-  await expect(summary).toContainText(/≈ 0\.0000\d+ xBZZ of this batch’s prepaid storage \(about \d+ chunks\)\. Nothing new is bought\./);
+  await expect(summary).toContainText(/About \d+ chunks, stamped with this batch\. Nothing new is bought\./);
   await expect(summary).toContainText('3 days');
   await expect(window.locator('#agent-publication-postage-warning')).toHaveText(
-    'This postage batch expires in 3 days. After that the content can no longer be retrieved unless the batch is extended in Storage.');
+    'This postage batch’s coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then.');
   await expect(window.locator('.agent-publication-finding')).toHaveCount(1);
   await expect(window.locator('.agent-publication-finding')).toContainText('Third party · warning');
   await expect(window.locator('.agent-publication-finding')).toContainText('https://unpkg.com');

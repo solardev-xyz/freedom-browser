@@ -112,21 +112,21 @@ function summary(op, node = null) {
     return { ...base, state: 'held', withheld: op.withheld ?? null, notice: op.notice ?? 'Freedom is checking this price before it asks for any payment.' };
   }
   if (op.phase === 'awaiting-funds') {
-    // The approved quote's own payer and shortfall, not the sidebar's
-    // separate balance read, which may be missing or another node's.
-    const quote = op.quote;
-    const short = quote && quote.sufficientFunds === false && /^[1-9]\d*$/.test(String(quote.xdaiToSendWei ?? ''));
+    // Where and how much to send live in Freedom's publishing setup, which
+    // follows main and withdraws them when the figures change (Codex round
+    // 36): a figure handed to the agent can't be taken back from its reply,
+    // so none is.
     return {
       ...base,
       state: 'awaiting_funds',
-      walletAddress: quote?.walletAddress ?? null,
-      sendXdai: short ? (quote.send?.display ?? null) : null,
-      sendWei: short ? (quote.send?.wei ?? null) : null,
+      payIn: 'publishing-setup',
       notice: op.notice ?? null,
     };
   }
   if (op.phase === 'approving') return { ...base, state: 'awaiting_approval' };
-  return { ...base, state: 'in_progress' };
+  // Asked again on new figures (Codex round 35): any amount told before no
+  // longer stands, and the notice says so.
+  return { ...base, state: 'in_progress', ...(op.notice ? { notice: op.notice } : {}) };
 }
 
 class SwarmStorageController {
@@ -179,12 +179,30 @@ class SwarmStorageController {
   async #request(input, { signal, conversationId } = {}) {
     const svc = this.getSetupService();
     if (input.action === 'status') {
+      // The wallet a kept warning is filed under, read if nothing has yet
+      // (right after a restart, Codex round 31).
+      if (typeof svc.ensureWallet === 'function') {
+        try {
+          await svc.ensureWallet();
+        } catch {
+          // The status answers with what is known.
+        }
+      }
       const state = svc.getState();
       // A buy of this wallet that may have paid while Freedom can't confirm
       // a batch: main's warning, said with the status, so the Agent relays
       // it before asking for another (Codex round 30).
       const warning = typeof state.readiness?.unresolvedPurchase === 'string' ? { unresolvedPurchase: state.readiness.unresolvedPurchase } : {};
       return { ...summary(state.operation, state.node), ...warning };
+    }
+    // The same freshness step as the state Freedom's screens read (Codex
+    // round 34): the node read again when its last read is old.
+    if (typeof svc.ensureFresh === 'function') {
+      try {
+        await svc.ensureFresh();
+      } catch {
+        // Arming reads what it needs itself.
+      }
     }
     const before = svc.getState();
     if (before.operation && BUSY_PHASES.has(before.operation.phase)) {

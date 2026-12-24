@@ -3,7 +3,7 @@
 // tx.rs), screened against the user's approvals.
 
 const { Wallet, Interface } = require('ethers');
-const { CONTRACTS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, createRefillSettingsStore } = require('./node-spend-policy');
+const { CONTRACTS, SELECTORS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, createRefillSettingsStore } = require('./node-spend-policy');
 
 const node = Wallet.createRandom();
 const other = Wallet.createRandom();
@@ -375,7 +375,19 @@ describe("the payments an operation let out, told to the payment book (#1568, #1
 
   test('overlapping requests that each wait for the factory lookup can never take the same room twice', async () => {
     let answer = [];
-    const ethCall = () => new Promise((resolve) => answer.push(resolve));
+    const ethCall = (call) => new Promise((resolve) => answer.push({ call, resolve }));
+    // The factory deployed it; for an addressless budget, the issuer is
+    // this wallet too (rounds 39, 41: a second lookup after the first).
+    const reply = ({ call, resolve }) =>
+      resolve(call.data.startsWith(`0x${SELECTORS.issuer}`) ? `0x${'0'.repeat(24)}${node.address.slice(2).toLowerCase()}` : '0x' + '0'.repeat(63) + '1');
+    const answerAll = async () => {
+      for (let round = 0; round < 4; round += 1) {
+        const pending = answer;
+        answer = [];
+        pending.forEach(reply);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
     const policy = createNodeSpendPolicy({ ethCall });
     // A top-up with no chequebook known: each transfer waits for the factory lookup.
     policy.open(1, buyBudget({ batch: null, storagePlur: 0n, depositPlur: 10n ** 15n, chequebook: null }));
@@ -383,7 +395,7 @@ describe("the payments an operation let out, told to the payment book (#1568, #1
     const second = policy.screen(await tx.transfer(10n ** 15n));
     await new Promise((resolve) => setImmediate(resolve));
     expect(answer).toHaveLength(2);
-    for (const resolve of answer) resolve('0x' + '0'.repeat(63) + '1');
+    await answerAll();
     expect((await Promise.all([first, second])).map((result) => result.ok).sort()).toEqual([false, true]);
     expect(policy.spent(1).depositPlur).toBe(10n ** 15n);
     // The weekly refill cap the same way, with no operation open.
@@ -397,7 +409,7 @@ describe("the payments an operation let out, told to the payment book (#1568, #1
     const one = refills.screen(await tx.transfer(10n ** 13n));
     const two = refills.screen(await tx.transfer(10n ** 13n));
     await new Promise((resolve) => setImmediate(resolve));
-    for (const resolve of answer) resolve('0x' + '0'.repeat(63) + '1');
+    await answerAll();
     expect((await Promise.all([one, two])).map((result) => result.ok).sort()).toEqual([false, true]);
     expect(log).toHaveLength(1);
     // A budget retired while the lookup was out spends nothing.
@@ -407,7 +419,7 @@ describe("the payments an operation let out, told to the payment book (#1568, #1
     const late = policy.screen(await tx.transfer(10n ** 15n));
     await new Promise((resolve) => setImmediate(resolve));
     policy.close(2);
-    answer[0]('0x' + '0'.repeat(63) + '1');
+    await answerAll();
     expect(await late).toEqual(refused('No purchase was approved'));
   });
 
@@ -492,6 +504,50 @@ describe('coverage carried forward (round 8 on #1565)', () => {
     expect(await tight.screen(await tx.transfer(DEP))).toEqual(refused('network fee'));
   });
 
+  // Codex round 39 on #1571: a first buy's book doesn't exist when the buy
+  // answers, so its settlement has no address. The deposit goes only to a
+  // book the factory deployed whose issuer is this wallet, then only to
+  // that one book, within what is left.
+  test("a first buy's settlement pays only a factory book this wallet issues, then only that book", async () => {
+    const NEW_BOOK = '0x' + 'd1'.repeat(20);
+    const THEIRS = '0x' + 'd2'.repeat(20);
+    const ANOTHER = '0x' + 'd3'.repeat(20);
+    const issuers = new Map([[NEW_BOOK, node.address], [THEIRS, other.address], [ANOTHER, node.address]]);
+    const ethCall = async ({ to, data }) => {
+      if (data.startsWith(`0x${SELECTORS.issuer}`)) return `0x${'0'.repeat(24)}${issuers.get(to.toLowerCase()).slice(2).toLowerCase()}`;
+      return issuers.has(`0x${data.slice(-40)}`) ? `0x${'0'.repeat(63)}1` : `0x${'0'.repeat(64)}`;
+    };
+    const policy = createNodeSpendPolicy({ ethCall });
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: 10n ** 15n });
+    // Ant deploys the book: its fee bounded as with no budget open, not by
+    // the fees the settlement has left.
+    expect(await policy.screen(await tx.deployBook())).toEqual(ok);
+    // Another wallet's factory book: refused.
+    expect(await policy.screen(await tx.transfer(DEP, THEIRS))).toEqual(refused('goes somewhere else'));
+    expect(await policy.screen(await tx.transfer(DEP / 2n, NEW_BOOK))).toEqual(ok);
+    // Then that book only, even another this wallet issues.
+    expect(await policy.screen(await tx.transfer(DEP / 2n, ANOTHER))).toEqual(refused('goes somewhere else'));
+    expect(await policy.screen(await tx.transfer(DEP / 2n, NEW_BOOK))).toEqual(ok);
+    // The deposit spent: a second attempt of the whole is refused.
+    expect(await policy.screen(await tx.transfer(DEP, NEW_BOOK))).toEqual(refused('No refill was approved'));
+  });
+
+  // Round 41: a write's own budget with no address bound (a first buy's)
+  // lets the deposit go only to a factory book this wallet issues, too.
+  test("an addressless write budget pays only a factory book this wallet issues", async () => {
+    const MINE = '0x' + 'e1'.repeat(20);
+    const THEIRS = '0x' + 'e2'.repeat(20);
+    const issuers = new Map([[MINE, node.address], [THEIRS, other.address]]);
+    const ethCall = async ({ to, data }) => {
+      if (data.startsWith(`0x${SELECTORS.issuer}`)) return `0x${'0'.repeat(24)}${issuers.get(to.toLowerCase()).slice(2).toLowerCase()}`;
+      return issuers.has(`0x${data.slice(-40)}`) ? `0x${'0'.repeat(63)}1` : `0x${'0'.repeat(64)}`;
+    };
+    const policy = createNodeSpendPolicy({ ethCall });
+    policy.open(1, buyBudget({ batch: null, storagePlur: 0n, depositPlur: DEP, chequebook: null }));
+    expect(await policy.screen(await tx.transfer(DEP, THEIRS))).toEqual(refused('goes somewhere else'));
+    expect(await policy.screen(await tx.transfer(DEP, MINE))).toEqual(ok);
+  });
+
   test("a write's own budget is chosen before a settlement for the same wallet", async () => {
     const policy = createNodeSpendPolicy({ ethCall: factory(true) });
     policy.openSettlement('settle:1', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: 10n ** 15n });
@@ -544,5 +600,103 @@ describe('settlement scope, carried (round 9 on #1565)', () => {
     expect(await policy.screen(second)).toEqual(refused('network fee'));
     policy.close('settle:1');
     expect(await policy.screen(await tx.transfer(1n))).toEqual(refused('No refill was approved'));
+  });
+});
+
+// Codex round 46: several settlements of one wallet open, no write. The one
+// that can pay a transfer is charged, chosen after the last lookup, never
+// lost to one that retired during it, and never two together.
+describe('several settlements open (Codex rounds 45, 46)', () => {
+  const DEP = 10n ** 13n;
+  const NEW_BOOK = '0x' + 'd1'.repeat(20);
+  const THEIRS = '0x' + 'd2'.repeat(20);
+  const issuers = new Map([[NEW_BOOK, node.address], [THEIRS, other.address]]);
+  // The factory and issuer lookups, counted; `onCall(n)` runs at each.
+  const lookups = (onCall = () => {}) => {
+    let calls = 0;
+    const ethCall = async ({ to, data }) => {
+      calls += 1;
+      onCall(calls);
+      if (data.startsWith(`0x${SELECTORS.issuer}`)) return `0x${'0'.repeat(24)}${issuers.get(to.toLowerCase()).slice(2).toLowerCase()}`;
+      return issuers.has(`0x${data.slice(-40)}`) ? `0x${'0'.repeat(63)}1` : `0x${'0'.repeat(64)}`;
+    };
+    return { ethCall, calls: () => calls };
+  };
+  const GAS = 10n ** 15n;
+
+  test("an unbound first settlement and a second bound to the book: the transfer goes against the second, whatever a lookup meanwhile retires", async () => {
+    let policy = null;
+    // From a third lookup on, the first settlement's time is up.
+    const counted = lookups((n) => n > 2 && policy.close('settle:1'));
+    policy = createNodeSpendPolicy({ ethCall: counted.ethCall });
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: GAS });
+    policy.openSettlement('settle:2', { wallet: node.address, chequebook: NEW_BOOK, depositPlur: DEP, gasWei: GAS });
+    expect(await policy.screen(await tx.transfer(DEP, NEW_BOOK))).toEqual(ok);
+    expect(policy.spent('settle:2')).toMatchObject({ depositPlur: DEP });
+    expect(policy.spent('settle:1')?.depositPlur ?? 0n).toBe(0n);
+  });
+
+  test('two unbound settlements: one lookup for the request, and the one still open after it is charged', async () => {
+    let policy = null;
+    // The first settlement's time is up during the lookup itself.
+    const counted = lookups((n) => n === 2 && policy.close('settle:1'));
+    policy = createNodeSpendPolicy({ ethCall: counted.ethCall });
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: GAS });
+    policy.openSettlement('settle:2', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: GAS });
+    expect(await policy.screen(await tx.transfer(DEP, NEW_BOOK))).toEqual(ok);
+    expect(counted.calls()).toBe(2);
+    expect(policy.spent('settle:2')).toMatchObject({ depositPlur: DEP });
+  });
+
+  test('a destination no lookup confirms, and a transfer only both together would cover, are refused', async () => {
+    const counted = lookups();
+    const policy = createNodeSpendPolicy({ ethCall: counted.ethCall });
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: GAS });
+    policy.openSettlement('settle:2', { wallet: node.address, chequebook: NEW_BOOK, depositPlur: DEP, gasWei: GAS });
+    expect(await policy.screen(await tx.transfer(DEP, THEIRS))).toEqual(refused('goes somewhere else'));
+    expect(await policy.screen(await tx.transfer(2n * DEP, NEW_BOOK))).toEqual(refused('above what was approved'));
+    expect(policy.spent('settle:1')?.depositPlur ?? 0n).toBe(0n);
+    expect(policy.spent('settle:2')).toMatchObject({ depositPlur: 0n });
+  });
+});
+
+// Codex round 48: a write running whose own budget can't pay a transfer (an
+// extension has no deposit): a live settlement covering it pays it, and
+// only that one is charged. A chosen deposit's write pays exactly its own
+// transfer, and no settlement stands in for another.
+describe('a transfer during a write (Codex round 48)', () => {
+  const DEP = 10n ** 13n;
+  const GAS = 10n ** 15n;
+  const extensionBudget = () => buyBudget({ swapXdaiWei: 0n, storagePlur: 1000n * 2n ** 20n, depositPlur: 0n, batch: { action: 'extend', depth: 20, newDepth: null, perChunk: 1000n, batchId: BATCH, immutable: true } });
+
+  test("an extension's write and a buy's live settlement: the settlement pays the transfer, once", async () => {
+    const policy = createNodeSpendPolicy({ ethCall: async () => '0x' + '0'.repeat(63) + '1' });
+    policy.open(7, extensionBudget());
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: GAS });
+    expect(await policy.screen(await tx.transfer(DEP))).toEqual(ok);
+    expect(policy.spent('settle:1')).toMatchObject({ depositPlur: DEP });
+    expect(policy.spent(7)).toMatchObject({ depositPlur: 0n });
+    // Spent: a second one is refused against the write's own budget.
+    expect(await policy.screen(await tx.transfer(DEP))).toEqual(refused('above what was approved'));
+  });
+
+  // Round 49: a chosen deposit's write pays exactly its own amount, once;
+  // the buy's settlement transfer, a different amount, goes against the
+  // settlement that covers it. Each is charged to its own budget. With no
+  // settlement, another amount is refused as before.
+  test("a chosen deposit's write and a buy's live settlement: each transfer against its own budget, once", async () => {
+    const CHOSEN = 50n * DEP;
+    const policy = createNodeSpendPolicy({ ethCall: async () => '0x' + '0'.repeat(63) + '1' });
+    policy.open(8, buyBudget({ swapXdaiWei: 0n, storagePlur: 0n, batch: null, depositPlur: CHOSEN, exactDeposit: true }));
+    policy.openSettlement('settle:2', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: GAS });
+    expect(await policy.screen(await tx.transfer(DEP))).toEqual(ok);
+    expect(await policy.screen(await tx.transfer(CHOSEN))).toEqual(ok);
+    expect(policy.spent('settle:2')).toMatchObject({ depositPlur: DEP });
+    expect(policy.spent(8)).toMatchObject({ depositPlur: CHOSEN });
+    // Neither again.
+    expect(await policy.screen(await tx.transfer(DEP))).toEqual(refused('Not the deposit that was approved'));
+    const alone = createNodeSpendPolicy({ ethCall: async () => '0x' + '0'.repeat(63) + '1' });
+    alone.open(9, buyBudget({ swapXdaiWei: 0n, storagePlur: 0n, batch: null, depositPlur: CHOSEN, exactDeposit: true }));
+    expect(await alone.screen(await tx.transfer(DEP))).toEqual(refused('Not the deposit that was approved'));
   });
 });

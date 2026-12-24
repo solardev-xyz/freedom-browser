@@ -139,8 +139,8 @@ export function describeExecuting(operation) {
   // (publish-setup-service.js): the decision is there, not here.
   if (operation?.phase === 'approving') {
     return {
-      title: 'Approve the Purchase',
-      text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it until you do; rejecting it there, or Cancel here, cancels it.',
+      title: 'Review the Purchase',
+      text: 'Review it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it unless you approve it there; rejecting it there, or Cancel here, cancels it.',
     };
   }
   if (operation?.phase === 'confirming') {
@@ -175,6 +175,12 @@ export function describeExecuting(operation) {
 
 // A purchase its own answer confirmed (#1571): main composes what that
 // answer and the payment list say now (publish-setup-service.js).
+// A buy's chequebook deposit that Freedom didn't let through, and why.
+const SETTLEMENT_AT_END = {
+  withheld: "Freedom didn't let its chequebook deposit through: what the purchase was approved for changed.",
+  unconfirmed: "Freedom didn't let its chequebook deposit through: it couldn't confirm the deposit was still due.",
+};
+
 export function describeDone(operation, state = null) {
   const kind = operation?.request?.kind;
   if (kind === 'deposit') {
@@ -204,7 +210,9 @@ export function describeDone(operation, state = null) {
   const seen = SEEN_AT_END[operation?.result?.seen] ?? "Freedom couldn't confirm it is usable";
   // What to do now comes from readiness now, not from that report.
   const now = state?.readiness?.key === 'ready' ? 'You can publish on Swarm now.' : 'Storage shows whether it can be used.';
-  return `Your storage is bought; ${seen}. ${now}`;
+  // Its chequebook deposit, when Freedom let none through (Codex round 38).
+  const settlement = SETTLEMENT_AT_END[operation?.result?.settlement] ?? null;
+  return [`Your storage is bought; ${seen}.`, settlement, now].filter(Boolean).join(' ');
 }
 
 /**
@@ -255,11 +263,11 @@ export function describePublishCta(state, credit = null) {
   // A node Freedom doesn't run (external, or found running on port 1633) is
   // someone else's to fund (#1571): its storage is there to look at only.
   if (mode === 'reused' || mode === 'external') {
-    return status === 'running' ? cta('View Storage', "Freedom doesn't run this node: buy storage where it runs", 'storage') : hidden;
+    return status === 'running' ? cta('View Storage', "Freedom doesn't buy storage for a node it doesn't run", 'storage') : hidden;
   }
   const op = state.operation;
   if (op?.phase === 'approving')
-    return cta('Approve the Purchase', 'Waiting for you in the approvals panel');
+    return cta('Review the Purchase', 'Waiting for you in the approvals panel');
   if (op?.phase === 'executing') {
     const doing = { deposit: 'Topping Up the Deposit…', extend: 'Extending Storage…' }[op.request?.kind] ?? 'Buying Storage…';
     return cta(doing, 'This takes about a minute');
@@ -276,7 +284,7 @@ export function describePublishCta(state, credit = null) {
     if (shown !== null && shown !== String(op.quote.walletAddress ?? '').toLowerCase()) {
       return cta('Waiting for Payment', 'Open Setup to pay');
     }
-    return cta('Waiting for Payment', `Send ${op.quote.send.display} xDAI to your node`);
+    return cta('Waiting for Payment', `Send ${op.quote.send.display} xDAI to your node (rounded up to the cent)`);
   }
   // Held back: why, and no amount (main's `withheld`, #1571).
   if (op?.withheld) {
@@ -319,17 +327,14 @@ export function describePublishCta(state, credit = null) {
         ? cta('Manage Storage', 'Uploads wait until your new batch is usable', 'storage')
         : cta('Manage Storage', "A batch isn't usable yet", 'storage');
     case 'needs-storage':
-      // What to do, as main decided it once (`action`): a batch that exists
-      // is Storage's; a search that couldn't finish is checked first.
+      // Where it opens, as main decided it once (`action`): a batch that
+      // exists is Storage's; the rest open the setup. The hints state what
+      // was observed, never that the user needs to, or needn't, pay (Codex
+      // rounds 29, 30, 35).
       if (state.readiness.action === 'storage') return cta('Manage Storage', 'None of your storage can be used now', 'storage');
-      if (state.readiness.action === 'check-scan') return cta('Publishing Setup', 'Check before buying: you may own storage already');
-      // A purchase that may have paid for a batch the node doesn't list:
-      // Storage first, never a purchase (Codex round 29).
-      if (state.readiness.action === 'unresolved') return cta('Manage Storage', 'A purchase may have been paid: check Storage first', 'storage');
-      // Nothing listed: never a plain "buy". Storage a site bought for this
-      // wallet can still appear, so the setup says that before any plan
-      // (Codex round 30).
-      return cta('Set Up Publishing', 'No storage listed now: check before buying');
+      if (state.readiness.action === 'check-scan') return cta('Publishing Setup', "The node couldn't finish looking for storage this wallet owns");
+      if (state.readiness.action === 'unresolved') return cta('Manage Storage', "A purchase may have been paid: Freedom can't confirm a batch", 'storage');
+      return cta('Set Up Publishing', 'Your node lists no storage now');
     case 'checking': {
       // Ant is still looking for storage this wallet bought before (#510,
       // /health.walletScan). That can take minutes, so the card opens setup,

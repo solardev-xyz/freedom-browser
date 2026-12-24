@@ -14,7 +14,7 @@ const { Wallet, Interface } = require('ethers');
 jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 
 const { startAntChainBridge } = require('./ant-chain-bridge');
-const { createNodeSpendPolicy, CONTRACTS } = require('./node-spend-policy');
+const { createNodeSpendPolicy, CONTRACTS, SELECTORS } = require('./node-spend-policy');
 const { createPublishSetupService, createMemoryPendingStore } = require('./publish-setup-service');
 
 const erc20 = new Interface(['function approve(address,uint256)', 'function transfer(address,uint256)']);
@@ -25,6 +25,9 @@ const postage = new Interface([
 const helper = new Interface(['function swapXdaiForBzz(address,uint256)']);
 
 const CHEQUEBOOK = '0x' + 'cb'.repeat(20);
+// The book a first buy's node deploys after it answers (Codex round 39).
+const NEW_BOOK = '0x' + 'b0'.repeat(20);
+const factory = new Interface(['function deploySimpleSwap(address,uint256,bytes32)']);
 const BATCH = 'ab'.repeat(32);
 // 30 days at 126 PLUR a block: a multiple of 518,400 blocks, as Ant prices it (funding.rs).
 const PER_CHUNK = 126n * 518_400n;
@@ -65,7 +68,7 @@ async function until(check, ms = 3_000) {
 }
 
 /** A world: the node wallet, the real policy and bridge, a fake Ant and the setup service. */
-async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, deferTransfers = false, holdTransfers = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
+async function world({ approve = async () => ({ approved: true }), firstRun = false, refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, transfersPending = false, deferTransfers = false, holdTransfers = false, pendingSwapStore = createMemoryPendingStore(), pendingStore = createMemoryPendingStore() } = {}) {
   const wallet = Wallet.createRandom();
   let nonce = 0;
   const broadcasts = [];
@@ -128,8 +131,8 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   let refillLog = [];
   const policy = createNodeSpendPolicy({
     getRefillCap: () => refillCap,
-    // The factory deployed this chequebook.
-    ethCall: async () => '0x' + '0'.repeat(63) + '1',
+    // The factory deployed this chequebook, and this wallet issues it.
+    ethCall: async ({ data }) => (data.startsWith(`0x${SELECTORS.issuer}`) ? `0x${'0'.repeat(24)}${wallet.address.slice(2).toLowerCase()}` : '0x' + '0'.repeat(63) + '1'),
     refillStore: { load: () => refillLog, save: (entries) => ((refillLog = entries), true) },
   });
   const bridge = await startAntChainBridge({
@@ -153,7 +156,9 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     return null;
   }
 
-  let stamps = [{ batchID: BATCH, usable: true, depth: 20 }];
+  // Its countdown is Ant's for PER_CHUNK left at 126 (round 54: an
+  // extension needs to know the batch outlives its top-up).
+  let stamps = [{ batchID: BATCH, usable: true, depth: 20, batchTTL: 2_592_000 }];
   // The node wallet's xBZZ, as the fake chain moves it.
   let walletBzz = 0n;
   let heldSettlement = null;
@@ -161,6 +166,10 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   // The node process: its spawn time, a new one after a stop and start.
   let spawn = 1;
   let depositPlur = 0n;
+  // firstRun: no book until the node deploys one after a buy answers, and
+  // says its address only after it sent the deposit (Ant v0.5.81, antd
+  // main.rs): the deposit read says none, managed, the target, no shortfall.
+  let book = firstRun ? null : CHEQUEBOOK;
   const quote = (overrides = {}) => ({
     depth: 20,
     days: 30,
@@ -189,17 +198,20 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     getStorageQuote: jest.fn(async ({ batchId } = {}) => ok(batchId ? quote({ settlementDepositPlur: '0', bzzToAcquirePlur: (PER_CHUNK * 2n ** 20n).toString() }) : quote())),
     getSettlementDeposit: jest.fn(async () =>
       ok({
-        chequebook: CHEQUEBOOK,
+        chequebook: book,
         managed: true,
-        depositPlur: depositPlur.toString(),
+        depositPlur: book ? depositPlur.toString() : '0',
         targetPlur: DEPOSIT.toString(),
-        // As Ant computes it (funding.rs): what the book lacks of its target.
-        shortfallPlur: (depositPlur >= DEPOSIT ? 0n : DEPOSIT - depositPlur).toString(),
-        needsTopUp: depositPlur < DEPOSIT,
+        // As Ant computes it (funding.rs): what the book lacks of its target;
+        // none for a book not there yet (chainreader.rs).
+        shortfallPlur: book && depositPlur < DEPOSIT ? (DEPOSIT - depositPlur).toString() : '0',
+        needsTopUp: Boolean(book) && depositPlur < DEPOSIT,
         walletAddress: wallet.address,
         // What the wallet holds, and so what a chosen amount still needs swapping for.
         walletBzzPlur: (walletBzz > 0n ? walletBzz : 0n).toString(),
-        walletXdaiWei: RESERVE.toString(),
+        // The same wallet the buy's price reads (round 37: a purchase's own
+        // deposit read is an observation of it too).
+        walletXdaiWei: (SWAP + RESERVE).toString(),
         bzzToAcquirePlur: '0',
         swapInputWei: '0',
         gasReserveWei: RESERVE.toString(),
@@ -222,7 +234,26 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
       if (failed) return failed;
       stamps = [...stamps, { batchID: 'cd'.repeat(32), usable: !propagating, propagating, depth, amount: amountPerChunk }];
       const settle = async () => {
-        const settled = await send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
+        if (!book) {
+          // The first buy's book: deployed, the deposit sent inside the
+          // auto-deploy, topped up again on enabling it if still short, and
+          // only then its address said (antd main.rs, chequebook_store.rs).
+          const deployed = await send(CONTRACTS.CHEQUEBOOK_FACTORY, factory.encodeFunctionData('deploySimpleSwap', [wallet.address, 86400n, '0x' + '22'.repeat(32)]));
+          if (deployed.error) {
+            onSettle?.(deployed);
+            return deployed;
+          }
+          let sent = await send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [NEW_BOOK, DEPOSIT]));
+          if (!sent.error) depositPlur += DEPOSIT;
+          if (depositPlur < DEPOSIT) {
+            sent = await send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [NEW_BOOK, DEPOSIT - depositPlur]));
+            if (!sent.error) depositPlur = DEPOSIT;
+          }
+          book = NEW_BOOK;
+          onSettle?.(sent);
+          return sent;
+        }
+        const settled = await send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [book, DEPOSIT]));
         if (!settled.error) depositPlur += DEPOSIT;
         onSettle?.(settled);
         return settled;
@@ -271,7 +302,8 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     pendingSwapStore,
     pendingStore,
     getSwapReceipt,
-    api,
+    // The fake node's reads go through the read boundary, as ant-storage-api.js's do.
+    api: require('./node-read-boundary').over(api),
     getNodeStatus: () => ({ status, error: null }),
     getNodeStartedAt: () => (status === 'stopped' ? null : spawn),
     getRegistryMode: () => 'bundled',
@@ -279,10 +311,16 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     publish: () => {},
     // The vault's own Bee wallet is the node's (#1571).
     readOwnNodeWallet: async () => wallet.address,
+    // The postage contract's floor (round 52): one this world's batch clears.
+    // The contract's price is the rate the world's prices are at (126:
+    // round 56 binds a zero-day resize to it, with its balance); the batch's
+    // balance at the block read is the world's 30 days at it (round 60).
+    readPostageFloor: async () => ({ minimum: 1n, price: 126n, block: 1n, remaining: PER_CHUNK }),
+    readChainBlock: async () => 1n,
     // The fake panel approves every ask, and keeps what it was shown.
     askSpend: async (request) => {
       asks.push(request);
-      return { approved: true };
+      return approve(request);
     },
     spendPolicy: policy,
   });
@@ -310,7 +348,9 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     get service() {
       return service;
     },
-    stamps: () => stamps, refillLog: () => refillLog, deposit: () => depositPlur,
+    stamps: () => stamps, refillLog: () => refillLog, deposit: () => depositPlur, book: () => book,
+    // The transfers the chain took to `to`.
+    transfersTo: (to) => broadcasts.filter((sent) => sent.to?.toLowerCase() === CONTRACTS.BZZ && sent.data.startsWith(erc20.getFunction('transfer').selector) && erc20.decodeFunctionData('transfer', sent.data)[0].toLowerCase() === to),
     setDeposit: (plur) => (depositPlur = plur),
     passTime: (ms) => (clockAhead += ms),
     // The held transfer's broadcast ends: 'rejected' (never sent) or 'sent'.
@@ -350,6 +390,286 @@ test('an approved buy: swap, allowance and batch pass; a second batch inside the
     expect(settlement.error).toBeUndefined();
     expect(w.broadcasts).toHaveLength(4);
     expect(w.deposit()).toBe(DEPOSIT);
+  } finally {
+    await w.done();
+  }
+});
+
+// Codex round 38, finding 5: Setup open through the buy. Its watch reads
+// the account after the swap and before the answer (the wallet now holds
+// the swap's xBZZ, the same book still short by the deposit); the
+// settlement goes out after the answer. That purchase's own effects never
+// cost the settlement its one chance: the fourth broadcast passes, and the
+// book is credited.
+test("Setup open through a buy: an account read between the swap and the answer leaves the settlement its one chance", async () => {
+  let settlement;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    const buy = w.ant.buyStorage.getMockImplementation();
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      await w.service.refresh({ withAccount: true, freshAccount: true });
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect([phase(w), why(w)]).toEqual(['done', null]);
+    await w.settle();
+    expect(settlement.error).toBeUndefined();
+    expect(w.broadcasts).toHaveLength(4);
+    expect(w.deposit()).toBe(DEPOSIT);
+  } finally {
+    await w.done();
+  }
+});
+
+// Codex round 39: the first buy, no chequebook yet. The node deploys its
+// book after the buy answers, sends the deposit inside the auto-deploy and
+// tops it up on enabling it if still short, both before it says the book's
+// address; no refill was ever approved. Exactly one deposit goes in, and a
+// later read that sees the new book sends nothing more.
+test('a first buy with no chequebook: the deposit goes into the book the node deploys after the answer, exactly once', async () => {
+  let settlement;
+  const w = await world({ firstRun: true, holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect([phase(w), why(w)]).toEqual(['done', null]);
+    expect(w.asks[0].deposit).toBe(DEPOSIT.toString());
+    // A read before the node says where its book is: still none.
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.book()).toBeNull();
+    await w.settle();
+    expect(settlement.error).toBeUndefined();
+    expect(w.transfersTo(NEW_BOOK)).toHaveLength(1);
+    expect(w.deposit()).toBe(DEPOSIT);
+    // A later read sees the new book at its target: nothing more goes in.
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    expect(w.book()).toBe(NEW_BOOK);
+    expect(w.transfersTo(NEW_BOOK)).toHaveLength(1);
+    expect(w.service.getState().operation.result.settlement).toBeUndefined();
+  } finally {
+    await w.done();
+  }
+});
+
+// Codex round 39: an existing book, and the account read during the buy
+// fails. The node sends the deposit right after the answer: it goes in,
+// to the approved book, not lost while a read is awaited.
+test('a buy on an existing book whose account read fails during the write: the deposit after the answer still goes in', async () => {
+  let settlement;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    const buy = w.ant.buyStorage.getMockImplementation();
+    const read = w.ant.getSettlementDeposit.getMockImplementation();
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      w.ant.getSettlementDeposit.mockImplementation(async () => fail(503, 'chain unavailable'));
+      await w.service.refresh({ withAccount: true, freshAccount: true });
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect([phase(w), why(w)]).toEqual(['done', null]);
+    await w.settle();
+    expect(settlement.error).toBeUndefined();
+    expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(1);
+    expect(w.deposit()).toBe(DEPOSIT);
+    w.ant.getSettlementDeposit.mockImplementation(read);
+  } finally {
+    await w.done();
+  }
+});
+
+// Codex round 40: an existing book, and only its balance read fails during
+// the write (the Nodes card's browsing credit), its address and policy still
+// read. The read after the answer is held, so the node's one managed
+// top-up comes first: it goes in, to the approved book.
+test("a buy on an existing book whose balance read alone fails during the write: the node's one top-up after the answer goes in", async () => {
+  let settlement;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    const buy = w.ant.buyStorage.getMockImplementation();
+    const list = w.ant.getStamps.getMockImplementation();
+    let releaseList = null;
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      await require('./node-read-boundary').over({ getChequebookBalance: async () => fail(502, 'rpc: error sending request'), currentNodeUrl: () => 'http://127.0.0.1:1633' }).getChequebookBalance();
+      // Every list read from here waits: the probe a held settlement asks for too.
+      w.ant.getStamps.mockImplementation(() => new Promise((resolve) => {
+        const previous = releaseList;
+        releaseList = () => {
+          previous?.();
+          resolve(list());
+        };
+      }));
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['confirming', 'done', 'failed'].includes(phase(w)));
+    expect(why(w)).toBeNull();
+    await w.settle();
+    expect(settlement.error).toBeUndefined();
+    expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(1);
+    expect(w.deposit()).toBe(DEPOSIT);
+    w.ant.getStamps.mockImplementation(list);
+    releaseList?.();
+  } finally {
+    await w.done();
+  }
+});
+
+// Codex round 41: during the buy, the account read fails (the book's policy
+// unknown); then the Nodes card reads the same book's address and a total
+// still short of the target. Every list read after the answer is held, so
+// the node's one managed top-up comes first. It goes in once, within what
+// is due. A full total, and another book's address, are the controls.
+test.each([
+  ['a total still short: the top-up goes in once', '0', CHEQUEBOOK, true],
+  ['a full total: nothing is due, nothing goes in', DEPOSIT.toString(), CHEQUEBOOK, false],
+  ['another book\'s address: nothing goes in', '0', '0x' + 'cd'.repeat(20), false],
+])('a buy whose account read fails, then whose book reads, during the write: %s', async (_label, total, address, credited) => {
+  let settlement;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    const buy = w.ant.buyStorage.getMockImplementation();
+    const list = w.ant.getStamps.getMockImplementation();
+    const read = w.ant.getSettlementDeposit.getMockImplementation();
+    let releaseLists = null;
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      w.ant.getSettlementDeposit.mockImplementation(async () => fail(503, 'chain unavailable'));
+      await w.service.refresh({ withAccount: true, freshAccount: true });
+      const nodes = require('./node-read-boundary').over({
+        getChequebookAddress: async () => ({ ok: true, status: 200, data: { chequebookAddress: address }, message: null }),
+        getChequebookBalance: async () => ({ ok: true, status: 200, data: { totalBalance: total, availableBalance: total }, message: null }),
+        currentNodeUrl: () => 'http://127.0.0.1:1633',
+      });
+      await nodes.getChequebookAddress();
+      await nodes.getChequebookBalance();
+      w.ant.getStamps.mockImplementation(() => new Promise((resolve) => {
+        const previous = releaseLists;
+        releaseLists = () => {
+          previous?.();
+          resolve(list());
+        };
+      }));
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['confirming', 'done', 'failed'].includes(phase(w)));
+    expect(why(w)).toBeNull();
+    await w.settle();
+    if (credited) {
+      expect(settlement.error).toBeUndefined();
+      expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(1);
+      expect(w.deposit()).toBe(DEPOSIT);
+    } else {
+      expect(settlement.error).toBeDefined();
+      expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(0);
+      expect(w.deposit()).toBe(0n);
+    }
+    w.ant.getSettlementDeposit.mockImplementation(read);
+    w.ant.getStamps.mockImplementation(list);
+    releaseLists?.();
+  } finally {
+    await w.done();
+  }
+});
+
+// Codex round 42: the approval card is open on book A; the account watch
+// fails meanwhile (A's policy and total unknown); then it is approved, the
+// final read finds A again, and only A's total fails during the write.
+// Every list after the answer is held through the node's one transfer. Both
+// budgets name A, and the transfer goes in once.
+test("a card approved while a failed watch left its book unknown: both budgets name the book, and its one top-up goes in", async () => {
+  let settlement;
+  let approveCard = null;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply), approve: () => new Promise((resolve) => (approveCard = resolve)) });
+  try {
+    const opened = jest.spyOn(w.policy, 'open');
+    const settling = jest.spyOn(w.policy, 'openSettlement');
+    const read = w.ant.getSettlementDeposit.getMockImplementation();
+    const list = w.ant.getStamps.getMockImplementation();
+    const buy = w.ant.buyStorage.getMockImplementation();
+    let releaseLists = null;
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      await require('./node-read-boundary').over({ getChequebookBalance: async () => fail(502, 'rpc: error sending request'), currentNodeUrl: () => 'http://127.0.0.1:1633' }).getChequebookBalance();
+      w.ant.getStamps.mockImplementation(() => new Promise((resolve) => {
+        const previous = releaseLists;
+        releaseLists = () => {
+          previous?.();
+          resolve(list());
+        };
+      }));
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => approveCard !== null);
+    // The watch fails while the card is open.
+    w.ant.getSettlementDeposit.mockImplementation(async () => fail(503, 'chain unavailable'));
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    // Approved; the final read finds A again.
+    w.ant.getSettlementDeposit.mockImplementation(read);
+    approveCard({ approved: true });
+    await until(() => ['confirming', 'done', 'failed'].includes(phase(w)));
+    expect(why(w)).toBeNull();
+    expect(opened.mock.calls[0][1]).toMatchObject({ chequebook: CHEQUEBOOK });
+    await w.settle();
+    expect(settling.mock.calls[0]?.[1]).toMatchObject({ chequebook: CHEQUEBOOK });
+    expect(settlement.error).toBeUndefined();
+    expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(1);
+    expect(w.deposit()).toBe(DEPOSIT);
+    w.ant.getStamps.mockImplementation(list);
+    releaseLists?.();
+  } finally {
+    await w.done();
+  }
+});
+
+// Codex round 43: a good account read of book A, then a fresh refresh that
+// fails before the buy is armed (A's address unknown); the endpoint is
+// back by the price. The buy reads A again before it asks, so both budgets
+// name A; only A's total fails during the write, every list after the
+// answer is held, and the node's one transfer goes in once.
+test("a buy armed after a failed watch reads its book first: both budgets name it, and its one top-up goes in", async () => {
+  let settlement;
+  const w = await world({ holdSettlement: true, onSettle: (reply) => (settlement = reply) });
+  try {
+    const opened = jest.spyOn(w.policy, 'open');
+    const settling = jest.spyOn(w.policy, 'openSettlement');
+    const read = w.ant.getSettlementDeposit.getMockImplementation();
+    const list = w.ant.getStamps.getMockImplementation();
+    const buy = w.ant.buyStorage.getMockImplementation();
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    w.ant.getSettlementDeposit.mockImplementation(async () => fail(503, 'chain unavailable'));
+    await w.service.refresh({ withAccount: true, freshAccount: true });
+    w.ant.getSettlementDeposit.mockImplementation(read);
+    let releaseLists = null;
+    w.ant.buyStorage.mockImplementationOnce(async (args) => {
+      const answer = await buy(args);
+      await require('./node-read-boundary').over({ getChequebookBalance: async () => fail(502, 'rpc: error sending request'), currentNodeUrl: () => 'http://127.0.0.1:1633' }).getChequebookBalance();
+      w.ant.getStamps.mockImplementation(() => new Promise((resolve) => {
+        const previous = releaseLists;
+        releaseLists = () => {
+          previous?.();
+          resolve(list());
+        };
+      }));
+      return answer;
+    });
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['confirming', 'done', 'failed'].includes(phase(w)));
+    expect(why(w)).toBeNull();
+    expect(opened.mock.calls[0][1]).toMatchObject({ chequebook: CHEQUEBOOK });
+    await w.settle();
+    expect(settling.mock.calls[0]?.[1]).toMatchObject({ chequebook: CHEQUEBOOK });
+    expect(settlement.error).toBeUndefined();
+    expect(w.transfersTo(CHEQUEBOOK)).toHaveLength(1);
+    expect(w.deposit()).toBe(DEPOSIT);
+    w.ant.getStamps.mockImplementation(list);
+    releaseLists?.();
   } finally {
     await w.done();
   }
@@ -637,8 +957,15 @@ describe('a finished buy\'s settlement (round 6 on #1565)', () => {
       w.service.dismiss(id);
       expect(w.service.getState().operation).toBeNull();
       // Another purchase waits in the panel meanwhile.
-      const unfunded = { ...(await w.ant.getStorageQuote()).data, walletXdaiWei: '0', xdaiToSendWei: (SWAP + RESERVE).toString(), sufficientFunds: false };
+      // Priced on the wallet as it is now: no xDAI, and the xBZZ the first buy
+      // left over (round 37: its reads all agree on one wallet).
+      const leftover = BigInt((await w.ant.getSettlementDeposit()).data.walletBzzPlur);
+      const base = (await w.ant.getStorageQuote()).data;
+      const unfunded = { ...base, walletBzzPlur: leftover.toString(), bzzToAcquirePlur: (BigInt(base.bzzToAcquirePlur) - leftover).toString(), walletXdaiWei: '0', xdaiToSendWei: (SWAP + RESERVE).toString(), sufficientFunds: false };
       w.ant.getStorageQuote.mockResolvedValue(ok(unfunded));
+      // The deposit read of that wallet, empty of xDAI too (round 37).
+      const book = w.ant.getSettlementDeposit.getMockImplementation();
+      w.ant.getSettlementDeposit.mockImplementation(async (...args) => ok({ ...(await book(...args)).data, walletXdaiWei: '0' }));
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
       await until(() => phase(w) === 'awaiting-funds');
       const settled = await w.settle();
@@ -1100,22 +1427,106 @@ describe('round 8 on #1565', () => {
     }
   });
 
-  test('two settlements on one wallet before expiry: a spent first one blocks nothing, the second pays once, Off still refuses more', async () => {
+  // Codex round 48: a buy done, its settlement approved and held (Ant's hook
+  // waits for the wallet's lock); a funded extension of another batch is
+  // approved and its write begins; the buy's transfer comes inside it. The
+  // extension has no deposit to pay it with: the live settlement covering
+  // it pays it, once, and only the settlement is charged.
+  test("a buy's settlement transfer inside a later extension's write goes against the settlement, once", async () => {
     const w = await world({ holdSettlement: true });
     try {
-      // First buy, its settlement spent out (its transfer let through).
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
       await until(() => phase(w) === 'done');
-      const first = await w.settle();
-      expect(first.error).toBeUndefined();
-      // A second buy, finished, its own settlement.
-      w.service.dismiss(w.service.getState().operation.id);
+      const buyId = w.service.getState().operation.id;
+      w.service.dismiss(buyId);
+      const extend = w.ant.extendStorage.getMockImplementation();
+      let settled = null;
+      let extensionId = null;
+      w.ant.extendStorage.mockImplementationOnce(async (args) => {
+        extensionId = w.service.getState().operation.id;
+        settled = await w.settle();
+        return extend(args);
+      });
+      w.service.arm({ kind: 'extend', batchId: BATCH, days: 30 }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      expect(settled.error).toBeUndefined();
+      expect(w.policy.spent(`settle:${buyId}`)).toMatchObject({ depositPlur: DEPOSIT });
+      expect(w.transfersTo(CHEQUEBOOK.toLowerCase())).toHaveLength(1);
+      expect(phase(w)).toBe('done');
+      expect(extensionId).not.toBeNull();
+    } finally {
+      await w.done();
+    }
+  });
+
+  // Codex round 49: the same with a chosen top-up of 0.05 xBZZ as the later
+  // write. Its budget pays exactly its own amount, once; the buy's transfer,
+  // a different amount, goes against the settlement. Each once, each
+  // against its own budget.
+  test("a buy's settlement transfer inside a later chosen top-up's write: each transfer against its own budget, once", async () => {
+    const w = await world({ holdSettlement: true });
+    try {
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
       await until(() => phase(w) === 'done');
-      const second = await w.settle();
-      expect(second.error).toBeUndefined();
-      const more = await w.send(CONTRACTS.BZZ, transfer());
-      expect(more.error.code).toBe(-32003);
+      const buyId = w.service.getState().operation.id;
+      w.service.dismiss(buyId);
+      const topUp = w.ant.topUpSettlementDeposit.getMockImplementation();
+      let settled = null;
+      w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+        settled = await w.settle();
+        return topUp(args);
+      });
+      const CHOSEN = 50n * DEPOSIT;
+      w.service.arm({ kind: 'deposit', amountPlur: CHOSEN.toString() }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      expect(settled.error).toBeUndefined();
+      expect(phase(w)).toBe('done');
+      expect(w.policy.spent(`settle:${buyId}`)).toMatchObject({ depositPlur: DEPOSIT });
+      const amounts = w.transfersTo(CHEQUEBOOK.toLowerCase()).map((sent) => erc20.decodeFunctionData('transfer', sent.data)[1]);
+      expect(amounts).toEqual([DEPOSIT, CHOSEN]);
+    } finally {
+      await w.done();
+    }
+  });
+
+  // Codex round 45: the first buy's settlement left unused and smaller
+  // (its book short by half the target, its one transfer never sent); a
+  // peer cashes a cheque, and the second buy's settlement is for the whole
+  // target. Its transfer, before the first expires, goes against the one
+  // budget that covers it, the second; one above either allowance alone
+  // is refused, never paid from the two together.
+  test('two settlements on one wallet before expiry: an unused smaller first one blocks nothing, the second pays once, more than either alone is refused', async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      // Each plan priced with the deposit the book lacks now, less the xBZZ
+      // the wallet holds (the first transfer never sent leaves some), as
+      // Ant does (funding.rs).
+      const base = w.ant.getStorageQuote.getMockImplementation();
+      w.ant.getStorageQuote.mockImplementation(async (args = {}) => {
+        const answer = await base(args);
+        if (args.batchId) return answer;
+        const due = DEPOSIT - w.deposit();
+        const held = BigInt((await w.ant.getSettlementDeposit()).data.walletBzzPlur);
+        const acquire = PER_CHUNK * 2n ** 20n + due - held;
+        return ok({ ...answer.data, settlementDepositPlur: due.toString(), walletBzzPlur: held.toString(), bzzToAcquirePlur: (acquire > 0n ? acquire : 0n).toString() });
+      });
+      w.setDeposit(DEPOSIT / 2n);
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'done');
+      const firstId = w.service.getState().operation.id;
+      expect(w.policy.spent(`settle:${firstId}`)).toMatchObject({ depositPlur: 0n });
+      // Cheques cashed: the book empty, the whole target due.
+      w.setDeposit(0n);
+      w.service.dismiss(firstId);
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'done');
+      const secondId = w.service.getState().operation.id;
+      const both = await w.send(CONTRACTS.BZZ, transfer(DEPOSIT + DEPOSIT / 2n));
+      expect(both.error.code).toBe(-32003);
+      const whole = await w.send(CONTRACTS.BZZ, transfer(DEPOSIT));
+      expect(whole.error).toBeUndefined();
+      expect(w.policy.spent(`settle:${secondId}`)).toMatchObject({ depositPlur: DEPOSIT });
+      expect(w.policy.spent(`settle:${firstId}`)).toMatchObject({ depositPlur: 0n });
     } finally {
       await w.done();
     }

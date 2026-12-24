@@ -3,7 +3,7 @@
  * calls", Uploads, Bounds, SWM-8's Done-when and the 2026-11-28 amendment;
  * the SWM-6 to SWM-9 plan's PR 8.3): the IPC handlers of publish-service.js
  * and stamp-service.js as production registers them (the build's own hello,
- * the real freedom-cored 0.46.0, main's executor), against a node on
+ * the real freedom-cored 0.47.0, main's executor), against a node on
  * loopback.
  *
  * - **The IPC cases:** each `shell` case of the pinned core's
@@ -545,10 +545,10 @@ function batchModelOf(batch, raw) {
     sizeBytes: size,
     remainingBytes: size === batch.size ? batch.remainingSize : Math.ceil(size * (1 - batch.usage)),
     usagePercent: Math.round(batch.usage * 100),
-    // Ant's placeholder lifetime (ten years with amount zero) is none
-    // (round 30).
-    ttlSeconds: placeholderTtlOf(batch, raw) ? 0 : batch.duration,
-    ttlKnown: !placeholderTtlOf(batch, raw),
+    // No confirmed countdown (rounds 30, 31): Ant's ten-year placeholder
+    // with amount zero, or a present batch whose raw TTL is negative.
+    ttlSeconds: unconfirmedTtlOf(batch, raw) ? 0 : batch.duration,
+    ttlKnown: !unconfirmedTtlOf(batch, raw),
     // Main's #1416, #1444 and #1445: what the node says outright, its relay
     // and its stamped chunks, how full the fullest bucket is, and the site
     // that funds the batch (none in these cases).
@@ -556,7 +556,7 @@ function batchModelOf(batch, raw) {
     expired:
       batch.usable !== true &&
       raw.propagating !== true &&
-      (raw.exists === false || (typeof raw.batchTTL === 'number' && raw.batchTTL <= 0)),
+      (raw.exists === false || (!unconfirmedTtlOf(batch, raw) && typeof raw.batchTTL === 'number' && raw.batchTTL <= 0)),
     // Only the relay's checked host, never the node's text (#1571).
     relay: relayHostOf(raw.relay),
     fullness: Math.min(1, Math.max(0, batch.usage)),
@@ -571,10 +571,13 @@ function batchModelOf(batch, raw) {
   };
 }
 
-/** Whether a vector batch's lifetime is Ant's placeholder, from the vector alone. */
-function placeholderTtlOf(batch, raw) {
-  const placeholder = (entry) => (entry?.amount === 0 || entry?.amount === '0') && (entry?.batchTTL === 315_360_000 || entry?.duration === 315_360_000);
-  return placeholder(batch) || placeholder(raw);
+/** Whether a vector batch has no confirmed countdown, from the vector alone. */
+function unconfirmedTtlOf(batch, raw) {
+  const unconfirmed = (entry) =>
+    Boolean(entry) &&
+    (((entry.amount === 0 || entry.amount === '0') && (entry.batchTTL === 315_360_000 || entry.duration === 315_360_000)) ||
+      (entry.exists !== false && typeof entry.batchTTL === 'number' && entry.batchTTL < 0));
+  return unconfirmed(batch) || unconfirmed(raw);
 }
 
 /** Whether a vector batch's fullest bucket is full, from the vector alone. */

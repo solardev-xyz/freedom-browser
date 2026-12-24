@@ -41,6 +41,7 @@ jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => Str
 const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const { EventEmitter } = require('events');
 const { SigningKey } = require('ethers');
+const { STATE_UNKNOWN_MESSAGE } = require('../core/core-client');
 const { KIND_ABORT } = require('../core/frame');
 const { SwarmIoPool } = require('../core/swarm-io-pool');
 const { readTyped, writePageParams, writeTyped } = require('../core/swarm-typed');
@@ -858,6 +859,102 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
   });
 });
 
+// The read boundary (node-read-boundary.js, #1571 Codex round 39): the core
+// reads a site's batch on Gnosis itself for swarm_addBatch. What it answers
+// of the batch asked about is recorded for the setup service, by when the
+// request was sent and for the node it went to: its expiry or absence (the
+// typed batch_expired and batch_not_found), its depth there. Never the
+// page's parameter alone, and nothing for another batch or an ID that
+// isn't one.
+describe("the core's own batch reads for a site's add reach the read boundary", () => {
+  const nodeReads = require('../swarm/node-read-boundary');
+  const { coreBatchAnswer } = require('./page-swarm-core');
+  let seen;
+  let observer;
+  beforeEach(() => {
+    seen = [];
+    let n = 0;
+    observer = { begin: (backend) => ({ n: (n += 1), backend }), record: (token, route, answer) => seen.push({ token, route, answer }) };
+    nodeReads.setObserver(observer);
+  });
+  afterEach(() => nodeReads.clearObserver(observer));
+  const expired = { code: 4100, message: 'The batch has expired', data: { reason: 'batch_expired' } };
+  async function describeRequest(env, n = 0) {
+    await until(() => env.core().requests('swarm.describe').length > n, `swarm.describe #${n}`);
+    return env.core().requests('swarm.describe')[n];
+  }
+
+  test("a description's typed expiry, and its depth, for the batch asked about; the add's own recheck too", async () => {
+    const env = await setup({ rules: { storage: false } });
+    const page = env.tab();
+    const refused = page.ask('swarm_addBatch', ADD);
+    const first = await describeRequest(env);
+    expect(seen).toEqual([]);
+    env.core().respond(first.id, { error_typed: writeTyped(expired) });
+    expect(await refused).toEqual({ error: expired });
+    expect(seen).toEqual([{ token: { n: 1, backend: { url: NODE_URL } }, route: { name: 'coreBatch', id: BATCH }, answer: { ok: true, status: 200, data: { verdict: 'expired' }, message: null } }]);
+    // Described with a depth: that depth. Then the add, which the core
+    // rechecks on Gnosis: its expiry by then.
+    const asked = page.ask('swarm_addBatch', ADD);
+    const second = await describeRequest(env, 1);
+    env.core().respond(second.id, typedResult(description({ depth: 21 })));
+    await until(() => env.prompts().length === 1, 'the add prompt');
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: false });
+    const request = await env.swarmRequest();
+    env.core().respond(request.id, { error_typed: writeTyped(expired) });
+    expect(await asked).toEqual({ error: expired });
+    expect(seen.slice(1).map(({ token, route, answer }) => [token.n, route.id, answer.data])).toEqual([
+      // Its expiry too (round 49).
+      [2, BATCH, { verdict: 'live', depth: 21, expiresAt: '2027-03-01T12:00:00.000Z' }],
+      [3, BATCH, { verdict: 'expired' }],
+    ]);
+  });
+
+  // Round 41: the core couldn't read the batch on Gnosis (its own 4900, with
+  // its own message's prefix): that batch unconfirmed. Another 4900, a
+  // locked vault and bad params say nothing of the batch.
+  test("the core's own failure to read the batch on Gnosis, and nothing else, says the batch is unconfirmed", async () => {
+    const env = await setup({ rules: { storage: false } });
+    const page = env.tab();
+    const gnosis = { code: 4900, message: 'Could not read the batch from Gnosis: rpc timed out', data: { reason: 'node-not-ready' } };
+    const asked = page.ask('swarm_addBatch', ADD);
+    const described = await describeRequest(env);
+    env.core().respond(described.id, { error_typed: writeTyped(gnosis) });
+    expect(await asked).toEqual({ error: gnosis });
+    expect(seen).toEqual([expect.objectContaining({ route: { name: 'coreBatch', id: BATCH }, answer: expect.objectContaining({ data: { verdict: 'unreadable' } }) })]);
+    expect(coreBatchAnswer(BATCH, { error: { code: 4900, message: 'Swarm node is not ready', data: { reason: 'node-not-ready' } } })).toBeNull();
+    expect(coreBatchAnswer(BATCH, { error: { code: 4100, message: 'The vault is locked', data: { reason: 'locked' } } })).toBeNull();
+    expect(coreBatchAnswer(BATCH, { error: { code: -32602, message: 'Could not read the batch from Gnosis: x', data: { reason: 'invalid_params' } } })).toBeNull();
+  });
+
+  test('another batch in the answer, an answer with nothing of the batch, or an ID that is none: nothing recorded', async () => {
+    const env = await setup();
+    const page = env.tab();
+    const other = page.ask('swarm_addBatch', ADD);
+    const described = await describeRequest(env);
+    env.core().respond(described.id, typedResult(description({ batchId: 'b8'.repeat(32) })));
+    await until(() => env.prompts().length === 1, 'the add prompt');
+    env.decide(env.prompts()[0].handle, false, { alwaysAllow: false });
+    await other.catch(() => {});
+    const invalid = page.ask('swarm_addBatch', { batchId: 'x' });
+    const refused = await describeRequest(env, 1);
+    env.core().respond(refused.id, { error_typed: writeTyped({ code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'batch_expired' } }) });
+    await invalid;
+    expect(seen).toEqual([]);
+    expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'wallet_mismatch' } } })).toBeNull();
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH } } })).toBeNull();
+    // No expiry given says nothing of one; a description's explicit null
+    // (no whole block left) is kept apart (round 50).
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22 } } })).toEqual({ verdict: 'live', depth: 22 });
+    expect(coreBatchAnswer(BATCH, { result: description({ depth: 22, expiresAt: 5 }) })).toEqual({ verdict: 'live', depth: 22 });
+    expect(coreBatchAnswer(BATCH, { result: description({ depth: 22, expiresAt: null }) })).toEqual({ verdict: 'live', depth: 22, expiresAt: null });
+    // An add's nested batch comes from the node's stamp status, rounded
+    // otherwise: its expiry is not the description's (round 51).
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22, expiresAt: '2027-03-01T12:00:00.000Z' } } })).toEqual({ verdict: 'live', depth: 22 });
+    expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'batch_not_found' } } })).toEqual({ verdict: 'absent' });
+  });
+});
+
 describe("the core's answer as the page gets it", () => {
   test("an error with its data; a 4900 setup reason takes the user to the setup screen, as the JS backend's did", async () => {
     const env = await setup();
@@ -892,6 +989,22 @@ describe("the core's answer as the page gets it", () => {
     const request = await env.swarmRequest();
     env.core().send({ type: 'response', id: request.id, error: { code: 'internal', message: 'boom' } });
     expect(await asked).toEqual({ error: { code: -32603, message: 'boom' } });
+  });
+
+  // freedom-core #697: a change the core answered too large for one frame
+  // may have been done. The site hears the outcome is unknown, never 4001.
+  test("a change whose answer says its state is unknown is -32603 with outcome 'unknown'", async () => {
+    const env = await setup();
+    const asked = env.tab().ask('swarm_publishData', { data: 'x' });
+    const request = await env.swarmRequest();
+    env.core().send({
+      type: 'response',
+      id: request.id,
+      result: { reply_too_large: true, state: 'unknown', reread: { site: KEY } },
+    });
+    expect(await asked).toEqual({
+      error: { code: -32603, message: STATE_UNKNOWN_MESSAGE, data: { outcome: 'unknown' } },
+    });
   });
 });
 

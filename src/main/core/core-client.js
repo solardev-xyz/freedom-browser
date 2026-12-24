@@ -12,7 +12,7 @@
  *   recovery couldn't finish.
  * - **`grant_root`** (design 0012, "The files (Q10)") is the directory of
  *   the profile's four permission files, as an absolute, normalized path:
- *   the core reads them there at its checks. The pinned core (0.46.0)
+ *   the core reads them there at its checks. The pinned core (0.47.0)
  *   requires it, as every core from 0.14.0 (APR-3) does, and answers a hello
  *   without it, or with a relative path, with `invalid_argument` and exits
  *   76, so a client can't be made without one.
@@ -27,7 +27,7 @@
  *   `.migrated` shows the import committed. Cores from 0.24.0 (PRF-8-lite)
  *   take it; an older core ignores it, as it ignores every hello member it
  *   doesn't know, and reads the receipts under `grant_root`. From 0.29.0
- *   (freedom-core design 0015 D10), so the pinned 0.46.0 too, the core
+ *   (freedom-core design 0015 D10), so the pinned 0.47.0 too, the core
  *   copies a moved profile's legacy `publish-history.json` into the
  *   Freedom root the same way, and imports the copy, since every hello
  *   names `swarm_stores` in `store_moved` (`STORE_MOVED`): main has no
@@ -37,7 +37,7 @@
  *   client appends `--grant-root <grant_root>` and, with `user_data_dir`,
  *   `--user-data-dir <user_data_dir>` to the spawn's arguments itself,
  *   from the same normalized values the hello sends, so the two can't
- *   disagree. The pinned core (0.46.0) requires `--grant-root`, confines
+ *   disagree. The pinned core (0.47.0) requires `--grant-root`, confines
  *   itself to it before it reads the hello, and answers a hello whose
  *   `grant_root` or `user_data_dir` differs from them (one given on only
  *   one side included) with `invalid_argument`, then exits 76. 0.27.0 took
@@ -90,7 +90,7 @@
  *   goes to a process that runs Safes another way.
  * - **The protocol** is 2 (design 0009), the only one the client speaks.
  *   Main and the core ship pinned together (0001), and the pinned core
- *   (0.46.0) speaks only 2: it answers a hello at any other protocol,
+ *   (0.47.0) speaks only 2: it answers a hello at any other protocol,
  *   1 included, with `protocol_mismatch` and exits 76. A core that answers
  *   another protocol is a mismatch too: main fails, and doesn't restart it.
  *   Protocol 1 is gone (design 0009, Streams in the core), and a client
@@ -272,6 +272,39 @@ function withGrantArgs(args, grantRoot, userDataDir) {
   ];
 }
 
+/**
+ * A change whose answer is past one frame (freedom-core #697, from cored
+ * 0.47.0): the core answers `{ reply_too_large: true, state: "unknown",
+ * reread: { … } }`, which claims nothing about what the call changed, and
+ * `reread` holds hints for reading the state back (an index, a site, an
+ * intent's id; never a secret). It is no success, so it reaches the caller
+ * as an error with this code, `reread` (when it is an object) in its data.
+ * Like a lost reply, it leaves the outcome unknown: a caller that
+ * reconciles a lost reply does the same for it, and one that doesn't shows
+ * `STATE_UNKNOWN_MESSAGE`. Never sent again blindly.
+ */
+const STATE_UNKNOWN = 'state_unknown';
+const STATE_UNKNOWN_MESSAGE =
+  "Freedom couldn't confirm whether that took effect. Check, then try again if it didn't.";
+
+/**
+ * The error a core result stands for (`resultError`): `STATE_UNKNOWN` for
+ * one that says `reply_too_large`, null for any other. Any result with
+ * `reply_too_large: true` counts, whatever else it holds: no method's
+ * success has that member, so a malformed one is never read as a success.
+ */
+function stateUnknownError(result) {
+  if (!isObject(result) || result.reply_too_large !== true) return null;
+  const data = { reason: 'reply_too_large' };
+  if (isObject(result.reread)) data.reread = result.reread;
+  return new CoreError(STATE_UNKNOWN, STATE_UNKNOWN_MESSAGE, data);
+}
+
+/** Whether `err` is a change's answer whose state is unknown. */
+function isStateUnknown(err) {
+  return err?.code === STATE_UNKNOWN;
+}
+
 const NODE_RECOVERY_STATUS = new Set(['pending_recovery', 'corrupt']);
 const OP_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
@@ -345,6 +378,9 @@ function coreService(storeMoved = STORE_MOVED) {
     // (design 0015, Methods main calls; freedom-cored's `swarm/stream.rs`,
     // `body_head`).
     headOpens: (method) => method === 'swarm.body',
+    // A change's success past one frame, its state unknown (freedom-core
+    // #697): an error to its caller, never a result.
+    resultError: stateUnknownError,
   });
 }
 
@@ -465,6 +501,9 @@ module.exports = {
   STORE_MOVED,
   requiresStore,
   requiresSafe3,
+  STATE_UNKNOWN,
+  STATE_UNKNOWN_MESSAGE,
+  isStateUnknown,
   // For tests.
-  _internal: { coreService, validHello, withGrantArgs },
+  _internal: { coreService, validHello, withGrantArgs, stateUnknownError },
 };

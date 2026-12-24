@@ -126,10 +126,19 @@ describe('swarm-readiness view helpers', () => {
     // Whatever the kind, the approvals panel decides before anything is paid.
     for (const kind of ['buy', 'extend', 'deposit']) {
       expect(mod.describeExecuting({ phase: 'approving', request: { kind } })).toEqual({
-        title: 'Approve the Purchase',
-        text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it until you do; rejecting it there, or Cancel here, cancels it.',
+        title: 'Review the Purchase',
+        text: 'Review it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it unless you approve it there; rejecting it there, or Cancel here, cancels it.',
       });
     }
+    // A buy whose chequebook deposit Freedom didn't let through says so,
+    // and why (Codex round 38); one opened or not due says nothing of it.
+    expect(mod.describeDone({ request: { kind: 'buy' }, result: { seen: 'usable', settlement: 'unconfirmed' } })).toContain(
+      "Freedom didn't let its chequebook deposit through: it couldn't confirm the deposit was still due."
+    );
+    expect(mod.describeDone({ request: { kind: 'buy' }, result: { settlement: 'withheld' } })).toContain(
+      "Freedom didn't let its chequebook deposit through: what the purchase was approved for changed."
+    );
+    expect(mod.describeDone({ request: { kind: 'buy' }, result: {} })).not.toMatch(/chequebook deposit/);
     expect(
       mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: {} })
     ).toBe('Freedom verified a credit of 0.1 xBZZ to the chequebook deposit.');
@@ -201,15 +210,16 @@ describe('swarm-readiness view helpers', () => {
     expect(mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'needs-storage', action: 'none-listed' }, operation: { phase: 'quoting', payable: false } }))).toMatchObject({ label: 'Publishing Setup', hint: 'Freedom is getting a price for the purchase' });
   });
 
-  test("readiness's action picks the card's button: nothing listed is a check before buying, a search that couldn't finish is a check first, a batch that exists is Storage", () => {
+  test("readiness's action picks the card's button, its hint a fact (round 35): nothing listed, a search that couldn't finish, a batch that exists, a purchase that may have paid", () => {
     const needs = (action) => stateWith({ readiness: { ok: false, key: 'needs-storage', action } });
     // Nothing listed: never a plain "buy", as storage a site bought for this
     // wallet can still appear (round 30).
-    expect(mod.describePublishCta(needs('none-listed'))).toMatchObject({ label: 'Set Up Publishing', hint: 'No storage listed now: check before buying', target: 'setup' });
-    expect(mod.describePublishCta(needs('check-scan'))).toMatchObject({ label: 'Publishing Setup', hint: 'Check before buying: you may own storage already', target: 'setup' });
+    expect(mod.describePublishCta(needs('none-listed'))).toMatchObject({ label: 'Set Up Publishing', hint: 'Your node lists no storage now', target: 'setup' });
+    expect(mod.describePublishCta(needs('check-scan'))).toMatchObject({ label: 'Publishing Setup', hint: "The node couldn't finish looking for storage this wallet owns", target: 'setup' });
     expect(mod.describePublishCta(needs('storage'))).toMatchObject({ label: 'Manage Storage', hint: 'None of your storage can be used now', target: 'storage' });
     // A purchase that may have paid for a batch the node doesn't list: Storage first (round 29).
-    expect(mod.describePublishCta(needs('unresolved'))).toMatchObject({ label: 'Manage Storage', hint: 'A purchase may have been paid: check Storage first', target: 'storage' });
+    expect(mod.describePublishCta(needs('unresolved'))).toMatchObject({ label: 'Manage Storage', hint: "A purchase may have been paid: Freedom can't confirm a batch", target: 'storage' });
+    for (const action of ['none-listed', 'check-scan', 'unresolved', 'storage']) expect(mod.describePublishCta(needs(action)).hint).not.toMatch(/\bbuy|before buying|first\b/i);
     // A batch still propagating takes uploads (ok); one without the flag may be new or rejected.
     expect(mod.describePublishCta(stateWith({ readiness: { ok: true, key: 'storage-pending' } }))).toMatchObject({ label: 'Manage Storage', hint: 'Uploads wait until your new batch is usable', target: 'storage' });
     expect(mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'storage-pending' } }))).toMatchObject({ label: 'Manage Storage', hint: "A batch isn't usable yet", target: 'storage' });
@@ -279,7 +289,7 @@ describe('swarm-readiness view helpers', () => {
       });
       expect(mod.describePublishCta(awaiting)).toMatchObject({
         label: 'Waiting for Payment',
-        hint: 'Send 0.46 xDAI to your node',
+        hint: 'Send 0.46 xDAI to your node (rounded up to the cent)',
         target: 'setup',
       });
       expect(
@@ -291,7 +301,7 @@ describe('swarm-readiness view helpers', () => {
           stateWith({ operation: { phase: 'approving', quote: { send: { display: '0.46' } } } })
         )
       ).toMatchObject({
-        label: 'Approve the Purchase',
+        label: 'Review the Purchase',
         hint: 'Waiting for you in the approvals panel',
         target: 'setup',
       });
@@ -383,7 +393,7 @@ describe('swarm-readiness view helpers', () => {
     expect(at(B)).toMatchObject({ label: 'Waiting for Payment', hint: 'Open Setup to pay' });
     expect(JSON.stringify(at(B))).not.toContain('0.46');
     // The same wallet, whatever its case: the figure.
-    expect(at(A.toUpperCase().replace('0X', '0x'))).toMatchObject({ hint: 'Send 0.46 xDAI to your node' });
+    expect(at(A.toUpperCase().replace('0X', '0x'))).toMatchObject({ hint: 'Send 0.46 xDAI to your node (rounded up to the cent)' });
   });
 
   test('on a Swarm node Freedom does not run, the button only opens its storage to look at, whatever an operation says (#1571)', () => {
@@ -397,6 +407,8 @@ describe('swarm-readiness view helpers', () => {
           target: 'storage',
         });
       }
+      // Its hint a fact, never where else to buy (round 36).
+      expect(mod.describePublishCta(stateWith({ node: { status: 'running', registryMode } })).hint).toBe("Freedom doesn't buy storage for a node it doesn't run");
       // Not while it doesn't run.
       expect(mod.describePublishCta(stateWith({ node: { status: 'error', registryMode } })).visible).toBe(false);
     }

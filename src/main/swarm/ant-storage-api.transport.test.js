@@ -758,17 +758,22 @@ describe('a write whose deadline passes before it was dialled', () => {
       // The setup's options (the owner's stop, the node it checked) reach the real call.
       buyStorage: jest.fn((params, opts) => api.buyStorage(params, opts)),
       extendStorage: jest.fn(),
-      getSettlementDeposit: jest.fn().mockResolvedValue(ok({ needsTopUp: false })),
+      // The book the buy's deposit is for: managed, short by that deposit
+      // (round 36: a buy's deposit stands on the book's policy, read first).
+      getSettlementDeposit: jest.fn().mockResolvedValue(ok({ chequebook: '0x' + 'ab'.repeat(20), managed: true, depositPlur: '0', targetPlur: '10000000000000', shortfallPlur: '10000000000000', needsTopUp: true, walletAddress: wallet, walletBzzPlur: '0', walletXdaiWei: '447000000000000000' })),
       topUpSettlementDeposit: jest.fn(),
     };
     const service = createPublishSetupService({
-      api: setupApi,
+      api: require('./node-read-boundary').over(setupApi),
       getNodeStatus: () => ({ status: 'running', error: null }),
       getRegistryMode: () => 'bundled',
       restartNode: jest.fn(),
       getNodeStartedAt: () => null,
       // The approvals panel approved the purchase (publish-setup-service.js).
       askSpend: async () => ({ approved: true }),
+      // The contract's rate right before paying (#1571 round 60): the rate
+      // the price is made of (126 x 17,280 x 30 = 65,318,400).
+      readPostageFloor: async () => ({ minimum: 0n, price: 126n }),
     });
     try {
       service.arm({ kind: 'buy', planId: 'starter' });

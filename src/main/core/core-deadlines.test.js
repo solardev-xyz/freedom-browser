@@ -80,6 +80,7 @@ const VAULT_QUEUE = [
   'accounts.set_active',
   'accounts.rename',
   'accounts.remove',
+  'accounts.resolve',
   'nodes.write_identity',
   'nodes.op_status',
   // cored-v0.30.0's (design 0016, SAFE-2's S2): a Safe's record, written

@@ -3425,10 +3425,13 @@ describe('Radicle identity changes on the service (0008, Identity changes)', () 
     );
   });
 
-  test('a lost reply keeps the node blocked, and is not tried again', async () => {
-    const lost = Object.assign(new Error('The identity core is not running'), {
-      code: 'core_unavailable',
-    });
+  // freedom-core #697: a success too large for one frame, its state
+  // unknown, is a lost reply too.
+  test.each([
+    ['core_unavailable', 'The identity core is not running'],
+    ['state_unknown', "Freedom couldn't confirm whether that took effect."],
+  ])('a lost reply (%s) keeps the node blocked, and is not tried again', async (code, message) => {
+    const lost = Object.assign(new Error(message), { code });
     const { mgr, backend, steps } = await load([lost]);
 
     await expect(mgr.injectRadicleIdentity('Alias')).rejects.toBe(lost);

@@ -2204,7 +2204,7 @@ const renderSwarmPublishingRow = (settings, setupState) => {
   // deep-link into a sidebar the user can't open.
   if (settings?.enableIdentityWallet !== true) {
     swarmPublishingHelp.textContent = outside
-      ? "Freedom doesn't run this Swarm node. Buy storage for it where it runs."
+      ? "Freedom doesn't buy storage or top up a Swarm node it doesn't run."
       : 'Enable Identity & Wallet under Advanced to publish on Swarm.';
     hideAction();
     return;
@@ -2213,7 +2213,7 @@ const renderSwarmPublishingRow = (settings, setupState) => {
   // Freedom spends only through the node it runs (#1571): another node's
   // storage is there to look at only.
   if (outside) {
-    swarmPublishingHelp.textContent = "Freedom doesn't run this Swarm node. Buy storage for it where it runs.";
+    swarmPublishingHelp.textContent = "Freedom doesn't buy storage or top up a Swarm node it doesn't run.";
     if (setupState.node.status === 'running') showAction('View storage', 'storage');
     else hideAction();
     return;

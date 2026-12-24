@@ -79,6 +79,7 @@ const SELECTORS = Object.freeze({
   cashCheque: selector('cashChequeBeneficiary(address,uint256,bytes)'),
   withdraw: selector('withdraw(uint256)'),
   deployedContracts: selector('deployedContracts(address)'),
+  issuer: selector('issuer()'),
 });
 
 // A value-free transaction's fee with no operation running: Ant's largest
@@ -263,8 +264,11 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
   /**
    * What a finished buy may still spend: Ant settles its chequebook deposit
    * after the buy has answered. Only that: the remaining deposit, to
-   * `chequebook` (or, unknown, one the factory deployed), and the remaining
-   * fees; nothing else. The caller retires it (`close`) on settlement,
+   * `chequebook`, and the remaining fees; nothing else. A first buy's book
+   * doesn't exist when the buy answers: Ant deploys it, then sends the
+   * deposit, before it says the book's address (Codex round 39). With no
+   * `chequebook`, the deposit goes only to a book the factory deployed whose
+   * issuer is this wallet, and then only to that one book. The caller retires it (`close`) on settlement,
    * expiry, the node stopping or restarting, and shutdown; it closes itself
    * once the deposit is spent. A write's own budget for the same wallet is
    * always chosen first.
@@ -285,6 +289,18 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       exactDeposit: false,
       spent: { swapXdaiWei: 0n, gasWei: 0n, storagePlur: 0n, depositPlur: 0n },
     });
+  }
+
+  // A chequebook the factory deployed for `wallet`: its issuer is that
+  // wallet (SimpleSwap's `issuer()`).
+  async function isPayersChequebook(address, wallet) {
+    if (!ethCall || !(await isFactoryChequebook(address))) return false;
+    try {
+      const word = await ethCall({ to: getAddress(address), data: `0x${SELECTORS.issuer}` });
+      return typeof word === 'string' && /^0x[0-9a-fA-F]{64}$/.test(word) && `0x${word.slice(-40)}`.toLowerCase() === wallet;
+    } catch {
+      return false;
+    }
   }
 
   async function isFactoryChequebook(address) {
@@ -383,16 +399,41 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return { spend };
   }
 
-  async function screenInOperation(op, tx, what) {
+  // `ops`: the budgets that may pay `tx`, in the order preferred (a write's
+  // own; or the settlements with deposit left, one bound to the recipient
+  // first). One is charged, never two together (Codex rounds 45, 46).
+  async function screenInOperation(ops, tx, what) {
     // Checked before the factory is asked, so nothing is looked up for a
     // request that can't pass anyway, and again right before the charge.
-    const early = decideInOperation(op, tx, what, undefined);
-    if (early.refusal) return refuse(early.refusal);
+    const early = ops.map((op) => decideInOperation(op, tx, what, undefined));
+    if (early.every((decision) => decision.refusal)) return refuse(early[0].refusal);
     let factory;
-    if (what.kind === 'transfer' && !op.chequebook) factory = await isFactoryChequebook(what.recipient);
-    const decision = decideInOperation(op, tx, what, factory);
-    if (decision.refusal) return refuse(decision.refusal);
+    // With no address bound (a first buy's book, not deployed yet when it
+    // was approved), only a book the factory deployed for this wallet: its
+    // issuer is the wallet (rounds 39, 41), during the write as after it.
+    // Asked once for the request, and only when no budget bound to the
+    // recipient can pay it already.
+    const bound = ops.some((op, i) => !early[i].refusal && op.chequebook && what.kind === 'transfer' && op.chequebook === what.recipient);
+    if (what.kind === 'transfer' && !bound && ops.some((op, i) => !early[i].refusal && !op.chequebook)) factory = await isPayersChequebook(what.recipient, ops[0].wallet);
+    // After the last await: the first budget still able to pay it, charged
+    // at once, so one that retired meanwhile gives way to the next.
+    // (A budget bound to the recipient that could pay comes first, so an
+    // unbound one is only reached with the lookup made.)
+    let op = null;
+    let decision = null;
+    for (const candidate of ops) {
+      const verdict = decideInOperation(candidate, tx, what, factory);
+      if (!verdict.refusal) {
+        op = candidate;
+        decision = verdict;
+        break;
+      }
+      decision ??= verdict;
+    }
+    if (!op) return refuse(decision.refusal);
     const { spend } = decision;
+    // A first buy's settlement, its book found: that book only from now on.
+    if (op.settlement && what.kind === 'transfer' && !op.chequebook) op.chequebook = lower(what.recipient);
     for (const [name, amount] of Object.entries(spend)) op.spent[name] += amount;
     // A swap or a top-up's transfer let out: the setup service records it
     // (payment-book.js), with its hash for its receipt, before it goes. A
@@ -450,11 +491,27 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     // never Ant's to spend on its own.
     const candidates = [...operations.values()].filter((candidate) => candidate.active && candidate.wallet === from);
     // A write's own budget first; then a settlement with deposit left (a
-    // spent one stays only for a live release, and blocks nothing).
-    const op =
-      candidates.find((candidate) => !candidate.settlement) ??
-      candidates.find((candidate) => candidate.settlement && candidate.spent.depositPlur < candidate.depositPlur);
-    if (op) return screenInOperation(op, tx, what);
+    // spent one stays only for a live release, and blocks nothing): the one
+    // that covers this whole transaction, its destination and fee included,
+    // when more than one is open (Codex round 45). Never two together.
+    // A budget bound to the recipient goes before one still unbound (round
+    // 46), so no lookup can make an approved transfer miss it.
+    const recipient = what.kind === 'transfer' ? what.recipient : null;
+    const settlements = candidates
+      .filter((candidate) => candidate.settlement && candidate.spent.depositPlur < candidate.depositPlur)
+      .sort((a, b) => Number(Boolean(recipient) && b.chequebook === recipient) - Number(Boolean(recipient) && a.chequebook === recipient));
+    const write = candidates.find((candidate) => !candidate.settlement);
+    const op = write ?? settlements[0];
+    // During a write, its own budget first; a transfer it can't pay (an
+    // extension has no deposit, a chosen deposit pays exactly its own
+    // amount once) may still be an earlier buy's settlement, whose hook
+    // waited for the wallet's lock: a live settlement that alone covers it
+    // pays it (Codex rounds 48, 49). The chosen deposit's own check stands.
+    const payers = !write ? settlements : what.kind === 'transfer' ? [write, ...settlements] : [write];
+    // A settlement pays its deposit; a first buy's book deployed meanwhile is
+    // what it is with no budget open (its fee bounded on its own), whatever
+    // fees the settlement has left (Codex round 39).
+    if (op && !(op.settlement && what.kind === 'chequebook-deploy')) return screenInOperation(payers, tx, what);
     if (feeOf(tx) > MAX_FREE_FEE_WEI) return refuse('The network fee is too high');
     switch (what.kind) {
       case 'chequebook-deploy':

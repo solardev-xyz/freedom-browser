@@ -302,6 +302,38 @@ describe('startMove', () => {
     expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
   });
 
+  // Codex round 31: a batch whose countdown the node no longer confirms on
+  // this fresh read (the ten-year placeholder, or a failed price read's -1)
+  // takes no move.
+  test("refuses a batch whose countdown the fresh read doesn't confirm", async () => {
+    for (const unconfirmed of [{ amount: '0', batchTTL: 315_360_000 }, { amount: '100000000000', exists: true, batchTTL: -1 }]) {
+      mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: true, immutableFlag: true, utilization: 0, depth: 20, bucketDepth: 16, ...unconfirmed }] }));
+      await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
+        ok: false,
+        error: "Your node can't confirm that batch's time remaining just now. Pick another one.",
+        batchesChanged: true,
+      });
+    }
+    expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+  });
+
+  // Codex round 32: leaving an expiring batch, the target must outlast it on
+  // this fresh read, both lifetimes known (the source extended since).
+  test('refuses a target that no longer outlasts the batch the uploads leave', async () => {
+    const target = { batchID: BATCH_NEW, usable: true, immutableFlag: true, utilization: 0, depth: 20, bucketDepth: 16, amount: '100000000000', exists: true, batchTTL: 10 * 86400 };
+    const source = { batchID: 'e'.repeat(64), usable: true, immutableFlag: true, utilization: 0, depth: 20, bucketDepth: 16, amount: '100000000000', exists: true };
+    mockApi.getStamps.mockResolvedValue(ok({ stamps: [target, { ...source, batchTTL: 30 * 86400 }] }));
+    await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW, fromBatchId: source.batchID })).resolves.toEqual({
+      ok: false,
+      error: 'That batch no longer lasts longer than the one these uploads are on. Pick another one.',
+      batchesChanged: true,
+    });
+    expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+    // Still shorter-lived: the move goes.
+    mockApi.getStamps.mockResolvedValue(ok({ stamps: [target, { ...source, batchTTL: 3 * 86400 }] }));
+    await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW, fromBatchId: source.batchID, seenMove: 0 })).resolves.toMatchObject({ ok: true });
+  });
+
   test('refuses a batch that is not usable, or not the node’s', async () => {
     mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: false }] }));
     await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({

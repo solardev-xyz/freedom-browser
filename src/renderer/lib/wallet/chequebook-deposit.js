@@ -238,8 +238,11 @@ function render() {
   }
   // The account these lists are of, so a result's own account can be matched
   // with it, or said unknown (Codex round 29).
-  // After a read that failed, the account shown is the last known one.
-  if (accountText) accountText.textContent = describeAccountRead(freshRead ? setupState : null, { lastKnown: stale });
+  // After a read that failed, the account shown is the last known one. A
+  // balance that only predates a confirmed top-up is of the account read
+  // now (Codex round 31): its balance is said as old, not the account.
+  const accountUnread = Boolean(account) && (failedNow || setupState?.accountError === true);
+  if (accountText) accountText.textContent = describeAccountRead(freshRead ? setupState : null, { lastKnown: accountUnread });
   if (notesText) notesText.textContent = describePaymentNotes(notes);
   notesText?.classList.toggle('hidden', notes.length === 0);
   // What the chain settled, each payment once with whether it landed: the

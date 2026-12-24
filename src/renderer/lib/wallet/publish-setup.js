@@ -3,14 +3,16 @@
  *
  * The sidebar screen that takes a profile from "cannot publish" to "can
  * publish" in one payment: pick a storage plan, send the quoted xDAI to the
- * Swarm node (from the Freedom wallet, or from any wallet by QR), and the node
- * swaps it, buys the storage and funds its chequebook. Extensions and deposit
- * top-ups started from the storage screen run through the same pay step.
+ * Swarm node (from the Freedom wallet, or from any wallet by QR), then, once
+ * the node's wallet covers it, approve the latest price in the approvals
+ * panel, and the node swaps it, buys the storage and funds its chequebook.
+ * Extensions and deposit top-ups started from the storage screen run through
+ * the same pay step.
  *
  * The state lives in the main process (src/main/swarm/publish-setup-service.js):
  * readiness, the armed operation and its quotes. This module renders it and
- * forwards the user's choices, so closing the screen drops nothing; the
- * purchase goes through as soon as the payment arrives.
+ * forwards the user's choices, so closing the screen drops nothing; once the
+ * payment arrives, main asks for the approval on a fresh price.
  */
 
 import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
@@ -81,6 +83,7 @@ let buyMoreBtn;
 let payView;
 let payLabel;
 let payAmount;
+let payAmountLabel;
 let payBalance;
 let payDeposit;
 let payDepositText;
@@ -114,6 +117,11 @@ let setupVisit = 0;
 let setupState = null;
 // The user asked for the plan list although the node can already publish.
 let showPlans = false;
+// Whether the plans were chosen while the node listed storage with room
+// (main's `roomListed`). Chosen without, they give way to the ready view once a
+// batch with room appears (a site's batch found meanwhile, Codex round 31):
+// the plans were advice for an inventory that has changed.
+let plansWhileRoom = false;
 let plans = null;
 let plansLoading = false;
 let plansRequestId = 0;
@@ -197,6 +205,7 @@ export function initPublishSetup() {
   payView = document.getElementById('publish-setup-pay');
   payLabel = document.getElementById('publish-pay-label');
   payAmount = document.getElementById('publish-pay-amount');
+  payAmountLabel = document.getElementById('publish-pay-amount-label');
   payBalance = document.getElementById('publish-pay-balance');
   payDeposit = document.getElementById('publish-pay-deposit');
   payDepositText = document.getElementById('publish-pay-deposit-text');
@@ -230,6 +239,7 @@ export function initPublishSetup() {
   viewStorageBtn?.addEventListener('click', () => openStorage());
   buyMoreBtn?.addEventListener('click', () => {
     showPlans = true;
+    plansWhileRoom = setupState?.readiness?.roomListed === true;
     startError = null;
     render();
   });
@@ -331,6 +341,10 @@ export async function openPublishSetup({
   requestOrigin = typeof origin === 'string' && origin ? origin : null;
   requestReason = requestOrigin && typeof reason === 'string' ? reason : null;
   showPlans = openOnPlans === true;
+  // Plans asked for while main's last word listed no room give way once
+  // room appears (render); a caller that asks before any word (Storage asks
+  // for plans only with room listed) keeps them.
+  plansWhileRoom = setupState?.readiness ? setupState.readiness.roomListed === true : true;
   visit += 1;
   plans = null;
   plansLoadedAt = 0;
@@ -549,6 +563,7 @@ function render() {
   if (!isOpen) return;
   const state = setupState;
   clearSpentRefusal(state, visibleOperation(state));
+  if (showPlans && !plansWhileRoom && state?.readiness?.roomListed === true && !visibleOperation(state)) showPlans = false;
   const view = currentView(state);
   const op = visibleOperation(state);
   const roomShortfall = isRoomShortfall(state);
@@ -587,14 +602,16 @@ function render() {
   // (a scan that keeps failing): the plans show, with why to look first.
   // A purchase that may have paid for a batch the node doesn't list warns
   // there the same way.
-  const planWarning = view === 'plans' ? state?.readiness?.unresolvedPurchase || state?.readiness?.searchStalledMessage || null : null;
+  // With no batch listed that has room, the caveat that a site's storage
+  // can still appear stands beside the plans too (Codex round 31).
+  const planWarning = view === 'plans' ? state?.readiness?.unresolvedPurchase || state?.readiness?.searchStalledMessage || state?.readiness?.siteStorageCaveat || null : null;
   show(plansWarning, Boolean(planWarning));
   if (plansWarningText) plansWarningText.textContent = planWarning || '';
-  // Plans past a warning are an explicit choice, named so; with nothing
-  // listed, plain plans, still a choice.
+  // Plans behind a check are an explicit choice, named plainly (round 35:
+  // no "anyway", which would advise against it); otherwise Buy More.
   const action = state?.readiness?.action;
   if (buyMoreBtn) {
-    buyMoreBtn.textContent = WARNED_ACTIONS.has(action) ? 'See Storage Plans Anyway' : action === 'none-listed' ? 'See Storage Plans' : 'Buy More Storage';
+    buyMoreBtn.textContent = WARNED_ACTIONS.has(action) || action === 'none-listed' || state?.readiness?.siteStorageCaveat ? 'See Storage Plans' : 'Buy More Storage';
   }
   if (view === 'ready' && readyText) {
     readyText.textContent = roomShortfall
@@ -928,11 +945,13 @@ function payableQuote(op, state = setupState) {
 function renderPay(state, op) {
   const quote = payableQuote(op);
   if (payLabel) payLabel.textContent = describeOperationTarget(op, state);
-  if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI` : 'Getting a price…';
-  // The node wallet's balance, as the Nodes card reads it, only for the
-  // wallet asked to be paid, and said as last known when that read is old:
-  // a payment already sent shows there once it arrives.
-  if (payBalance) payBalance.textContent = describeNodeBalance(state, quote);
+  // What the wallet lacks, rounded up to the cent, and said so (round 35);
+  // its "Send to your Swarm node" label goes with the instructions (round 36).
+  if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI, rounded up to the cent` : 'Getting a price…';
+  show(payAmountLabel, Boolean(quote));
+  // The node wallet's balance the figure was priced on (Codex round 38): a
+  // payment already sent shows in the next figure once it arrives.
+  if (payBalance) payBalance.textContent = describeNodeBalance(quote);
   // The ways to pay go together: only while there is a figure to pay.
   show(payInstructions, Boolean(quote));
   // Held back for a locked vault: unlock here, and it is asked for then.
@@ -956,7 +975,8 @@ function renderPay(state, op) {
 
   show(payDeposit, Boolean(quote?.depositXbzz) && op.request.kind !== 'deposit');
   if (payDepositText && quote?.depositXbzz) {
-    payDepositText.textContent = `Includes a one-time ${quote.depositXbzz} xBZZ chequebook deposit, which pays other nodes for your uploads' bandwidth. It stays yours until it is spent.`;
+    // What this price includes, never that it happens once (round 33).
+    payDepositText.textContent = `Includes ${quote.depositXbzz} xBZZ for your node's chequebook deposit, which pays other nodes for your uploads' bandwidth. It stays yours until it is spent.`;
   }
 
   if (payWalletBtn) payWalletBtn.disabled = !quote;
@@ -987,14 +1007,14 @@ function renderPay(state, op) {
   if (payStatus) payStatus.textContent = describePayStatus(op);
 }
 
-/** The node wallet's balance beside a figure to pay to it, or ''. */
-function describeNodeBalance(state, quote) {
-  const account = state?.account;
-  const xdai = account?.xdai;
-  if (!quote || typeof xdai !== 'string') return '';
-  if (String(account.walletAddress || '').toLowerCase() !== String(quote.walletAddress).toLowerCase()) return '';
-  const old = account.stale === true || state.accountError === true;
-  return old ? `Your node wallet held ${xdai} xDAI when last read` : `Your node wallet holds ${xdai} xDAI`;
+/**
+ * The node wallet's balance beside a figure to pay to it, or '': the one
+ * the figure was priced on, said as of that read, never a newer or older
+ * account read beside it (Codex round 38).
+ */
+function describeNodeBalance(quote) {
+  if (!quote || typeof quote.walletXdai !== 'string' || !quote.walletXdai) return '';
+  return `Your node wallet held ${quote.walletXdai} xDAI when this figure was priced`;
 }
 
 /**
@@ -1039,7 +1059,7 @@ async function unlockForPayment(method) {
 function describePayStatus(op) {
   if (op.notice) return op.notice;
   if (!payableQuote(op)) return 'Getting a price from your Swarm node…';
-  return 'Waiting for payment… The purchase goes on once your node sees it.';
+  return "This transfers xDAI to your node wallet. Once it's funded, review the latest price and approve the purchase.";
 }
 
 /**

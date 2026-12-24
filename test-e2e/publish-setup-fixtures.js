@@ -66,7 +66,9 @@ async function startFakeAnt(electronApp) {
             chequebook: null,
             walletAddress: wallet,
             walletBzzPlur: '0',
-            walletXdaiWei: '0',
+            // The same wallet the quotes read (a purchase's own deposit read
+            // is an observation of it too).
+            walletXdaiWei: state.funded ? '447000000000000000' : '0',
             depositPlur: '0',
             needsTopUp: false,
           });
@@ -97,6 +99,10 @@ async function wireRealService(electronApp, { txCount = 7 } = {}) {
       getWalletTxCount: async () => count,
       // advanceClock() moves this, for the stalled-scan bound.
       now: () => Date.now() + (globalThis.__clockOffset || 0),
+      // The postage contract's rate read right before a buy pays (#1571
+      // round 60), with no chain here: the fake node's rate (its 30 days
+      // at 65,318,400 per chunk), and no minimum.
+      readPostageFloor: async () => ({ minimum: 0n, price: 126n }),
       publish: (state) => {
         for (const win of BrowserWindow.getAllWindows()) {
           win.webContents.send('swarm:setup-state', state);

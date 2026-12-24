@@ -4865,7 +4865,8 @@
                   </div>
                   <p class="publish-setup-intro">
                     Pick a storage plan. Freedom reads its price for your node, counting what the
-                    node's wallet already holds; you pay once, in xDAI, for anything missing.
+                    node's wallet already holds; anything missing is sent in xDAI, rounded up to the
+                    cent.
                   </p>
                   <div class="stamp-presets" id="publish-plan-list">
                     <!-- Plan buttons inserted dynamically -->
@@ -4895,7 +4896,7 @@
                     </div>
                     <p class="publish-custom-note">
                       Sizes are Swarm's estimates of what a batch holds. Each size up doubles the
-                      price.
+                      storage's price for the same days.
                     </p>
                     <button
                       type="button"
@@ -4929,7 +4930,7 @@
                       <span class="stamp-cost-label" id="publish-pay-label"></span>
                     </div>
                     <div class="stamp-cost-row">
-                      <span class="stamp-cost-label">Send to your Swarm node</span>
+                      <span class="stamp-cost-label hidden" id="publish-pay-amount-label">Send to your Swarm node</span>
                       <span class="stamp-cost-value" id="publish-pay-amount">--</span>
                     </div>
                     <div class="stamp-balance-row">
@@ -5113,7 +5114,15 @@
                   Your node lists no storage for this wallet now. If this wallet had storage
                   before, storage a site bought for it can still appear after a restore: the node
                   looks for that after its own search, which can take several minutes, and this list
-                  updates on its own. Otherwise, Buy Storage below gets a plan.
+                  updates on its own.
+                </p>
+                <!-- Batches listed, none with room by both reads: the same caveat, dated by
+                     the list's read (stamp-manager.js fills it in) -->
+                <p class="stamp-manager-intro hidden" id="stamp-list-no-room">
+                  When Freedom read your node's list, none of the storage in it had room for new
+                  uploads. Storage a site bought for this wallet can still appear after a restore:
+                  the node looks for that after its own search, which can take several minutes, and
+                  this list updates on its own.
                 </p>
                 <button type="button" class="stamp-retry-btn hidden" id="stamp-list-recheck">
                   Check Again
@@ -5155,7 +5164,9 @@
                 <p class="stamp-manager-intro">
                   A node with a chequebook can pay other nodes for bandwidth from an xBZZ deposit
                   in it: for uploads, and for downloads faster than the free tier. The deposit
-                  stays yours until it is spent.
+                  stays yours until it is spent. Freedom lists the top-ups and swaps it starts;
+                  your node's automatic refills and a storage purchase's own deposit aren't among
+                  them.
                 </p>
 
                 <div class="stamp-cost-section" id="chequebook-balances">

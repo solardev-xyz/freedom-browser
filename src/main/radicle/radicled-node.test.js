@@ -548,6 +548,8 @@ describe('the switch (0008, "The switch")', () => {
     ['lock_held', [], 'The Radicle home is in use'],
     ['node_identity_corrupt', [], "The key file's public key can't be read"],
     ['core_unavailable', ['pending_recovery'], 'The identity core is not running'],
+    // freedom-core #697: a success too large for one frame, state unknown.
+    ['state_unknown', ['pending_recovery'], "Freedom couldn't confirm whether that took effect."],
   ])('a switch refused with %s: the start fails', async (code, blocked, message) => {
     keys.switchHome.mockRejectedValue(coded(code, message));
     const node = newNode(keyFilePresent('identity'));

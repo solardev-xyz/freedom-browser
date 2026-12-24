@@ -6,9 +6,20 @@ jest.mock('../logger', () => ({
 
 const mockSignAndSendTransaction = jest.fn();
 const mockWaitForTransaction = jest.fn();
+const mockResendIntent = jest.fn();
+const mockReplaceIntent = jest.fn();
+const mockReplaceIntentWith = jest.fn();
 jest.mock('./transaction-service', () => ({
   signAndSendTransaction: (...args) => mockSignAndSendTransaction(...args),
   waitForTransaction: (...args) => mockWaitForTransaction(...args),
+  resendIntent: (...args) => mockResendIntent(...args),
+  replaceIntent: (...args) => mockReplaceIntent(...args),
+  replaceIntentWith: (...args) => mockReplaceIntentWith(...args),
+}));
+
+const mockIntentGet = jest.fn();
+jest.mock('./intent-store', () => ({
+  getIntentStore: () => ({ get: (...args) => mockIntentGet(...args) }),
 }));
 
 const mockAppend = jest.fn();
@@ -40,6 +51,9 @@ jest.mock('../payment-history', () => ({
 const log = require('../logger');
 const {
   signAndRecord,
+  resendAndRecord,
+  replaceAndRecord,
+  replaceWithAndRecord,
   phoneChecked,
   phoneLost,
   resumePhoneChecks,
@@ -222,6 +236,31 @@ describe('tx-recorder', () => {
 // that reads a row and writes it back awaits the core in between: two such
 // steps on one row run one at a time, as they did in one synchronous turn
 // each while main kept the database.
+// freedom-core #697: after a held intent's bytes went, the intent read
+// again for its history row can be too large for one frame. The send's
+// answer stands, its hash and outcome with it, unrecorded.
+describe("a held intent's send whose intent can't be read again", () => {
+  const sent = { hash: '0xreplacement', from: '0xfrom', chainId: 100, intentId: 'intent-1', outcome: 'sent', nonce: 7 };
+  beforeEach(() => {
+    mockAppend.mockReset();
+    mockGetRecent.mockReset().mockResolvedValue([]);
+    mockIntentGet.mockReset().mockRejectedValue(Object.assign(new Error('Too large'), { code: 'too_large' }));
+  });
+
+  const runs = [
+    ['resendAndRecord', () => resendAndRecord('intent-1'), mockResendIntent],
+    ['replaceAndRecord', () => replaceAndRecord('intent-1', {}, fakeSigner), mockReplaceIntent],
+    ['replaceWithAndRecord', () => replaceWithAndRecord('intent-1', {}, fakeSigner), mockReplaceIntentWith],
+  ];
+  const cases = runs.flatMap(([name, run, send]) => ['sent', 'uncertain'].map((outcome) => [name, outcome, run, send]));
+  test.each(cases)('%s keeps the hash and its %s outcome, recorded: false', async (_name, outcome, run, send) => {
+    send.mockReset().mockResolvedValue({ ...sent, outcome });
+    await expect(run()).resolves.toEqual({ ...sent, outcome, recorded: false, recordError: 'Too large' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(mockAppend).not.toHaveBeenCalled();
+  });
+});
+
 describe('read-then-write steps on one history row', () => {
   test("a resend's write and the intent's settlement both keep what they add", async () => {
     const { recordSettlement } = require('./tx-recorder');
