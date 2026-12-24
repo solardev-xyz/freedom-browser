@@ -373,29 +373,11 @@ async function decideThroughCore(key, token, outcome, { recheck, holds }) {
   if (typeof token !== 'string') throw new Error('Manifest consent expired');
   const origin = normalizeOrigin(key);
   return withOriginLock(key, async () => {
-    if (outcome !== 'deny') await feedRuleOffWithoutSigner(origin);
     const live = Boolean(await recheck()) && Boolean(holds());
     const decided = await coreManifest('decide', { key: origin, token, outcome, live });
     if (decided?.allowed) await grantReadBack(origin);
     return decided;
   });
-}
-
-/**
- * A decision that may give the site a signer (a manifest's signing or feed
- * consent makes an identity for a site with none): a site with feed
- * auto-approve on and no active identity has the rule off, saved and
- * confirmed (swarm-permissions.js `feedRuleOffFirst`), before the decide
- * goes, so a rule the user chose for no signer can't answer for the one
- * the decision makes. In the decide's task under the site's lock, before
- * its guard; a rule the core can't confirm off fails the decide, unsent.
- */
-async function feedRuleOffWithoutSigner(origin) {
-  const record = await permissions.confirmPermission(origin);
-  if (record?.autoApprove?.feeds !== true) return;
-  const identities = require('../core/swarm-stores').identities;
-  if ((await identities('has-feed-identity', { origin })) === true) return;
-  await permissions.feedRuleOffFirst(origin);
 }
 
 /**

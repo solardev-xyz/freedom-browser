@@ -364,7 +364,7 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
 
   if (signatureInFlightBlocks('swarm permissions')) return;
   hideAllSubscreens();
-  const view = { key: permissionKey, opening, generation: 0, identityState: null, identityNote: '' };
+  const view = { key: permissionKey, opening, generation: 0, identityState: null, identityNote: null, feedsRead: undefined };
   swarmView = view;
   const showing = () => swarmViewShowing(view);
   if (swarmPermsSite) swarmPermsSite.textContent = permissionKey;
@@ -555,6 +555,9 @@ async function refreshSwarmPermissionControls(view) {
   if (!newest()) return null;
   setSwarmPermsError('');
   renderSwarmSwitches(permission);
+  // An identity change's note says what the latest reading shows.
+  view.feedsRead = permission?.autoApprove?.feeds === true;
+  if (view.identityNote) setIdentityNote(identityNoteText(view));
   await renderActGrants(view);
   if (!swarmViewIs(view)) return null;
   updateSwarmConnectionBanner(view.key);
@@ -656,40 +659,38 @@ async function ensurePublisherIdentityUnlocked(permissionKey, current) {
 }
 
 /**
- * The site's identities as main has them now, with `note`: a text, or a
- * function of the view once read (an identity change's, whose claims come
- * from these final reads). An identity made here because the site had
- * none may have switched its signer, and main took its feed rule off first,
- * so the switches are read again then too.
+ * The site's identities as main has them now, and `note`, an identity
+ * change's (`{ said, changed }`) or none. Asking main for an identity
+ * because the site had none may switch its signer, and main takes the feed
+ * rule off first, whatever comes of the ask: the switches are read again
+ * after any ask, made or refused.
  */
-async function refreshSwarmIdentitySection(view, note = '') {
+async function refreshSwarmIdentitySection(view, note = null) {
   if (!swarmViewIs(view)) return;
   let state = null;
-  let made = false;
+  let asked = false;
   try {
-    ({ state, made } = await loadOrCreateIdentityState(view));
+    const listed = await window.swarmFeedStore.getOriginIdentities(view.key);
+    if (listed?.activeIdentityId) {
+      state = listed;
+    } else if (swarmViewShowing(view)) {
+      // Made only for the opening the user is on, and only if the site
+      // still has none when main reads it again under the lock
+      // (`ifNoIdentity`), so a signer chosen meanwhile stays.
+      asked = true;
+      state = await window.swarmFeedStore.createAppScopedIdentity(view.key, { ifNoIdentity: true });
+    }
   } catch (err) {
     console.error('[PermissionManage] Failed to load Swarm identities:', err);
   }
   if (!swarmViewIs(view)) return;
   view.identityState = state;
-  if (made) {
+  if (asked) {
     await refreshSwarmPermissionControls(view);
     if (!swarmViewIs(view)) return;
   }
-  view.identityNote = typeof note === 'function' ? note(view) : note;
+  view.identityNote = note;
   renderSwarmIdentitySection(view);
-}
-
-// The site's identities, one made for it if it has none (`made`): only for
-// the opening the user is on, and only if the site still has none when
-// main reads it again under the lock (`ifNoIdentity`), so a signer chosen
-// meanwhile stays.
-async function loadOrCreateIdentityState(view) {
-  const state = await window.swarmFeedStore.getOriginIdentities(view.key);
-  if (state?.activeIdentityId) return { state, made: false };
-  if (!swarmViewShowing(view)) return { state: null, made: false };
-  return { state: await window.swarmFeedStore.createAppScopedIdentity(view.key, { ifNoIdentity: true }), made: true };
 }
 
 function renderSwarmIdentitySection(view) {
@@ -697,7 +698,7 @@ function renderSwarmIdentitySection(view) {
     onSelect: (identity) => activateSwarmIdentity(view, identity),
     onCreateAppScoped: () => createSwarmAppScopedIdentity(view),
   });
-  setIdentityNote(view.identityNote);
+  setIdentityNote(identityNoteText(view));
 }
 
 function setIdentityNote(note) {
@@ -707,39 +708,46 @@ function setIdentityNote(note) {
 }
 
 /**
- * An identity change's note: what came of it (`said`: an identity made, a
- * refusal, a failure), then what the screen now reads of the site, from
- * its final reads only (never the change's answer): the active identity,
- * "now" after a change that went through (`changed`), and the feed rule
- * when its read landed (`shown`).
+ * An identity change's note (`view.identityNote`): what came of it (`said`:
+ * an identity made, a refusal, a failure), then what the screen reads of
+ * the site, from its latest reads only (never the change's answer): the
+ * active identity, "now" after a change that went through (`changed`), and
+ * the feed rule once a reading of it landed (`view.feedsRead`), said again
+ * at each later reading.
  */
-function outcomeNote(said, view, shown, changed) {
-  const parts = said ? [said] : [];
+function identityNoteText(view) {
+  const note = view.identityNote;
+  if (!note) return '';
+  const parts = note.said ? [note.said] : [];
   const active = getActivePublisherIdentity(view.identityState);
-  if (active) parts.push(`${identityLabel(active)} is ${changed ? 'now ' : ''}active.`);
-  if (shown) parts.push(`Feed auto-approve is ${shown.permission?.autoApprove?.feeds === true ? 'on' : 'off'}.`);
+  if (active) parts.push(`${identityLabel(active)} is ${note.changed ? 'now ' : ''}active.`);
+  if (view.feedsRead !== undefined) parts.push(`Feed auto-approve is ${view.feedsRead ? 'on' : 'off'}.`);
   return parts.join(' ');
 }
 
 /**
  * After an identity change the user made, whatever its outcome: the whole
  * screen as main now reads it, every switch and the identities, with the
- * change's note built from those reads (`outcomeNote`). Main took the
- * site's feed auto-approve off, saved and confirmed, before the signer
- * could change (feed-store.js `switchingSigner`); a refused or failed
- * change says why. Rendering only, so nothing for an opening the user has
- * left: main made the change and its feed write whatever the screen showed.
+ * change's note built from those reads (`identityNoteText`), or none
+ * (`quiet`). Main took the site's feed auto-approve off, saved and
+ * confirmed, before the signer could change (feed-store.js
+ * `switchingSigner`); a refused or failed change says why. Rendering only,
+ * so nothing for an opening the user has left: main made the change and
+ * its feed write whatever the screen showed.
  */
-async function showIdentityOutcome(view, { said = '', changed = false, feedsOff = false, note = null } = {}) {
+async function showIdentityOutcome(view, { said = '', changed = false, feedsOff = false, quiet = false } = {}) {
   if (!swarmViewIs(view)) return;
   // Main confirmed the rule off: so the switch shows, if no reading lands.
   if (feedsOff && swarmPermsFeedsToggle) {
     swarmPermsFeedsToggle.checked = false;
     syncSwarmRuleToggles();
   }
-  const shown = await refreshSwarmPermissionControls(view);
+  // Nothing read yet since the change: no claim on the feed rule till then.
+  view.feedsRead = undefined;
+  view.identityNote = null;
+  await refreshSwarmPermissionControls(view);
   if (!swarmViewIs(view)) return;
-  await refreshSwarmIdentitySection(view, note ?? ((read) => outcomeNote(said, read, shown, changed)));
+  await refreshSwarmIdentitySection(view, quiet ? null : { said, changed });
 }
 
 async function activateSwarmIdentity(view, identity) {
@@ -775,7 +783,7 @@ async function createSwarmAppScopedIdentity(view) {
   swarmPermsScreen?.classList.remove('hidden');
   if (!state) {
     // Nothing answered (Back during Save): main's reading, with no note.
-    await showIdentityOutcome(view, { note: '' });
+    await showIdentityOutcome(view, { quiet: true });
     return;
   }
   const made = identityLabel(getActivePublisherIdentity(state));

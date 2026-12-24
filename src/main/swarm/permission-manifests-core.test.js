@@ -65,6 +65,8 @@ jest.mock('../private/private-windows', () => ({
 jest.mock('../identity-manager', () => ({
   getBeeWalletAddress: async () => '0xBee0000000000000000000000000000000000000',
   getPublisherAddress: async (index) => `0xPublisher${index}`,
+  // A site's own key number n (#1155), for an identity a screen makes.
+  getSitePublisherAddress: async (site, index) => `0xSite${index}:${site}`,
   getDerivedWallets: async () => [],
 }));
 
@@ -267,6 +269,9 @@ async function freshWorld(kase, name) {
   sim.unnormalized.length = 0;
   fetched.length = 0;
   const grantCore = await useSimulatedGrantCore({ swarm: kase.seed?.grants?.swarm ?? {} });
+  // As the pinned core: a user's revoke of a flag on a connected site, even
+  // one already off, takes that projection out of the manifest's hands.
+  grantCore.onUserNarrowing = (key, projection) => reference.detachManaged(key, projection);
   return { root, grantCore };
 }
 
@@ -958,55 +963,80 @@ describe('shell.swarm_manifest: a body that stalls', () => {
   });
 });
 
-// A manifest's decision can give a site with no signer one (its signing or
-// feed consent makes an identity): a feed rule on with no active identity
-// goes off, saved and confirmed, before the decide is sent
-// (permission-manifests.js `feedRuleOffWithoutSigner`).
-describe('a decide that may give a site with no signer one', () => {
-  const FEEDS_SITE = 'feeds.eth';
-  const seed = {
-    seed: {
-      grants: {
-        swarm: {
-          [FEEDS_SITE]: {
-            origin: FEEDS_SITE,
-            connectedAt: 1,
-            lastUsed: 1,
-            autoApprove: { publish: false, feeds: true, signing: false, messaging: false, storage: false },
-          },
-        },
-      },
-    },
-  };
+// A site's own identity, made when its Permissions screen opens, revokes no
+// feed rule that is off and saved (swarm-permissions.js `feedRuleOffFirst`):
+// the core would count that revoke as the user's and take feeds out of the
+// manifest's hands for good (simulated as the pin does, `freshWorld`).
+describe("Permissions opening on a manifest site keeps the manifest's later feed allow", () => {
+  const FLOW = 'flow.eth';
+  const feedHandlers = {};
+  mockIpc.handlers = feedHandlers;
+  require('./feed-store').registerFeedStoreIpc();
+  mockIpc.handlers = {};
+  const guard = { recheck: async () => true, holds: () => true };
 
   afterEach(() => {
     mockMove.client = null;
   });
 
-  /** A consent for a feeds manifest, then its allow: the feed rule as the core held it when the decide arrived. */
-  async function allowFeeds(grantCore) {
-    let atDecide;
-    mockMove.client = {
-      request: async (method, params, ...rest) => {
-        if (method === 'swarm.manifest' && params.op === 'decide') atDecide = grantCore.entries.swarm[FEEDS_SITE].autoApprove.feeds;
-        return sim.request(method, params, ...rest);
-      },
-    };
-    serving.spec = manifest({ feeds: { why: 'Update feed' } });
-    const check = await manifests.checkPageManifest({ key: FEEDS_SITE, url: `bzz://${FEEDS_SITE}/`, guest: liveGuest(), eager: true });
+  async function allow(spec) {
+    serving.spec = spec;
+    const check = await manifests.checkPageManifest({ key: FLOW, url: `bzz://${FLOW}/`, guest: liveGuest(), eager: true });
     expect(check.kind).toBe('consent');
-    await manifests.decidePageManifest(FEEDS_SITE, check.token, 'allow', { recheck: async () => true, holds: () => true });
-    return atDecide;
+    expect(await manifests.decidePageManifest(FLOW, check.token, 'allow', guard)).toMatchObject({ allowed: true });
   }
 
-  test('feed auto-approve on and no active identity: off before the decide', async () => {
-    const { grantCore } = await freshWorld(seed, 'feeds-no-signer');
-    expect(await allowFeeds(grantCore)).toBe(false);
-  });
+  test('publish allowed, Permissions makes the identity, then feeds allowed: the rule ends on, and a feed write asks nothing', async () => {
+    const { grantCore } = await freshWorld({}, 'feeds-after-open');
+    mockMove.client = { request: sim.request };
+    await allow(manifest({ publish: { why: 'Publish releases' } }));
+    // Permissions opens: the site has no identity, so the screen asks for one.
+    const made = await feedHandlers[IPC.SWARM_CREATE_APP_SCOPED_IDENTITY]({}, FLOW, { ifNoIdentity: true });
+    expect(made.activeIdentityId).toEqual(expect.any(String));
+    // The site adds feeds, and the user allows them.
+    await allow(manifest({ publish: { why: 'Publish releases' }, feeds: { why: 'Update feed' } }));
+    expect(grantCore.entries.swarm[FLOW].autoApprove).toMatchObject({ publish: true, feeds: true });
 
-  test('an active identity: the rule stands when the decide goes', async () => {
-    const { grantCore } = await freshWorld(seed, 'feeds-signer');
-    sim.references().feeds.createAppScopedIdentity(FEEDS_SITE, { activate: true, source: 'user' });
-    expect(await allowFeeds(grantCore)).toBe(true);
+    // A page's feed write: the rule answers it, with no prompt.
+    const { createSwarmDispatchers } = require('../page/page-swarm');
+    const execute = jest.fn(async () => ({ result: { ok: true } }));
+    const dispatchers = createSwarmDispatchers({
+      identityWalletEnabled: () => true,
+      execute,
+      guestContents: () => liveGuest(),
+      inCustody: () => false,
+      isVaultUnlocked: async () => true,
+      checkManifest: async () => ({ kind: 'ready' }),
+      releaseManifest: () => {},
+    });
+    const prompts = [];
+    const requester = Object.freeze({ guest: 9, window: 1, frame: 1, navigation: 9, url: `bzz://${FLOW}/`, key: FLOW, transportKey: FLOW, topKey: FLOW });
+    const answer = await dispatchers['swarm:swarm_createFeed']({
+      id: 9,
+      requester,
+      provider: 'swarm',
+      method: 'swarm_createFeed',
+      params: { name: 'notes' },
+      isCurrent: () => true,
+      nameHolds: async () => true,
+      keylessOnceUnheld: () => {},
+      holdsKey: () => true,
+      prompt: async (spec) => {
+        prompts.push(spec.kind);
+        return { closed: true };
+      },
+      pageContext: () => ({ origin: FLOW, top_origin: FLOW, frame: 1, navigation: 9, agent: false }),
+      signal: new AbortController().signal,
+      afterAnswer: () => {},
+      liveDocuments: () => [],
+      sendEvent: async () => ({ ok: true }),
+      onDocumentEnded: () => () => {},
+      copied: () => {},
+    });
+    expect({ answer, prompts, approval: execute.mock.calls[0]?.[4]?.approval }).toEqual({
+      answer: { result: { ok: true } },
+      prompts: [],
+      approval: 'auto',
+    });
   });
 });

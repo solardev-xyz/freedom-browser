@@ -69,16 +69,14 @@ let events;
 /**
  * The core's `swarm.manifest decide`: an allowed outcome writes the site's
  * connection into the grant store, then `approval.changed`, then the
- * answer; `onReceived` runs as the decide arrives, `onDecided` as it
- * answers.
+ * answer; `onDecided` runs as it answers.
  */
-function scriptedCore({ onReceived = () => {}, onDecided = () => {} } = {}) {
+function scriptedCore({ onDecided = () => {} } = {}) {
   const decides = [];
   return {
     decides,
     async request(method, params) {
       if (method !== 'swarm.manifest' || params.op !== 'decide') throw new Error(`no ${method} here`);
-      onReceived();
       const outcome = readPlain(params.outcome);
       const key = readPlain(params.key);
       decides.push({ key, outcome, live: readPlain(params.live) });
@@ -157,15 +155,10 @@ describe("an allowed manifest decide on the core's store waits for main's mirror
   test.each(['allow', 'individual'])(
     'outcome %s: the mirror reads the grant back later, and no second swarm.connect prompt shows',
     async (outcome) => {
-      // The mirror lags: from the decide on, every read of the key is held
-      // until 20 ms after the decide has answered.
-      let reads;
-      mockCore.client = scriptedCore({
-        onReceived: () => {
-          reads = grants.holdKeyReads();
-        },
-        onDecided: () => setTimeout(() => reads.release(), 20),
-      });
+      // The mirror lags: every read of the key is held until 20 ms after
+      // the decide has answered.
+      const reads = grants.holdKeyReads();
+      mockCore.client = scriptedCore({ onDecided: () => setTimeout(() => reads.release(), 20) });
       const { prompts, answer } = await requestAccess({ outcome });
       expect(prompts).toEqual(['swarm.manifest']);
       expect(answer).toEqual({ result: { connected: true, origin: SITE } });

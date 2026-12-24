@@ -744,6 +744,42 @@ describe("feed auto-approve goes off, confirmed, before a site's signer can chan
     expect({ received, rule: grantCore.entries.swarm[A].autoApprove.feeds }).toEqual({ received: [], rule: false });
   });
 
+  // The core counts a user's revoke of a flag, even one already off, as the
+  // user's change, which takes that rule out of the site's manifest for
+  // good: an off rule, saved, sends nothing before a switch.
+  test('a switch on a site whose rule is off and saved: no revoke', async () => {
+    await twoSigners();
+    grantCore.entries.swarm[A].autoApprove.feeds = false;
+    await permissions.confirmPermission(A);
+    grantCore.calls.length = 0;
+    const answer = await mockHandlers[IPC.SWARM_ACTIVATE_FEED_IDENTITY]({}, A, 'bee-wallet');
+    expect({
+      active: answer.activeIdentityId,
+      writes: grantCore.calls.filter(({ method }) => method !== 'approval.touch'),
+    }).toEqual({ active: 'bee-wallet', writes: [] });
+  });
+
+  // The create dialog's Save holds the site's lock while main turns the
+  // feed rule off and the core makes the identity: a screen's identity read
+  // meanwhile (after Back during Save, say) answers once the Save is done,
+  // with what it made, never the signer before it.
+  test("a screen's identity read during a Save answers after it, with what it made", async () => {
+    await twoSigners();
+    const release = holdNext();
+    const saving = mockHandlers[IPC.SWARM_CREATE_APP_SCOPED_IDENTITY]({}, A, { label: 'Saved', activate: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    let read = null;
+    const reading = mockHandlers[IPC.SWARM_GET_ORIGIN_IDENTITIES]({}, A).then((state) => {
+      read = state;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(read).toBeNull();
+    release();
+    const made = await saving;
+    await reading;
+    expect(read.activeIdentityId).toBe(made.activeIdentityId);
+  });
+
   // With no active identity, the core activates what it creates or ensures,
   // even when asked not to: the rule goes off first all the same.
   test.each([

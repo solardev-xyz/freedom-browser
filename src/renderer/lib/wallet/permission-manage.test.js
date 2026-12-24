@@ -882,6 +882,43 @@ describe('permission-manage: an identity change shows the site as main reads it 
     });
   });
 
+  // The note's feed sentence is said again at each later reading: turning
+  // feeds off after a refusal says it's off.
+  test("a refusal's note, then feeds turned off: the note says the rule is off", async () => {
+    const { ctx, shown, note } = await change({ activation: Promise.reject(new Error(REFUSED)), reread: READS_ON });
+    expect(note()).toMatch(/ Feed auto-approve is on\.$/);
+    READS_OFF(global.window.swarmPermissions.getPermission);
+    const toggle = ctx.elements['swarm-perms-feeds-toggle'];
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect({ shown: shown(), note: note() }).toEqual({
+      shown: [false, true],
+      note: "The identity was not changed: feed auto-approve couldn't be confirmed off first (the store is unreadable) Identity A is active. Feed auto-approve is off.",
+    });
+  });
+
+  // Main takes the rule off before it makes an identity; if the making then
+  // fails, the switches are read again all the same.
+  test('the screen making an identity, refused after main took the rule off: the switch as main reads it', async () => {
+    const ctx = await loadPermissionManage();
+    let asked = false;
+    Object.assign(global.window.swarmPermissions, {
+      getPermission: jest.fn(async () => ({ origin: 'bzz://aaaa', autoApprove: { feeds: !asked } })),
+    });
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: null, identities: [] }),
+      createAppScopedIdentity: jest.fn(async () => {
+        asked = true;
+        throw new Error('Vault must be unlocked to derive publisher keys Feed auto-approve was turned off first, and stays off.');
+      }),
+    };
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    const toggle = ctx.elements['swarm-perms-feeds-toggle'];
+    expect([toggle.checked, toggle.disabled]).toEqual([false, true]);
+  });
+
   test('a switch the core failed after main took the rule off: the note says it failed, then the site as read', async () => {
     const { shown, note } = await change({
       reread: READS_OFF,
