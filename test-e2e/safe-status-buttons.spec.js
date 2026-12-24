@@ -172,7 +172,7 @@ async function expectPlain(window, selector, label, theme, { hover = false } = {
 }
 
 /** Rest, hover and keyboard focus of a primary button. */
-async function checkPrimary(window, selector, label) {
+async function checkPrimary(window, selector, label, focusShot) {
   await window.mouse.move(0, 0);
   await expectFilled(window, selector, `${label} at rest`);
   await window.hover(selector);
@@ -181,6 +181,7 @@ async function checkPrimary(window, selector, label) {
   await window.focus(selector);
   await window.keyboard.press('Shift'); // keyboard modality for :focus-visible
   await expectFilled(window, selector, `${label} focused`);
+  if (focusShot) await shoot(window, focusShot);
   await window.evaluate(() => document.activeElement?.blur());
 }
 
@@ -210,12 +211,13 @@ for (const theme of ['dark', 'light']) {
     const activate = '#safe-status-activate';
     await expect(window.locator(activate)).toBeVisible();
     await shoot(window, `safe-activate-${theme}`);
-    await checkPrimary(window, activate, 'Activate');
+    await checkPrimary(window, activate, 'Activate', `safe-activate-focus-${theme}`);
 
     await window.click(activate);
     await expect(window.locator(activate)).toBeDisabled();
     await window.mouse.move(0, 0);
     await expectFilled(window, activate, 'Activate disabled', { opacity: '0.5' });
+    await shoot(window, `safe-activate-disabled-${theme}`);
 
     // --- Signing board: Ledger detected, plus the plain row actions -------
     await window.evaluate(async (state) => {

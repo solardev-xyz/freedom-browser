@@ -1,1 +1,1 @@
-- The Activate button of a new multi-owner account is readable in the light theme again ([#1623](https://github.com/solardev-xyz/freedom-browser/issues/1623))
+- The Activate button of a new multi-owner account is readable in the light theme ([#1623](https://github.com/solardev-xyz/freedom-browser/issues/1623))
