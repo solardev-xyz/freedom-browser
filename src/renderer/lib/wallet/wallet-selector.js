@@ -8,6 +8,7 @@ import { walletState } from './wallet-state.js';
 import { escapeHtml } from './wallet-utils.js';
 import { refreshBalances } from './balance-display.js';
 import { refreshSafeStatusCard } from './safe-status.js';
+import { isModalDialogOpen } from '../modal-dialog.js';
 
 // DOM references
 let walletSelectorBtn;
@@ -66,6 +67,28 @@ function setupWalletSelector() {
     }
   });
 
+  // Escape and a click into the page close it too, the way the trust
+  // popover's handlers in navigation.js do (#1624).
+  //
+  // The press is consumed (`preventDefault`) so navigation.js's window-level
+  // Escape doesn't also stop a loading page, and the keyboard goes back to
+  // the button. A modal <dialog> above the sidebar owns the press instead.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !isWalletDropdownOpen()) return;
+    if (isModalDialogOpen()) return;
+    e.preventDefault();
+    closeWalletDropdown();
+    walletSelectorBtn?.focus?.();
+  });
+
+  // Clicks inside the <webview> never reach this document, but the guest
+  // taking focus blurs the window. Deliberately the raw `blur`, not
+  // `onWindowDeactivated`: this menu raises no `#menu-backdrop`, so the
+  // guest-focus blur is the signal that the user clicked into the page.
+  window.addEventListener('blur', () => {
+    if (isWalletDropdownOpen()) closeWalletDropdown();
+  });
+
   if (walletCreateBtn) {
     walletCreateBtn.addEventListener('click', () => {
       closeWalletDropdown();
@@ -108,6 +131,10 @@ function toggleWalletDropdown() {
     walletSelectorDropdown.classList.remove('hidden');
     renderWalletList();
   }
+}
+
+function isWalletDropdownOpen() {
+  return Boolean(walletSelectorDropdown && !walletSelectorDropdown.classList.contains('hidden'));
 }
 
 function closeWalletDropdown() {

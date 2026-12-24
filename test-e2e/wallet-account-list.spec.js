@@ -421,3 +421,39 @@ test('imports a list from another computer: renames, adds what the seed proves, 
     await expect(win.locator('.wallet-selector-item', { hasText: name })).toBeVisible();
   }
 });
+
+// The account menu closes the way the chrome's other menus do (#1624): on
+// Escape, which it consumes and answers by handing the keyboard back to its
+// button, and on a click anywhere outside it, the web page included. A click
+// in the page never reaches the chrome's document, so only a real click on
+// the guest shows it.
+test('the account menu closes on Escape and on a click in the page', async ({ window: win }) => {
+  test.setTimeout(60_000);
+  const menu = win.locator('#wallet-selector-dropdown');
+  await win.click('#wallet-toggle-btn');
+  await expect(win.locator('#wallet-selector-btn')).toBeVisible();
+
+  await win.click('#wallet-selector-btn');
+  await expect(menu).toBeVisible();
+  // Read on `window`, after every chrome Escape handler on `document` has run.
+  await win.evaluate(() => {
+    window.addEventListener(
+      'keydown',
+      (event) => (window.__escapeConsumed = event.defaultPrevented),
+      {
+        once: true,
+      }
+    );
+  });
+  await win.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  // Consumed, so navigation.js's Escape doesn't also stop a loading page.
+  expect(await win.evaluate(() => window.__escapeConsumed)).toBe(true);
+  await expect(win.locator('#wallet-selector-btn')).toBeFocused();
+
+  await win.click('#wallet-selector-btn');
+  await expect(menu).toBeVisible();
+  const page = await win.locator('webview:visible').first().boundingBox();
+  await win.mouse.click(page.x + page.width / 2, page.y + page.height / 2);
+  await expect(menu).toBeHidden();
+});

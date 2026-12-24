@@ -56,3 +56,76 @@ test('a wallet:records-changed broadcast reloads the stored wallet list (#1065)'
   // The Safe card re-reads its owners from the reloaded list.
   expect(refreshSafeStatusCard).toHaveBeenCalled();
 });
+
+describe('the account menu closes like the chrome menus (#1624)', () => {
+  async function openMenu({ modalOpen = false } = {}) {
+    jest.resetModules();
+    const { createElement } = require('../../../../test/helpers/fake-dom.js');
+    const windowListeners = {};
+    const selector = createElement('div', { id: 'wallet-selector' });
+    const button = createElement('button', { id: 'wallet-selector-btn' });
+    button.focus = jest.fn();
+    const dropdown = createElement('div', { id: 'wallet-selector-dropdown' });
+    dropdown.classList.add('hidden');
+    selector.appendChild(button);
+    selector.appendChild(dropdown);
+    const list = createElement('div', { id: 'wallet-selector-list' });
+    global.document = createDocument({
+      elementsById: {
+        'wallet-selector': selector,
+        'wallet-selector-btn': button,
+        'wallet-selector-dropdown': dropdown,
+        'wallet-selector-list': list,
+      },
+    });
+    global.document.querySelector = jest.fn((query) =>
+      query === 'dialog[open]' && modalOpen ? {} : null
+    );
+    global.window = {
+      addEventListener: jest.fn((event, handler) => {
+        windowListeners[event] = handler;
+      }),
+    };
+    jest.doMock('./wallet-state.js', () => ({
+      walletState: { derivedWallets: [], activeWalletIndex: 0, fullAddresses: {} },
+    }));
+    jest.doMock('./wallet-utils.js', () => ({ escapeHtml: (text) => String(text) }));
+    jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn() }));
+    jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard: jest.fn() }));
+
+    const mod = await import('./wallet-selector.js');
+    mod.initWalletSelector(jest.fn(), jest.fn(), jest.fn(), jest.fn());
+    button.dispatch('click');
+    expect(dropdown.classList.contains('hidden')).toBe(false);
+    const escape = () => {
+      const event = { key: 'Escape', defaultPrevented: false };
+      event.preventDefault = () => (event.defaultPrevented = true);
+      document.handlers.keydown(event);
+      return event;
+    };
+    return { dropdown, selector, button, escape, windowListeners };
+  }
+
+  test('Escape closes it, is consumed and hands the keyboard back to its button', async () => {
+    const { dropdown, selector, button, escape } = await openMenu();
+    expect(escape().defaultPrevented).toBe(true);
+    expect(dropdown.classList.contains('hidden')).toBe(true);
+    expect(selector.classList.contains('open')).toBe(false);
+    expect(button.focus).toHaveBeenCalled();
+
+    // Closed, the next Escape is not this menu's to consume.
+    expect(escape().defaultPrevented).toBe(false);
+  });
+
+  test("Escape under a modal dialog is the dialog's, not the menu's", async () => {
+    const { dropdown, escape } = await openMenu({ modalOpen: true });
+    expect(escape().defaultPrevented).toBe(false);
+    expect(dropdown.classList.contains('hidden')).toBe(false);
+  });
+
+  test('a click into the page (the window blurs) closes it', async () => {
+    const { dropdown, windowListeners } = await openMenu();
+    windowListeners.blur();
+    expect(dropdown.classList.contains('hidden')).toBe(true);
+  });
+});
