@@ -133,7 +133,7 @@ full-node: false
 blockchain-rpc-endpoint: ""
 cors-allowed-origins: "null"
 skip-postage-snapshot: true
-resolver-options: "https://ethereum.publicnode.com"
+resolver-options: "https://ethereum-rpc.publicnode.com"
 storage-incentives-enable: false
 data-dir: ${antDataDir}
 password: ${password}

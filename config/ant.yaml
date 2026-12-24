@@ -11,7 +11,7 @@ full-node: false
 # is also what lets a page write to it. Keep the dev sample as tight as
 # production.
 skip-postage-snapshot: true
-resolver-options: https://ethereum.publicnode.com
+resolver-options: https://ethereum-rpc.publicnode.com
 data-dir: DATA_DIR
 password: PASSWORD
 storage-incentives-enable: false
