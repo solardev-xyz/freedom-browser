@@ -1662,6 +1662,8 @@ describe('injected provider request timeouts', () => {
   // A consent prompt blocks the response until the user decides. Timing that
   // out page-side rejects the dApp's promise while main still records the
   // grant and performs the write — the dApp retries and duplicates the COB.
+  // No deadline at all (#1622): the prompt, or the document going away
+  // (which dismisses it), ends the request.
   test.each([
     'radicle_requestAccess',
     'radicle_seed',
@@ -1671,8 +1673,8 @@ describe('injected provider request timeouts', () => {
     'radicle_commentIssue',
     'radicle_editIssueState',
     'radicle_commentPatch',
-  ])('radicle %s (can prompt) gets the 300s budget', (method) => {
-    expect(timeoutFor('RADICLE_INJECT_SOURCE', 'radicle', method)).toBe(300000);
+  ])('radicle %s (can prompt) arms no deadline', (method) => {
+    expect(timeoutFor('RADICLE_INJECT_SOURCE', 'radicle', method)).toBeNull();
   });
 
   test.each([
@@ -1710,7 +1712,7 @@ describe('injected provider request timeouts', () => {
     ]);
 
     for (const method of expectedPromptMethods) {
-      expect(timeoutFor('RADICLE_INJECT_SOURCE', 'radicle', method)).toBe(300000);
+      expect(timeoutFor('RADICLE_INJECT_SOURCE', 'radicle', method)).toBeNull();
     }
   });
 
@@ -1726,6 +1728,28 @@ describe('injected provider request timeouts', () => {
   test('storage extension methods get the 300s budget: they can prompt (#1405)', () => {
     for (const method of ['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn']) {
       expect(timeoutFor('SWARM_INJECT_SOURCE', 'swarm', method)).toBe(300000);
+    }
+  });
+
+  // Any method outside the renderer's PUBLIC_METHODS can wait on a prompt:
+  // its own, or the permission manifest sheet (#1622 found swarm_requestAccess
+  // and swarm_getUploadStatus on 60s while their prompt stayed open).
+  test('every swarm method that can prompt gets the 300s budget', () => {
+    const swarmProviderSource = fs.readFileSync(
+      require.resolve('../renderer/lib/swarm-provider'),
+      'utf8'
+    );
+    const publicMatch = swarmProviderSource.match(/const PUBLIC_METHODS = new Set\(\[([\s\S]*?)\]\);/);
+    expect(publicMatch).toBeTruthy();
+    const publicMethods = new Set([...publicMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+    const wrapped = [
+      ...extractScript('SWARM_INJECT_SOURCE').matchAll(/this\.request\(\{ method: '(swarm_\w+)'/g),
+    ].map((m) => m[1]);
+    const promptable = wrapped.filter((method) => !publicMethods.has(method));
+    expect(promptable).toEqual(expect.arrayContaining(['swarm_requestAccess', 'swarm_getUploadStatus']));
+
+    for (const method of promptable) {
+      expect([method, timeoutFor('SWARM_INJECT_SOURCE', 'swarm', method)]).toEqual([method, 300000]);
     }
   });
 

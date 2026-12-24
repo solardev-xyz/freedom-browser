@@ -219,6 +219,11 @@ class FakeElement {
     listeners.forEach((listener) => listener(payload));
   }
 
+  dispatchEvent(event) {
+    this.dispatch(event.type, event);
+    return true;
+  }
+
   appendChild(child) {
     if (child.parentNode) {
       child.remove();

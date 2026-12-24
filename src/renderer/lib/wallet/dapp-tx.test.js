@@ -232,6 +232,53 @@ describe('dapp-tx approval lifecycle', () => {
     expect(third.settled.state).toBe('pending');
   });
 
+  // #1622: the page waits on the prompt with no deadline; when its
+  // document goes, the prompt goes with it instead of staying up to send.
+  test('its page going away withdraws the prompt with a 4001, sending nothing', async () => {
+    const { mod, elements, openApproval } = await loadDappTx();
+    const webview = {};
+    const { settled, promise } = await openApproval({ webview });
+    expect(elements['sidebar-dapp-tx'].classList.contains('hidden')).toBe(false);
+
+    mod.dismissDappTx(webview);
+    await promise;
+
+    expect(settled).toMatchObject({ state: 'rejected', value: { code: 4001 } });
+    expect(elements['sidebar-dapp-tx'].classList.contains('hidden')).toBe(true);
+    elements['dapp-tx-approve'].dispatch('click');
+    await flush();
+    expect(window.wallet.dappSendTransaction).not.toHaveBeenCalled();
+    expect((await openApproval()).settled.state).toBe('pending');
+  });
+
+  test("another tab's page going away leaves the prompt alone", async () => {
+    const { mod, elements, openApproval } = await loadDappTx();
+    const { settled } = await openApproval({ webview: {} });
+
+    mod.dismissDappTx({});
+    await flush();
+
+    expect(settled.state).toBe('pending');
+    expect(elements['sidebar-dapp-tx'].classList.contains('hidden')).toBe(false);
+  });
+
+  test('a send already in flight is not recalled when its page goes away', async () => {
+    const { mod, elements, send, openApproval } = await loadDappTx();
+    const webview = {};
+    const { settled, promise } = await openApproval({ webview });
+    elements['dapp-tx-approve'].dispatch('click');
+    await flush();
+    expect(window.wallet.dappSendTransaction).toHaveBeenCalled();
+
+    mod.dismissDappTx(webview);
+    await flush();
+    expect(settled.state).toBe('pending');
+
+    send.resolve({ success: true, hash: '0xhash' });
+    await promise;
+    expect(settled).toMatchObject({ state: 'resolved', value: '0xhash' });
+  });
+
   describe('a Safe request parked on its board while a newer one shows', () => {
     const boardEvent = (type, detail) => window.dispatchEvent({ type, detail });
 

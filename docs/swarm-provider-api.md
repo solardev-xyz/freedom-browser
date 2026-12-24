@@ -77,29 +77,28 @@ window.swarm.removeAllListeners(event?)
 The shim rejects a request that has had no answer with
 `{ code: -32603, message: 'Request timed out' }` after:
 
-- **300 s** for `swarm_publish*`, `swarm_send*`, `swarm_createFeed`,
-  `swarm_updateFeed`, `swarm_writeFeedEntry`, `swarm_writeSingleOwnerChunk`,
-  `swarm_getSigningIdentity`, `swarm_getEncryptionKey`,
-  `swarm_deriveSharedSecrets`, `swarm_getMessagingIdentity`,
-  `swarm_subscribe`, `swarm_openAct` and the storage methods
-  (`swarm_getStorageOwner`, `swarm_getStorageStatus`, `swarm_addBatch`,
-  `swarm_signIn`) (these may wait on a consent prompt or a node write), and
+- **300 s** for every method that can wait on a consent prompt: its own
+  (`swarm_requestAccess`, `swarm_publish*`, `swarm_send*`,
+  `swarm_createFeed`, `swarm_updateFeed`, `swarm_writeFeedEntry`,
+  `swarm_writeSingleOwnerChunk`, `swarm_getSigningIdentity`,
+  `swarm_getEncryptionKey`, `swarm_deriveSharedSecrets`,
+  `swarm_getMessagingIdentity`, `swarm_subscribe`, `swarm_openAct` and the
+  storage methods `swarm_getStorageOwner`, `swarm_getStorageStatus`,
+  `swarm_addBatch`, `swarm_signIn`), or the
+  [permission manifest](#permission-manifests) sheet, which any non-public
+  method can open (that adds `swarm_getUploadStatus`); and for
   `swarm_readData` (a blob of several MiB fetched from the network);
-- **60 s** for everything else, including `swarm_requestAccess` and any
-  other call that has to wait on a consent prompt: the connect prompt, or
-  the [permission manifest](#permission-manifests) sheet, which any
-  non-public method can open.
+- **60 s** for the public methods that never prompt (`swarm_getCapabilities`,
+  `swarm_readFeedEntry`, `swarm_readChunk`, `swarm_readSingleOwnerChunk`,
+  `swarm_listFeeds`, `swarm_unsubscribe`).
 
 The budget covers the whole request, prompt included, and is set by the
 method called, not by which prompt it ends up waiting on. A user who takes
-longer than 60 s on a prompt opened by a 60 s method (the connect prompt
-from `swarm_requestAccess`, or the manifest sheet opened by
-`swarm_requestAccess`, `swarm_getUploadStatus` or another 60 s method) gets a
-`-32603 Request timed out` on the page even though the decision, once made,
-still takes effect (the grant lands); call `swarm_requestAccess` again, or
-retry the call, to pick it up. A 300 s method that opens the manifest sheet
-(a `swarm_publishData`, say) keeps waiting for up to 300 s. The node-side bounds named elsewhere (15 s to
-mine a GSOC topic, 30 s for a subscription to establish) cover only that
+longer than 300 s on a prompt gets a `-32603 Request timed out` on the page
+while the prompt stays open, and the decision, once made, still takes effect
+(the grant lands, an approved write runs); call `swarm_requestAccess` again,
+or retry the call, to pick it up. The node-side bounds named elsewhere (15 s
+to mine a GSOC topic, 30 s for a subscription to establish) cover only that
 stage, not the request end to end.
 
 A timed-out request may still complete on the node. A response that settles

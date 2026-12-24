@@ -21,6 +21,20 @@
 
   const pendingRequests = new Map();
   let requestId = 0;
+  // Methods that can open a wallet prompt (connect, message and typed-data
+  // signing, transactions; an auto-approved one can still ask to unlock).
+  // They get no deadline here: the user may take minutes on the prompt
+  // (typing the vault password, collecting multi-owner signatures), and a
+  // page that gave up meanwhile would never see the answer the prompt still
+  // produces (#1622). The request ends when the prompt is decided, or with
+  // the document, which also closes its prompt (dapp-provider.js).
+  const PROMPT_METHODS = new Set([
+    'eth_requestAccounts',
+    'personal_sign',
+    'eth_signTypedData_v4',
+    'eth_sendTransaction',
+  ]);
+  const REQUEST_TIMEOUT_MS = 60000;
   const eventListeners = {
     connect: [],
     disconnect: [],
@@ -75,15 +89,13 @@
           { type: 'FREEDOM_ETHEREUM_REQUEST', id, method, params: params || [] },
           '*'
         );
-        setTimeout(
-          () => {
-            if (pendingRequests.has(id)) {
-              pendingRequests.delete(id);
-              reject(new Error('Request timed out'));
-            }
-          },
-          method === 'eth_sendTransaction' ? 300000 : 60000
-        );
+        if (PROMPT_METHODS.has(method)) return;
+        setTimeout(() => {
+          if (pendingRequests.has(id)) {
+            pendingRequests.delete(id);
+            reject(new Error('Request timed out'));
+          }
+        }, REQUEST_TIMEOUT_MS);
       });
     },
     on: function (event, handler) {

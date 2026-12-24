@@ -312,6 +312,17 @@ export function showDappConnect(displayUrl, permissionKey, resolve, reject, webv
   openSidebarPanel();
 }
 
+/**
+ * Withdraw the prompt when the document that asked for it is gone; see
+ * dismissDappSign (#1622). A grant already being written is left to finish.
+ */
+export function dismissDappConnect(webview) {
+  if (!webview || !dappConnectPending || dappConnectPending.webview !== webview) return;
+  if (dappConnectPending.deciding) return;
+  rejectDappConnect();
+  closeDappConnect();
+}
+
 function closeDappConnect() {
   dappConnectScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');

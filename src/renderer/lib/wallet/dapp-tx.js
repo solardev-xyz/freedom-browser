@@ -649,6 +649,18 @@ function rejectDappTx() {
   }
 }
 
+/**
+ * Withdraw the prompt when the document that asked for it is gone; see
+ * dismissDappSign (#1622). A transaction already being signed or sent is
+ * not recalled.
+ */
+export function dismissDappTx(webview) {
+  if (!webview || !dappTxPending || dappTxPending.webview !== webview) return;
+  if (dappTxPending.signing) return;
+  rejectDappTx();
+  closeDappTx();
+}
+
 function closeDappTx() {
   dappTxScreen?.classList.add('hidden');
   // A Safe flow may still be showing the signing board (in-flow, not a

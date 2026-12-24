@@ -472,6 +472,21 @@ function rejectDappSign() {
   }
 }
 
+/**
+ * Withdraw the prompt when the document that asked for it is gone (it
+ * navigated away or its tab closed): its page can no longer receive the
+ * signature, so the prompt must not stay up and still sign (#1622). Called
+ * by the dApp provider from the seam that suppresses the stale response.
+ * Owner-scoped: another tab's request is left alone. A signature already
+ * in flight is not recalled (see `dappSignPending.signing`).
+ */
+export function dismissDappSign(webview) {
+  if (!webview || !dappSignPending || dappSignPending.webview !== webview) return;
+  if (dappSignPending.signing) return;
+  rejectDappSign();
+  closeDappSign();
+}
+
 function closeDappSign() {
   dappSignScreen?.classList.add('hidden');
   // A Safe flow may still be showing the signing board (in-flow, not a

@@ -85,10 +85,10 @@ async function loadDappSign({ safe = false } = {}) {
   const mod = await import('./dapp-sign.js');
   mod.initDappSign();
 
-  async function openApproval() {
+  async function openApproval(webview = {}) {
     const settled = { state: 'pending' };
     const promise = mod
-      .showDappSignApproval({}, 'https://app.example', 'personal_sign', ['0xdeadbeef', '0xledger'])
+      .showDappSignApproval(webview, 'https://app.example', 'personal_sign', ['0xdeadbeef', '0xledger'])
       .then(
         (signature) => {
           settled.state = 'resolved';
@@ -281,6 +281,53 @@ describe('dapp-sign approval lifecycle', () => {
     expect(settled).toMatchObject({ state: 'resolved', value: '0xsignature' });
     expect(setSigningAutoApprove).toHaveBeenCalledTimes(1);
     expect(elements['dapp-sign-auto-approve'].checked).toBe(false);
+  });
+
+  // #1622: the page waits on the prompt with no deadline; when its
+  // document goes, the prompt goes with it instead of staying up to sign.
+  test('its page going away withdraws the prompt with a 4001, signing nothing', async () => {
+    const { mod, elements, openApproval, executeSign } = await loadDappSign();
+    const webview = {};
+    const { settled, promise } = await openApproval(webview);
+    expect(elements['sidebar-dapp-sign'].classList.contains('hidden')).toBe(false);
+
+    mod.dismissDappSign(webview);
+    await promise;
+
+    expect(settled).toMatchObject({ state: 'rejected', value: { code: 4001 } });
+    expect(elements['sidebar-dapp-sign'].classList.contains('hidden')).toBe(true);
+    elements['dapp-sign-approve'].dispatch('click');
+    await flush();
+    expect(executeSign).not.toHaveBeenCalled();
+    // The screen is free for the next request.
+    expect((await openApproval()).settled.state).toBe('pending');
+  });
+
+  test("another tab's page going away leaves the prompt alone", async () => {
+    const { mod, elements, openApproval } = await loadDappSign();
+    const { settled } = await openApproval({});
+
+    mod.dismissDappSign({});
+    await flush();
+
+    expect(settled.state).toBe('pending');
+    expect(elements['sidebar-dapp-sign'].classList.contains('hidden')).toBe(false);
+  });
+
+  test('a signature already in flight is not recalled when its page goes away', async () => {
+    const { mod, elements, sign, openApproval } = await loadDappSign();
+    const webview = {};
+    const { settled, promise } = await openApproval(webview);
+    elements['dapp-sign-approve'].dispatch('click');
+    await flush();
+
+    mod.dismissDappSign(webview);
+    await flush();
+    expect(settled.state).toBe('pending');
+
+    sign.resolve('0xsignature');
+    await promise;
+    expect(settled).toMatchObject({ state: 'resolved', value: '0xsignature' });
   });
 
   test('a second request cannot take the screen from an in-flight signature', async () => {
