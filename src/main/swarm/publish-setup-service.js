@@ -4597,18 +4597,14 @@ function createPublishSetupService({
       // chequebook's catch-up refusal), and the same approval must not pay
       // another (#1571).
       if (endOnOutstandingPayment(current, label, res, report)) return;
+      spendPolicy.pause(current.id);
+      current.budgetPaused = true;
+      current.executed = false;
       // Ant's word that the wallet is short is a shortfall like a short
       // price's (Codex round 66): the approval goes, and only a fresh card
       // on a fresh funded price, and a fresh tap, can write (the owner's
       // decision, 2026-12-24).
-      if (isShortOfXdai(res)) {
-        dropApproval(current);
-        current.waitedForFunds = true;
-        current.shortXdai = null;
-      }
-      spendPolicy.pause(current.id);
-      current.budgetPaused = true;
-      current.executed = false;
+      if (isShortOfXdai(res)) shortfallKnown(current, null);
       // The next price says what is missing; the funded quote that led
       // here offers nothing to pay.
       current.phase = 'quoting';
@@ -5706,6 +5702,7 @@ function createPublishSetupService({
     observeSwap(seq, data);
     if (key) {
       observe(key, seq, priceValue(data), { check: false });
+      shortPriceSeen(key, data);
       // A resize priced with no added days at no cost at all: its top-up is
       // the batch's balance times a positive factor (funding.rs), so the
       // balance is zero. The batch can't be paid for until a list confirms
@@ -6370,6 +6367,7 @@ function createPublishSetupService({
     observeSwap(seq, data);
     const known = chequebookStateOf(data.chequebook, 'deposit') !== 'unknown';
     if (key) observe(key, seq, known ? priceValue(data, { book: query.amount === null }) : undefined, { check: false });
+    if (key && known) shortPriceSeen(key, data);
     if (isAddress(data.walletAddress)) {
       const wallet = data.walletAddress.toLowerCase();
       observeWallet(seq, wallet, data.walletXdaiWei, data.walletBzzPlur);
@@ -6835,6 +6833,36 @@ function createPublishSetupService({
       return;
     }
     figuresChanged(current);
+  }
+  /**
+   * The one place a shortfall of the active purchase retires its approval
+   * (the owner's decision, 2026-12-24; Codex round 67): a readable price of
+   * exactly this purchase, from this node, saying the wallet is short,
+   * wherever it came from (its own pricing, the price right before paying,
+   * a retry's, a picker's, the account watch's deposit read, any surface
+   * through the read boundary), or Ant's own word at the write. It is known
+   * when it is recorded, before anything decides what to show, so no
+   * conflict check or retry exit can keep the approval; only a fresh card
+   * on a fresh funded price, and a fresh tap, can write. A write already
+   * out (its budget open) is left to its own outcome, and an operation past
+   * its write keeps what its settlement stands on.
+   */
+  function shortfallKnown(current, walletXdai) {
+    if (!current || !(QUOTING_PHASES.has(current.phase) || current.phase === APPROVING_PHASE || current.phase === 'executing')) return;
+    if (current.budgetOpen && !current.budgetPaused) return;
+    if (current.approval) {
+      log.info(`[PublishSetup] ${actionLabel(current.kind)}: the wallet is short, the approval goes`);
+      dropApproval(current);
+    }
+    current.waitedForFunds = true;
+    current.shortXdai = walletXdai;
+  }
+  function shortPriceSeen(key, data) {
+    const current = operation;
+    if (!current || key !== priceKeyOf(current) || data?.sufficientFunds !== false) return;
+    const quote = normalizeQuote(data, current.kind);
+    if (!quote || quote.sufficientFunds !== false || (toBigInt(quote.xdaiToSendWei) ?? 0n) <= 0n) return;
+    shortfallKnown(current, toBigInt(decimal(data.walletXdaiWei) ?? null));
   }
   function dropApproval(current) {
     current.approval = null;
@@ -7574,7 +7602,7 @@ function createPublishSetupService({
     // anything shows where to pay. A node on another identity (a temporary
     // one, before the vault's is put in) gets no request.
     if (!quote.sufficientFunds) {
-      if (current.approval) dropApproval(current);
+      shortfallKnown(current, toBigInt(decimal(res.data?.walletXdaiWei) ?? null));
       // Another figure than the one on screen (another wallet, or another
       // amount as shown, to the cent) goes at once, before the reads below,
       // so nothing shows the old one meanwhile.
@@ -7642,8 +7670,6 @@ function createPublishSetupService({
       }
       // Short: what to send, said while this price stands; the card that
       // follows says the funds arrived.
-      current.waitedForFunds = true;
-      current.shortXdai = toBigInt(decimal(res.data?.walletXdaiWei) ?? null);
       current.phase = 'awaiting-funds';
       emit();
       scheduleQuote(current);

@@ -9042,6 +9042,214 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.askSpend).toHaveBeenCalledTimes(1);
     expect(ctx.askSpend.mock.calls[0][0].fundsReceived).toBe(received);
   });
+
+
+  // ---------------------------------------------------------------------------
+  // Round 67.
+  // ---------------------------------------------------------------------------
+  // Every way a readable short price of the active purchase can arrive
+  // between the tap and the write retires the approval (shortfallKnown):
+  // the purchase's own price after the tap; another surface's price of
+  // exactly this plan through the read boundary; a retry's price after
+  // Ant's busy refusal, while a funded account read overlaps it (so the
+  // price itself is conflicted); and Ant's own short answer to the write.
+  // Funded again on the very next read: a second card, said as funds
+  // received, and no budget or write before its answer; rejected, none
+  // after. Another plan's short price changes nothing: the first tap
+  // writes once.
+  test.each([
+    ['the purchase\'s own price after the tap', 'own'],
+    ['another surface\'s price of this plan', 'surface'],
+    ['a busy retry\'s price, a funded account read overlapping it', 'busy'],
+    ['Ant\'s short answer to the write', 'write'],
+    ['another surface\'s price of another plan (control)', 'other'],
+  ])('round 67: a short price of the active buy arriving as %s retires the tap', async (_label, entry) => {
+    const { asks, askSpend } = abortablePanel();
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const ctx = setup({ askSpend, spendPolicy });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    listBoughtBatchAsUsable(ctx.api);
+    const shortPrice = quoteBody({ walletXdaiWei: '0' });
+    let prices = 0;
+    let held = null;
+    ctx.api.getStorageQuote.mockImplementation(async () => {
+      prices += 1;
+      // The price after the tap (the second): short, or held while
+      // another surface answers.
+      if (prices === 2 && entry === 'own') return ok(shortPrice);
+      if (prices === 2 && (entry === 'surface' || entry === 'other')) {
+        held = deferredAnswer();
+        return held.promise;
+      }
+      return ok(funded());
+    });
+    if (entry === 'busy') ctx.api.buyStorage.mockResolvedValueOnce(fail(409, 'another on-chain operation of this node is in progress; retry when it finishes'));
+    if (entry === 'write') ctx.api.buyStorage.mockResolvedValueOnce(fail(400, 'not enough xDAI: send 0.4470 more xDAI to your account, then try again'));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(asks).toHaveLength(1);
+    asks[0].resolve({ approved: true });
+    await settle();
+    if (entry === 'surface') otherRead('/v0/storage/quote?depth=20&days=30', { url: NODE_URL }).answer(shortPrice);
+    if (entry === 'other') {
+      // Another plan's price on the same pool, rate and wallet, short.
+      const perChunk = 126n * 17_280n * 180n;
+      const cost = perChunk * 2n ** 21n;
+      const swap = BigInt(samePoolSwap(cost.toString()));
+      const required = swap + 15_000_000_000_000_000n;
+      otherRead('/v0/storage/quote?depth=21&days=180', { url: NODE_URL }).answer(quoteBody({ depth: 21, days: 180, amountPerChunk: perChunk.toString(), planCostPlur: cost.toString(), bzzToAcquirePlur: cost.toString(), swapInputWei: swap.toString(), xdaiRequiredWei: required.toString(), walletXdaiWei: '447000000000000000', xdaiToSendWei: (required - 447_000_000_000_000_000n).toString() }));
+    }
+    if (held) {
+      held.answer(ok(funded()));
+      await settle();
+    }
+    if (entry === 'busy') {
+      // The retry's price is held; an account read asked after it answers
+      // funded first, the price's empty wallet last.
+      expect(ctx.api.buyStorage).toHaveBeenCalledTimes(1);
+      const retry = deferredAnswer();
+      ctx.api.getStorageQuote.mockImplementationOnce(() => retry.promise);
+      await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+      otherRead('/v0/settlement/deposit', { url: NODE_URL }).answer(atTargetBook('447000000000000000', { walletAddress: WALLET }));
+      await settle();
+      retry.answer(ok(shortPrice));
+      await settle();
+    }
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    const refused = entry === 'busy' || entry === 'write' ? 1 : 0;
+    if (entry === 'other') {
+      expect(asks).toHaveLength(1);
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(ctx.api.buyStorage).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(asks).toHaveLength(2);
+    expect(asks[1].request.fundsReceived).toBe(true);
+    // Nothing more than the one refused attempt, if any, before the answer.
+    expect(ctx.api.buyStorage).toHaveBeenCalledTimes(refused);
+    expect(opened).toHaveBeenCalledTimes(refused);
+    asks[1].resolve({ approved: false, code: 'USER_REJECTED' });
+    await settle();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 3);
+    expect(ctx.api.buyStorage).toHaveBeenCalledTimes(refused);
+    expect(opened).toHaveBeenCalledTimes(refused);
+  });
+
+  // Codex's sequence: Make Bigger of full A, no swap, funded by a 0.02
+  // transfer that just covered the reserve; approved. The price right
+  // before paying answers last from a head that still shows no xDAI, while
+  // Setup's account read at the funded balance answers during it (the two
+  // conflict, so the price's wallet is unconfirmed). Funded on the very
+  // next read: a second card, no budget or write before its answer;
+  // rejected, none; approved, one write.
+  test.each([
+    ['rejected', false],
+    ['approved', true],
+  ])('round 67: a resize whose price right before paying is short while a funded account read overlaps it, the second card %s', async (_label, approves) => {
+    const { asks, askSpend } = abortablePanel();
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const ctx = setup({ askSpend, spendPolicy, readPostageFloor: async () => ({ minimum: FLOOR, price: 126n }) });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    await readTheBook(ctx);
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [{ ...FULL_A, batchTTL: Number((5n * FLOOR * 2n) / 126n) }] }));
+    const wallet = { bzz: FLOOR * 2n * 2n ** 20n, xdai: 20_000_000_000_000_000n };
+    let dispatchHeld = null;
+    let dispatched = false;
+    ctx.api.getStorageQuote.mockImplementation(() => {
+      if (ctx.service.getState().operation?.phase === 'executing' && !dispatched) {
+        dispatched = true;
+        dispatchHeld = deferredAnswer();
+        return dispatchHeld.promise;
+      }
+      return Promise.resolve(ok(walletResize(FLOOR * 2n, wallet)));
+    });
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await settle();
+    expect(asks).toHaveLength(1);
+    asks[0].resolve({ approved: true });
+    await settle();
+    expect(dispatchHeld).not.toBeNull();
+    // The account watch's read, asked after the price and answering funded
+    // first; then the price's lagging head with no xDAI.
+    otherRead('/v0/settlement/deposit', { url: NODE_URL }).answer(atTargetBook(wallet.xdai.toString(), { walletAddress: WALLET, walletBzzPlur: wallet.bzz.toString() }));
+    await settle();
+    dispatchHeld.answer(ok(walletResize(FLOOR * 2n, { bzz: wallet.bzz, xdai: 0n })));
+    await settle();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    expect(asks).toHaveLength(2);
+    expect(opened).not.toHaveBeenCalled();
+    expect(ctx.api.extendStorage).not.toHaveBeenCalled();
+    asks[1].resolve(approves ? { approved: true } : { approved: false, code: 'USER_REJECTED' });
+    await settle();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    expect(opened).toHaveBeenCalledTimes(approves ? 1 : 0);
+    expect(ctx.api.extendStorage).toHaveBeenCalledTimes(approves ? 1 : 0);
+  });
+
+  // The deposit read is a target top-up's price too: Ant's busy refusal of
+  // the approved top-up, then the retry's deposit read answering short
+  // last, after a funded deposit read asked later answered first (the two
+  // conflict). Funded on the next read: a second card, nothing more written
+  // before it.
+  test('round 67: a target top-up whose busy retry reads short while a funded deposit read overlaps it asks again', async () => {
+    const { asks, askSpend } = abortablePanel();
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const ctx = setup({ askSpend, spendPolicy });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    const enough = depositBody({ walletXdaiWei: '15700000000000000', swapInputWei: '700000000000000', xdaiRequiredWei: '15700000000000000' });
+    const short = depositBody({ walletXdaiWei: '0', swapInputWei: '700000000000000', xdaiRequiredWei: '15700000000000000' });
+    ctx.api.getSettlementDeposit.mockResolvedValue(ok(enough));
+    ctx.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(409, 'another on-chain operation of this node is in progress; retry when it finishes'));
+    ctx.service.arm({ kind: 'deposit' }, { sender: CHROME });
+    await settle();
+    expect(asks).toHaveLength(1);
+    asks[0].resolve({ approved: true });
+    await settle();
+    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    const retry = deferredAnswer();
+    ctx.api.getSettlementDeposit.mockImplementationOnce(() => retry.promise);
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    otherRead('/v0/settlement/deposit', { url: NODE_URL }).answer(enough);
+    await settle();
+    retry.answer(ok(short));
+    await settle();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    expect(asks).toHaveLength(2);
+    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveBeenCalledTimes(1);
+    asks[1].resolve({ approved: false, code: 'USER_REJECTED' });
+    await settle();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    expect(ctx.api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+  });
+
+
+  // The approval a write already out stands on is not retired: during a
+  // buy's write, another surface prices the same plan on the wallet the
+  // purchase is spending (short); the write succeeds, and its deposit
+  // settlement opens on that approval.
+  test('round 67: a short price of the same plan during the write leaves the approval its settlement stands on', async () => {
+    const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), openSettlement: jest.fn(), spent: () => ({ storagePlur: 1n, depositPlur: 0n, gasWei: 0n }) };
+    const ctx = setup({ spendPolicy });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getSettlementDeposit.mockResolvedValue(bookShort('447000000000000000'));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded(withDeposit())));
+    listBoughtBatchAsUsable(ctx.api);
+    let answerBuy = null;
+    ctx.api.buyStorage.mockImplementationOnce(() => new Promise((resolve) => (answerBuy = resolve)));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(answerBuy).not.toBeNull();
+    otherRead('/v0/storage/quote?depth=20&days=30', { url: NODE_URL }).answer(quoteBody({ ...withDeposit(), walletXdaiWei: '0' }));
+    await settle();
+    answerBuy(ok({ batchID: BATCH_A }, 201));
+    await settle();
+    const id = ctx.service.getState().operation.id;
+    expect(spendPolicy.openSettlement).toHaveBeenCalledWith(`settle:${id}`, expect.objectContaining({ chequebook: CHEQUEBOOK.toLowerCase() }));
+  });
   test.each([
     ['a higher execution price, the same payer', 'higher'],
     ['a lower execution price, another payer', 'payer'],
