@@ -199,6 +199,30 @@ describe('NodeRequestController', () => {
     }
   });
 
+  // Codex round 58: the agent's list read waits while a resize samples its
+  // own; another read goes at once.
+  test("an agent's list read waits for the read boundary's turn; another read doesn't", async () => {
+    const nodeReads = require('./swarm/node-read-boundary');
+    let release;
+    const turn = new Promise((resolve) => (release = resolve));
+    const observer = { begin: () => ({}), record: () => {}, gate: () => turn };
+    nodeReads.setObserver(observer);
+    try {
+      const fetch = jest.fn(async () => new Response(JSON.stringify({ stamps: [] }), { status: 200 }));
+      const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633/', fetch });
+      const read = (path) => controller.request(requestInput({ method: 'GET', path }), { classifyEffect: async () => classification(EFFECTS.READ) });
+      const listed = read('/stamps');
+      await read('/health');
+      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+      expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/health']);
+      release();
+      await listed;
+      expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/health', '/stamps']);
+    } finally {
+      nodeReads.clearObserver(observer);
+    }
+  });
+
   test("returns Ant's price reads without where or how much to send, stored that way and read back that way: only swarm_storage, which checks the node's key first, says that (#1571)", async () => {
     const body = JSON.stringify({ walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '447000000000000000', xdaiRequiredWei: '447000000000000000', planCostPlur: '1' });
     const fetch = jest.fn(async () => new Response(body, { status: 200, headers: { 'content-length': String(body.length), 'content-type': 'application/json' } }));

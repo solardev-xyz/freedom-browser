@@ -525,6 +525,10 @@ class NodeRequestController {
       // node's own answer, before any filtering for the agent, is recorded
       // for the setup service as it comes. Only a dispatched request: a
       // stored result replayed later is never recorded again.
+      // A read of the list or a batch waits while a resize samples its own
+      // (node-read-boundary.js gate, Codex round 58).
+      const turn = input.service === 'ant' ? nodeReads.gate({ method: input.request.method, path: input.request.path }) : null;
+      if (turn) await turn;
       let boundaryRead =
         input.service === 'ant'
           ? nodeReads.begin({ method: input.request.method, path: input.request.path, backend: this.getAntApiUrl() })

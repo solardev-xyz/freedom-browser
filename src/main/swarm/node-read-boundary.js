@@ -182,6 +182,27 @@ function begin({ method, path, backend }) {
 }
 
 /**
+ * Waits, for a read of the batch list or of one batch, while the observer
+ * samples the list itself (publish-setup-service.js, Codex round 58): a
+ * resize's own list, price and checks run as one bounded sequence, and a
+ * list another surface reads meanwhile is sampled once it is done. A
+ * promise, or null to go at once (any other read, the observer's own, or
+ * none observing).
+ */
+const LISTED = new Set(['stamps', 'stamp', 'chainBatch']);
+function gate({ method, path }) {
+  const route = routeOf(method, path);
+  if (!route || !LISTED.has(route.name) || typeof observer?.gate !== 'function') return null;
+  try {
+    const wait = observer.gate();
+    return wait ? Promise.resolve(wait).catch(() => {}) : null;
+  } catch (err) {
+    log.warn(`[NodeReads] a read's turn couldn't be checked: ${err.message}`);
+    return null;
+  }
+}
+
+/**
  * The core's own read of one batch (`swarm.describe` or the add's recheck
  * for `swarm_addBatch`), dispatched to `backend`: its handle, or null for an
  * ID that isn't one or with nothing observing. Its answer is settled with
@@ -262,23 +283,28 @@ function over(api, { backend = () => (typeof api.currentNodeUrl === 'function' ?
   for (const [name, pathOf] of Object.entries(READS)) {
     if (typeof api[name] !== 'function') continue;
     wrapped[name] = (...args) => {
-      const handle = begin({ method: 'GET', path: pathOf(...args), backend: backend() });
-      let call;
-      try {
-        call = Promise.resolve(api[name](...args));
-      } catch (err) {
-        call = Promise.reject(err);
-      }
-      return call.then(
-        (res) => {
-          settle(handle, res && typeof res === 'object' ? res : {});
-          return handle && res && typeof res === 'object' ? { ...res, read: handle.token } : res;
-        },
-        (err) => {
-          settle(handle, {});
-          throw err;
+      const run = () => {
+        const handle = begin({ method: 'GET', path: pathOf(...args), backend: backend() });
+        let call;
+        try {
+          call = Promise.resolve(api[name](...args));
+        } catch (err) {
+          call = Promise.reject(err);
         }
-      );
+        return call.then(
+          (res) => {
+            settle(handle, res && typeof res === 'object' ? res : {});
+            return handle && res && typeof res === 'object' ? { ...res, read: handle.token } : res;
+          },
+          (err) => {
+            settle(handle, {});
+            throw err;
+          }
+        );
+      };
+      // A list read waits its turn (gate); the observer's own goes at once.
+      const wait = gate({ method: 'GET', path: pathOf(...args) });
+      return wait ? wait.then(run) : run();
     };
   }
   return wrapped;
@@ -315,4 +341,4 @@ function readers() {
   return production;
 }
 
-module.exports = { PATHS, routeOf, setObserver, clearObserver, begin, beginBatch, settle, parsedBody, over, readers, READS };
+module.exports = { PATHS, routeOf, setObserver, clearObserver, gate, begin, beginBatch, settle, parsedBody, over, readers, READS };

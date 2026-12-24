@@ -2831,6 +2831,26 @@ describe('the read boundary', () => {
     expect(seen).toEqual([expect.objectContaining({ route: { name: 'stamps' }, answer: expect.objectContaining({ ok: false, status: 503 }) })]);
   });
 
+  // Codex round 58: while a resize samples its own reads, a site's list
+  // waits its turn, and is dispatched to the node only once it comes.
+  test("a site's storage status waits for the observer's turn before its list reaches the node", async () => {
+    const shell = makeShell();
+    let release;
+    observer.gate = () => new Promise((resolve) => (release = resolve));
+    const node = scriptedNode((init) =>
+      init.path === '/stamps' ? new Response(JSON.stringify(LIST), { status: 200, headers: { 'content-type': 'application/json' } }) : undefined
+    );
+    const p = parent(shell, 'getStorageStatus', {}, { node });
+    const out = p.api(calls.stamps());
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(node.dials.filter((init) => init.path === '/stamps')).toHaveLength(0);
+    expect(release).toEqual(expect.any(Function));
+    release();
+    expect((await out).result).toBeDefined();
+    expect(node.dials.filter((init) => init.path === '/stamps')).toHaveLength(1);
+    expect(seen.filter((entry) => entry.route.name === 'stamps')).toHaveLength(1);
+  });
+
   // (The readiness probe before it is one: the node's status, round 48.)
   test("another form (a chunk) is no boundary read: nothing recorded", async () => {
     const shell = makeShell();

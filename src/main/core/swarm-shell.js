@@ -1741,6 +1741,13 @@ class SwarmShell {
         if (!sending) return failed(life.aborted ? 'aborted' : 'error');
       }
       let response;
+      // A read of the list or a batch waits while a resize samples its own
+      // (node-read-boundary.js gate, Codex round 58).
+      const turn = nodeReads.gate({ method: call.method, path: target(call) });
+      if (turn) {
+        await turn;
+        if (life.aborted) return failed('aborted');
+      }
       boundaryRead = nodeReads.begin({ method: call.method, path: target(call), backend: entry.backend });
       try {
         response = await callAnt(entry.backend, {

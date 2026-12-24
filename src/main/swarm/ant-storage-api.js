@@ -281,6 +281,10 @@ async function antGet(endpoint, { headers, signal } = {}) {
   // for the agent) is read whole here, and its answer recorded, before the
   // caller reads the same body.
   const boundary = require('./node-read-boundary');
+  // A read of the list or a batch waits while a resize samples its own
+  // (Codex round 58).
+  const turn = boundary.gate({ method: 'GET', path: endpoint });
+  if (turn) await turn;
   const read = boundary.begin({ method: 'GET', path: endpoint, backend });
   let response;
   try {

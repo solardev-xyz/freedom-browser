@@ -2660,7 +2660,7 @@ function createPublishSetupService({
     const [nodeRes, readinessRes, stampsRes] = await Promise.all([
       api.getNode({ timeoutMs: PROBE_TIMEOUT_MS }),
       api.getReadiness({ timeoutMs: PROBE_TIMEOUT_MS }),
-      listing ? api.getStamps({ timeoutMs: LIST_TIMEOUT_MS }) : null,
+      listing ? ownList(() => api.getStamps({ timeoutMs: LIST_TIMEOUT_MS })) : null,
     ]);
     if (!sameNode(probedOn) || gen !== probeGen) return;
     const stamps = stampsRes ? listOf(stampsRes) : undefined;
@@ -3506,7 +3506,7 @@ function createPublishSetupService({
     confirmTimer = null;
     if (operation !== current || current.phase !== 'confirming') return;
     // A boundary read: an observation of the list like any other.
-    const res = await api.getStamps({ timeoutMs: LIST_TIMEOUT_MS });
+    const res = await ownList(() => api.getStamps({ timeoutMs: LIST_TIMEOUT_MS }));
     if (operation !== current || current.phase !== 'confirming') return;
     const listed = res.ok && Array.isArray(res.data?.stamps);
     const batch = listed
@@ -3903,6 +3903,8 @@ function createPublishSetupService({
   }
 
   async function askApproval(current, record, next, owner = null) {
+    // The sequence of reads ends here: the panel is the user's time.
+    closeWindows(current);
     // Which node this is before anything is asked: one that holds the cap.
     const gen = current.readGen;
     // A buy reads the node's list for its ask too (Codex round 34): what the
@@ -4017,6 +4019,8 @@ function createPublishSetupService({
       // The chain bridge's budget opens only for the write itself (execute),
       // so nothing Ant does on its own while this waits can spend it.
       current.approval = record;
+      // A new approval: no revocation of the one before stands on it.
+      current.approvalRevoked = false;
       current.approvalSpawn = currentSpawn();
       // The book its deposit and settlement go to: the one the card's own
       // snapshot was built on, never what a read failing meanwhile leaves
@@ -4080,6 +4084,14 @@ function createPublishSetupService({
   }
 
   async function execute(current) {
+    const close = openWindow(current);
+    try {
+      await executeOnce(current);
+    } finally {
+      close();
+    }
+  }
+  async function executeOnce(current) {
     // Exactly once per quote that said the funds are there: a second quote
     // landing while this one runs finds `executed` set and leaves.
     if (current.executed) return;
@@ -4153,7 +4165,7 @@ function createPublishSetupService({
     // depth the bridge checks it at.
     if (current.kind === 'extend') {
       // A boundary read: recorded and checked as it answers.
-      const listed = await api.getStamps({ timeoutMs: LIST_TIMEOUT_MS });
+      const listed = await ownList(() => api.getStamps({ timeoutMs: LIST_TIMEOUT_MS }));
       const listedSeq = listed.read?.seq ?? null;
       if (disposed || operation !== current) return;
       const batch = Array.isArray(listed?.data?.stamps)
@@ -4167,10 +4179,7 @@ function createPublishSetupService({
         // A newer read of the batch answered meanwhile (round 37): this
         // failed list ends nothing; back to pricing, nothing spent.
         if (listedSeq !== null && askState({ kind: current.kind, params: current.params, snapshot: [{ key: `batch:${current.params.batchId}`, seq: listedSeq, value: null }] }, 'ask', { life: false }) === 'changed') {
-          current.executed = false;
-          current.phase = 'quoting';
-          emit();
-          scheduleQuote(current, 0);
+          backToPricing(current);
           return;
         }
         failOperation(current, 'list-unreadable');
@@ -4229,6 +4238,19 @@ function createPublishSetupService({
     // wallet is short goes back to funding, the approval kept.
     let dispatch = null;
     if (current.kind === 'extend' && current.params.depth != null) {
+      // The payer's book once more on the pass that pays (Codex round 58),
+      // before the price so its balances stay the newest: the one approved,
+      // read again; another, or none read, refuses before anything is
+      // priced.
+      await api.getSettlementDeposit();
+      if (disposed || operation !== current || current.phase !== 'executing') return;
+      const key = `bookpolicy:${current.approval.wallet}`;
+      const book = observations.get(key);
+      const approvedBook = (current.approvedSnapshot ?? []).find((entry) => entry.key === key);
+      if (!book || book.failed || !approvedBook || book.value !== approvedBook.value) {
+        refuseApproval(current);
+        return;
+      }
       const fresh = await fetchQuote(current);
       if (disposed || operation !== current || current.phase !== 'executing') return;
       if (nodeRun !== checkedRun || !ownNodeUp()) {
@@ -4311,6 +4333,8 @@ function createPublishSetupService({
       refuseApproval(current);
       return;
     }
+    // The reads are done: the write is no sample (round 58).
+    closeWindows(current);
     spendPolicy.open(current.id, budgetOf(current, current.approval));
     current.budgetOpen = true;
     current.budgetPaused = false;
@@ -4684,7 +4708,7 @@ function createPublishSetupService({
     // A boundary read (Codex round 38): what the node's list shows is
     // recorded and checked against the standing ask the moment it answers,
     // before the price is awaited, so a withdrawal is published at once.
-    const res = await api.getStamps({ timeoutMs: LIST_TIMEOUT_MS });
+    const res = await ownList(() => api.getStamps({ timeoutMs: LIST_TIMEOUT_MS }));
     const listSeq = res.read?.seq ?? null;
     // Another read took over meanwhile: this list changes nothing, its
     // errors included (that read has its own).
@@ -4813,7 +4837,7 @@ function createPublishSetupService({
   // check's): the newest observation, recorded only for the node it asked.
   async function readInventory() {
     // A boundary read: recorded, and checked, as it answers.
-    await api.getStamps({ timeoutMs: LIST_TIMEOUT_MS });
+    await ownList(() => api.getStamps({ timeoutMs: LIST_TIMEOUT_MS }));
   }
   // The list read again in full because a read left room or a batch
   // unconfirmed: one at a time, however many reads asked for it (round 41).
@@ -6321,6 +6345,13 @@ function createPublishSetupService({
       failOperation(current, 'batch-expired');
       return;
     }
+    // An approval a read revoked goes first (Codex round 58), whatever
+    // else is unread: a read that recovers next can't save it.
+    if (revoked) {
+      dropApproval(current);
+      figuresChanged(current);
+      return;
+    }
     // The batch must still outlive the top-up while it is asked about or
     // waited for (Codex rounds 54, 55): a condition of the ask itself
     // (askState), so a reading too late for it withdraws the ask at once
@@ -6333,11 +6364,6 @@ function createPublishSetupService({
       current.notice = { kind: 'batch-life-unconfirmed' };
       emit();
       scheduleQuote(current);
-      return;
-    }
-    if (revoked) {
-      dropApproval(current);
-      figuresChanged(current);
       return;
     }
     if (!current.snapshot) return;
@@ -6366,11 +6392,15 @@ function createPublishSetupService({
     current.approvalRevoked = false;
     current.finalCheck = false;
   }
-  // A resize whose price about to be sent was superseded, or says the wallet
-  // is short (Codex round 57): priced again at once, the approval kept for
-  // a price it still covers; nothing spent.
+  // Out of the execution, back to pricing at once, nothing spent: a resize
+  // whose price about to be sent was superseded, or says the wallet is
+  // short (Codex round 57), or a failed list a newer read answered. The
+  // approval is kept for a price it still covers, unless a read revoked it
+  // meanwhile (round 58).
   function backToPricing(current) {
     current.executed = false;
+    // One a read revoked during the execution goes with it (round 58).
+    if (current.approvalRevoked) dropApproval(current);
     current.phase = 'quoting';
     emit();
     scheduleQuote(current, 0);
@@ -6408,15 +6438,60 @@ function createPublishSetupService({
   // A resize's pricing in flight (resizeReading): counted around each.
   async function requote(current) {
     current.pricing = (current.pricing ?? 0) + 1;
+    const close = openWindow(current);
     try {
       await priceOnce(current);
     } finally {
       current.pricing -= 1;
+      close();
     }
   }
   function resizeReading() {
-    const current = operation;
-    return Boolean(current) && current.kind === 'extend' && current.params?.depth != null && (current.phase === 'executing' || (current.pricing ?? 0) > 0);
+    return samplingWindows > 0;
+  }
+  // A resize's own list, price and checks as one bounded sequence (Codex
+  // round 58): while one runs, a list another surface reads waits its turn
+  // (node-read-boundary.js gate), so no later sample cuts across them; the
+  // sequence ends before the approval panel is awaited and before the
+  // write. Each opening returns its own closer, closing once;
+  // closeWindows ends all of an operation's.
+  let samplingWindows = 0;
+  let samplingDone = null;
+  let releaseSampling = null;
+  function openWindow(current) {
+    if (!(current.kind === 'extend' && current.params?.depth != null)) return () => {};
+    if (samplingWindows === 0) samplingDone = new Promise((resolve) => (releaseSampling = resolve));
+    samplingWindows += 1;
+    let open = true;
+    const close = () => {
+      if (!open) return;
+      open = false;
+      current.windows.delete(close);
+      samplingWindows = Math.max(0, samplingWindows - 1);
+      if (samplingWindows === 0) {
+        releaseSampling?.();
+        releaseSampling = null;
+        samplingDone = null;
+      }
+    };
+    (current.windows ??= new Set()).add(close);
+    return close;
+  }
+  function closeWindows(current) {
+    for (const close of [...(current.windows ?? [])]) close();
+  }
+  // The service's own list reads go at once, whatever window is open.
+  let selfListing = false;
+  function ownList(call) {
+    selfListing = true;
+    try {
+      return call();
+    } finally {
+      selfListing = false;
+    }
+  }
+  function listTurn() {
+    return samplingWindows > 0 && !selfListing ? samplingDone : null;
   }
   async function priceOnce(current) {
     quoteTimer = null;
@@ -7394,6 +7469,12 @@ function createPublishSetupService({
   function dispose() {
     disposed = true;
     nodeReads.clearObserver(readObserver);
+    // No list waits on a service that's gone.
+    if (operation) closeWindows(operation);
+    samplingWindows = 0;
+    releaseSampling?.();
+    releaseSampling = null;
+    samplingDone = null;
     // Still subscribed: a give-back the bridge says during the node's
     // wind-down reaches its record (handleSwapEvent), while no new payment
     // is this service's. Unsaved changes are written now.
@@ -7421,7 +7502,7 @@ function createPublishSetupService({
   armPaymentTimer();
 
   // Every read at the read boundary reaches this service (Codex round 38).
-  const readObserver = { begin: beginRead, record: recordRead };
+  const readObserver = { begin: beginRead, record: recordRead, gate: listTurn };
   nodeReads.setObserver(readObserver);
 
   return {

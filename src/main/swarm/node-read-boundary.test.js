@@ -155,6 +155,59 @@ describe("main's own reads (ant-storage-api.js)", () => {
     }
   });
 
+  // Codex round 58: a read of the list or of one batch waits while the
+  // observer samples its own (its `gate`); any other read goes at once.
+  test("a list or batch read waits for the observer's turn; its order is taken when it goes; another read never waits", async () => {
+    let release;
+    const turn = new Promise((resolve) => (release = resolve));
+    observer.gate = () => turn;
+    expect(nodeReads.gate({ method: 'GET', path: '/stamps' })).not.toBeNull();
+    expect(nodeReads.gate({ method: 'GET', path: `/stamps/${id}` })).not.toBeNull();
+    expect(nodeReads.gate({ method: 'GET', path: `/batches/${id}` })).not.toBeNull();
+    for (const path of ['/wallet', '/chainstate', '/v0/settlement/deposit', '/v0/storage/quote?depth=20&days=30', '/health']) {
+      expect(nodeReads.gate({ method: 'GET', path })).toBeNull();
+    }
+    const listFetch = respond({ stamps: [] });
+    const walletFetch = respond({ walletAddress: '0x' + '12'.repeat(20) });
+    const listed = api.getStamps({ fetchImpl: listFetch });
+    await api.getWallet({ fetchImpl: walletFetch });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(listFetch).not.toHaveBeenCalled();
+    expect(seen.map(({ route }) => route.name)).toEqual(['wallet']);
+    release();
+    await listed;
+    expect(listFetch).toHaveBeenCalledTimes(1);
+    expect(seen.map(({ token, route }) => [token.n, route.name])).toEqual([[1, 'wallet'], [2, 'stamps']]);
+  });
+
+  test("the agent's chain batch read over antGet waits for the turn too", async () => {
+    const { antBackend } = require('./bzz-protocol');
+    const request = jest.fn(async () => new Response(JSON.stringify({ batchID: id }), { status: 200 }));
+    const spy = jest.spyOn(require('./bzz-protocol'), 'antBackend').mockImplementation((opts) => ({ ...antBackend(opts), url: 'http://127.0.0.1:11633', request }));
+    let release;
+    observer.gate = () => new Promise((resolve) => (release = resolve));
+    try {
+      const read = api.antGet(nodeReads.PATHS.chainBatch(id));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(request).not.toHaveBeenCalled();
+      release();
+      await read;
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('no turn to wait for, or an observer whose turn throws: the read goes at once', async () => {
+    observer.gate = () => null;
+    expect(nodeReads.gate({ method: 'GET', path: '/stamps' })).toBeNull();
+    observer.gate = () => {
+      throw new Error('broke');
+    };
+    expect(nodeReads.gate({ method: 'GET', path: '/stamps' })).toBeNull();
+    await expect(api.getStamps({ fetchImpl: respond({ stamps: [] }) })).resolves.toMatchObject({ ok: true });
+  });
+
   test('without an observer nothing is recorded and the answer is as the node gave it; an observer that throws never breaks the reader', async () => {
     nodeReads.clearObserver(observer);
     const plain = await api.getStamps({ fetchImpl: respond({ stamps: [] }) });
