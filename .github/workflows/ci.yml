@@ -1071,8 +1071,10 @@ jobs:
       # what the real vault's seed proves. `wallet-touch-id-rows.spec.js`
       # (#1585) leaves Touch ID out of the wallet screens where the platform
       # has none. `sidebar-unlock-fit.spec.js` (#1584) keeps every vault unlock
-      # row's Unlock button inside the 320px sidebar. The anvil-backed Safe
-      # specs run in `e2e-safe` below.
+      # row's Unlock button inside the 320px sidebar.
+      # `safe-status-buttons.spec.js` (#1623) keeps the Safe card's and signing
+      # board's filled primary buttons on their accent in both themes. The
+      # anvil-backed Safe specs run in `e2e-safe` below.
       - name: Run wallet approval E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
@@ -1085,6 +1087,7 @@ jobs:
             test-e2e/x402-spend-cap.spec.js \
             test-e2e/sidebar-in-flight-chrome.spec.js \
             test-e2e/safe-send-chain.spec.js \
+            test-e2e/safe-status-buttons.spec.js \
             test-e2e/publisher-identity-selector.spec.js \
             test-e2e/browsing-credit.spec.js \
             test-e2e/publish-setup-rediscovery.spec.js \

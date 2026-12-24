@@ -1,0 +1,1 @@
+- Filled Safe buttons are readable in the light theme: Activate on a new multi-owner account, and the Ledger sign and execute retry buttons on the signing board. A hovered filled button keeps its colour in both themes ([#1623](https://github.com/solardev-xyz/freedom-browser/issues/1623))
