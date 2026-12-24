@@ -4789,7 +4789,17 @@
                     <line x1="12" y1="9" x2="12" y2="13" />
                     <line x1="12" y1="17" x2="12.01" y2="17" />
                   </svg>
-                  <span id="x402-approval-warning-text"></span>
+                  <!-- Both wordings share one grid cell, the one not shown
+                       invisible, so the callout is as tall as the longer one
+                       and ticking auto-pay moves nothing below it (#1624). -->
+                  <span class="x402-warning-texts">
+                    <span id="x402-approval-warning-text"></span>
+                    <span
+                      class="x402-warning-reserve"
+                      id="x402-approval-warning-reserve"
+                      aria-hidden="true"
+                    ></span>
+                  </span>
                 </div>
 
                 <div class="dapp-tx-unlock hidden" id="x402-approval-unlock">
@@ -4898,6 +4908,13 @@
                     class="x402-grant-error hidden"
                     id="x402-approval-grant-cap-error"
                     role="alert"
+                  ></p>
+                  <!-- The error ticking the box would show, kept in place
+                       invisibly while it is unticked so Pay stays put (#1624). -->
+                  <p
+                    class="x402-grant-error x402-grant-error-reserve hidden"
+                    id="x402-approval-grant-cap-error-reserve"
+                    aria-hidden="true"
                   ></p>
                 </div>
 

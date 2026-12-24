@@ -71,6 +71,7 @@ let insufficientFooterEl;
 let insufficientRefreshBtn;
 let warningEl;
 let warningTextEl;
+let warningReserveEl;
 let unlockBlock;
 let touchIdBtn;
 let passwordLink;
@@ -85,6 +86,7 @@ let ledgerNoteEl;
 let grantCapInput;
 let grantCapSymbol;
 let grantCapError;
+let grantCapErrorReserve;
 let grantWindowSelect;
 let rejectBtn;
 let approveBtn;
@@ -118,6 +120,7 @@ export function initDappX402() {
   insufficientRefreshBtn = document.getElementById('x402-approval-insufficient-refresh');
   warningEl = document.getElementById('x402-approval-warning');
   warningTextEl = document.getElementById('x402-approval-warning-text');
+  warningReserveEl = document.getElementById('x402-approval-warning-reserve');
   unlockBlock = document.getElementById('x402-approval-unlock');
   touchIdBtn = document.getElementById('x402-approval-touchid-btn');
   passwordLink = document.getElementById('x402-approval-password-link');
@@ -132,6 +135,7 @@ export function initDappX402() {
   grantCapInput = document.getElementById('x402-approval-grant-cap-input');
   grantCapSymbol = document.getElementById('x402-approval-grant-cap-symbol');
   grantCapError = document.getElementById('x402-approval-grant-cap-error');
+  grantCapErrorReserve = document.getElementById('x402-approval-grant-cap-error-reserve');
   grantWindowSelect = document.getElementById('x402-approval-grant-window-select');
   rejectBtn = document.getElementById('x402-approval-reject');
   approveBtn = document.getElementById('x402-approval-approve');
@@ -272,9 +276,9 @@ function resetGrantEditor() {
 // `{ grant: { capAmount, windowSeconds } }` for a valid cap, `{ error }`
 // otherwise. The cap must be positive, have no more decimals than the
 // selected asset, and cover the charge being approved (that payment is
-// counted against it).
-function readGrantFromInputs() {
-  if (!grantToggle?.checked || !pending) return { grant: undefined };
+// counted against it). `ticked` reads the inputs as if the box were ticked.
+function readGrantFromInputs({ ticked = Boolean(grantToggle?.checked) } = {}) {
+  if (!ticked || !pending) return { grant: undefined };
   const entry = pending.accepts?.[pending.selectedAcceptIndex];
   const decimals = entry?.asset?.decimals;
   if (typeof decimals !== 'number') return { grant: undefined };
@@ -296,6 +300,16 @@ function showGrantCapError(message) {
   grantCapInput?.setAttribute?.('aria-invalid', message ? 'true' : 'false');
 }
 
+// Unticked, the error ticking would show is laid out invisibly in the same
+// place, so the tick that shows it does not push Pay down under the pointer
+// (#1624). Ticked, the live error above holds the space itself.
+function reserveGrantCapError() {
+  if (!grantCapErrorReserve) return;
+  const reserved = grantToggle?.checked ? '' : readGrantFromInputs({ ticked: true }).error || '';
+  grantCapErrorReserve.textContent = reserved;
+  grantCapErrorReserve.classList.toggle('hidden', !reserved);
+}
+
 // Single owner of Pay's enabled state on an open card: the selected
 // entry must be payable (set by renderCard) and, with auto-pay ticked,
 // the cap must be valid. A locked vault or an in-flight signature keeps
@@ -303,6 +317,7 @@ function showGrantCapError(message) {
 function updatePayButton() {
   const { error } = readGrantFromInputs();
   showGrantCapError(error);
+  reserveGrantCapError();
   if (!pending || pending.signing) return;
   if (screen?.classList.contains('is-locked')) {
     approveBtn.disabled = true;
@@ -538,6 +553,11 @@ function renderCard() {
   updateOverCapWarning();
 }
 
+const OVER_CAP_REPLACES =
+  'This charge is more than your remaining allowance for this site. Paying replaces that allowance with the spend cap below, starting now, and counts this charge against it.';
+const OVER_CAP_COVERS_ONLY =
+  'This charge is more than your remaining allowance for this site. Paying covers this charge only; your allowance stays as it is.';
+
 // Over-cap warning for the SELECTED entry's autoPay state, worded for what
 // Pay does with the Auto-pay box as it is now (sign-flow.js, intercept.js):
 // unticked, this one charge is paid and the stored allowance (cap, amount
@@ -551,10 +571,19 @@ function updateOverCapWarning() {
     warningEl.classList.add('hidden');
     return;
   }
-  const replacing = Boolean(grantToggle?.checked) && !grantRow.classList.contains('hidden');
-  warningTextEl.textContent = replacing
-    ? 'This charge is more than your remaining allowance for this site. Paying replaces that allowance with the spend cap below, starting now, and counts this charge against it.'
-    : 'This charge is more than your remaining allowance for this site. Paying covers this charge only; your allowance stays as it is.';
+  const grantOffered = !grantRow.classList.contains('hidden');
+  const replacing = Boolean(grantToggle?.checked) && grantOffered;
+  warningTextEl.textContent = replacing ? OVER_CAP_REPLACES : OVER_CAP_COVERS_ONLY;
+  // The other wording, laid out invisibly under this one, so the callout is
+  // as tall as the longer of the two and ticking the box moves nothing below
+  // it (#1624). Without the box there is nothing to tick.
+  if (warningReserveEl) {
+    warningReserveEl.textContent = !grantOffered
+      ? ''
+      : replacing
+        ? OVER_CAP_COVERS_ONLY
+        : OVER_CAP_REPLACES;
+  }
   warningEl.classList.remove('hidden');
 }
 
