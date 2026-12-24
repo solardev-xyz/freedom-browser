@@ -4001,6 +4001,9 @@ function createPublishSetupService({
       // that differs, or fails, refuses (round 35).
       current.finalCheck = true;
       current.approvedSnapshot = current.snapshot;
+      // The rate confirmed and the time its price was asked (decayedResize).
+      current.approvedRate = current.pricedRate ?? null;
+      current.approvedPricedAt = current.pricedAt ?? null;
       log.info(
         `[PublishSetup] ${actionLabel(current.kind)} approved${again ? ' again' : ''}`
       );
@@ -4138,7 +4141,7 @@ function createPublishSetupService({
       if (!listed?.ok) {
         // A newer read of the batch answered meanwhile (round 37): this
         // failed list ends nothing; back to pricing, nothing spent.
-        if (listedSeq !== null && askState({ kind: current.kind, params: current.params, snapshot: [{ key: `batch:${current.params.batchId}`, seq: listedSeq, value: null }] }) === 'changed') {
+        if (listedSeq !== null && askState({ kind: current.kind, params: current.params, snapshot: [{ key: `batch:${current.params.batchId}`, seq: listedSeq, value: null }] }, 'ask', { life: false }) === 'changed') {
           current.executed = false;
           current.phase = 'quoting';
           emit();
@@ -4217,18 +4220,9 @@ function createPublishSetupService({
       // below refuses it.
     }
     // The old batch must live until the top-up reaches the contract (Codex
-    // round 53), on the newest countdown read of it.
-    if (current.kind === 'extend') {
-      const life = lifeVerdict(current, current.quote);
-      if (life === 'late') {
-        failOperation(current, 'too-late-to-extend');
-        return;
-      }
-      if (life === 'unknown') {
-        refuseApproval(current);
-        return;
-      }
-    }
+    // rounds 53 to 55): a condition of the approval itself (askState), so
+    // the check below refuses one too late, or whose time left is unread,
+    // and the price read again ends it there.
     // Right before the budget opens, after every read above: the one decider
     // again. A watch's read, a landing or the batch list since that changed
     // what the user approved, or couldn't be read, refuses: nothing spent,
@@ -4634,7 +4628,7 @@ function createPublishSetupService({
     // this one superseded, so it decides nothing, its errors included, and
     // never ends the operation; a price is read afresh.
     const batchEntry = { key: `batch:${current.params.batchId}`, seq: listSeq, value: !listed ? null : batch ? batchFact(batch) : 'absent' };
-    if (listSeq !== null && askState({ kind: current.kind, params: current.params, snapshot: [batchEntry] }) !== 'valid' && !(current.kind === 'extend' && expiredIds.has(current.params.batchId))) {
+    if (listSeq !== null && askState({ kind: current.kind, params: current.params, snapshot: [batchEntry] }, 'ask', { life: false }) !== 'valid' && !(current.kind === 'extend' && expiredIds.has(current.params.batchId))) {
       scheduleQuote(current, 0);
       return false;
     }
@@ -5432,8 +5426,13 @@ function createPublishSetupService({
       if (query.batchId && query.depth !== null) {
         const facts = resizeFacts(query, data);
         if (facts.depth !== null) observeDepth(seq, query.batchId, facts.depth);
-        if (query.days === '0') observe(`remaining:${query.batchId}`, seq, facts.remaining ?? undefined, { check: false });
-        else observeMixedQuote(seq, query, data, facts.depth);
+        if (query.days === '0') {
+          observe(`remaining:${query.batchId}`, seq, facts.remaining ?? undefined, { check: false });
+          // The exact balance left, at the rate confirmed, is how long the
+          // batch has left too (Codex round 55): a waiting extension of it
+          // stands on that.
+          if (facts.remaining !== null && confirmedRate()) observeLife(seq, query.batchId, (5n * BigInt(facts.remaining)) / BigInt(observations.get('rate').value));
+        } else observeMixedQuote(seq, query, data, facts.depth);
         checkRemaining(query.batchId);
         checkResize(query.batchId);
         checkMixedAgainstRate(query.batchId);
@@ -5516,14 +5515,20 @@ function createPublishSetupService({
       .then(() => readPostageFloor())
       .catch(() => null);
     const word = (value) => Promise.resolve(value).then((read) => (typeof read === 'bigint' ? read : null), () => null);
+    // Either word failing leaves the floor unread at once, whatever the
+    // other call is doing (Codex round 55).
+    const required = (read) => {
+      if (read === null) observe('floor', seq, undefined);
+      return read;
+    };
     const pricing = word(calls?.price).then((price) => {
-      if (price === null) observe('rate', seq, undefined);
+      if (price === null) observe('rate', seq, undefined, { check: false });
       else recordRate(seq, price.toString());
-      return price;
+      return required(price);
     });
-    const [minimum, price] = await Promise.all([word(calls?.minimum), pricing]);
+    const [minimum, price] = await Promise.all([word(calls?.minimum).then(required), pricing]);
     const floor = minimum !== null && price !== null ? { minimum, price } : null;
-    observe('floor', seq, floor ? `${minimum}:${price}` : undefined);
+    if (floor) observe('floor', seq, `${minimum}:${price}`);
     return { seq, floor };
   }
   // Whether that balance clears the contract's floor once the resize lands,
@@ -6019,11 +6024,23 @@ function createPublishSetupService({
    * observation differs from the value it stands on (exact, before any
    * rounding; unknown equals nothing).
    */
-  function askState(op, mode = 'ask', { fresh = null } = {}) {
+  function askState(op, mode = 'ask', { fresh = null, life = true } = {}) {
     const entries = mode === 'authorization' ? op?.approvedSnapshot : op?.snapshot;
     if (!Array.isArray(entries) || entries.length === 0) return 'changed';
     if (op.kind === 'extend' && expiredIds.has(op.params.batchId)) return 'changed';
     let failed = false;
+    // An extension's batch must outlive its top-up, at every handoff (Codex
+    // round 55): too late is a change, a time left no reading says a
+    // failure. (Not for a list or price checked on its own: `life` false.)
+    if (life && op.kind === 'extend') {
+      const verdict = lifeVerdict(op, op.quote);
+      if (verdict === 'late') return 'changed';
+      if (verdict === 'unknown') failed = true;
+    }
+    // A zero-day resize priced again lower by just its batch's decay since
+    // the approved price keeps its approval (decayedResize).
+    let decayed = null;
+    const decayKeys = mode === 'authorization' && op.kind === 'extend' ? [priceKeyOf(op), `remaining:${op.params.batchId}`] : [];
     for (const entry of entries) {
       const seen = observations.get(entry.key);
       const newer = Boolean(seen) && seen.seq > entry.seq;
@@ -6036,9 +6053,17 @@ function createPublishSetupService({
         continue;
       }
       if (entry.value !== null && seen.value === entry.value) continue;
+      // An approved zero-day resize's balance a countdown says moved (a
+      // block passed): unconfirmed, not changed, until a price says whether
+      // it is just the decay (decayedResize).
+      if (decayKeys[1] === entry.key && seen.value === REMAINING_MOVED && op.approvedRate && String(op.params.days ?? 0) === '0' && op.params.depth != null) {
+        failed = true;
+        continue;
+      }
       // A resize's floor (Codex round 53): a newer floor and price it still
       // clears change nothing; one it doesn't is a change.
       if (entry.grown !== undefined && clearsFloor(BigInt(entry.grown), seen.value)) continue;
+      if (decayKeys.includes(entry.key) && (decayed ??= decayedResize(op))) continue;
       // The one change an approval allows: the payer's xDAI rising, between
       // two balances read as numbers. A verified landing (`landed:<hash>`)
       // is a change, never compared as a number (round 37).
@@ -6048,6 +6073,57 @@ function createPublishSetupService({
       return 'changed';
     }
     return failed ? 'failed' : 'valid';
+  }
+  // Whether a zero-day resize's newest price differs from the approved one
+  // only by its batch's decay since (the coordinator's decision, round 55,
+  // for the owner): the same batch, depth, payer, chequebook and confirmed
+  // rate; a balance left lower by a whole number of blocks at that rate, no
+  // more blocks than could have passed since the approved price was asked
+  // (one more for a block boundary); the amount per chunk and plan cost
+  // those of the balance now, every other figure the same or below. The
+  // user then gets what they approved, the same expiry, for less; the write
+  // sends the fresh amount. Anything else asks again.
+  const BLOCK_MS = 5000;
+  function decayedResize(op) {
+    if (op.kind !== 'extend' || op.params.depth == null || String(op.params.days ?? 0) !== '0') return false;
+    const rate = op.approvedRate;
+    const seenRate = observations.get('rate');
+    if (!rate || !seenRate || seenRate.failed || seenRate.value !== rate || !Number.isFinite(op.approvedPricedAt)) return false;
+    const approved = op.approvedSnapshot ?? [];
+    const priceKey = priceKeyOf(op);
+    const leftKey = `remaining:${op.params.batchId}`;
+    const oldPrice = approved.find((entry) => entry.key === priceKey);
+    const oldLeft = approved.find((entry) => entry.key === leftKey);
+    const newPrice = observations.get(priceKey);
+    const newLeft = observations.get(leftKey);
+    if (!oldPrice || !oldLeft || !newPrice || !newLeft || newPrice.failed || newLeft.failed) return false;
+    if (!isDecimal(oldLeft.value) || !isDecimal(newLeft.value)) return false;
+    const before = BigInt(oldLeft.value);
+    const after = BigInt(newLeft.value);
+    const perBlock = BigInt(rate);
+    if (before <= 0n || after > before || (before - after) % perBlock !== 0n) return false;
+    const blocks = (before - after) / perBlock;
+    if (blocks > BigInt(Math.floor((now() - op.approvedPricedAt) / BLOCK_MS) + 1)) return false;
+    let was;
+    let is;
+    try {
+      was = JSON.parse(oldPrice.value);
+      is = JSON.parse(newPrice.value);
+    } catch {
+      return false;
+    }
+    // [wallet, depth, days, amountPerChunk, planCostPlur, settlementDepositPlur,
+    // chequebook, depositPlur, targetPlur, shortfallPlur, bzzToAcquirePlur,
+    // swapInputWei, gasReserveWei, xdaiRequiredWei] (priceValue).
+    if (!Array.isArray(was) || !Array.isArray(is) || was.length !== 14 || is.length !== 14) return false;
+    if ([0, 1, 2, 5, 6, 7, 8, 9, 12].some((i) => was[i] !== is[i])) return false;
+    const [oldAmount, oldCost, newAmount, newCost] = [was[3], was[4], is[3], is[4]].map((value) => toBigInt(decimal(value) ?? null));
+    if ([oldAmount, oldCost, newAmount, newCost].some((value) => value === null) || oldAmount % before !== 0n) return false;
+    if (newAmount !== (oldAmount / before) * after || newCost * oldAmount !== oldCost * newAmount) return false;
+    return [10, 11, 13].every((i) => {
+      const [then, nowValue] = [toBigInt(decimal(was[i]) ?? null), toBigInt(decimal(is[i]) ?? null)];
+      return then !== null && nowValue !== null && nowValue <= then;
+    });
   }
   function askValid(op) {
     return askState(op) === 'valid';
@@ -6088,15 +6164,12 @@ function createPublishSetupService({
       return;
     }
     // The batch must still outlive the top-up while it is asked about or
-    // waited for (Codex round 54): a reading too late for it withdraws the
-    // ask at once and prices again, where the node's own list decides (a
-    // single read disagreeing with it is no drain); a time left no reading
-    // says takes the funding instructions until one does.
+    // waited for (Codex rounds 54, 55): a condition of the ask itself
+    // (askState), so a reading too late for it withdraws the ask at once
+    // and prices again, where the node's own list decides (a single read
+    // disagreeing with it is no drain); a time left no reading says takes
+    // the funding instructions until one does, saying so.
     const life = current.kind === 'extend' ? lifeVerdict(current, current.quote) : 'ok';
-    if (life === 'late') {
-      figuresChanged(current);
-      return;
-    }
     if (life === 'unknown' && current.phase === 'awaiting-funds') {
       withdrawFigure(current);
       current.notice = { kind: 'batch-life-unconfirmed' };
@@ -6132,6 +6205,8 @@ function createPublishSetupService({
   function dropApproval(current) {
     current.approval = null;
     current.approvedSnapshot = null;
+    current.approvedRate = null;
+    current.approvedPricedAt = null;
     current.approvalRevoked = false;
     current.finalCheck = false;
   }
@@ -6279,7 +6354,7 @@ function createPublishSetupService({
       if (antStorageApi.isStorageRouteMissing(res) && account) account.storage = 'missing';
       // A newer read of this price answered first: this failure is
       // superseded and ends nothing (round 37); a price is read afresh.
-      if (priceSeq !== null && askState({ kind: current.kind, params: current.params, snapshot: [{ key: priceKeyOf(current), seq: priceSeq, value: null }] }) !== 'valid') {
+      if (priceSeq !== null && askState({ kind: current.kind, params: current.params, snapshot: [{ key: priceKeyOf(current), seq: priceSeq, value: null }] }, 'ask', { life: false }) !== 'valid') {
         scheduleQuote(current, 0);
         return;
       }
@@ -6455,10 +6530,19 @@ function createPublishSetupService({
         return;
       }
       const verdict = floorVerdict(current.params, res.data, current, floor);
-      // 'rate-moved' goes on: the floor's price, observed as the rate,
-      // already contradicts the rate this price stands on, so it is never
-      // asked about and is priced again at once on the contract's rate
-      // (askApproval, and the short price's own check).
+      // The contract's rate is another than this price's: nothing derived
+      // from the old rate counts (its balance, its time left), so it is
+      // priced again at once on the rate there is (Codex round 55).
+      if (verdict === 'rate-moved') {
+        if (current.finalCheck) {
+          refuseApproval(current);
+          return;
+        }
+        withdrawFigure(current);
+        emit();
+        scheduleQuote(current, 0);
+        return;
+      }
       if (verdict === 'below') {
         failOperation(current, 'resize-below-minimum');
         return;
@@ -6543,7 +6627,7 @@ function createPublishSetupService({
       scheduleQuote(current);
       return;
     }
-    const standing = built.overtaken ? 'changed' : askState({ kind: current.kind, params: current.params, snapshot: built.entries });
+    const standing = built.overtaken ? 'changed' : askState({ kind: current.kind, params: current.params, snapshot: built.entries }, 'ask', { life: false });
     if (standing !== 'valid') {
       if (current.finalCheck) {
         refuseApproval(current);
@@ -6651,6 +6735,8 @@ function createPublishSetupService({
     }
     current.quote = quote;
     current.snapshot = built.entries;
+    current.pricedAt = priceAt;
+    current.pricedRate = confirmedRate() ? observations.get('rate').value : null;
     current.snapshotBook = built.book ?? null;
     current.pricedBy = pricedBy;
     current.notice = null;
