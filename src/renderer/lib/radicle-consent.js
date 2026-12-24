@@ -158,9 +158,13 @@ function prompt({ title, origin, wants, allows, warning, approveLabel, owner, al
       alwaysRow?.classList.add('hidden');
     }
 
-    pending = { resolve, reject, sidebarWasOpen: isSidebarVisible(), owner, offersAlways };
-
+    // Taken over before `pending` is set: hideAllSubscreens() refuses (throws)
+    // while a device signature is in flight, and a request left pending with
+    // its screen never shown would lock out every later prompt.
+    const sidebarWasOpen = isSidebarVisible();
     hideAllSubscreens();
+    pending = { resolve, reject, sidebarWasOpen, owner, offersAlways };
+
     walletState.identityView?.classList.add('hidden');
     screen.classList.remove('hidden');
     openSidebarForConsent();

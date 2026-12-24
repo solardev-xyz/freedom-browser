@@ -117,6 +117,23 @@ describe('radicle-consent owner binding', () => {
     await expect(next).resolves.toBeUndefined();
   });
 
+  test('a prompt refused because a signature is in flight leaves the slot free', async () => {
+    const { mod, elementsById, walletStateMocks } = await loadConsent();
+    const owner = createElement('webview');
+    walletStateMocks.hideAllSubscreens.mockImplementationOnce(() => {
+      throw Object.assign(new Error('A signature is in progress'), { code: -32002 });
+    });
+
+    await expect(mod.showRadicleConnect('https://app.example', owner)).rejects.toMatchObject({
+      code: -32002,
+    });
+    expect(elementsById['sidebar-radicle-consent'].classList.contains('hidden')).toBe(true);
+
+    const next = mod.showRadicleConnect('https://app.example', owner);
+    elementsById['radicle-consent-approve'].dispatch('click');
+    await expect(next).resolves.toBeUndefined();
+  });
+
   test('dismissRadicleConsent with a different owner is a no-op', async () => {
     const { mod, elementsById } = await loadConsent();
     const owner = createElement('webview');
