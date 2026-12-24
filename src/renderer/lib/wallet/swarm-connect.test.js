@@ -164,7 +164,7 @@ async function loadSwarmConnect() {
   global.document = document;
   global.window = {
     swarmPermissions: {
-      getPermission: jest.fn().mockResolvedValue(null),
+      getAllPermissions: jest.fn().mockResolvedValue([]),
       setAutoApprove: jest.fn().mockResolvedValue({ success: true }),
     },
     pagePrompts: {
@@ -241,7 +241,7 @@ describe('disconnectSwarmApp', () => {
     const visible = { send: jest.fn() };
     provider.getActivePageUrl.mockReturnValue('bzz://visible');
     provider.getActiveWebview.mockReturnValue(visible);
-    global.window.swarmPermissions.getPermission.mockResolvedValue({ autoApprove: {} });
+    global.window.swarmPermissions.getAllPermissions.mockResolvedValue([{ origin: 'bzz://visible', autoApprove: {} }]);
     global.window.swarmPermissions.revokePermission = jest.fn().mockResolvedValue({ success: true });
     const banner = ctx.elements['swarm-connection-banner'];
 

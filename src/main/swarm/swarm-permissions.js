@@ -120,7 +120,8 @@ function getPermission(origin) {
  * The origin's grant as the core holds it now, or null (core/grants.js
  * `confirm`), for a change main makes only if the site holds something.
  * Each such change runs under the site's lock (page-swarm.js
- * `writeUnderKey`, the chrome's handlers below), where the mirror alone
+ * `writeUnderKey`, the chrome's handlers below), as does the permission
+ * screen's read (swarm:get-permission), where the mirror alone
  * can't answer: another change's `approval.changed`, a manifest check's
  * among them, forgets the key at once and reads it again, and the check
  * frees the lock before that read lands. Rejects, with nothing changed,
@@ -465,9 +466,15 @@ function whenLoaded() {
  * Register IPC handlers for Swarm permissions.
  */
 function registerSwarmPermissionsIpc() {
-  ipcMain.handle(IPC.SWARM_GET_PERMISSION, (_event, origin) => {
-    return getPermission(origin);
-  });
+  // The site's permission screen reads the record as the core holds it,
+  // after every change to the site queued before it (`confirmPermission`
+  // under the site's lock), never main's mirror alone, which forgets the
+  // key at each `approval.changed` until its read lands. Rejects when the
+  // core can't be asked. The connection banner reads the mirror
+  // (swarm:get-all-permissions): it never waits for a site's lock.
+  ipcMain.handle(IPC.SWARM_GET_PERMISSION, (_event, origin) =>
+    withOriginLock(origin, () => confirmPermission(origin))
+  );
 
   // Refused for every site (freedom-core design 0011, "Grants"; PRQ-7b): a
   // Swarm connection is written by main itself, for the key it attested,

@@ -134,6 +134,8 @@ const permissionElementIds = [
   'sidebar-swarm-permissions',
   'swarm-perms-back',
   'swarm-perms-site',
+  'swarm-perms-error',
+  'swarm-perms-switches',
   'swarm-perms-publish-toggle',
   'swarm-perms-feeds-toggle',
   'swarm-perms-signing-toggle',
@@ -489,6 +491,8 @@ describe('permission-manage: Swarm messaging can only be revoked here (0011 PRQ-
     const toggle = await showSwarm(ctx, true);
     expect(toggle.checked).toBe(true);
     expect(toggle.disabled).toBe(false);
+    // Main's reading after the revoke: no messaging.
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: {} });
     toggle.checked = false;
     await toggle.fire('change');
     expect(global.window.swarmPermissions.revokeMessaging).toHaveBeenCalledWith('bzz://aaaa');
@@ -563,6 +567,8 @@ describe('permission-manage: Swarm storage can only be revoked here (#1416)', ()
     const toggle = await showSwarm(ctx, true);
     expect(toggle.checked).toBe(true);
     expect(toggle.disabled).toBe(false);
+    // Main's reading after the revoke: no storage grant.
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: {} });
     toggle.checked = false;
     await toggle.fire('change');
     expect(global.window.swarmPermissions.revokeStorage).toHaveBeenCalledWith('bzz://aaaa');
@@ -634,6 +640,8 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
     const toggle = await showSwarm(ctx, true, type);
     expect(toggle.checked).toBe(true);
     expect(toggle.disabled).toBe(false);
+    // Main's reading after the change: the rule off.
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { [type]: false } });
     toggle.checked = false;
     await toggle.fire('change');
     expect(global.window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('bzz://aaaa', type, false);
@@ -683,19 +691,58 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
     expect([toggle.checked, toggle.disabled]).toEqual([false, true]);
   });
 
-  test.each([
-    ['no reading of the site', (getPermission) => getPermission.mockResolvedValue(null)],
-    ['a read that fails', (getPermission) => getPermission.mockRejectedValue(new Error('gone'))],
-  ])('a turn-off that failed, then %s: the switch stays back on', async (_name, reread) => {
+  // Main's reading is confirmed (swarm:get-permission): none is the core
+  // holding no connection, and a read that fails says so.
+  test('a turn-off that failed, then main reading no connection: every switch shows off', async () => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true);
+    const { getPermission, setAutoApprove } = global.window.swarmPermissions;
+    setAutoApprove.mockRejectedValue(new Error('The identity core restarted'));
+    getPermission.mockResolvedValue(null);
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect([toggle.checked, toggle.disabled]).toEqual([false, true]);
+    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
+  });
+
+  test("a turn-off that failed, then a read that fails: the switch stays back on, and the screen says it couldn't read the site", async () => {
     const ctx = await loadPermissionManage();
     const toggle = await showSwarm(ctx, true);
     const { getPermission, setAutoApprove } = global.window.swarmPermissions;
     setAutoApprove.mockRejectedValue(new Error("Couldn't read this site's Swarm permission from the identity core"));
-    reread(getPermission);
+    getPermission.mockRejectedValue(new Error("Couldn't read this site's Swarm permission from the identity core"));
     jest.spyOn(console, 'error').mockImplementation(() => {});
     toggle.checked = false;
     await toggle.fire('change');
     expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+    const error = ctx.elements['swarm-perms-error'];
+    expect([error.classList.contains('hidden'), error.textContent]).toEqual([
+      false,
+      "Couldn't read this site's permissions from the identity core. What's shown may be out of date.",
+    ]);
+    // The next reading clears it.
+    getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: true } });
+    setAutoApprove.mockResolvedValue(false);
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect(error.classList.contains('hidden')).toBe(true);
+  });
+
+  test("a site the core can't be asked about opens with no switches, and says so", async () => {
+    const ctx = await loadPermissionManage();
+    Object.assign(global.window.swarmPermissions, {
+      getPermission: jest.fn().mockRejectedValue(new Error("Couldn't read this site's Swarm permission from the identity core")),
+    });
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities: [{ id: 'a', mode: 'app-scoped', stored: true }] }),
+    };
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    expect(ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['swarm-perms-switches'].classList.contains('hidden')).toBe(true);
+    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(false);
   });
 });
 
@@ -763,7 +810,9 @@ describe('permission-manage: activating a Swarm identity turns feed auto-approve
   }
 
   test('turned off: the switch shows it, and the note says so', async () => {
-    const { toggle, note } = await activate(jest.fn().mockResolvedValue(true));
+    const { toggle, note } = await activate(jest.fn().mockResolvedValue(true), {
+      reread: (getPermission) => getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { feeds: false } }),
+    });
     expect([toggle.checked, toggle.disabled]).toEqual([false, true]);
     expect(note).toBe('Identity B is now active. Feed auto-approve was turned off.');
   });
@@ -788,29 +837,44 @@ describe('permission-manage: activating a Swarm identity turns feed auto-approve
     expect(note).toBe('Identity B is now active. Feed auto-approve is off.');
   });
 
-  test('one that failed with no reading of the site after: the note says it could not be confirmed', async () => {
+  test('one that failed, with a read of the site after that fails: the note says it could not be confirmed', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const { toggle, note } = await activate(
       jest.fn().mockRejectedValue(new Error("Couldn't read this site's Swarm permission from the identity core")),
-      { reread: (getPermission) => getPermission.mockResolvedValue(null) }
+      { reread: (getPermission) => getPermission.mockRejectedValue(new Error('gone')) }
     );
     expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
     expect(note).toBe('Identity B is now active. Freedom could not confirm feed auto-approve is off: try its switch again.');
   });
 
-  // Main answers false for a site the core holds no connection for: no
-  // rule answers. A read of the site after that fails is no reason to skip
-  // the note, or to close the screen after an identity was made.
+  // Main answers false for a site the core holds no connection for. The
+  // switch and the note follow main's reading after; a read that fails is
+  // no reason to skip the note, or to close the screen after an identity
+  // was made.
   test.each([
-    ['activating', false, 'Identity B is now active. Feed auto-approve is off.'],
-    ['creating', true, 'Identity C was created and selected. Feed auto-approve is off.'],
-  ])('%s, main answering false, then a read that fails: the note shows, the screen stays', async (_name, create, expected) => {
+    ['activating', false, 'Identity B is now active.'],
+    ['creating', true, 'Identity C was created and selected.'],
+  ])('%s, main answering false, then a read that fails: the switch back on, the note unconfirmed, the screen stays', async (_name, create, lead) => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    const { note, closed } = await activate(jest.fn().mockResolvedValue(false), {
+    const { toggle, note, closed } = await activate(jest.fn().mockResolvedValue(false), {
       create,
       reread: (getPermission) => getPermission.mockRejectedValue(new Error('gone')),
     });
-    expect({ note, closed }).toEqual({ note: expected, closed: false });
+    expect({ shown: [toggle.checked, toggle.disabled], note, closed }).toEqual({
+      shown: [true, false],
+      note: `${lead} Freedom could not confirm feed auto-approve is off: try its switch again.`,
+      closed: false,
+    });
+  });
+
+  test.each([
+    ['off', { feeds: false }, [false, true], 'Feed auto-approve is off.'],
+    ['on', { feeds: true }, [true, false], 'Feed auto-approve could not be turned off: try its switch again.'],
+  ])('main answering false, then a reading with the rule %s: the switch and the note follow it', async (_name, autoApprove, shown, said) => {
+    const { toggle, note } = await activate(jest.fn().mockResolvedValue(false), {
+      reread: (getPermission) => getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove }),
+    });
+    expect({ shown: [toggle.checked, toggle.disabled], note }).toEqual({ shown, note: `Identity B is now active. ${said}` });
   });
 });
 
@@ -855,24 +919,33 @@ describe('permission-manage: one reading for every Swarm switch', () => {
     expect([messaging.checked, messaging.disabled]).toEqual([true, false]);
   });
 
-  test('a refresh a later change began after drops its reading', async () => {
+  // Every change ends with main's confirmed reading, and only the newest
+  // renders: a later change can't leave an earlier one's switch unpainted.
+  test('publish failing with its read out, then messaging turned off: publish ends shown as main reads it', async () => {
     const ctx = await loadPermissionManage();
     const { publish, messaging } = await showSwarm(ctx);
-    const { getPermission } = global.window.swarmPermissions;
-    let answerRead;
-    getPermission.mockImplementation(() => new Promise((resolve) => (answerRead = resolve)));
-    // Messaging's revoke fails: the switch goes back on, and main is read again.
-    messaging.checked = false;
-    const failing = messaging.fire('change');
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(getPermission).toHaveBeenCalledWith('bzz://aaaa');
-    // Meanwhile publish's rule is turned off.
+    const { getPermission, setAutoApprove, revokeMessaging } = global.window.swarmPermissions;
+    // The core made publish's change, but its answer was lost.
+    setAutoApprove.mockRejectedValue(new Error('The identity core restarted'));
+    revokeMessaging.mockResolvedValue(true);
+    const reads = [];
+    getPermission.mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
     publish.checked = false;
-    await publish.fire('change');
-    // The read started before it answers with publish still on: dropped.
-    answerRead(READING);
-    await failing;
-    expect([publish.checked, publish.disabled]).toEqual([false, true]);
-    expect([messaging.checked, messaging.disabled]).toEqual([true, false]);
+    const publishing = publish.fire('change');
+    await new Promise((resolve) => setImmediate(resolve));
+    // Publish is back on while its read is out; messaging is turned off.
+    expect([publish.checked, reads.length]).toEqual([true, 1]);
+    messaging.checked = false;
+    const revoking = messaging.fire('change');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(reads.length).toBe(2);
+    // Both reads answer with the core's state: publish and messaging off.
+    const after = { origin: 'bzz://aaaa', autoApprove: { publish: false } };
+    for (const answer of reads) answer(after);
+    await Promise.all([publishing, revoking]);
+    expect({ publish: [publish.checked, publish.disabled], messaging: [messaging.checked, messaging.disabled] }).toEqual({
+      publish: [false, true],
+      messaging: [false, true],
+    });
   });
 });

@@ -70,7 +70,12 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
   }
 
   try {
-    const permission = await window.swarmPermissions.getPermission(permissionKey);
+    // Main's mirror, a hint shown on every tab switch: never the permission
+    // screen's confirmed read (swarm:get-permission), which waits for the
+    // site's lock, behind a manifest check if one runs. Keys are main's own
+    // (`getPermissionKey` is main's `normalizeOrigin`).
+    const all = (await window.swarmPermissions.getAllPermissions()) || [];
+    const permission = all.find((record) => record?.origin === permissionKey) || null;
 
     if (permission) {
       if (swarmConnectionSite) {

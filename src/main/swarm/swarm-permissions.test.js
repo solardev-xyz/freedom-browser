@@ -413,9 +413,10 @@ describe('swarm-permissions', () => {
 
     test('get-permission handler works', async () => {
       await grantPermission('ipc-test.eth', page('ipc-test.eth'));
-      const result = ipcHandlers['swarm:get-permission']({}, 'ipc-test.eth');
+      const result = await ipcHandlers['swarm:get-permission']({}, 'ipc-test.eth');
       expect(result).not.toBeNull();
       expect(result.origin).toBe('ipc-test.eth');
+      expect(await ipcHandlers['swarm:get-permission']({}, 'none.eth')).toBeNull();
     });
 
     // #1416: the chrome reads and narrows the storage grant, never widens it;
@@ -440,11 +441,11 @@ describe('swarm-permissions', () => {
       // The chrome reads the grant from the site's permission
       // (swarm:get-permission): there is no channel of its own.
       expect(ipcHandlers['swarm:has-storage-grant']).toBeUndefined();
-      expect(ipcHandlers['swarm:get-permission']({}, SITE).storage.grantedAt).toEqual(expect.any(Number));
+      expect((await ipcHandlers['swarm:get-permission']({}, SITE)).storage.grantedAt).toEqual(expect.any(Number));
       expect(await ipcHandlers['swarm:set-auto-approve']({}, SITE, 'storage', false)).toBe(true);
       expect(getAutoApprove(SITE, 'storage')).toBe(false);
       expect(await ipcHandlers['swarm:revoke-storage']({}, SITE)).toBe(true);
-      expect(ipcHandlers['swarm:get-permission']({}, SITE).storage?.grantedAt).toBeUndefined();
+      expect((await ipcHandlers['swarm:get-permission']({}, SITE)).storage?.grantedAt).toBeUndefined();
       expect(core.calls.map(({ params, caller }) => [params.what, caller])).toEqual([
         [{ flag: 'storage' }, 'chrome'],
         ['storage', 'chrome'],

@@ -34,6 +34,8 @@ let dappPermsKey = null;
 let swarmPermsScreen;
 let swarmPermsBack;
 let swarmPermsSite;
+let swarmPermsError;
+let swarmPermsSwitches;
 let swarmPermsPublishToggle;
 let swarmPermsFeedsToggle;
 let swarmPermsSigningToggle;
@@ -47,10 +49,12 @@ let swarmPermsIdentityNote;
 let swarmPermsDisconnect;
 let swarmPermsKey = null;
 let swarmPermsIdentityState = null;
-// Each switch turned off, each "Ask each time", each refresh and each site
-// shown on the Swarm screen starts a new generation: a refresh that a later
-// one began after drops its reading.
+// Each change made on the Swarm screen (a switch turned off, "Ask each
+// time", an ACT rule removed), each read of the site and each site shown
+// starts a new generation: only the newest read renders. Every change ends
+// with a read, so the last one repaints every switch.
 let swarmControlsGeneration = 0;
+const SWARM_UNREADABLE = "Couldn't read this site's permissions from the identity core. What's shown may be out of date.";
 
 // x402 permission management
 let x402PermsScreen;
@@ -99,6 +103,8 @@ export function initPermissionManage() {
   swarmPermsScreen = document.getElementById('sidebar-swarm-permissions');
   swarmPermsBack = document.getElementById('swarm-perms-back');
   swarmPermsSite = document.getElementById('swarm-perms-site');
+  swarmPermsError = document.getElementById('swarm-perms-error');
+  swarmPermsSwitches = document.getElementById('swarm-perms-switches');
   swarmPermsPublishToggle = document.getElementById('swarm-perms-publish-toggle');
   swarmPermsFeedsToggle = document.getElementById('swarm-perms-feeds-toggle');
   swarmPermsSigningToggle = document.getElementById('swarm-perms-signing-toggle');
@@ -321,8 +327,15 @@ async function handleDappDisconnect() {
 export async function showSwarmPermissions(permissionKey, options = {}) {
   if (signatureInFlightBlocks('swarm permissions')) return;
 
-  const permission = await window.swarmPermissions.getPermission(permissionKey);
-  if (!permission) return;
+  // A site the core holds no connection for has nothing to manage. One the
+  // core can't be asked about still opens: the screen says so.
+  let permission;
+  try {
+    permission = await window.swarmPermissions.getPermission(permissionKey);
+  } catch (err) {
+    console.error('[PermissionManage] Reading the Swarm permission failed:', err);
+  }
+  if (permission === null) return;
 
   const unlocked = await ensurePublisherIdentityUnlocked(permissionKey);
   if (!unlocked) {
@@ -334,9 +347,12 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
   swarmPermsKey = permissionKey;
   swarmControlsGeneration += 1;
   if (swarmPermsSite) swarmPermsSite.textContent = permissionKey;
+  // The switches show once a reading of this site has set them, read again
+  // now the screen opens (the unlock may have taken a while).
+  swarmPermsSwitches?.classList.add('hidden');
+  setSwarmPermsError('');
 
-  renderSwarmSwitches(permission);
-  await renderActGrants(permissionKey);
+  await refreshSwarmPermissionControls(permissionKey);
   await renderManifestGrant(permissionKey);
   await refreshSwarmIdentitySection();
 
@@ -396,9 +412,13 @@ async function renderActGrants(origin) {
     removeBtn.className = 'perms-tx-remove';
     removeBtn.textContent = 'Remove';
     removeBtn.addEventListener('click', async () => {
-      await window.swarmPermissions.revokeAct(origin, grant.publicKey);
-      await renderActGrants(origin);
-      updateSwarmConnectionBanner(origin);
+      swarmControlsGeneration += 1;
+      try {
+        await window.swarmPermissions.revokeAct(origin, grant.publicKey);
+      } catch (err) {
+        console.error('[PermissionManage] Removing the ACT rule failed:', err);
+      }
+      await refreshSwarmPermissionControls(origin);
     });
 
     row.appendChild(info);
@@ -427,7 +447,11 @@ async function renderManifestGrant(origin) {
       button.textContent = 'Ask each time';
       button.addEventListener('click', async () => {
         swarmControlsGeneration += 1;
-        await window.swarmManifest.useIndividual(origin, capability);
+        try {
+          await window.swarmManifest.useIndividual(origin, capability);
+        } catch (err) {
+          console.error('[PermissionManage] Asking each time failed:', err);
+        }
         await refreshSwarmPermissionControls(origin);
         await renderManifestGrant(origin);
       });
@@ -446,70 +470,69 @@ async function renderManifestGrant(origin) {
 
 /**
  * A Swarm switch turned off (a rule, messaging, storage): main's
- * `turnOff(origin)` (true once the core has it off), then the switch as main
- * now holds it. Resolves what the switch shows of the change:
+ * `turnOff(origin)` (true once the core has it off), then main's confirmed
+ * reading of the site, which every change on the screen ends with. Until it
+ * lands the switch shows off when main turned it off, and else goes back to
+ * `was`, so it never shows off what may still answer. Resolves what the
+ * switch shows of the change:
  * - 'off': main has it off;
- * - 'read-off': main holds no connection for the site (false), so nothing
- *   answers for it, the site's controls read again;
- * - after a throw (the site's grant couldn't be read from the identity core,
- *   or the core refused the change, or failed after making it), the switch
- *   goes back to `was`, so it never shows off what may still answer, then
- *   shows main's reading of the site, in case the core made the change
- *   before the error: 'read-off' or 'read-on' as that reading shows it, or
- *   'unconfirmed' with none (main reads a site it couldn't read as none, a
- *   read failed, or a later change started).
+ * - 'read-off' or 'read-on': main didn't (false: the core holds no
+ *   connection for the site; or it threw: the site couldn't be read, or the
+ *   core refused the change, or failed after making it), and the reading
+ *   shows it so;
+ * - 'unconfirmed': main didn't, and there's no reading (the read failed, or
+ *   a later change's read replaces it).
  */
 async function turnSwarmSwitchOff(toggle, turnOff, what, sync, { was = true } = {}) {
   swarmControlsGeneration += 1;
   const origin = swarmPermsKey;
-  let off;
+  let off = false;
   try {
     off = (await turnOff(origin)) === true;
   } catch (err) {
     console.error(`[WalletUI] Turning off Swarm ${what} failed:`, err);
-    if (swarmPermsKey !== origin) return 'unconfirmed';
-    if (toggle) toggle.checked = was;
-    sync();
-    if (!toggle || !(await rereadSwarmControls(origin, { orKeep: true }))) return 'unconfirmed';
-    return toggle.checked ? 'read-on' : 'read-off';
   }
-  if (swarmPermsKey !== origin) return off ? 'off' : 'read-off';
-  if (!off) {
-    await rereadSwarmControls(origin);
-    return 'read-off';
-  }
-  if (toggle) toggle.checked = false;
+  if (swarmPermsKey !== origin) return off ? 'off' : 'unconfirmed';
+  if (toggle) toggle.checked = off ? false : was;
   sync();
-  updateSwarmConnectionBanner(origin);
-  return 'off';
-}
-
-/** `refreshSwarmPermissionControls`, a read that fails logged: null then. */
-async function rereadSwarmControls(origin, options) {
-  try {
-    return await refreshSwarmPermissionControls(origin, options);
-  } catch (err) {
-    console.error('[WalletUI] Reading the Swarm permission again failed:', err);
-    return null;
-  }
+  const shown = await refreshSwarmPermissionControls(origin);
+  if (off) return 'off';
+  if (!shown || !toggle) return 'unconfirmed';
+  return toggle.checked ? 'read-on' : 'read-off';
 }
 
 /**
- * The site's controls as main reads them now: the five switches from one
- * reading of its permission, then its ACT rules and banner. Resolves that
- * reading, or null when it showed none: a later change, refresh or site
- * started after this one began, or, `orKeep` (after a change that failed),
- * main has no reading of the site, which keeps the switches as they are.
+ * The site's controls from main's confirmed reading of its permission
+ * (swarm:get-permission, read under the site's lock after every change
+ * queued before it): the five switches from that one reading, then its ACT
+ * rules and banner. Resolves `{ permission }` once shown (null permission:
+ * the core holds no connection, every switch off), or null when nothing was
+ * shown: a later change, read or site began after this read, or the read
+ * failed, which keeps what the screen shows and says so.
  */
-async function refreshSwarmPermissionControls(origin, { orKeep = false } = {}) {
+async function refreshSwarmPermissionControls(origin) {
   const generation = ++swarmControlsGeneration;
-  const permission = await window.swarmPermissions.getPermission(origin);
-  if (generation !== swarmControlsGeneration || swarmPermsKey !== origin) return null;
-  if (orKeep && !permission) return null;
+  const current = () => generation === swarmControlsGeneration && swarmPermsKey === origin;
+  let permission;
+  try {
+    permission = await window.swarmPermissions.getPermission(origin);
+  } catch (err) {
+    console.error('[PermissionManage] Reading the Swarm permission failed:', err);
+    if (current()) setSwarmPermsError(SWARM_UNREADABLE);
+    return null;
+  }
+  if (!current()) return null;
+  setSwarmPermsError('');
   renderSwarmSwitches(permission);
   await renderActGrants(origin);
   updateSwarmConnectionBanner(origin);
-  return permission || null;
+  return { permission: permission || null };
+}
+
+function setSwarmPermsError(message) {
+  if (!swarmPermsError) return;
+  swarmPermsError.textContent = message;
+  swarmPermsError.classList.toggle('hidden', !message);
 }
 
 /**
@@ -519,6 +542,7 @@ async function refreshSwarmPermissionControls(origin, { orKeep = false } = {}) {
  * hides the grant while the core writes it.
  */
 function renderSwarmSwitches(permission) {
+  swarmPermsSwitches?.classList.remove('hidden');
   if (swarmPermsPublishToggle) swarmPermsPublishToggle.checked = permission?.autoApprove?.publish === true;
   if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = permission?.autoApprove?.feeds === true;
   if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = permission?.autoApprove?.signing === true;
@@ -565,6 +589,7 @@ export function closeSwarmPerms() {
   walletState.identityView?.classList.remove('hidden');
   swarmPermsKey = null;
   swarmControlsGeneration += 1;
+  setSwarmPermsError('');
   swarmPermsIdentityState = null;
   if (swarmPermsActList) swarmPermsActList.innerHTML = '';
   if (swarmPermsIdentitySelector) swarmPermsIdentitySelector.innerHTML = '';

@@ -577,6 +577,28 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
     });
   });
 
+  // The permission screen reads the site right after its own edit returns,
+  // which can be before main's mirror has refilled. Its read is main's
+  // confirmed one (swarm:get-permission), not the mirror's gap.
+  test('the screen\'s read after "Ask each time" for publish, the mirror\'s read held: messaging still granted', async () => {
+    const core = threeDocumentCore({ allows: ['publish', 'messaging'] });
+    const docs = world(core);
+    const mAccess = await mAsks(docs);
+    allowSheet(mAccess);
+    expect(await mAccess.answer).toEqual(ANSWER);
+    const reads = grants.holdKeyReads();
+    const individual = mockHandlers.get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)({}, { origin: KEY, capability: 'publish' });
+    await flush();
+    core.finishIndividual();
+    await individual;
+    // The edit has answered; its approval.changed made main forget the key.
+    expect(permissions.getPermission(KEY)).toBeNull();
+    const reading = mockHandlers.get(IPC.SWARM_GET_PERMISSION)({}, KEY);
+    await flush();
+    reads.release();
+    expect(held(await reading)).toEqual({ publish: false, messaging: true, messagingRule: true });
+  });
+
   /**
    * M's full Allow of publish and messaging, answered; then C's check out,
    * dropping messaging, with the chrome's handler turning publish's rule off
