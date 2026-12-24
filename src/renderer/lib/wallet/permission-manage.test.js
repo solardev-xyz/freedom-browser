@@ -1005,6 +1005,101 @@ describe('permission-manage: an identity change shows the site as main reads it 
     });
   });
 
+  // B active, its feed rule on (a feed prompt's "Always allow" for B). The
+  // vault locks, Publish goes off, then the user picks B from the list
+  // kept: the pick is sent, and main, which can't read the site's signer,
+  // refuses it unsent (feed-store.js `switchingSigner`): the rule stays on,
+  // and the screen offers Unlock.
+  const LOCKED_READ = "Error invoking remote method 'swarm:get-origin-identities': Error: Vault must be unlocked to derive publisher keys";
+  const B_FEEDS_ON = (getPermission) => getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: true, feeds: true } });
+
+  test('B active with feeds on, the vault locked, Publish off, then B picked: main refuses it, the rule stays on, Unlock offered', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { ctx, selector, note } = await change({ reread: B_FEEDS_ON });
+    const store = global.window.swarmFeedStore;
+    store.getOriginIdentities.mockRejectedValue(new Error(LOCKED_READ));
+    global.window.identity.getStatus.mockResolvedValue({ isUnlocked: false });
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: false, feeds: true } });
+    const publish = ctx.elements['swarm-perms-publish-toggle'];
+    publish.checked = false;
+    await publish.fire('change');
+    store.activateFeedIdentity.mockRejectedValueOnce(
+      new Error(
+        "Error invoking remote method 'swarm:activate-feed-identity': Error: The identity was not changed: this site's identities couldn't be read (Vault must be unlocked to derive publisher keys)."
+      )
+    );
+    await selector.handlers.onSelect({ id: 'b' });
+    expect({
+      sent: store.activateFeedIdentity.mock.calls.length,
+      feeds: ctx.elements['swarm-perms-feeds-toggle'].checked,
+      note: note(),
+      unread: [ctx.elements['swarm-perms-identity-unread'].classList.contains('hidden'), ctx.elements['swarm-perms-identity-retry'].textContent],
+    }).toEqual({
+      sent: 2,
+      feeds: true,
+      note: "The identity was not changed: this site's identities couldn't be read (Vault must be unlocked to derive publisher keys). Feed auto-approve is on.",
+      unread: [false, 'Unlock'],
+    });
+  });
+
+  // Main reads the signer itself: B picked while B is the site's signer
+  // comes back without `feedAutoApprove: 'off'`, its rule as it was.
+  test('the identities read failing, then B picked while main has B: kept, the note says B is active, feeds still on', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { ctx, selector, note } = await change({ reread: B_FEEDS_ON });
+    const store = global.window.swarmFeedStore;
+    store.getOriginIdentities.mockRejectedValueOnce(new Error("Error invoking remote method 'swarm:get-origin-identities': Error: The feed store is unreadable"));
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: false, feeds: true } });
+    const publish = ctx.elements['swarm-perms-publish-toggle'];
+    publish.checked = false;
+    await publish.fire('change');
+    expect(selector.state.activeIdentityId).toBeNull();
+    store.activateFeedIdentity.mockResolvedValueOnce({ activeIdentityId: 'b', identities: [...IDENTITIES] });
+    await selector.handlers.onSelect({ id: 'b' });
+    const feeds = ctx.elements['swarm-perms-feeds-toggle'];
+    expect({
+      sent: store.activateFeedIdentity.mock.calls.length,
+      selected: selector.state.activeIdentityId,
+      feeds: [feeds.checked, feeds.disabled],
+      note: note(),
+      unread: ctx.elements['swarm-perms-identity-unread'].classList.contains('hidden'),
+    }).toEqual({ sent: 2, selected: 'b', feeds: [true, false], note: 'Identity B is active. Feed auto-approve is on.', unread: true });
+  });
+
+  // The sidebar closed (wallet-ui.js closes every screen) while Unlock's
+  // first read waits: that opening is dropped, as with Back, so no unlock
+  // prompt opens the sidebar again.
+  test('the sidebar closed while Unlock reads the site: no unlock prompt, the sidebar stays closed', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const showVaultUnlock = jest.fn().mockResolvedValue(undefined);
+    const { ctx } = await change({
+      reread: (getPermission) => getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: true, feeds: false } }),
+      extra: { vaultUnlock: { showVaultUnlock } },
+    });
+    global.window.swarmFeedStore.getOriginIdentities.mockRejectedValue(new Error(LOCKED_READ));
+    global.window.identity.getStatus.mockResolvedValue({ isUnlocked: false });
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: false, feeds: false } });
+    const publish = ctx.elements['swarm-perms-publish-toggle'];
+    publish.checked = false;
+    await publish.fire('change');
+    expect(ctx.elements['swarm-perms-identity-retry'].textContent).toBe('Unlock');
+    let answer;
+    global.window.swarmPermissions.getPermission.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve({ origin: 'bzz://aaaa', autoApprove: {} })))
+    );
+    const opens = ctx.openSidebarPanel.mock.calls.length;
+    const unlocking = ctx.elements['swarm-perms-identity-retry'].fire('click');
+    await new Promise((resolve) => setImmediate(resolve));
+    ctx.mod.closeSwarmPerms();
+    answer();
+    await unlocking;
+    expect({
+      unlockPrompts: showVaultUnlock.mock.calls.length,
+      opens: ctx.openSidebarPanel.mock.calls.length - opens,
+      shown: !ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden'),
+    }).toEqual({ unlockPrompts: 0, opens: 0, shown: false });
+  });
+
   // The note's feed sentence is said again at each later reading: turning
   // feeds off after a refusal says it's off.
   test("a refusal's note, then feeds turned off: the note says the rule is off", async () => {
@@ -1549,7 +1644,7 @@ describe('permission-manage: a step begun for one site never shows on another', 
     expect(manifestRows(ctx)).toEqual([
       [
         'publish · allowed by manifest · always allowed by you',
-        ['Remove manifest allow', 'Your own “Always allow” stays on: turn it off with its switch above.'],
+        ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: “Always allow”."],
       ],
     ]);
     await ctx.elements['swarm-perms-manifest-list'].children[0].children[1].fire('click');
@@ -1568,6 +1663,153 @@ describe('permission-manage: a step begun for one site never shows on another', 
     publish.checked = false;
     await publish.fire('change');
     expect(manifestRows(ctx)).toEqual([['publish · individual approvals']]);
+  });
+
+  // A's screen, Back, then B's, whose first read answers and whose second
+  // times out: nothing of A shows on B, and no control of A's, held from
+  // before or on B's screen, writes A.
+  test("A's rows never show on B, and nothing clickable writes A, even with B's second read timing out", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const MANAGED = {
+      managed: { connection: ['publish'], 'autoApprove.publish': ['publish'] },
+      acknowledged: { publish: { decision: 'managed', source: 'sheet', decidedAt: 1 } },
+      revision: 1,
+    };
+    let readsOfB = 0;
+    const reading = {
+      [A]: { origin: A, autoApprove: { publish: true }, act: { [ACT.publicKey]: { grantedAt: 1 } } },
+      [B]: () => {
+        readsOfB += 1;
+        return readsOfB === 1
+          ? Promise.resolve({ origin: B, autoApprove: { publish: true } })
+          : Promise.reject(new Error("Couldn't read this site's Swarm permission from the identity core (timed out)"));
+      },
+    };
+    const { ctx, selector, createIdentity } = await twoSites({ reading, actGrants: { [A]: [ACT] }, manifests: { [A]: MANAGED, [B]: MANAGED } });
+    await ctx.mod.showSwarmPermissions(A);
+    const askA = ctx.elements['swarm-perms-manifest-list'].children[0].children[1];
+    const removeA = ctx.elements['swarm-perms-act-list'].children[0].children[1];
+    const onA = selector.handlers;
+    expect([askA.textContent, removeA.textContent]).toEqual(['Ask each time', 'Remove']);
+    await ctx.elements['swarm-perms-back'].fire('click');
+    const manifestList = ctx.elements['swarm-perms-manifest-list'];
+    // Back clears A's rows.
+    expect({
+      rows: manifestList.children.length,
+      manifest: ctx.elements['swarm-perms-manifest-section'].classList.contains('hidden'),
+      actRows: ctx.elements['swarm-perms-act-list'].children.length,
+    }).toEqual({ rows: 0, manifest: true, actRows: 0 });
+    // B's own manifest read failing too: still none of A's.
+    global.window.swarmManifest.get.mockRejectedValueOnce(new Error("Couldn't read the manifest record"));
+    await ctx.mod.showSwarmPermissions(B);
+    expect({ rows: manifestList.children.length, actRows: ctx.elements['swarm-perms-act-list'].children.length }).toEqual({ rows: 0, actRows: 0 });
+    readsOfB = 0;
+    await ctx.mod.showSwarmPermissions(B);
+    expect({
+      site: ctx.elements['swarm-perms-site'].textContent,
+      shown: !ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden'),
+      error: !ctx.elements['swarm-perms-error'].classList.contains('hidden'),
+      switches: !ctx.elements['swarm-perms-switches'].classList.contains('hidden'),
+      rows: manifestRows(ctx),
+      actRows: ctx.elements['swarm-perms-act-list'].children.length,
+      reads: readsOfB,
+    }).toEqual({
+      site: B,
+      shown: true,
+      error: true,
+      switches: false,
+      // B's own record, nothing claimed of B's own allows.
+      rows: [['publish · allowed by manifest', ['Remove manifest allow', "Removes only the manifest's allow: anything you allowed yourself stays on."]]],
+      actRows: 0,
+      reads: 2,
+    });
+    expect(manifestList.children.some((row) => row.children.includes(askA))).toBe(false);
+    // Every control A's screen had, then every one on B's.
+    await askA.fire('click');
+    await removeA.fire('click');
+    await onA.onSelect({ id: 'b' });
+    await onA.onCreateAppScoped();
+    for (const row of manifestList.children) for (const child of row.children) if (child.tagName === 'BUTTON') await child.fire('click');
+    await selector.handlers.onSelect({ id: 'b' });
+    const store = global.window.swarmFeedStore;
+    const writes = [
+      ...global.window.swarmManifest.useIndividual.mock.calls,
+      ...global.window.swarmPermissions.revokeAct.mock.calls,
+      ...global.window.swarmPermissions.setAutoApprove.mock.calls,
+      ...store.activateFeedIdentity.mock.calls,
+      ...store.createAppScopedIdentity.mock.calls,
+      ...createIdentity.mock.calls,
+    ];
+    expect(writes.filter(([origin]) => origin === A)).toEqual([]);
+    expect(global.window.swarmManifest.useIndividual.mock.calls).toEqual([[B, 'publish']]);
+  });
+
+  // Each piece a request needs to go without a prompt, and whose it is:
+  // "always allowed by you" only when every piece is on and the user's
+  // own; the button says what of the user's stays on after the manifest's
+  // allow goes, or asks each time when nothing does.
+  test.each([
+    [
+      'messaging: the grant the manifest holds, the send rule the user\'s own',
+      'messaging',
+      { messagingGrant: ['messaging'] },
+      { messaging: true, autoApprove: { messaging: true } },
+      ['messaging · allowed by manifest', ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: “Always allow” for sends."]],
+    ],
+    [
+      'messaging: the grant the user\'s own, the send rule off',
+      'messaging',
+      {},
+      { messaging: true, autoApprove: { messaging: false } },
+      ['messaging · allowed by manifest', ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: messaging access."]],
+    ],
+    [
+      'messaging: the grant and the send rule both the user\'s own',
+      'messaging',
+      {},
+      { messaging: true, autoApprove: { messaging: true } },
+      [
+        'messaging · allowed by manifest · always allowed by you',
+        ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: messaging access, “Always allow” for sends."],
+      ],
+    ],
+    [
+      'messaging: both the manifest\'s',
+      'messaging',
+      { messagingGrant: ['messaging'], 'autoApprove.messaging': ['messaging'] },
+      { messaging: true, autoApprove: { messaging: true } },
+      ['messaging · allowed by manifest', ['Ask each time', '']],
+    ],
+    [
+      'storage: the grant the user\'s own, the rule the manifest holds',
+      'storage',
+      { 'autoApprove.storage': ['storage'] },
+      { storage: { grantedAt: 1 }, autoApprove: { storage: true } },
+      ['storage · allowed by manifest', ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: storage access."]],
+    ],
+    [
+      'storage: the grant and the rule both the user\'s own',
+      'storage',
+      {},
+      { storage: { grantedAt: 1 }, autoApprove: { storage: true } },
+      [
+        'storage · allowed by manifest · always allowed by you',
+        ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: storage access, “Always allow” for storage."],
+      ],
+    ],
+  ])('%s', async (_name, capability, managed, permission, row) => {
+    const { ctx } = await twoSites({
+      reading: { [A]: { origin: A, ...permission } },
+      manifests: {
+        [A]: {
+          managed: { connection: [capability], ...managed },
+          acknowledged: { [capability]: { decision: 'managed', source: 'sheet', decidedAt: 1 } },
+          revision: 1,
+        },
+      },
+    });
+    await ctx.mod.showSwarmPermissions(A);
+    expect(manifestRows(ctx)).toEqual([row]);
   });
 
   test('a manifest row whose rule the manifest holds: "Ask each time", nothing said of the user', async () => {

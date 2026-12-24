@@ -199,11 +199,22 @@ const referenceSide = {
   },
 };
 
-/** The op a step asks the core, `[method, op, caller]`, or none. */
+// The chrome's changes that can switch a site's signer: main reads the
+// site's identities live before each (feed-store.js `switchingSigner`).
+const SIGNER_CHANNELS = new Set([
+  IPC.SWARM_CREATE_APP_SCOPED_IDENTITY,
+  IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY,
+  IPC.SWARM_ACTIVATE_FEED_IDENTITY,
+]);
+
+/** The ops a step asks the core, each `[method, op, caller]`. */
 function askedOf([kind, name]) {
-  if (kind === 'chrome') return ['swarm.identities', name.replace(/^swarm:/, ''), 'chrome'];
-  if (kind === 'main') return ['swarm.identities', name, 'shell'];
-  return null;
+  if (kind === 'chrome') {
+    const asked = ['swarm.identities', name.replace(/^swarm:/, ''), 'chrome'];
+    return SIGNER_CHANNELS.has(name) ? [['swarm.identities', 'get-origin-identities', 'chrome'], asked] : [asked];
+  }
+  if (kind === 'main') return [['swarm.identities', name, 'shell']];
+  return [];
 }
 
 const readStore = (dir) => {
@@ -252,7 +263,7 @@ describe("feed-store.js's store cases on the simulated core", () => {
     expect(signerAnswers.filter(([, value]) => value !== 'off')).toEqual([]);
     // The core was asked each op once, as the caller main relays it for,
     // each site by its permission key: the core normalizes none again.
-    expect(sim.calls).toEqual(played.map(({ step }) => askedOf(step)).filter(Boolean));
+    expect(sim.calls).toEqual(played.flatMap(({ step }) => askedOf(step)));
     expect(sim.unnormalized).toEqual([]);
     // Main touched no feed-store file in its run; the core's store did.
     expect(fromMain).toEqual([]);
@@ -265,10 +276,7 @@ describe("feed-store.js's store cases on the simulated core", () => {
     const { OPS } = require('../core/swarm-stores');
     const asked = new Set(
       FEED_STORE_CASES.flatMap((kase) =>
-        kase.steps
-          .map(askedOf)
-          .filter(Boolean)
-          .map(([, op]) => op)
+        kase.steps.flatMap(askedOf).map(([, op]) => op)
       )
     );
     expect([...asked].sort()).toEqual(Object.keys(OPS['swarm.identities']).sort());
@@ -479,6 +487,8 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
         'shell hasFeedGrant',
         'shell previewAppScopedIdentity',
         'shell getOriginIdentityStateWithOwners',
+        // The site's own create, its identities read live first.
+        'chrome get-origin-identities',
         'chrome create-app-scoped-identity',
         // The write reads the site again under the lock: the key the
         // prompt showed is taken, so nothing is sent and it asks again.
@@ -648,6 +658,77 @@ describe("feed auto-approve goes off, confirmed, before a site's signer can chan
       core: [false, true],
       mirror: false,
       writes: [{ method: 'approval.revoke', params: { store: 'swarm', key: A, what: { flag: 'feeds' } }, caller: 'chrome' }],
+    });
+  });
+
+  // A pick of the signer the site has, read live under the lock, whatever
+  // the screen that sent it showed (one whose identities read failed claims
+  // none active): nothing switches, so the rule stays. A real switch after
+  // it still turns the rule off first.
+  test.each([
+    ['the active identity picked again', IPC.SWARM_ACTIVATE_FEED_IDENTITY, (active) => [A, active], 'activate-feed-identity'],
+    ["the Ant wallet's ensured while it is active", IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY, () => [A, { activate: true }], 'ensure-ant-wallet-identity'],
+  ])('%s: nothing switches, the rule stays on; a switch after it turns it off first', async (_name, channel, args, op) => {
+    const before = await twoSigners();
+    let active = before.activeIdentityId;
+    if (channel === IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY) {
+      await feeds.coreOps.activateIdentity(A, 'bee-wallet');
+      active = 'bee-wallet';
+      received = [];
+      grantCore.calls.length = 0;
+    }
+    const kept = await mockHandlers[channel]({}, ...args(active));
+    expect({
+      active: kept.activeIdentityId,
+      feedAutoApprove: Object.hasOwn(kept, 'feedAutoApprove'),
+      received,
+      rule: grantCore.entries.swarm[A].autoApprove.feeds,
+      writes: grantCore.calls.filter(({ method }) => method !== 'approval.touch'),
+    }).toEqual({ active, feedAutoApprove: false, received: [[op, true]], rule: true, writes: [] });
+    // Another identity now: a real switch.
+    const other = before.identities.find(({ id }) => id !== active).id;
+    const switched = await mockHandlers[IPC.SWARM_ACTIVATE_FEED_IDENTITY]({}, A, other);
+    expect({
+      active: switched.activeIdentityId,
+      feedAutoApprove: switched.feedAutoApprove,
+      received: received.slice(1),
+      rule: grantCore.entries.swarm[A].autoApprove.feeds,
+    }).toEqual({ active: other, feedAutoApprove: 'off', received: [['activate-feed-identity', false]], rule: false });
+  });
+
+  // The site's identities can't be read (the vault locked): whether a pick
+  // would switch the signer is unknown, so nothing is sent, nothing
+  // revoked; the refusal says why, and the screens offer to unlock.
+  test.each([
+    ['the active identity picked again', IPC.SWARM_ACTIVATE_FEED_IDENTITY, (active) => [A, active]],
+    ['another identity picked', IPC.SWARM_ACTIVATE_FEED_IDENTITY, () => [A, 'bee-wallet']],
+    ['an identity created', IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, () => [A, { label: 'While locked', activate: true }]],
+  ])('the vault locked, %s: refused unsent, the rule stays on, and the refusal says why', async (_name, channel, args) => {
+    const before = await twoSigners();
+    mockVault.unlocked = false;
+    const outcome = await mockHandlers[channel]({}, ...args(before.activeIdentityId)).then(
+      () => 'answered',
+      (err) => ({ code: err.code, message: err.message })
+    );
+    mockVault.unlocked = true;
+    const after = await mockHandlers[IPC.SWARM_GET_ORIGIN_IDENTITIES]({}, A);
+    expect({
+      outcome,
+      received,
+      signer: after.activeIdentityId,
+      count: after.identities.length,
+      rule: grantCore.entries.swarm[A].autoApprove.feeds,
+      writes: grantCore.calls.filter(({ method }) => method !== 'approval.touch'),
+    }).toEqual({
+      outcome: {
+        code: 'identities_unread',
+        message: expect.stringMatching(/^The identity was not changed: this site's identities couldn't be read \(.+\)\.$/),
+      },
+      received: [],
+      signer: before.activeIdentityId,
+      count: before.identities.length,
+      rule: true,
+      writes: [],
     });
   });
 

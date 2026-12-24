@@ -235,18 +235,22 @@ async function ensurePublisherIdentityUnlocked(origin) {
 }
 
 async function activateIdentityForDetail(opened, identity) {
-  if (!identity || identity.id === opened.state?.activeIdentityId) return;
+  // A pick in the selector of a detail the screen no longer shows is no
+  // pick.
+  if (!identity || !detailIs(opened) || identity.id === opened.state?.activeIdentityId) return;
   // The user's pick goes to main whatever the screen shows by then; main
-  // takes the site's feed auto-approve off, confirmed, before the switch.
+  // reads the site's signer and, for a switch, takes the site's feed
+  // auto-approve off, confirmed, first. It says `feedAutoApprove: 'off'`
+  // for a switch it made; the signer the site had already comes back
+  // without it.
   let said = '';
   let changed = false;
   try {
-    if (identity.id === BEE_WALLET_IDENTITY_ID) {
-      await window.swarmFeedStore.ensureAntWalletIdentity(opened.origin, { activate: true });
-    } else {
-      await window.swarmFeedStore.activateFeedIdentity(opened.origin, identity.id);
-    }
-    changed = true;
+    const state =
+      identity.id === BEE_WALLET_IDENTITY_ID
+        ? await window.swarmFeedStore.ensureAntWalletIdentity(opened.origin, { activate: true })
+        : await window.swarmFeedStore.activateFeedIdentity(opened.origin, identity.id);
+    changed = state?.feedAutoApprove === 'off';
   } catch (err) {
     said = identityChangeFailedNote(err);
   }

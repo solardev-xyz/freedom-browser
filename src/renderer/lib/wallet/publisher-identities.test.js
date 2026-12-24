@@ -105,6 +105,20 @@ describe('publisher identities: a change begun for one site never shows on anoth
     }).toEqual({ site: B, selector: `${B}:1`, note: '' });
   });
 
+  // A's selector, held after the user went Back and opened B: a pick in it
+  // is no pick, so nothing is sent for A.
+  test("a pick in A's selector after the user went Back and opened B: nothing sent", async () => {
+    const { elementsById, item } = await load();
+    item(A).dispatch('click');
+    await tick();
+    const onA = mockSelector.renders.at(-1).handlers;
+    elementsById['publisher-identities-back'].dispatch('click');
+    item(B).dispatch('click');
+    await tick();
+    await onA.onSelect({ id: `${A}:2` });
+    expect(global.window.swarmFeedStore.activateFeedIdentity).not.toHaveBeenCalled();
+  });
+
   test("a switch main refused says why, and shows the identities as main has them", async () => {
     const { elementsById, item } = await load();
     item(A).dispatch('click');

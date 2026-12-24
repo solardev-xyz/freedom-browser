@@ -1,1 +1,1 @@
-- A Swarm app's permission screen says when an automatic approval its manifest declared is also your own, and its button then removes only the manifest's allow, leaving yours to its switch ([#1629](https://github.com/solardev-xyz/freedom-browser/pull/1629))
+- A Swarm app's permission screen says when an automatic approval its manifest declared is also your own, and its button then says it removes only the manifest's allow and what of yours stays on ([#1629](https://github.com/solardev-xyz/freedom-browser/pull/1629))
