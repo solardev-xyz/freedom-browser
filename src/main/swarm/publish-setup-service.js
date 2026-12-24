@@ -237,6 +237,13 @@ const RESIZE_UNCONFIRMED_MESSAGE = "Your Swarm node's price for growing this bat
 // A resize that adds days with no rate confirmed to price its days at: the
 // rate is read first, and nothing is asked until it reads (Codex round 44).
 const RATE_UNCONFIRMED_MESSAGE = "Your Swarm node couldn't read the current storage rate just now, so Freedom asks nothing for growing this batch until it can.";
+// The postage contract's floor couldn't be read for a resize (Codex round
+// 52): nothing is asked for growing the batch until it can.
+// The same for Keep Bigger's sizes (Codex round 52): what the size picker
+// says instead of a price.
+const SIZE_BELOW_MINIMUM = 'This batch has too little time left to grow with the same expiry date. Keep it longer first.';
+const SIZE_FLOOR_UNKNOWN = "Freedom couldn't read the storage contract's minimum balance just now, so it can't offer a bigger size with the same expiry date. Try again in a moment, or keep it longer first.";
+const RESIZE_FLOOR_UNCONFIRMED_MESSAGE = "Freedom couldn't read the storage contract's minimum balance just now, so it asks nothing for growing this batch until it can. Keeping it longer goes ahead meanwhile.";
 const BATCH_ABSENT_UNCONFIRMED_MESSAGE = "Your Swarm node says the chain doesn't show this batch just now, so Freedom asks nothing until it can confirm it.";
 // An extension whose price gives the batch another depth than the node's
 // list (a resize mined, its registration missed): nothing asked until they
@@ -327,6 +334,11 @@ const REASON_TEXT = Object.freeze({
   'batch-expired': 'Your Swarm node reports this storage expired, so it can no longer be extended.',
   // A list and a price that still show the batch at different sizes after
   // its registration was re-read from the chain (Codex round 50).
+  // A resize whose balance after growing would sit below the postage
+  // contract's floor: Ant would take the top-up and the resize would then
+  // fail (Codex round 52). Nothing was paid.
+  'resize-below-minimum':
+    'This batch has too little time left to grow with the same expiry date: the storage contract needs more balance per chunk after growing it than it would keep. Keep it longer first, or grow it with more time added. Nothing was paid.',
   'batch-depth-mismatch':
     "Your Swarm node's list and the chain still show this batch at different sizes, so Freedom stopped without paying anything. Restarting your Swarm node usually brings them back in line; then try again.",
   'no-chequebook': 'Your node reports no chequebook yet. Buying storage normally sets one up.',
@@ -1303,6 +1315,26 @@ function createUnresolvedPurchaseSettingsStore({
 // The most warnings kept, newest first (one per wallet).
 const MAX_UNRESOLVED = 16;
 
+// The postage contract's floor for a batch's balance per chunk, read on
+// Gnosis through the core's chain data (Codex round 52): increaseDepth
+// refuses a resize that leaves less than minimumInitialBalancePerChunk()
+// (minimumValidityBlocks x lastPrice) after dividing the balance by the
+// growth factor, and Ant tops the batch up before it tries.
+const POSTAGE_FLOOR_CALLS = Object.freeze({ minimum: '0x90697842', price: '0x053f14da' });
+async function readPostageFloorOnChain() {
+  try {
+    const { POSTAGE } = require('./node-spend-policy').CONTRACTS;
+    const read = async (data) => {
+      const { result } = await require('../networks/chain-data').request(100, 'eth_call', [{ to: POSTAGE, data }, 'latest']);
+      return typeof result === 'string' && /^0x[0-9a-fA-F]{64}$/.test(result) ? BigInt(result) : null;
+    };
+    const [minimum, price] = await Promise.all([read(POSTAGE_FLOOR_CALLS.minimum), read(POSTAGE_FLOOR_CALLS.price)]);
+    return minimum !== null && price !== null && minimum > 0n ? { minimum, price } : null;
+  } catch {
+    return null;
+  }
+}
+
 function createPublishSetupService({
   api = antStorageApi,
   getNodeStatus,
@@ -1341,6 +1373,10 @@ function createPublishSetupService({
   // A swap's receipt, raw, `{ receipt, verified }` (the app reads it through
   // the core's chain data); null: no lookups.
   getSwapReceipt = null,
+  // The postage contract's floor now: `{ minimum, price }` per chunk (its
+  // minimumInitialBalancePerChunk() and lastPrice()), or null when it can't
+  // be read (Codex round 52).
+  readPostageFloor = readPostageFloorOnChain,
 } = {}) {
   let node = readNode();
   let runningSince = node.status === 'running' ? now() : null;
@@ -3753,6 +3789,7 @@ function createPublishSetupService({
     if (notice.kind === 'batch-absent-unconfirmed') return BATCH_ABSENT_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'resize-unconfirmed') return RESIZE_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'rate-unconfirmed') return RATE_UNCONFIRMED_MESSAGE;
+    if (notice.kind === 'resize-floor-unconfirmed') return RESIZE_FLOOR_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'deposit-unconfirmed') return DEPOSIT_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'room-unconfirmed') return ROOM_UNCONFIRMED_MESSAGE;
     return null;
@@ -4137,6 +4174,20 @@ function createPublishSetupService({
     if (!covers(current.approval, spendRecord(current))) {
       failOperation(current, 'payer-changed');
       return;
+    }
+    // A resize's floor once more right before the budget opens (Codex round
+    // 52): the contract's floor or price may have moved since it was asked.
+    if (current.kind === 'extend' && current.params.depth != null) {
+      const verdict = await resizeFloorVerdict(current.params, current.quote, current);
+      if (operation !== current || current.phase !== 'executing') return;
+      if (verdict === 'below') {
+        failOperation(current, 'resize-below-minimum');
+        return;
+      }
+      if (verdict === 'unknown') {
+        refuseApproval(current);
+        return;
+      }
     }
     // Right before the budget opens, after every read above: the one decider
     // again. A watch's read, a landing or the batch list since that changed
@@ -4813,12 +4864,13 @@ function createPublishSetupService({
     // The newest list with this batch's row (Codex round 51): its amount less
     // the balance is the reply's one payout, so every row's balance follows,
     // and their countdowns must share one whole rate.
-    const own = listRows?.run === nodeRun ? listRows.rows.find((row) => row.id === id) : null;
-    if (own && own.amount >= balance) {
+    for (const reply of listReplies) {
+      const own = reply.run === nodeRun ? reply.rows.find((row) => row.id === id) : null;
+      if (!own || own.amount < balance) continue;
       const payout = own.amount - balance;
       let low = 1n;
       let high = null;
-      for (const { amount, ttl } of listRows.rows) {
+      for (const { amount, ttl } of reply.rows) {
         const left = amount - payout;
         if (left < 0n) {
           high = 0n;
@@ -4828,7 +4880,7 @@ function createPublishSetupService({
         if (five / (ttl + 1n) + 1n > low) low = five / (ttl + 1n) + 1n;
         if (ttl > 0n && (high === null || five / ttl < high)) high = five / ttl;
       }
-      if (high !== null && low > high) observe(`remaining:${id}`, listRows.seq, REMAINING_MOVED, { check: false });
+      if (high !== null && low > high) observe(`remaining:${id}`, reply.seq, REMAINING_MOVED, { check: false });
     }
   }
   // The newest amount (or value) read of each batch, with its request id.
@@ -4839,7 +4891,11 @@ function createPublishSetupService({
   // for the whole reply (Ant v0.5.81 stamps.rs). Placeholders, batches gone
   // from the chain, -1 and saturated figures are left out; amounts of
   // separate replies are never combined.
-  let listRows = null;
+  // Several replies are kept (Codex round 52), newest first: one that
+  // answers late is still checked on its own rows, and a price that answers
+  // later still meets them.
+  let listReplies = [];
+  const LIST_REPLIES_KEPT = 8;
   const SATURATED = 2n ** 128n - 1n;
   function keepListRows(seq, stamps) {
     const rows = [];
@@ -4851,7 +4907,9 @@ function createPublishSetupService({
       if (!id || amount === null || amount >= SATURATED || stamp.exists === false || isPlaceholderStamp(stamp) || !Number.isSafeInteger(ttl) || ttl < 0) continue;
       rows.push({ id, amount, ttl: BigInt(ttl) });
     }
-    if (!listRows || listRows.run !== nodeRun || listRows.seq < seq) listRows = { seq, run: nodeRun, rows };
+    listReplies = [...listReplies.filter((reply) => reply.run === nodeRun && reply.seq !== seq), { seq, run: nodeRun, rows }]
+      .sort((a, b) => b.seq - a.seq)
+      .slice(0, LIST_REPLIES_KEPT);
   }
   // Whether one payout fits every row at `rate`: a countdown T gives a
   // balance in [ceil(T x rate / 5), ceil((T + 1) x rate / 5) - 1], and the
@@ -4869,10 +4927,32 @@ function createPublishSetupService({
   }
   // The rate confirmed against the newest list, in either order: one its
   // rows admit no common payout at is unconfirmed from that list.
+  // Each kept reply on its own rows, never pooled (round 52); and each
+  // single read's ceiling.
   function checkListRate() {
     const seen = observations.get('rate');
-    if (listRows?.run !== nodeRun || listRows.rows.length === 0 || !seen || seen.failed || !isDecimal(seen.value)) return;
-    if (!listAdmitsRate(listRows.rows, BigInt(seen.value))) observe('rate', listRows.seq, undefined, { check: false });
+    if (!seen || seen.failed || !isDecimal(seen.value)) return;
+    const rate = BigInt(seen.value);
+    for (const reply of listReplies) {
+      if (reply.run === nodeRun && reply.rows.length > 0 && !listAdmitsRate(reply.rows, rate)) observe('rate', reply.seq, undefined, { check: false });
+    }
+    for (const ceiling of rateCeilings.values()) {
+      if (ceiling.run === nodeRun && rate > ceiling.most) observe('rate', ceiling.seq, undefined, { check: false });
+    }
+  }
+  // A single stamp's or a chain lookup's own reply (Codex round 52): its
+  // balance is at most its amount (or value), so a positive countdown T and
+  // amount A allow a rate of at most floor(5 x A / T). The newest per batch,
+  // at its request id.
+  const rateCeilings = new Map();
+  function observeRateCeiling(seq, id, batch, value) {
+    const raw = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value;
+    const amount = toBigInt(decimal(raw) ?? null);
+    const ttl = batch?.batchTTL;
+    if (amount === null || amount >= SATURATED || batch?.exists === false || isPlaceholderStamp(batch) || !Number.isSafeInteger(ttl) || ttl <= 0) return;
+    const kept = rateCeilings.get(id);
+    if (!kept || kept.run !== nodeRun || kept.seq < seq) rateCeilings.set(id, { seq, run: nodeRun, most: (5n * amount) / BigInt(ttl) });
+    checkListRate();
   }
   function observeAmount(seq, id, batch, value) {
     const amount = toBigInt(decimal(typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value) ?? null);
@@ -5157,6 +5237,7 @@ function createPublishSetupService({
     if (stamp) observeDepth(seq, id, stamp.depth);
     if (stamp) observeCountdown(seq, id, stamp);
     if (stamp) observeAmount(seq, id, stamp, stamp.amount);
+    if (stamp) observeRateCeiling(seq, id, stamp, stamp.amount);
     if (readsNoRate(stamp)) observe('rate', seq, undefined, { check: false });
     observe(`batch:${id}`, seq, stamp ? batchFact(stamp) : undefined, { check: false });
     // Checked once, whichever of its facts was the newest (Codex round 51).
@@ -5178,6 +5259,7 @@ function createPublishSetupService({
     if (ttl < 0) observe('rate', seq, undefined, { check: false });
     observeCountdown(seq, id, data);
     observeAmount(seq, id, data, data.value);
+    observeRateCeiling(seq, id, data, data.value);
     observe(`batch:${id}`, seq, ttl > 0 ? 'live' : 'chain-unconfirmed', { check: false });
     // Checked once, whichever of its facts was the newest: a newer list of
     // the batch leaves its failed rate standing (Codex round 51).
@@ -5332,6 +5414,29 @@ function createPublishSetupService({
     // p x q1 in [low1, high1 + 1) and p x q2 in [low2, high2 + 1).
     return low1 * q2 < (high2 + 1n) * q1 && low2 * q1 < (high1 + 1n) * q2;
   }
+  // The balance per chunk a resize leaves the batch (Codex round 52): Ant
+  // tops it up first and increaseDepth then divides it by the growth
+  // factor, so what is left is the balance now, plus the added days at the
+  // rate it was priced on. Null where the price fits no balance.
+  function grownBalance(params, data, current = null) {
+    const adds = Number(params.days) > 0;
+    const left = adds ? (current ? mixedRemaining(current, data) : null) : resizeFacts({ depth: params.depth, days: '0' }, data).remaining;
+    if (left === null) return null;
+    return BigInt(left) + (adds ? BigInt(params.days) * BLOCKS_PER_DAY * BigInt(current.rateAtDispatch.value) : 0n);
+  }
+  // Whether that balance clears the contract's floor once the resize lands,
+  // as Ant checks its own dilute: a minute (12 blocks) of payout at the
+  // contract's price off it, and 1/256 of headroom on the floor, which a
+  // price update can raise. 'clears', 'below', or 'unknown' (the floor or
+  // the balance unread).
+  async function resizeFloorVerdict(params, data, current = null) {
+    const balance = grownBalance(params, data, current);
+    const floor = await Promise.resolve()
+      .then(() => readPostageFloor())
+      .catch(() => null);
+    if (balance === null || !floor || typeof floor.minimum !== 'bigint' || typeof floor.price !== 'bigint') return 'unknown';
+    return balance - floor.price * 12n >= floor.minimum + floor.minimum / 256n ? 'clears' : 'below';
+  }
   // A resize that adds days (Ant v0.5.81 funding.rs): its amount per chunk
   // is (F - 1) x balance left + F x days x 17,280 x rate, F = 2^(depth
   // added); at the rate it was priced on, the balance left. Null where it
@@ -5446,12 +5551,14 @@ function createPublishSetupService({
   // that payer's book and its policy are unconfirmed from then, until a
   // deposit read names it.
   let bookAbsent = null;
+  // The newest balance read of this node run that proved a book is there.
+  let bookPresence = null;
   function challengeAbsence(wallet) {
     if (bookAbsent?.run !== nodeRun || bookAbsent.wallet !== wallet) return;
     const since = [];
     if (bookAddressRead?.run === nodeRun && bookAddressRead.address) since.push(bookAddressRead.seq);
     // A positive total: Ant reads zero for no book (Codex round 47).
-    if (bookTotalRead?.run === nodeRun && bookTotalRead.present) since.push(bookTotalRead.seq);
+    if (bookPresence?.run === nodeRun) since.push(bookPresence.seq);
     // A plan deposit other than the target, a zero included when there is
     // a target (a refused book, a full one, or one whose balance read
     // failed): a deposit read after it tells which (round 47).
@@ -5612,6 +5719,10 @@ function createPublishSetupService({
     const noted = Boolean(data) && (typeof data.availableBalanceError === 'string' || typeof data.chequeLedgerLost === 'string');
     const present = total !== null ? total > 0n || noted : !data && (answer?.status === 502 || answer?.status === 504) && isAntAnswer(answer);
     if (!bookTotalRead || bookTotalRead.run !== nodeRun || bookTotalRead.seq < seq) bookTotalRead = { seq, run: nodeRun, total, present };
+    // The newest read proving a book, kept apart: a later bare zero (an
+    // empty book reads the same as none) or a failure in transport proves
+    // no absence (Codex round 52).
+    if (present && (!bookPresence || bookPresence.run !== nodeRun || bookPresence.seq < seq)) bookPresence = { seq, run: nodeRun };
     // A book there where the last deposit read found none (round 47).
     if (bookAbsent?.run === nodeRun) challengeAbsence(bookAbsent.wallet);
     reconcileBookTotal(seq, total, { check: false });
@@ -6181,6 +6292,33 @@ function createPublishSetupService({
         checkResize(current.params.batchId);
       }
     }
+    // A resize the postage contract would refuse after Ant took its top-up
+    // (Codex round 52): its balance after growing below the contract's
+    // floor ends it, nothing paid; a floor that can't be read asks nothing
+    // until it can.
+    if (current.kind === 'extend' && current.params.depth != null) {
+      const verdict = await resizeFloorVerdict(current.params, res.data, current);
+      if (operation !== current || !QUOTING_PHASES.has(current.phase) || !owns()) return;
+      if (current.readGen !== gen || !ownNodeUp() || !sameNode(pricedBy)) {
+        if (!quoteTimer) scheduleQuote(current);
+        return;
+      }
+      if (verdict === 'below') {
+        failOperation(current, 'resize-below-minimum');
+        return;
+      }
+      if (verdict === 'unknown') {
+        if (current.finalCheck) {
+          refuseApproval(current);
+          return;
+        }
+        withdrawFigure(current);
+        current.notice = { kind: 'resize-floor-unconfirmed' };
+        emit();
+        scheduleQuote(current);
+        return;
+      }
+    }
     if (built.confirm) {
       // A deposit the price asserts on a book whose policy isn't known:
       // the book is read first, and the price judged against it.
@@ -6719,9 +6857,17 @@ function createPublishSetupService({
       return { error: PICKER_NODE_CHANGED, durations: [], sizes: [] };
     }
     emit();
+    // A size the postage contract would refuse with the same expiry (Codex
+    // round 52) is offered as that, never as a price.
+    const verdicts = await Promise.all(sizes.map(({ depth }, i) => (results[durations.length + i]?.ok ? resizeFloorVerdict({ depth, days: 0 }, results[durations.length + i].data) : 'clears')));
     return {
       durations: durations.map((d, i) => attachQuote(d, results[i], 'extend', readOf)),
-      sizes: sizes.map((s, i) => attachQuote(s, results[durations.length + i], 'extend', readOf)),
+      sizes: sizes.map((s, i) => {
+        const option = attachQuote(s, results[durations.length + i], 'extend', readOf);
+        if (verdicts[i] === 'below') return { ...option, quote: null, error: SIZE_BELOW_MINIMUM };
+        if (verdicts[i] === 'unknown') return { ...option, quote: null, error: SIZE_FLOOR_UNKNOWN };
+        return option;
+      }),
     };
   }
 

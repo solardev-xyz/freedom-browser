@@ -309,6 +309,8 @@ async function world({ approve = async () => ({ approved: true }), firstRun = fa
     publish: () => {},
     // The vault's own Bee wallet is the node's (#1571).
     readOwnNodeWallet: async () => wallet.address,
+    // The postage contract's floor (round 52): one this world's batch clears.
+    readPostageFloor: async () => ({ minimum: 1n, price: 1n }),
     // The fake panel approves every ask, and keeps what it was shown.
     askSpend: async (request) => {
       asks.push(request);
