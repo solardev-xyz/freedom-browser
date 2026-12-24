@@ -474,3 +474,34 @@ test('the Multi-Owner Account form leaves a gap above the name field', async ({ 
   });
   expect(gap).toBe(12);
 });
+
+// Putting the panel away under an open menu (the view.toggleSidebar shortcut
+// collapses it with no click or blur) must not leave an invisible menu that
+// eats the next Escape, which navigation.js needs to stop a loading page; and
+// the panel comes back with the menu closed.
+test('an account menu left open in a closed sidebar does not take Escape', async ({
+  window: win,
+}) => {
+  test.setTimeout(60_000);
+  const menu = win.locator('#wallet-selector-dropdown');
+  await win.click('#wallet-toggle-btn');
+  await win.click('#wallet-selector-btn');
+  await expect(menu).toBeVisible();
+
+  await win.keyboard.press('Control+Shift+W');
+  await expect(win.locator('#sidebar')).toHaveClass(/collapsed/);
+
+  await win.evaluate(() => {
+    window.addEventListener(
+      'keydown',
+      (event) => (window.__escapeConsumed = event.defaultPrevented),
+      { once: true }
+    );
+  });
+  await win.keyboard.press('Escape');
+  expect(await win.evaluate(() => window.__escapeConsumed)).toBe(false);
+
+  await win.click('#wallet-toggle-btn');
+  await expect(win.locator('#wallet-selector-btn')).toBeVisible();
+  await expect(menu).toBeHidden();
+});

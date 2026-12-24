@@ -73,12 +73,27 @@ function setupWalletSelector() {
   // The press is consumed (`preventDefault`) so navigation.js's window-level
   // Escape doesn't also stop a loading page, and the keyboard goes back to
   // the button. A modal <dialog> above the sidebar owns the press instead.
+  //
+  // Only a menu the user can actually see takes the press. The panel can
+  // be put away under an open menu (the view.toggleSidebar shortcut, full
+  // screen, a request screen taking the panel), and an invisible menu must
+  // not eat the Escape meant to stop a load: such a menu is just closed.
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !isWalletDropdownOpen()) return;
+    if (!isWalletDropdownInView()) {
+      closeWalletDropdown();
+      return;
+    }
     if (isModalDialogOpen()) return;
     e.preventDefault();
     closeWalletDropdown();
     walletSelectorBtn?.focus?.();
+  });
+
+  // Closing the panel (its X, the shortcut, a request finishing) closes the
+  // menu with it, so it does not come back open with the panel.
+  document.addEventListener('sidebar-closed', () => {
+    if (isWalletDropdownOpen()) closeWalletDropdown();
   });
 
   // Clicks inside the <webview> never reach this document, but the guest
@@ -135,6 +150,23 @@ function toggleWalletDropdown() {
 
 function isWalletDropdownOpen() {
   return Boolean(walletSelectorDropdown && !walletSelectorDropdown.classList.contains('hidden'));
+}
+
+// Whether the open menu is on screen: nothing above it is hidden, and the
+// sidebar holding it is neither collapsed nor concealed by full screen.
+function isWalletDropdownInView() {
+  for (let el = walletSelectorDropdown?.parentNode; el; el = el.parentNode) {
+    const classes = el.classList;
+    if (!classes) continue;
+    if (classes.contains('hidden')) return false;
+    if (
+      el.id === 'sidebar' &&
+      (classes.contains('collapsed') || classes.contains('fullscreen-concealed'))
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function closeWalletDropdown() {

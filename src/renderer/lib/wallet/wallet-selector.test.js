@@ -69,6 +69,13 @@ describe('the account menu closes like the chrome menus (#1624)', () => {
     dropdown.classList.add('hidden');
     selector.appendChild(button);
     selector.appendChild(dropdown);
+    // The panel the menu lives in: <aside id="sidebar"> > #sidebar-identity.
+    const sidebar = createElement('aside', { classes: ['sidebar'] });
+    sidebar.id = 'sidebar';
+    const identity = createElement('div');
+    identity.id = 'sidebar-identity';
+    sidebar.appendChild(identity);
+    identity.appendChild(selector);
     const list = createElement('div', { id: 'wallet-selector-list' });
     global.document = createDocument({
       elementsById: {
@@ -103,7 +110,7 @@ describe('the account menu closes like the chrome menus (#1624)', () => {
       document.handlers.keydown(event);
       return event;
     };
-    return { dropdown, selector, button, escape, windowListeners };
+    return { dropdown, selector, button, escape, windowListeners, sidebar, identity };
   }
 
   test('Escape closes it, is consumed and hands the keyboard back to its button', async () => {
@@ -121,6 +128,35 @@ describe('the account menu closes like the chrome menus (#1624)', () => {
     const { dropdown, escape } = await openMenu({ modalOpen: true });
     expect(escape().defaultPrevented).toBe(false);
     expect(dropdown.classList.contains('hidden')).toBe(false);
+  });
+
+  test.each([
+    [
+      'the sidebar is collapsed (view.toggleSidebar)',
+      ({ sidebar }) => sidebar.classList.add('collapsed'),
+    ],
+    [
+      'full screen conceals the sidebar',
+      ({ sidebar }) => sidebar.classList.add('fullscreen-concealed'),
+    ],
+    ['a screen has taken the panel', ({ identity }) => identity.classList.add('hidden')],
+  ])('Escape is not consumed by a menu out of view: %s', async (_label, hide) => {
+    const menu = await openMenu();
+    hide(menu);
+    const event = menu.escape();
+    // navigation.js still gets the press (stops a loading page)...
+    expect(event.defaultPrevented).toBe(false);
+    // ...no focus goes to a hidden button, and the stale menu is closed.
+    expect(menu.button.focus).not.toHaveBeenCalled();
+    expect(menu.dropdown.classList.contains('hidden')).toBe(true);
+    expect(menu.selector.classList.contains('open')).toBe(false);
+  });
+
+  test('closing the sidebar closes the menu with it', async () => {
+    const { dropdown, selector } = await openMenu();
+    document.handlers['sidebar-closed']();
+    expect(dropdown.classList.contains('hidden')).toBe(true);
+    expect(selector.classList.contains('open')).toBe(false);
   });
 
   test('a click into the page (the window blurs) closes it', async () => {
