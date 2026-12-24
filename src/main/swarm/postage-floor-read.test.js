@@ -1,8 +1,9 @@
 // The postage contract's floor as Freedom reads it on Gnosis (Codex rounds
-// 52 to 54): minimumInitialBalancePerChunk() and lastPrice() of the postage
-// contract Ant pins, through the core's chain data, each a full 32-byte
-// word, each answered on its own. A call that fails or is malformed, or a
-// zero minimum, reads nothing for that call alone.
+// 52 to 57): minimumInitialBalancePerChunk() and lastPrice() of the postage
+// contract Ant pins, through the core's chain data, both at one block (the
+// newest block number read first), each a full 32-byte word, each answered
+// on its own. A call that fails or is malformed, or a zero minimum, reads
+// nothing for that call alone; no block number, nothing at all.
 const mockRequest = jest.fn();
 jest.mock('../networks/chain-data', () => ({ request: (...args) => mockRequest(...args) }));
 jest.mock('electron', () => ({ ipcMain: { handle: () => {} }, webContents: { getAllWebContents: () => [] }, BrowserWindow: { getAllWindows: () => [] } }));
@@ -14,7 +15,8 @@ const { CONTRACTS } = require('./node-spend-policy');
 const MINIMUM = '0x90697842';
 const PRICE = '0x053f14da';
 const word = (n) => `0x${n.toString(16).padStart(64, '0')}`;
-const answering = (answer) => mockRequest.mockImplementation(async (_chain, _method, [call]) => answer(call.data));
+const BLOCK = '0x2a';
+const answering = (answer) => mockRequest.mockImplementation(async (_chain, method, [call]) => (method === 'eth_blockNumber' ? { result: BLOCK } : answer(call.data)));
 const both = async () => {
   const { minimum, price } = readPostageFloorOnChain();
   return { minimum: await minimum, price: await price };
@@ -26,10 +28,12 @@ test("reads minimumInitialBalancePerChunk() and lastPrice() of Ant's postage con
   answering((data) => ({ result: word(data === MINIMUM ? 414_720_000n : 24_000n) }));
   await expect(both()).resolves.toEqual({ minimum: 414_720_000n, price: 24_000n });
   expect(CONTRACTS.POSTAGE.toLowerCase()).toBe('0x45a1502382541cd610cc9068e88727426b696293');
-  expect(mockRequest.mock.calls.map(([chain, method, [call, block]]) => [chain, method, call.to, call.data, block]).sort()).toEqual([
-    [100, 'eth_call', CONTRACTS.POSTAGE, PRICE, 'latest'],
-    [100, 'eth_call', CONTRACTS.POSTAGE, MINIMUM, 'latest'],
+  const calls = mockRequest.mock.calls.filter(([, method]) => method === 'eth_call');
+  expect(calls.map(([chain, method, [call, block]]) => [chain, method, call.to, call.data, block]).sort()).toEqual([
+    [100, 'eth_call', CONTRACTS.POSTAGE, PRICE, BLOCK],
+    [100, 'eth_call', CONTRACTS.POSTAGE, MINIMUM, BLOCK],
   ]);
+  expect(mockRequest.mock.calls.filter(([, method]) => method === 'eth_blockNumber')).toHaveLength(1);
 });
 
 test('a zero price reads as zero (Ant prices with one)', async () => {
@@ -60,9 +64,23 @@ test.each([
 
 test('the price answers while the minimum is still out', async () => {
   let answerMinimum;
-  mockRequest.mockImplementation(async (_chain, _method, [call]) => (call.data === PRICE ? { result: word(24_000n) } : new Promise((resolve) => (answerMinimum = resolve))));
+  mockRequest.mockImplementation(async (_chain, method, [call]) => {
+    if (method === 'eth_blockNumber') return { result: BLOCK };
+    return call.data === PRICE ? { result: word(24_000n) } : new Promise((resolve) => (answerMinimum = resolve));
+  });
   const { minimum, price } = readPostageFloorOnChain();
   await expect(price).resolves.toBe(24_000n);
   answerMinimum({ result: word(414_720_000n) });
   await expect(minimum).resolves.toBe(414_720_000n);
+});
+
+test.each([
+  ['no block number', async () => {
+    throw new Error('rpc');
+  }],
+  ['a malformed block number', async () => ({ result: 'latest' })],
+])('reads nothing at all on %s', async (_label, blockAnswer) => {
+  mockRequest.mockImplementation(async (_chain, method) => (method === 'eth_blockNumber' ? blockAnswer() : { result: word(24_000n) }));
+  await expect(both()).resolves.toEqual({ minimum: null, price: null });
+  expect(mockRequest.mock.calls.filter(([, method]) => method === 'eth_call')).toHaveLength(0);
 });

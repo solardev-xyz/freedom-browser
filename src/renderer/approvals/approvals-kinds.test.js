@@ -1163,6 +1163,14 @@ describe('the wallet\'s own kinds', () => {
     expect(longer.body.textContent).toContain('1 day');
     expect(longer.body.textContent).toContain('2.6 GB');
     expect(longer.body.textContent).not.toContain('needs');
+    // Growing a batch: its price a ceiling, read again right before paying
+    // (round 57); keeping it longer alone, an exact price.
+    expect(longer.body.textContent).toContain('Price');
+    expect(longer.body.textContent).toMatch(/PriceUp to /);
+    expect(longer.body.textContent).toContain('Freedom reads the price again right before paying and pays that, never more than this.');
+    const onlyLonger = render('wallet.swarm_storage', { ...extend, size: null }).body.textContent;
+    expect(onlyLonger).not.toMatch(/PriceUp to /);
+    expect(onlyLonger).not.toContain('reads the price again right before paying');
 
     const deposit = { ...extend, action: 'deposit', batch: null, size: null, days: null, price: null, deposit: '5000000000000000' };
     expect(checkMessage(message('wallet.swarm_storage', deposit)).valid).toBe(true);

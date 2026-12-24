@@ -1570,7 +1570,14 @@
         if (view.size !== null) body.append(ui.own('Size', formatStorageSize(view.size)));
         if (view.days !== null) body.append(ui.own('Duration', dayText(view.days)));
       }
-      if (view.price !== null) body.append(ui.own('Price', xbzz(view.price)));
+      // Growing a batch (Codex round 57): its price is a ceiling. The batch's
+      // balance falls every few seconds, so the price is read again right
+      // before paying, and that is what is paid, never more than this.
+      const growing = view.action === 'extend' && view.size !== null;
+      if (view.price !== null) body.append(ui.own('Price', growing ? `Up to ${xbzz(view.price)}` : xbzz(view.price)));
+      if (growing && view.price !== null) {
+        body.append(ui.note("Your storage's balance falls a little every few seconds, so Freedom reads the price again right before paying and pays that, never more than this."));
+      }
       if (view.deposit !== null) {
         body.append(ui.own(view.action === 'deposit' ? 'Deposit' : 'Chequebook deposit', xbzz(view.deposit)));
       }
