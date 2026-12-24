@@ -1171,6 +1171,17 @@ describe('the wallet\'s own kinds', () => {
     const onlyLonger = render('wallet.swarm_storage', { ...extend, size: null }).body.textContent;
     expect(onlyLonger).not.toMatch(/PriceUp to /);
     expect(onlyLonger).not.toContain('reads the price again right before paying');
+    // Growing a batch short of xDAI (Codex round 59): never a categorical
+    // need, since the price can fall below what the wallet holds before
+    // it is paid; the exact amount comes after the approval. Keeping it
+    // longer, short, still says the need as it is.
+    const growingShort = render('wallet.swarm_storage', { ...extend, toSend: '20000000000000000' }).body.textContent;
+    expect(growingShort).not.toContain("Your node's wallet needs");
+    expect(growingShort).toContain("At the most this can cost, your node's wallet would need up to 0.02 xDAI more, and as the price falls it may need less or nothing.");
+    expect(growingShort).toContain("Don't send anything yet: once you approve, Freedom reads the price again and, if anything is still needed, shows the exact amount to send.");
+    const longerShort = render('wallet.swarm_storage', { ...extend, size: null, toSend: '20000000000000000' }).body.textContent;
+    expect(longerShort).toContain("Your node's wallet needs 0.02 xDAI more.");
+    expect(longerShort).not.toContain('At the most this can cost');
 
     const deposit = { ...extend, action: 'deposit', batch: null, size: null, days: null, price: null, deposit: '5000000000000000' };
     expect(checkMessage(message('wallet.swarm_storage', deposit)).valid).toBe(true);

@@ -1335,17 +1335,31 @@ const MAX_UNRESOLVED = 16;
 // minimum), so a price read is a rate reading as soon as it answers,
 // whatever becomes of the minimum.
 const POSTAGE_FLOOR_CALLS = Object.freeze({ minimum: '0x90697842', price: '0x053f14da' });
-// Both at one block (Codex round 57): the newest block number first, then
-// each word at it, so a price update between them can't pair an old
-// minimum with a new price.
-function readPostageFloorOnChain() {
-  const chainData = () => require('../networks/chain-data');
-  const block = Promise.resolve()
+// remainingBalance(bytes32): a batch's balance left per chunk, the word Ant
+// prices a resize from (v0.5.81 funding.rs).
+const POSTAGE_REMAINING_CALL = '0xd71ba7c4';
+// The newest Gnosis block number as a hex tag, or null.
+function readBlockTag() {
+  return Promise.resolve()
     .then(async () => {
-      const { result } = await chainData().request(100, 'eth_blockNumber', []);
+      const { result } = await require('../networks/chain-data').request(100, 'eth_blockNumber', []);
       return typeof result === 'string' && /^0x[0-9a-fA-F]{1,16}$/.test(result) ? result : null;
     })
     .catch(() => null);
+}
+// The newest Gnosis block number, or null (Codex round 59: what a resize
+// adding days is checked between).
+function readChainBlockOnChain() {
+  return readBlockTag().then((tag) => (tag === null ? null : BigInt(tag)));
+}
+// Both at one block (Codex round 57): the newest block number first, then
+// each word at it, so a price update between them can't pair an old
+// minimum with a new price. With a `batchId` (Codex round 59), that
+// batch's remaining balance per chunk at the same block too, and the
+// block: what a resize adding days is checked against.
+function readPostageFloorOnChain({ batchId = null } = {}) {
+  const chainData = () => require('../networks/chain-data');
+  const block = readBlockTag();
   const read = (data) =>
     block
       .then(async (at) => {
@@ -1355,9 +1369,11 @@ function readPostageFloorOnChain() {
         return typeof result === 'string' && /^0x[0-9a-fA-F]{64}$/.test(result) ? BigInt(result) : null;
       })
       .catch(() => null);
+  const id = typeof batchId === 'string' ? /^(?:0x)?([0-9a-fA-F]{64})$/.exec(batchId)?.[1] : null;
   return {
     minimum: read(POSTAGE_FLOOR_CALLS.minimum).then((minimum) => (minimum !== null && minimum > 0n ? minimum : null)),
     price: read(POSTAGE_FLOOR_CALLS.price),
+    ...(id ? { block: block.then((at) => (at === null ? null : BigInt(at))), remaining: read(`${POSTAGE_REMAINING_CALL}${id.toLowerCase()}`) } : {}),
   };
 }
 
@@ -1403,6 +1419,8 @@ function createPublishSetupService({
   // minimumInitialBalancePerChunk() and lastPrice()), or null when it can't
   // be read (Codex round 52).
   readPostageFloor = readPostageFloorOnChain,
+  // The newest Gnosis block number (readChainBlockOnChain), or null.
+  readChainBlock = readChainBlockOnChain,
 } = {}) {
   let node = readNode();
   let runningSince = node.status === 'running' ? now() : null;
@@ -4251,6 +4269,14 @@ function createPublishSetupService({
         refuseApproval(current);
         return;
       }
+      // A resize adding days: the block before its price, what the price is
+      // checked between (Codex round 59, below).
+      if (Number(current.params.days) > 0) {
+        current.blockBeforePrice = await Promise.resolve()
+          .then(() => readChainBlock())
+          .then((block) => (typeof block === 'bigint' ? block : null), () => null);
+        if (disposed || operation !== current || current.phase !== 'executing') return;
+      }
       const fresh = await fetchQuote(current);
       if (disposed || operation !== current || current.phase !== 'executing') return;
       if (nodeRun !== checkedRun || !ownNodeUp()) {
@@ -4287,7 +4313,8 @@ function createPublishSetupService({
     // A resize's floor once more right before the budget opens (Codex round
     // 52): the contract's floor or price may have moved since it was asked.
     if (current.kind === 'extend' && current.params.depth != null) {
-      const { floor } = await readFloor();
+      const adds = Number(current.params.days) > 0;
+      const { floor } = await readFloor(adds ? current.params.batchId : null);
       if (operation !== current || current.phase !== 'executing') return;
       const verdict = floorVerdict(current.params, current.quote, current, floor);
       if (verdict === 'below') {
@@ -4301,6 +4328,16 @@ function createPublishSetupService({
       // 'rate-moved': the floor's price, observed as the rate (round 53),
       // already contradicts the rate the approval stands on, so the check
       // below refuses it.
+      // A resize adding days, its price checked on its own (Codex round 59):
+      // its amount must be what the batch's balance read at a known block
+      // and the confirmed rate give, allowing only the blocks its reads
+      // span. One that isn't (Ant's rate or balance read at another head)
+      // is never sent: priced again at the next poll, under the same
+      // approval.
+      if (adds && verdict !== 'rate-moved' && !mixedExact(current, current.quote, floor, current.blockBeforePrice)) {
+        backToPricing(current, REQUOTE_MS);
+        return;
+      }
     }
     // The price about to be sent, at its own request id (Codex round 57):
     // a newer exact balance or pair of the batch (another size's price, a
@@ -5657,10 +5694,12 @@ function createPublishSetupService({
   // whichever node), recorded and checked as a numeric chain state is. The
   // price counts the moment it answers, read or failed, whatever becomes of
   // the minimum (Codex round 54); a floor takes both.
-  async function readFloor() {
+  // With a `batchId`, the floor also carries its block and that batch's
+  // balance left at it (`block`, `remaining`; null where unread).
+  async function readFloor(batchId = null) {
     const seq = nextObs();
     const calls = await Promise.resolve()
-      .then(() => readPostageFloor())
+      .then(() => (batchId ? readPostageFloor({ batchId }) : readPostageFloor()))
       .catch(() => null);
     const word = (value) => Promise.resolve(value).then((read) => (typeof read === 'bigint' ? read : null), () => null);
     // Either word failing leaves the floor unread at once, whatever the
@@ -5674,8 +5713,8 @@ function createPublishSetupService({
       else recordRate(seq, price.toString());
       return required(price);
     });
-    const [minimum, price] = await Promise.all([word(calls?.minimum).then(required), pricing]);
-    const floor = minimum !== null && price !== null ? { minimum, price, seq } : null;
+    const [minimum, price, block, remaining] = await Promise.all([word(calls?.minimum).then(required), pricing, word(calls?.block), word(calls?.remaining)]);
+    const floor = minimum !== null && price !== null ? { minimum, price, seq, block, remaining } : null;
     if (floor) observe('floor', seq, `${minimum}:${price}`);
     return { seq, floor };
   }
@@ -5689,7 +5728,11 @@ function createPublishSetupService({
   function floorVerdict(params, data, current, floor) {
     if (!floor) return 'unknown';
     const rate = floor.price > 1n ? floor.price : 1n;
-    if (Number(params.days) > 0 && current?.rateAtDispatch && BigInt(current.rateAtDispatch.value) !== rate) return 'rate-moved';
+    if (Number(params.days) > 0 && current?.rateAtDispatch) {
+      // A rate unread when it was priced: no verdict (Codex round 59).
+      if (current.rateAtDispatch.failed || !isDecimal(current.rateAtDispatch.value)) return 'unknown';
+      if (BigInt(current.rateAtDispatch.value) !== rate) return 'rate-moved';
+    }
     // A newer reading of another rate than this floor's (Codex round 57):
     // the floor is superseded, so it is priced again before either verdict.
     const seen = observations.get('rate');
@@ -5742,6 +5785,29 @@ function createPublishSetupService({
     const days = factor * BigInt(current.params.days) * BLOCKS_PER_DAY * BigInt(baseline.value);
     if (perChunk <= days || (perChunk - days) % (factor - 1n) !== 0n) return null;
     return ((perChunk - days) / (factor - 1n)).toString();
+  }
+  // Whether a resize adding days was priced on the confirmed rate (Codex
+  // round 59). Its amount gives no rate of its own: Ant reads lastPrice and
+  // remainingBalance in separate calls at the latest block, so a lagging
+  // read of an older rate prices fewer days for less, which no ceiling can
+  // tell from decay. Checked against the floor read's own block instead:
+  // there the batch's balance per chunk R and the rate r (the confirmed
+  // one, or floorVerdict says the rate moved) are read on chain, and the
+  // price must be (F - 1)(R + k r) + F x days x 17,280 x r for a whole
+  // number of blocks k from one after that block (a node's head a block
+  // ahead) to one before the block read before the price.
+  function mixedExact(current, data, floor, before) {
+    const perChunk = toBigInt(decimal(data?.amountPerChunk) ?? null);
+    if (!floor || typeof floor.block !== 'bigint' || typeof floor.remaining !== 'bigint' || typeof before !== 'bigint' || perChunk === null) return false;
+    if (!Number.isInteger(current.batchDepth) || !(current.params.depth > current.batchDepth)) return false;
+    const factor = 2n ** BigInt(current.params.depth - current.batchDepth);
+    const rate = floor.price;
+    const step = (factor - 1n) * rate;
+    if (step <= 0n) return false;
+    const residual = perChunk - (factor - 1n) * floor.remaining - factor * BigInt(current.params.days) * BLOCKS_PER_DAY * rate;
+    if (residual % step !== 0n) return false;
+    const blocks = residual / step;
+    return blocks >= -1n && blocks <= floor.block - before + 1n;
   }
   // What a resize's price says of its batch (Ant v0.5.81 funding.rs): the
   // plan cost is the amount per chunk times 2^depth at the batch's depth
@@ -6226,6 +6292,12 @@ function createPublishSetupService({
         // once it reads (Codex round 57). A countdown Ant couldn't read
         // (its -1) withholds only.
         if (resize && entry.key === 'rate' && seen.cause !== 'countdown') return 'changed';
+        // A resize approved with a swap whose pool read then failed, priced
+        // now with none to acquire (decay took the shortfall): no later
+        // price would read that pool again, so the approval goes, and the
+        // price that needs no swap is asked about (Codex round 59). With a
+        // swap still needed, it withholds.
+        if (ceiling && (entry.key === 'pool' || entry.key.startsWith('swap:')) && swapless(op)) return 'changed';
         failed = true;
         continue;
       }
@@ -6256,6 +6328,11 @@ function createPublishSetupService({
       return 'changed';
     }
     return failed ? 'failed' : 'valid';
+  }
+  // Whether the operation's current price acquires no xBZZ: its snapshot,
+  // read, holds no swap and no pool.
+  function swapless(op) {
+    return Array.isArray(op.snapshot) && op.snapshot.length > 0 && !op.snapshot.some((entry) => entry.key === 'pool' || entry.key.startsWith('swap:'));
   }
   // A zero-day resize's approval as a ceiling for one exact outcome (the
   // coordinator's decision for the owner, round 56): the same batch, depth,
@@ -6397,13 +6474,13 @@ function createPublishSetupService({
   // short (Codex round 57), or a failed list a newer read answered. The
   // approval is kept for a price it still covers, unless a read revoked it
   // meanwhile (round 58).
-  function backToPricing(current) {
+  function backToPricing(current, delay = 0) {
     current.executed = false;
     // One a read revoked during the execution goes with it (round 58).
     if (current.approvalRevoked) dropApproval(current);
     current.phase = 'quoting';
     emit();
-    scheduleQuote(current, 0);
+    scheduleQuote(current, delay);
   }
   // The approval no longer holds where it is checked (the final check, or
   // right before the budget opens): it goes, nothing is spent, and the user
@@ -6526,6 +6603,24 @@ function createPublishSetupService({
     const roomCheck = current.finalCheck && current.kind !== 'extend' && (current.approvedSnapshot ?? []).some((entry) => entry.key === 'room');
     const approvedBook = (current.approvedSnapshot ?? []).find((entry) => entry.key.startsWith('book:')) ?? null;
     const bookCheck = Boolean(current.finalCheck && current.kind === 'buy' && typeof approvedBook?.value === 'string' && approvedBook.value.startsWith('managed:'));
+    // A resize's book (Codex round 57): read through the node's deposit
+    // route before the price, so the price's own balances are the newest,
+    // when no reading of the payer's book stands (a failed one included),
+    // and again for the final check after an approval. Before a resize
+    // adding days confirms its rate below (Codex round 59), so a rate read
+    // failing while this one is out is read again before that price.
+    if (current.kind === 'extend' && current.params.depth != null) {
+      const expected = current.approval?.wallet ?? (isAddress(current.quote?.walletAddress) ? current.quote.walletAddress.toLowerCase() : null) ?? account?.walletAddress ?? null;
+      const known = expected ? observations.get(`bookpolicy:${expected}`) : null;
+      if (current.finalCheck || !known || known.failed) {
+        await ownedRead(read, () => api.getSettlementDeposit());
+        if (operation !== current || !QUOTING_PHASES.has(current.phase) || !owns()) return;
+        if (current.readGen !== gen || !ownNodeUp() || !sameNode(pricedBy)) {
+          if (!quoteTimer) scheduleQuote(current);
+          return;
+        }
+      }
+    }
     // The price is a boundary read (Codex round 38): it and the payer's
     // balances it carries are recorded at its request id, and checked
     // against the standing figure, the moment it answers. That is before
@@ -6559,22 +6654,6 @@ function createPublishSetupService({
         emit();
         scheduleQuote(current);
         return;
-      }
-    }
-    // A resize's book (Codex round 57): read through the node's deposit
-    // route before the price, so the price's own balances are the newest,
-    // when no reading of the payer's book stands (a failed one included),
-    // and again for the final check after an approval.
-    if (current.kind === 'extend' && current.params.depth != null) {
-      const expected = current.approval?.wallet ?? (isAddress(current.quote?.walletAddress) ? current.quote.walletAddress.toLowerCase() : null) ?? account?.walletAddress ?? null;
-      const known = expected ? observations.get(`bookpolicy:${expected}`) : null;
-      if (current.finalCheck || !known || known.failed) {
-        await ownedRead(read, () => api.getSettlementDeposit());
-        if (operation !== current || !QUOTING_PHASES.has(current.phase) || !owns()) return;
-        if (current.readGen !== gen || !ownNodeUp() || !sameNode(pricedBy)) {
-          if (!quoteTimer) scheduleQuote(current);
-          return;
-        }
       }
     }
     const rateSeen = observations.get('rate');
@@ -7698,6 +7777,7 @@ module.exports = {
   parseDepositAmount,
   classifyChainFailure,
   readPostageFloorOnChain,
+  readChainBlockOnChain,
   getPublishSetupService,
   disposePublishSetupService,
   flushPublishSetupPayments,

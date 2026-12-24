@@ -84,3 +84,33 @@ test.each([
   await expect(both()).resolves.toEqual({ minimum: null, price: null });
   expect(mockRequest.mock.calls.filter(([, method]) => method === 'eth_call')).toHaveLength(0);
 });
+
+// Codex round 59: for a resize adding days, the batch's remainingBalance
+// per chunk at the same block, and that block; and the newest block number
+// alone, read before its price.
+test("with a batch: its remainingBalance(bytes32) at the same block, and the block", async () => {
+  const { readChainBlockOnChain } = require('./publish-setup-service');
+  const id = 'ab'.repeat(32);
+  answering((data) => ({ result: word(data === `0xd71ba7c4${id}` ? 829_440_000n : data === MINIMUM ? 414_961_920n : 24_014n) }));
+  const read = readPostageFloorOnChain({ batchId: `0x${id.toUpperCase()}` });
+  await expect(Promise.all([read.minimum, read.price, read.remaining, read.block])).resolves.toEqual([414_961_920n, 24_014n, 829_440_000n, 42n]);
+  const calls = mockRequest.mock.calls.filter(([, method]) => method === 'eth_call');
+  expect(calls.map(([, , [call, block]]) => [call.data, block]).sort()).toEqual([[PRICE, BLOCK], [`0xd71ba7c4${id}`, BLOCK], [MINIMUM, BLOCK]].sort());
+  expect(mockRequest.mock.calls.filter(([, method]) => method === 'eth_blockNumber')).toHaveLength(1);
+  // No batch, or not a batch ID: neither.
+  expect(readPostageFloorOnChain()).not.toHaveProperty('remaining');
+  expect(readPostageFloorOnChain({ batchId: 'nope' })).not.toHaveProperty('remaining');
+  // The balance call failing reads nothing for it alone.
+  mockRequest.mockReset();
+  answering((data) => {
+    if (data.startsWith('0xd71ba7c4')) throw new Error('rpc');
+    return { result: word(data === MINIMUM ? 414_961_920n : 24_014n) };
+  });
+  const failing = readPostageFloorOnChain({ batchId: id });
+  await expect(Promise.all([failing.minimum, failing.price, failing.remaining, failing.block])).resolves.toEqual([414_961_920n, 24_014n, null, 42n]);
+  // The block alone.
+  await expect(readChainBlockOnChain()).resolves.toBe(42n);
+  mockRequest.mockReset();
+  mockRequest.mockImplementation(async () => ({ result: 'junk' }));
+  await expect(readChainBlockOnChain()).resolves.toBeNull();
+});

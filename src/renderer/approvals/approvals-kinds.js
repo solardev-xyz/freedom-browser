@@ -1596,7 +1596,12 @@
         ui.own('Network', chainText(view.chain)),
         ui.note('Your node pays in xBZZ from its wallet, and swaps xDAI for any it lacks.')
       );
-      if (view.toSend !== null) {
+      if (view.toSend !== null && growing) {
+        // Growing a batch (Codex round 59): the price falls while the card is
+        // open, so a shortfall at the most it costs may be gone by the time
+        // it is paid. Said as that, with where the exact amount comes from.
+        body.append(ui.note(`At the most this can cost, your node's wallet would need up to ${xdai(view.toSend)} more, and as the price falls it may need less or nothing. Don't send anything yet: once you approve, Freedom reads the price again and, if anything is still needed, shows the exact amount to send.`));
+      } else if (view.toSend !== null) {
         // What happens next is a check, never a promise (Codex round 27).
         body.append(ui.note(`Your node's wallet needs ${xdai(view.toSend)} more. Once it arrives, Freedom checks the balance and the price again before the purchase goes ahead.`));
       }
