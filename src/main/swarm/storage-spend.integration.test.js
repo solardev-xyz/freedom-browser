@@ -156,7 +156,9 @@ async function world({ approve = async () => ({ approved: true }), firstRun = fa
     return null;
   }
 
-  let stamps = [{ batchID: BATCH, usable: true, depth: 20 }];
+  // Its countdown is Ant's for PER_CHUNK left at 126 (round 54: an
+  // extension needs to know the batch outlives its top-up).
+  let stamps = [{ batchID: BATCH, usable: true, depth: 20, batchTTL: 2_592_000 }];
   // The node wallet's xBZZ, as the fake chain moves it.
   let walletBzz = 0n;
   let heldSettlement = null;

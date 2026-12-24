@@ -244,6 +244,10 @@ const RATE_UNCONFIRMED_MESSAGE = "Your Swarm node couldn't read the current stor
 const SIZE_BELOW_MINIMUM = 'This batch has too little time left to grow with the same expiry date. Keep it longer first.';
 const SIZE_FLOOR_UNKNOWN = "Freedom couldn't read the storage contract's minimum balance just now, so it can't offer a bigger size with the same expiry date. Try again in a moment, or keep it longer first.";
 const RESIZE_FLOOR_UNCONFIRMED_MESSAGE = "Freedom couldn't read the storage contract's minimum balance just now, so it asks nothing for growing this batch until it can. Keeping it longer goes ahead meanwhile.";
+// An extension whose batch's time left no reading says (Codex round 54):
+// its countdown couldn't be read (Ant's -1), so whether a top-up reaches the
+// contract in time is unknown.
+const BATCH_LIFE_UNCONFIRMED_MESSAGE = "Your Swarm node couldn't read how long this storage has left just now, so Freedom asks nothing for extending it until it can.";
 const BATCH_ABSENT_UNCONFIRMED_MESSAGE = "Your Swarm node says the chain doesn't show this batch just now, so Freedom asks nothing until it can confirm it.";
 // An extension whose price gives the batch another depth than the node's
 // list (a resize mined, its registration missed): nothing asked until they
@@ -1324,19 +1328,24 @@ const MAX_UNRESOLVED = 16;
 // refuses a resize that leaves less than minimumInitialBalancePerChunk()
 // (minimumValidityBlocks x lastPrice) after dividing the balance by the
 // growth factor, and Ant tops the batch up before it tries.
+// Each call is its own answer (Codex round 54): `{ minimum, price }`, each
+// a promise of the word read or null (failed, malformed, or a zero
+// minimum), so a price read is a rate reading as soon as it answers,
+// whatever becomes of the minimum.
 const POSTAGE_FLOOR_CALLS = Object.freeze({ minimum: '0x90697842', price: '0x053f14da' });
-async function readPostageFloorOnChain() {
-  try {
-    const { POSTAGE } = require('./node-spend-policy').CONTRACTS;
-    const read = async (data) => {
-      const { result } = await require('../networks/chain-data').request(100, 'eth_call', [{ to: POSTAGE, data }, 'latest']);
-      return typeof result === 'string' && /^0x[0-9a-fA-F]{64}$/.test(result) ? BigInt(result) : null;
-    };
-    const [minimum, price] = await Promise.all([read(POSTAGE_FLOOR_CALLS.minimum), read(POSTAGE_FLOOR_CALLS.price)]);
-    return minimum !== null && price !== null && minimum > 0n ? { minimum, price } : null;
-  } catch {
-    return null;
-  }
+function readPostageFloorOnChain() {
+  const read = (data) =>
+    Promise.resolve()
+      .then(async () => {
+        const { POSTAGE } = require('./node-spend-policy').CONTRACTS;
+        const { result } = await require('../networks/chain-data').request(100, 'eth_call', [{ to: POSTAGE, data }, 'latest']);
+        return typeof result === 'string' && /^0x[0-9a-fA-F]{64}$/.test(result) ? BigInt(result) : null;
+      })
+      .catch(() => null);
+  return {
+    minimum: read(POSTAGE_FLOOR_CALLS.minimum).then((minimum) => (minimum !== null && minimum > 0n ? minimum : null)),
+    price: read(POSTAGE_FLOOR_CALLS.price),
+  };
 }
 
 function createPublishSetupService({
@@ -1405,6 +1414,15 @@ function createPublishSetupService({
   let probeGen = 0;
   let probeInflightGen = -1;
   let account = null;
+  // Bumped only when the account's payer changes (Codex round 54): a
+  // picker's prices go stale on that, or on another node, never on a
+  // re-read of the same figures into a new object.
+  let accountGen = 0;
+  const payerOf = (snapshot) => (snapshot ? (snapshot.walletAddress ?? '') : null);
+  function setAccount(next) {
+    if (payerOf(next) !== payerOf(account)) accountGen += 1;
+    account = next;
+  }
   // When the last account read failed (a 5xx or a timeout keeps the previous
   // snapshot): the screen then shows that snapshot as last known, not current.
   let accountFailedAt = null;
@@ -2722,7 +2740,7 @@ function createPublishSetupService({
 
   async function runAccount() {
     if (node.status !== 'running') {
-      account = null;
+      setAccount(null);
       return;
     }
     // When it was asked: the balance it answers is from then, not later.
@@ -2736,16 +2754,16 @@ function createPublishSetupService({
     accountApplied = seq;
     accountFailedAt = null;
     if (res.ok && res.data) {
-      account = { ...accountFromDeposit(res.data, at), seq };
+      setAccount({ ...accountFromDeposit(res.data, at), seq });
     } else if (antStorageApi.isStorageRouteMissing(res)) {
       const legacy = await legacyAccount(at, 'missing');
       // Its own reads took a while: a newer read may have answered since.
       if (accountSuperseded(seq)) return;
-      account = { ...legacy, seq };
+      setAccount({ ...legacy, seq });
     } else if (res.status === 501 && isAntAnswer(res)) {
       // Ant's own 501: it can't provide the deposit read's operation. Any
       // other 501 is no more than a read that failed (Codex round 28).
-      account = {
+      setAccount({
         at,
         storage: 'no-chain',
         walletAddress: null,
@@ -2754,7 +2772,7 @@ function createPublishSetupService({
         // A 501 says nothing of the chequebook.
         chequebookState: 'unknown',
         chequebook: null,
-      };
+      });
     }
     // 503 (chain init), 5xx and timeouts keep the previous snapshot, marked
     // as last known.
@@ -2951,7 +2969,7 @@ function createPublishSetupService({
     // Another URL is another node: its account read is not this one's.
     const changed = node.registryMode !== previousMode || respawned || urlChanged || (node.status === 'running') !== (previous === 'running');
     if (node.status !== 'running' || changed) {
-      account = null;
+      setAccount(null);
       accountFloor = obsSeq;
       // What the node's list showed, and its book, prices and rate, are that
       // node run's (Codex rounds 36, 37), and a node that stopped, or erred,
@@ -3794,6 +3812,7 @@ function createPublishSetupService({
     if (notice.kind === 'resize-unconfirmed') return RESIZE_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'rate-unconfirmed') return RATE_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'resize-floor-unconfirmed') return RESIZE_FLOOR_UNCONFIRMED_MESSAGE;
+    if (notice.kind === 'batch-life-unconfirmed') return BATCH_LIFE_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'deposit-unconfirmed') return DEPOSIT_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'room-unconfirmed') return ROOM_UNCONFIRMED_MESSAGE;
     return null;
@@ -4199,9 +4218,16 @@ function createPublishSetupService({
     }
     // The old batch must live until the top-up reaches the contract (Codex
     // round 53), on the newest countdown read of it.
-    if (current.kind === 'extend' && tooLateToExtend(current.params.batchId, current.quote)) {
-      failOperation(current, 'too-late-to-extend');
-      return;
+    if (current.kind === 'extend') {
+      const life = lifeVerdict(current, current.quote);
+      if (life === 'late') {
+        failOperation(current, 'too-late-to-extend');
+        return;
+      }
+      if (life === 'unknown') {
+        refuseApproval(current);
+        return;
+      }
     }
     // Right before the budget opens, after every read above: the one decider
     // again. A watch's read, a landing or the batch list since that changed
@@ -4832,16 +4858,37 @@ function createPublishSetupService({
   // positive one read of each batch, at its request id, Ant's placeholder
   // (no balance read) apart (Codex round 45).
   const countdowns = new Map();
+  // Every countdown read of each batch too, newest first, each checked at
+  // its own request id against the balance a price stands on, also one a
+  // later-asked read answered before (Codex round 54), and kept for a
+  // price that answers later.
+  const countdownLog = new Map();
+  const COUNTDOWNS_KEPT = 16;
   // A readable zero counts too (Codex round 49): Ant rounds down, so a
   // batch still usable can read 0 with a balance below a fifth of the rate;
   // never a drain on its own.
+  // A present batch's -1 (its rate read failed) says nothing of how long it
+  // has left (Codex round 54).
   function observeCountdown(seq, id, batch) {
     const ttl = batch?.batchTTL;
-    if (!Number.isSafeInteger(ttl) || ttl < 0 || isPlaceholderStamp(batch)) return;
+    if (isPlaceholderStamp(batch)) return;
+    if (readsNoRate(batch)) observeLife(seq, id, null);
+    if (!Number.isSafeInteger(ttl) || ttl < 0) return;
+    observeLife(seq, id, BigInt(ttl));
     const kept = countdowns.get(id);
     if (!kept || kept.seq < seq) countdowns.set(id, { seq, ttl });
+    countdownLog.set(id, [...(countdownLog.get(id) ?? []).filter((entry) => entry.seq !== seq), { seq, ttl }].sort((a, b) => b.seq - a.seq).slice(0, COUNTDOWNS_KEPT));
     checkRemaining(id);
     checkResize(id);
+  }
+  // How long each batch has left, for whether a top-up can still reach the
+  // contract (Codex round 54): the newest reading of it, at its request id,
+  // in seconds, or null where the newest couldn't say. A countdown and the
+  // core's description (its explicit null: no whole block) count.
+  const lives = new Map();
+  function observeLife(seq, id, seconds) {
+    const kept = lives.get(id);
+    if (!kept || kept.seq < seq) lives.set(id, { seq, seconds });
   }
   // A countdown newer than the balance left a resize's price showed, that
   // no price can give from that balance: the balance moved since (a block
@@ -4854,9 +4901,9 @@ function createPublishSetupService({
     // One older than the balance changes nothing (observe keeps the newer).
     if (!seen || seen.failed || !isDecimal(seen.value)) return;
     const balance = BigInt(seen.value);
-    const countdown = countdowns.get(id);
     // (Any rate gives zero from a balance: a zero rules out none.)
-    if (countdown && countdown.ttl > 0) {
+    for (const countdown of countdownLog.get(id) ?? []) {
+      if (countdown.ttl <= 0) continue;
       const funds = 5n * balance;
       const ttl = BigInt(countdown.ttl);
       // Some integer price p with funds / (ttl + 1) < p <= funds / ttl.
@@ -5038,8 +5085,9 @@ function createPublishSetupService({
     const [balance, rate] = seen.value.split(':').map((part) => BigInt(part));
     const mixed = mixedQuotes.get(id);
     if (mixed && mixedRate(mixed, balance) !== rate) observe(`resize:${id}`, mixed.seq, REMAINING_MOVED, { check: false });
-    const countdown = countdowns.get(id);
-    if (countdown && rate > 0n && BigInt(countdown.ttl) !== (5n * balance) / rate) observe(`resize:${id}`, countdown.seq, REMAINING_MOVED, { check: false });
+    for (const countdown of countdownLog.get(id) ?? []) {
+      if (rate > 0n && BigInt(countdown.ttl) !== (5n * balance) / rate) observe(`resize:${id}`, countdown.seq, REMAINING_MOVED, { check: false });
+    }
     // The core's description of the batch (Codex round 49): it expires at
     // its own clock's now plus 5 x floor(balance / price) seconds (cored
     // v0.46.0 add_batch.rs), that now within the read's dispatch and
@@ -5310,7 +5358,12 @@ function createPublishSetupService({
       const expires = expiresAt === null ? null : typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
       if (expires === null || Number.isFinite(expires)) {
         const kept = coreExpiries.get(id);
-        if (!kept || kept.seq < seq) coreExpiries.set(id, { seq, from, to: now(), expires });
+        const described = { seq, from, to: now(), expires };
+        if (!kept || kept.seq < seq) coreExpiries.set(id, described);
+        // How long it has left at the least (round 54): none for the
+        // explicit null, else its fewest whole blocks.
+        const blocks = expires === null ? [0n] : describedBlocks(described);
+        if (blocks) observeLife(seq, id, blocks[0] * 5n);
         checkRemaining(id);
         checkResize(id);
       }
@@ -5454,17 +5507,24 @@ function createPublishSetupService({
   // The floor read is an observation like any other (Codex round 53): its
   // request id is taken as it goes, `floor` keeps what it read (or that it
   // failed), and its price is a reading of the shared rate (the chain's,
-  // whichever node), recorded and checked as a numeric chain state is.
+  // whichever node), recorded and checked as a numeric chain state is. The
+  // price counts the moment it answers, read or failed, whatever becomes of
+  // the minimum (Codex round 54); a floor takes both.
   async function readFloor() {
     const seq = nextObs();
-    const floor = await Promise.resolve()
+    const calls = await Promise.resolve()
       .then(() => readPostageFloor())
       .catch(() => null);
-    const valid = Boolean(floor) && typeof floor.minimum === 'bigint' && typeof floor.price === 'bigint';
-    observe('floor', seq, valid ? `${floor.minimum}:${floor.price}` : undefined, { check: false });
-    if (valid) recordRate(seq, floor.price.toString());
-    else checkAsk();
-    return { seq, floor: valid ? floor : null };
+    const word = (value) => Promise.resolve(value).then((read) => (typeof read === 'bigint' ? read : null), () => null);
+    const pricing = word(calls?.price).then((price) => {
+      if (price === null) observe('rate', seq, undefined);
+      else recordRate(seq, price.toString());
+      return price;
+    });
+    const [minimum, price] = await Promise.all([word(calls?.minimum), pricing]);
+    const floor = minimum !== null && price !== null ? { minimum, price } : null;
+    observe('floor', seq, floor ? `${minimum}:${price}` : undefined);
+    return { seq, floor };
   }
   // Whether that balance clears the contract's floor once the resize lands,
   // as Ant checks its own dilute: a minute (12 blocks) of payout at the
@@ -5491,13 +5551,22 @@ function createPublishSetupService({
   // block at least, after a swap when the price needs one, and topUp
   // refuses a batch already spent; a swap or a deposit the price needs
   // goes first, a block each. On the newest countdown read of it, with a
-  // minute (12 blocks) of margin.
+  // minute (12 blocks) of margin. 'late', 'ok', or 'unknown' where nothing
+  // says (Codex round 54): on the newest reading of its time left (lives),
+  // a -1 or no reading being no evidence it lasts; and for a resize adding
+  // days, on the balance its own price implies at its rate too, which
+  // stands as evidence where the newest reading says nothing.
   const EXTEND_MARGIN_BLOCKS = 12;
-  function tooLateToExtend(batchId, data) {
-    const countdown = countdowns.get(batchId);
-    if (!countdown) return false;
+  function lifeVerdict(current, data) {
     const before = [data?.swapInputWei, data?.settlementDepositPlur].filter((value) => (toBigInt(decimal(value) ?? null) ?? 0n) > 0n).length;
-    return countdown.ttl < (2 + before + EXTEND_MARGIN_BLOCKS) * 5;
+    const cutoff = BigInt((2 + before + EXTEND_MARGIN_BLOCKS) * 5);
+    const rate = current.rateAtDispatch;
+    const mixed = Number(current.params.days) > 0 && current.params.depth != null && rate && !rate.failed && data ? mixedRemaining(current, data) : null;
+    const own = mixed === null ? null : (5n * BigInt(mixed)) / BigInt(rate.value);
+    if (own !== null && own < cutoff) return 'late';
+    const life = lives.get(current.params.batchId);
+    if (life && life.seconds !== null) return life.seconds < cutoff ? 'late' : 'ok';
+    return own !== null ? 'ok' : 'unknown';
   }
   // A resize that adds days (Ant v0.5.81 funding.rs): its amount per chunk
   // is (F - 1) x balance left + F x days x 17,280 x rate, F = 2^(depth
@@ -6018,6 +6087,23 @@ function createPublishSetupService({
       failOperation(current, 'batch-expired');
       return;
     }
+    // The batch must still outlive the top-up while it is asked about or
+    // waited for (Codex round 54): a reading too late for it withdraws the
+    // ask at once and prices again, where the node's own list decides (a
+    // single read disagreeing with it is no drain); a time left no reading
+    // says takes the funding instructions until one does.
+    const life = current.kind === 'extend' ? lifeVerdict(current, current.quote) : 'ok';
+    if (life === 'late') {
+      figuresChanged(current);
+      return;
+    }
+    if (life === 'unknown' && current.phase === 'awaiting-funds') {
+      withdrawFigure(current);
+      current.notice = { kind: 'batch-life-unconfirmed' };
+      emit();
+      scheduleQuote(current);
+      return;
+    }
     if (revoked) {
       dropApproval(current);
       figuresChanged(current);
@@ -6393,10 +6479,25 @@ function createPublishSetupService({
       built.entries.push({ key: 'floor', seq: floorSeq, value: `${floor.minimum}:${floor.price}`, own: true, grown: grownBalance(current.params, res.data, current).toString() });
     }
     // An extension of a batch that would run out before its top-up reaches
-    // the contract (Codex round 53): ended, nothing paid.
-    if (current.kind === 'extend' && tooLateToExtend(current.params.batchId, res.data)) {
-      failOperation(current, 'too-late-to-extend');
-      return;
+    // the contract (Codex round 53): ended, nothing paid. One whose time
+    // left no reading says (round 54) asks nothing until one does.
+    if (current.kind === 'extend') {
+      const life = lifeVerdict(current, res.data);
+      if (life === 'late') {
+        failOperation(current, 'too-late-to-extend');
+        return;
+      }
+      if (life === 'unknown') {
+        if (current.finalCheck) {
+          refuseApproval(current);
+          return;
+        }
+        withdrawFigure(current);
+        current.notice = { kind: 'batch-life-unconfirmed' };
+        emit();
+        scheduleQuote(current);
+        return;
+      }
     }
     if (built.confirm) {
       // A deposit the price asserts on a book whose policy isn't known:
@@ -6463,7 +6564,7 @@ function createPublishSetupService({
     if (current.kind === 'deposit' && !accountSuperseded(priceSeq)) {
       accountApplied = priceSeq;
       accountFailedAt = null;
-      account = { ...accountFromDeposit(res.data, priceAt), seq: priceSeq };
+      setAccount({ ...accountFromDeposit(res.data, priceAt), seq: priceSeq });
     }
 
     if (current.kind === 'deposit') {
@@ -6885,14 +6986,17 @@ function createPublishSetupService({
     };
   }
 
-  // The node and account a picker's prices are read of (attachQuote).
+  // The node and account a picker's prices are read of (attachQuote): the
+  // account object itself, so an old missing-route answer never marks a
+  // newer one, and its payer's generation.
   function pickerRead() {
-    return { node: nodeNow(), account };
+    return { node: nodeNow(), account, accountGen };
   }
-  // Read of another node or account than there is now: its prices, and its
-  // errors, are no one's to show.
+  // Read of another node or payer than there is now: its prices, and its
+  // errors, are no one's to show. A re-read of the same payer is no change
+  // (Codex round 54).
   function pickerReadStale(readOf) {
-    return !sameNode(readOf.node) || account !== readOf.account;
+    return !sameNode(readOf.node) || accountGen !== readOf.accountGen;
   }
   const PICKER_NODE_CHANGED = 'The Swarm node changed while this price was read. Try again.';
 
