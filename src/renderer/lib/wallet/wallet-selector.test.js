@@ -66,6 +66,8 @@ describe('the account menu closes like the chrome menus (#1624)', () => {
     const button = createElement('button', { id: 'wallet-selector-btn' });
     button.focus = jest.fn();
     const dropdown = createElement('div', { id: 'wallet-selector-dropdown' });
+    // Laid out (on screen) unless a test takes its box away.
+    dropdown.getClientRects = () => [{}];
     dropdown.classList.add('hidden');
     selector.appendChild(button);
     selector.appendChild(dropdown);
@@ -140,6 +142,12 @@ describe('the account menu closes like the chrome menus (#1624)', () => {
       ({ sidebar }) => sidebar.classList.add('fullscreen-concealed'),
     ],
     ['a screen has taken the panel', ({ identity }) => identity.classList.add('hidden')],
+    [
+      // body.agent-first-mode sets the sidebar display:none (agent.css); no
+      // class on the menu's ancestors changes, only its layout box goes away.
+      'Agent-first mode hides the sidebar (no layout box)',
+      ({ dropdown }) => (dropdown.getClientRects = () => []),
+    ],
   ])('Escape is not consumed by a menu out of view: %s', async (_label, hide) => {
     const menu = await openMenu();
     hide(menu);

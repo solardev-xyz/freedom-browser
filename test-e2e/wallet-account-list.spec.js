@@ -505,3 +505,32 @@ test('an account menu left open in a closed sidebar does not take Escape', async
   await expect(win.locator('#wallet-selector-btn')).toBeVisible();
   await expect(menu).toBeHidden();
 });
+
+// Agent-first mode hides the whole sidebar with display:none
+// (body.agent-first-mode, agent.css) and can be entered from the keyboard,
+// with no click, blur or sidebar-closed; no class on the menu's own ancestors
+// changes, so only its missing layout box tells the Escape handler it is gone.
+test('an account menu hidden by Agent-first mode does not take Escape', async ({ window: win }) => {
+  test.setTimeout(60_000);
+  const menu = win.locator('#wallet-selector-dropdown');
+  await win.click('#wallet-toggle-btn');
+  await win.click('#wallet-selector-btn');
+  await expect(menu).toBeVisible();
+
+  // The class agent-ui.js toggles on entering Agent-first mode.
+  await win.evaluate(() => document.body.classList.add('agent-first-mode'));
+  await expect(win.locator('#sidebar')).toBeHidden();
+
+  await win.evaluate(() => {
+    window.addEventListener(
+      'keydown',
+      (event) => (window.__escapeConsumed = event.defaultPrevented),
+      { once: true }
+    );
+  });
+  await win.keyboard.press('Escape');
+  expect(await win.evaluate(() => window.__escapeConsumed)).toBe(false);
+
+  await win.evaluate(() => document.body.classList.remove('agent-first-mode'));
+  await expect(menu).toBeHidden();
+});

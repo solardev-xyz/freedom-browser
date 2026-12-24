@@ -152,9 +152,17 @@ function isWalletDropdownOpen() {
   return Boolean(walletSelectorDropdown && !walletSelectorDropdown.classList.contains('hidden'));
 }
 
-// Whether the open menu is on screen: nothing above it is hidden, and the
-// sidebar holding it is neither collapsed nor concealed by full screen.
+// Whether the open menu is on screen: it has a layout box (no ancestor is
+// display:none, e.g. body.agent-first-mode hiding the sidebar), nothing above
+// it is hidden, and the sidebar holding it is neither collapsed (width 0, so
+// the menu keeps a box) nor concealed by full screen.
 function isWalletDropdownInView() {
+  if (
+    typeof walletSelectorDropdown?.getClientRects === 'function' &&
+    walletSelectorDropdown.getClientRects().length === 0
+  ) {
+    return false;
+  }
   for (let el = walletSelectorDropdown?.parentNode; el; el = el.parentNode) {
     const classes = el.classList;
     if (!classes) continue;
