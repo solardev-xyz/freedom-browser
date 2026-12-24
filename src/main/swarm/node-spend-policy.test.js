@@ -680,11 +680,23 @@ describe('a transfer during a write (Codex round 48)', () => {
     expect(await policy.screen(await tx.transfer(DEP))).toEqual(refused('above what was approved'));
   });
 
-  test("a chosen deposit's write: another amount is refused, whatever settlement is open", async () => {
+  // Round 49: a chosen deposit's write pays exactly its own amount, once;
+  // the buy's settlement transfer, a different amount, goes against the
+  // settlement that covers it. Each is charged to its own budget. With no
+  // settlement, another amount is refused as before.
+  test("a chosen deposit's write and a buy's live settlement: each transfer against its own budget, once", async () => {
+    const CHOSEN = 50n * DEP;
     const policy = createNodeSpendPolicy({ ethCall: async () => '0x' + '0'.repeat(63) + '1' });
-    policy.open(8, buyBudget({ swapXdaiWei: 0n, storagePlur: 0n, batch: null, depositPlur: DEP, exactDeposit: true }));
+    policy.open(8, buyBudget({ swapXdaiWei: 0n, storagePlur: 0n, batch: null, depositPlur: CHOSEN, exactDeposit: true }));
     policy.openSettlement('settle:2', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: GAS });
-    expect(await policy.screen(await tx.transfer(DEP / 2n))).toEqual(refused('Not the deposit that was approved'));
-    expect(policy.spent('settle:2')).toMatchObject({ depositPlur: 0n });
+    expect(await policy.screen(await tx.transfer(DEP))).toEqual(ok);
+    expect(await policy.screen(await tx.transfer(CHOSEN))).toEqual(ok);
+    expect(policy.spent('settle:2')).toMatchObject({ depositPlur: DEP });
+    expect(policy.spent(8)).toMatchObject({ depositPlur: CHOSEN });
+    // Neither again.
+    expect(await policy.screen(await tx.transfer(DEP))).toEqual(refused('Not the deposit that was approved'));
+    const alone = createNodeSpendPolicy({ ethCall: async () => '0x' + '0'.repeat(63) + '1' });
+    alone.open(9, buyBudget({ swapXdaiWei: 0n, storagePlur: 0n, batch: null, depositPlur: CHOSEN, exactDeposit: true }));
+    expect(await alone.screen(await tx.transfer(DEP))).toEqual(refused('Not the deposit that was approved'));
   });
 });

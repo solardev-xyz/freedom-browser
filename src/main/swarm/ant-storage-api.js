@@ -467,12 +467,25 @@ const SWAP_SWITCH_TIMEOUT_MS = 15_000;
  * the next start. Main-process fetches send no `Origin`, which the route's
  * web-page guard lets through.
  */
+// Its answer, the node's settlement state, is recorded at the read
+// boundary for the node it went to (Codex round 49).
 function setSwapEnabled(enabled, opts = {}) {
-  return antRequest('PUT', require('./node-read-boundary').PATHS.settlementSwap, {
+  const nodeReads = require('./node-read-boundary');
+  const handle = nodeReads.begin({ method: 'PUT', path: nodeReads.PATHS.settlementSwap, backend: currentNodeUrl() });
+  return antRequest('PUT', nodeReads.PATHS.settlementSwap, {
     timeoutMs: SWAP_SWITCH_TIMEOUT_MS,
     ...opts,
     body: { swapEnabled: enabled === true },
-  });
+  }).then(
+    (res) => {
+      nodeReads.settle(handle, res && typeof res === 'object' ? res : {});
+      return res;
+    },
+    (err) => {
+      nodeReads.settle(handle, {});
+      throw err;
+    }
+  );
 }
 
 // `GET /stewardship/{ref}/stamps` walks the upload's tree, reading its

@@ -170,7 +170,9 @@ function coreBatchAnswer(id, out) {
   const batch = isPlainObject(out?.result?.batch) ? out.result.batch : isPlainObject(out?.result) ? out.result : null;
   const named = typeof batch?.batchId === 'string' ? batch.batchId.replace(/^0x/i, '').toLowerCase() : null;
   if (named !== asked || !Number.isInteger(batch.depth)) return null;
-  return { verdict: 'live', depth: batch.depth };
+  // Its expiry too, when it gives one (the core's clock plus 5 x
+  // floor(balance / price) seconds, round 49).
+  return { verdict: 'live', depth: batch.depth, expiresAt: typeof batch.expiresAt === 'string' ? batch.expiresAt : null };
 }
 
 // As swarm-provider-ipc.js's invalidParams.

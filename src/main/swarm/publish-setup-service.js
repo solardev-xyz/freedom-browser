@@ -1957,28 +1957,33 @@ function createPublishSetupService({
     // price read before it is older than it (requote prices afresh).
     // Its withdrawal and push happen whatever the check meets (round 37).
     try {
-      if (landed) {
-        for (const record of settledNow) {
-          const wallet = isAddress(record.wallet) ? record.wallet.toLowerCase() : null;
-          if (!wallet) continue;
-          // The operation's own spending, once its write went out (its
-          // budget open, or the write answered): what it was approved to do,
-          // never a change to what it was approved on (its settlement
-          // budget checks the rest).
-          const ownSpend = operation && record.opId === operation.id && (operation.budgetOpen || operation.phase === 'confirming' || operation.phase === 'done');
-          if (ownSpend) continue;
-          const seq = nextObs();
-          const mark = `landed:${record.hash}`;
-          observe(`xbzz:${wallet}`, seq, mark, { check: false });
-          observe(book === deposits ? `book:${wallet}` : `xdai:${wallet}`, seq, mark, { check: false });
+      for (const record of settledNow) {
+        const wallet = isAddress(record.wallet) ? record.wallet.toLowerCase() : null;
+        if (!wallet) continue;
+        // The operation's own spending, once its write went out (its
+        // budget open, or the write answered): what it was approved to do,
+        // never a change to what it was approved on (its settlement
+        // budget checks the rest).
+        const ownSpend = operation && record.opId === operation.id && (operation.budgetOpen || operation.phase === 'confirming' || operation.phase === 'done');
+        if (ownSpend) continue;
+        const seq = nextObs();
+        // A mined revert still paid its network fee (Codex round 49): the
+        // payer's xDAI is unconfirmed until read again; its xBZZ and book
+        // are as they were.
+        if (!landed) {
+          observe(`xdai:${wallet}`, seq, undefined, { check: false });
+          continue;
         }
+        const mark = `landed:${record.hash}`;
+        observe(`xbzz:${wallet}`, seq, mark, { check: false });
+        observe(book === deposits ? `book:${wallet}` : `xdai:${wallet}`, seq, mark, { check: false });
       }
     } catch (err) {
       // Said, and the check and the push still run on what was recorded.
       log.warn(`[PublishSetup] a verified landing couldn't be recorded: ${err.message}`);
     } finally {
       try {
-        if (landed) checkAsk();
+        checkAsk();
       } finally {
         emit();
       }
@@ -4750,9 +4755,12 @@ function createPublishSetupService({
   // positive one read of each batch, at its request id, Ant's placeholder
   // (no balance read) apart (Codex round 45).
   const countdowns = new Map();
+  // A readable zero counts too (Codex round 49): Ant rounds down, so a
+  // batch still usable can read 0 with a balance below a fifth of the rate;
+  // never a drain on its own.
   function observeCountdown(seq, id, batch) {
     const ttl = batch?.batchTTL;
-    if (!Number.isSafeInteger(ttl) || ttl <= 0 || isPlaceholderStamp(batch)) return;
+    if (!Number.isSafeInteger(ttl) || ttl < 0 || isPlaceholderStamp(batch)) return;
     const kept = countdowns.get(id);
     if (!kept || kept.seq < seq) countdowns.set(id, { seq, ttl });
     checkRemaining(id);
@@ -4770,7 +4778,8 @@ function createPublishSetupService({
     if (!seen || seen.failed || !isDecimal(seen.value)) return;
     const balance = BigInt(seen.value);
     const countdown = countdowns.get(id);
-    if (countdown) {
+    // (Any rate gives zero from a balance: a zero rules out none.)
+    if (countdown && countdown.ttl > 0) {
       const funds = 5n * balance;
       const ttl = BigInt(countdown.ttl);
       // Some integer price p with funds / (ttl + 1) < p <= funds / ttl.
@@ -4831,7 +4840,20 @@ function createPublishSetupService({
     if (mixed && mixedRate(mixed, balance) !== rate) observe(`resize:${id}`, mixed.seq, REMAINING_MOVED, { check: false });
     const countdown = countdowns.get(id);
     if (countdown && rate > 0n && BigInt(countdown.ttl) !== (5n * balance) / rate) observe(`resize:${id}`, countdown.seq, REMAINING_MOVED, { check: false });
+    // The core's description of the batch (Codex round 49): it expires at
+    // its own clock's now plus 5 x floor(balance / price) seconds (cored
+    // v0.46.0 add_batch.rs), that now within the read's dispatch and
+    // answer. A pair whose time left puts that now outside the window,
+    // allowing a second either side, moves; an overlap says nothing.
+    const described = coreExpiries.get(id);
+    if (described && rate > 0n) {
+      const at = described.expires - Number((balance / rate) * 5000n);
+      if (at < described.from - 1000 || at > described.to + 1000) observe(`resize:${id}`, described.seq, REMAINING_MOVED, { check: false });
+    }
   }
+  // The newest description of each batch the core gave, with its expiry
+  // and the read's dispatch and answer times (ms).
+  const coreExpiries = new Map();
   // A complete read of the node's list (`stamps` null: it failed), asked
   // of `of`: room, and each batch's state by ID, the drained ones kept. A
   // failed read leaves the batch an extension targets unknown too. Checked
@@ -4980,7 +5002,7 @@ function createPublishSetupService({
         else if (!antStorageApi.isStorageRouteMissing(answer)) observe('rate', read.seq, undefined);
         return;
       case 'coreBatch':
-        if (data) recordCoreBatch(read.seq, route.id, data);
+        if (data) recordCoreBatch(read.seq, route.id, data, read.at);
         return;
       case 'quote':
         recordPrice(read.seq, route.query, answer);
@@ -5046,7 +5068,7 @@ function createPublishSetupService({
   // read, a disagreement with the list withdraws the ask that stands on the
   // batch and has it read again; it is never kept as a drain, and one batch
   // says nothing of room.
-  function recordCoreBatch(seq, id, { verdict, depth }) {
+  function recordCoreBatch(seq, id, { verdict, depth, expiresAt = null }, from = now()) {
     if (verdict === 'expired') observe(`batch:${id}`, seq, 'core-expired');
     else if (verdict === 'absent') observe(`batch:${id}`, seq, 'core-absent');
     // The core couldn't read the batch on Gnosis (round 41): unconfirmed
@@ -5054,6 +5076,12 @@ function createPublishSetupService({
     else if (verdict === 'unreadable') observe(`batch:${id}`, seq, undefined);
     else if (verdict === 'live' && Number.isInteger(depth)) {
       observeDepth(seq, id, depth);
+      const expires = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+      if (Number.isFinite(expires)) {
+        const kept = coreExpiries.get(id);
+        if (!kept || kept.seq < seq) coreExpiries.set(id, { seq, from, to: now(), expires });
+        checkResize(id);
+      }
       observe(`batch:${id}`, seq, 'live');
     }
   }
@@ -5082,6 +5110,13 @@ function createPublishSetupService({
       // owner and depth, or a resize's balance). That input is unconfirmed
       // at this price's request id, whatever option was priced, until a
       // readable read (round 42).
+      // Ant's own 400 for a resize to the depth the batch already has, or
+      // below (funding.rs resize_delta): the batch's depth on the chain,
+      // bound to the batch and the depth asked (Codex round 49).
+      if (answer.status === 400 && isAntAnswer(answer) && query.batchId && query.depth !== null) {
+        const told = /^new depth (\d+) must be greater than the batch's depth (\d+)$/.exec(answer.data.message);
+        if (told && told[1] === query.depth) observeDepth(seq, query.batchId, Number(told[2]));
+      }
       if (answer.status === 502 && isAntAnswer(answer)) {
         const said = answer.data.message;
         if (said.startsWith('read storage price:')) observe('rate', seq, undefined, { check: false });
@@ -5780,7 +5815,11 @@ function createPublishSetupService({
     // only on it (Codex round 44): its amount gives no rate of its own, so
     // without one nothing could tell a drained batch's price from a live
     // one's, and a failed reading would never recover.
-    if (current.kind === 'extend' && current.params.depth != null && Number(current.params.days) > 0 && !confirmedRate()) {
+    // So is a pair (balance and rate) a newer read moved (Codex round 49):
+    // the balance and the rate are read again together, so a rate that
+    // changed meanwhile can't price the same contradicted pair forever.
+    const pairMoved = observations.get(`resize:${current.params?.batchId}`)?.value === REMAINING_MOVED;
+    if (current.kind === 'extend' && current.params.depth != null && Number(current.params.days) > 0 && (!confirmedRate() || pairMoved)) {
       await ownedRead(read, () => fetchQuote({ kind: 'extend', params: { batchId: current.params.batchId, days: current.params.days, depth: null } })).catch(() => null);
       if (operation !== current || !QUOTING_PHASES.has(current.phase) || !owns()) return;
       if (current.readGen !== gen || !ownNodeUp() || !sameNode(pricedBy)) {

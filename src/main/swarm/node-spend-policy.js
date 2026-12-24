@@ -503,11 +503,11 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     const write = candidates.find((candidate) => !candidate.settlement);
     const op = write ?? settlements[0];
     // During a write, its own budget first; a transfer it can't pay (an
-    // extension has no deposit) may still be an earlier buy's settlement,
-    // whose hook waited for the wallet's lock: a live settlement that alone
-    // covers it pays it (Codex round 48). Never during a chosen deposit,
-    // which pays exactly its own transfer and nothing else.
-    const payers = !write ? settlements : what.kind === 'transfer' && !write.exactDeposit ? [write, ...settlements] : [write];
+    // extension has no deposit, a chosen deposit pays exactly its own
+    // amount once) may still be an earlier buy's settlement, whose hook
+    // waited for the wallet's lock: a live settlement that alone covers it
+    // pays it (Codex rounds 48, 49). The chosen deposit's own check stands.
+    const payers = !write ? settlements : what.kind === 'transfer' ? [write, ...settlements] : [write];
     // A settlement pays its deposit; a first buy's book deployed meanwhile is
     // what it is with no budget open (its fee bounded on its own), whatever
     // fees the settlement has left (Codex round 39).

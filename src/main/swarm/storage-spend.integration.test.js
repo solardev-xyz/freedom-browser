@@ -1451,6 +1451,36 @@ describe('round 8 on #1565', () => {
     }
   });
 
+  // Codex round 49: the same with a chosen top-up of 0.05 xBZZ as the later
+  // write. Its budget pays exactly its own amount, once; the buy's transfer,
+  // a different amount, goes against the settlement. Each once, each
+  // against its own budget.
+  test("a buy's settlement transfer inside a later chosen top-up's write: each transfer against its own budget, once", async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'done');
+      const buyId = w.service.getState().operation.id;
+      w.service.dismiss(buyId);
+      const topUp = w.ant.topUpSettlementDeposit.getMockImplementation();
+      let settled = null;
+      w.ant.topUpSettlementDeposit.mockImplementationOnce(async (args) => {
+        settled = await w.settle();
+        return topUp(args);
+      });
+      const CHOSEN = 50n * DEPOSIT;
+      w.service.arm({ kind: 'deposit', amountPlur: CHOSEN.toString() }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      expect(settled.error).toBeUndefined();
+      expect(phase(w)).toBe('done');
+      expect(w.policy.spent(`settle:${buyId}`)).toMatchObject({ depositPlur: DEPOSIT });
+      const amounts = w.transfersTo(CHEQUEBOOK.toLowerCase()).map((sent) => erc20.decodeFunctionData('transfer', sent.data)[1]);
+      expect(amounts).toEqual([DEPOSIT, CHOSEN]);
+    } finally {
+      await w.done();
+    }
+  });
+
   // Codex round 45: the first buy's settlement left unused and smaller
   // (its book short by half the target, its one transfer never sent); a
   // peer cashes a cheque, and the second buy's settlement is for the whole

@@ -102,7 +102,7 @@ function canonicalInteger(value) {
  * still count (Codex round 39).
  */
 function routeOf(method, target) {
-  if (method !== 'GET' || typeof target !== 'string' || !target.startsWith('/')) return null;
+  if ((method !== 'GET' && method !== 'PUT') || typeof target !== 'string' || !target.startsWith('/')) return null;
   let url;
   try {
     url = new URL(target, 'http://node.invalid');
@@ -111,6 +111,10 @@ function routeOf(method, target) {
   }
   const path = url.pathname;
   const params = url.searchParams;
+  // The settlement switch's PUT answers the node's settlement state as it
+  // runs after the change, the same body its GET gives (Ant v0.5.81
+  // status.rs): read as one (Codex round 49). No other PUT is a read.
+  if (method === 'PUT') return path === PATHS.settlementSwap ? { name: 'settlementSwap' } : null;
   if (path === PATHS.stamps) return params.size === 0 ? { name: 'stamps' } : { name: 'stamps', partial: true };
   const [, head, segment, extra] = path.split('/');
   if ((head === 'stamps' || head === 'batches') && segment !== undefined && extra === undefined) {

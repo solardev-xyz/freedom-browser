@@ -903,7 +903,8 @@ describe("the core's own batch reads for a site's add reach the read boundary", 
     env.core().respond(request.id, { error_typed: writeTyped(expired) });
     expect(await asked).toEqual({ error: expired });
     expect(seen.slice(1).map(({ token, route, answer }) => [token.n, route.id, answer.data])).toEqual([
-      [2, BATCH, { verdict: 'live', depth: 21 }],
+      // Its expiry too (round 49).
+      [2, BATCH, { verdict: 'live', depth: 21, expiresAt: '2027-03-01T12:00:00.000Z' }],
       [3, BATCH, { verdict: 'expired' }],
     ]);
   });
@@ -941,7 +942,8 @@ describe("the core's own batch reads for a site's add reach the read boundary", 
     expect(seen).toEqual([]);
     expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'wallet_mismatch' } } })).toBeNull();
     expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH } } })).toBeNull();
-    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22 } } })).toEqual({ verdict: 'live', depth: 22 });
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22 } } })).toEqual({ verdict: 'live', depth: 22, expiresAt: null });
+    expect(coreBatchAnswer(BATCH, { result: description({ depth: 22, expiresAt: null }) })).toEqual({ verdict: 'live', depth: 22, expiresAt: null });
     expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'batch_not_found' } } })).toEqual({ verdict: 'absent' });
   });
 });

@@ -51,6 +51,12 @@ describe('routeOf', () => {
     ['GET', '/v0/settlement/deposit?amount=0100', { name: 'deposit', query: { amount: '100' } }],
     ['GET', '/v0/settlement/deposit?amount=abc', { name: 'deposit', query: null }],
     ['POST', '/v0/settlement/deposit', null],
+    // The node's status and settlement state (round 48); the settlement
+    // switch's PUT answers that state, the one PUT read (round 49).
+    ['GET', '/node', { name: 'node' }],
+    ['GET', '/v0/settlement/swap', { name: 'settlementSwap' }],
+    ['PUT', '/v0/settlement/swap', { name: 'settlementSwap' }],
+    ['PUT', '/stamps', null],
     ['GET', '/stewardship/aa/stamps', null],
     ['GET', '/health', null],
   ])('%s %s', (method, path, route) => {
@@ -104,6 +110,21 @@ describe("main's own reads (ant-storage-api.js)", () => {
       ['deposit', false, 'rpc down'],
     ]);
     expect(seen[3].route.query).toEqual({ amount: '100' });
+  });
+
+  // Codex round 49: the settlement switch's answer, the node's settlement
+  // state, is recorded for the node it went to; a failed one as failed.
+  test("the settlement switch's PUT answer is recorded, for the backend it went to", async () => {
+    const state = { supported: true, swapSwitch: true, swapEnabled: true, paying: false, chequebook: '0x' + '34'.repeat(20), depositedPlur: null, issuedPlur: null, availablePlur: null, persisted: false };
+    const fetchImpl = respond(state);
+    const res = await api.setSwapEnabled(true, { fetchImpl });
+    expect(res).toMatchObject({ ok: true, data: state });
+    expect(fetchImpl.mock.calls[0][1]?.method ?? fetchImpl.mock.calls[0][0]?.method).toBe('PUT');
+    await api.setSwapEnabled(false, { fetchImpl: respond({ code: 503, message: 'busy' }, 503) });
+    expect(seen.map(({ token, route, answer }) => [token.backend.url, route.name, answer.ok, answer.data?.chequebook ?? null])).toEqual([
+      ['http://127.0.0.1:11633', 'settlementSwap', true, state.chequebook],
+      ['http://127.0.0.1:11633', 'settlementSwap', false, null],
+    ]);
   });
 
   test('a read that never answered is recorded as failed', async () => {
