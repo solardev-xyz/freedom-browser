@@ -15,12 +15,23 @@
  * `request-access-manifest-allow` and `request-access-manifest-individual`
  * (page-swarm.contract.test.js) play
  * the same consent.
+ *
+ * The decide and that read back hold the site's lock (origin-mutation-lock.js),
+ * as the reference's decide does: three documents of one key, on main's real
+ * check, lock and mirror, show that a Connect queued behind another
+ * document's check sees the connection an Allow made, and keeps its rule
+ * (freedom-core #704's review).
  */
 
 jest.mock('electron', () => ({
   app: { getPath: () => require('os').tmpdir() },
   ipcMain: { handle: () => {}, removeHandler: () => {} },
   webContents: { fromId: () => null },
+  session: { defaultSession: { partition: 'default' }, fromPartition: (partition) => ({ partition }) },
+}));
+jest.mock('../private/private-windows', () => ({
+  getPartitionForWebContents: () => null,
+  isPrivateWebContents: () => false,
 }));
 jest.mock('electron-log', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('../identity-manager', () => ({
@@ -35,6 +46,8 @@ jest.mock('../core/core-process', () => ({ getCoreClient: () => mockCore.client 
 const { useSimulatedGrantCore, attachedCoreClient } = require('../../../test/helpers/simulated-grant-core');
 const { readPlain, writeTyped } = require('../core/swarm-typed');
 const { createSwarmDispatchers } = require('../page/page-swarm');
+const permissions = require('./swarm-permissions');
+const { withOriginLock } = require('./origin-mutation-lock');
 
 for (const method of ['log', 'warn', 'error']) jest.spyOn(console, method).mockImplementation(() => {});
 
@@ -185,5 +198,177 @@ describe("an allowed manifest decide on the core's store waits for main's mirror
     expect(prompts).toEqual(['swarm.manifest']);
     expect(answer.error.code).toBe(4001);
     expect(reads.count).toBe(0);
+  });
+});
+
+describe("a manifest decide holds the site's lock until main's mirror has read its grant back", () => {
+  const KEY = `bzz://${'a'.repeat(64)}`;
+  const SHEET = { origin: KEY, name: 'Notes', changed: ['publish'] };
+  const ANSWER = { result: { connected: true, origin: KEY } };
+  const flush = async () => {
+    for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  /**
+   * The core's `swarm.manifest` for three documents of the key, told apart
+   * by their URLs: L's check needs no sheet, M's shows a publish sheet, and
+   * C's fetch is held until `finishC()`, then finds the same manifest. As
+   * the core's decide does, one sent while an earlier check of the site is
+   * still out waits for it, then commits in the same drive, before main
+   * reads either answer: the connection and the publish rule, then
+   * `approval.changed`. `log` is the order the core saw.
+   */
+  function threeDocumentCore() {
+    const log = [];
+    const decides = [];
+    const afterC = [];
+    let checking = false;
+    let finish = null;
+    const answer = (value) => ({ result_typed: writeTyped(value) });
+    const allow = async (key) => {
+      await grants.grant({ store: 'swarm', change: { op: 'connect', key } }, null);
+      await grants.grant({ store: 'swarm', change: { op: 'flag', flag: 'publish', key } }, null);
+      events.changed('swarm', key);
+    };
+    return {
+      log,
+      decides,
+      finishC: () => finish(),
+      async request(method, params) {
+        if (method !== 'swarm.manifest') throw new Error(`no ${method} here`);
+        if (params.op === 'release') return answer(null);
+        if (params.op === 'check') {
+          const doc = new URL(readPlain(params.url)).pathname.slice(1);
+          log.push(`check ${doc}`);
+          if (doc === 'l') return answer({ kind: 'ready' });
+          if (doc === 'm') return answer({ kind: 'consent', token: 'm', model: SHEET });
+          checking = true;
+          await new Promise((resolve) => (finish = resolve));
+          checking = false;
+          log.push('answer c');
+          for (const commit of afterC.splice(0)) await commit();
+          return answer({ kind: 'consent', token: 'c', model: SHEET });
+        }
+        if (params.op !== 'decide') throw new Error(`no ${params.op} here`);
+        const token = readPlain(params.token);
+        const outcome = readPlain(params.outcome);
+        decides.push({ token, outcome, live: readPlain(params.live) });
+        log.push(`decide ${token}`);
+        const key = readPlain(params.key);
+        if (checking) await new Promise((resolve) => afterC.push(() => allow(key).then(resolve)));
+        else await allow(key);
+        return answer({ allowed: true, mode: outcome });
+      },
+    };
+  }
+
+  test("a Connect queued behind another document's check, after an Allow there, sees the connection and keeps the rule", async () => {
+    const core = threeDocumentCore();
+    mockCore.client = core;
+    const guest = { isDestroyed: () => false };
+    // One dispatcher for every document, as main has: the real check, lock,
+    // decide and grant mirror, on the scripted core.
+    const dispatchers = createSwarmDispatchers({
+      identityWalletEnabled: () => true,
+      execute: async () => ANSWER,
+      guestContents: () => guest,
+      inCustody: () => false,
+    });
+    const documentOf = (name, navigation) =>
+      Object.freeze({
+        guest: navigation,
+        window: navigation,
+        frame: 1,
+        navigation,
+        url: `${KEY}/${name}`,
+        key: KEY,
+        transportKey: KEY,
+        topKey: KEY,
+      });
+    /** A requestAccess from `requester`'s document: its answer, and each prompt it shows, to decide. */
+    const ask = (requester) => {
+      const prompts = [];
+      const context = {
+        id: requester.navigation,
+        requester,
+        provider: 'swarm',
+        method: 'swarm_requestAccess',
+        params: {},
+        isCurrent: () => true,
+        nameHolds: async () => true,
+        keylessOnceUnheld: () => {},
+        holdsKey: () => true,
+        prompt: (spec) => new Promise((decide) => prompts.push({ kind: spec.kind, decide })),
+        pageContext: () => ({ origin: KEY, top_origin: KEY, frame: 1, navigation: requester.navigation, agent: false }),
+        signal: new AbortController().signal,
+        afterAnswer: () => {},
+        liveDocuments: () => [],
+        sendEvent: async () => ({ ok: true }),
+        onDocumentEnded: () => () => {},
+        copied: () => {},
+      };
+      return { prompts, answer: dispatchers['swarm:swarm_requestAccess'](context) };
+    };
+    const [l, m, c] = [documentOf('l', 1), documentOf('m', 2), documentOf('c', 3)];
+
+    // L connected before, on the Connect prompt after a check that needed no sheet.
+    const first = ask(l);
+    await flush();
+    first.prompts[0].decide({ approve: true, choices: {} });
+    expect(await first.answer).toEqual(ANSWER);
+    // Disconnected from the browser: L stays open, its eager check cached.
+    await withOriginLock(KEY, () => permissions.revokePermission(KEY));
+    expect(permissions.getPermission(KEY)).toBeNull();
+
+    // L asks again: the cached check, then a Connect prompt, left open.
+    const lAgain = ask(l);
+    await flush();
+    // M asks: a publish sheet, left open.
+    const mAccess = ask(m);
+    await flush();
+    // C asks: its eager check holds the site's lock while its fetch is out.
+    const cAccess = ask(c);
+    await flush();
+    expect(core.log).toEqual(['check l', 'check m', 'check c']);
+    expect([lAgain.prompts.map((p) => p.kind), mAccess.prompts.map((p) => p.kind)]).toEqual([
+      ['swarm.connect'],
+      ['swarm.manifest'],
+    ]);
+    const before = grants.calls.length;
+
+    // The mirror lags: every read of the key is held. M's Allow, then L's
+    // Connect, while C's fetch is out; then C finds the same manifest.
+    const reads = grants.holdKeyReads();
+    mAccess.prompts[0].decide({ approve: true, choices: { outcome: 'allow' } });
+    await flush();
+    lAgain.prompts[0].decide({ approve: true, choices: {} });
+    await flush();
+    core.finishC();
+    await flush();
+    reads.release();
+    const answers = await Promise.all([mAccess.answer, lAgain.answer]);
+    // C's own sheet is never decided: closed some other way.
+    await flush();
+    cAccess.prompts[0].decide({ closed: true });
+    await cAccess.answer;
+
+    expect({
+      order: core.log,
+      decides: core.decides,
+      mainGrants: mainWrites({ calls: grants.calls.slice(before) }),
+      answers,
+      saved: JSON.parse(grants.file('swarm'))[KEY]?.autoApprove?.publish,
+      mirror: permissions.getPermission(KEY)?.autoApprove?.publish,
+    }).toEqual({
+      // M's decide goes only once C's check has answered.
+      order: ['check l', 'check m', 'check c', 'answer c', 'decide m'],
+      decides: [{ token: 'm', outcome: 'allow', live: true }],
+      // L's Connect finds the site connected and writes nothing.
+      mainGrants: [],
+      answers: [ANSWER, ANSWER],
+      // The publish rule M's Allow set stands.
+      saved: true,
+      mirror: true,
+    });
   });
 });

@@ -35,8 +35,11 @@
  *     URL and key, before each of these methods but `swarm_unsubscribe`,
  *     once per document (eagerly for `swarm_requestAccess`), as the chrome
  *     did per navigation. A consent shows as main's prompt
- *     (`swarm.manifest`); its token never leaves main, and main decides it,
- *     under the key's lock, once the name answers again.
+ *     (`swarm.manifest`); its token never leaves main, and main decides it
+ *     under the key's lock, once the name answers again inside it, and
+ *     holds the lock until it has read back the grant an allowed decision
+ *     made (permission-manifests.js `decidePageManifest`). The sheet itself
+ *     waits outside the lock.
  *   - `swarm_requestAccess`: a connected site is marked used; otherwise
  *     main prompts (`swarm.connect`) and, on the user's approval, writes the
  *     grant itself, for the requester's key. A site connected by this
@@ -60,9 +63,10 @@
  *
  * Every grant write main makes on a decision runs under the key's lock,
  * after the name answers again, in the same run as its check that the
- * document still holds its key. Every effect (a send, a subscription
- * opened) is checked the same way just before it, after the method's last
- * wait (`meta.page.effect`).
+ * document still holds its key; so does the manifest decide main sends the
+ * core, which makes the decision's grant writes. Every effect (a send, a
+ * subscription opened) is checked the same way just before it, after the
+ * method's last wait (`meta.page.effect`).
  *
  * Every method answers `4900` while the Identity & Wallet switch is off, as
  * the chrome did.
@@ -676,6 +680,8 @@ function defaultDependencies() {
     getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
     setAutoApprove: (key, type, enabled, page) => permissions().setAutoApprove(key, type, enabled, { page }),
     lockOrigin: (key, task) => require('../swarm/origin-mutation-lock').withOriginLock(key, task),
+    // The check and the decide each take the key's lock themselves: never
+    // called inside `lockOrigin`, which would wait on itself.
     checkManifest: (request) => manifests().checkPageManifest(request),
     decideManifest: (key, token, outcome, guard) => manifests().decidePageManifest(key, token, outcome, guard),
     releaseManifest: (token) => manifests().releasePageManifest(token),
