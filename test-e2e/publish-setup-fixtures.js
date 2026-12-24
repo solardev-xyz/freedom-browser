@@ -99,6 +99,10 @@ async function wireRealService(electronApp, { txCount = 7 } = {}) {
       getWalletTxCount: async () => count,
       // advanceClock() moves this, for the stalled-scan bound.
       now: () => Date.now() + (globalThis.__clockOffset || 0),
+      // The postage contract's rate read right before a buy pays (#1571
+      // round 60), with no chain here: the fake node's rate (its 30 days
+      // at 65,318,400 per chunk), and no minimum.
+      readPostageFloor: async () => ({ minimum: 0n, price: 126n }),
       publish: (state) => {
         for (const win of BrowserWindow.getAllWindows()) {
           win.webContents.send('swarm:setup-state', state);

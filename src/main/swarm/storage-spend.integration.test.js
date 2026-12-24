@@ -313,8 +313,10 @@ async function world({ approve = async () => ({ approved: true }), firstRun = fa
     readOwnNodeWallet: async () => wallet.address,
     // The postage contract's floor (round 52): one this world's batch clears.
     // The contract's price is the rate the world's prices are at (126:
-    // round 56 binds a zero-day resize to it, with its balance).
-    readPostageFloor: async () => ({ minimum: 1n, price: 126n }),
+    // round 56 binds a zero-day resize to it, with its balance); the batch's
+    // balance at the block read is the world's 30 days at it (round 60).
+    readPostageFloor: async () => ({ minimum: 1n, price: 126n, block: 1n, remaining: PER_CHUNK }),
+    readChainBlock: async () => 1n,
     // The fake panel approves every ask, and keeps what it was shown.
     askSpend: async (request) => {
       asks.push(request);

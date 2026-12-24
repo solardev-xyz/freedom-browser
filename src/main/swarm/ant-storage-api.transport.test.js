@@ -771,6 +771,9 @@ describe('a write whose deadline passes before it was dialled', () => {
       getNodeStartedAt: () => null,
       // The approvals panel approved the purchase (publish-setup-service.js).
       askSpend: async () => ({ approved: true }),
+      // The contract's rate right before paying (#1571 round 60): the rate
+      // the price is made of (126 x 17,280 x 30 = 65,318,400).
+      readPostageFloor: async () => ({ minimum: 0n, price: 126n }),
     });
     try {
       service.arm({ kind: 'buy', planId: 'starter' });
