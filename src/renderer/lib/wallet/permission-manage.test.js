@@ -932,8 +932,9 @@ describe('permission-manage: Swarm messaging can only be revoked here (0011 PRQ-
   });
 
   // Codex's eighth review of #1599, §4: a revoke that fails, or writes
-  // nothing, leaves the box on and usable. The screen says so by showing
-  // main's reading after it (#1629): no error of the switch's own.
+  // nothing, leaves the box on and usable, and says so. The switch shows
+  // main's reading after it (#1629), and its own note says it couldn't be
+  // turned off, until its own next outcome clears it (#1599).
   test.each([
     ['refused', async () => { throw new Error('core away'); }],
     ['writing nothing', async () => false],
@@ -944,15 +945,16 @@ describe('permission-manage: Swarm messaging can only be revoked here (0011 PRQ-
     global.window.swarmPermissions.revokeMessaging = jest.fn(revoke);
     toggle.checked = false;
     await toggle.fire('change');
-    // Main still reads messaging granted.
-    expect(toggle.checked).toBe(true);
-    expect(toggle.disabled).toBe(false);
-    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
+    // Main still reads messaging granted: on, usable, and its note says so.
+    expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+    expect(toggle.title).toBe("Couldn't turn this off: it is still on. Try again.");
     global.window.swarmPermissions.revokeMessaging = jest.fn(async () => true);
     global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: {} });
     toggle.checked = false;
     await toggle.fire('change');
-    expect(toggle.disabled).toBe(true);
+    // The retry went through: its note goes, the off switch says how it comes back.
+    expect([toggle.checked, toggle.disabled]).toEqual([false, true]);
+    expect(toggle.title).toBe('This site asks for messaging access when it first sends or receives a message');
     expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
   });
 
@@ -1035,60 +1037,89 @@ describe('permission-manage: Swarm storage can only be revoked here (#1416)', ()
   });
 
   // Codex's ninth review of #1599, §4: each control's error is its own, and
-  // every one goes with the visit. A switch has none of its own since #1629:
-  // it shows main's reading after the change.
+  // every one goes with the visit. Since #1629 a switch shows main's reading
+  // after the change; its own note says what came of it (#1599).
   test('a storage revoke writing nothing: the box stays on, and says so', async () => {
     const ctx = await loadPermissionManage();
     const toggle = await showSwarm(ctx, true);
     global.window.swarmPermissions.revokeStorage = jest.fn(async () => false);
     toggle.checked = false;
     await toggle.fire('change');
-    // Main still reads storage granted.
-    expect(toggle.checked).toBe(true);
-    expect(toggle.disabled).toBe(false);
-    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
+    // Main still reads storage granted: on, and its note says so.
+    expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+    expect(toggle.title).toBe("Couldn't turn this off: it is still on. Try again.");
+    // Its own retry going through clears it.
+    global.window.swarmPermissions.revokeStorage = jest.fn(async () => true);
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: {} });
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect([toggle.checked, toggle.disabled]).toEqual([false, true]);
+    expect(toggle.title).toBe('This site asks for storage access when it first adds storage or signs you in');
   });
 
+  // Main turned messaging off but couldn't save it (swarm-permissions.js
+  // `RULE_NOT_SAVED`): off as main reads it, and said on the switch and the
+  // screen's error line, for it comes back at a restart.
   test("a failed messaging revoke's error: kept by another control's success, gone with the visit", async () => {
     const ctx = await loadPermissionManage();
     // Messaging granted too, in the same read (#1629).
     const storage = await showSwarm(ctx, true, { messaging: { grantedAt: 1 } });
     const both = { origin: 'bzz://aaaa', autoApprove: {}, storage: { grantedAt: 1, batches: {} }, messaging: { grantedAt: 1 } };
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    global.window.swarmPermissions.revokeMessaging = jest.fn(async () => { throw new Error('core away'); });
+    global.window.swarmPermissions.revokeMessaging = jest.fn(async () => {
+      throw new Error(
+        "Error invoking remote method 'swarm:revoke-messaging': Error: Messaging access was turned off, but the change couldn't be saved: it would come back at the next start"
+      );
+    });
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ ...both, messaging: null });
     const messaging = ctx.elements['swarm-perms-messaging-toggle'];
+    const error = ctx.elements['swarm-perms-error'];
+    const UNSAVED = 'Messaging access was turned off, but not saved: it may come back after a restart.';
     expect(messaging.checked).toBe(true);
     messaging.checked = false;
     await messaging.fire('change');
-    // Main still reads messaging granted: on, usable, no error of its own.
-    expect([messaging.checked, messaging.disabled]).toEqual([true, false]);
-    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
-    // Storage goes through: messaging stays as main reads it.
-    global.window.swarmPermissions.getPermission.mockResolvedValue({ ...both, storage: null });
+    expect([messaging.checked, messaging.disabled]).toEqual([false, true]);
+    expect(messaging.title).toBe('Turned off, but not saved: it may come back after a restart.');
+    expect([error.classList.contains('hidden'), error.textContent]).toEqual([false, UNSAVED]);
+    // Storage goes through: messaging's error, and its switch's note, stay.
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ ...both, messaging: null, storage: null });
     storage.checked = false;
     await storage.fire('change');
     expect([storage.checked, storage.disabled]).toEqual([false, true]);
-    expect([messaging.checked, messaging.disabled]).toEqual([true, false]);
-    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
+    expect(messaging.title).toBe('Turned off, but not saved: it may come back after a restart.');
+    expect([error.classList.contains('hidden'), error.textContent]).toEqual([false, UNSAVED]);
     // Back, and another site: nothing of it.
     ctx.mod.closeSwarmPerms();
     global.window.swarmPermissions.getPermission = jest.fn().mockResolvedValue({ origin: 'bzz://bbbb', autoApprove: {} });
     await ctx.mod.showSwarmPermissions('bzz://bbbb');
-    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
-    expect(ctx.elements['swarm-perms-error'].textContent).toBe('');
+    expect(error.classList.contains('hidden')).toBe(true);
+    expect(error.textContent).toBe('');
+    expect(messaging.title).toBe('This site asks for messaging access when it first sends or receives a message');
   });
 
   test('a revoke that fails: the box stays on to try again, and the screen says so', async () => {
     const ctx = await loadPermissionManage();
+    // A manifest row too, another control on the screen.
+    let decision = 'managed';
+    global.window.swarmManifest = {
+      get: jest.fn(async () => ({ acknowledged: { publish: { decision } } })),
+      useIndividual: jest.fn(async () => {
+        decision = 'individual';
+        return true;
+      }),
+    };
     const toggle = await showSwarm(ctx, true);
     jest.spyOn(console, 'error').mockImplementation(() => {});
     global.window.swarmPermissions.revokeStorage = jest.fn(async () => { throw new Error('core away'); });
     toggle.checked = false;
     await toggle.fire('change');
-    // Main still reads storage granted.
-    expect(toggle.checked).toBe(true);
-    expect(toggle.disabled).toBe(false);
-    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
+    // Main still reads storage granted: on, usable, and its note says so.
+    expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+    expect(toggle.title).toBe("Couldn't turn this off: it is still on. Try again.");
+    // Another control's change, and its read of the site: the note stays.
+    await ctx.elements['swarm-perms-manifest-list'].children[0].children.at(-1).fire('click');
+    expect(ctx.elements['swarm-perms-manifest-list'].children[0].children[0].textContent).toBe('publish · individual approvals');
+    expect([toggle.checked, toggle.title]).toEqual([true, "Couldn't turn this off: it is still on. Try again."]);
   });
 
   test('a revoke main answers false for shows storage as main reads it', async () => {
@@ -1166,7 +1197,8 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
 
   // Codex's sixth review of #1599, §7: the retry the screens point to works:
   // a turn-off that fails, or writes nothing, leaves the box on to try again.
-  // On as main reads it after (#1629), with no note of its own.
+  // On as main reads it after (#1629), its own note saying so till the retry
+  // goes through (#1599).
   test.each([
     ['refused', async () => { throw new Error('main busy'); }],
     ['writing nothing', async () => false],
@@ -1179,13 +1211,75 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
     await toggle.fire('change');
     expect(toggle.checked).toBe(true);
     expect(toggle.disabled).toBe(false);
-    expect(toggle.title).toBe('');
+    expect(toggle.title).toBe("Couldn't turn this off: it is still on. Try again.");
     global.window.swarmPermissions.setAutoApprove = jest.fn(async () => true);
     global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { feeds: false } });
     toggle.checked = false;
     await toggle.fire('change');
     expect(toggle.checked).toBe(false);
     expect(toggle.disabled).toBe(true);
+    expect(toggle.title).toBe('Turn this on with “Always allow” on a feed request from this site');
+  });
+
+  // Main turned the rule off but couldn't save it (swarm-permissions.js
+  // `RULE_NOT_SAVED`), for each of the five switches: off as main reads it,
+  // said on the switch and the screen's error line, kept through another
+  // control's change; with the read failing too, off as main answered.
+  const UNSAVED_REJECTION = (what) =>
+    new Error(`Error invoking remote method 'swarm:x': Error: ${what} was turned off, but the change couldn't be saved: it would come back at the next start`);
+  test.each([
+    ['publish', 'Publish auto-approve', (w, write) => { w.swarmPermissions.setAutoApprove = jest.fn(write); }, (p) => { p.autoApprove.publish = false; }],
+    ['feeds', 'Feed auto-approve', (w, write) => { w.swarmPermissions.setAutoApprove = jest.fn(write); }, (p) => { p.autoApprove.feeds = false; }],
+    ['signing', 'Signing auto-approve', (w, write) => { w.swarmPermissions.setAutoApprove = jest.fn(write); }, (p) => { p.autoApprove.signing = false; }],
+    ['messaging', 'Messaging access', (w, write) => { w.swarmPermissions.revokeMessaging = jest.fn(write); }, (p) => { p.messaging = null; }],
+    ['storage', 'Storage access', (w, write) => { w.swarmPermissions.revokeStorage = jest.fn(write); }, (p) => { p.storage = null; }],
+  ])('%s turned off but not saved: off, said on the switch and the screen till its own next outcome', async (type, name, wire, off) => {
+    const ctx = await loadPermissionManage();
+    const allOn = () => ({
+      origin: 'bzz://aaaa',
+      autoApprove: { publish: true, feeds: true, signing: true },
+      messaging: { grantedAt: 1 },
+      storage: { grantedAt: 1, batches: {} },
+    });
+    global.window.swarmManifest = {
+      get: jest.fn(async () => ({ acknowledged: { publish: { decision: 'managed' } } })),
+      useIndividual: jest.fn(async () => true),
+    };
+    await showSwarm(ctx, true, type);
+    global.window.swarmPermissions.getPermission.mockResolvedValue(allOn());
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const toggle = ctx.elements[`swarm-perms-${type}-toggle`];
+    const error = ctx.elements['swarm-perms-error'];
+    const said = `${name} was turned off, but not saved: it may come back after a restart.`;
+    wire(global.window, async () => { throw UNSAVED_REJECTION(name); });
+    const after = allOn();
+    off(after);
+    global.window.swarmPermissions.getPermission.mockResolvedValue(after);
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect([toggle.checked, toggle.disabled, toggle.title]).toEqual([false, true, 'Turned off, but not saved: it may come back after a restart.']);
+    expect([error.classList.contains('hidden'), error.textContent]).toEqual([false, said]);
+    // Another control's change, read with the site unreadable: still said.
+    global.window.swarmPermissions.getPermission = confirmedSwarmRead({ read: false });
+    await ctx.elements['swarm-perms-manifest-list'].children[0].children.at(-1).fire('click');
+    expect([toggle.checked, toggle.title]).toEqual([false, 'Turned off, but not saved: it may come back after a restart.']);
+    expect(error.textContent).toContain(SWARM_UNREADABLE);
+    expect(error.textContent).toContain(said);
+  });
+
+  test('a rule turned off but not saved, the read after it failing: off as main answered, and said so', async () => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true, 'publish');
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    global.window.swarmPermissions.setAutoApprove = jest.fn(async () => { throw UNSAVED_REJECTION('Auto-approve publish'); });
+    global.window.swarmPermissions.getPermission = confirmedSwarmRead({ read: false });
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect([toggle.checked, toggle.disabled, toggle.title]).toEqual([false, true, 'Turned off, but not saved: it may come back after a restart.']);
+    expect(ctx.elements['swarm-perms-error'].textContent).toBe(
+      `${SWARM_UNREADABLE} Publish auto-approve was turned off, but not saved: it may come back after a restart.`
+    );
   });
 });
 
@@ -1261,6 +1355,61 @@ describe('permission screens that load before they show', () => {
     await opening;
     expect(visible(ctx, id)).toBe(false);
     expect(ctx.identityView.classList.contains('hidden')).toBe(false);
+  });
+
+  // Codex's review of #1599's merge of #1629, §1: the turn moves while the
+  // opening's own identities lookup (its second, after the switches' read)
+  // is out, and nothing hides the screen: an account change, or a site
+  // payment's read that takes the turn before it has a card to show. The
+  // lookup finds no identity: none is made, nothing renders, and the
+  // abandoned opening's rows go, while the sidebar goes to whoever has it.
+  test.each([
+    ['an account change', (ctx) => { ctx.sidebar.turn += 1; }, null],
+    [
+      "a site payment's read",
+      (ctx) => { ctx.sidebar.turn += 1; },
+      // Its card shows after the opening has given up: the hiders run.
+      (ctx) => takeOverSidebar(ctx),
+    ],
+  ])("Swarm Manage whose turn goes to %s during its identities lookup: no identity made, nothing shown", async (_label, moveTurn, afterwards) => {
+    const ctx = await loadPermissionManage();
+    const screen = ctx.elements['sidebar-swarm-permissions'];
+    screen.classList.add('hidden');
+    const PUBLISHER = '02' + 'ab'.repeat(32);
+    Object.assign(global.window.swarmPermissions, {
+      getPermission: jest.fn(async (origin) => ({ origin, autoApprove: { feeds: true }, act: { [PUBLISHER]: { grantedAt: 1 } } })),
+    });
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    let lookup = null;
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest
+        .fn()
+        // The switches' read of the identities answers at once.
+        .mockResolvedValueOnce({ activeIdentityId: null, identities: [] })
+        // The opening's own lookup is held.
+        .mockImplementationOnce(() => new Promise((resolve) => (lookup = resolve)))
+        .mockResolvedValue({ activeIdentityId: null, identities: [] }),
+      createAppScopedIdentity: jest.fn(async () => ({ activeIdentityId: 'c', identities: [{ id: 'c', mode: 'app-scoped', stored: true }] })),
+    };
+    const opening = ctx.mod.showSwarmPermissions('bzz://aaaa');
+    for (let i = 0; i < 8 && !lookup; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(lookup).toEqual(expect.any(Function));
+    expect(ctx.elements['swarm-perms-act-list'].children).toHaveLength(1);
+    moveTurn(ctx);
+    lookup({ activeIdentityId: null, identities: [] });
+    await opening;
+    afterwards?.(ctx);
+    expect({
+      created: global.window.swarmFeedStore.createAppScopedIdentity.mock.calls,
+      shown: !screen.classList.contains('hidden'),
+      opened: ctx.openSidebarPanel.mock.calls.length,
+      rows: ctx.elements['swarm-perms-act-list'].children.length,
+      switches: !ctx.elements['swarm-perms-switches'].classList.contains('hidden'),
+      home: !ctx.identityView.classList.contains('hidden'),
+    }).toEqual({ created: [], shown: false, opened: 0, rows: 0, switches: false, home: !afterwards });
+    // The abandoned opening's controls act on nothing: Disconnect sends none.
+    await ctx.elements['swarm-perms-disconnect'].fire('click');
+    expect(ctx.disconnectSwarmApp).not.toHaveBeenCalled();
   });
 
   test('x402 caps whose details fail to load, the claim still standing, give the home back rather than an empty sidebar', async () => {
@@ -1687,7 +1836,9 @@ describe("a Swarm identity follow-up keeps to its own site", () => {
 
   // Codex's tenth review of #1599: the feed rule's switch, title, error and
   // note come from one outcome, so none of them says otherwise. Since #1629
-  // the switch shows main's reading, with no title or error of its own.
+  // the switch shows main's reading; its own note says what came of its own
+  // turn-off, until the rule's next outcome: a switch main made turns the
+  // rule off, confirmed, so the note goes with it.
   test("a hand turn-off of the feed rule refused, then Y selected turning it off: the error and the switch's note go with it", async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const ctx = await swarmScreenWithActivations();
@@ -1697,16 +1848,15 @@ describe("a Swarm identity follow-up keeps to its own site", () => {
     global.window.swarmPermissions.setAutoApprove = jest.fn(async () => false);
     feeds.checked = false;
     await feeds.fire('change');
-    // Main still reads it on.
+    // Main still reads it on: its note says so.
     expect([feeds.checked, feeds.disabled]).toEqual([true, false]);
-    expect(feeds.title).toBe('');
-    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
+    expect(feeds.title).toBe("Couldn't turn this off: it is still on. Try again.");
 
     const activating = ctx.renders.at(-1).options.onSelect({ id: 'y' });
     ctx.activations.y();
     await activating;
     expect(feeds.checked).toBe(false);
-    expect(feeds.title).not.toMatch(/Couldn't/);
+    expect(feeds.title).toBe('Turn this on with “Always allow” on a feed request from this site');
     expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
     expect(ctx.elements['swarm-perms-identity-note'].textContent).toBe('y is now active. Feed auto-approve is off.');
   });
@@ -1794,6 +1944,55 @@ describe("a Swarm identity follow-up keeps to its own site", () => {
     await creating;
     await flush();
     expect(ctx.elements['swarm-perms-identity-note'].textContent).toMatch(/^y is now active\./);
+  });
+
+  // Codex's review of #1599's merge of #1629, identity nit: each pick is
+  // numbered from its click through its final lookup. Y's pick, refused
+  // with words of its own, then Z's pick going through: Y's refusal, or Y's
+  // final lookup, answering after Z's outcome was shown writes nothing over
+  // it, though both read the same final state.
+  const REFUSED_Y =
+    "Error invoking remote method 'swarm:activate-feed-identity': Error: The identity was not changed: Y's store is busy";
+  test.each([
+    ["Y's final lookup answering after Z's outcome", true],
+    ["Y's refusal answering after Z's outcome", false],
+  ])('%s: the note says Z', async (_label, refusedFirst) => {
+    const ctx = await swarmScreenWithActivations();
+    const onX = ctx.renders.at(-1).options;
+    let refuseY;
+    global.window.swarmFeedStore.activateFeedIdentity.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (refuseY = () => reject(new Error(REFUSED_Y))))
+    );
+    let finishLookupY = null;
+    if (refusedFirst) {
+      // Y's outcome: its read of the site answers, its final lookup is held.
+      global.window.swarmFeedStore.getOriginIdentities
+        .mockImplementationOnce(async (origin) => ({ origin, activeIdentityId: ctx.main.active, identities: [{ id: ctx.main.active, mode: 'app-scoped', stored: true }] }))
+        .mockImplementationOnce(
+          (origin) =>
+            new Promise((resolve) => {
+              finishLookupY = () => resolve({ origin, activeIdentityId: ctx.main.active, identities: [{ id: ctx.main.active, mode: 'app-scoped', stored: true }] });
+            })
+        );
+    }
+    const pickingY = onX.onSelect({ id: 'y' });
+    if (refusedFirst) {
+      refuseY();
+      for (let i = 0; i < 6 && !finishLookupY; i += 1) await flush();
+      expect(finishLookupY).toEqual(expect.any(Function));
+    }
+    const pickingZ = onX.onSelect({ id: 'z' });
+    ctx.activations.z();
+    await pickingZ;
+    await flush();
+    const note = ctx.elements['swarm-perms-identity-note'];
+    expect(note.textContent).toBe('z is now active. Feed auto-approve is off.');
+    if (refusedFirst) finishLookupY();
+    else refuseY();
+    await pickingY;
+    await flush();
+    expect(note.textContent).toBe('z is now active. Feed auto-approve is off.');
+    expect(ctx.renders.at(-1).state.activeIdentityId).toBe('z');
   });
 
   test('two activations on one visit, the older finishing last: the newer note and switch stay', async () => {
@@ -1904,8 +2103,10 @@ describe('the Swarm screen: Disconnect, ACT Remove and Ask each time say what ha
   });
 
   // The read after the Remove is the site's confirmed read (#1629). One that
-  // fails leaves the list as drawn, the removed publisher's row too, and the
-  // screen says it couldn't read the site, beside the publisher's own error.
+  // fails leaves the list as drawn, but for a publisher main confirmed
+  // removed, whose row goes (#1599); one it didn't confirm keeps its row, its
+  // Remove there to try again. The screen says it couldn't read the site,
+  // beside the publisher's own error.
   test.each([
     [
       'refused, the grant read still allowing it',
@@ -1914,7 +2115,7 @@ describe('the Swarm screen: Disconnect, ACT Remove and Ask each time say what ha
       /still allowed/,
       1,
     ],
-    ['removed, the grant unreadable', async () => true, { read: false }, /was removed, but the list couldn't be read again/, 1],
+    ['removed, the grant unreadable', async () => true, { read: false }, /was removed, but the list couldn't be read again/, 0],
     ['refused, the grant unreadable', async () => { throw new Error('core away'); }, { read: false }, /may still be allowed/, 1],
   ])('an ACT Remove %s: the list and the screen say what a read could tell', async (_label, revoke, read, error, rows) => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -2018,6 +2219,34 @@ describe('the Swarm screen from one read of the site, and outcomes by rule', () 
     expect(actKeys(ctx)).toEqual([PUBLISHER]);
   });
 
+  // Codex's review of #1599's merge of #1629, §5: the publishers come from
+  // the confirmed record alone, a record with no `act` field allowing none,
+  // whatever main's mirror lists (a grant another tab made between the two
+  // reads, say); each one's address is main's own from that record
+  // (`actGrants`, swarm:get-permission), the mirror naming none.
+  test("the publishers from the site's confirmed record alone: none without an act field, whatever the mirror lists", async () => {
+    const ctx = await loadPermissionManage();
+    const { act: _act, ...withoutAct } = held().permission;
+    await openSwarm(ctx, {
+      getPermission: confirmedSwarmRead({ read: true, permission: withoutAct }),
+      getActGrants: jest.fn().mockResolvedValue([grantOf(PUBLISHER), grantOf(OTHER)]),
+    });
+    expect(actKeys(ctx)).toEqual(['No publishers allowed without asking']);
+    // The record allowing one, named in its own answer; the mirror empty.
+    global.window.swarmPermissions.getPermission = confirmedSwarmRead({
+      read: true,
+      permission: { ...held().permission, actGrants: [grantOf(PUBLISHER)] },
+    });
+    global.window.swarmPermissions.getActGrants = jest.fn().mockResolvedValue([]);
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    const row = ctx.elements['swarm-perms-act-list'].children[0];
+    expect([row.querySelector('.perms-act-key').textContent, row.querySelector('.perms-tx-chain').textContent]).toEqual([
+      PUBLISHER,
+      grantOf(PUBLISHER).address,
+    ]);
+    expect(global.window.swarmPermissions.getActGrants).not.toHaveBeenCalled();
+  });
+
   // Since #1629 a site the core can't be asked about still opens: no
   // switches, and the screen says it couldn't read the site.
   test("opened while the site can't be read: it opens saying so, and its banner is told", async () => {
@@ -2033,6 +2262,58 @@ describe('the Swarm screen from one read of the site, and outcomes by rule', () 
       error: [error.classList.contains('hidden'), error.textContent],
     }).toEqual({ shown: true, opened: 1, switches: false, error: [false, SWARM_UNREADABLE] });
     expect(ctx.noteSwarmManageRead).toHaveBeenCalledWith('bzz://aaaa', false);
+  });
+
+  // Codex's review of #1599's merge of #1629, unreadable Manage: the banner
+  // says what the latest opening's reads found. An opening the user left,
+  // or a newer one replaced, neither sets its warning nor clears it.
+  test.each([
+    ['left, its read then failing', (ctx) => ctx.mod.closeSwarmPerms(), (finish) => finish.reject(new Error(SWARM_READ_FAILED)), []],
+    [
+      "replaced by one that couldn't read the site, its read then answering",
+      async (ctx) => {
+        global.window.swarmPermissions.getPermission.mockRejectedValue(new Error(SWARM_READ_FAILED));
+        await ctx.mod.showSwarmPermissions('bzz://aaaa');
+      },
+      (finish) => finish.resolve(held().permission),
+      [false],
+    ],
+  ])('an opening %s: its read says nothing on the banner', async (_label, supersede, settle, said) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const ctx = await loadPermissionManage();
+    let finish;
+    await openSwarm(ctx, { ...mirrorOf(held()) });
+    ctx.noteSwarmManageRead.mockClear();
+    global.window.swarmPermissions.getPermission.mockImplementationOnce(() => new Promise((resolve, reject) => (finish = { resolve, reject })));
+    const opening = ctx.mod.showSwarmPermissions('bzz://aaaa');
+    await flush();
+    expect(finish).toEqual(expect.any(Object));
+    await supersede(ctx);
+    settle(finish);
+    await opening;
+    await flush();
+    expect([...new Set(ctx.noteSwarmManageRead.mock.calls.map(([key, read]) => `${key} ${read}`))]).toEqual(said.map((read) => `bzz://aaaa ${read}`));
+  });
+
+  // The opening's effective read is the screen's newest: a first read that
+  // failed, then the screen's own read finding the site, leaves the banner
+  // unwarned; a later read for a change that fails warns it again.
+  test("the screen's newest read says whether Manage could read the site, on the banner", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const ctx = await loadPermissionManage();
+    const read = confirmedSwarmRead(held());
+    read.mockRejectedValueOnce(new Error(SWARM_READ_FAILED));
+    await openSwarm(ctx, { getPermission: read });
+    expect(ctx.noteSwarmManageRead.mock.calls).toEqual([
+      ['bzz://aaaa', false],
+      ['bzz://aaaa', true],
+    ]);
+    global.window.swarmPermissions.getPermission = confirmedSwarmRead({ read: false });
+    global.window.swarmPermissions.setAutoApprove = jest.fn(async () => true);
+    const publish = ctx.elements['swarm-perms-publish-toggle'];
+    publish.checked = false;
+    await publish.fire('change');
+    expect(ctx.noteSwarmManageRead.mock.calls.at(-1)).toEqual(['bzz://aaaa', false]);
   });
 
   test("Ask each time, the mirror then hiding the site: messaging, storage and the publishers as the site's read has them", async () => {
@@ -2075,7 +2356,9 @@ describe('the Swarm screen from one read of the site, and outcomes by rule', () 
     ['resolved false, the manifest asking each time', async () => false, async () => 'individual', null],
     ['thrown, the manifest unreadable', async () => { throw new Error('core away'); }, async () => { throw new Error('core away'); }, /may still allow it/],
     ['resolved false, the manifest unreadable', async () => false, async () => { throw new Error('core away'); }, /may still allow it/],
-    ['gone through, the manifest unreadable', async () => true, async () => { throw new Error('core away'); }, /was switched to asking each time, but the manifest couldn't be read again/],
+    // Said only of the manifest's allow: the publish rule read on with it
+    // may be the user's own (Codex's review of #1599's merge, §4).
+    ['gone through, the manifest unreadable', async () => true, async () => { throw new Error('core away'); }, /The manifest no longer allows publish, but its decisions couldn't be read again\./],
   ])('Ask each time %s: the screen says what a read of the manifest could tell', async (_label, write, decisionAfter, error) => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const ctx = await loadPermissionManage();
@@ -2100,12 +2383,25 @@ describe('the Swarm screen from one read of the site, and outcomes by rule', () 
     if (error) expect(ctx.elements['swarm-perms-error'].textContent).toMatch(error);
     else expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
     // The manifest read again after the write, its rows drawn from that read;
-    // one that can't be read leaves this visit's rows as drawn.
+    // one that can't be read leaves this visit's rows as drawn, shown, each
+    // button there to try again (#1599).
     expect(global.window.swarmManifest.get).toHaveBeenCalledTimes(2);
+    expect(ctx.elements['swarm-perms-manifest-section'].classList.contains('hidden')).toBe(false);
     const label = list.children[0].children[0].textContent;
     const decided = await decisionAfter().catch(() => null);
-    if (decided === 'individual') expect(label).toBe('publish · individual approvals');
-    else expect(label).toBe('publish · allowed by manifest');
+    if (decided === 'individual') {
+      expect(label).toBe('publish · individual approvals');
+      return;
+    }
+    expect(label).toBe('publish · allowed by manifest');
+    // Try again, the write and the read now going through: it asks each time.
+    after = async () => 'individual';
+    global.window.swarmManifest.useIndividual = jest.fn(async () => true);
+    await list.children[0].children.at(-1).fire('click');
+    await flush();
+    expect(global.window.swarmManifest.useIndividual).toHaveBeenCalledWith('bzz://aaaa', 'publish');
+    expect(list.children[0].children[0].textContent).toBe('publish · individual approvals');
+    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
   });
 
   // Codex's eleventh review of #1599: a new visit shows none of an earlier
@@ -2292,12 +2588,67 @@ describe('the Swarm screen from one read of the site, and outcomes by rule', () 
     await openSwarm(ctx, mirrorOf(held()));
     const askOf = (capability) =>
       ctx.elements['swarm-perms-manifest-list'].children.find((row) => row.children[0]?.textContent.startsWith(capability)).children.at(-1);
+    // The site's own publish rule is on with no manifest holding it: its
+    // button removes the manifest's allow, and its error says so (#1599).
+    expect(askOf('publish').textContent).toBe('Remove manifest allow');
     await askOf('publish').fire('click');
     await flush();
-    expect(ctx.elements['swarm-perms-error'].textContent).toMatch(/Couldn't switch publish/);
+    expect(ctx.elements['swarm-perms-error'].textContent).toMatch(/Couldn't remove the manifest's allow for publish/);
     await askOf('feeds').fire('click');
     await flush();
-    expect(ctx.elements['swarm-perms-error'].textContent).toMatch(/Couldn't switch publish/);
+    expect(ctx.elements['swarm-perms-error'].textContent).toMatch(/Couldn't remove the manifest's allow for publish/);
+  });
+
+  // Codex's review of #1599's merge of #1629, §6: a refused change whose
+  // read is still out when the user turns Publish off. Publish's read, the
+  // newest, says both outcomes; the first read, answering last, nothing.
+  test.each([
+    [
+      "a publisher's Remove",
+      () => {
+        global.window.swarmPermissions.revokeAct = jest.fn(async () => false);
+      },
+      (ctx) => ctx.elements['swarm-perms-act-list'].children[0].children.at(-1),
+      /Couldn't remove that publisher: it is still allowed\. Try again\./,
+    ],
+    [
+      "a capability's Ask each time",
+      () => {
+        global.window.swarmManifest = {
+          get: jest.fn(async () => ({ managed: { 'autoApprove.feeds': ['feeds'] }, acknowledged: { feeds: { decision: 'managed' } } })),
+          useIndividual: jest.fn(async () => false),
+        };
+      },
+      (ctx) => ctx.elements['swarm-perms-manifest-list'].children[0].children.at(-1),
+      /Couldn't switch feeds to asking each time: the manifest still allows it\. Try again\./,
+    ],
+  ])('%s refused, its read held while Publish is turned off: both outcomes said', async (_label, wire, button, error) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const ctx = await loadPermissionManage();
+    wire();
+    await openSwarm(ctx, mirrorOf(held()));
+    const publish = ctx.elements['swarm-perms-publish-toggle'];
+    expect(publish.checked).toBe(true);
+    // Main's reading from here: the publisher still allowed, publish off.
+    let firstRead;
+    global.window.swarmPermissions.getPermission = confirmedSwarmRead(held({ publish: false }));
+    global.window.swarmPermissions.getPermission.mockImplementationOnce(() => new Promise((resolve) => (firstRead = resolve)));
+    global.window.swarmPermissions.setAutoApprove = jest.fn(async () => true);
+    const first = button(ctx).fire('click');
+    await flush();
+    expect(firstRead).toEqual(expect.any(Function));
+    publish.checked = false;
+    await publish.fire('change');
+    firstRead(held().permission);
+    await first;
+    await flush();
+    expect(ctx.elements['swarm-perms-error'].textContent).toMatch(error);
+    expect([publish.checked, publish.disabled, publish.title]).toEqual([
+      false,
+      true,
+      'Turn this on with “Always allow” on a publish request from this site',
+    ]);
+    expect(actKeys(ctx)).toEqual([PUBLISHER]);
   });
 
   test("two contract rules: one's Remove refused, the other's then going through: the first one's error stays", async () => {
@@ -2477,6 +2828,54 @@ describe("a Manage Disconnect answering after the sidebar's turn moved", () => {
       expect(ctx.elements[errorId].textContent).toBe('');
     }
   });
+
+  // Codex's review of #1599's merge of #1629, §3: Disconnect pressed, then
+  // the real create dialog opened before it answers. The dialog hides the
+  // Swarm screen and takes a turn of its own without closing it, so the
+  // screen's opening is still the one the Disconnect began on. Its answer,
+  // either way, leaves the dialog in charge: no home under the form, no
+  // error on the hidden screen.
+  test.each([[true], [false]])('Swarm: the create dialog opened while Disconnect runs, which answers %s: the dialog keeps the sidebar', async (outcome) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const selector = { handlers: null };
+    const ctx = await loadPermissionManage({
+      identitySelector: {
+        ...jest.requireActual('./publisher-identity-selector.js'),
+        renderPublisherIdentitySelector: (_element, _state, handlers) => {
+          selector.handlers = handlers;
+        },
+      },
+    });
+    const create = await import('./publisher-identity-create.js');
+    create.initPublisherIdentityCreate();
+    const dialog = ctx.elements['sidebar-publisher-identity-create'];
+    dialog.classList.add('hidden');
+    Object.assign(global.window.swarmPermissions, { getPermission: jest.fn(async (origin) => ({ origin, autoApprove: {} })) });
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities: [{ id: 'a', label: 'A', mode: 'app-scoped', stored: true }] }),
+    };
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    const screen = ctx.elements['sidebar-swarm-permissions'];
+    expect(screen.classList.contains('hidden')).toBe(false);
+    let answer;
+    ctx.disconnectSwarmApp.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const pressing = ctx.elements['swarm-perms-disconnect'].fire('click');
+    const creating = selector.handlers.onCreateAppScoped();
+    expect({ dialog: !dialog.classList.contains('hidden'), screen: !screen.classList.contains('hidden') }).toEqual({ dialog: true, screen: false });
+    answer(outcome);
+    await pressing;
+    await flush();
+    expect({
+      dialog: !dialog.classList.contains('hidden'),
+      screen: !screen.classList.contains('hidden'),
+      home: !ctx.identityView.classList.contains('hidden'),
+      error: ctx.elements['swarm-perms-error'].textContent,
+    }).toEqual({ dialog: true, screen: false, home: false, error: '' });
+    // The dialog's own Cancel still answers it.
+    await ctx.elements['publisher-identity-create-cancel'].fire('click');
+    await creating;
+  });
 });
 
 // #1629's tests of the same toggles, in their own describe beside #1599's.
@@ -2514,6 +2913,8 @@ describe('the Swarm auto-approve toggles, as main reads them after each change (
     toggle.checked = false;
     await toggle.fire('change');
     expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+    // Its own note beside it (#1599): main still reads it on.
+    expect(toggle.title).toBe("Couldn't turn this off: it is still on. Try again.");
   });
 
   test.each(['publish', 'feeds', 'signing'])('%s: a turn-off main answers false for shows the controls as main reads them', async (type) => {
@@ -2528,6 +2929,7 @@ describe('the Swarm auto-approve toggles, as main reads them after each change (
     await toggle.fire('change');
     expect(getPermission).toHaveBeenCalledWith('bzz://aaaa');
     expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+    expect(toggle.title).toBe("Couldn't turn this off: it is still on. Try again.");
   });
 
   // A change can fail after the core made it (its read back, a restart):
@@ -2542,6 +2944,8 @@ describe('the Swarm auto-approve toggles, as main reads them after each change (
     toggle.checked = false;
     await toggle.fire('change');
     expect([toggle.checked, toggle.disabled]).toEqual([false, true]);
+    // Off as main reads it: nothing of its own to say (#1599).
+    expect(toggle.title).not.toMatch(/Couldn't|not saved/);
   });
 
   // Main's reading is confirmed (swarm:get-permission): none is the core
@@ -2556,6 +2960,7 @@ describe('the Swarm auto-approve toggles, as main reads them after each change (
     toggle.checked = false;
     await toggle.fire('change');
     expect([toggle.checked, toggle.disabled]).toEqual([false, true]);
+    expect(toggle.title).toBe('Turn this on with “Always allow” on a publish request from this site');
     expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(true);
   });
 
@@ -2569,6 +2974,8 @@ describe('the Swarm auto-approve toggles, as main reads them after each change (
     toggle.checked = false;
     await toggle.fire('change');
     expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+    // Unread, as main answered: its own note says it may still be on (#1599).
+    expect(toggle.title).toBe("Couldn't turn this off: it may still be on. Try again.");
     const error = ctx.elements['swarm-perms-error'];
     expect([error.classList.contains('hidden'), error.textContent]).toEqual([
       false,
@@ -2580,6 +2987,7 @@ describe('the Swarm auto-approve toggles, as main reads them after each change (
     toggle.checked = false;
     await toggle.fire('change');
     expect(error.classList.contains('hidden')).toBe(true);
+    expect([toggle.checked, toggle.title]).toEqual([true, "Couldn't turn this off: it is still on. Try again."]);
   });
 
   test("a site the core can't be asked about opens with no switches, and says so", async () => {
@@ -3336,26 +3744,34 @@ describe('permission-manage: a step begun for one site never shows on another', 
   });
 
   // Disconnect closes only the screen it was pressed on: A's, finishing
-  // after the user opened B, leaves B's open.
-  test("A's disconnect finishing after B opened: B's screen stays", async () => {
+  // after the user opened B, leaves B's open, and says nothing on it,
+  // whether main confirmed it or not (Codex's review of #1599's merge).
+  test.each([
+    ['confirmed', true],
+    ['not confirmed', false],
+  ])("A's disconnect finishing after B opened, %s: B's screen stays, with no error of A's", async (_label, outcome) => {
     const reading = {
       [A]: { origin: A, autoApprove: { publish: true } },
       [B]: { origin: B, autoApprove: { publish: true } },
     };
     const { ctx } = await twoSites({ reading });
     await ctx.mod.showSwarmPermissions(A);
-    const done = held();
-    ctx.disconnectSwarmApp.mockReturnValue(done.promise);
+    let answer;
+    ctx.disconnectSwarmApp.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     const disconnecting = ctx.elements['swarm-perms-disconnect'].fire('click');
     await tick();
     await ctx.mod.showSwarmPermissions(B);
-    done.settle();
+    answer(outcome);
     await disconnecting;
+    await tick();
+    const error = ctx.elements['swarm-perms-error'];
     expect({
       disconnected: ctx.disconnectSwarmApp.mock.calls,
       site: ctx.elements['swarm-perms-site'].textContent,
       shown: !ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden'),
-    }).toEqual({ disconnected: [[A]], site: B, shown: true });
+      home: !ctx.identityView.classList.contains('hidden'),
+      error: [error.classList.contains('hidden'), error.textContent],
+    }).toEqual({ disconnected: [[A]], site: B, shown: true, home: false, error: [true, ''] });
   });
 
   test('no unlock prompt for an opening a later one replaced', async () => {
@@ -3491,6 +3907,80 @@ describe('permission-manage: a step begun for one site never shows on another', 
     publish.checked = false;
     await publish.fire('change');
     expect(manifestRows(ctx)).toEqual([['publish · individual approvals']]);
+  });
+
+  // Codex's review of #1599's merge of #1629, §4: "Remove manifest allow" on
+  // that row, the manifest's record then unreadable. What the screen says is
+  // only of the manifest's allow, never that publish asks each time, for the
+  // user's own "Always allow" stays on; and the row stays, its button there
+  // to try again within the opening.
+  test.each([
+    ['gone through', async () => true, "The manifest no longer allows publish, but its decisions couldn't be read again."],
+    [
+      'failing',
+      async () => {
+        throw new Error('core away');
+      },
+      "Couldn't remove the manifest's allow for publish: the manifest may still allow it. Try again.",
+    ],
+  ])("Remove manifest allow %s, the manifest then unreadable: said of the manifest's allow alone, the user's own stays on, and a retry works", async (_label, write, said) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const reading = { [A]: { origin: A, autoApprove: { publish: true } } };
+    const managed = {
+      managed: { connection: ['publish'] },
+      acknowledged: { publish: { decision: 'managed', source: 'sheet', decidedAt: 1 } },
+      detached: { 'autoApprove.publish': true },
+      revision: 2,
+    };
+    const released = {
+      managed: {},
+      acknowledged: { publish: { decision: 'individual', source: 'sheet', decidedAt: 2 } },
+      detached: { 'autoApprove.publish': true, connection: true },
+      revision: 3,
+    };
+    const manifests = { [A]: managed };
+    const { ctx } = await twoSites({ reading, manifests });
+    await ctx.mod.showSwarmPermissions(A);
+    const section = ctx.elements['swarm-perms-manifest-section'];
+    const error = ctx.elements['swarm-perms-error'];
+    const publish = ctx.elements['swarm-perms-publish-toggle'];
+    expect(manifestRows(ctx)[0][1][0]).toBe('Remove manifest allow');
+    global.window.swarmManifest.useIndividual.mockImplementationOnce(write);
+    manifests[A] = new Error("Couldn't read the manifest record");
+    await ctx.elements['swarm-perms-manifest-list'].children[0].children[1].fire('click');
+    expect({
+      section: !section.classList.contains('hidden'),
+      rows: manifestRows(ctx),
+      publish: [publish.checked, publish.disabled],
+    }).toEqual({
+      section: true,
+      rows: [
+        [
+          'publish · allowed by manifest · always allowed by you',
+          ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: “Always allow”."],
+        ],
+      ],
+      publish: [true, false],
+    });
+    expect(error.textContent).toBe(`${SWARM_UNREADABLE} ${said}`);
+    expect(error.textContent).not.toMatch(/asking each time/);
+    // Try again, the manifest readable now: released, the user's own allow on.
+    global.window.swarmManifest.useIndividual.mockImplementationOnce(async () => {
+      manifests[A] = released;
+      return true;
+    });
+    await ctx.elements['swarm-perms-manifest-list'].children[0].children[1].fire('click');
+    expect({
+      released: global.window.swarmManifest.useIndividual.mock.calls,
+      rows: manifestRows(ctx),
+      publish: [publish.checked, publish.disabled],
+      error: error.classList.contains('hidden'),
+    }).toEqual({
+      released: [[A, 'publish'], [A, 'publish']],
+      rows: [['publish · individual approvals · always allowed by you']],
+      publish: [true, false],
+      error: true,
+    });
   });
 
   // A's screen, Back, then B's, whose first read answers and whose second

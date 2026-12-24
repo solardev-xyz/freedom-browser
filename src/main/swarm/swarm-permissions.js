@@ -349,11 +349,22 @@ async function grantMessaging(origin, options = {}) {
   return true;
 }
 
+/**
+ * Revoke the messaging tier. Rejects, as a rule's revoke does
+ * (`setAutoApprove`), when the core applied the revoke but couldn't save it
+ * (`RULE_NOT_SAVED`): the grant would come back at the next start, so the
+ * site's screen says so (#1599). The revoke listeners hear it either way,
+ * for the grant is gone until then.
+ * @param {string} origin
+ * @param {{ page?: object, source?: string }} [options]
+ * @returns {Promise<boolean>} True if revoked
+ */
 async function revokeMessaging(origin, options = {}) {
   const key = normalizeOrigin(origin);
   if (!(await confirmPermission(key))?.messaging) return false;
-  await store().revoke(key, 'messaging', callerFor(key, options));
+  const reply = await store().revoke(key, 'messaging', callerFor(key, options));
   notifyRevokeListeners(key);
+  if (reply?.saved === false) throw new Error(`Messaging access was ${RULE_NOT_SAVED}`);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'messagingGrant');
   return true;
 }
@@ -405,7 +416,8 @@ async function grantStorage(origin, options = {}) {
  * their claims stay on its record, so a later grant lists them again and
  * they still count toward its limit. The revoke listeners hear it, as on
  * main: the site's live subscriptions end (it keeps its messaging grant,
- * and subscribes again).
+ * and subscribes again). Rejects, as messaging's does, when the core
+ * applied the revoke but couldn't save it (`RULE_NOT_SAVED`, #1599).
  * @param {string} origin
  * @param {{ page?: object, source?: string }} [options]
  * @returns {Promise<boolean>} True if revoked
@@ -413,8 +425,9 @@ async function grantStorage(origin, options = {}) {
 async function revokeStorage(origin, options = {}) {
   const key = normalizeOrigin(origin);
   if (!(await confirmPermission(key))?.storage?.grantedAt) return false;
-  await store().revoke(key, 'storage', callerFor(key, options));
+  const reply = await store().revoke(key, 'storage', callerFor(key, options));
   notifyRevokeListeners(key);
+  if (reply?.saved === false) throw new Error(`Storage access was ${RULE_NOT_SAVED}`);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'storageGrant');
   console.log('[SwarmPermissions] Storage revoked for:', key);
   return true;
@@ -538,8 +551,14 @@ function registerSwarmPermissionsIpc() {
   // key at each `approval.changed` until its read lands. Rejects when the
   // core can't be asked. The connection banner reads the mirror
   // (swarm:get-all-permissions): it never waits for a site's lock.
+  // A record carries its ACT publishers as getActGrants lists them
+  // (`actGrants`), from that same record, so the screen names each
+  // publisher it allows without main's mirror (#1599).
   ipcMain.handle(IPC.SWARM_GET_PERMISSION, (_event, origin) =>
-    withOriginLock(origin, () => confirmPermission(origin))
+    withOriginLock(origin, async () => {
+      const record = await confirmPermission(origin);
+      return record ? { ...record, actGrants: actGrantsOf(record) } : null;
+    })
   );
 
   // The grant read from the core, said whether the read succeeded

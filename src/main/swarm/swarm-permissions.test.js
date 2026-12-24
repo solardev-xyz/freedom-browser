@@ -289,6 +289,33 @@ describe('swarm-permissions', () => {
       expect(getPermission('myapp.eth')).toBeNull();
       warn.mockRestore();
     });
+
+    // #1599: a grant the chrome revoked that the core applied but couldn't
+    // save would come back at the next start, as a rule's does
+    // (`setAutoApprove`): main rejects, saying so, so the site's screen can
+    // tell an unsaved change from a saved one. The revoke stands until then,
+    // and its listeners hear it.
+    test.each([
+      ['messaging', (origin) => grantMessaging(origin, page(origin)), (origin) => revokeMessaging(origin), hasMessagingGrant, 'Messaging access'],
+      ['storage', (origin) => grantStore('swarm').grant({ op: 'storage' }, testPage(origin)), (origin) => revokeStorage(origin), hasStorageGrant, 'Storage access'],
+    ])('a %s revoke the core could not save rejects as not saved, and stands until a restart', async (_label, grant, revoke, held, what) => {
+      const listener = jest.fn();
+      onRevoke(listener);
+      await grantPermission('myapp.eth', page('myapp.eth'));
+      await grant('myapp.eth');
+      expect(held('myapp.eth')).toBe(true);
+      core.failNext('approval.revoke', Object.assign(new Error('The permission file could not be written'), {
+        code: 'storage',
+        data: { store: 'swarm', applied: true },
+      }));
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      await expect(revoke('myapp.eth')).rejects.toThrow(
+        `${what} was turned off, but the change couldn't be saved: it would come back at the next start`
+      );
+      expect(held('myapp.eth')).toBe(false);
+      expect(listener).toHaveBeenCalledWith('myapp.eth');
+      onRevoke(null);
+    });
   });
 
   // #1416 on the core (freedom-core #674, #675): the storage grant and its
@@ -624,5 +651,22 @@ describe('ACT grants per publisher (#1187)', () => {
       { publicKey: KEY, address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf', grantedAt: expect.any(Number) },
     ]);
     expect(Object.keys(answer.permission.act)).toEqual([KEY]);
+  });
+
+  // Codex's review of #1599's merge of #1629, §5: the screen's confirmed
+  // read (swarm:get-permission) carries its publishers, normalized, from
+  // that same record, never from main's mirror; a record without any
+  // carries none.
+  test("the screen's confirmed read carries its publishers from the same record, none for a record without", async () => {
+    registerSwarmPermissionsIpc();
+    await grantPermission(SITE, page(SITE));
+    expect((await ipcHandlers['swarm:get-permission']({}, SITE)).actGrants).toEqual([]);
+    await grantActPublisher(SITE, WHOLE, page(SITE));
+    const record = await ipcHandlers['swarm:get-permission']({}, SITE);
+    expect(Object.keys(record.act)).toEqual([KEY]);
+    expect(record.actGrants).toEqual([
+      { publicKey: KEY, address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf', grantedAt: expect.any(Number) },
+    ]);
+    expect(await ipcHandlers['swarm:get-permission']({}, 'https://none.example')).toBeNull();
   });
 });

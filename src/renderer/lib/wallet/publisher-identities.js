@@ -30,12 +30,14 @@ let detailSelector;
 let detailNote;
 
 let cachedEntries = [];
-// A site's detail as one opening shows it: `{ origin, state }`, a new one
-// each time a detail opens, null while the list shows or the screen is
-// closed. Each async step captures the opening it began for and renders
-// only while it is still the screen's (`detailIs`): a change the user asked
-// for goes to main whatever the screen shows by then, and an identity made
-// because the site had none is made only for the opening the user is on.
+// A site's detail as one opening shows it: `{ origin, state, reads,
+// actions }`, a new one each time a detail opens, null while the list shows
+// or the screen is closed. Each async step captures the opening it began for
+// and renders only while it is still the screen's (`detailIs`): a change the
+// user asked for goes to main whatever the screen shows by then, and an
+// identity made because the site had none is made only for the opening the
+// user is on. `reads` numbers its reads of the site's identities, `actions`
+// the identity changes the user made on it (see `refreshDetail`).
 let detail = null;
 const detailIs = (opened) => opened !== null && opened === detail;
 
@@ -176,7 +178,7 @@ async function openOriginIdentityDetail(origin, note = '') {
   const turn = await ensurePublisherIdentityUnlocked(origin, startNavigation());
   if (turn === null || turn !== currentSidebarTurn()) return;
 
-  const opened = { origin, state: null };
+  const opened = { origin, state: null, reads: 0, actions: 0 };
   detail = opened;
   listView?.classList.add('hidden');
   detailView?.classList.remove('hidden');
@@ -192,13 +194,20 @@ async function openOriginIdentityDetail(origin, note = '') {
  * function of the state read (an identity change's, whose claims come from
  * this final read). A read that fails keeps the identities shown, and the
  * note still shows.
+ *
+ * `action` is the identity change this refresh ends, numbered from the
+ * user's click; a refresh that ends none (the opening's own, a cancelled
+ * creation's) passes the number current when it began. Once a newer change
+ * began on this opening, this refresh reads and writes nothing: an earlier
+ * change answering late, its refusal included, never replaces a later
+ * change's note, however long that change's own read takes (#1599).
  */
-async function refreshDetail(opened, note = '') {
-  if (!detailIs(opened)) return;
+async function refreshDetail(opened, note = '', action = opened.actions) {
+  if (!detailIs(opened) || action !== opened.actions) return;
   // Only the latest read of this opening renders: an older one (a cancelled
   // creation's, an earlier pick's) answering after a newer one writes
   // nothing over it (#1599).
-  const reading = (opened.reads = (opened.reads ?? 0) + 1);
+  const reading = ++opened.reads;
   let state = opened.state;
   let read = false;
   try {
@@ -207,7 +216,7 @@ async function refreshDetail(opened, note = '') {
   } catch (err) {
     console.error('[PublisherIdentities] Failed to load the identities:', err);
   }
-  if (!detailIs(opened) || reading !== opened.reads) return;
+  if (!detailIs(opened) || reading !== opened.reads || action !== opened.actions) return;
   opened.state = state;
   renderIdentityDetail(opened, typeof note === 'function' ? note(read ? state : null) : note);
 }
@@ -273,6 +282,9 @@ async function activateIdentityForDetail(opened, identity) {
   // A pick in the selector of a detail the screen no longer shows is no
   // pick.
   if (!identity || !detailIs(opened) || identity.id === opened.state?.activeIdentityId) return;
+  // This change's number, taken at the click: a change the user makes after
+  // it keeps its own note, whenever this one answers (#1599).
+  const action = ++opened.actions;
   // The user's pick goes to main whatever the screen shows by then; main
   // reads the site's signer and, for a switch, takes the site's feed
   // auto-approve off, confirmed, first. It says `feedAutoApprove: 'off'`
@@ -291,8 +303,8 @@ async function activateIdentityForDetail(opened, identity) {
   }
   await reloadEntries();
   // Whatever came of it, the identities as main has them now, the note's
-  // claims from that read.
-  await refreshDetail(opened, (state) => outcomeNote(said, state, changed));
+  // claims from that read; nothing once a newer change began.
+  await refreshDetail(opened, (state) => outcomeNote(said, state, changed), action);
 }
 
 async function createAppScopedIdentityForDetail(opened) {
@@ -319,6 +331,12 @@ async function createAppScopedIdentityForDetail(opened) {
     return;
   }
   if (!detailIs(opened)) return;
+  // A creation's number, taken when the dialog answers with it: this screen
+  // stays hidden while the dialog is up, so no other change can begin on
+  // this opening between the Save and that answer. A Cancel takes none, so
+  // an earlier change still out can still say what came of it, and the
+  // Cancel's quiet read writes nothing once a change began after it (#1599).
+  const action = state ? ++opened.actions : opened.actions;
   // Back only on the creation screen's own turn: one that went to
   // something that took no screen gives the home back (#1599).
   if (turn !== currentSidebarTurn() || !takeSidebar()) {
@@ -331,11 +349,11 @@ async function createAppScopedIdentityForDetail(opened) {
   listView?.classList.add('hidden');
   await reloadEntries();
   if (!state) {
-    await refreshDetail(opened);
+    await refreshDetail(opened, '', action);
     return;
   }
   const made = `${identityLabel(getActivePublisherIdentity(state))} was created.`;
-  await refreshDetail(opened, (read) => outcomeNote(made, read, true));
+  await refreshDetail(opened, (read) => outcomeNote(made, read, true), action);
 }
 
 // The sites' list, read; [] when it can't be.

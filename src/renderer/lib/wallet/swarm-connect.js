@@ -23,8 +23,9 @@ const BANNER_LABEL = 'Publishing via Swarm';
 const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
 const MANAGE_UNREAD_TEXT = "Couldn't read this site's permissions. Try again.";
 // Sites whose Disconnect Freedom couldn't confirm, and sites whose Manage
-// couldn't read them, each with when it happened: the banner says the most
-// recent in place of its label while it stands (#1599).
+// couldn't read them (the screen opens all the same, saying so), each with
+// when it happened: the banner says the most recent in place of its label
+// while it stands (#1599).
 const failedDisconnects = new Map();
 const unreadManages = new Map();
 let failures = 0;
@@ -98,8 +99,11 @@ function paintLabel(key) {
 }
 
 /**
- * Whether the site's Manage could read it (permission-manage.js): one that
- * couldn't opens nothing, and its banner says so until one can (#1599).
+ * Whether the site's Manage could read it (permission-manage.js), as the
+ * latest opening's newest read found: Manage still opens on a site it
+ * can't read, saying so (#1629), and its banner says so too until a read
+ * of it succeeds (#1599). An opening a newer one replaced, or the user
+ * left, says nothing here.
  */
 export function noteSwarmManageRead(key, read) {
   if (!key) return;

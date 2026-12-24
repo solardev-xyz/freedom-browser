@@ -143,31 +143,17 @@ test("a Save cancelled while it ran, B's creation screen up by its end: A's crea
 
 // Codex's fifth and sixth reviews of #1599, §7: the creation says what the
 // site's feed auto-approve is, as it was read back from the core after the
-// revoke: off only on a read that succeeded showing it off, whatever the
-// write answered; a read that couldn't be made is unknown, never off. Since
-// #1629 main turns the rule off, confirmed, before it switches the signer,
-// and says so in its answer: the dialog answers main's state as main sent
-// it, and writes and reads no rule, whatever its write and read here would
-// have given.
-const failed = () => { throw new Error('main busy'); };
-test.each([
-  ['the revoke failed, the rule still on', failed, { read: true, permission: { autoApprove: { feeds: true } } }, 'on'],
-  ['the revoke went through', async () => true, { read: true, permission: { autoApprove: { feeds: false } } }, 'off'],
-  ['the revoke failed, the read shows it off', failed, { read: true, permission: { autoApprove: { feeds: false } } }, 'off'],
-  ['the revoke went through, the read shows it still on', async () => true, { read: true, permission: { autoApprove: { feeds: true } } }, 'on'],
-  ['the revoke failed and the rule could not be read (the core away)', failed, { read: false }, 'unknown'],
-  ['the revoke wrote nothing and the rule could not be read', async () => false, { read: false }, 'unknown'],
-  ['the read itself rejected', async () => true, Promise.reject(new Error('ipc gone')), 'unknown'],
-  ['the site has no connection, read from the core', async () => false, { read: true, permission: null }, 'off'],
-])("%s: the dialog answers main's state as sent, and writes and reads no rule", async (_label, revoke, readBack, rule) => {
+// revoke. Since #1629 main turns the rule off, confirmed, before it switches
+// the signer, and says so in its answer (`feedAutoApprove: 'off'`), or
+// refuses the creation: the dialog answers main's state as main sent it,
+// and writes and reads no rule. Codex's review of the #1629 merge: one
+// forwarding case, the revoke and read-back scenarios being main's now
+// (feed-store-core.test.js).
+test("a creation main made: the dialog answers main's state as sent, and writes and reads no rule", async () => {
   const { mod, created, save } = await load();
-  window.swarmPermissions.setAutoApprove = jest.fn(revoke);
-  if (readBack instanceof Promise) readBack.catch(() => {});
-  window.swarmPermissions.readPermission = jest.fn(() => (readBack instanceof Promise ? readBack : Promise.resolve(readBack)));
-  // The mirror's own answer counts for nothing: empty, as when the core went away.
   window.swarmPermissions.getPermission = jest.fn(async () => null);
   // Main's answer, the rule in it as main put it (#1629).
-  const sent = { origin: 'https://a.example', label: 'A', feedAutoApprove: rule };
+  const sent = { origin: 'https://a.example', label: 'A', feedAutoApprove: 'off' };
   window.swarmFeedStore.createAppScopedIdentity = jest.fn(() => new Promise((resolve) => created.push(() => resolve(sent))));
   const a = mod.showPublisherIdentityCreate('https://a.example');
   await save('A');
@@ -176,6 +162,45 @@ test.each([
   expect(window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
   expect(window.swarmPermissions.readPermission).not.toHaveBeenCalled();
   expect(window.swarmPermissions.getPermission).not.toHaveBeenCalled();
+});
+
+// Codex's review of the #1629 merge into #1599: a creation main refused
+// leaves the dialog up with main's own words and Save usable, and a second
+// Save goes to main again and answers the request with main's state.
+test("a creation main refuses, then Save again: the retry goes to main and answers main's state as sent", async () => {
+  const { mod, elements, created, save } = await load();
+  const sent = { origin: 'https://a.example', label: 'A again', feedAutoApprove: 'off' };
+  window.swarmFeedStore.createAppScopedIdentity = jest
+    .fn()
+    .mockRejectedValueOnce(
+      new Error(
+        "Error invoking remote method 'swarm:create-app-scoped-identity': Error: The identity was not changed: feed auto-approve couldn't be confirmed off first (the rule unreadable)."
+      )
+    )
+    .mockImplementationOnce(() => new Promise((resolve) => created.push(() => resolve(sent))));
+  let answer = 'unanswered';
+  mod.showPublisherIdentityCreate('https://a.example').then((value) => (answer = value));
+  await save('A');
+  const error = elements['publisher-identity-create-error'];
+  const screen = elements['sidebar-publisher-identity-create'];
+  expect(error.textContent).toBe("The identity was not changed: feed auto-approve couldn't be confirmed off first (the rule unreadable).");
+  expect(error.classList.contains('hidden')).toBe(false);
+  expect(screen.classList.contains('hidden')).toBe(false);
+  expect(elements['publisher-identity-create-save'].disabled).toBe(false);
+  expect(answer).toBe('unanswered');
+  await save('A again');
+  expect(window.swarmFeedStore.createAppScopedIdentity).toHaveBeenCalledTimes(2);
+  expect(window.swarmFeedStore.createAppScopedIdentity).toHaveBeenLastCalledWith('https://a.example', {
+    label: 'A again',
+    activate: true,
+  });
+  expect(elements['publisher-identity-create-save'].disabled).toBe(true);
+  created[0]();
+  await flush();
+  expect(answer).toBe(sent);
+  expect(screen.classList.contains('hidden')).toBe(true);
+  expect(error.classList.contains('hidden')).toBe(true);
+  expect(elements['publisher-identity-create-save'].disabled).toBe(false);
 });
 
 // Codex's seventh review of #1599, §3: Enter in the label field saves, once,

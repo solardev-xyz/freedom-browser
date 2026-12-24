@@ -19,7 +19,8 @@
   - A payment card whose request expired says so and offers no Pay
   - Disconnecting a site from the dApp, Swarm, x402 or Radicle banner, from a wallet Manage screen or from Radicle Permissions, or turning off one of its rules or grants there, says so where you pressed it when Freedom can't confirm it, and keeps that control there to try again while it is up; one rule's failure stays until that rule's own outcome
   - A site's auto-pay allowances that Manage can't read show as unknown, with Try again, never as none or as an earlier visit's list
-  - A Swarm site's permission screen shows what a read of that site finds, and none of another site's manifest decisions; Manage on a site that can't be read opens nothing, and the site's banner says so
+  - A Swarm site's permission screen shows what a read of that site finds, and none of another site's manifest decisions; Manage on a site that can't be read still opens, saying so, and the site's banner says so too until Manage can read it again
+  - A rule or grant turned off on a Swarm site's permission screen that Freedom couldn't save says it may come back after a restart
   - The dApp, Swarm, x402 and Radicle banners act only on the site in front, and a Disconnect on one site no longer stops another site's banner updating
   - After deleting the wallet shown, the home says it is reading your wallets, with a retry if that fails
   - A site's payment card read while the vault was locked can be paid once you unlock

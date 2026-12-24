@@ -237,52 +237,107 @@ describe("the Publisher screen's note after an identity change", () => {
     expect(noteEl.classList.contains('hidden')).toBe(true);
   });
 
-  // Codex's eighth review of #1599: an activation of X still reading its list
-  // when Y is created and selected on the same detail writes nothing of X's.
-  // Since #1629 every change ends on a fresh read of the site's identities:
-  // X's activation, ending last, shows Y as main has it, never X, and its
-  // note names the identity that read shows active.
-  test("an activation's list read answering after a creation on the same detail: the detail stays Y's as main has it, never X's", async () => {
+  // Codex's review of the #1629 merge into #1599: each identity change is
+  // tracked from the user's click through its final read of the site's
+  // identities, not from that read alone. These tests hold the later
+  // change's final read and give the earlier change a refusal of its own,
+  // so a repaint from the same final state can't pass for the later note.
+  // `holdLookups`: each read of the site's identities waits to be answered
+  // by hand, and then answers them as main has them by then.
+  const holdLookups = (main) => {
+    const lookups = [];
+    window.swarmFeedStore.getOriginIdentities = jest.fn(
+      (origin) => new Promise((resolve) => lookups.push(() => resolve({ activeIdentityId: main.active, origin })))
+    );
+    return lookups;
+  };
+  const refusal = (reason) =>
+    new Error(`Error invoking remote method 'swarm:activate-feed-identity': Error: The identity was not changed: ${reason}`);
+
+  // Codex's eighth review of #1599: an activation of X still out when Y is
+  // created on the same detail writes nothing of X's. X refused after Y
+  // was created, while Y's final read is still out: the note stays Y's,
+  // never X's refusal.
+  test("an activation refused after a creation on the same detail, the creation's final read still out: the note stays the creation's", async () => {
     const ctx = await onDetail(createdAs('y'));
-    let listForX;
-    const lists = window.swarmFeedStore.getAllOrigins;
-    window.swarmFeedStore.getAllOrigins = jest
-      .fn()
-      .mockImplementationOnce(() => new Promise((resolve) => (listForX = resolve)))
-      .mockImplementation(lists);
+    let refuseX;
+    window.swarmFeedStore.activateFeedIdentity = jest.fn(
+      () => new Promise((_resolve, reject) => (refuseX = () => reject(refusal("this site's identities couldn't be read (x's lookup timed out)."))))
+    );
+    const lookups = holdLookups(ctx.main);
     const activating = ctx.options().onSelect({ id: 'x' });
     await flush();
-    expect(listForX).toEqual(expect.any(Function));
-    await ctx.options().onCreateAppScoped();
+    const creating = ctx.options().onCreateAppScoped();
+    await flush();
+    // Y created; its final read of the site's identities still out.
+    expect(lookups).toHaveLength(1);
+    refuseX();
+    await flush();
+    // Every read still out answered, in the order sent.
+    for (const answer of lookups.splice(0)) answer();
+    await Promise.all([activating, creating]);
     await flush();
     expect(ctx.elements['publisher-identity-detail-note'].textContent).toBe('y was created. y is now active.');
-    const rendersBefore = ctx.renderPublisherIdentitySelector.mock.calls.length;
-    listForX([{ origin: A, identityMode: 'app-scoped', feedCount: 9 }]);
-    await activating;
-    await flush();
-    expect(ctx.elements['publisher-identity-detail-note'].textContent).toBe('y is now active.');
-    expect(ctx.renderPublisherIdentitySelector.mock.calls.slice(rendersBefore).map((call) => call[1].activeIdentityId)).toEqual(['y']);
+    expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: 'y' });
   });
 
-  test('two activations on one visit, the older finishing last: the newer note stays', async () => {
+  // Two activations on one visit, the older one refused and answering last,
+  // while the newer one's final read is still out: the newer note stays.
+  test("two activations on one visit, the older refused and answering last, the newer one's final read still out: the newer note stays", async () => {
     const ctx = await onDetail(() => null);
-    // Main applies the picks in the order sent; the older one's answer
-    // comes last (#1629).
+    // Each pick's answer given by hand: a4 switched by main, a3 refused,
+    // its refusal coming last (#1629).
     const done = {};
-    window.swarmFeedStore.activateFeedIdentity = jest.fn((origin, id) => {
-      ctx.main.active = id;
-      return new Promise((resolve) => (done[id] = () => resolve({ origin, activeIdentityId: id, feedAutoApprove: 'off' })));
-    });
+    window.swarmFeedStore.activateFeedIdentity = jest.fn(
+      (origin, id) =>
+        new Promise((resolve, reject) => {
+          done[id] = () => {
+            if (id === 'a3') return reject(refusal("feed auto-approve couldn't be confirmed off first (a3's rule unreadable)."));
+            ctx.main.active = id;
+            return resolve({ origin, activeIdentityId: id, feedAutoApprove: 'off' });
+          };
+        })
+    );
+    const lookups = holdLookups(ctx.main);
     const older = ctx.options().onSelect({ id: 'a3' });
     const newer = ctx.options().onSelect({ id: 'a4' });
     done.a4();
-    await newer;
     await flush();
-    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(/^a4 is now active/);
+    // a4's final read of the site's identities, still out.
+    expect(lookups).toHaveLength(1);
     done.a3();
-    await older;
     await flush();
-    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(/^a4 is now active/);
+    // Every read still out answered, in the order sent.
+    for (const answer of lookups.splice(0)) answer();
+    await Promise.all([older, newer]);
+    await flush();
+    expect(ctx.elements['publisher-identity-detail-note'].textContent).toBe('a4 is now active.');
+    expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: 'a4' });
+  });
+
+  // A Cancel takes no number: its quiet read, begun only after a newer
+  // selection finished, writes no empty note over that selection's.
+  test("a creation cancelled, its list read answering after a newer selection finished: the selection's note stays", async () => {
+    const ctx = await onDetail(() => null);
+    let listForCancel;
+    const lists = window.swarmFeedStore.getAllOrigins;
+    window.swarmFeedStore.getAllOrigins = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (listForCancel = resolve)))
+      .mockImplementation(lists);
+    const cancelling = ctx.options().onCreateAppScoped();
+    await flush();
+    expect(listForCancel).toEqual(expect.any(Function));
+    await ctx.options().onSelect({ id: 'z' });
+    await flush();
+    const noteEl = ctx.elements['publisher-identity-detail-note'];
+    expect(noteEl.textContent).toBe('z is now active.');
+    listForCancel([{ origin: A, identityMode: 'app-scoped', feedCount: 0 }]);
+    await cancelling;
+    await flush();
+    expect(noteEl.textContent).toBe('z is now active.');
+    expect(noteEl.classList.contains('hidden')).toBe(false);
+    expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: 'z' });
   });
 
   // #1629: main takes the rule off, confirmed, before the switch, and a
