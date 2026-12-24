@@ -457,3 +457,20 @@ test('the account menu closes on Escape and on a click in the page', async ({ wi
   await win.mouse.click(page.x + page.width / 2, page.y + page.height / 2);
   await expect(menu).toBeHidden();
 });
+
+// The Multi-Owner Account form keeps the same gap between the owner list and
+// the name field that the Ledger form has between its list and its field.
+test('the Multi-Owner Account form leaves a gap above the name field', async ({ window: win }) => {
+  await win.click('#wallet-toggle-btn');
+  await win.click('#wallet-selector-btn');
+  await win.click('#wallet-create-safe-btn');
+  await expect(
+    win.locator('#create-safe-owner-list .connect-ledger-account').first()
+  ).toBeVisible();
+  const gap = await win.evaluate(() => {
+    const list = document.getElementById('create-safe-owner-list').getBoundingClientRect();
+    const name = document.getElementById('create-safe-name-input').getBoundingClientRect();
+    return name.top - list.bottom;
+  });
+  expect(gap).toBe(12);
+});

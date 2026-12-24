@@ -6731,6 +6731,12 @@ html:not([data-platform='darwin']) #sidebar-touchid-status {
   margin-bottom: 12px;
 }
 
+/* The gap between the owner list and the name field, the same 12px the
+   Ledger form leaves under its list (#1624). */
+#create-safe-owner-list {
+  margin-bottom: var(--space-3);
+}
+
 .safe-preset {
   flex: 1;
   display: flex;
