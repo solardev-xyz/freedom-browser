@@ -28,9 +28,7 @@ function dropUndefined(obj) {
 // the shipped default, never an explicit choice — see the doc's threat model).
 function resolveMethod(settings) {
   if (settings.ensResolutionMethod) {
-    return settings.ensResolutionMethod === 'custom-rpc'
-      ? 'direct'
-      : settings.ensResolutionMethod;
+    return settings.ensResolutionMethod === 'custom-rpc' ? 'direct' : settings.ensResolutionMethod;
   }
   return settings.enableEnsCustomRpc === true ? 'direct' : 'colibri';
 }
@@ -76,20 +74,22 @@ const LEGACY_DEFAULT_PUBLIC_RPC_URLS = [
 // Flashbots refused the Universal Resolver's eth_call, and LlamaRPC answered
 // with a Cloudflare challenge.
 const FORMER_BUILTIN_RPC_URLS = {
-  'eth-publicnode': { '1': 'https://ethereum.publicnode.com' },
-  'eth-ankr': { '1': 'https://rpc.ankr.com/eth' },
-  'eth-blastapi': { '1': 'https://eth-mainnet.public.blastapi.io' },
-  'eth-1rpc': { '1': 'https://1rpc.io/eth' },
-  'eth-drpc-public': { '1': 'https://eth.drpc.org' },
-  'eth-merkle': { '1': 'https://eth.merkle.io' },
-  'eth-cloudflare': { '1': 'https://cloudflare-eth.com' },
-  'eth-flashbots': { '1': 'https://rpc.flashbots.net' },
-  'eth-llamarpc': { '1': 'https://eth.llamarpc.com' },
+  'eth-publicnode': { 1: 'https://ethereum.publicnode.com' },
+  'eth-ankr': { 1: 'https://rpc.ankr.com/eth' },
+  'eth-blastapi': { 1: 'https://eth-mainnet.public.blastapi.io' },
+  'eth-1rpc': { 1: 'https://1rpc.io/eth' },
+  'eth-drpc-public': { 1: 'https://eth.drpc.org' },
+  'eth-merkle': { 1: 'https://eth.merkle.io' },
+  'eth-cloudflare': { 1: 'https://cloudflare-eth.com' },
+  'eth-flashbots': { 1: 'https://rpc.flashbots.net' },
+  'eth-llamarpc': { 1: 'https://eth.llamarpc.com' },
 };
 
 // The source id that carried `url` on chain 1 before, or null.
 function formerBuiltinId(url) {
-  const entry = Object.entries(FORMER_BUILTIN_RPC_URLS).find(([, coverage]) => coverage['1'] === url);
+  const entry = Object.entries(FORMER_BUILTIN_RPC_URLS).find(
+    ([, coverage]) => coverage['1'] === url
+  );
   return entry ? entry[0] : null;
 }
 
@@ -117,7 +117,11 @@ function isFormerBuiltinCopy(id, source) {
 //   - A URL of a builtin that has left the builtins is not one the user
 //     added: the legacy default named it.
 //   - Only a builtin the legacy default named can have been taken off it.
-//     One added to the builtins since was never on the list.
+//     One added to the builtins since was never on the list, so it stays on
+//     whatever the list holds: a list naming only servers that left the
+//     builtins still takes off a builtin it leaves out (PublicNode), the
+//     same as it would with an own URL beside them, and never empties the
+//     pool.
 function diffPublicRpcList(userList, builtinSources) {
   if (!Array.isArray(userList)) return null;
 
@@ -148,14 +152,7 @@ function diffPublicRpcList(userList, builtinSources) {
     if (id) kept.add(id);
     else if (!formerBuiltinId(url)) own.push(url);
   }
-  // A list that names only servers which have left the builtins holds no
-  // endpoint to keep: like an empty one, it leaves the builtins as they are
-  // rather than taking them all off.
-  if (kept.size === 0 && own.length === 0) return null;
-
-  const onLegacyDefault = new Set(
-    LEGACY_DEFAULT_PUBLIC_RPC_URLS.map(builtinIdOf).filter(Boolean)
-  );
+  const onLegacyDefault = new Set(LEGACY_DEFAULT_PUBLIC_RPC_URLS.map(builtinIdOf).filter(Boolean));
   const removed = [...onLegacyDefault].filter((id) => !kept.has(id));
 
   const added = {};
@@ -163,7 +160,7 @@ function diffPublicRpcList(userList, builtinSources) {
     added[`migrated-eth-rpc-${i}`] = {
       role: 'rpc',
       keyed: false,
-      coverage: { '1': url },
+      coverage: { 1: url },
     };
   });
   if (removed.length === 0 && own.length === 0) return null;
@@ -185,10 +182,7 @@ function migrateLegacyConfig({ settings = {}, builtinSources = {} } = {}) {
   if (method !== 'colibri') {
     net1.verification = {
       primary: method,
-      order:
-        method === 'direct'
-          ? ['myotis', 'direct', 'quorum']
-          : ['myotis', 'quorum'],
+      order: method === 'direct' ? ['myotis', 'direct', 'quorum'] : ['myotis', 'quorum'],
       // The legacy UI selected one winning method; do not let a newly-added
       // verified fallback overtake it before the user saves the new policy.
       preferVerified: false,
@@ -215,7 +209,7 @@ function migrateLegacyConfig({ settings = {}, builtinSources = {} } = {}) {
       endpointSources['migrated-eth-custom'] = {
         role: 'rpc',
         keyed: false,
-        coverage: { '1': url },
+        coverage: { 1: url },
       };
     }
   }
