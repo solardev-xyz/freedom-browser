@@ -8009,6 +8009,154 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.api.extendStorage).toHaveBeenCalledTimes(writes ? 1 : 0);
   });
 
+  // ---------------------------------------------------------------------------
+  // Round 61.
+  // ---------------------------------------------------------------------------
+  // Blocker 1: a buy of the starter plan at 126; a reading asked for before
+  // the buy was accepted (a chain state, or another plan's price) answers
+  // 130 only once the payer has answered and the contract read right
+  // before paying has taken its block, its price still out; that price
+  // then answers 126. The contract read started before the conflict was
+  // seen, so it can't clear it: nothing opens or is written, and it is
+  // asked again. The same 126 completes.
+  test.each([
+    ['a chain state at 130', 'chainstate', 130n, false],
+    ["another plan's price at 130", 'plan', 130n, false],
+    ['a chain state at the same 126', 'chainstate', 126n, true],
+  ])('round 61: a reading asked for before a buy was accepted, %s, answering while its last contract read is out', async (_label, kind, rate, opens) => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const heldPrice = deferredAnswer();
+    let contractRead = false;
+    const ctx = setup({
+      spendPolicy,
+      readPostageFloor: async () => {
+        contractRead = true;
+        return { minimum: 0n, price: heldPrice.promise };
+      },
+    });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    listBoughtBatchAsUsable(ctx.api);
+    const path = kind === 'plan' ? '/v0/storage/quote?depth=21&days=180' : '/chainstate';
+    let early = null;
+    ctx.askSpend
+      .mockImplementationOnce(async () => {
+        early = otherRead(path, { url: NODE_URL });
+        return { approved: true };
+      })
+      .mockResolvedValue({ approved: false, code: 'USER_REJECTED' });
+    let answerPayer = null;
+    ctx.api.getAddresses.mockImplementationOnce(() => new Promise((resolve) => (answerPayer = resolve)));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(early).not.toBeNull();
+    answerPayer(ok({ ethereum: WALLET }));
+    await settle();
+    expect(contractRead).toBe(true);
+    if (kind === 'plan') early.answer(funded({ depth: 21, days: 180, amountPerChunk: String(rate * 17_280n * 180n) }));
+    else early.answer({ block: 1, chainTip: 1, totalAmount: '1', currentPrice: rate.toString() });
+    heldPrice.answer(126n);
+    await settle();
+    expect(opened).toHaveBeenCalledTimes(opens ? 1 : 0);
+    expect(ctx.api.buyStorage).toHaveBeenCalledTimes(opens ? 1 : 0);
+    if (!opens) expect(ctx.askSpend.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  // Blocker 2: a resize adding 30 days, two heads advancing a block every
+  // five seconds, the node's lists and prices fourteen blocks behind
+  // Freedom's block reads; no rate confirmed at first. A plain price takes
+  // 10.5 seconds; a resize price samples the balance a second in and
+  // answers nine seconds later. Each pricing pass reads its block before
+  // the plain price, so its resize price checks out; right before paying
+  // the block is read just before the resize price, which never does.
+  // Those count across the pricing passes between them: after one
+  // approval, three prices right before paying, then the purchase ends,
+  // nothing written.
+  test('round 61: a resize adding 30 days whose prices check out while pricing and never right before paying', async () => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const rate = 24_000n;
+    const base = 40_000_000n;
+    const start = Date.now();
+    const ours = () => base + BigInt(Math.floor((Date.now() - start) / 5_000));
+    const theirs = () => ours() - 14n;
+    const leftAt = (block) => 829_440_000n - rate * (block - base);
+    const later = (ms, answer) => new Promise((resolve) => setTimeout(() => resolve(answer()), ms));
+    const ctx = setup({
+      spendPolicy,
+      readChainBlock: async () => ours(),
+      readPostageFloor: async () => {
+        const block = ours();
+        return { minimum: rate * 17_280n, price: rate, block, remaining: leftAt(block) };
+      },
+    });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    await readTheBook(ctx);
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: [{ ...FULL_A, batchTTL: Number((5n * leftAt(theirs())) / rate) }] }));
+    const atDispatch = [];
+    ctx.api.getStorageQuote.mockImplementation(({ depth, days }) => {
+      if (depth == null) return later(10_500, () => ok(plainAt(rate, days, RICH_WALLET)));
+      if (ctx.service.getState().operation?.phase === 'executing') atDispatch.push(Date.now());
+      return later(1_000, () => leftAt(theirs())).then((left) => later(9_000, () => ok(mixedAt(left + DAYS_30 * rate, 30, RICH_WALLET))));
+    });
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockImplementation(() => new Promise(() => {}));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30, depth: 21 }, { sender: CHROME });
+    await jest.advanceTimersByTimeAsync(600_000);
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    expect(opened).not.toHaveBeenCalled();
+    expect(ctx.api.extendStorage).not.toHaveBeenCalled();
+    expect(atDispatch).toHaveLength(3);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/couldn't confirm the price for growing this batch and adding time/) });
+  });
+
+  // Blocker 3: a resize adding 30 days at 24,000, the wallet holding
+  // 25,712,640,000 x 2^20 PLUR and exactly the gas reserve, approved with
+  // 829,464,000 per old chunk left. The post-approval price samples that
+  // (25,712,664,000: a swap, xDAI to send); the floor read a block on finds
+  // 829,440,000, at which the wallet covers it all. Nothing is ever
+  // published to send; once the node catches up, one write with no swap,
+  // no funds added.
+  test('round 61: a resize adding 30 days whose post-approval price is a block behind a wallet that covers it', async () => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const rate = 24_000n;
+    let block = 40_000_000n;
+    let chainLeft = 829_464_000n;
+    let antLeft = chainLeft;
+    const ctx = setup({
+      spendPolicy,
+      readChainBlock: async () => block,
+      readPostageFloor: async () => ({ minimum: rate * 17_280n, price: rate, block, remaining: chainLeft }),
+    });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    await readTheBook(ctx);
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: [{ ...FULL_A, batchTTL: Number((5n * antLeft) / rate) }] }));
+    const wallet = { bzz: (829_440_000n + DAYS_30 * rate) * 2n ** 20n, xdai: RESERVE };
+    let mixed = 0;
+    ctx.api.getStorageQuote.mockImplementation(async ({ depth, days }) => {
+      if (depth == null) return ok(plainAt(rate, days, wallet));
+      mixed += 1;
+      const quote = mixedAt(antLeft + DAYS_30 * rate, 30, wallet);
+      // The second (post-approval): the chain a block on before the floor
+      // read; the node catches up after it.
+      if (mixed === 2) {
+        block += 1n;
+        chainLeft -= rate;
+      }
+      if (mixed >= 2) antLeft = chainLeft;
+      return ok(quote);
+    });
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockImplementation(() => new Promise(() => {}));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30, depth: 21 }, { sender: CHROME });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 3);
+    expect(ctx.published.filter((pushed) => pushed.operation?.payable === true)).toEqual([]);
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(ctx.api.extendStorage).toHaveBeenCalledTimes(1);
+    expect(ctx.api.extendStorage.mock.calls[0][0]).toMatchObject({ amountPerChunk: '25712640000', maxXdaiWei: '0' });
+  });
+
   // Nonblocking: the same payer with an execution price above the approved
   // one (someone topped the batch up) is asked again, not failed as a
   // changed node; another payer at a lower execution price fails as one.

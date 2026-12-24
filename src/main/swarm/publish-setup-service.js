@@ -4344,7 +4344,7 @@ function createPublishSetupService({
       // reads span. One that isn't (Ant's rate or balance read at another
       // head) is never sent: priced again at the next poll, under the same
       // approval, and after a few in a row the purchase ends.
-      if (adds && !verifiedMixed(current, current.quote, floor, current.blockBeforePrice)) {
+      if (adds && !verifiedMixed(current, current.quote, floor, current.blockBeforePrice, { dispatch: true })) {
         if (operation === current && current.phase === 'executing') backToPricing(current, REQUOTE_MS);
         return;
       }
@@ -5634,7 +5634,9 @@ function createPublishSetupService({
         checkMixedAgainstRate(query.batchId);
       }
       const rate = rateOf(query, data);
-      if (rate !== undefined) {
+      // A plain price's rate overlapping a newer reading of another rate is
+      // a conflict too (Codex round 61).
+      if (rate !== undefined && !rateConflict(seq, rate)) {
         observe('rate', seq, rate, { check: false });
         // A resize price that answered first, against this rate (round 48),
         // and a list (round 51).
@@ -5865,19 +5867,40 @@ function createPublishSetupService({
     return blocks >= -HEAD_SKEW_BLOCKS && blocks <= floor.block - before + HEAD_SKEW_BLOCKS;
   }
   // A resize adding days whose price didn't check out (mixedExact): priced
-  // again, and after this many in a row the purchase ends, nothing paid.
+  // again, and after this many the purchase ends, nothing paid: in a row
+  // while pricing, or in all right before paying (Codex round 61: a pricing
+  // pass that checks out, with its wider span between the two reads, says
+  // nothing of the next payment's, so it resets none of those).
   const MAX_UNVERIFIED = 3;
   // Whether a resize adding days may go on with this price: true when it
   // checked out; false when it didn't (counted, and the purchase ended once
-  // there were too many in a row).
-  function verifiedMixed(current, data, floor, before) {
+  // there were too many). `dispatch`: the check right before paying.
+  function verifiedMixed(current, data, floor, before, { dispatch = false } = {}) {
+    const key = dispatch ? 'unverifiedAtDispatch' : 'unverified';
     if (mixedExact(current, data, floor, before)) {
-      current.unverified = 0;
+      if (!dispatch) current.unverified = 0;
       return true;
     }
-    current.unverified = (current.unverified ?? 0) + 1;
-    if (current.unverified >= MAX_UNVERIFIED) failOperation(current, 'price-unverifiable');
+    current[key] = (current[key] ?? 0) + 1;
+    if (current[key] >= MAX_UNVERIFIED) failOperation(current, 'price-unverifiable');
     return false;
+  }
+  // Whether the wallet, at the floor read's block, already holds what the
+  // resize costs there and the gas reserve (Codex round 61): a price sampled
+  // a block or so earlier can say it's short by that block's rent when, by
+  // the time it would be shown as what to send, nothing is. The cost at
+  // that block: (F - 1) x the balance read + F x days x 17,280 x the rate,
+  // per chunk at the batch's depth now.
+  function coveredAtFloor(current, data, floor) {
+    if (!floor || typeof floor.remaining !== 'bigint' || !Number.isInteger(current.batchDepth) || !(current.params.depth > current.batchDepth)) return false;
+    const bzz = toBigInt(decimal(data?.walletBzzPlur) ?? null);
+    const xdai = toBigInt(decimal(data?.walletXdaiWei) ?? null);
+    const reserve = toBigInt(decimal(data?.gasReserveWei) ?? null);
+    if (bzz === null || xdai === null || reserve === null) return false;
+    const factor = 2n ** BigInt(current.params.depth - current.batchDepth);
+    const rate = floor.price > 1n ? floor.price : 1n;
+    const perChunk = (factor - 1n) * floor.remaining + factor * BigInt(current.params.days ?? 0) * BLOCKS_PER_DAY * rate;
+    return bzz >= perChunk * 2n ** BigInt(current.batchDepth) && xdai >= reserve;
   }
   // How long a batch must still last for a top-up to reach the contract,
   // in seconds (Codex round 53): the token approval and the top-up, any
@@ -5931,18 +5954,24 @@ function createPublishSetupService({
   }
   // The chain's postage price as the node reads it (`/chainstate`), raw,
   // before the agent's floor: the rate Ant prices with (max(1, it)).
+  // A reading asked for before the newest one, answering after it with
+  // another rate (Codex round 60): the two overlapped, and the order they
+  // were asked in says nothing of the blocks they read, so neither is
+  // trusted: the rate is unconfirmed until a reading asked for after that
+  // is seen (round 61: at a request id of its own, so no read already out,
+  // started before it was known, can clear it). It withholds, never revokes
+  // (askState). True if it was one.
+  function rateConflict(seq, value) {
+    const newest = observations.get('rate');
+    if (!newest || newest.seq <= seq || newest.failed || newest.value === value) return false;
+    observe('rate', nextObs(), undefined, { check: false, cause: 'conflict' });
+    return true;
+  }
   function recordRate(seq, currentPrice) {
     const raw = typeof currentPrice === 'string' ? decimal(currentPrice) : Number.isSafeInteger(currentPrice) && currentPrice >= 0 ? String(currentPrice) : undefined;
     if (raw === undefined) return;
     const value = (BigInt(raw) > 1n ? BigInt(raw) : 1n).toString();
-    // A reading asked for before the newest one, answering after it with
-    // another rate (Codex round 60): the two overlapped, and the order they
-    // were asked in says nothing of the blocks they read, so neither is
-    // trusted: the rate is unconfirmed until a reading after both. It
-    // withholds, never revokes (askState).
-    const newest = observations.get('rate');
-    if (newest && newest.seq > seq && !newest.failed && newest.value !== value) {
-      observe('rate', newest.seq, undefined, { check: false, cause: 'conflict' });
+    if (rateConflict(seq, value)) {
       checkAsk();
       return;
     }
@@ -6726,6 +6755,8 @@ function createPublishSetupService({
     // the balance and the rate are read again together, so a rate that
     // changed meanwhile can't price the same contradicted pair forever.
     const pairMoved = observations.get(`resize:${current.params?.batchId}`)?.value === REMAINING_MOVED;
+    // A resize's floor read below, with the batch's balance at its block.
+    let taggedFloor = null;
     // A resize adding days: the block before its price (Codex round 60), what
     // the price is checked between before it is asked about or shown
     // (mixedExact, below), read before its rate is confirmed so nothing is
@@ -6992,6 +7023,7 @@ function createPublishSetupService({
     // until it can.
     if (current.kind === 'extend' && current.params.depth != null) {
       const { seq: floorSeq, floor } = await readFloor(current.params.batchId);
+      taggedFloor = floor;
       if (operation !== current || !QUOTING_PHASES.has(current.phase) || !owns()) return;
       if (current.readGen !== gen || !ownNodeUp() || !sameNode(pricedBy)) {
         if (!quoteTimer) scheduleQuote(current);
@@ -7292,6 +7324,17 @@ function createPublishSetupService({
     }
     if (quote.sufficientFunds) {
       await execute(current);
+      return;
+    }
+    // A resize short by a block or so of rent its price sampled earlier,
+    // while the wallet already covers the cost at the floor read's block
+    // and holds the reserve (Codex round 61): nothing is said to send;
+    // priced again at the next poll.
+    if (current.kind === 'extend' && current.params.depth != null && coveredAtFloor(current, res.data, taggedFloor)) {
+      withdrawFigure(current);
+      current.notice = { kind: 'figures-unconfirmed' };
+      emit();
+      scheduleQuote(current);
       return;
     }
     // Short: what to send, said while this price stands.
