@@ -4009,6 +4009,11 @@ function createPublishSetupService({
     if (current.readGen !== gen) return;
     // Another read took over meanwhile: its own price is asked about.
     if (owner && (current.priceRead !== owner.read || current.quote !== owner.quote)) return;
+    // A short answer of this purchase that arrived since the price this card
+    // would show began to be read disproves it (Codex round 69), whenever it
+    // came: before the card's own waits, during them, or during the reads
+    // after a tap. (A write needs an approval, which that answer retires.)
+    if (shortfallStale(current, owner?.read ?? current.priceRead)) return;
     // Another run or URL answers since the price was read: the panel is
     // asked about the node there is, after its own price; a version read of
     // the node before says nothing of it.
@@ -4364,7 +4369,7 @@ function createPublishSetupService({
     // 52): the contract's floor or price may have moved since it was asked.
     if (current.kind === 'extend' && current.params.depth != null) {
       const { floor } = await readFloor(current.params.batchId);
-      if (operation !== current || current.phase !== 'executing') return;
+      if (disposed || operation !== current || current.phase !== 'executing') return;
       if (approvalMoved(current, approved)) return;
       const verdict = floorVerdict(current.params, current.quote, current, floor);
       if (verdict === 'below') {
@@ -4427,7 +4432,7 @@ function createPublishSetupService({
       }
       const plain = current.kind === 'extend';
       const { floor, price, remaining } = await readFloor(plain ? current.params.batchId : null);
-      if (operation !== current || current.phase !== 'executing') return;
+      if (disposed || operation !== current || current.phase !== 'executing') return;
       if (approvalMoved(current, approved)) return;
       const buy = current.kind === 'buy';
       const bound = (current.approvedSnapshot ?? []).find((entry) => entry.key === 'rate');
@@ -6860,6 +6865,8 @@ function createPublishSetupService({
    */
   function shortfallKnown(current, walletXdai) {
     if (!current || !(QUOTING_PHASES.has(current.phase) || current.phase === APPROVING_PHASE || current.phase === 'executing')) return;
+    // Every funded price read before now is disproved (shortfallStale).
+    current.shortGen = (current.shortGen ?? 0) + 1;
     // A write out keeps the approval its outcome and settlement stand on;
     // the shortfall is remembered, and retires the approval if that write
     // is refused and would be tried again (pauseForRetry, Codex round 68).
@@ -6877,6 +6884,18 @@ function createPublishSetupService({
     // signal), and the purchase is priced again (Codex round 68): only a
     // card on a fresh funded price can be tapped.
     if (current.phase === APPROVING_PHASE) figuresChanged(current);
+  }
+  // Whether a short answer of this purchase arrived after the pricing pass
+  // `read` began: its funded price is then priced again at once, nothing
+  // asked or written on it (Codex round 69). A pass's own short price
+  // takes the short branch instead, where it stands as what to send.
+  function shortfallStale(current, read) {
+    if ((current.shortGen ?? 0) === (read?.shortAt ?? 0)) return false;
+    withdrawFigure(current);
+    if (current.priceRead === read) current.priceRead = {};
+    emit();
+    scheduleQuote(current, 0);
+    return true;
   }
   // A refused write's budget paused for another try: a shortfall seen while
   // it was out retires the approval now, before any retry can reopen it.
@@ -7039,7 +7058,10 @@ function createPublishSetupService({
     // This read owns the operation's pricing from here through the panel's
     // ask: a newer read (a landing's, an approval's) takes it over, and this
     // one then writes nothing.
-    const read = {};
+    // The shortfalls of this purchase known when this pass began (Codex
+    // round 69): a funded price it returns is turned into a card only if no
+    // exact short answer arrived since (shortfallStale, in askApproval).
+    const read = { shortAt: current.shortGen ?? 0 };
     current.priceRead = read;
     const owns = () => current.priceRead === read;
     if (!(await knowExtendedBatch(current, gen, owns))) return;
