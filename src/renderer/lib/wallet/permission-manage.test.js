@@ -488,6 +488,18 @@ describe('permission-manage: Swarm messaging can only be revoked here (0011 PRQ-
     expect(global.window.swarmPermissions.revokeMessaging).toHaveBeenCalledWith('bzz://aaaa');
     expect(toggle.disabled).toBe(true);
   });
+
+  test("a revoke main can't confirm puts the switch back on", async () => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true);
+    global.window.swarmPermissions.revokeMessaging.mockRejectedValue(
+      new Error("Couldn't read this site's Swarm permission from the identity core")
+    );
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+  });
 });
 
 // #1416: main grants Swarm storage from the user's decision on its own
@@ -536,6 +548,18 @@ describe('permission-manage: Swarm storage can only be revoked here (#1416)', ()
     expect(global.window.swarmPermissions.revokeStorage).toHaveBeenCalledWith('bzz://aaaa');
     expect(toggle.disabled).toBe(true);
   });
+
+  test("a revoke main can't confirm puts the switch back on", async () => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true);
+    global.window.swarmPermissions.revokeStorage.mockRejectedValue(
+      new Error("Couldn't read this site's Swarm permission from the identity core")
+    );
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+  });
 });
 
 // Publishing's rule is turned on only by "Always allow" on main's publish
@@ -582,5 +606,34 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
     await toggle.fire('change');
     expect(global.window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('bzz://aaaa', type, false);
     expect(toggle.disabled).toBe(true);
+  });
+
+  // A miss in main's mirror once made main answer false with nothing sent,
+  // while the rule stayed on in the core: a change main can't confirm keeps
+  // the switch on, and one it found nothing for shows main's own reading.
+  test.each(['publish', 'feeds', 'signing'])("%s: a turn-off main can't confirm puts the switch back on", async (type) => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true, type);
+    global.window.swarmPermissions.setAutoApprove.mockRejectedValue(
+      new Error("Couldn't read this site's Swarm permission from the identity core")
+    );
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
+  });
+
+  test.each(['publish', 'feeds', 'signing'])('%s: a turn-off main answers false for shows the controls as main reads them', async (type) => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true, type);
+    const { getPermission, setAutoApprove } = global.window.swarmPermissions;
+    setAutoApprove.mockResolvedValue(false);
+    // Main reads the rule still on: the switch shows it, not the click.
+    getPermission.mockClear();
+    getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { [type]: true } });
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect(getPermission).toHaveBeenCalledWith('bzz://aaaa');
+    expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
   });
 });

@@ -125,13 +125,12 @@ export function initPermissionManage() {
         syncSwarmRuleToggles();
         return;
       }
-      try {
-        await window.swarmPermissions.setAutoApprove(swarmPermsKey, type, false);
-      } catch (err) {
-        console.error(`[WalletUI] Turning off Swarm ${type} auto-approve failed:`, err);
-      }
-      syncSwarmRuleToggles();
-      updateSwarmConnectionBanner(swarmPermsKey);
+      await turnSwarmSwitchOff(
+        toggle,
+        (origin) => window.swarmPermissions.setAutoApprove(origin, type, false),
+        `${type} auto-approve`,
+        syncSwarmRuleToggles
+      );
     });
   }
   // Messaging is granted only from a messaging prompt main shows (freedom-
@@ -143,13 +142,12 @@ export function initPermissionManage() {
       syncSwarmMessagingToggle();
       return;
     }
-    try {
-      await window.swarmPermissions.revokeMessaging(swarmPermsKey);
-    } catch (err) {
-      console.error('[WalletUI] Revoking Swarm messaging failed:', err);
-    }
-    syncSwarmMessagingToggle();
-    updateSwarmConnectionBanner(swarmPermsKey);
+    await turnSwarmSwitchOff(
+      swarmPermsMessagingToggle,
+      (origin) => window.swarmPermissions.revokeMessaging(origin),
+      'messaging',
+      syncSwarmMessagingToggle
+    );
   });
   // Storage access (#1416), likewise granted only from main's storage
   // prompt. Off: the site stops seeing the batches it added; they stay with
@@ -161,13 +159,12 @@ export function initPermissionManage() {
       syncSwarmStorageToggle();
       return;
     }
-    try {
-      await window.swarmPermissions.revokeStorage(swarmPermsKey);
-    } catch (err) {
-      console.error('[WalletUI] Revoking Swarm storage failed:', err);
-    }
-    syncSwarmStorageToggle();
-    updateSwarmConnectionBanner(swarmPermsKey);
+    await turnSwarmSwitchOff(
+      swarmPermsStorageToggle,
+      (origin) => window.swarmPermissions.revokeStorage(origin),
+      'storage',
+      syncSwarmStorageToggle
+    );
   });
 
   // x402 permission screen
@@ -447,6 +444,36 @@ async function renderManifestGrant(origin) {
     receipt.textContent = `Last batch decision: ${latestReceipt.outcome} · ${new Date(latestReceipt.decidedAt).toLocaleString()}`;
     swarmPermsManifestList.appendChild(receipt);
   }
+}
+
+/**
+ * A Swarm switch the user turned off (a rule, messaging, storage): main's
+ * `turnOff(origin)` (true once the core has it off), then the switch as main
+ * now holds it. A change main couldn't confirm (it threw: the site's grant
+ * couldn't be read from the identity core, or the core refused the change)
+ * puts the switch back on, so it never shows off what may still answer; one
+ * main found nothing to change for (false: the core holds no connection for
+ * the site) shows the site's controls as main now reads them.
+ */
+async function turnSwarmSwitchOff(toggle, turnOff, what, sync) {
+  const origin = swarmPermsKey;
+  let off;
+  try {
+    off = (await turnOff(origin)) === true;
+  } catch (err) {
+    console.error(`[WalletUI] Turning off Swarm ${what} failed:`, err);
+    if (swarmPermsKey !== origin) return;
+    toggle.checked = true;
+    sync();
+    return;
+  }
+  if (swarmPermsKey !== origin) return;
+  if (!off) {
+    await refreshSwarmPermissionControls(origin);
+    return;
+  }
+  sync();
+  updateSwarmConnectionBanner(origin);
 }
 
 async function refreshSwarmPermissionControls(origin) {

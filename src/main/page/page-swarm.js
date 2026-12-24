@@ -664,6 +664,8 @@ function defaultDependencies() {
     // PageContext.
     grantsLoaded: () => permissions().whenLoaded(),
     getPermission: (key) => permissions().getPermission(key),
+    // The core's answer, for a write made only if the site holds something.
+    confirmPermission: (key) => permissions().confirmPermission(key),
     grantPermission: (key, page) => permissions().grantPermission(key, { page }),
     updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
     hasMessagingGrant: (key) => permissions().hasMessagingGrant(key),
@@ -725,6 +727,7 @@ function createSwarmDispatchers(deps = {}) {
     execute,
     grantsLoaded,
     getPermission,
+    confirmPermission,
     grantPermission,
     updateLastUsed,
     hasMessagingGrant,
@@ -808,9 +811,11 @@ function createSwarmDispatchers(deps = {}) {
    * read the key back, or the request's refusal with nothing written: the
    * name or the document's key moved (keyless), or the write answered
    * false, which each grant write (updateLastUsed, setAutoApprove,
-   * grantMessaging, grantActPublisher) does only for a site without a
-   * connection, disconnected while the request waited. A write that fails
-   * rejects.
+   * grantMessaging, grantActPublisher) does only for a site the core
+   * answers has no connection, disconnected while the request waited: each
+   * asks the core inside the lock (swarm-permissions.js
+   * `confirmPermission`), not main's mirror. A write that fails, or whose
+   * site the core can't be asked about, rejects.
    */
   function writeUnderKey(context, keyless, write) {
     return lockOrigin(context.requester.key, async () => {
@@ -965,9 +970,11 @@ function createSwarmDispatchers(deps = {}) {
       let refused;
       try {
         // A grant another document of the key wrote meanwhile is kept, with
-        // its rules.
+        // its rules: a connect replaces them, so it goes only if the core
+        // answers the site has none. The mirror can't say: a check that just
+        // freed the lock may have had it forget the key.
         refused = await writeUnderKey(context, keyless, async (page) => {
-          if (!getPermission(key)) await grantPermission(key, page);
+          if (!(await confirmPermission(key))) await grantPermission(key, page);
         });
       } catch (err) {
         return { error: failure(err, 'Failed to save the connection') };

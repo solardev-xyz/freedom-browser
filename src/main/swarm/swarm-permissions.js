@@ -41,18 +41,26 @@
  * - a manifest's projection (`source: 'manifest'`) as `shell`, naming the
  *   key (design 0012, "The model").
  * A widening with neither a page nor a manifest behind it is refused here.
+ * A change made only if the site holds something (connected, or holding
+ * the grant a revoke removes) asks the core first (`confirmPermission`),
+ * never the mirror alone.
  */
 const { ipcMain } = require('electron');
 const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const { withOriginLock } = require('./origin-mutation-lock');
 const { grantStore } = require('../core/grants');
+const { watchdogMs } = require('../core/core-deadlines');
 const { normalizeActPublisher } = require('./act-publisher');
 const { validateActRequest } = require('./act-request');
 
 const store = () => grantStore('swarm');
 // A widening that is neither a page's nor a manifest's (see above).
 const NO_DECISION = 'A Swarm grant is written only from its prompt or a manifest';
+// How long a change waits for the site's grant read from the core
+// (`confirmPermission`): a grant read's own watchdog.
+const CONFIRM_MS = watchdogMs('approval.grants');
+const UNCONFIRMED = "Couldn't read this site's Swarm permission from the identity core";
 
 // The chrome's grant writes main refuses (freedom-core design 0011,
 // "Grants"; PRQ-7b): main writes them itself, for the key it attested, from
@@ -109,6 +117,34 @@ function getPermission(origin) {
 }
 
 /**
+ * The origin's grant as the core holds it now, or null (core/grants.js
+ * `confirm`), for a change main makes only if the site holds something.
+ * Each such change runs under the site's lock (page-swarm.js
+ * `writeUnderKey`, the chrome's handlers below), where the mirror alone
+ * can't answer: another change's `approval.changed`, a manifest check's
+ * among them, forgets the key at once and reads it again, and the check
+ * frees the lock before that read lands. Rejects, with nothing changed,
+ * when the core's answer can't be had within a grant read's watchdog: the
+ * read failed, the core restarted, or the key kept changing.
+ * @param {string} origin
+ * @returns {Promise<Object|null>}
+ */
+async function confirmPermission(origin) {
+  const key = normalizeOrigin(origin);
+  let timer = null;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), CONFIRM_MS);
+  });
+  try {
+    const answer = await Promise.race([store().confirm(key), late]);
+    if (!answer?.ok) throw new Error(UNCONFIRMED);
+    return answer.record;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Grant Swarm publishing permission to an origin: a new connection, with
  * no rule, replacing any it had.
  * @param {string} origin
@@ -131,7 +167,7 @@ async function grantPermission(origin, options = {}) {
  */
 async function revokePermission(origin, options = {}) {
   const key = normalizeOrigin(origin);
-  if (!getPermission(key)) return false;
+  if (!(await confirmPermission(key))) return false;
   await store().revoke(key, 'grant', callerFor(key, options));
   if (getPermission(key)) return false;
   notifyRevokeListeners(key);
@@ -191,7 +227,7 @@ function getAllPermissions() {
  */
 async function updateLastUsed(origin, { page = null } = {}) {
   const key = normalizeOrigin(origin);
-  if (!getPermission(key) || !page) return false;
+  if (!page || !(await confirmPermission(key))) return false;
   if (page.origin !== key) throw new Error('A page changes only its own Swarm grant');
   await store().touch(page);
   return true;
@@ -223,7 +259,7 @@ function getAutoApprove(origin, type) {
 async function setAutoApprove(origin, type, enabled, options = {}) {
   if (!VALID_AUTO_APPROVE_TYPES.has(type)) return false;
   const key = normalizeOrigin(origin);
-  if (!getPermission(key)) return false;
+  if (!(await confirmPermission(key))) return false;
   const on = enabled === true;
   const caller = callerFor(key, options, on);
   if (on) await store().grant(withKey({ op: 'flag', flag: type }, caller, key), caller);
@@ -242,7 +278,7 @@ async function setAutoApprove(origin, type, enabled, options = {}) {
  */
 async function grantMessaging(origin, options = {}) {
   const key = normalizeOrigin(origin);
-  if (!getPermission(key)) return false;
+  if (!(await confirmPermission(key))) return false;
   const caller = callerFor(key, options, true);
   await store().grant(withKey({ op: 'messaging' }, caller, key), caller);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'messagingGrant');
@@ -253,7 +289,7 @@ async function grantMessaging(origin, options = {}) {
 
 async function revokeMessaging(origin, options = {}) {
   const key = normalizeOrigin(origin);
-  if (!getPermission(key)?.messaging) return false;
+  if (!(await confirmPermission(key))?.messaging) return false;
   await store().revoke(key, 'messaging', callerFor(key, options));
   notifyRevokeListeners(key);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'messagingGrant');
@@ -292,7 +328,7 @@ function hasStorageGrant(origin) {
  */
 async function grantStorage(origin, options = {}) {
   const key = normalizeOrigin(origin);
-  if (!getPermission(key)) return false;
+  if (!(await confirmPermission(key))) return false;
   if (!options.page) throw new Error(STORAGE_GRANT_REFUSED);
   const caller = callerFor(key, options, true);
   await store().grant({ op: 'storage' }, caller);
@@ -314,7 +350,7 @@ async function grantStorage(origin, options = {}) {
  */
 async function revokeStorage(origin, options = {}) {
   const key = normalizeOrigin(origin);
-  if (!getPermission(key)?.storage?.grantedAt) return false;
+  if (!(await confirmPermission(key))?.storage?.grantedAt) return false;
   await store().revoke(key, 'storage', callerFor(key, options));
   notifyRevokeListeners(key);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'storageGrant');
@@ -336,7 +372,7 @@ async function grantActPublisher(origin, publisher, options = {}) {
   const normalized = normalizeActPublisher(publisher);
   if (!normalized) return false;
   const key = normalizeOrigin(origin);
-  if (!getPermission(key)) return false;
+  if (!(await confirmPermission(key))) return false;
   if (!options.page) throw new Error(ACT_GRANT_REFUSED);
   const caller = callerFor(key, options, true);
   await store().grant({ op: 'act', publisher: normalized.publicKey }, caller);
@@ -353,7 +389,7 @@ async function revokeActPublisher(origin, publisher, options = {}) {
   const normalized = normalizeActPublisher(publisher);
   if (!normalized) return false;
   const key = normalizeOrigin(origin);
-  const grants = getPermission(key)?.act;
+  const grants = (await confirmPermission(key))?.act;
   if (!grants || typeof grants !== 'object' || !Object.hasOwn(grants, normalized.publicKey)) return false;
   await store().revoke(key, { act: normalized.publicKey }, callerFor(key, options));
   console.log('[SwarmPermissions] ACT publisher removed for:', key);
@@ -529,6 +565,7 @@ function readBack(origin) {
 
 module.exports = {
   getPermission,
+  confirmPermission,
   readBack,
   grantPermission,
   revokePermission,
