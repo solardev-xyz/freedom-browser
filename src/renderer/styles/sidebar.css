@@ -6811,7 +6811,9 @@ html:not([data-platform='darwin']) #sidebar-touchid-status {
   color: #fff;
 }
 
+/* The shared :hover rule above outranks .primary; keep the fill (#1623) */
 .safe-status-btn.primary:hover:not(:disabled) {
+  background: var(--accent);
   opacity: 0.9;
 }
 
@@ -6819,11 +6821,12 @@ html:not([data-platform='darwin']) #sidebar-touchid-status {
   background: rgba(0, 0, 0, 0.03);
 }
 
-[data-theme="light"] .safe-status-btn {
+/* :not(.primary): the filled button keeps its accent in light too (#1623) */
+[data-theme="light"] .safe-status-btn:not(.primary) {
   background: rgba(0, 0, 0, 0.03);
 }
 
-[data-theme="light"] .safe-status-btn:hover:not(:disabled) {
+[data-theme="light"] .safe-status-btn:not(.primary):hover:not(:disabled) {
   background: rgba(0, 0, 0, 0.06);
 }
 
