@@ -15,7 +15,6 @@ import {
   getActivePublisherIdentity,
   identityChangeFailedNote,
   identityLabel,
-  identitySwitchNote,
   renderPublisherIdentitySelector,
 } from './publisher-identity-selector.js';
 
@@ -166,12 +165,37 @@ async function openOriginIdentityDetail(origin, note = '') {
   await refreshDetail(opened, note);
 }
 
+/**
+ * The site's identities as main has them now, with `note`: a text, or a
+ * function of the state read (an identity change's, whose claims come from
+ * this final read). A read that fails keeps the identities shown, and the
+ * note still shows.
+ */
 async function refreshDetail(opened, note = '') {
   if (!detailIs(opened)) return;
-  const state = await loadOrCreateIdentityState(opened);
+  let state = opened.state;
+  let read = false;
+  try {
+    state = await loadOrCreateIdentityState(opened);
+    read = true;
+  } catch (err) {
+    console.error('[PublisherIdentities] Failed to load the identities:', err);
+  }
   if (!detailIs(opened)) return;
   opened.state = state;
-  renderIdentityDetail(opened, note);
+  renderIdentityDetail(opened, typeof note === 'function' ? note(read ? state : null) : note);
+}
+
+/**
+ * An identity change's note: what came of it (`said`), then the active
+ * identity as the final read has it (none when that read failed), "now"
+ * after a change that went through.
+ */
+function outcomeNote(said, state, changed) {
+  const parts = said ? [said] : [];
+  const active = getActivePublisherIdentity(state);
+  if (active) parts.push(`${identityLabel(active)} is ${changed ? 'now ' : ''}active.`);
+  return parts.join(' ');
 }
 
 // The site's identities, one made for it if it has none: only for the
@@ -214,19 +238,22 @@ async function activateIdentityForDetail(opened, identity) {
   if (!identity || identity.id === opened.state?.activeIdentityId) return;
   // The user's pick goes to main whatever the screen shows by then; main
   // takes the site's feed auto-approve off, confirmed, before the switch.
-  let note;
+  let said = '';
+  let changed = false;
   try {
-    const state =
-      identity.id === BEE_WALLET_IDENTITY_ID
-        ? await window.swarmFeedStore.ensureAntWalletIdentity(opened.origin, { activate: true })
-        : await window.swarmFeedStore.activateFeedIdentity(opened.origin, identity.id);
-    note = identitySwitchNote(state, `${identityLabel(getActivePublisherIdentity(state))} is now active.`);
+    if (identity.id === BEE_WALLET_IDENTITY_ID) {
+      await window.swarmFeedStore.ensureAntWalletIdentity(opened.origin, { activate: true });
+    } else {
+      await window.swarmFeedStore.activateFeedIdentity(opened.origin, identity.id);
+    }
+    changed = true;
   } catch (err) {
-    note = identityChangeFailedNote(err);
+    said = identityChangeFailedNote(err);
   }
   await reloadEntries();
-  // Whatever came of it, the identities as main has them now.
-  await refreshDetail(opened, note);
+  // Whatever came of it, the identities as main has them now, the note's
+  // claims from that read.
+  await refreshDetail(opened, (state) => outcomeNote(said, state, changed));
 }
 
 async function createAppScopedIdentityForDetail(opened) {
@@ -245,10 +272,12 @@ async function createAppScopedIdentityForDetail(opened) {
   detailView?.classList.remove('hidden');
   listView?.classList.add('hidden');
   await reloadEntries();
-  await refreshDetail(
-    opened,
-    state ? identitySwitchNote(state, `${identityLabel(getActivePublisherIdentity(state))} was created and selected.`) : ''
-  );
+  if (!state) {
+    await refreshDetail(opened);
+    return;
+  }
+  const made = `${identityLabel(getActivePublisherIdentity(state))} was created.`;
+  await refreshDetail(opened, (read) => outcomeNote(made, read, true));
 }
 
 async function reloadEntries() {

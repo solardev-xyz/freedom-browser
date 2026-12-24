@@ -62,6 +62,7 @@ const NO_DECISION = 'A Swarm grant is written only from its prompt or a manifest
 const CONFIRM_MS = watchdogMs('approval.grants');
 const UNCONFIRMED = "Couldn't read this site's Swarm permission from the identity core";
 const FEED_RULE_NOT_OFF = 'The core still holds feed auto-approve on';
+const RULE_NOT_SAVED = "turned off, but the change couldn't be saved: it would come back at the next start";
 
 // The chrome's grant writes main refuses (freedom-core design 0011,
 // "Grants"; PRQ-7b): main writes them itself, for the key it attested, from
@@ -148,23 +149,37 @@ async function confirmPermission(origin) {
 
 /**
  * Before anything that can change a site's signer (feed-store.js's identity
- * changes, page-swarm.js's feed prompt): its feed auto-approve off and
- * confirmed off by the core, in the caller's task under the site's lock,
- * so no rule the user chose for one signer ever answers for another.
- * Resolves whether it was on, and so turned off now. Rejects, the rule as
- * it was, when the core can't confirm it off: the caller then makes no
- * change of signer. If the change fails after this, the rule stays off,
- * the safe side.
+ * changes, page-swarm.js's feed prompt, permission-manifests.js's decide on
+ * a site with no signer): its feed auto-approve off, saved and confirmed
+ * off by the core, in the caller's task under the site's lock, so no rule
+ * the user chose for one signer ever answers for another. For a connected
+ * site the revoke is sent even when the rule reads off: the core writes its
+ * whole store on every narrowing, so this also saves one an earlier write
+ * left only in memory (`{ saved: false }`), which a restart would bring
+ * back for the new signer. Resolves whether the rule was on. Rejects when
+ * the core can't confirm it off and saved, and the caller then changes no
+ * signer; an error with `revoked` set came after the revoke went out, so
+ * the rule may be off already. If the change fails after this, the rule
+ * stays off, the safe side.
  * @param {string} origin
  * @param {{ page?: object }} [options] a page's own, under `page`
  * @returns {Promise<boolean>}
  */
 async function feedRuleOffFirst(origin, options = {}) {
   const key = normalizeOrigin(origin);
-  if ((await confirmPermission(key))?.autoApprove?.feeds !== true) return false;
-  await setAutoApprove(key, 'feeds', false, options);
-  if ((await confirmPermission(key))?.autoApprove?.feeds === true) throw new Error(FEED_RULE_NOT_OFF);
-  return true;
+  const before = await confirmPermission(key);
+  if (!before) return false;
+  const reply = await store().revoke(key, { flag: 'feeds' }, callerFor(key, options));
+  let after;
+  try {
+    if (reply?.saved === false) throw new Error(`Feed auto-approve was ${RULE_NOT_SAVED}`);
+    after = await confirmPermission(key);
+  } catch (err) {
+    err.revoked = true;
+    throw err;
+  }
+  if (after?.autoApprove?.feeds === true) throw Object.assign(new Error(FEED_RULE_NOT_OFF), { revoked: true });
+  return before.autoApprove?.feeds === true;
 }
 
 /**
@@ -286,7 +301,11 @@ async function setAutoApprove(origin, type, enabled, options = {}) {
   const on = enabled === true;
   const caller = callerFor(key, options, on);
   if (on) await store().grant(withKey({ op: 'flag', flag: type }, caller, key), caller);
-  else await store().revoke(key, { flag: type }, caller);
+  else {
+    // A rule off only in memory isn't off: a restart would bring it back.
+    const reply = await store().revoke(key, { flag: type }, caller);
+    if (reply?.saved === false) throw new Error(`Auto-approve ${type} was ${RULE_NOT_SAVED}`);
+  }
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, `autoApprove.${type}`);
 
   console.log(`[SwarmPermissions] Auto-approve ${type} ${on ? 'enabled' : 'disabled'} for:`, key);

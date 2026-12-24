@@ -210,12 +210,3 @@ export function identityChangeFailedNote(err) {
   const message = String(err?.message ?? err ?? '').replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/, '');
   return message.startsWith('The identity was not changed') ? message : `Couldn't change the identity: ${message}`;
 }
-
-/**
- * What a switch of a site's signer says once main made it: `lead`, and,
- * when main answers so, that feed auto-approve is off (main takes it off,
- * confirmed, before any switch: feed-store.js `switchingSigner`).
- */
-export function identitySwitchNote(state, lead) {
-  return state?.feedAutoApprove === 'off' ? `${lead} Feed auto-approve is off.` : lead;
-}

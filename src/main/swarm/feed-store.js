@@ -56,8 +56,10 @@ async function switchingSigner(origin, change) {
   try {
     turnedOff = await require('./swarm-permissions').feedRuleOffFirst(origin);
   } catch (err) {
+    // After the revoke went out, the rule may be off already: say so.
+    const maybeOff = err?.revoked ? ' Feed auto-approve may already be off.' : '';
     throw new Error(
-      `The identity was not changed: feed auto-approve couldn't be confirmed off first (${err.message})`,
+      `The identity was not changed: feed auto-approve couldn't be confirmed off first (${err.message}).${maybeOff}`,
       { cause: err }
     );
   }
@@ -130,8 +132,10 @@ function registerFeedStoreIpc() {
     chromeOp('get-identity-mode', { origin })
   );
 
+  // Under the site's lock, so a screen's read after an identity change (the
+  // create dialog's Save among them) answers once that change is done.
   ipcMain.handle(IPC.SWARM_GET_ORIGIN_IDENTITIES, (_event, origin) =>
-    chromeOp('get-origin-identities', { origin })
+    withOriginLock(origin, () => chromeOp('get-origin-identities', { origin }))
   );
 
   // Everything arriving over IPC is a user action by definition: the core's

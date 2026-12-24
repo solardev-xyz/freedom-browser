@@ -957,3 +957,56 @@ describe('shell.swarm_manifest: a body that stalls', () => {
     await expect(checking).resolves.toEqual({ kind: 'unresolved' });
   });
 });
+
+// A manifest's decision can give a site with no signer one (its signing or
+// feed consent makes an identity): a feed rule on with no active identity
+// goes off, saved and confirmed, before the decide is sent
+// (permission-manifests.js `feedRuleOffWithoutSigner`).
+describe('a decide that may give a site with no signer one', () => {
+  const FEEDS_SITE = 'feeds.eth';
+  const seed = {
+    seed: {
+      grants: {
+        swarm: {
+          [FEEDS_SITE]: {
+            origin: FEEDS_SITE,
+            connectedAt: 1,
+            lastUsed: 1,
+            autoApprove: { publish: false, feeds: true, signing: false, messaging: false, storage: false },
+          },
+        },
+      },
+    },
+  };
+
+  afterEach(() => {
+    mockMove.client = null;
+  });
+
+  /** A consent for a feeds manifest, then its allow: the feed rule as the core held it when the decide arrived. */
+  async function allowFeeds(grantCore) {
+    let atDecide;
+    mockMove.client = {
+      request: async (method, params, ...rest) => {
+        if (method === 'swarm.manifest' && params.op === 'decide') atDecide = grantCore.entries.swarm[FEEDS_SITE].autoApprove.feeds;
+        return sim.request(method, params, ...rest);
+      },
+    };
+    serving.spec = manifest({ feeds: { why: 'Update feed' } });
+    const check = await manifests.checkPageManifest({ key: FEEDS_SITE, url: `bzz://${FEEDS_SITE}/`, guest: liveGuest(), eager: true });
+    expect(check.kind).toBe('consent');
+    await manifests.decidePageManifest(FEEDS_SITE, check.token, 'allow', { recheck: async () => true, holds: () => true });
+    return atDecide;
+  }
+
+  test('feed auto-approve on and no active identity: off before the decide', async () => {
+    const { grantCore } = await freshWorld(seed, 'feeds-no-signer');
+    expect(await allowFeeds(grantCore)).toBe(false);
+  });
+
+  test('an active identity: the rule stands when the decide goes', async () => {
+    const { grantCore } = await freshWorld(seed, 'feeds-signer');
+    sim.references().feeds.createAppScopedIdentity(FEEDS_SITE, { activate: true, source: 'user' });
+    expect(await allowFeeds(grantCore)).toBe(true);
+  });
+});

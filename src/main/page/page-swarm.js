@@ -1552,32 +1552,48 @@ function createSwarmDispatchers(deps = {}) {
       // The user approves exactly what the prompt shows. A new identity's key
       // taken meanwhile by another identity is no approval of the next one:
       // the prompt is shown again, with the key that is now next.
+      // Once this request has turned the site's feed rule off before a
+      // switch that then didn't happen, each answer after it says so.
+      let ruleTurnedOff = false;
+      const noted = (answer) =>
+        ruleTurnedOff && answer?.error
+          ? { ...answer, error: { ...answer.error, message: `${answer.error.message} Feed auto-approve was turned off.` } }
+          : answer;
       for (let shown = 1; ; shown += 1) {
         let view;
         let preview;
-        let state;
         try {
           preview = await previewIdentity(key);
-          state = await identityState(key);
-          view = feedView(method, promptParams, state, preview);
+          view = feedView(method, promptParams, await identityState(key), preview);
         } catch (err) {
-          return { error: failure(err, 'Failed to load publisher identities') };
+          return noted({ error: failure(err, 'Failed to load publisher identities') });
         }
-        if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
+        if (!(await context.nameHolds(nameCheck))) return noted(error(NO_ADDRESS));
         const decision = await context.prompt({ kind: 'swarm.feed', view, choices: feedChoices(view) });
-        if (decision.error) return { error: decision.error };
-        if (decision.closed || decision.approve !== true) return error(FEED_REJECTED);
-        // Another identity than the active one, or a new one, changes the
-        // site's signer: its feed rule goes off first, confirmed, in the same
-        // run under the lock, so no rule chosen for the old signer answers
-        // for the new one. A rule the core can't confirm off refuses the
-        // change. "Always allow" on this prompt then sets this rule anew.
+        if (decision.error) return noted({ error: decision.error });
+        if (decision.closed || decision.approve !== true) return noted(error(FEED_REJECTED));
         const picked = decision.choices.identity;
-        const switchesSigner = picked === view.newIdentity.id || picked !== state?.activeIdentityId;
         let refused;
         try {
           refused = await writeUnderKey(context, nameCheck, async (page) => {
-            if (switchesSigner) await feedRuleOffFirst(key, page);
+            // What the site holds now, read again under the lock: another
+            // tab's prompt may have switched its signer, or made the
+            // identity this one previewed, while it was open. Another
+            // identity than the active one, or a new one, changes the
+            // signer: its feed rule goes off first, saved and confirmed, so
+            // no rule chosen for the old signer answers for the new one. A
+            // rule the core can't confirm off refuses the change. "Always
+            // allow" on this prompt then sets this rule anew.
+            const live = await identityState(key);
+            let switchesSigner = picked !== live?.activeIdentityId;
+            if (picked === view.newIdentity.id) {
+              const next = await previewIdentity(key);
+              if (next?.id !== view.newIdentity.id) {
+                throw Object.assign(new Error('That identity was just made by another request'), { code: 'identity_taken' });
+              }
+              switchesSigner = true;
+            }
+            if (switchesSigner && (await feedRuleOffFirst(key, page))) ruleTurnedOff = true;
             const granting = grantFeedIdentity(key, picked, view, preview);
             if (isThenable(granting)) await granting;
             if (decision.choices.alwaysAllow) return setAutoApprove(key, rule, true, page);
@@ -1585,9 +1601,9 @@ function createSwarmDispatchers(deps = {}) {
           });
         } catch (err) {
           if (err?.code === 'identity_taken' && shown < MAX_FEED_PROMPTS) continue;
-          return { error: failure(err, 'Failed to set feed identity') };
+          return noted({ error: failure(err, 'Failed to set feed identity') });
         }
-        if (refused) return refused;
+        if (refused) return noted(refused);
         break;
       }
     }

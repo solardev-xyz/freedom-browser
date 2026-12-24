@@ -119,9 +119,34 @@ describe('publisher identities: a change begun for one site never shows on anoth
       note: elementsById['publisher-identity-detail-note'].textContent,
       selector: mockSelector.renders.at(-1).state.activeIdentityId,
     }).toEqual({
-      note: "The identity was not changed: feed auto-approve couldn't be confirmed off first (the store is unreadable)",
+      note: `The identity was not changed: feed auto-approve couldn't be confirmed off first (the store is unreadable) ${A} one is active.`,
       selector: `${A}:1`,
     });
+  });
+
+  test('a refusal whose re-read fails still says why, the identities as they were', async () => {
+    const { elementsById, item } = await load();
+    item(A).dispatch('click');
+    await tick();
+    global.window.swarmFeedStore.activateFeedIdentity.mockRejectedValue(
+      new Error("Error invoking remote method 'swarm:activate-feed-identity': Error: The identity was not changed: the vault is locked")
+    );
+    global.window.swarmFeedStore.getOriginIdentities.mockRejectedValue(new Error('Vault must be unlocked to derive publisher keys'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await mockSelector.renders.at(-1).handlers.onSelect({ id: `${A}:2` });
+    expect({
+      note: elementsById['publisher-identity-detail-note'].textContent,
+      selector: mockSelector.renders.at(-1).state.activeIdentityId,
+    }).toEqual({ note: 'The identity was not changed: the vault is locked', selector: `${A}:1` });
+  });
+
+  test('a site with no identity: the screen asks main for one only if it still has none', async () => {
+    const { item } = await load();
+    global.window.swarmFeedStore.getOriginIdentities.mockResolvedValueOnce({ activeIdentityId: null, identities: [] });
+    global.window.swarmFeedStore.createAppScopedIdentity.mockResolvedValue({ activeIdentityId: `${A}:1`, identities: identitiesOf(A) });
+    item(A).dispatch('click');
+    await tick();
+    expect(global.window.swarmFeedStore.createAppScopedIdentity).toHaveBeenCalledWith(A, { ifNoIdentity: true });
   });
 
   test("a site with no identity, left before its lookup answered: none is made for it", async () => {
