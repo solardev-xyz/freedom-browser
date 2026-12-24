@@ -67,7 +67,7 @@ const FILES = sources(MAIN).map((file) => ({ name: relative(file), code: code(fs
 // node's root (`/stewardship/<ref>/stamps` is another endpoint). A template
 // joining a node URL to one (`${url}/batches/...`) counts too.
 const ENDPOINT =
-  /(?:['"`]|\$\{(?:url|base|api|root|endpoint|nodeUrl)[^}]*\})(?:\/stamps(?:['"`/?$])|\/batches\/|\/wallet['"`?]|\/chequebook\/(?:address|balance)|\/v0\/storage\/quote|\/v0\/settlement\/deposit|\/chainstate['"`?])/;
+  /(?:['"`]|\$\{(?:url|base|api|root|endpoint|nodeUrl)[^}]*\})(?:\/stamps(?:['"`/?$])|\/batches\/|\/wallet['"`?]|\/chequebook\/(?:address|balance)|\/v0\/storage\/quote|\/v0\/settlement\/deposit|\/chainstate['"`?]|\/node['"`?]|\/v0\/settlement\/swap)/;
 // What dials the node, or captures the backend a dial goes to.
 const DIALS = /\b(?:getAntApiUrl|callAnt|antRequest|antGet|antBackend|nodeBackend)\s*\(/;
 

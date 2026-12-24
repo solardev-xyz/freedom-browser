@@ -1419,6 +1419,38 @@ describe('round 8 on #1565', () => {
     }
   });
 
+  // Codex round 48: a buy done, its settlement approved and held (Ant's hook
+  // waits for the wallet's lock); a funded extension of another batch is
+  // approved and its write begins; the buy's transfer comes inside it. The
+  // extension has no deposit to pay it with: the live settlement covering
+  // it pays it, once, and only the settlement is charged.
+  test("a buy's settlement transfer inside a later extension's write goes against the settlement, once", async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'done');
+      const buyId = w.service.getState().operation.id;
+      w.service.dismiss(buyId);
+      const extend = w.ant.extendStorage.getMockImplementation();
+      let settled = null;
+      let extensionId = null;
+      w.ant.extendStorage.mockImplementationOnce(async (args) => {
+        extensionId = w.service.getState().operation.id;
+        settled = await w.settle();
+        return extend(args);
+      });
+      w.service.arm({ kind: 'extend', batchId: BATCH, days: 30 }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      expect(settled.error).toBeUndefined();
+      expect(w.policy.spent(`settle:${buyId}`)).toMatchObject({ depositPlur: DEPOSIT });
+      expect(w.transfersTo(CHEQUEBOOK.toLowerCase())).toHaveLength(1);
+      expect(phase(w)).toBe('done');
+      expect(extensionId).not.toBeNull();
+    } finally {
+      await w.done();
+    }
+  });
+
   // Codex round 45: the first buy's settlement left unused and smaller
   // (its book short by half the target, its one transfer never sent); a
   // peer cashes a cheque, and the second buy's settlement is for the whole

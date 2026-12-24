@@ -659,3 +659,32 @@ describe('several settlements open (Codex rounds 45, 46)', () => {
     expect(policy.spent('settle:2')).toMatchObject({ depositPlur: 0n });
   });
 });
+
+// Codex round 48: a write running whose own budget can't pay a transfer (an
+// extension has no deposit): a live settlement covering it pays it, and
+// only that one is charged. A chosen deposit's write pays exactly its own
+// transfer, and no settlement stands in for another.
+describe('a transfer during a write (Codex round 48)', () => {
+  const DEP = 10n ** 13n;
+  const GAS = 10n ** 15n;
+  const extensionBudget = () => buyBudget({ swapXdaiWei: 0n, storagePlur: 1000n * 2n ** 20n, depositPlur: 0n, batch: { action: 'extend', depth: 20, newDepth: null, perChunk: 1000n, batchId: BATCH, immutable: true } });
+
+  test("an extension's write and a buy's live settlement: the settlement pays the transfer, once", async () => {
+    const policy = createNodeSpendPolicy({ ethCall: async () => '0x' + '0'.repeat(63) + '1' });
+    policy.open(7, extensionBudget());
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: GAS });
+    expect(await policy.screen(await tx.transfer(DEP))).toEqual(ok);
+    expect(policy.spent('settle:1')).toMatchObject({ depositPlur: DEP });
+    expect(policy.spent(7)).toMatchObject({ depositPlur: 0n });
+    // Spent: a second one is refused against the write's own budget.
+    expect(await policy.screen(await tx.transfer(DEP))).toEqual(refused('above what was approved'));
+  });
+
+  test("a chosen deposit's write: another amount is refused, whatever settlement is open", async () => {
+    const policy = createNodeSpendPolicy({ ethCall: async () => '0x' + '0'.repeat(63) + '1' });
+    policy.open(8, buyBudget({ swapXdaiWei: 0n, storagePlur: 0n, batch: null, depositPlur: DEP, exactDeposit: true }));
+    policy.openSettlement('settle:2', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: GAS });
+    expect(await policy.screen(await tx.transfer(DEP / 2n))).toEqual(refused('Not the deposit that was approved'));
+    expect(policy.spent('settle:2')).toMatchObject({ depositPlur: 0n });
+  });
+});

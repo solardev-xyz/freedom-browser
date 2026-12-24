@@ -56,6 +56,10 @@ const PATHS = Object.freeze({
   // The chain's postage price (`currentPrice`), the rate a buy's or a plain
   // extension's price is made of (Codex round 39).
   chainState: '/chainstate',
+  // The node's status, and its settlement state on its own: each names the
+  // chequebook the node's settlement runs on (Codex round 48).
+  node: '/node',
+  settlementSwap: '/v0/settlement/swap',
 });
 
 // Ant reads a batch ID with or without `0x`, in either case (round 40).
@@ -118,6 +122,8 @@ function routeOf(method, target) {
   if (path === PATHS.chequebookAddress) return { name: 'chequebookAddress' };
   if (path === PATHS.chequebookBalance) return { name: 'chequebookBalance' };
   if (path === PATHS.chainState) return { name: 'chainState' };
+  if (path === PATHS.node) return { name: 'node' };
+  if (path === PATHS.settlementSwap) return { name: 'settlementSwap' };
   if (path === PATHS.quote) {
     const query = namedQuery(params, ['batchId', 'depth', 'days'], ['batchId']);
     const days = canonicalInteger(query?.days);
@@ -230,6 +236,7 @@ function withQuery(endpoint, query) {
 
 // Main's own readers, by name: the path each asks for, from its arguments.
 const READS = {
+  getNode: () => PATHS.node,
   getStamps: () => PATHS.stamps,
   getChainBatch: (id) => PATHS.chainBatch(id),
   getWallet: () => PATHS.wallet,
@@ -281,6 +288,7 @@ function readers() {
     const transport = require('./ant-storage-api');
     const { QUOTE_TIMEOUT_MS } = transport;
     const raw = {
+      getNode: (opts) => transport.antRequest('GET', PATHS.node, opts),
       getStamps: (opts) => transport.antRequest('GET', PATHS.stamps, opts),
       // A batch as the chain has it (Bee's `/batches/{id}`): its depth there,
       // which the node's own list may not show yet after an unconfirmed resize.

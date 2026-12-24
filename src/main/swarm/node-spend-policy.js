@@ -502,10 +502,16 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       .sort((a, b) => Number(Boolean(recipient) && b.chequebook === recipient) - Number(Boolean(recipient) && a.chequebook === recipient));
     const write = candidates.find((candidate) => !candidate.settlement);
     const op = write ?? settlements[0];
+    // During a write, its own budget first; a transfer it can't pay (an
+    // extension has no deposit) may still be an earlier buy's settlement,
+    // whose hook waited for the wallet's lock: a live settlement that alone
+    // covers it pays it (Codex round 48). Never during a chosen deposit,
+    // which pays exactly its own transfer and nothing else.
+    const payers = !write ? settlements : what.kind === 'transfer' && !write.exactDeposit ? [write, ...settlements] : [write];
     // A settlement pays its deposit; a first buy's book deployed meanwhile is
     // what it is with no budget open (its fee bounded on its own), whatever
     // fees the settlement has left (Codex round 39).
-    if (op && !(op.settlement && what.kind === 'chequebook-deploy')) return screenInOperation(write ? [write] : settlements, tx, what);
+    if (op && !(op.settlement && what.kind === 'chequebook-deploy')) return screenInOperation(payers, tx, what);
     if (feeOf(tx) > MAX_FREE_FEE_WEI) return refuse('The network fee is too high');
     switch (what.kind) {
       case 'chequebook-deploy':

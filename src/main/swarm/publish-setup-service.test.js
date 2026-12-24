@@ -5228,6 +5228,78 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   }
 
   // ---------------------------------------------------------------------------
+  // Round 48.
+  // ---------------------------------------------------------------------------
+  // Finding 5: a plain 30-day extension of A waits at 126. A price for
+  // growing A to 21 adding 30 days is (balance) + 1,036,800 x rate per
+  // chunk. At exactly 130,636,800 that leaves nothing at 126: the batch is
+  // drained or the rate isn't 126, so the amount goes and both read again,
+  // never kept as a drain. Below it the rate itself is ruled out. One
+  // block's balance more (130,636,926) fits and leaves it.
+  test.each([
+    ['nothing left at the rate', 130_636_800n, false],
+    ['less than nothing at the rate', 130_636_000n, false],
+    ['one block left', 130_636_926n, true],
+  ])("round 48: a short plain extension, and a price growing its batch adding days with %s", async (_label, perChunk, stays) => {
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    const from = ctx.published.length;
+    otherRead(`/v0/storage/quote?batchId=${BATCH_A}&depth=21&days=30`, { url: NODE_URL }).answer(longerAt(perChunk, '400000000000000000'));
+    if (stays) {
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+      return;
+    }
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+    // Read again: the list and the price, and the amount is back.
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  // Finding 5, what each rules out: a waiting plain extension of another
+  // batch, B. Nothing left at the rate for A says A may be drained, not
+  // that the rate is wrong: B stays. Less than nothing rules out the rate
+  // B's price is made of too: B's amount goes.
+  test.each([
+    ['nothing left at the rate', 130_636_800n, true],
+    ['less than nothing at the rate', 130_636_000n, false],
+  ])("round 48: a short plain extension of B, and a price growing A adding days with %s", async (_label, perChunk, stays) => {
+    const ctx = await standingExtension();
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [LIVE_A, { ...LIVE_A, batchID: BATCH_B }] }));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_B, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    const from = ctx.published.length;
+    otherRead(`/v0/storage/quote?batchId=${BATCH_A}&depth=21&days=30`, { url: NODE_URL }).answer(longerAt(perChunk, '400000000000000000'));
+    if (stays) {
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+      return;
+    }
+    expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
+  });
+
+  // Finding 5, the other order: the extension's own price (the rate) held;
+  // the resize price, asked after it, answers first; then the extension's
+  // price at 126. Nothing is shown on it; the next list and price bring it.
+  test("round 48: a resize price leaving nothing, answering before a plain extension's own price", async () => {
+    const ctx = setup();
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [LIVE_A] }));
+    const first = deferredAnswer();
+    const short = quoteBody({ ...EXTEND_DAYS_QUOTE, walletXdaiWei: '400000000000000000' });
+    ctx.api.getStorageQuote.mockImplementationOnce(() => first.promise).mockResolvedValue(ok(short));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    otherRead(`/v0/storage/quote?batchId=${BATCH_A}&depth=21&days=30`, { url: NODE_URL }).answer(longerAt(130_636_800n, '400000000000000000'));
+    first.answer(ok(short));
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ payable: false });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  // ---------------------------------------------------------------------------
   // Round 47.
   // ---------------------------------------------------------------------------
   // Blocker 2: the account watch read no book (target 10 trillion), and the
@@ -5427,10 +5499,19 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   const NO_BOOK = (walletXdaiWei) => ok(depositBody({ chequebook: null, depositPlur: '0', shortfallPlur: '0', needsTopUp: false, walletXdaiWei, bzzToAcquirePlur: '0', swapInputWei: '0', gasReserveWei: '0', xdaiRequiredWei: '0' }));
   // Round 47: a positive total alone says the book is there (Ant reads zero
   // for no book); a zero total is no such word.
+  // Round 48: Ant's own 502 on the total comes only after it found a book;
+  // a failure in transport is no such word. The node's status (a
+  // probe-only refresh), or its settlement state, naming the book counts
+  // as the address read; naming none doesn't.
   test.each([
     ['its address read', 'address', true],
     ['a full total alone', 'total', true],
+    ["Ant's 502 on the total", 'total-502', true],
     ['a zero total', 'zero', false],
+    ['a total failing in transport', 'total-transport', false],
+    ['the probe naming the book', 'probe', true],
+    ['the settlement state naming the book', 'swap', true],
+    ['the probe naming none', 'probe-none', false],
     ['no such reads', null, false],
   ])('round 46: a short first buy on a book still to deploy, then %s', async (_label, read, restored) => {
     const ctx = setup();
@@ -5449,6 +5530,13 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       const total = read === 'total' ? DEPOSIT : '0';
       otherRead('/chequebook/balance', { url: NODE_URL }).answer({ totalBalance: total, availableBalance: total });
     }
+    if (read === 'total-502') otherRead('/chequebook/balance', { url: NODE_URL }).answer({ code: 502, message: 'chain rpc: connection reset' }, 502);
+    if (read === 'total-transport') otherRead('/chequebook/balance', { url: NODE_URL }).answer(null, 0);
+    if (read === 'probe' || read === 'probe-none') {
+      ctx.api.getNode.mockResolvedValue(ok({ beeMode: 'light', settlement: { supported: true, swapSwitch: true, swapEnabled: true, paying: false, chequebook: read === 'probe' ? CHEQUEBOOK : null, depositedPlur: null, issuedPlur: null, availablePlur: null } }));
+      await ctx.service.refresh();
+    }
+    if (read === 'swap') otherRead('/v0/settlement/swap', { url: NODE_URL }).answer({ supported: true, swapSwitch: true, swapEnabled: true, paying: false, chequebook: CHEQUEBOOK, depositedPlur: null, issuedPlur: null, availablePlur: null, persisted: false });
     if (restored) {
       expect(ctx.published.slice(from)[0]?.operation).toMatchObject({ payable: false });
       return;
@@ -5465,6 +5553,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ['a newer address read naming a book', 'address', false],
     // Round 47: a positive total says so too.
     ['a newer full total', 'total', false],
+    // Round 48: Ant's own 502 on the total.
+    ["a newer Ant 502 on the total", 'total-502', false],
     ['no address read', null, true],
   ])('round 46: a first buy whose book read is held, and %s', async (_label, named, asksAtOnce) => {
     const ctx = setup();
@@ -5479,6 +5569,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await settle();
     if (named === 'address') otherRead('/chequebook/address', { url: NODE_URL }).answer({ chequebookAddress: CHEQUEBOOK });
     if (named === 'total') otherRead('/chequebook/balance', { url: NODE_URL }).answer({ totalBalance: DEPOSIT, availableBalance: DEPOSIT });
+    if (named === 'total-502') otherRead('/chequebook/balance', { url: NODE_URL }).answer({ code: 502, message: 'chain rpc: connection reset' }, 502);
     held.answer(NO_BOOK('447000000000000000'));
     await settle();
     if (asksAtOnce) {
@@ -5663,13 +5754,23 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     // Round 46: a resize that adds days, its rate from the plain price.
     ['a resize adding days, the next block\'s countdown', { days: 30, depth: 21 }, NEXT_BLOCK_TTL, false],
     ['a resize adding days, a countdown that fits', { days: 30, depth: 21 }, 2_592_000, true],
-  ])('round 45: %s on the last list before the write', async (_label, params, batchTTL, writes) => {
+    // Round 48: 127 blocks left at 126 (16,002 per chunk, 635 seconds); a
+    // block later 630, which 16,002 at 127 gives too, but not the pair the
+    // price stands on.
+    ['a resize adding days, 635 seconds then 630', { days: 30, depth: 21 }, 630, false, 635, 130_652_802n],
+    ['a resize adding days, 635 seconds throughout', { days: 30, depth: 21 }, 635, true, 635, 130_652_802n],
+  ])('round 45: %s on the last list before the write', async (_label, params, batchTTL, writes, listed = 2_592_000, perChunk = null) => {
     const spendPolicy = quietPolicy();
     const opened = jest.spyOn(spendPolicy, 'open');
     const ctx = setup({ spendPolicy });
     ctx.api.currentNodeUrl = () => NODE_URL;
-    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: [ctx.service.getState().operation?.phase === 'executing' ? { ...FULL_A, batchTTL } : FULL_A] }));
-    ctx.api.getStorageQuote.mockImplementation(async ({ depth }) => ok(depth == null ? funded(EXTEND_DAYS_QUOTE) : params.days > 0 ? grownAndLonger() : resizeQuote()));
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: [{ ...FULL_A, batchTTL: ctx.service.getState().operation?.phase === 'executing' ? batchTTL : listed }] }));
+    const longer = () => {
+      if (perChunk === null) return grownAndLonger();
+      const quote = longerAt(perChunk, '0');
+      return { ...quote, walletXdaiWei: quote.xdaiRequiredWei, xdaiToSendWei: '0', sufficientFunds: true };
+    };
+    ctx.api.getStorageQuote.mockImplementation(async ({ depth }) => ok(depth == null ? funded(EXTEND_DAYS_QUOTE) : params.days > 0 ? longer() : resizeQuote()));
     ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockResolvedValue({ approved: false, code: 'USER_REJECTED' });
     ctx.service.arm({ kind: 'extend', batchId: BATCH_A, ...params }, { sender: CHROME });
     await settle();

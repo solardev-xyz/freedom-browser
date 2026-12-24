@@ -392,7 +392,6 @@ async function antRequest(
 }
 
 const getHealth = (opts) => antRequest('GET', '/health', opts);
-const getNode = (opts) => antRequest('GET', '/node', opts);
 const getReadiness = (opts) => antRequest('GET', '/readiness', opts);
 // The reads whose answers carry what a payment ask stands on (the batch
 // list and batches, the wallet and chequebook, the prices) are the read
@@ -403,6 +402,8 @@ const boundaryRead =
   (name) =>
   (...args) =>
     require('./node-read-boundary').readers()[name](...args);
+// The node's status names its settlement's chequebook (Codex round 48).
+const getNode = boundaryRead('getNode');
 const getStamps = boundaryRead('getStamps');
 const getChainBatch = boundaryRead('getChainBatch');
 const getWallet = boundaryRead('getWallet');
@@ -467,7 +468,7 @@ const SWAP_SWITCH_TIMEOUT_MS = 15_000;
  * web-page guard lets through.
  */
 function setSwapEnabled(enabled, opts = {}) {
-  return antRequest('PUT', '/v0/settlement/swap', {
+  return antRequest('PUT', require('./node-read-boundary').PATHS.settlementSwap, {
     timeoutMs: SWAP_SWITCH_TIMEOUT_MS,
     ...opts,
     body: { swapEnabled: enabled === true },

@@ -4756,6 +4756,7 @@ function createPublishSetupService({
     const kept = countdowns.get(id);
     if (!kept || kept.seq < seq) countdowns.set(id, { seq, ttl });
     checkRemaining(id);
+    checkResize(id);
   }
   // A countdown newer than the balance left a resize's price showed, that
   // no price can give from that balance: the balance moved since (a block
@@ -4791,6 +4792,24 @@ function createPublishSetupService({
     const kept = mixedQuotes.get(query.batchId);
     if (!kept || kept.seq < seq) mixedQuotes.set(query.batchId, { seq, factor: 1n << BigInt(asked - depthNow), days, perChunk });
   }
+  // Such a price against the rate confirmed and a batch with time left
+  // (Codex round 48): at that rate its balance is (price - F x days x
+  // 17,280 x rate) / (F - 1). None above zero says the batch is drained or
+  // the rate is not that one: an ask on that batch is withheld until both
+  // read again, never kept as a drain. Below even zero, or no whole
+  // balance, the rate itself is ruled out, for every price made of it.
+  function checkMixedAgainstRate(id) {
+    const mixed = mixedQuotes.get(id);
+    const seen = observations.get('rate');
+    if (!mixed || !seen || seen.failed || !isDecimal(seen.value)) return;
+    const rest = mixed.perChunk - mixed.factor * mixed.days * BLOCKS_PER_DAY * BigInt(seen.value);
+    if (rest > 0n && rest % (mixed.factor - 1n) === 0n) return;
+    if (rest === 0n) observe(`batch:${id}`, mixed.seq, undefined, { check: false });
+    else observe('rate', mixed.seq, undefined, { check: false });
+  }
+  function checkMixedQuotes() {
+    for (const id of mixedQuotes.keys()) checkMixedAgainstRate(id);
+  }
   // The whole rate such a price implies with `balance` left, or null when
   // none does.
   function mixedRate(mixed, balance) {
@@ -4801,12 +4820,17 @@ function createPublishSetupService({
   // A resize that adds days stands on its balance and its rate together
   // (`resize:<id>`, "balance:rate"): a newer such price of the batch that
   // the two can't give both moves it (Codex round 47).
+  // And a newer countdown must be the pair's own, floor(5 x balance / rate)
+  // (stamps.rs): one some other rate gives from that balance still moves it
+  // (Codex round 48).
   function checkResize(id) {
     const seen = observations.get(`resize:${id}`);
-    const mixed = mixedQuotes.get(id);
-    if (!seen || seen.failed || !mixed || typeof seen.value !== 'string' || !/^\d+:\d+$/.test(seen.value)) return;
+    if (!seen || seen.failed || typeof seen.value !== 'string' || !/^\d+:\d+$/.test(seen.value)) return;
     const [balance, rate] = seen.value.split(':').map((part) => BigInt(part));
-    if (mixedRate(mixed, balance) !== rate) observe(`resize:${id}`, mixed.seq, REMAINING_MOVED, { check: false });
+    const mixed = mixedQuotes.get(id);
+    if (mixed && mixedRate(mixed, balance) !== rate) observe(`resize:${id}`, mixed.seq, REMAINING_MOVED, { check: false });
+    const countdown = countdowns.get(id);
+    if (countdown && rate > 0n && BigInt(countdown.ttl) !== (5n * balance) / rate) observe(`resize:${id}`, countdown.seq, REMAINING_MOVED, { check: false });
   }
   // A complete read of the node's list (`stamps` null: it failed), asked
   // of `of`: room, and each batch's state by ID, the drained ones kept. A
@@ -4973,8 +4997,18 @@ function createPublishSetupService({
         else if (!antStorageApi.isStorageRouteMissing(answer)) recordAddressFailure(read.seq);
         return;
       case 'chequebookBalance':
-        recordBookBalance(read.seq, data);
+        recordBookBalance(read.seq, data, answer);
         return;
+      // The node's status (its `settlement`) and its settlement state on its
+      // own (flat) name the book the node's settlement runs on: a positive
+      // address counts as an address read (Codex round 48). Neither's null,
+      // nor any cached amount, says anything.
+      case 'node':
+      case 'settlementSwap': {
+        const named = route.name === 'node' ? data?.settlement?.chequebook : data?.chequebook;
+        if (isAddress(named)) recordBookAddress(read.seq, { chequebookAddress: named });
+        return;
+      }
       default:
     }
   }
@@ -5080,9 +5114,14 @@ function createPublishSetupService({
         else observeMixedQuote(seq, query, data, facts.depth);
         checkRemaining(query.batchId);
         checkResize(query.batchId);
+        checkMixedAgainstRate(query.batchId);
       }
       const rate = rateOf(query, data);
-      if (rate !== undefined) observe('rate', seq, rate, { check: false });
+      if (rate !== undefined) {
+        observe('rate', seq, rate, { check: false });
+        // A resize price that answered first, against this rate (round 48).
+        checkMixedQuotes();
+      }
       if (!query.batchId) observePlanDeposit(seq, data);
       // A plain extension's price gives the batch's depth on the chain, any
       // duration's (a resize's gives the depth asked for): one that differs
@@ -5192,7 +5231,9 @@ function createPublishSetupService({
   function recordRate(seq, currentPrice) {
     const raw = typeof currentPrice === 'string' ? decimal(currentPrice) : Number.isSafeInteger(currentPrice) && currentPrice >= 0 ? String(currentPrice) : undefined;
     if (raw === undefined) return;
-    observe('rate', seq, (BigInt(raw) > 1n ? BigInt(raw) : 1n).toString());
+    observe('rate', seq, (BigInt(raw) > 1n ? BigInt(raw) : 1n).toString(), { check: false });
+    checkMixedQuotes();
+    checkAsk();
   }
   // Any plan's price gives the book's deposit due, the same for every plan
   // (Ant v0.5.81 deposit_due). A positive one says what a managed book Ant
@@ -5247,7 +5288,7 @@ function createPublishSetupService({
     const since = [];
     if (bookAddressRead?.run === nodeRun && bookAddressRead.address) since.push(bookAddressRead.seq);
     // A positive total: Ant reads zero for no book (Codex round 47).
-    if (bookTotalRead?.run === nodeRun && bookTotalRead.total !== null && bookTotalRead.total > 0n) since.push(bookTotalRead.seq);
+    if (bookTotalRead?.run === nodeRun && bookTotalRead.present) since.push(bookTotalRead.seq);
     // A plan deposit other than the target, a zero included when there is
     // a target (a refused book, a full one, or one whose balance read
     // failed): a deposit read after it tells which (round 47).
@@ -5396,9 +5437,13 @@ function createPublishSetupService({
   // it failed), kept also before a deposit read gave its address and target,
   // so it is reconciled when one does (round 43).
   let bookTotalRead = null;
-  function recordBookBalance(seq, data) {
+  // Ant answers zero at once for no book, and its own 502 or 504 (a chain
+  // RPC failing) only after it found one (chain.rs): either is presence
+  // (Codex rounds 47, 48). A failure in transport says nothing of it.
+  function recordBookBalance(seq, data, answer = null) {
     const total = toBigInt(decimal(data?.totalBalance) ?? null);
-    if (!bookTotalRead || bookTotalRead.run !== nodeRun || bookTotalRead.seq < seq) bookTotalRead = { seq, run: nodeRun, total };
+    const present = total !== null ? total > 0n : !data && (answer?.status === 502 || answer?.status === 504) && isAntAnswer(answer);
+    if (!bookTotalRead || bookTotalRead.run !== nodeRun || bookTotalRead.seq < seq) bookTotalRead = { seq, run: nodeRun, total, present };
     // A book there where the last deposit read found none (round 47).
     if (bookAbsent?.run === nodeRun) challengeAbsence(bookAbsent.wallet);
     reconcileBookTotal(seq, total, { check: false });

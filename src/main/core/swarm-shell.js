@@ -1558,9 +1558,12 @@ class SwarmShell {
     const timeout = new AbortController();
     const timer = this.setTimer(() => timeout.abort(), READY_TIMEOUT_MS);
     const life = AbortSignal.any([signal, entry.life.signal, timeout.signal]);
+    // A boundary read (Codex round 48): the node's status names the
+    // chequebook its settlement runs on.
+    let boundaryRead = nodeReads.begin({ method: 'GET', path: nodeReads.PATHS.node, backend: entry.backend });
     try {
       const response = await callAnt(entry.backend, {
-        path: '/node',
+        path: nodeReads.PATHS.node,
         method: 'GET',
         headers: new Headers(Object.entries(MAIN_HEADERS)),
         signal: life,
@@ -1569,6 +1572,8 @@ class SwarmShell {
       const body = response.body ?? emptyBody();
       if (response.status < 200 || response.status > 299) {
         cancelBody(body);
+        nodeReads.settle(boundaryRead, { ok: false, status: response.status });
+        boundaryRead = null;
         return NODE_STOPPED;
       }
       const read = await readWhole(body, READY_BODY, life);
@@ -1578,11 +1583,15 @@ class SwarmShell {
       const decoder = new TextDecoder();
       let text = '';
       for (const chunk of read.chunks) text += decoder.decode(chunk, { stream: true });
-      JSON.parse(text + decoder.decode());
+      const data = JSON.parse(text + decoder.decode());
+      nodeReads.settle(boundaryRead, { ok: true, status: response.status, data });
+      boundaryRead = null;
       return { ok: true };
     } catch {
       return NODE_STOPPED;
     } finally {
+      // Not read whole: a failed read.
+      nodeReads.settle(boundaryRead, {});
       this.clearTimer(timer);
     }
   }

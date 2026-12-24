@@ -2831,11 +2831,23 @@ describe('the read boundary', () => {
     expect(seen).toEqual([expect.objectContaining({ route: { name: 'stamps' }, answer: expect.objectContaining({ ok: false, status: 503 }) })]);
   });
 
+  // (The readiness probe before it is one: the node's status, round 48.)
   test("another form (a chunk) is no boundary read: nothing recorded", async () => {
     const shell = makeShell();
     const p = parent(shell, 'readChunk', { reference: A });
     await p.ready('reachable');
     await p.api(calls.chunk(A));
-    expect(seen).toEqual([]);
+    expect(seen.filter((entry) => entry.route.name !== 'node')).toEqual([]);
+  });
+
+  // Codex round 48: the readiness probe's `GET /node` names the chequebook
+  // the node's settlement runs on: recorded as it is read.
+  test("the readiness probe's node status is recorded, for the backend it went to", async () => {
+    const shell = makeShell();
+    const STATUS = { beeMode: 'light', settlement: { supported: true, swapSwitch: true, chequebook: '0x' + 'cb'.repeat(20) } };
+    const node = scriptedNode((init) => (init.path === '/node' ? new Response(JSON.stringify(STATUS), { status: 200, headers: { 'content-type': 'application/json' } }) : undefined));
+    const p = parent(shell, 'readChunk', { reference: A }, { node });
+    await p.ready('reachable');
+    expect(seen).toEqual([expect.objectContaining({ token: expect.objectContaining({ backend: { url: LOOPBACK } }), route: { name: 'node' }, answer: { ok: true, status: 200, data: STATUS, message: null } })]);
   });
 });
