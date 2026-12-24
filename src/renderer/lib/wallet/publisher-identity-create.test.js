@@ -195,3 +195,21 @@ test('Enter in the label field saves; Enter and the button together create one i
   created[0]();
   await expect(a).resolves.toMatchObject({ origin: 'https://a.example', label: 'A' });
 });
+
+// #1599 on #1629: a creation main refuses shows main's own words, not
+// Electron's IPC wrapper around them.
+test("a creation main refuses: the dialog shows main's reason, without the IPC wrapper", async () => {
+  const { mod, elements, save } = await load();
+  window.swarmFeedStore.createAppScopedIdentity = jest.fn(async () => {
+    throw new Error(
+      "Error invoking remote method 'swarm:create-app-scoped-identity': Error: The identity was not changed: feed auto-approve couldn't be confirmed off first (core away)."
+    );
+  });
+  void mod.showPublisherIdentityCreate('https://a.example');
+  await save('A');
+  await flush();
+  const error = elements['publisher-identity-create-error'];
+  expect(error.classList.contains('hidden')).toBe(false);
+  expect(error.textContent).toBe("The identity was not changed: feed auto-approve couldn't be confirmed off first (core away).");
+  expect(elements['sidebar-publisher-identity-create'].classList.contains('hidden')).toBe(false);
+});

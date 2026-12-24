@@ -3,6 +3,7 @@
  */
 
 import { registerScreenHider, takeSidebar } from './wallet-state.js';
+import { mainErrorMessage } from './publisher-identity-selector.js';
 
 let screen;
 let backBtn;
@@ -99,7 +100,9 @@ async function handleSave() {
     closePublisherIdentityCreate();
     request.resolve(state);
   } catch (err) {
-    if (pending === request) showError(err.message || 'Failed to create publisher identity.');
+    // Main's own words, without Electron's IPC wrapper: a creation main
+    // refused (the feed rule not confirmed off first, say) says why (#1599).
+    if (pending === request) showError(mainErrorMessage(err) || 'Failed to create publisher identity.');
   } finally {
     request.saving = false;
     // Freed for this request (still up, or done); a newer one set its own.
