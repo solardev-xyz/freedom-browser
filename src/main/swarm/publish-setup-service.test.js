@@ -15914,6 +15914,11 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     race.service.arm({ kind: 'deposit', amountPlur: TENTH }, { sender: CHROME });
     await settle();
     expect(race.service.getState().operation.phase).toBe('quoting');
+    // (Stopped before the next service starts: the read boundary records
+    // for one service at a time, and the first, left running, would keep
+    // asking about prices the second records. Round 69: CI's five-second
+    // test limit caught it.)
+    race.service.dispose();
     // The bridge let this write's swap out, then Ant's catch-up refusal: no new price, no second POST.
     const pendingSwapStore = createMemoryPendingStore();
     const { policy, getSwapReceipt } = receiptWorld();
