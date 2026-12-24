@@ -332,13 +332,17 @@ const REASON_TEXT = Object.freeze({
   // Present, not usable, not on its way, drained: Ant v0.5.81 can't top it
   // up (Codex round 33).
   'batch-expired': 'Your Swarm node reports this storage expired, so it can no longer be extended.',
-  // A list and a price that still show the batch at different sizes after
-  // its registration was re-read from the chain (Codex round 50).
+  // An extension of a batch that would run out before its top-up reaches
+  // the storage contract (Codex round 53). Nothing was paid.
+  'too-late-to-extend':
+    'This storage expires too soon to extend: it would run out before the top-up reaches the storage contract. Nothing was paid; buy new storage instead.',
   // A resize whose balance after growing would sit below the postage
   // contract's floor: Ant would take the top-up and the resize would then
   // fail (Codex round 52). Nothing was paid.
   'resize-below-minimum':
     'This batch has too little time left to grow with the same expiry date: the storage contract needs more balance per chunk after growing it than it would keep. Keep it longer first, or grow it with more time added. Nothing was paid.',
+  // A list and a price that still show the batch at different sizes after
+  // its registration was re-read from the chain (Codex round 50).
   'batch-depth-mismatch':
     "Your Swarm node's list and the chain still show this batch at different sizes, so Freedom stopped without paying anything. Restarting your Swarm node usually brings them back in line; then try again.",
   'no-chequebook': 'Your node reports no chequebook yet. Buying storage normally sets one up.',
@@ -4178,8 +4182,9 @@ function createPublishSetupService({
     // A resize's floor once more right before the budget opens (Codex round
     // 52): the contract's floor or price may have moved since it was asked.
     if (current.kind === 'extend' && current.params.depth != null) {
-      const verdict = await resizeFloorVerdict(current.params, current.quote, current);
+      const { floor } = await readFloor();
       if (operation !== current || current.phase !== 'executing') return;
+      const verdict = floorVerdict(current.params, current.quote, current, floor);
       if (verdict === 'below') {
         failOperation(current, 'resize-below-minimum');
         return;
@@ -4188,6 +4193,15 @@ function createPublishSetupService({
         refuseApproval(current);
         return;
       }
+      // 'rate-moved': the floor's price, observed as the rate (round 53),
+      // already contradicts the rate the approval stands on, so the check
+      // below refuses it.
+    }
+    // The old batch must live until the top-up reaches the contract (Codex
+    // round 53), on the newest countdown read of it.
+    if (current.kind === 'extend' && tooLateToExtend(current.params.batchId, current.quote)) {
+      failOperation(current, 'too-late-to-extend');
+      return;
     }
     // Right before the budget opens, after every read above: the one decider
     // again. A watch's read, a landing or the batch list since that changed
@@ -4859,13 +4873,16 @@ function createPublishSetupService({
     // chain's total paid out (zero when that read failed): never below the
     // balance (Codex round 50). Below it, the balance moved; above says
     // nothing.
-    const bound = amountBounds.get(id);
-    if (bound && bound.amount < balance) observe(`remaining:${id}`, bound.seq, REMAINING_MOVED, { check: false });
+    for (const bound of amountBounds.get(id) ?? []) {
+      if (bound.amount < balance) observe(`remaining:${id}`, bound.seq, REMAINING_MOVED, { check: false });
+    }
     // The newest list with this batch's row (Codex round 51): its amount less
     // the balance is the reply's one payout, so every row's balance follows,
     // and their countdowns must share one whole rate.
     for (const reply of listReplies) {
       const own = reply.run === nodeRun ? reply.rows.find((row) => row.id === id) : null;
+      // Its own amount below the balance is an amount bound (above), kept
+      // at this reply's request id whatever answered since (round 53).
       if (!own || own.amount < balance) continue;
       const payout = own.amount - balance;
       let low = 1n;
@@ -4883,7 +4900,8 @@ function createPublishSetupService({
       if (high !== null && low > high) observe(`remaining:${id}`, reply.seq, REMAINING_MOVED, { check: false });
     }
   }
-  // The newest amount (or value) read of each batch, with its request id.
+  // The amount (or value) reads of each batch, with their request ids: all
+  // but those a newer one at least as low makes redundant (round 53).
   const amountBounds = new Map();
   // The newest list's rows that carry the chain's figures (Codex round 51):
   // every real stamp of one reply has amount = balance + payout and a
@@ -4936,29 +4954,38 @@ function createPublishSetupService({
     for (const reply of listReplies) {
       if (reply.run === nodeRun && reply.rows.length > 0 && !listAdmitsRate(reply.rows, rate)) observe('rate', reply.seq, undefined, { check: false });
     }
-    for (const ceiling of rateCeilings.values()) {
+    for (const ceiling of rateCeilings) {
       if (ceiling.run === nodeRun && rate > ceiling.most) observe('rate', ceiling.seq, undefined, { check: false });
     }
   }
   // A single stamp's or a chain lookup's own reply (Codex round 52): its
   // balance is at most its amount (or value), so a positive countdown T and
-  // amount A allow a rate of at most floor(5 x A / T). The newest per batch,
-  // at its request id.
-  const rateCeilings = new Map();
+  // amount A allow a rate of at most floor(5 x A / T), at its request id.
+  // Each bound is checked as it arrives, whatever came since, and is
+  // dropped only for a newer one at least as tight (Codex round 53).
+  const BOUNDS_KEPT = 16;
+  let rateCeilings = [];
   function observeRateCeiling(seq, id, batch, value) {
     const raw = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value;
     const amount = toBigInt(decimal(raw) ?? null);
     const ttl = batch?.batchTTL;
     if (amount === null || amount >= SATURATED || batch?.exists === false || isPlaceholderStamp(batch) || !Number.isSafeInteger(ttl) || ttl <= 0) return;
-    const kept = rateCeilings.get(id);
-    if (!kept || kept.run !== nodeRun || kept.seq < seq) rateCeilings.set(id, { seq, run: nodeRun, most: (5n * amount) / BigInt(ttl) });
+    const bound = { seq, run: nodeRun, most: (5n * amount) / BigInt(ttl) };
+    rateCeilings = [...rateCeilings.filter((kept) => kept.run === nodeRun), bound]
+      .filter((kept, _i, all) => !all.some((other) => other.seq > kept.seq && other.most <= kept.most))
+      .slice(-BOUNDS_KEPT);
     checkListRate();
   }
   function observeAmount(seq, id, batch, value) {
     const amount = toBigInt(decimal(typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value) ?? null);
     if (amount === null || batch?.exists === false || isPlaceholderStamp(batch)) return;
-    const kept = amountBounds.get(id);
-    if (!kept || kept.seq < seq) amountBounds.set(id, { seq, amount });
+    // Kept as the ceilings are (round 53): a newer, higher amount never
+    // hides an older, lower one.
+    const all = [...(amountBounds.get(id) ?? []), { seq, amount }];
+    amountBounds.set(
+      id,
+      all.filter((kept) => !all.some((other) => other.seq > kept.seq && other.amount <= kept.amount)).slice(-BOUNDS_KEPT)
+    );
     checkRemaining(id);
   }
   // A balance left a newer countdown contradicts: no balance.
@@ -5424,18 +5451,53 @@ function createPublishSetupService({
     if (left === null) return null;
     return BigInt(left) + (adds ? BigInt(params.days) * BLOCKS_PER_DAY * BigInt(current.rateAtDispatch.value) : 0n);
   }
-  // Whether that balance clears the contract's floor once the resize lands,
-  // as Ant checks its own dilute: a minute (12 blocks) of payout at the
-  // contract's price off it, and 1/256 of headroom on the floor, which a
-  // price update can raise. 'clears', 'below', or 'unknown' (the floor or
-  // the balance unread).
-  async function resizeFloorVerdict(params, data, current = null) {
-    const balance = grownBalance(params, data, current);
+  // The floor read is an observation like any other (Codex round 53): its
+  // request id is taken as it goes, `floor` keeps what it read (or that it
+  // failed), and its price is a reading of the shared rate (the chain's,
+  // whichever node), recorded and checked as a numeric chain state is.
+  async function readFloor() {
+    const seq = nextObs();
     const floor = await Promise.resolve()
       .then(() => readPostageFloor())
       .catch(() => null);
-    if (balance === null || !floor || typeof floor.minimum !== 'bigint' || typeof floor.price !== 'bigint') return 'unknown';
-    return balance - floor.price * 12n >= floor.minimum + floor.minimum / 256n ? 'clears' : 'below';
+    const valid = Boolean(floor) && typeof floor.minimum === 'bigint' && typeof floor.price === 'bigint';
+    observe('floor', seq, valid ? `${floor.minimum}:${floor.price}` : undefined, { check: false });
+    if (valid) recordRate(seq, floor.price.toString());
+    else checkAsk();
+    return { seq, floor: valid ? floor : null };
+  }
+  // Whether that balance clears the contract's floor once the resize lands,
+  // as Ant checks its own dilute: a minute (12 blocks) of payout at the
+  // contract's price off it, and 1/256 of headroom on the floor, which a
+  // price update can raise. 'clears', 'below', 'unknown' (the floor or the
+  // balance unread), or 'rate-moved': a resize adding days priced at
+  // another rate than the contract's now, so its balance and days are
+  // priced again before either verdict counts (Codex round 53).
+  function floorVerdict(params, data, current, floor) {
+    if (!floor) return 'unknown';
+    const rate = floor.price > 1n ? floor.price : 1n;
+    if (Number(params.days) > 0 && current?.rateAtDispatch && BigInt(current.rateAtDispatch.value) !== rate) return 'rate-moved';
+    const balance = grownBalance(params, data, current);
+    if (balance === null) return 'unknown';
+    return clearsFloor(balance, `${floor.minimum}:${floor.price}`) ? 'clears' : 'below';
+  }
+  function clearsFloor(balance, value) {
+    const [minimum, price] = String(value).split(':');
+    if (!isDecimal(minimum) || !isDecimal(price)) return false;
+    return balance - BigInt(price) * 12n >= BigInt(minimum) + BigInt(minimum) / 256n;
+  }
+  // Whether the batch would run out before a top-up reaches the contract
+  // (Codex round 53): Ant approves the token and only then tops up, each a
+  // block at least, after a swap when the price needs one, and topUp
+  // refuses a batch already spent; a swap or a deposit the price needs
+  // goes first, a block each. On the newest countdown read of it, with a
+  // minute (12 blocks) of margin.
+  const EXTEND_MARGIN_BLOCKS = 12;
+  function tooLateToExtend(batchId, data) {
+    const countdown = countdowns.get(batchId);
+    if (!countdown) return false;
+    const before = [data?.swapInputWei, data?.settlementDepositPlur].filter((value) => (toBigInt(decimal(value) ?? null) ?? 0n) > 0n).length;
+    return countdown.ttl < (2 + before + EXTEND_MARGIN_BLOCKS) * 5;
   }
   // A resize that adds days (Ant v0.5.81 funding.rs): its amount per chunk
   // is (F - 1) x balance left + F x days x 17,280 x rate, F = 2^(depth
@@ -5905,6 +5967,9 @@ function createPublishSetupService({
         continue;
       }
       if (entry.value !== null && seen.value === entry.value) continue;
+      // A resize's floor (Codex round 53): a newer floor and price it still
+      // clears change nothing; one it doesn't is a change.
+      if (entry.grown !== undefined && clearsFloor(BigInt(entry.grown), seen.value)) continue;
       // The one change an approval allows: the payer's xDAI rising, between
       // two balances read as numbers. A verified landing (`landed:<hash>`)
       // is a change, never compared as a number (round 37).
@@ -6297,12 +6362,17 @@ function createPublishSetupService({
     // floor ends it, nothing paid; a floor that can't be read asks nothing
     // until it can.
     if (current.kind === 'extend' && current.params.depth != null) {
-      const verdict = await resizeFloorVerdict(current.params, res.data, current);
+      const { seq: floorSeq, floor } = await readFloor();
       if (operation !== current || !QUOTING_PHASES.has(current.phase) || !owns()) return;
       if (current.readGen !== gen || !ownNodeUp() || !sameNode(pricedBy)) {
         if (!quoteTimer) scheduleQuote(current);
         return;
       }
+      const verdict = floorVerdict(current.params, res.data, current, floor);
+      // 'rate-moved' goes on: the floor's price, observed as the rate,
+      // already contradicts the rate this price stands on, so it is never
+      // asked about and is priced again at once on the contract's rate
+      // (askApproval, and the short price's own check).
       if (verdict === 'below') {
         failOperation(current, 'resize-below-minimum');
         return;
@@ -6318,6 +6388,15 @@ function createPublishSetupService({
         scheduleQuote(current);
         return;
       }
+      // The floor it cleared is an input its ask stands on: a newer read
+      // that fails or differs withdraws it (round 53).
+      built.entries.push({ key: 'floor', seq: floorSeq, value: `${floor.minimum}:${floor.price}`, own: true, grown: grownBalance(current.params, res.data, current).toString() });
+    }
+    // An extension of a batch that would run out before its top-up reaches
+    // the contract (Codex round 53): ended, nothing paid.
+    if (current.kind === 'extend' && tooLateToExtend(current.params.batchId, res.data)) {
+      failOperation(current, 'too-late-to-extend');
+      return;
     }
     if (built.confirm) {
       // A deposit the price asserts on a book whose policy isn't known:
@@ -6858,8 +6937,15 @@ function createPublishSetupService({
     }
     emit();
     // A size the postage contract would refuse with the same expiry (Codex
-    // round 52) is offered as that, never as a price.
-    const verdicts = await Promise.all(sizes.map(({ depth }, i) => (results[durations.length + i]?.ok ? resizeFloorVerdict({ depth, days: 0 }, results[durations.length + i].data) : 'clears')));
+    // round 52) is offered as that, never as a price. One floor read for
+    // all its sizes, an observation like any other (round 53): a standing
+    // resize whose floor it can't confirm is withdrawn with it.
+    const { floor } = sizes.length > 0 ? await readFloor() : { floor: null };
+    if (pickerReadStale(readOf)) {
+      if (again) return getExtendOptions(batchId, currentDepth, { again: false });
+      return { error: PICKER_NODE_CHANGED, durations: [], sizes: [] };
+    }
+    const verdicts = sizes.map(({ depth }, i) => (results[durations.length + i]?.ok ? floorVerdict({ depth, days: 0 }, results[durations.length + i].data, null, floor) : 'clears'));
     return {
       durations: durations.map((d, i) => attachQuote(d, results[i], 'extend', readOf)),
       sizes: sizes.map((s, i) => {
@@ -7125,6 +7211,7 @@ module.exports = {
   normalizeSwarmMode,
   parseDepositAmount,
   classifyChainFailure,
+  readPostageFloorOnChain,
   getPublishSetupService,
   disposePublishSetupService,
   flushPublishSetupPayments,
