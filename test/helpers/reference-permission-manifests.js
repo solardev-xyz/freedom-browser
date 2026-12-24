@@ -884,19 +884,27 @@ function checkPageManifest({ key, url, guest, eager = false }) {
  * writes. Resolves `{ refused: true }` with nothing written, or the
  * decision.
  */
-function decidePageManifest(key, token, outcome, { recheck, holds }) {
-  return withOriginLock(key, async () => {
-    sweepPageTokens();
-    // Only a page consent main issued for this very key.
-    if (pageTokens.get(token)?.origin !== normalizeOrigin(key)) throw new Error('Manifest consent expired');
-    // A refused decision spends the consent too: its request answers
-    // keyless, and nothing decides it after.
-    if (!(await recheck()) || !holds()) {
-      pageTokens.delete(token);
-      return { refused: true };
-    }
-    return decideManifest(token, outcome, { owner: 'page' });
-  });
+function decidePageManifest(key, token, outcome, guard) {
+  return withOriginLock(key, () => decidePageConsent(key, token, outcome, guard));
+}
+
+/**
+ * `decidePageManifest` inside the key's lock, for a caller that already
+ * orders the site's changes itself: the simulated core
+ * (simulated-swarm-stores-core.js), under its own lock, since main holds
+ * this one while it waits for the core's decide.
+ */
+async function decidePageConsent(key, token, outcome, { recheck, holds }) {
+  sweepPageTokens();
+  // Only a page consent main issued for this very key.
+  if (pageTokens.get(token)?.origin !== normalizeOrigin(key)) throw new Error('Manifest consent expired');
+  // A refused decision spends the consent too: its request answers
+  // keyless, and nothing decides it after.
+  if (!(await recheck()) || !holds()) {
+    pageTokens.delete(token);
+    return { refused: true };
+  }
+  return decideManifest(token, outcome, { owner: 'page' });
 }
 
 function registerPermissionManifestIpc() {
@@ -948,6 +956,7 @@ module.exports = {
   decideManifest,
   checkPageManifest,
   decidePageManifest,
+  decidePageConsent,
   releasePageManifest,
   MAX_PAGE_TOKENS,
   _pageTokenCountForTests: () => pageTokens.size,

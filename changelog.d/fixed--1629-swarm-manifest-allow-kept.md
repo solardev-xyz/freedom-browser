@@ -1,0 +1,1 @@
+- Approving a Swarm app's permission sheet in one tab and its Connect prompt in another no longer turns off the rules the sheet just allowed ([#1629](https://github.com/solardev-xyz/freedom-browser/pull/1629))

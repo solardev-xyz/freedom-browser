@@ -214,9 +214,11 @@ const FEED_STORE_CASES = Object.freeze([
     ],
   },
   {
-    // "get-origin-identities requires unlocked vault for owner inspection":
-    // a change the chrome asks for while the vault is locked is written, and
-    // only the state it answers with fails.
+    // "get-origin-identities requires unlocked vault for owner inspection".
+    // A change the chrome asks for while the vault is locked is no case
+    // here: the reference writes it and fails only the state it answers
+    // with, where main reads the site's identities first and refuses it
+    // unsent (feed-store.js `switchingSigner`; feed-store-core.test.js).
     name: 'a locked vault',
     vault: 'locked',
     seed: seedText(1, {
@@ -231,7 +233,6 @@ const FEED_STORE_CASES = Object.freeze([
       ['main', 'previewAppScopedIdentity', 'locked.eth'],
       ['main', 'hasFeedGrant', 'locked.eth'],
       ['chrome', IPC.SWARM_HAS_FEED_IDENTITY, 'locked.eth'],
-      ['chrome', IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, 'locked.eth', { label: 'While locked' }],
       ['chrome', IPC.SWARM_GET_IDENTITY_MODE, 'locked.eth'],
       ['vault', 'unlock'],
       ['chrome', IPC.SWARM_GET_ORIGIN_IDENTITIES, 'locked.eth'],

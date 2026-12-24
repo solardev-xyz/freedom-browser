@@ -35,8 +35,11 @@
  *     URL and key, before each of these methods but `swarm_unsubscribe`,
  *     once per document (eagerly for `swarm_requestAccess`), as the chrome
  *     did per navigation. A consent shows as main's prompt
- *     (`swarm.manifest`); its token never leaves main, and main decides it,
- *     under the key's lock, once the name answers again.
+ *     (`swarm.manifest`); its token never leaves main, and main decides it
+ *     under the key's lock, once the name answers again inside it, and
+ *     holds the lock until it has read back the grant an allowed decision
+ *     made (permission-manifests.js `decidePageManifest`). The sheet itself
+ *     waits outside the lock.
  *   - `swarm_requestAccess`: a connected site is marked used; otherwise
  *     main prompts (`swarm.connect`) and, on the user's approval, writes the
  *     grant itself, for the requester's key. A site connected by this
@@ -60,9 +63,10 @@
  *
  * Every grant write main makes on a decision runs under the key's lock,
  * after the name answers again, in the same run as its check that the
- * document still holds its key. Every effect (a send, a subscription
- * opened) is checked the same way just before it, after the method's last
- * wait (`meta.page.effect`).
+ * document still holds its key; so does the manifest decide main sends the
+ * core, which makes the decision's grant writes. Every effect (a send, a
+ * subscription opened) is checked the same way just before it, after the
+ * method's last wait (`meta.page.effect`).
  *
  * Every method answers `4900` while the Identity & Wallet switch is off, as
  * the chrome did.
@@ -660,6 +664,10 @@ function defaultDependencies() {
     // PageContext.
     grantsLoaded: () => permissions().whenLoaded(),
     getPermission: (key) => permissions().getPermission(key),
+    // The core's answer, for a write made only if the site holds something.
+    confirmPermission: (key) => permissions().confirmPermission(key),
+    // Before the site's signer can change: its feed rule off, confirmed.
+    feedRuleOffFirst: (key, page) => permissions().feedRuleOffFirst(key, { page }),
     grantPermission: (key, page) => permissions().grantPermission(key, { page }),
     updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
     hasMessagingGrant: (key) => permissions().hasMessagingGrant(key),
@@ -676,6 +684,8 @@ function defaultDependencies() {
     getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
     setAutoApprove: (key, type, enabled, page) => permissions().setAutoApprove(key, type, enabled, { page }),
     lockOrigin: (key, task) => require('../swarm/origin-mutation-lock').withOriginLock(key, task),
+    // The check and the decide each take the key's lock themselves: never
+    // called inside `lockOrigin`, which would wait on itself.
     checkManifest: (request) => manifests().checkPageManifest(request),
     decideManifest: (key, token, outcome, guard) => manifests().decidePageManifest(key, token, outcome, guard),
     releaseManifest: (token) => manifests().releasePageManifest(token),
@@ -719,6 +729,8 @@ function createSwarmDispatchers(deps = {}) {
     execute,
     grantsLoaded,
     getPermission,
+    confirmPermission,
+    feedRuleOffFirst,
     grantPermission,
     updateLastUsed,
     hasMessagingGrant,
@@ -802,9 +814,11 @@ function createSwarmDispatchers(deps = {}) {
    * read the key back, or the request's refusal with nothing written: the
    * name or the document's key moved (keyless), or the write answered
    * false, which each grant write (updateLastUsed, setAutoApprove,
-   * grantMessaging, grantActPublisher) does only for a site without a
-   * connection, disconnected while the request waited. A write that fails
-   * rejects.
+   * grantMessaging, grantActPublisher) does only for a site the core
+   * answers has no connection, disconnected while the request waited: each
+   * asks the core inside the lock (swarm-permissions.js
+   * `confirmPermission`), not main's mirror. A write that fails, or whose
+   * site the core can't be asked about, rejects.
    */
   function writeUnderKey(context, keyless, write) {
     return lockOrigin(context.requester.key, async () => {
@@ -959,9 +973,11 @@ function createSwarmDispatchers(deps = {}) {
       let refused;
       try {
         // A grant another document of the key wrote meanwhile is kept, with
-        // its rules.
+        // its rules: a connect replaces them, so it goes only if the core
+        // answers the site has none. The mirror can't say: a check that just
+        // freed the lock may have had it forget the key.
         refused = await writeUnderKey(context, keyless, async (page) => {
-          if (!getPermission(key)) await grantPermission(key, page);
+          if (!(await confirmPermission(key))) await grantPermission(key, page);
         });
       } catch (err) {
         return { error: failure(err, 'Failed to save the connection') };
@@ -1536,6 +1552,13 @@ function createSwarmDispatchers(deps = {}) {
       // The user approves exactly what the prompt shows. A new identity's key
       // taken meanwhile by another identity is no approval of the next one:
       // the prompt is shown again, with the key that is now next.
+      // Once this request has turned the site's feed rule off before a
+      // switch that then didn't happen, each answer after it says so.
+      let ruleTurnedOff = false;
+      const noted = (answer) =>
+        ruleTurnedOff && answer?.error
+          ? { ...answer, error: { ...answer.error, message: `${answer.error.message} Feed auto-approve was turned off.` } }
+          : answer;
       for (let shown = 1; ; shown += 1) {
         let view;
         let preview;
@@ -1543,25 +1566,44 @@ function createSwarmDispatchers(deps = {}) {
           preview = await previewIdentity(key);
           view = feedView(method, promptParams, await identityState(key), preview);
         } catch (err) {
-          return { error: failure(err, 'Failed to load publisher identities') };
+          return noted({ error: failure(err, 'Failed to load publisher identities') });
         }
-        if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
+        if (!(await context.nameHolds(nameCheck))) return noted(error(NO_ADDRESS));
         const decision = await context.prompt({ kind: 'swarm.feed', view, choices: feedChoices(view) });
-        if (decision.error) return { error: decision.error };
-        if (decision.closed || decision.approve !== true) return error(FEED_REJECTED);
+        if (decision.error) return noted({ error: decision.error });
+        if (decision.closed || decision.approve !== true) return noted(error(FEED_REJECTED));
+        const picked = decision.choices.identity;
         let refused;
         try {
           refused = await writeUnderKey(context, nameCheck, async (page) => {
-            const granting = grantFeedIdentity(key, decision.choices.identity, view, preview);
+            // What the site holds now, read again under the lock: another
+            // tab's prompt may have switched its signer, or made the
+            // identity this one previewed, while it was open. Another
+            // identity than the active one, or a new one, changes the
+            // signer: its feed rule goes off first, saved and confirmed, so
+            // no rule chosen for the old signer answers for the new one. A
+            // rule the core can't confirm off refuses the change. "Always
+            // allow" on this prompt then sets this rule anew.
+            const live = await identityState(key);
+            let switchesSigner = picked !== live?.activeIdentityId;
+            if (picked === view.newIdentity.id) {
+              const next = await previewIdentity(key);
+              if (next?.id !== view.newIdentity.id) {
+                throw Object.assign(new Error('That identity was just made by another request'), { code: 'identity_taken' });
+              }
+              switchesSigner = true;
+            }
+            if (switchesSigner && (await feedRuleOffFirst(key, page))) ruleTurnedOff = true;
+            const granting = grantFeedIdentity(key, picked, view, preview);
             if (isThenable(granting)) await granting;
             if (decision.choices.alwaysAllow) return setAutoApprove(key, rule, true, page);
             return true;
           });
         } catch (err) {
           if (err?.code === 'identity_taken' && shown < MAX_FEED_PROMPTS) continue;
-          return { error: failure(err, 'Failed to set feed identity') };
+          return noted({ error: failure(err, 'Failed to set feed identity') });
         }
-        if (refused) return refused;
+        if (refused) return noted(refused);
         break;
       }
     }

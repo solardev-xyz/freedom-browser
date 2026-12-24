@@ -73,17 +73,21 @@ async function handleSave() {
   }
 
   if (saveBtn) saveBtn.disabled = true;
+  // The request this save answers: the user may go Back while it's out,
+  // which answers the request already (null); the caller then reads the
+  // site again, as main has it by then.
+  const request = pending;
   try {
-    const state = await window.swarmFeedStore.createAppScopedIdentity(pending.origin, {
+    const state = await window.swarmFeedStore.createAppScopedIdentity(request.origin, {
       label,
       activate: true,
     });
-    const { resolve } = pending;
+    if (pending !== request) return;
     pending = null;
     closePublisherIdentityCreate();
-    resolve(state);
+    request.resolve(state);
   } catch (err) {
-    showError(err.message || 'Failed to create publisher identity.');
+    if (pending === request) showError(err.message || 'Failed to create publisher identity.');
   } finally {
     if (saveBtn) saveBtn.disabled = false;
   }

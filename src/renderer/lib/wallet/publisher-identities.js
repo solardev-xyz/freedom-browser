@@ -13,6 +13,7 @@ import { showPublisherIdentityCreate } from './publisher-identity-create.js';
 import {
   BEE_WALLET_IDENTITY_ID,
   getActivePublisherIdentity,
+  identityChangeFailedNote,
   identityLabel,
   renderPublisherIdentitySelector,
 } from './publisher-identity-selector.js';
@@ -29,8 +30,14 @@ let detailSelector;
 let detailNote;
 
 let cachedEntries = [];
-let activeDetailOrigin = null;
-let activeDetailState = null;
+// A site's detail as one opening shows it: `{ origin, state }`, a new one
+// each time a detail opens, null while the list shows or the screen is
+// closed. Each async step captures the opening it began for and renders
+// only while it is still the screen's (`detailIs`): a change the user asked
+// for goes to main whatever the screen shows by then, and an identity made
+// because the site had none is made only for the opening the user is on.
+let detail = null;
+const detailIs = (opened) => opened !== null && opened === detail;
 
 export function initPublisherIdentities() {
   screen = document.getElementById('sidebar-publisher-identities');
@@ -47,7 +54,7 @@ export function initPublisherIdentities() {
   registerScreenHider(() => closePublisherIdentities());
 
   backBtn?.addEventListener('click', () => {
-    if (activeDetailOrigin) {
+    if (detail) {
       showPublisherIdentityList();
     } else {
       closePublisherIdentities();
@@ -147,35 +154,67 @@ async function openOriginIdentityDetail(origin, note = '') {
   const unlocked = await ensurePublisherIdentityUnlocked(origin);
   if (!unlocked) return;
 
-  activeDetailOrigin = origin;
+  const opened = { origin, state: null };
+  detail = opened;
   listView?.classList.add('hidden');
   detailView?.classList.remove('hidden');
   walletState.identityView?.classList.add('hidden');
   screen?.classList.remove('hidden');
   if (detailOrigin) detailOrigin.textContent = origin;
 
-  await refreshDetail(note);
+  await refreshDetail(opened, note);
 }
 
-async function refreshDetail(note = '') {
-  if (!activeDetailOrigin) return;
-  activeDetailState = await loadOrCreateIdentityState(activeDetailOrigin);
-  renderIdentityDetail(note);
+/**
+ * The site's identities as main has them now, with `note`: a text, or a
+ * function of the state read (an identity change's, whose claims come from
+ * this final read). A read that fails keeps the identities shown, and the
+ * note still shows.
+ */
+async function refreshDetail(opened, note = '') {
+  if (!detailIs(opened)) return;
+  let state = opened.state;
+  let read = false;
+  try {
+    state = await loadOrCreateIdentityState(opened);
+    read = true;
+  } catch (err) {
+    console.error('[PublisherIdentities] Failed to load the identities:', err);
+  }
+  if (!detailIs(opened)) return;
+  opened.state = state;
+  renderIdentityDetail(opened, typeof note === 'function' ? note(read ? state : null) : note);
 }
 
-async function loadOrCreateIdentityState(origin) {
-  let state = await window.swarmFeedStore.getOriginIdentities(origin);
+/**
+ * An identity change's note: what came of it (`said`), then the active
+ * identity as the final read has it (none when that read failed), "now"
+ * after a change that went through.
+ */
+function outcomeNote(said, state, changed) {
+  const parts = said ? [said] : [];
+  const active = getActivePublisherIdentity(state);
+  if (active) parts.push(`${identityLabel(active)} is ${changed ? 'now ' : ''}active.`);
+  return parts.join(' ');
+}
+
+// The site's identities, one made for it if it has none: only for the
+// opening the user is on, and only if the site still has none when main
+// reads it again under the lock (`ifNoIdentity`).
+async function loadOrCreateIdentityState(opened) {
+  let state = await window.swarmFeedStore.getOriginIdentities(opened.origin);
   if (!state?.activeIdentityId) {
-    state = await window.swarmFeedStore.createAppScopedIdentity(origin);
+    if (!detailIs(opened)) return null;
+    state = await window.swarmFeedStore.createAppScopedIdentity(opened.origin, { ifNoIdentity: true });
     await reloadEntries();
   }
   return state;
 }
 
-function renderIdentityDetail(note) {
-  renderPublisherIdentitySelector(detailSelector, activeDetailState, {
-    onSelect: (identity) => activateIdentityForDetail(identity),
-    onCreateAppScoped: () => createAppScopedIdentityForDetail(),
+function renderIdentityDetail(opened, note) {
+  renderPublisherIdentitySelector(detailSelector, opened.state, {
+    onSelect: (identity) => activateIdentityForDetail(opened, identity),
+    onCreateAppScoped: () => createAppScopedIdentityForDetail(opened),
   });
 
   if (detailNote) {
@@ -195,46 +234,54 @@ async function ensurePublisherIdentityUnlocked(origin) {
   }
 }
 
-async function activateIdentityForDetail(identity) {
-  if (!activeDetailOrigin || !identity) return;
-  if (identity.id === activeDetailState?.activeIdentityId) return;
-
-  if (identity.id === BEE_WALLET_IDENTITY_ID) {
-    activeDetailState = await window.swarmFeedStore.ensureAntWalletIdentity(activeDetailOrigin, { activate: true });
-  } else {
-    activeDetailState = await window.swarmFeedStore.activateFeedIdentity(activeDetailOrigin, identity.id);
+async function activateIdentityForDetail(opened, identity) {
+  // A pick in the selector of a detail the screen no longer shows is no
+  // pick.
+  if (!identity || !detailIs(opened) || identity.id === opened.state?.activeIdentityId) return;
+  // The user's pick goes to main whatever the screen shows by then; main
+  // reads the site's signer and, for a switch, takes the site's feed
+  // auto-approve off, confirmed, first. It says `feedAutoApprove: 'off'`
+  // for a switch it made; the signer the site had already comes back
+  // without it.
+  let said = '';
+  let changed = false;
+  try {
+    const state =
+      identity.id === BEE_WALLET_IDENTITY_ID
+        ? await window.swarmFeedStore.ensureAntWalletIdentity(opened.origin, { activate: true })
+        : await window.swarmFeedStore.activateFeedIdentity(opened.origin, identity.id);
+    changed = state?.feedAutoApprove === 'off';
+  } catch (err) {
+    said = identityChangeFailedNote(err);
   }
-
-  await disableFeedAutoApprove(activeDetailOrigin);
   await reloadEntries();
-  renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(activeDetailState))} is now active. Feed auto-approve was turned off.`);
+  // Whatever came of it, the identities as main has them now, the note's
+  // claims from that read.
+  await refreshDetail(opened, (state) => outcomeNote(said, state, changed));
 }
 
-async function createAppScopedIdentityForDetail() {
-  if (!activeDetailOrigin) return;
+async function createAppScopedIdentityForDetail(opened) {
+  if (!detailIs(opened)) return;
   screen?.classList.add('hidden');
+  let state;
   try {
-    const state = await showPublisherIdentityCreate(activeDetailOrigin);
-    screen?.classList.remove('hidden');
-    detailView?.classList.remove('hidden');
-    listView?.classList.add('hidden');
-
-    if (state) {
-      activeDetailState = state;
-      await disableFeedAutoApprove(activeDetailOrigin);
-      await reloadEntries();
-      renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. Feed auto-approve was turned off.`);
-    } else {
-      await refreshDetail();
-    }
+    state = await showPublisherIdentityCreate(opened.origin);
   } catch (err) {
     console.error('[PublisherIdentities] Publisher identity creation dismissed:', err);
-    closePublisherIdentities();
+    if (detailIs(opened)) closePublisherIdentities();
+    return;
   }
-}
-
-async function disableFeedAutoApprove(origin) {
-  await window.swarmPermissions?.setAutoApprove?.(origin, 'feeds', false);
+  if (!detailIs(opened)) return;
+  screen?.classList.remove('hidden');
+  detailView?.classList.remove('hidden');
+  listView?.classList.add('hidden');
+  await reloadEntries();
+  if (!state) {
+    await refreshDetail(opened);
+    return;
+  }
+  const made = `${identityLabel(getActivePublisherIdentity(state))} was created.`;
+  await refreshDetail(opened, (read) => outcomeNote(made, read, true));
 }
 
 async function reloadEntries() {
@@ -246,8 +293,7 @@ async function reloadEntries() {
 }
 
 function resetDetailState() {
-  activeDetailOrigin = null;
-  activeDetailState = null;
+  detail = null;
   if (detailSelector) detailSelector.innerHTML = '';
   if (detailNote) {
     detailNote.textContent = '';
