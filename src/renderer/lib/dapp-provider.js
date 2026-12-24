@@ -10,7 +10,7 @@
  * webview (window.ethereum) → renderer (this) → main (RPC/signing)
  */
 
-import { showDappConnect, getSelectedChainId, setSelectedChainId, updateConnectionBanner, showDappTxApproval, showDappSignApproval, showVaultUnlock, updateSwarmConnectionBanner, updateX402ConnectionBanner, updateRadicleConnectionBanner } from './wallet-ui.js';
+import { showDappConnect, getSelectedChainId, setSelectedChainId, updateConnectionBanner, showDappTxApproval, showDappSignApproval, showVaultUnlock, updateSwarmConnectionBanner, updateX402ConnectionBanner, updateRadicleConnectionBanner, dismissDappConnect, dismissDappSign, dismissDappTx } from './wallet-ui.js';
 import { buildDappTxContext, extractSelector } from './wallet/dapp-tx.js';
 import { isSafeAccount, GNOSIS_CHAIN_ID } from './wallet/wallet-utils.js';
 import { openSafeMessageBoard, abandonSafeMessageBoard } from './wallet/safe-signing.js';
@@ -414,6 +414,9 @@ async function handleProviderRequest(webview, request) {
         if (!vaultStatus?.isUnlocked) {
           await showVaultUnlock(permissionKey);
         }
+        // The page may have gone while the unlock prompt was up: send
+        // nothing on behalf of a document that can no longer receive it.
+        if (getNavigationGeneration(webview) !== generation) return;
         result = await autoApproveTx(permission, txParams, chainId, permissionKey, webview);
       } else {
         result = await showDappTxApproval(webview, permissionKey, txParams, chainId);
@@ -440,6 +443,8 @@ async function handleProviderRequest(webview, request) {
         if (!vaultStatus?.isUnlocked) {
           await showVaultUnlock(permissionKey);
         }
+        // As for a transaction: sign nothing for a document that is gone.
+        if (getNavigationGeneration(webview) !== generation) return;
         result = await autoApproveSign(permission, method, params, permissionKey, webview);
       } else {
         result = await showDappSignApproval(webview, permissionKey, method, params);
@@ -774,10 +779,15 @@ export function setupWebviewProvider(webview) {
   // responses can never reach the replacement document — and withdraw the
   // Safe signing board it may have opened (its session is gone main-side;
   // the board is owner-scoped, so a successor document's board survives).
+  // Its Connect, Sign or Send prompt goes too: the page waits on those with
+  // no deadline (#1622), and nobody is left to receive what they produce.
   const invalidateDocument = () => {
     navigationGenerations.set(webview, getNavigationGeneration(webview) + 1);
     toldChains.delete(webview);
     abandonSafeMessageBoard(webview);
+    dismissDappConnect(webview);
+    dismissDappSign(webview);
+    dismissDappTx(webview);
   };
   webview.addEventListener('did-navigate', invalidateDocument);
   webview.addEventListener('destroyed', () => {

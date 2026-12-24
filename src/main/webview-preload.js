@@ -2416,7 +2416,11 @@ const SWARM_INJECT_SOURCE = `
             // addBatch then waits on a chain read and the node.
             method.startsWith('swarm_getStorage') ||
             method === 'swarm_addBatch' ||
-            method === 'swarm_signIn';
+            method === 'swarm_signIn' ||
+            // The connect prompt, and the permission manifest sheet any
+            // non-public method can open (#1622).
+            method === 'swarm_requestAccess' ||
+            method === 'swarm_getUploadStatus';
           const timeout = longRunning ? 300000 : 60000;
           setTimeout(() => {
             if (pendingRequests.has(id)) {
@@ -2573,10 +2577,11 @@ const RADICLE_INJECT_SOURCE = `
           // to a background tracker (seedStatus events report progress;
           // radicle_getSeedStatus restores a snapshot after reload). But the
           // methods below can first block on a consent prompt while the
-          // user deliberates; timing those out at 60s rejects the page
-          // promise while the grant and the write still land in main, so
-          // the dApp retries and duplicates the COB. Match the swarm
-          // sibling's 300s budget for anything that can prompt.
+          // user deliberates; timing those out rejects the page promise
+          // while the grant and the write still land in main, so the dApp
+          // retries and duplicates the COB. They get no deadline: the
+          // request ends when the prompt is decided, or with the document,
+          // which also dismisses its prompt (radicle-provider.js) (#1622).
           const canPrompt = method === 'radicle_requestAccess' ||
             method === 'radicle_seed' ||
             method === 'radicle_unseed' ||
@@ -2585,7 +2590,7 @@ const RADICLE_INJECT_SOURCE = `
             method === 'radicle_commentIssue' ||
             method === 'radicle_editIssueState' ||
             method === 'radicle_commentPatch';
-          const timeout = canPrompt ? 300000 : 60000;
+          if (canPrompt) return;
           setTimeout(() => {
             if (pendingRequests.has(id)) {
               pendingRequests.delete(id);
@@ -2593,7 +2598,7 @@ const RADICLE_INJECT_SOURCE = `
               err.code = -32603;
               reject(err);
             }
-          }, timeout);
+          }, 60000);
         });
       },
 

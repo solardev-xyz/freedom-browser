@@ -85,10 +85,10 @@ async function loadDappSign({ safe = false } = {}) {
   const mod = await import('./dapp-sign.js');
   mod.initDappSign();
 
-  async function openApproval() {
+  async function openApproval(webview = {}) {
     const settled = { state: 'pending' };
     const promise = mod
-      .showDappSignApproval({}, 'https://app.example', 'personal_sign', ['0xdeadbeef', '0xledger'])
+      .showDappSignApproval(webview, 'https://app.example', 'personal_sign', ['0xdeadbeef', '0xledger'])
       .then(
         (signature) => {
           settled.state = 'resolved';
@@ -198,6 +198,61 @@ describe('dapp-sign approval lifecycle', () => {
     expect(second.settled.state).toBe('pending');
   });
 
+  // #1622: nothing brings a hidden prompt back, and the page waits on it
+  // with no deadline, so another screen taking the sidebar answers it.
+  test('another screen taking the sidebar answers the message on screen with 4001', async () => {
+    const { elements, openApproval, hideForOtherScreen, executeSign } = await loadDappSign();
+    const { walletState } = require('./wallet-state.js');
+    const { settled, promise } = await openApproval();
+    // The user had started on the form: typed the vault password, ticked
+    // the rule, hit an error.
+    elements['dapp-sign-password-input'].value = 'hunter2';
+    elements['dapp-sign-auto-approve'].checked = true;
+    elements['dapp-sign-error'].classList.remove('hidden');
+    walletState.identityView.classList.add('hidden');
+
+    hideForOtherScreen();
+    await promise;
+
+    // The user rejected nothing: the answer says what happened.
+    expect(settled).toMatchObject({
+      state: 'rejected',
+      value: { code: 4001, message: 'Request cancelled: another prompt took its place' },
+    });
+    // The form is cleared like any close, so the password is not left in
+    // the hidden input ...
+    expect(elements['dapp-sign-password-input'].value).toBe('');
+    expect(elements['dapp-sign-auto-approve'].checked).toBe(false);
+    expect(elements['dapp-sign-error'].classList.contains('hidden')).toBe(true);
+    // ... but the identity view is not painted under the screen taking over.
+    expect(walletState.identityView.classList.contains('hidden')).toBe(true);
+    elements['dapp-sign-approve'].dispatch('click');
+    await flush();
+    expect(executeSign).not.toHaveBeenCalled();
+  });
+
+  test('a page leaving while its prompt is still being prepared answers it and repaints nothing', async () => {
+    const { mod, elements } = await loadDappSign();
+    const { walletState } = require('./wallet-state.js');
+    // A vault account: preparing waits on the vault status.
+    require('./wallet-utils.js').bypassUnlockGateForDevice.mockReturnValueOnce(false);
+    let status;
+    window.identity = { getStatus: jest.fn(() => new Promise((resolve) => (status = resolve))) };
+    const webview = {};
+    const pending = mod.showDappSignApproval(webview, 'https://app.example', 'personal_sign', ['0xdeadbeef', '0xvault']);
+    await flush();
+    // Another screen is up meanwhile.
+    walletState.identityView.classList.add('hidden');
+
+    mod.dismissDappSign(webview);
+    await expect(pending).rejects.toMatchObject({ code: 4001 });
+    expect(walletState.identityView.classList.contains('hidden')).toBe(true);
+
+    status({ isUnlocked: true });
+    await flush();
+    expect(elements['sidebar-dapp-sign'].classList.contains('hidden')).toBe(true);
+  });
+
   test('a prompt shown while this one prepared keeps the screen', async () => {
     const { mod, elements } = await loadDappSign();
     // A vault account: preparing waits on the vault status.
@@ -281,6 +336,53 @@ describe('dapp-sign approval lifecycle', () => {
     expect(settled).toMatchObject({ state: 'resolved', value: '0xsignature' });
     expect(setSigningAutoApprove).toHaveBeenCalledTimes(1);
     expect(elements['dapp-sign-auto-approve'].checked).toBe(false);
+  });
+
+  // #1622: the page waits on the prompt with no deadline; when its
+  // document goes, the prompt goes with it instead of staying up to sign.
+  test('its page going away withdraws the prompt with a 4001, signing nothing', async () => {
+    const { mod, elements, openApproval, executeSign } = await loadDappSign();
+    const webview = {};
+    const { settled, promise } = await openApproval(webview);
+    expect(elements['sidebar-dapp-sign'].classList.contains('hidden')).toBe(false);
+
+    mod.dismissDappSign(webview);
+    await promise;
+
+    expect(settled).toMatchObject({ state: 'rejected', value: { code: 4001 } });
+    expect(elements['sidebar-dapp-sign'].classList.contains('hidden')).toBe(true);
+    elements['dapp-sign-approve'].dispatch('click');
+    await flush();
+    expect(executeSign).not.toHaveBeenCalled();
+    // The screen is free for the next request.
+    expect((await openApproval()).settled.state).toBe('pending');
+  });
+
+  test("another tab's page going away leaves the prompt alone", async () => {
+    const { mod, elements, openApproval } = await loadDappSign();
+    const { settled } = await openApproval({});
+
+    mod.dismissDappSign({});
+    await flush();
+
+    expect(settled.state).toBe('pending');
+    expect(elements['sidebar-dapp-sign'].classList.contains('hidden')).toBe(false);
+  });
+
+  test('a signature already in flight is not recalled when its page goes away', async () => {
+    const { mod, elements, sign, openApproval } = await loadDappSign();
+    const webview = {};
+    const { settled, promise } = await openApproval(webview);
+    elements['dapp-sign-approve'].dispatch('click');
+    await flush();
+
+    mod.dismissDappSign(webview);
+    await flush();
+    expect(settled.state).toBe('pending');
+
+    sign.resolve('0xsignature');
+    await promise;
+    expect(settled).toMatchObject({ state: 'resolved', value: '0xsignature' });
   });
 
   test('a second request cannot take the screen from an in-flight signature', async () => {

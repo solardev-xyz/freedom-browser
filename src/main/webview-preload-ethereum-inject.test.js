@@ -90,7 +90,7 @@ describe('webview-preload-ethereum-inject', () => {
 
   beforeEach(() => {
     // Fake timers so orphan request promises (tests that don't await them)
-    // never have their 60s/5min timeouts actually fire after the suite exits.
+    // never have their 60s timeouts actually fire after the suite exits.
     jest.useFakeTimers();
     consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
   });
@@ -218,21 +218,78 @@ describe('webview-preload-ethereum-inject', () => {
       await expect(pending).rejects.toThrow('Request timed out');
     });
 
-    test('rejects with timeout error after 5min for eth_sendTransaction', async () => {
+    test.each([
+      ['eth_chainId', []],
+      ['eth_accounts', []],
+      ['eth_call', [{}, 'latest']],
+      ['wallet_switchEthereumChain', [{ chainId: '0x1' }]],
+    ])('a method that never prompts (%s) keeps the 60s limit', async (method, params) => {
       const { window } = createInstance();
-      const pending = window.ethereum.request({
-        method: 'eth_sendTransaction',
-        params: [{}],
-      });
+      const pending = window.ethereum.request({ method, params });
       const settled = jest.fn();
       pending.then(settled, settled);
 
-      jest.advanceTimersByTime(60000);
+      jest.advanceTimersByTime(59999);
       await flushMicrotasks();
       expect(settled).not.toHaveBeenCalled();
 
-      jest.advanceTimersByTime(240000);
+      jest.advanceTimersByTime(1);
       await expect(pending).rejects.toThrow('Request timed out');
+    });
+
+    // #1622: the page gave up after 60s while the prompt stayed open, so the
+    // signature the user then made reached nobody.
+    test.each([
+      ['eth_requestAccounts', []],
+      ['personal_sign', ['0x68656c6c6f', '0xabc']],
+      ['eth_signTypedData_v4', ['0xabc', '{}']],
+      ['eth_sendTransaction', [{}]],
+    ])('a method that can prompt (%s) waits as long as its prompt', async (method, params) => {
+      const { window, postedMessages, deliverMessage } = createInstance();
+      const pending = window.ethereum.request({ method, params });
+      const settled = jest.fn();
+      pending.then(settled, settled);
+      const { id } = postedMessages.at(-1).data;
+
+      // Well past both old limits (60s, 300s) and any other timer.
+      jest.advanceTimersByTime(60 * 60 * 1000);
+      jest.runOnlyPendingTimers();
+      await flushMicrotasks();
+      expect(settled).not.toHaveBeenCalled();
+
+      deliverMessage({ type: 'FREEDOM_ETHEREUM_RESPONSE', id, result: 'answer' });
+      await expect(pending).resolves.toBe('answer');
+    });
+
+    test('enable() waits on the connect prompt like eth_requestAccounts', async () => {
+      const { window } = createInstance();
+      const settled = jest.fn();
+      window.ethereum.enable().then(settled, settled);
+
+      jest.advanceTimersByTime(10 * 60 * 1000);
+      await flushMicrotasks();
+      expect(settled).not.toHaveBeenCalled();
+    });
+
+    test('a late answer to an expired request never settles a newer one', async () => {
+      const { window, postedMessages, deliverMessage } = createInstance();
+      const expired = window.ethereum.request({ method: 'eth_chainId' });
+      const expiredId = postedMessages.at(-1).data.id;
+      jest.advanceTimersByTime(60000);
+      await expect(expired).rejects.toThrow('Request timed out');
+
+      const newer = window.ethereum.request({ method: 'personal_sign', params: ['0x68', '0xabc'] });
+      const newerId = postedMessages.at(-1).data.id;
+      expect(newerId).not.toBe(expiredId);
+      const settled = jest.fn();
+      newer.then(settled, settled);
+
+      deliverMessage({ type: 'FREEDOM_ETHEREUM_RESPONSE', id: expiredId, result: '0x1' });
+      await flushMicrotasks();
+      expect(settled).not.toHaveBeenCalled();
+
+      deliverMessage({ type: 'FREEDOM_ETHEREUM_RESPONSE', id: newerId, result: '0xsig' });
+      await expect(newer).resolves.toBe('0xsig');
     });
   });
 

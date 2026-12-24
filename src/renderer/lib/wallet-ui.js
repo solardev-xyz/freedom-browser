@@ -16,9 +16,9 @@ import { truncateAddress, timeAgo } from './wallet/wallet-utils.js';
 import { initBalanceDisplay, loadChainRegistry, refreshBalances, renderAssetList, loadCachedBalances, startBalanceRefresh } from './wallet/balance-display.js';
 import { initNodeStatus } from './wallet/node-status.js';
 import { initRpcSettings } from './wallet/rpc-settings.js';
-import { initDappConnect, showDappConnect, updateConnectionBanner } from './wallet/dapp-connect.js';
-import { initDappTx, showDappTxApproval } from './wallet/dapp-tx.js';
-import { initDappSign, showDappSignApproval } from './wallet/dapp-sign.js';
+import { initDappConnect, showDappConnect, updateConnectionBanner, dismissDappConnect } from './wallet/dapp-connect.js';
+import { initDappTx, showDappTxApproval, dismissDappTx } from './wallet/dapp-tx.js';
+import { initDappSign, showDappSignApproval, dismissDappSign } from './wallet/dapp-sign.js';
 import { initDappX402, updateX402ConnectionBanner } from './wallet/dapp-x402.js';
 import { initSiweSignin } from './wallet/siwe-signin.js';
 import { initRecentPayments, refreshRecentPayments } from './wallet/recent-payments.js';
@@ -54,6 +54,7 @@ import { initPermissionManifest, showPermissionManifest } from './wallet/permiss
 
 // Re-export public API consumed by dapp-provider.js, swarm-provider.js, and index.js
 export { showDappConnect, updateConnectionBanner, showDappTxApproval, showDappSignApproval };
+export { dismissDappConnect, dismissDappSign, dismissDappTx };
 export { showSwarmConnect, updateSwarmConnectionBanner, showSwarmPublishApproval, showSwarmFeedApproval, showSwarmMessagingApproval, showSwarmStorageApproval, showSwarmActApproval, showVaultUnlock };
 export { showPermissionManifest };
 export { updateX402ConnectionBanner };

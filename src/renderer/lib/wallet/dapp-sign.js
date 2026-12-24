@@ -26,6 +26,7 @@ import {
   assertNoDappPromptShowing,
   isDappPromptShowing,
   requestPendingError,
+  promptReplacedError,
 } from './dapp-prompt-guard.js';
 import { assertPageSignableMessage } from './personal-message.js';
 
@@ -71,8 +72,19 @@ export function initDappSign() {
   dappSignApproveBtn = document.getElementById('dapp-sign-approve');
   dappSignAutoApproveCheckbox = document.getElementById('dapp-sign-auto-approve');
 
-  // Register screen hider
-  registerScreenHider(() => dappSignScreen?.classList.add('hidden'));
+  // Register screen hider. Another screen taking the sidebar ends a message
+  // on screen: nothing brings it back, and the page waits on it with no
+  // deadline (#1622), so it is answered now. A signature in flight (a Safe
+  // ceremony's board takes the screen) carries on.
+  // The user rejected nothing, so the answer says what happened instead;
+  // the typed password and the rest of the form are cleared like any close.
+  registerScreenHider(() => {
+    if (dappSignPending && !dappSignPending.signing && isDappSignScreenShowing()) {
+      dappSignPending.reject?.(promptReplacedError());
+      resetDappSignForm();
+    }
+    dappSignScreen?.classList.add('hidden');
+  });
   // Showing an undecided message: newcomers wait (dapp-prompt-guard.js).
   registerDappPrompt(
     () => dappSignPending !== null && Boolean(dappSignScreen) && !dappSignScreen.classList.contains('hidden')
@@ -472,6 +484,27 @@ function rejectDappSign() {
   }
 }
 
+/**
+ * Withdraw the prompt when the document that asked for it is gone (it
+ * navigated away or its tab closed): its page can no longer receive the
+ * signature, so the prompt must not stay up and still sign (#1622). Called
+ * by the dApp provider from the seam that suppresses the stale response.
+ * Owner-scoped: another tab's request is left alone. A signature already
+ * in flight is not recalled (see `dappSignPending.signing`).
+ */
+export function dismissDappSign(webview) {
+  if (!webview || !dappSignPending || dappSignPending.webview !== webview) return;
+  if (dappSignPending.signing) return;
+  rejectDappSign();
+  // Still being prepared, never shown: there is no screen to take down.
+  if (isDappSignScreenShowing()) closeDappSign();
+  else dappSignPending = null;
+}
+
+function isDappSignScreenShowing() {
+  return Boolean(dappSignScreen) && !dappSignScreen.classList.contains('hidden');
+}
+
 function closeDappSign() {
   dappSignScreen?.classList.add('hidden');
   // A Safe flow may still be showing the signing board (in-flow, not a
@@ -479,6 +512,13 @@ function closeDappSign() {
   if (!isSafeSigningBoardOpen()) {
     walletState.identityView?.classList.remove('hidden');
   }
+  resetDappSignForm();
+}
+
+// Forget the request and clear the form (password, error, rule checkbox,
+// button) without touching which screen shows: the hider's path leaves the
+// sidebar to the screen taking it over.
+function resetDappSignForm() {
   dappSignPending = null;
   hideDappSignError();
   if (dappSignPasswordInput) dappSignPasswordInput.value = '';

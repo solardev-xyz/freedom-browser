@@ -29,6 +29,7 @@ import {
   assertNoDappPromptShowing,
   isDappPromptShowing,
   requestPendingError,
+  promptReplacedError,
 } from './dapp-prompt-guard.js';
 
 // DOM references
@@ -102,7 +103,15 @@ export function initDappTx() {
   dappTxAutoApproveCheckbox = document.getElementById('dapp-tx-auto-approve');
 
   // Register screen hider
-  registerScreenHider(() => dappTxScreen?.classList.add('hidden'));
+  // Another screen taking the sidebar ends a transaction on screen; see
+  // dapp-sign.js (#1622). One being signed or sent carries on.
+  registerScreenHider(() => {
+    if (dappTxPending && !dappTxPending.signing && isDappTxScreenShowing()) {
+      dappTxPending.reject?.(promptReplacedError());
+      resetDappTxForm();
+    }
+    dappTxScreen?.classList.add('hidden');
+  });
   // Showing an undecided transaction: newcomers wait (dapp-prompt-guard.js).
   registerDappPrompt(
     () => dappTxPending !== null && Boolean(dappTxScreen) && !dappTxScreen.classList.contains('hidden')
@@ -649,6 +658,23 @@ function rejectDappTx() {
   }
 }
 
+/**
+ * Withdraw the prompt when the document that asked for it is gone; see
+ * dismissDappSign (#1622). A transaction already being signed or sent is
+ * not recalled.
+ */
+export function dismissDappTx(webview) {
+  if (!webview || !dappTxPending || dappTxPending.webview !== webview) return;
+  if (dappTxPending.signing) return;
+  rejectDappTx();
+  if (isDappTxScreenShowing()) closeDappTx();
+  else dappTxPending = null;
+}
+
+function isDappTxScreenShowing() {
+  return Boolean(dappTxScreen) && !dappTxScreen.classList.contains('hidden');
+}
+
 function closeDappTx() {
   dappTxScreen?.classList.add('hidden');
   // A Safe flow may still be showing the signing board (in-flow, not a
@@ -656,6 +682,11 @@ function closeDappTx() {
   if (!isSafeSigningBoardOpen()) {
     walletState.identityView?.classList.remove('hidden');
   }
+  resetDappTxForm();
+}
+
+// See resetDappSignForm in dapp-sign.js.
+function resetDappTxForm() {
   dappTxPending = null;
   hideDappTxError();
   if (dappTxPasswordInput) dappTxPasswordInput.value = '';

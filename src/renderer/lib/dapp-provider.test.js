@@ -48,6 +48,9 @@ describe('dApp provider Agent wallet handoff', () => {
       updateSwarmConnectionBanner: jest.fn(),
       updateX402ConnectionBanner: jest.fn(),
       updateRadicleConnectionBanner: jest.fn(),
+      dismissDappConnect: jest.fn(),
+      dismissDappSign: jest.fn(),
+      dismissDappTx: jest.fn(),
     }));
     jest.doMock('./wallet/dapp-tx.js', () => ({
       buildDappTxContext: jest.fn(),
@@ -105,6 +108,9 @@ describe('dApp provider Agent wallet handoff', () => {
       updateSwarmConnectionBanner: jest.fn(),
       updateX402ConnectionBanner: jest.fn(),
       updateRadicleConnectionBanner: jest.fn(),
+      dismissDappConnect: jest.fn(),
+      dismissDappSign: jest.fn(),
+      dismissDappTx: jest.fn(),
     }));
     jest.doMock('./wallet/dapp-tx.js', () => ({
       buildDappTxContext: jest.fn(),
@@ -245,6 +251,9 @@ const loadProvider = async (options = {}) => {
     updateSwarmConnectionBanner: jest.fn(),
     updateX402ConnectionBanner: jest.fn(),
       updateRadicleConnectionBanner: jest.fn(),
+    dismissDappConnect: jest.fn(),
+    dismissDappSign: jest.fn(),
+    dismissDappTx: jest.fn(),
   };
   jest.doMock('./wallet-ui.js', () => walletUi);
   jest.doMock('./wallet/dapp-tx.js', () => ({
@@ -449,6 +458,57 @@ describe('dapp-provider document binding', () => {
 
     expect(safeSigning.abandonSafeMessageBoard).toHaveBeenCalledWith(webview);
   });
+
+  // #1622: the page waits on these prompts with no deadline, so the prompt
+  // must go with its document rather than stay up and still sign.
+  test.each(['did-navigate', 'destroyed'])(
+    '%s withdraws the Connect, Sign and Send prompts of that webview only',
+    async (eventName) => {
+      const { webview, addWebview, walletUi } = await loadProvider();
+      const other = addWebview({ url: 'https://other.example', webContentsId: 43 });
+
+      webview.dispatch(eventName, { url: 'https://next.example' });
+
+      for (const dismiss of [
+        walletUi.dismissDappConnect,
+        walletUi.dismissDappSign,
+        walletUi.dismissDappTx,
+      ]) {
+        expect(dismiss).toHaveBeenCalledWith(webview);
+        expect(dismiss).not.toHaveBeenCalledWith(other);
+      }
+    }
+  );
+
+  test.each([
+    ['personal_sign', ['0xdead', '0xeoa'], { signing: true }, false],
+    ['eth_sendTransaction', [{ to: '0xc0ffee', data: '0x095ea7b3' + '00'.repeat(64) }], {}, true],
+  ])(
+    'an auto-approved %s signs nothing when the page left during the unlock prompt',
+    async (method, params, autoApprove, txAutoApproved) => {
+      const unlock = deferred();
+      const { webview, sendRequest, walletMocks, walletUi } = await loadProvider({
+        permission: { walletIndex: 0, chainId: 100, autoApprove },
+        txAutoApproved,
+      });
+      window.identity.getStatus.mockResolvedValue({ isUnlocked: false });
+      walletUi.showVaultUnlock.mockReturnValue(unlock.promise);
+
+      sendRequest({ id: 9, method, params });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      expect(walletUi.showVaultUnlock).toHaveBeenCalled();
+
+      webview.dispatch('did-navigate', { url: 'https://other.example' });
+      unlock.resolve();
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      expect(walletMocks.signMessage).not.toHaveBeenCalled();
+      expect(walletMocks.dappSendTransaction).not.toHaveBeenCalled();
+      expect(responsesSentTo(webview)).toHaveLength(0);
+    }
+  );
 
   test('a fresh request from the replacement document still gets its response', async () => {
     const { webview, sendRequest } = await loadProvider({
