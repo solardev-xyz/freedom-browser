@@ -67,12 +67,24 @@ export function initRadicleConsent() {
     if (pending) finish(false, { keepSidebar: true });
   });
 
-  registerScreenHider(() => screen.classList.add('hidden'));
+  // Another screen taking the sidebar (a Swarm or wallet prompt from any
+  // tab, a vault unlock, the user opening Send) ends a prompt on screen:
+  // nothing brings it back, and the page waits on its consent methods with
+  // no deadline (#1622), so it is answered now. Otherwise the request never
+  // settles and every later Radicle prompt is refused as "already open".
+  // The sidebar is left to the screen taking it over. `prompt()` itself
+  // calls hideAllSubscreens() before it shows its screen, so a hidden
+  // screen means a prompt still being opened, not one being replaced.
+  registerScreenHider(() => {
+    const wasShowing = !screen.classList.contains('hidden');
+    screen.classList.add('hidden');
+    if (wasShowing && pending) finish(false, { replaced: true });
+  });
 
   console.log('[RadicleConsent] Initialized');
 }
 
-function finish(approved, { keepSidebar = false } = {}) {
+function finish(approved, { keepSidebar = false, replaced = false } = {}) {
   if (!pending) return;
   const { resolve, reject, sidebarWasOpen, offersAlways } = pending;
   pending = null;
@@ -80,10 +92,12 @@ function finish(approved, { keepSidebar = false } = {}) {
   alwaysRow?.classList.add('hidden');
 
   screen.classList.add('hidden');
-  walletState.identityView?.classList.remove('hidden');
-  // If the panel was opened just for this prompt, close it again rather
-  // than leaving the wallet view behind (which may not even be enabled).
-  if (!keepSidebar && !sidebarWasOpen) closeSidebar();
+  if (!replaced) {
+    walletState.identityView?.classList.remove('hidden');
+    // If the panel was opened just for this prompt, close it again rather
+    // than leaving the wallet view behind (which may not even be enabled).
+    if (!keepSidebar && !sidebarWasOpen) closeSidebar();
+  }
 
   if (approved) {
     resolve(offersAlways ? { alwaysAllow } : undefined);
@@ -93,8 +107,12 @@ function finish(approved, { keepSidebar = false } = {}) {
   // and rejecting is how the user stops a site without publishing the
   // write in front of them. It rides on the rejection object only; the
   // provider passes code/message/data on to the page, never this field.
-  const rejection = { code: 4001, message: 'User rejected the request' };
-  if (offersAlways) rejection.alwaysAllow = alwaysAllow;
+  // Replaced by another screen, the user decided nothing: the answer says
+  // so, and carries no checkbox state (a rule is only revoked on purpose).
+  const rejection = replaced
+    ? { code: 4001, message: 'Request cancelled: another prompt took its place' }
+    : { code: 4001, message: 'User rejected the request' };
+  if (offersAlways && !replaced) rejection.alwaysAllow = alwaysAllow;
   reject(rejection);
 }
 

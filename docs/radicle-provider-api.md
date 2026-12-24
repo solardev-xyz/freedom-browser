@@ -68,7 +68,7 @@ provider:
 
 | Code   | Meaning                                                                |
 | ------ | ---------------------------------------------------------------------- |
-| 4001   | User rejected the request                                              |
+| 4001   | User rejected the request, or another screen replaced its prompt       |
 | 4100   | Unauthorized (no connection grant / grant revoked / tier not granted)  |
 | 4200   | Unknown method                                                         |
 | 4900   | Radicle unavailable (integration disabled, node stopped, or not ready) |

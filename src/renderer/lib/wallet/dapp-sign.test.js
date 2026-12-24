@@ -202,12 +202,30 @@ describe('dapp-sign approval lifecycle', () => {
   // with no deadline, so another screen taking the sidebar answers it.
   test('another screen taking the sidebar answers the message on screen with 4001', async () => {
     const { elements, openApproval, hideForOtherScreen, executeSign } = await loadDappSign();
+    const { walletState } = require('./wallet-state.js');
     const { settled, promise } = await openApproval();
+    // The user had started on the form: typed the vault password, ticked
+    // the rule, hit an error.
+    elements['dapp-sign-password-input'].value = 'hunter2';
+    elements['dapp-sign-auto-approve'].checked = true;
+    elements['dapp-sign-error'].classList.remove('hidden');
+    walletState.identityView.classList.add('hidden');
 
     hideForOtherScreen();
     await promise;
 
-    expect(settled).toMatchObject({ state: 'rejected', value: { code: 4001 } });
+    // The user rejected nothing: the answer says what happened.
+    expect(settled).toMatchObject({
+      state: 'rejected',
+      value: { code: 4001, message: 'Request cancelled: another prompt took its place' },
+    });
+    // The form is cleared like any close, so the password is not left in
+    // the hidden input ...
+    expect(elements['dapp-sign-password-input'].value).toBe('');
+    expect(elements['dapp-sign-auto-approve'].checked).toBe(false);
+    expect(elements['dapp-sign-error'].classList.contains('hidden')).toBe(true);
+    // ... but the identity view is not painted under the screen taking over.
+    expect(walletState.identityView.classList.contains('hidden')).toBe(true);
     elements['dapp-sign-approve'].dispatch('click');
     await flush();
     expect(executeSign).not.toHaveBeenCalled();

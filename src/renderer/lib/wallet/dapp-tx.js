@@ -29,6 +29,7 @@ import {
   assertNoDappPromptShowing,
   isDappPromptShowing,
   requestPendingError,
+  promptReplacedError,
 } from './dapp-prompt-guard.js';
 
 // DOM references
@@ -106,8 +107,8 @@ export function initDappTx() {
   // dapp-sign.js (#1622). One being signed or sent carries on.
   registerScreenHider(() => {
     if (dappTxPending && !dappTxPending.signing && isDappTxScreenShowing()) {
-      rejectDappTx();
-      dappTxPending = null;
+      dappTxPending.reject?.(promptReplacedError());
+      resetDappTxForm();
     }
     dappTxScreen?.classList.add('hidden');
   });
@@ -681,6 +682,11 @@ function closeDappTx() {
   if (!isSafeSigningBoardOpen()) {
     walletState.identityView?.classList.remove('hidden');
   }
+  resetDappTxForm();
+}
+
+// See resetDappSignForm in dapp-sign.js.
+function resetDappTxForm() {
   dappTxPending = null;
   hideDappTxError();
   if (dappTxPasswordInput) dappTxPasswordInput.value = '';

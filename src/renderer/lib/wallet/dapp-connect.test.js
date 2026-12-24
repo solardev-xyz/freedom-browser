@@ -327,7 +327,10 @@ describe('dapp-connect prompt', () => {
 
     hideForOtherScreen();
 
-    expect(first).toMatchObject({ state: 'rejected', value: { code: 4001 } });
+    expect(first).toMatchObject({
+      state: 'rejected',
+      value: { code: 4001, message: 'Request cancelled: another prompt took its place' },
+    });
     elements['dapp-connect-approve'].dispatch('click');
     await flush();
     expect(grantPermission).not.toHaveBeenCalled();

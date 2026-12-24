@@ -16,7 +16,12 @@ import {
   getPermissionKey,
   getNavigationGeneration,
 } from '../dapp-provider.js';
-import { registerDappPrompt, isDappPromptShowing, requestPendingError } from './dapp-prompt-guard.js';
+import {
+  registerDappPrompt,
+  isDappPromptShowing,
+  requestPendingError,
+  promptReplacedError,
+} from './dapp-prompt-guard.js';
 import { showDappPermissions } from './permission-manage.js';
 import { parseOnchainAppUrl } from '../url-utils.js';
 
@@ -75,8 +80,8 @@ export function initDappConnect() {
   // dapp-sign.js (#1622). A grant being written carries on.
   registerScreenHider(() => {
     if (dappConnectPending && !dappConnectPending.deciding && isDappConnectScreenShowing()) {
-      rejectDappConnect();
-      dappConnectPending = null;
+      dappConnectPending.reject(promptReplacedError());
+      resetDappConnectForm();
     }
     dappConnectScreen?.classList.add('hidden');
   });
@@ -339,6 +344,11 @@ function isDappConnectScreenShowing() {
 function closeDappConnect() {
   dappConnectScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
+  resetDappConnectForm();
+}
+
+// See resetDappSignForm in dapp-sign.js.
+function resetDappConnectForm() {
   dappConnectPending = null;
   closeDappConnectWalletDropdown();
 }

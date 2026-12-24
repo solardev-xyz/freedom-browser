@@ -345,11 +345,20 @@ describe('dapp-tx approval lifecycle', () => {
   test('another screen taking the sidebar answers the transaction on screen with 4001', async () => {
     const { elements, openApproval, hideForOtherScreen } = await loadDappTx();
     const { settled, promise } = await openApproval();
+    elements['dapp-tx-password-input'].value = 'hunter2';
+    elements['dapp-tx-auto-approve'].checked = true;
+    elements['dapp-tx-error'].classList.remove('hidden');
 
     hideForOtherScreen();
     await promise;
 
-    expect(settled).toMatchObject({ state: 'rejected', value: { code: 4001 } });
+    expect(settled).toMatchObject({
+      state: 'rejected',
+      value: { code: 4001, message: 'Request cancelled: another prompt took its place' },
+    });
+    expect(elements['dapp-tx-password-input'].value).toBe('');
+    expect(elements['dapp-tx-auto-approve'].checked).toBe(false);
+    expect(elements['dapp-tx-error'].classList.contains('hidden')).toBe(true);
     elements['dapp-tx-approve'].dispatch('click');
     await flush();
     expect(window.wallet.dappSendTransaction).not.toHaveBeenCalled();

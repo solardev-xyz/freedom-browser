@@ -26,6 +26,7 @@ import {
   assertNoDappPromptShowing,
   isDappPromptShowing,
   requestPendingError,
+  promptReplacedError,
 } from './dapp-prompt-guard.js';
 import { assertPageSignableMessage } from './personal-message.js';
 
@@ -75,10 +76,12 @@ export function initDappSign() {
   // on screen: nothing brings it back, and the page waits on it with no
   // deadline (#1622), so it is answered now. A signature in flight (a Safe
   // ceremony's board takes the screen) carries on.
+  // The user rejected nothing, so the answer says what happened instead;
+  // the typed password and the rest of the form are cleared like any close.
   registerScreenHider(() => {
     if (dappSignPending && !dappSignPending.signing && isDappSignScreenShowing()) {
-      rejectDappSign();
-      dappSignPending = null;
+      dappSignPending.reject?.(promptReplacedError());
+      resetDappSignForm();
     }
     dappSignScreen?.classList.add('hidden');
   });
@@ -509,6 +512,13 @@ function closeDappSign() {
   if (!isSafeSigningBoardOpen()) {
     walletState.identityView?.classList.remove('hidden');
   }
+  resetDappSignForm();
+}
+
+// Forget the request and clear the form (password, error, rule checkbox,
+// button) without touching which screen shows: the hider's path leaves the
+// sidebar to the screen taking it over.
+function resetDappSignForm() {
   dappSignPending = null;
   hideDappSignError();
   if (dappSignPasswordInput) dappSignPasswordInput.value = '';

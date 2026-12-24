@@ -1,4 +1,4 @@
 - A site's wallet request no longer gives up while its prompt is still open ([#1622](https://github.com/solardev-xyz/freedom-browser/issues/1622))
   - Connecting, signing a message or typed data and sending a transaction failed on the site after 60 seconds (5 minutes for a transaction) while Freedom kept asking to unlock and sign, and the finished signature never reached the site. They now wait as long as the prompt is open; calls that never prompt keep their limit
   - A Connect, Sign or Send prompt now closes when the site that asked for it navigates away or its tab closes, so it can no longer sign for a page that is gone, and the site is told when another wallet screen replaces its prompt
-  - A Radicle consent prompt no longer times out on the site after 5 minutes, and Swarm's connect prompt and permission sheet now get 5 minutes instead of 60 seconds
+  - A Radicle consent prompt no longer times out on the site after 5 minutes, and is answered when another sidebar screen replaces it instead of blocking every later Radicle prompt. Swarm's connect prompt and permission sheet now get 5 minutes instead of 60 seconds
