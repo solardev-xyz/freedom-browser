@@ -61,6 +61,7 @@ const NO_DECISION = 'A Swarm grant is written only from its prompt or a manifest
 // (`confirmPermission`): a grant read's own watchdog.
 const CONFIRM_MS = watchdogMs('approval.grants');
 const UNCONFIRMED = "Couldn't read this site's Swarm permission from the identity core";
+const FEED_RULE_NOT_OFF = 'The core still holds feed auto-approve on';
 
 // The chrome's grant writes main refuses (freedom-core design 0011,
 // "Grants"; PRQ-7b): main writes them itself, for the key it attested, from
@@ -143,6 +144,27 @@ async function confirmPermission(origin) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Before anything that can change a site's signer (feed-store.js's identity
+ * changes, page-swarm.js's feed prompt): its feed auto-approve off and
+ * confirmed off by the core, in the caller's task under the site's lock,
+ * so no rule the user chose for one signer ever answers for another.
+ * Resolves whether it was on, and so turned off now. Rejects, the rule as
+ * it was, when the core can't confirm it off: the caller then makes no
+ * change of signer. If the change fails after this, the rule stays off,
+ * the safe side.
+ * @param {string} origin
+ * @param {{ page?: object }} [options] a page's own, under `page`
+ * @returns {Promise<boolean>}
+ */
+async function feedRuleOffFirst(origin, options = {}) {
+  const key = normalizeOrigin(origin);
+  if ((await confirmPermission(key))?.autoApprove?.feeds !== true) return false;
+  await setAutoApprove(key, 'feeds', false, options);
+  if ((await confirmPermission(key))?.autoApprove?.feeds === true) throw new Error(FEED_RULE_NOT_OFF);
+  return true;
 }
 
 /**
@@ -565,6 +587,7 @@ function readBack(origin) {
 module.exports = {
   getPermission,
   confirmPermission,
+  feedRuleOffFirst,
   readBack,
   grantPermission,
   revokePermission,

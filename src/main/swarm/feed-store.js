@@ -15,8 +15,8 @@
  *
  * The store survives permission revocation: revoking Swarm connection does
  * not forget publisher identities. Switching identity is an explicit user
- * action, and a switch of the site's signer takes the site's feed
- * auto-approve off with it, in main (`switchingSigner`).
+ * action: before anything that can switch the site's signer, main takes
+ * the site's feed auto-approve off and confirms it off (`switchingSigner`).
  */
 
 const { ipcMain } = require('electron');
@@ -39,30 +39,40 @@ function chromeOp(op, members = {}) {
 }
 
 /**
- * The chrome's change of a site's identity, then, when it makes another
- * identity the site's signer (`switches`), the write that goes with it: the
- * site's feed auto-approve off, as the chrome's switch turns it off
- * (swarm-permissions.js `setAutoApprove`, which asks the core first), so no
- * rule the user chose for the old signer answers for the new one. Both run
- * in the caller's one task under the site's lock, in main, so no renderer
- * can drop the second, whatever the screen shows by then. Answers the
- * core's state with `feedAutoApprove`: 'off' once a confirmed reading of
- * the site (`confirmPermission`) shows the rule off, else 'unconfirmed',
- * never off. A change that fails rejects, with nothing more written.
+ * A change of the chrome's that can switch the site's signer: activating an
+ * identity, or creating one or ensuring the Ant wallet's, which the core
+ * activates by default and whenever the site has no active identity. In the
+ * caller's one task under the site's lock, the site's feed auto-approve
+ * goes off and is confirmed off first (swarm-permissions.js
+ * `feedRuleOffFirst`), so no rule the user chose for the old signer can
+ * answer for the new one, and only then is the change sent. A rule that
+ * can't be confirmed off refuses the change, unsent, saying why. A change
+ * that fails after the rule went off leaves it off, the safe side, and its
+ * error says so (the core may have switched the signer before failing).
+ * Answers the core's state with `feedAutoApprove: 'off'`.
  */
-async function switchingSigner(origin, switches, change) {
-  const state = await change();
-  if (!switches) return state;
-  const permissions = require('./swarm-permissions');
-  let feedAutoApprove = 'unconfirmed';
+async function switchingSigner(origin, change) {
+  let turnedOff;
   try {
-    await permissions.setAutoApprove(origin, 'feeds', false);
-    const record = await permissions.confirmPermission(origin);
-    if (record?.autoApprove?.feeds !== true) feedAutoApprove = 'off';
+    turnedOff = await require('./swarm-permissions').feedRuleOffFirst(origin);
   } catch (err) {
-    log.warn('[FeedStore] Feed auto-approve could not be confirmed off after an identity change:', err.message);
+    throw new Error(
+      `The identity was not changed: feed auto-approve couldn't be confirmed off first (${err.message})`,
+      { cause: err }
+    );
   }
-  return { ...state, feedAutoApprove };
+  let state;
+  try {
+    state = await change();
+  } catch (err) {
+    if (!turnedOff) throw err;
+    const noted = new Error(`${err?.message ?? err} Feed auto-approve was turned off first, and stays off.`, {
+      cause: err,
+    });
+    if (err?.code !== undefined) noted.code = err.code;
+    throw noted;
+  }
+  return { ...state, feedAutoApprove: 'off' };
 }
 
 /** The core's `swarm.identities` op `op`, main's own (D7). */
@@ -105,9 +115,9 @@ const coreOps = Object.freeze({
  * together, `source` always `'user'`. A change still takes main's lock on
  * the site, so it keeps its order with main's other writes under that lock
  * (the Swarm grants, the feed prompt's choice); the core's own keeper
- * serializes it there. A change that switches the site's signer also takes
- * its feed auto-approve off, in the same task (`switchingSigner`), and
- * answers what main confirmed of it (`feedAutoApprove`).
+ * serializes it there. A change that can switch the site's signer first
+ * takes its feed auto-approve off, confirmed, in the same task
+ * (`switchingSigner`).
  */
 function registerFeedStoreIpc() {
   ipcMain.handle(IPC.SWARM_GET_ALL_ORIGINS, () => chromeOp('get-all-origins'));
@@ -127,27 +137,33 @@ function registerFeedStoreIpc() {
   // Everything arriving over IPC is a user action by definition: the core's
   // ops take no `source` from the chrome, so a renderer cannot mutate an
   // origin's identity as a manifest's projection would.
-  // Creating or ensuring an identity switches the signer only when asked to
-  // activate it; activating one always does.
+  // Each can switch the signer: creating and ensuring activate by default,
+  // and whenever the site has no active identity. `ifNoIdentity` (main's,
+  // not the core's) is the screens' own identity for a site with none: made
+  // only if the site still has none, read under the lock, so a signer
+  // chosen meanwhile stays.
   ipcMain.handle(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, (_event, origin, options = {}) =>
-    withOriginLock(origin, () =>
-      switchingSigner(origin, options?.activate === true, () =>
-        chromeOp('create-app-scoped-identity', { origin, options })
-      )
-    )
+    withOriginLock(origin, async () => {
+      const { ifNoIdentity = false, ...forwarded } = options || {};
+      if (ifNoIdentity) {
+        const state = await chromeOp('get-origin-identities', { origin });
+        if (state?.activeIdentityId) return state;
+      }
+      return switchingSigner(origin, () =>
+        chromeOp('create-app-scoped-identity', { origin, options: forwarded })
+      );
+    })
   );
 
   ipcMain.handle(IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY, (_event, origin, options = {}) =>
     withOriginLock(origin, () =>
-      switchingSigner(origin, options?.activate === true, () =>
-        chromeOp('ensure-ant-wallet-identity', { origin, options })
-      )
+      switchingSigner(origin, () => chromeOp('ensure-ant-wallet-identity', { origin, options }))
     )
   );
 
   ipcMain.handle(IPC.SWARM_ACTIVATE_FEED_IDENTITY, (_event, origin, identityId) =>
     withOriginLock(origin, () =>
-      switchingSigner(origin, true, () =>
+      switchingSigner(origin, () =>
         chromeOp('activate-feed-identity', { origin, identity_id: identityId })
       )
     )

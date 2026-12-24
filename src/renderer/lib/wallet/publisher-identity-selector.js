@@ -198,3 +198,24 @@ function closePublisherIdentityDropdowns(except = null) {
     selector.querySelector('.wallet-selector-dropdown')?.classList.add('hidden');
   });
 }
+
+/**
+ * What an identity change the user made says when main refused it or it
+ * failed, from main's error, its IPC wrapping dropped. Main refuses a
+ * switch it can't make safely, unsent ("The identity was not changed: …");
+ * a change the core failed may still have switched the signer, so that one
+ * says only that it failed (main's message says the feed rule is off).
+ */
+export function identityChangeFailedNote(err) {
+  const message = String(err?.message ?? err ?? '').replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/, '');
+  return message.startsWith('The identity was not changed') ? message : `Couldn't change the identity: ${message}`;
+}
+
+/**
+ * What a switch of a site's signer says once main made it: `lead`, and,
+ * when main answers so, that feed auto-approve is off (main takes it off,
+ * confirmed, before any switch: feed-store.js `switchingSigner`).
+ */
+export function identitySwitchNote(state, lead) {
+  return state?.feedAutoApprove === 'off' ? `${lead} Feed auto-approve is off.` : lead;
+}

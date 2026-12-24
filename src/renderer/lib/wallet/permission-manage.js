@@ -15,7 +15,9 @@ import { showPublisherIdentityCreate } from './publisher-identity-create.js';
 import {
   BEE_WALLET_IDENTITY_ID,
   getActivePublisherIdentity,
+  identityChangeFailedNote,
   identityLabel,
+  identitySwitchNote,
   renderPublisherIdentitySelector,
 } from './publisher-identity-selector.js';
 import { updateX402ConnectionBanner, disconnectX402 } from './dapp-x402.js';
@@ -47,24 +49,26 @@ let swarmPermsManifestList;
 let swarmPermsIdentitySelector;
 let swarmPermsIdentityNote;
 let swarmPermsDisconnect;
-// The Swarm screen as one opening shows its site: `{ key, generation,
-// identityState, identityNote }`, a new one each time it opens, null while
-// closed. Every async step in this section captures the opening it began
-// for and, after each await, renders only while that opening is still the
-// screen's (`swarmViewIs`). The guard skips showing, never a write: a
-// change the user asked for (a switch, "Ask each time", an ACT rule
-// removed, an identity picked) goes to main whatever the screen shows by
-// then, and so does the feed rule an identity switch turns off, which main
-// writes with the switch itself (feed-store.js). Only what the user would
-// no longer see begin is skipped for an opening they've left: an unlock
-// prompt, an identity made because the site had none. Within an opening,
-// each change and each read of the site takes the next `generation`: only
-// the newest read renders, and every change ends with a read, so the last
-// one repaints every switch.
+// The Swarm screen as one opening shows its site: `{ key, opening,
+// generation, identityState, identityNote }`, a new one each time it opens,
+// null while closed. Every async step in this section captures the opening
+// it began for and, after each await, renders only while that opening is
+// still the screen's (`swarmViewIs`). The guard skips showing, never a
+// write: a change the user asked for (a switch, "Ask each time", an ACT
+// rule removed, an identity picked) goes to main whatever the screen shows
+// by then, and so does the feed rule main turns off before any signer
+// switch (feed-store.js). Only what the user would no longer see begin is
+// skipped for an opening that is no longer the latest (`swarmViewShowing`):
+// an unlock prompt, the create prompt, an identity made because the site
+// had none. Within an opening, each change and each read of the site takes
+// the next `generation`: only the newest read renders, and every change
+// ends with a read, so the last one repaints every switch.
 let swarmView = null;
-// Each call to show the screen: only the latest goes on to open it.
+// Each call to show the screen, and each time the user leaves it (Back,
+// Disconnect): only the latest opening goes on.
 let swarmOpenings = 0;
 const swarmViewIs = (view) => view !== null && view === swarmView;
+const swarmViewShowing = (view) => swarmViewIs(view) && view.opening === swarmOpenings;
 const SWARM_UNREADABLE = "Couldn't read this site's permissions from the identity core. What's shown may be out of date.";
 
 // x402 permission management
@@ -128,7 +132,7 @@ export function initPermissionManage() {
   swarmPermsIdentityNote = document.getElementById('swarm-perms-identity-note');
   swarmPermsDisconnect = document.getElementById('swarm-perms-disconnect');
 
-  swarmPermsBack?.addEventListener('click', closeSwarmPerms);
+  swarmPermsBack?.addEventListener('click', leaveSwarmPerms);
   swarmPermsDisconnect?.addEventListener('click', handleSwarmDisconnect);
   registerScreenHider(() => closeSwarmPerms());
   // Every Swarm rule is turned on only with "Always allow" on the prompt
@@ -361,9 +365,9 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
 
   if (signatureInFlightBlocks('swarm permissions')) return;
   hideAllSubscreens();
-  const view = { key: permissionKey, generation: 0, identityState: null, identityNote: null };
+  const view = { key: permissionKey, opening, generation: 0, identityState: null, identityNote: '' };
   swarmView = view;
-  const showing = () => swarmViewIs(view) && latest();
+  const showing = () => swarmViewShowing(view);
   if (swarmPermsSite) swarmPermsSite.textContent = permissionKey;
   // The switches show once a reading of this site has set them, read again
   // now the screen opens (the unlock may have taken a while).
@@ -552,12 +556,6 @@ async function refreshSwarmPermissionControls(view) {
   if (!newest()) return null;
   setSwarmPermsError('');
   renderSwarmSwitches(permission);
-  // A reading that shows the feed rule off ends an identity note's advice
-  // to try its switch again.
-  if (view.identityNote?.feeds === 'unconfirmed' && permission?.autoApprove?.feeds !== true) {
-    view.identityNote.feeds = 'read-off';
-    setIdentityNote(identityNoteText(view));
-  }
   await renderActGrants(view);
   if (!swarmViewIs(view)) return null;
   updateSwarmConnectionBanner(view.key);
@@ -619,6 +617,12 @@ function syncSwarmRuleToggles() {
   }
 }
 
+// The user leaves the screen: an opening still on its way is dropped too.
+function leaveSwarmPerms() {
+  swarmOpenings += 1;
+  closeSwarmPerms();
+}
+
 export function closeSwarmPerms() {
   swarmPermsScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
@@ -636,7 +640,7 @@ async function handleSwarmDisconnect() {
   const view = swarmView;
   if (!view) return;
   await disconnectSwarmApp(view.key);
-  if (swarmViewIs(view)) closeSwarmPerms();
+  if (swarmViewIs(view)) leaveSwarmPerms();
 }
 
 // No unlock prompt for an opening a later one has replaced (`current`).
@@ -652,7 +656,7 @@ async function ensurePublisherIdentityUnlocked(permissionKey, current) {
   }
 }
 
-async function refreshSwarmIdentitySection(view) {
+async function refreshSwarmIdentitySection(view, note = '') {
   if (!swarmViewIs(view)) return;
   let state;
   try {
@@ -663,17 +667,19 @@ async function refreshSwarmIdentitySection(view) {
   }
   if (!swarmViewIs(view)) return;
   view.identityState = state;
-  view.identityNote = null;
+  view.identityNote = note;
   renderSwarmIdentitySection(view);
 }
 
 // The site's identities, one made for it if it has none: only for the
-// opening the user is on, never after they've left it.
+// opening the user is on, and only if the site still has none when main
+// reads it again under the lock (`ifNoIdentity`), so a signer chosen
+// meanwhile stays.
 async function loadOrCreateIdentityState(view) {
   let state = await window.swarmFeedStore.getOriginIdentities(view.key);
   if (!state?.activeIdentityId) {
-    if (!swarmViewIs(view)) return null;
-    state = await window.swarmFeedStore.createAppScopedIdentity(view.key);
+    if (!swarmViewShowing(view)) return null;
+    state = await window.swarmFeedStore.createAppScopedIdentity(view.key, { ifNoIdentity: true });
   }
   return state;
 }
@@ -683,7 +689,7 @@ function renderSwarmIdentitySection(view) {
     onSelect: (identity) => activateSwarmIdentity(view, identity),
     onCreateAppScoped: () => createSwarmAppScopedIdentity(view),
   });
-  setIdentityNote(identityNoteText(view));
+  setIdentityNote(view.identityNote);
 }
 
 function setIdentityNote(note) {
@@ -692,72 +698,62 @@ function setIdentityNote(note) {
   swarmPermsIdentityNote.classList.toggle('hidden', !note);
 }
 
-// What an identity change's note says of feed auto-approve, which main
-// turns off with the switch (feed-store.js `switchingSigner`): 'off' when
-// main confirmed it, 'unconfirmed' when it couldn't, until a later reading
-// shows it off ('read-off').
-const FEED_NOTES = Object.freeze({
-  off: 'Feed auto-approve was turned off.',
-  unconfirmed: 'Freedom could not confirm feed auto-approve is off: try its switch again.',
-  'read-off': 'Feed auto-approve is off.',
-});
-
-function identityNoteText(view) {
-  const note = view.identityNote;
-  return note ? `${note.lead} ${FEED_NOTES[note.feeds]}` : '';
-}
-
 /**
- * After main switched the site's signer: `state`, its answer, with what it
- * confirmed of the feed rule it turned off in the same task
- * (`feedAutoApprove`). Rendering only, so nothing for an opening the user
- * has left: main made the switch and the feed write whatever the screen
- * showed. The note says what main confirmed; the feeds switch shows off
- * when main confirmed it, then every switch shows main's reading.
+ * After an identity change the user made, whatever its outcome: the whole
+ * screen as main now reads it, every switch and the identities, with the
+ * change's note. Main took the site's feed auto-approve off, confirmed,
+ * before the signer could change (feed-store.js `switchingSigner`), so a
+ * switch made says so; a refused or failed one says why, the switches and
+ * identities showing what it left. Rendering only, so nothing for an
+ * opening the user has left: main made the change and its feed write
+ * whatever the screen showed.
  */
-async function showSignerChange(view, state, lead) {
+async function showIdentityOutcome(view, note, { feedsOff = false } = {}) {
   if (!swarmViewIs(view)) return;
-  view.identityState = state;
-  const feeds = state?.feedAutoApprove === 'off' ? 'off' : 'unconfirmed';
-  view.identityNote = { lead, feeds };
-  if (feeds === 'off' && swarmPermsFeedsToggle) {
+  // Main confirmed the rule off: so the switch shows, if no reading lands.
+  if (feedsOff && swarmPermsFeedsToggle) {
     swarmPermsFeedsToggle.checked = false;
     syncSwarmRuleToggles();
   }
   await refreshSwarmPermissionControls(view);
   if (!swarmViewIs(view)) return;
-  renderSwarmIdentitySection(view);
+  await refreshSwarmIdentitySection(view, note);
 }
 
 async function activateSwarmIdentity(view, identity) {
   if (!identity || identity.id === view.identityState?.activeIdentityId) return;
-  // The user's pick goes to main whatever the screen shows by then; main
-  // turns the feed rule off with it.
-  const state =
-    identity.id === BEE_WALLET_IDENTITY_ID
-      ? await window.swarmFeedStore.ensureAntWalletIdentity(view.key, { activate: true })
-      : await window.swarmFeedStore.activateFeedIdentity(view.key, identity.id);
-  await showSignerChange(view, state, `${identityLabel(getActivePublisherIdentity(state))} is now active.`);
+  // The user's pick goes to main whatever the screen shows by then.
+  let note;
+  let state = null;
+  try {
+    state =
+      identity.id === BEE_WALLET_IDENTITY_ID
+        ? await window.swarmFeedStore.ensureAntWalletIdentity(view.key, { activate: true })
+        : await window.swarmFeedStore.activateFeedIdentity(view.key, identity.id);
+    note = identitySwitchNote(state, `${identityLabel(getActivePublisherIdentity(state))} is now active.`);
+  } catch (err) {
+    note = identityChangeFailedNote(err);
+  }
+  await showIdentityOutcome(view, note, { feedsOff: state?.feedAutoApprove === 'off' });
 }
 
 async function createSwarmAppScopedIdentity(view) {
   // The create prompt opens only for the opening the user is on. Its save
-  // goes to main, and main turns the feed rule off with it.
-  if (!swarmViewIs(view)) return;
+  // goes to main; whatever comes of it, the screen shows main's reading.
+  if (!swarmViewShowing(view)) return;
   swarmPermsScreen?.classList.add('hidden');
+  let state;
   try {
-    const state = await showPublisherIdentityCreate(view.key);
-    if (!swarmViewIs(view)) return;
-    swarmPermsScreen?.classList.remove('hidden');
-    if (state) {
-      await showSignerChange(view, state, `${identityLabel(getActivePublisherIdentity(state))} was created and selected.`);
-    } else {
-      await refreshSwarmIdentitySection(view);
-    }
+    state = await showPublisherIdentityCreate(view.key);
   } catch (err) {
     console.error('[PermissionManage] Publisher identity creation dismissed:', err);
     if (swarmViewIs(view)) closeSwarmPerms();
+    return;
   }
+  if (!swarmViewIs(view)) return;
+  swarmPermsScreen?.classList.remove('hidden');
+  const note = state ? identitySwitchNote(state, `${identityLabel(getActivePublisherIdentity(state))} was created and selected.`) : '';
+  await showIdentityOutcome(view, note, { feedsOff: state?.feedAutoApprove === 'off' });
 }
 
 export async function showX402Permissions(originKey) {

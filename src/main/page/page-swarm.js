@@ -666,6 +666,8 @@ function defaultDependencies() {
     getPermission: (key) => permissions().getPermission(key),
     // The core's answer, for a write made only if the site holds something.
     confirmPermission: (key) => permissions().confirmPermission(key),
+    // Before the site's signer can change: its feed rule off, confirmed.
+    feedRuleOffFirst: (key, page) => permissions().feedRuleOffFirst(key, { page }),
     grantPermission: (key, page) => permissions().grantPermission(key, { page }),
     updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
     hasMessagingGrant: (key) => permissions().hasMessagingGrant(key),
@@ -728,6 +730,7 @@ function createSwarmDispatchers(deps = {}) {
     grantsLoaded,
     getPermission,
     confirmPermission,
+    feedRuleOffFirst,
     grantPermission,
     updateLastUsed,
     hasMessagingGrant,
@@ -1552,9 +1555,11 @@ function createSwarmDispatchers(deps = {}) {
       for (let shown = 1; ; shown += 1) {
         let view;
         let preview;
+        let state;
         try {
           preview = await previewIdentity(key);
-          view = feedView(method, promptParams, await identityState(key), preview);
+          state = await identityState(key);
+          view = feedView(method, promptParams, state, preview);
         } catch (err) {
           return { error: failure(err, 'Failed to load publisher identities') };
         }
@@ -1562,10 +1567,18 @@ function createSwarmDispatchers(deps = {}) {
         const decision = await context.prompt({ kind: 'swarm.feed', view, choices: feedChoices(view) });
         if (decision.error) return { error: decision.error };
         if (decision.closed || decision.approve !== true) return error(FEED_REJECTED);
+        // Another identity than the active one, or a new one, changes the
+        // site's signer: its feed rule goes off first, confirmed, in the same
+        // run under the lock, so no rule chosen for the old signer answers
+        // for the new one. A rule the core can't confirm off refuses the
+        // change. "Always allow" on this prompt then sets this rule anew.
+        const picked = decision.choices.identity;
+        const switchesSigner = picked === view.newIdentity.id || picked !== state?.activeIdentityId;
         let refused;
         try {
           refused = await writeUnderKey(context, nameCheck, async (page) => {
-            const granting = grantFeedIdentity(key, decision.choices.identity, view, preview);
+            if (switchesSigner) await feedRuleOffFirst(key, page);
+            const granting = grantFeedIdentity(key, picked, view, preview);
             if (isThenable(granting)) await granting;
             if (decision.choices.alwaysAllow) return setAutoApprove(key, rule, true, page);
             return true;

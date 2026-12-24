@@ -209,9 +209,16 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     storage: true,
     storageWrites: [],
     feedGrant: true,
+    // The site's identities as the core holds them (`identityState`), and
+    // each step of a signer change main made, in order, the feed rule as it
+    // stood then.
+    identities: { identities: [], activeIdentityId: null },
+    signerSteps: [],
     custody,
     agent: false,
   };
+  const feedsOf = (key) => state.grants.get(key)?.autoApprove?.feeds === true;
+  const switched = (key) => state.signerSteps.push(['identity op', feedsOf(key)]);
   const documents = createPageDocuments({
     isPrivateWebContents: () => false,
     isChromeIndexUrl: (url) => url === CHROME_URL,
@@ -232,7 +239,7 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
   };
   const vaultTimer = jest.fn();
   const routeToSetup = jest.fn();
-  const createIdentityAt = jest.fn();
+  const createIdentityAt = jest.fn((key) => switched(key));
   const coreDeps = {
     coreClient: () => client,
     swarmShell: () => shell,
@@ -297,7 +304,15 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     inCustody: () => state.custody,
     isVaultUnlocked: async () => true,
     hasFeedGrant: () => state.feedGrant,
-    identityState: async () => ({ identities: [], activeIdentityId: null }),
+    identityState: async () => structuredClone(state.identities),
+    // As swarm-permissions.js's `feedRuleOffFirst`, on the test's grant.
+    feedRuleOffFirst: async (key) => {
+      state.signerSteps.push(['feed rule off', feedsOf(key)]);
+      const autoApprove = state.grants.get(key)?.autoApprove;
+      if (autoApprove?.feeds !== true) return false;
+      autoApprove.feeds = false;
+      return true;
+    },
     // The site's own next key (#1155), as the core previews it.
     previewIdentity: async () => ({
       id: 'app-scoped:site:0',
@@ -307,8 +322,8 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
       siteKey: { site: KEY, index: 0 },
     }),
     createIdentityAt,
-    ensureAntWalletIdentity: () => {},
-    activateIdentity: () => {},
+    ensureAntWalletIdentity: (key) => switched(key),
+    activateIdentity: (key) => switched(key),
     assertFeedGrantable: () => {},
     grantFeedAccess: () => {},
     routeToSetup,
@@ -1318,6 +1333,33 @@ describe("main's own refusals and prompt views, before the core (#1157, #647, #9
       mode: 'signing',
     });
     expect(env.prompts()[1].view.publicKeys).toBeUndefined();
+  });
+
+  // Picking another signer on a feed prompt changes it: the site's feed
+  // rule goes off, confirmed, before the identity op, so a rule chosen for
+  // the old signer can't answer a feed write by the new one. Picking the
+  // active one (activated again) changes no signer, and the rule stands.
+  test.each([
+    ['another identity', 'bee-wallet', [['feed rule off', true], ['identity op', false]], false],
+    ['a new one', 'app-scoped:site:0', [['feed rule off', true], ['identity op', false]], false],
+    ['the active one', 'app-scoped:a', [['identity op', true]], true],
+  ])("a signing prompt's pick of %s: the feed rule as it should stand when the signer changes", async (_name, identity, steps, feedsAfter) => {
+    const env = await setup({ rules: { ...RULES, feeds: true, signing: false } });
+    env.state.identities = {
+      activeIdentityId: 'app-scoped:a',
+      identities: [
+        { id: 'app-scoped:a', mode: 'app-scoped', label: 'A', owner: '0xA' },
+        { id: 'bee-wallet', mode: 'bee-wallet', label: 'Ant wallet', owner: '0xB' },
+      ],
+    };
+    const page = env.tab();
+    const asked = page.ask('swarm_getSigningIdentity', {});
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.decide(env.prompts()[0].handle, true, { identity });
+    const request = await env.swarmRequest();
+    env.core().respond(request.id, typedResult({ address: '0x00' }));
+    await asked;
+    expect({ steps: env.state.signerSteps, feeds: env.state.grants.get(KEY).autoApprove.feeds }).toEqual({ steps, feeds: feedsAfter });
   });
 });
 

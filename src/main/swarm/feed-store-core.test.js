@@ -554,13 +554,15 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
   });
 });
 
-// A switch of a site's signer takes its feed auto-approve off in main, in
-// the same task under the site's lock (feed-store.js `switchingSigner`), so
-// nothing the chrome shows, or no longer shows, by the time the core
-// answers can keep a rule chosen for the old signer on for the new one.
-describe("a signer switch takes the site's feed auto-approve off with it, in main", () => {
+// Before anything that can switch a site's signer, main takes its feed
+// auto-approve off and confirms it off, in the same task under the site's
+// lock (feed-store.js `switchingSigner`): the core may write a switch and
+// then fail, so the rule never outlives its signer, and a rule the core
+// can't confirm off refuses the switch, unsent.
+describe("feed auto-approve goes off, confirmed, before a site's signer can change", () => {
   const A = 'a.eth';
   const B = 'b.eth';
+  const SWITCHES = new Set(['activate-feed-identity', 'create-app-scoped-identity', 'ensure-ant-wallet-identity']);
   const connected = (origin) => ({
     origin,
     connectedAt: 1,
@@ -569,44 +571,71 @@ describe("a signer switch takes the site's feed auto-approve off with it, in mai
   });
   const permissions = require('./swarm-permissions');
   let grantCore;
+  // Each identity op that can switch a signer the core received, with A's
+  // feed rule in the core then.
+  let received;
+  let held;
 
   beforeEach(async () => {
     app.getPath.mockReturnValue(tempDir('signer'));
     // Both sites connected, their feed rule on.
     grantCore = await useSimulatedGrantCore({ swarm: { [A]: connected(A), [B]: connected(B) } });
-  });
-
-  /** The core's answer to the identity op `op` held until `release()`. */
-  function holdOp(op) {
-    let release;
-    const gate = new Promise((resolve) => (release = resolve));
+    received = [];
+    held = null;
     mockMove.client = {
       request: async (method, params, ...rest) => {
-        if (method === 'swarm.identities' && params.op === op) await gate;
+        if (method === 'swarm.identities' && SWITCHES.has(params.op)) {
+          received.push([params.op, grantCore.entries.swarm[A].autoApprove.feeds]);
+          if (held) await held.gate;
+        }
         return sim.request(method, params, ...rest);
       },
     };
+  });
+
+  /** The next switching op held at the core until `release()`. */
+  function holdNext() {
+    let release;
+    held = { gate: new Promise((resolve) => (release = resolve)) };
     return release;
+  }
+
+  /**
+   * A with two distinct signers, its own app-scoped key active and the Ant
+   * wallet's beside it, and feed access: activating the Ant wallet's is a
+   * real switch.
+   */
+  async function twoSigners() {
+    await feeds.coreOps.createAppScopedIdentityAt(A, 0, { activate: true });
+    await feeds.coreOps.ensureAntWalletIdentity(A, { activate: false });
+    await feeds.coreOps.grantFeedAccess(A);
+    const state = await feeds.coreOps.getOriginIdentityStateWithOwners(A);
+    expect(state.activeIdentityId).not.toBe('bee-wallet');
+    expect(state.identities.map(({ id }) => id)).toContain('bee-wallet');
+    received = [];
+    grantCore.calls.length = 0;
+    return state;
   }
 
   test.each([
     ['activating an identity', IPC.SWARM_ACTIVATE_FEED_IDENTITY, 'activate-feed-identity', [A, 'bee-wallet']],
-    ['creating one, activated', IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, 'create-app-scoped-identity', [A, { label: 'New', activate: true }]],
-  ])('%s, its answer held while the screen that asked is gone: A\'s rule ends off, and only A\'s', async (_name, channel, op, args) => {
-    await mockHandlers[IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY]({}, A, { activate: false });
-    grantCore.calls.length = 0;
-    const release = holdOp(op);
+    ['creating one', IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, 'create-app-scoped-identity', [A, { label: 'New' }]],
+  ])('%s, held at the core while the screen that asked is gone: the rule was off first, and only A\'s', async (_name, channel, op, args) => {
+    const before = await twoSigners();
+    const release = holdNext();
     const switching = mockHandlers[channel]({}, ...args);
     await new Promise((resolve) => setImmediate(resolve));
-    // Nothing on the screen waits for this answer any more: main's task does.
     release();
     const answer = await switching;
+    expect(answer.activeIdentityId).not.toBe(before.activeIdentityId);
     expect({
+      received,
       feedAutoApprove: answer.feedAutoApprove,
       core: [grantCore.entries.swarm[A].autoApprove.feeds, grantCore.entries.swarm[B].autoApprove.feeds],
       mirror: permissions.getPermission(A).autoApprove.feeds,
       writes: grantCore.calls.filter(({ method }) => method !== 'approval.touch'),
     }).toEqual({
+      received: [[op, false]],
       feedAutoApprove: 'off',
       core: [false, true],
       mirror: false,
@@ -614,25 +643,79 @@ describe("a signer switch takes the site's feed auto-approve off with it, in mai
     });
   });
 
-  test("a switch whose feed rule main can't confirm off answers so, never off", async () => {
-    await mockHandlers[IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY]({}, A, { activate: false });
+  // The vault locks while the switch waits: the core may write the switch,
+  // then fail to read owners. The rule was off before it either way.
+  test('the vault locking while a switch waits: the signer never changes with the rule on', async () => {
+    await twoSigners();
+    const release = holdNext();
+    const switching = mockHandlers[IPC.SWARM_ACTIVATE_FEED_IDENTITY]({}, A, 'bee-wallet');
+    await new Promise((resolve) => setImmediate(resolve));
+    mockVault.unlocked = false;
+    release();
+    const outcome = await switching.then(
+      (answer) => ({ feedAutoApprove: answer.feedAutoApprove }),
+      (err) => ({ error: err.message })
+    );
+    if (outcome.error) expect(outcome.error).toMatch(/Feed auto-approve was turned off first, and stays off\.$/);
+    // After the vault opens again, a fresh read: whichever signer A has, its
+    // rule is off.
+    mockVault.unlocked = true;
+    const after = await mockHandlers[IPC.SWARM_GET_ORIGIN_IDENTITIES]({}, A);
+    expect({
+      received,
+      signer: typeof after.activeIdentityId,
+      core: grantCore.entries.swarm[A].autoApprove.feeds,
+      mirror: (await permissions.confirmPermission(A)).autoApprove.feeds,
+    }).toEqual({ received: [['activate-feed-identity', false]], signer: 'string', core: false, mirror: false });
+  });
+
+  test("the rule can't be read first: no switch is sent, the rule stands, and the refusal says why", async () => {
+    await twoSigners();
     const read = grantCore.grants.bind(grantCore);
     grantCore.grants = async (params) => {
       if (params.key !== undefined) throw Object.assign(new Error('the store is unreadable'), { code: 'storage' });
       return read(params);
     };
-    const answer = await mockHandlers[IPC.SWARM_ACTIVATE_FEED_IDENTITY]({}, A, 'bee-wallet');
-    expect({ active: answer.activeIdentityId, feedAutoApprove: answer.feedAutoApprove }).toEqual({
-      active: 'bee-wallet',
-      feedAutoApprove: 'unconfirmed',
-    });
+    const before = await mockHandlers[IPC.SWARM_GET_ORIGIN_IDENTITIES]({}, A);
+    await expect(mockHandlers[IPC.SWARM_ACTIVATE_FEED_IDENTITY]({}, A, 'bee-wallet')).rejects.toThrow(
+      "The identity was not changed: feed auto-approve couldn't be confirmed off first"
+    );
+    grantCore.grants = read;
+    const after = await mockHandlers[IPC.SWARM_GET_ORIGIN_IDENTITIES]({}, A);
+    expect({
+      received,
+      signer: after.activeIdentityId,
+      core: grantCore.entries.swarm[A].autoApprove.feeds,
+      writes: grantCore.calls.filter(({ method }) => method !== 'approval.touch'),
+    }).toEqual({ received: [], signer: before.activeIdentityId, core: true, writes: [] });
   });
 
-  test('a change that switches no signer writes no feed rule', async () => {
-    grantCore.calls.length = 0;
-    const answer = await mockHandlers[IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY]({}, A, { activate: false });
-    expect(Object.hasOwn(answer, 'feedAutoApprove')).toBe(false);
-    expect(grantCore.calls).toEqual([]);
-    expect(grantCore.entries.swarm[A].autoApprove.feeds).toBe(true);
+  // With no active identity, the core activates what it creates or ensures,
+  // even when asked not to: the rule goes off first all the same.
+  test.each([
+    ['creating', IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, 'create-app-scoped-identity', [A, { label: 'New', activate: false }]],
+    ['ensuring the Ant wallet\'s', IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY, 'ensure-ant-wallet-identity', [A, { activate: false }]],
+  ])('%s with no active identity and activate: false: the rule was off before the switch', async (_name, channel, op, args) => {
+    const answer = await mockHandlers[channel]({}, ...args);
+    expect({
+      received,
+      active: typeof answer.activeIdentityId,
+      feedAutoApprove: answer.feedAutoApprove,
+      core: [grantCore.entries.swarm[A].autoApprove.feeds, grantCore.entries.swarm[B].autoApprove.feeds],
+    }).toEqual({ received: [[op, false]], active: 'string', feedAutoApprove: 'off', core: [false, true] });
+  });
+
+  // The screens make a site's own identity only while it has none, read
+  // again under the lock: a signer chosen meanwhile stays, the rule too.
+  test('a screen\'s identity for a site with none, after a signer was chosen meanwhile: nothing made, nothing written', async () => {
+    await twoSigners();
+    const before = await mockHandlers[IPC.SWARM_GET_ORIGIN_IDENTITIES]({}, A);
+    const answer = await mockHandlers[IPC.SWARM_CREATE_APP_SCOPED_IDENTITY]({}, A, { ifNoIdentity: true });
+    expect({
+      received,
+      active: answer.activeIdentityId,
+      count: answer.identities.length,
+      core: grantCore.entries.swarm[A].autoApprove.feeds,
+    }).toEqual({ received: [], active: before.activeIdentityId, count: before.identities.length, core: true });
   });
 });
