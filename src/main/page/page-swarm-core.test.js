@@ -942,7 +942,10 @@ describe("the core's own batch reads for a site's add reach the read boundary", 
     expect(seen).toEqual([]);
     expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'wallet_mismatch' } } })).toBeNull();
     expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH } } })).toBeNull();
-    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22 } } })).toEqual({ verdict: 'live', depth: 22, expiresAt: null });
+    // No expiry given says nothing of one; a description's explicit null
+    // (no whole block left) is kept apart (round 50).
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22 } } })).toEqual({ verdict: 'live', depth: 22 });
+    expect(coreBatchAnswer(BATCH, { result: description({ depth: 22, expiresAt: 5 }) })).toEqual({ verdict: 'live', depth: 22 });
     expect(coreBatchAnswer(BATCH, { result: description({ depth: 22, expiresAt: null }) })).toEqual({ verdict: 'live', depth: 22, expiresAt: null });
     expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'batch_not_found' } } })).toEqual({ verdict: 'absent' });
   });

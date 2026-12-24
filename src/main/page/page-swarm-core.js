@@ -171,8 +171,11 @@ function coreBatchAnswer(id, out) {
   const named = typeof batch?.batchId === 'string' ? batch.batchId.replace(/^0x/i, '').toLowerCase() : null;
   if (named !== asked || !Number.isInteger(batch.depth)) return null;
   // Its expiry too, when it gives one (the core's clock plus 5 x
-  // floor(balance / price) seconds, round 49).
-  return { verdict: 'live', depth: batch.depth, expiresAt: typeof batch.expiresAt === 'string' ? batch.expiresAt : null };
+  // floor(balance / price) seconds, round 49), and an explicit null apart:
+  // a description that read the balance and price and found no whole block
+  // left (round 50). Missing or another value says nothing.
+  const expiresAt = typeof batch.expiresAt === 'string' || batch.expiresAt === null ? batch.expiresAt : undefined;
+  return { verdict: 'live', depth: batch.depth, ...(expiresAt !== undefined ? { expiresAt } : {}) };
 }
 
 // As swarm-provider-ipc.js's invalidParams.

@@ -457,6 +457,25 @@ function topUpSettlementDeposit({ amountPlur, maxXdaiWei } = {}, opts = {}) {
   });
 }
 
+// Ant re-reads a batch whose owner reads as zero for a while before it
+// answers (its `storage_connect`).
+const CONNECT_TIMEOUT_MS = 60_000;
+
+/**
+ * Re-register one of the node's own batches from the chain: Ant's
+ * `POST /v0/storage/connect` with no relay keeps the batch's binding, checks
+ * its owner and balance, and registers it at its on-chain depth (raising an
+ * existing registration's depth in place). Spends nothing (Codex round 50).
+ */
+function refreshBatchRegistration({ batchId } = {}, opts = {}) {
+  return antRequest('POST', '/v0/storage/connect', {
+    timeoutMs: CONNECT_TIMEOUT_MS,
+    fetchImpl: untimedFetch,
+    ...opts,
+    body: { batchId },
+  });
+}
+
 // antd waits up to 5 s for its node loop to apply the switch.
 const SWAP_SWITCH_TIMEOUT_MS = 15_000;
 
@@ -631,6 +650,7 @@ module.exports = {
   extendStorage,
   getSettlementDeposit,
   topUpSettlementDeposit,
+  refreshBatchRegistration,
   setSwapEnabled,
   getPins,
   getStampCoverage,

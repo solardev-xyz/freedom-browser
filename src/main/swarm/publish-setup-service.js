@@ -94,6 +94,9 @@ const SIZES = Object.freeze(
 );
 
 const REQUOTE_MS = 6_000;
+// How many prices in a row may show an extension's batch at another depth
+// than the node's list before the purchase stops (Codex round 50).
+const DEPTH_RECHECKS = 4;
 const WATCH_REFRESH_MS = 15_000;
 const STARTUP_REFRESH_MS = 3_000;
 const PROBE_TIMEOUT_MS = 5_000;
@@ -317,6 +320,10 @@ const REASON_TEXT = Object.freeze({
   // Present, not usable, not on its way, drained: Ant v0.5.81 can't top it
   // up (Codex round 33).
   'batch-expired': 'Your Swarm node reports this storage expired, so it can no longer be extended.',
+  // A list and a price that still show the batch at different sizes after
+  // its registration was re-read from the chain (Codex round 50).
+  'batch-depth-mismatch':
+    "Your Swarm node's list and the chain still show this batch at different sizes, so Freedom stopped without paying anything. Restarting your Swarm node usually brings them back in line; then try again.",
   'no-chequebook': 'Your node reports no chequebook yet. Buying storage normally sets one up.',
   'deposit-self-managed': 'This node manages its chequebook deposit through its own configuration.',
   'managed-outside': MANAGED_OUTSIDE_MESSAGE,
@@ -4787,6 +4794,26 @@ function createPublishSetupService({
     }
     const mixed = mixedQuotes.get(id);
     if (mixed && mixedRate(mixed, balance) === null) observe(`remaining:${id}`, mixed.seq, REMAINING_MOVED, { check: false });
+    // The core's description, whatever rate (Codex round 50): some whole
+    // rate must give floor(balance / rate) within the blocks it allows,
+    // that is floor(balance / low) > floor(balance / (high + 1)).
+    const blocks = describedBlocks(coreExpiries.get(id));
+    if (blocks && !(balance / blocks[0] > balance / (blocks[1] + 1n))) observe(`remaining:${id}`, coreExpiries.get(id).seq, REMAINING_MOVED, { check: false });
+    // A real stamp's amount, or the chain's value, is the balance plus the
+    // chain's total paid out (zero when that read failed): never below the
+    // balance (Codex round 50). Below it, the balance moved; above says
+    // nothing.
+    const bound = amountBounds.get(id);
+    if (bound && bound.amount < balance) observe(`remaining:${id}`, bound.seq, REMAINING_MOVED, { check: false });
+  }
+  // The newest amount (or value) read of each batch, with its request id.
+  const amountBounds = new Map();
+  function observeAmount(seq, id, batch, value) {
+    const amount = toBigInt(decimal(typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value) ?? null);
+    if (amount === null || batch?.exists === false || isPlaceholderStamp(batch)) return;
+    const kept = amountBounds.get(id);
+    if (!kept || kept.seq < seq) amountBounds.set(id, { seq, amount });
+    checkRemaining(id);
   }
   // A balance left a newer countdown contradicts: no balance.
   const REMAINING_MOVED = 'moved';
@@ -4847,13 +4874,27 @@ function createPublishSetupService({
     // allowing a second either side, moves; an overlap says nothing.
     const described = coreExpiries.get(id);
     if (described && rate > 0n) {
-      const at = described.expires - Number((balance / rate) * 5000n);
-      if (at < described.from - 1000 || at > described.to + 1000) observe(`resize:${id}`, described.seq, REMAINING_MOVED, { check: false });
+      // An explicit null is no whole block: a pair predicting one moves.
+      const blocks = balance / rate;
+      if (described.expires === null ? blocks > 0n : outsideRead(described, described.expires - Number(blocks * 5000n))) {
+        observe(`resize:${id}`, described.seq, REMAINING_MOVED, { check: false });
+      }
     }
   }
   // The newest description of each batch the core gave, with its expiry
-  // and the read's dispatch and answer times (ms).
+  // (null: none, no whole block left) and the read's dispatch and answer
+  // times (ms).
   const coreExpiries = new Map();
+  // Whether the core's now `at` falls outside its read, a second either side.
+  const outsideRead = (described, at) => at < described.from - 1000 || at > described.to + 1000;
+  // The whole blocks left a description allows (its expiry less the core's
+  // now, within its read): [low, high], or null.
+  function describedBlocks(described) {
+    if (!Number.isFinite(described?.expires)) return null;
+    const low = Math.max(1, Math.ceil((described.expires - described.to - 1000) / 5000));
+    const high = Math.floor((described.expires - described.from + 1000) / 5000);
+    return high >= low ? [BigInt(low), BigInt(high)] : null;
+  }
   // A complete read of the node's list (`stamps` null: it failed), asked
   // of `of`: room, and each batch's state by ID, the drained ones kept. A
   // failed read leaves the batch an extension targets unknown too. Checked
@@ -4869,6 +4910,7 @@ function createPublishSetupService({
       observe(`batch:${id}`, seq, batchFact(stamp), { check: false });
       observeDepth(seq, id, stamp.depth);
       observeCountdown(seq, id, stamp);
+      observeAmount(seq, id, stamp, stamp.amount);
     }
     if ((stamps ?? []).some(readsNoRate)) observe('rate', seq, undefined, { check: false });
     const target = operation?.kind === 'extend' ? operation.params.batchId : null;
@@ -4897,6 +4939,7 @@ function createPublishSetupService({
       observe(`batch:${id}`, seq, batchFact(stamp), { check: false });
       observeDepth(seq, id, stamp.depth);
       observeCountdown(seq, id, stamp);
+      observeAmount(seq, id, stamp, stamp.amount);
     }
     if ((stamps ?? []).some(readsNoRate)) observe('rate', seq, undefined, { check: false });
     const roomShown = Boolean(stamps) && listHasRoom(stamps);
@@ -5043,6 +5086,7 @@ function createPublishSetupService({
     if (stamp && isExpiredStamp(stamp) && stamp.exists !== false) expiredIds.add(id);
     if (stamp) observeDepth(seq, id, stamp.depth);
     if (stamp) observeCountdown(seq, id, stamp);
+    if (stamp) observeAmount(seq, id, stamp, stamp.amount);
     if (readsNoRate(stamp)) observe('rate', seq, undefined, { check: false });
     observe(`batch:${id}`, seq, stamp ? batchFact(stamp) : undefined);
   }
@@ -5061,6 +5105,7 @@ function createPublishSetupService({
     // the chain's total, so the batch stays unconfirmed as well.
     if (ttl < 0) observe('rate', seq, undefined, { check: false });
     observeCountdown(seq, id, data);
+    observeAmount(seq, id, data, data.value);
     observe(`batch:${id}`, seq, ttl > 0 ? 'live' : 'chain-unconfirmed');
   }
   // What the core read of one batch on Gnosis for a site's add (round 39):
@@ -5068,7 +5113,7 @@ function createPublishSetupService({
   // read, a disagreement with the list withdraws the ask that stands on the
   // batch and has it read again; it is never kept as a drain, and one batch
   // says nothing of room.
-  function recordCoreBatch(seq, id, { verdict, depth, expiresAt = null }, from = now()) {
+  function recordCoreBatch(seq, id, { verdict, depth, expiresAt }, from = now()) {
     if (verdict === 'expired') observe(`batch:${id}`, seq, 'core-expired');
     else if (verdict === 'absent') observe(`batch:${id}`, seq, 'core-absent');
     // The core couldn't read the batch on Gnosis (round 41): unconfirmed
@@ -5076,10 +5121,13 @@ function createPublishSetupService({
     else if (verdict === 'unreadable') observe(`batch:${id}`, seq, undefined);
     else if (verdict === 'live' && Number.isInteger(depth)) {
       observeDepth(seq, id, depth);
-      const expires = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
-      if (Number.isFinite(expires)) {
+      // An explicit null: no whole block left (round 50), apart from an
+      // expiry that is missing or not one.
+      const expires = expiresAt === null ? null : typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+      if (expires === null || Number.isFinite(expires)) {
         const kept = coreExpiries.get(id);
         if (!kept || kept.seq < seq) coreExpiries.set(id, { seq, from, to: now(), expires });
+        checkRemaining(id);
         checkResize(id);
       }
       observe(`batch:${id}`, seq, 'live');
@@ -5973,11 +6021,32 @@ function createPublishSetupService({
         return;
       }
       withdrawFigure(current);
+      // Bounded (Codex round 50): the node's own registration can stay
+      // behind the chain for good (a resize mined, its confirmation lost),
+      // and the two then never agree on their own.
+      current.depthMismatches = (current.depthMismatches ?? 0) + 1;
+      if (current.depthMismatches > DEPTH_RECHECKS) {
+        failOperation(current, 'batch-depth-mismatch');
+        return;
+      }
       current.notice = { kind: 'batch-depth-unconfirmed' };
       emit();
+      // The chain's depth above the node's: its registration is re-read
+      // from the chain once (Ant's connect with no relay keeps the batch's
+      // binding and registers it at its on-chain depth; nothing is paid, and
+      // the resize that caused it is never sent again). Then the list and
+      // the price are read again at once.
+      if (!current.registrationRefreshed && pricedDepth > current.batchDepth && typeof api.refreshBatchRegistration === 'function') {
+        current.registrationRefreshed = true;
+        await api.refreshBatchRegistration({ batchId: current.params.batchId }).catch(() => null);
+        if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
+        scheduleQuote(current, 0);
+        return;
+      }
       scheduleQuote(current);
       return;
     }
+    current.depthMismatches = 0;
     // A resize that also adds days: Ant prices it at (F - 1) x remaining +
     // F x days x 17,280 x rate per chunk, F = 2^(depth added) (funding.rs),
     // so with any balance left it costs more than F x days x 17,280 at the
