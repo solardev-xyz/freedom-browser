@@ -10,15 +10,11 @@ const SHIPPED_SOURCES = require('../../shared/endpoint-sources.json');
 // list, at PublicNode's former URL; eth-pocket and eth-sentio became
 // builtins after it.
 const BUILTIN_SOURCES = {
-  'eth-publicnode': {
-    role: 'rpc',
-    keyed: false,
-    coverage: { 1: 'https://ethereum-rpc.publicnode.com' },
-  },
-  'eth-pocket': { role: 'rpc', keyed: false, coverage: { 1: 'https://eth.api.pocket.network' } },
-  'eth-sentio': { role: 'rpc', keyed: false, coverage: { 1: 'https://mainnet.rpc.sentio.xyz' } },
-  alchemy: { role: 'rpc', keyed: true, coverage: { 1: 'https://eth.alchemy.example/{API_KEY}' } },
-  'colibri-corpus': { role: 'prover', keyed: false, coverage: { 1: 'https://prover.example' } },
+  'eth-publicnode': { role: 'rpc', keyed: false, coverage: { '1': 'https://ethereum-rpc.publicnode.com' } },
+  'eth-pocket': { role: 'rpc', keyed: false, coverage: { '1': 'https://eth.api.pocket.network' } },
+  'eth-sentio': { role: 'rpc', keyed: false, coverage: { '1': 'https://mainnet.rpc.sentio.xyz' } },
+  alchemy: { role: 'rpc', keyed: true, coverage: { '1': 'https://eth.alchemy.example/{API_KEY}' } },
+  'colibri-corpus': { role: 'prover', keyed: false, coverage: { '1': 'https://prover.example' } },
 };
 // The legacy settings store's default public-RPC list, as a settings.json
 // that never edited it still holds it.
@@ -64,7 +60,7 @@ describe('migrateLegacyConfig — the 11-case matrix', () => {
     expect(result.removedSources).toEqual(['eth-publicnode']);
     const added = Object.values(result.endpointSources);
     expect(added).toEqual([
-      { role: 'rpc', keyed: false, coverage: { 1: 'https://my-own-rpc.example' } },
+      { role: 'rpc', keyed: false, coverage: { '1': 'https://my-own-rpc.example' } },
     ]);
   });
 
@@ -80,7 +76,7 @@ describe('migrateLegacyConfig — the 11-case matrix', () => {
     expect(result.endpointSources['migrated-eth-custom']).toEqual({
       role: 'rpc',
       keyed: false,
-      coverage: { 1: 'http://localhost:8545' },
+      coverage: { '1': 'http://localhost:8545' },
     });
   });
 
@@ -105,16 +101,9 @@ describe('migrateLegacyConfig — the 11-case matrix', () => {
   });
 
   test('8. custom-chain rpcUrls are not migrated (load() surfaces them as catalog sources)', () => {
-    const result = run(
-      {},
-      {
-        8453: {
-          chainId: 8453,
-          name: 'Base',
-          rpcUrls: ['https://base.example', 'https://base2.example'],
-        },
-      }
-    );
+    const result = run({}, {
+      '8453': { chainId: 8453, name: 'Base', rpcUrls: ['https://base.example', 'https://base2.example'] },
+    });
     // The chain's rpcUrls stay on its custom-chains.json definition;
     // copying them here would double them against load()'s catalog: sources.
     expect(result.endpointSources).toEqual({});
@@ -142,11 +131,7 @@ describe('migrateLegacyConfig — the 11-case matrix', () => {
   });
 
   test('10. blockUnverifiedEns is not network config — never appears in the output', () => {
-    const result = run({
-      blockUnverifiedEns: false,
-      enableEnsCustomRpc: true,
-      ensRpcUrl: 'http://x',
-    });
+    const result = run({ blockUnverifiedEns: false, enableEnsCustomRpc: true, ensRpcUrl: 'http://x' });
     expect(JSON.stringify(result)).not.toContain('blockUnverified');
   });
 
@@ -201,7 +186,7 @@ describe('migrateLegacyConfig — the 11-case matrix', () => {
     expect(result.removedSources).not.toContain('eth-pocket');
     expect(result.removedSources).not.toContain('eth-sentio');
     expect(Object.values(result.endpointSources)).toEqual([
-      { role: 'rpc', keyed: false, coverage: { 1: 'https://my-own-rpc.example' } },
+      { role: 'rpc', keyed: false, coverage: { '1': 'https://my-own-rpc.example' } },
     ]);
   });
 
@@ -240,9 +225,26 @@ describe('migrateLegacyConfig — the 11-case matrix', () => {
     expect(result).toEqual({ ...EMPTY, removedSources: ['eth-publicnode'] });
   });
 
+  test('a list naming only Ankr reads as empty and keeps every builtin, as on release/0.8.9', () => {
+    // release/0.8.9 dropped Ankr (retired, keyed) before diffing, so this
+    // list was empty there and changed nothing.
+    expect(run({ ensPublicRpcProviders: ['https://rpc.ankr.com/eth'] })).toEqual(EMPTY);
+    expect(run({ ensPublicRpcProviders: [' https://rpc.ankr.com/eth ', ''] })).toEqual(EMPTY);
+    expect(
+      migrateLegacyConfig({
+        settings: { ensPublicRpcProviders: ['https://rpc.ankr.com/eth'] },
+        builtinSources: SHIPPED_SOURCES,
+      })
+    ).toEqual(EMPTY);
+    // Beside another departed server it still counts for nothing: that list
+    // takes PublicNode off, exactly as without Ankr.
+    expect(
+      run({ ensPublicRpcProviders: ['https://rpc.ankr.com/eth', 'https://cloudflare-eth.com'] })
+    ).toEqual({ ...EMPTY, removedSources: ['eth-publicnode'] });
+  });
+
   test('against the shipped catalog, the legacy default list migrates to nothing', () => {
-    const shipped = (settings) =>
-      migrateLegacyConfig({ settings, builtinSources: SHIPPED_SOURCES });
+    const shipped = (settings) => migrateLegacyConfig({ settings, builtinSources: SHIPPED_SOURCES });
     expect(shipped({ ensPublicRpcProviders: DEFAULT_LIST })).toEqual(EMPTY);
     // A list that left PublicNode out keeps it off, even when the rest of it
     // names only servers that left the builtins.
@@ -288,14 +290,12 @@ describe('migrateLegacyConfig — the 11-case matrix', () => {
 });
 
 describe('isFormerBuiltinCopy', () => {
-  const rpc = (url) => ({ role: 'rpc', keyed: false, coverage: { 1: url } });
+  const rpc = (url) => ({ role: 'rpc', keyed: false, coverage: { '1': url } });
 
   test('a source under a former builtin id that repeats its former URL is a copy', () => {
     expect(isFormerBuiltinCopy('eth-cloudflare', rpc('https://cloudflare-eth.com'))).toBe(true);
     expect(isFormerBuiltinCopy('eth-merkle', rpc(' https://eth.merkle.io '))).toBe(true);
-    expect(isFormerBuiltinCopy('eth-publicnode', rpc('https://ethereum.publicnode.com'))).toBe(
-      true
-    );
+    expect(isFormerBuiltinCopy('eth-publicnode', rpc('https://ethereum.publicnode.com'))).toBe(true);
     expect(isFormerBuiltinCopy('eth-blastapi', rpc('https://eth-mainnet.public.blastapi.io'))).toBe(
       true
     );
@@ -309,12 +309,12 @@ describe('isFormerBuiltinCopy', () => {
       isFormerBuiltinCopy('eth-merkle', {
         role: 'rpc',
         keyed: false,
-        coverage: { 1: 'https://eth.merkle.io', 100: 'https://gnosis.mine.example' },
+        coverage: { '1': 'https://eth.merkle.io', '100': 'https://gnosis.mine.example' },
       })
     ).toBe(false);
-    expect(isFormerBuiltinCopy('eth-publicnode', rpc('https://ethereum-rpc.publicnode.com'))).toBe(
-      false
-    );
+    expect(
+      isFormerBuiltinCopy('eth-publicnode', rpc('https://ethereum-rpc.publicnode.com'))
+    ).toBe(false);
     expect(isFormerBuiltinCopy('eth-merkle', { role: 'rpc', keyed: false, coverage: {} })).toBe(
       false
     );
