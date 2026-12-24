@@ -1521,7 +1521,9 @@
       chain: SEND_CHAIN,
       cost: decimal(),
       reserve: decimal(),
-      toSend: nullable(decimal()),
+      // Asked once funds the node's wallet waited for arrived (#1571: a
+      // purchase is only ever asked about on a funded price).
+      fundsReceived: boolean(),
       price: nullable(decimal()),
       size: nullable(integer({ min: 1 })),
       days: nullable(integer({ min: 1 })),
@@ -1547,6 +1549,22 @@
     heading: (view) => STORAGE_HEADINGS[view.action],
     approve: (view) => STORAGE_APPROVE[view.action],
     render(view, ui, body) {
+      // The wallet held too little when this was chosen, and the funds have
+      // arrived (#1571: asked only on a funded price, a fresh approval).
+      if (view.fundsReceived === true) {
+        const grows = view.action === 'extend' && view.size !== null;
+        const added = view.days !== null ? dayText(view.days) : null;
+        const what =
+          view.action === 'buy'
+            ? `buy ${view.size !== null ? formatStorageSize(view.size) : 'storage'}${added ? ` for ${added}` : ''}`
+            : view.action === 'extend'
+              ? grows
+                ? `grow this storage to ${formatStorageSize(view.size)}${added ? ` and add ${added}` : ''}`
+                : `add ${added ?? 'time'} to this storage`
+              : 'top up the deposit';
+        const amount = view.action === 'deposit' ? (view.deposit !== null ? xbzz(view.deposit) : null) : view.price !== null ? `${grows ? 'up to ' : ''}${xbzz(view.price)}` : null;
+        body.append(ui.note(`Funds received: ${what}${amount ? ` for ${amount}` : ''}?`));
+      }
       // What the node's list showed when last read, dated, and that a
       // site's storage can still appear: facts, said before what this adds
       // (Codex rounds 31, 35). Main withdraws this card when a newer read
@@ -1596,15 +1614,6 @@
         ui.own('Network', chainText(view.chain)),
         ui.note('Your node pays in xBZZ from its wallet, and swaps xDAI for any it lacks.')
       );
-      if (view.toSend !== null && growing) {
-        // Growing a batch (Codex round 59): the price falls while the card is
-        // open, so a shortfall at the most it costs may be gone by the time
-        // it is paid. Said as that, with where the exact amount comes from.
-        body.append(ui.note(`At the most this can cost, your node's wallet would need up to ${xdai(view.toSend)} more, and as the price falls it may need less or nothing. Don't send anything yet: once you approve, Freedom reads the price again and, if anything is still needed, shows the exact amount to send.`));
-      } else if (view.toSend !== null) {
-        // What happens next is a check, never a promise (Codex round 27).
-        body.append(ui.note(`Your node's wallet needs ${xdai(view.toSend)} more. Once it arrives, Freedom checks the balance and the price again before the purchase goes ahead.`));
-      }
       if (view.action === 'buy' && view.immutable === true) {
         body.append(ui.note("Once this storage is full, it can't take more uploads, and nothing in it is overwritten."));
       }

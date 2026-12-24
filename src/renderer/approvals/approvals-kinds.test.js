@@ -1011,7 +1011,7 @@ describe('the wallet\'s own kinds', () => {
       chain: GNOSIS,
       cost: '420000000000000000',
       reserve: '15000000000000000',
-      toSend: '120000000000000000',
+      fundsReceived: false,
       price: '2500000000000000',
       size: 688_000_000,
       days: 30,
@@ -1099,7 +1099,7 @@ describe('the wallet\'s own kinds', () => {
 
   // What the Swarm node's wallet spends on storage (publish-setup-service.js):
   // every field main's record of the purchase.
-  test("storage the node's wallet pays for: what it buys, the most it costs, from which wallet, and what is still to send", () => {
+  test("storage the node's wallet pays for: what it buys, the most it costs, from which wallet, and whether the funds it waited for arrived", () => {
     const buy = render('wallet.swarm_storage', WALLET['wallet.swarm_storage']);
     expect([buy.heading, buy.approve]).toEqual(['Buy Storage', 'Buy']);
     const text = buy.body.textContent;
@@ -1112,13 +1112,15 @@ describe('the wallet\'s own kinds', () => {
       '0.015 xDAI',
       `Your Swarm node's wallet  ${OTHER}`,
       'Gnosis Chain (chain 100)',
-      // The next check, never a promise that it goes ahead (round 27).
-      "Your node's wallet needs 0.12 xDAI more. Once it arrives, Freedom checks the balance and the price again before the purchase goes ahead.",
       "Once this storage is full, it can't take more uploads",
     ]) {
       expect(text).toContain(expected);
     }
     expect(text).toContain('Set aside for network fees');
+    // Asked once the funds the wallet waited for arrived (#1571: only ever
+    // on a funded price; the owner's decision, 2026-12-24): said first.
+    expect(text).not.toContain('Funds received');
+    expect(render('wallet.swarm_storage', { ...WALLET['wallet.swarm_storage'], fundsReceived: true }).body.textContent.startsWith('Funds received: buy 688 MB for 30 days for 0.25 xBZZ?')).toBe(true);
     expect(text).not.toContain('goes ahead once it arrives');
     expect(text).not.toContain('An earlier storage purchase');
     // Beside an earlier buy that may have paid (round 30): said first.
@@ -1155,7 +1157,7 @@ describe('the wallet\'s own kinds', () => {
     expect(besideText).not.toContain('automatic refills');
 
     const BATCH = 'cd'.repeat(32);
-    const extend = { ...WALLET['wallet.swarm_storage'], action: 'extend', batch: BATCH, size: 2_600_000_000, days: 1, immutable: null, deposit: null, toSend: null };
+    const extend = { ...WALLET['wallet.swarm_storage'], action: 'extend', batch: BATCH, size: 2_600_000_000, days: 1, immutable: null, deposit: null, fundsReceived: false };
     expect(checkMessage(message('wallet.swarm_storage', extend)).valid).toBe(true);
     const longer = render('wallet.swarm_storage', extend);
     expect([longer.heading, longer.approve]).toEqual(['Extend Storage', 'Extend']);
@@ -1163,6 +1165,7 @@ describe('the wallet\'s own kinds', () => {
     expect(longer.body.textContent).toContain('1 day');
     expect(longer.body.textContent).toContain('2.6 GB');
     expect(longer.body.textContent).not.toContain('needs');
+    expect(longer.body.textContent).not.toContain('Funds received');
     // Growing a batch: its price a ceiling, read again right before paying
     // (round 57); keeping it longer alone, an exact price.
     expect(longer.body.textContent).toContain('Price');
@@ -1171,17 +1174,13 @@ describe('the wallet\'s own kinds', () => {
     const onlyLonger = render('wallet.swarm_storage', { ...extend, size: null }).body.textContent;
     expect(onlyLonger).not.toMatch(/PriceUp to /);
     expect(onlyLonger).not.toContain('reads the price again right before paying');
-    // Growing a batch short of xDAI (Codex round 59): never a categorical
-    // need, since the price can fall below what the wallet holds before
-    // it is paid; the exact amount comes after the approval. Keeping it
-    // longer, short, still says the need as it is.
-    const growingShort = render('wallet.swarm_storage', { ...extend, toSend: '20000000000000000' }).body.textContent;
-    expect(growingShort).not.toContain("Your node's wallet needs");
-    expect(growingShort).toContain("At the most this can cost, your node's wallet would need up to 0.02 xDAI more, and as the price falls it may need less or nothing.");
-    expect(growingShort).toContain("Don't send anything yet: once you approve, Freedom reads the price again and, if anything is still needed, shows the exact amount to send.");
-    const longerShort = render('wallet.swarm_storage', { ...extend, size: null, toSend: '20000000000000000' }).body.textContent;
-    expect(longerShort).toContain("Your node's wallet needs 0.02 xDAI more.");
-    expect(longerShort).not.toContain('At the most this can cost');
+    // Once the funds arrived: growing (its price a ceiling), keeping longer,
+    // and a top-up, each named. No card ever says what to send: it is only
+    // asked on a funded price.
+    expect(render('wallet.swarm_storage', { ...extend, fundsReceived: true }).body.textContent).toContain('Funds received: grow this storage to 2.6 GB and add 1 day for up to 0.25 xBZZ?');
+    expect(render('wallet.swarm_storage', { ...extend, size: null, fundsReceived: true }).body.textContent).toContain('Funds received: add 1 day to this storage for 0.25 xBZZ?');
+    expect(render('wallet.swarm_storage', { ...extend, action: 'deposit', batch: null, size: null, days: null, price: null, deposit: '5000000000000000', fundsReceived: true }).body.textContent).toContain('Funds received: top up the deposit for 0.5 xBZZ?');
+    expect(checkMessage(message('wallet.swarm_storage', { ...extend, fundsReceived: null })).valid).toBe(false);
 
     const deposit = { ...extend, action: 'deposit', batch: null, size: null, days: null, price: null, deposit: '5000000000000000' };
     expect(checkMessage(message('wallet.swarm_storage', deposit)).valid).toBe(true);

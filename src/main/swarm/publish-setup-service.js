@@ -18,15 +18,19 @@
  *   - The armed operation: a buy, an extend or a deposit top-up the user
  *     chose. A top-up refills the deposit to the node's target or, on Ant
  *     releases with freedom-hq/ant#126, adds an amount the user picked.
- *     While it waits for funds it re-quotes every few seconds, and the
- *     first quote with `sufficientFunds` fires the write route exactly once.
+ *     While it waits for funds it re-quotes every few seconds; once a quote
+ *     has `sufficientFunds`, the user approves it and the write route fires
+ *     exactly once.
  *     It lives here rather than in a window, so closing the screen does not
  *     drop it.
  *   - The approval of what it spends. The sidebar only chooses the
  *     operation: the node is told to pay only once the user approves it in
  *     the approvals panel of the window that chose it (freedom-core design
  *     0011; wallet-approvals.js `confirmStorage`), with main's record of
- *     the purchase from the node's first price. A later price that would
+ *     the purchase from a fresh price the wallet covers. Choosing a plan
+ *     approves nothing, and nothing is asked while the wallet is short: the
+ *     amount to send is advisory, and the approval comes once the funds are
+ *     there (the owner's decision, 2026-12-24). A later price that would
  *     take more xDAI or xBZZ than was approved asks again; a rejection drops
  *     the operation, and nothing is spent.
  *   - The node restart the user can ask for to recover a failed or stuck
@@ -1629,15 +1633,14 @@ function createPublishSetupService({
   }
 
   // The profile's key changed or went (another read, a lock that keeps no
-  // address): a short figure or an open ask naming the old key is withdrawn
-  // and held, and the change published.
+  // address): a short figure naming the old key is withdrawn and held, and
+  // the change published. (No card is ever open on a short price.)
   function walletNoLongerVerified() {
     const current = operation;
     const quote = current?.quote;
     const short = quote && quote.sufficientFunds === false && (toBigInt(quote.xdaiToSendWei) ?? 0n) > 0n;
     if (current && short && TRACKING_PHASES.has(current.phase) && !walletIsOwn(quote.walletAddress)) {
-      if (current.phase === APPROVING_PHASE) withdrawAsk(current);
-      if (current.phase === APPROVING_PHASE || current.phase === 'awaiting-funds') current.phase = 'quoting';
+      if (current.phase === 'awaiting-funds') current.phase = 'quoting';
       current.withheld = ownWallet === null ? ownWalletReason : 'setting-up';
       current.notice = { kind: 'withheld' };
       if (!quoteTimer) scheduleQuote(current);
@@ -1663,15 +1666,16 @@ function createPublishSetupService({
 
   /**
    * A shortfall to pay now: on Freedom's node, running, to the vault's own
-   * key, at the price approved.
+   * key. Advisory (the owner's decision, 2026-12-24): a move between the
+   * user's own wallets that nothing spends on; no approval exists while it
+   * waits. Shown while the figure holds on what it was built from (round
+   * 36), and withdrawn on any read that fails or contradicts it.
    */
   function payableNow(op) {
     const quote = op?.quote;
     if (op?.phase !== 'awaiting-funds' || !quote || quote.sufficientFunds !== false) return false;
     if ((toBigInt(quote.xdaiToSendWei) ?? 0n) <= 0n) return false;
-    // The one decider (round 36): the approval holds on what it was given
-    // on, and the figure on what it was built from.
-    return ownNodeUp() && walletIsOwn(quote.walletAddress) && authorized(op) && askValid(op);
+    return ownNodeUp() && walletIsOwn(quote.walletAddress) && askValid(op);
   }
   // Top-ups and swaps that may still land (payment-book.js), kept with the
   // profile.
@@ -3696,10 +3700,6 @@ function createPublishSetupService({
   /** The approval's view, wallet-approvals.js `confirmStorage`'s request. */
   function spendRequest(op, record, quote = op.quote) {
     const { kind, params } = op;
-    let toSend = null;
-    if (quote && !quote.sufficientFunds && toBigInt(quote.xdaiToSendWei) > 0n) {
-      toSend = toBigInt(quote.xdaiToSendWei).toString();
-    }
     const depth = kind === 'buy' ? params.depth : kind === 'extend' ? params.depth : null;
     return {
       action: kind,
@@ -3707,7 +3707,9 @@ function createPublishSetupService({
       chainId: GNOSIS_CHAIN_ID,
       cost: record.swapXdaiWei.toString(),
       reserve: record.gasWei.toString(),
-      toSend,
+      // The card is asked only on a funded price (the owner's decision,
+      // 2026-12-24); after a wait for funds it says they arrived.
+      fundsReceived: op.waitedForFunds === true,
       price: kind === 'deposit' ? null : (quote?.planCostPlur ?? null),
       deposit: record.depositPlur > 0n ? record.depositPlur.toString() : null,
       size: sizeOf(depth),
@@ -4001,13 +4003,7 @@ function createPublishSetupService({
       return;
     }
     if (current.revoked) return;
-    // A short price is asked about only for the vault's own key, as checked
-    // again at the handoff.
     const askedQuote = owner?.quote ?? current.quote;
-    if (askedQuote && askedQuote.sufficientFunds === false && (toBigInt(askedQuote.xdaiToSendWei) ?? 0n) > 0n && !walletIsOwn(askedQuote.walletAddress)) {
-      scheduleQuote(current);
-      return;
-    }
     clearQuoteTimer();
     const controller = new AbortController();
     current.asking = controller;
@@ -4098,16 +4094,14 @@ function createPublishSetupService({
   }
 
   /**
-   * Whether the approval covers what the next write may spend now. When it
-   * doesn't, asks (askApproval, then `next`) and answers false; so does a
-   * price main can't read, which is quoted again.
+   * A funded price the approval doesn't authorize: asked about
+   * (askApproval, then `next`); one main can't read is quoted again.
    */
   async function approvedNow(current, next, owner = null) {
     const record = spendRecord(current);
-    if (authorized(current)) return true;
-    // A price not approved is nothing to pay: the figure on screen goes, and
-    // says so at once, while the panel is asked about it (the node's version
-    // read first, which can take a while).
+    // The shortfall shown until now goes, at once, while the panel is asked
+    // about the funded price (the node's version read first, which can take
+    // a while).
     if (current.phase === 'awaiting-funds') {
       current.phase = 'quoting';
       emit();
@@ -4116,10 +4110,9 @@ function createPublishSetupService({
       current.notice = { kind: 'unreadable-price' };
       emit();
       scheduleQuote(current);
-      return false;
+      return;
     }
     await askApproval(current, record, next, owner);
-    return false;
   }
 
   async function execute(current) {
@@ -5851,6 +5844,11 @@ function createPublishSetupService({
     // A standing transfer checked as soon as the balance and the rate it
     // needs answer (Codex round 64), whatever the minimum is doing.
     if (batchId) {
+      // With no days added the rate isn't part of the cost (Codex round 65):
+      // the balance alone decides, as soon as it answers.
+      void remainingRead.then((left) => {
+        if (left !== null && !(Number(operation?.params?.days) > 0)) transferAtBalance(batchId, 1n, left);
+      });
       void Promise.all([pricing, remainingRead]).then(([rate, left]) => {
         if (rate !== null && left !== null) transferAtBalance(batchId, rate, left);
       });
@@ -5883,7 +5881,7 @@ function createPublishSetupService({
   }
   function balanceUnread(batchId) {
     const current = operation;
-    if (!current || current.kind !== 'extend' || current.params?.depth == null || current.params.batchId !== batchId || current.phase !== 'awaiting-funds' || !current.quote) return;
+    if (!current || current.kind !== 'extend' || current.params.batchId !== batchId || current.phase !== 'awaiting-funds' || !current.quote) return;
     withdrawFigure(current);
     current.notice = { kind: 'chain-balance-unconfirmed' };
     emit();
@@ -6539,13 +6537,12 @@ function createPublishSetupService({
   /**
    * The one decider (Codex rounds 35, 36): whether what an ask, or an
    * approval, stands on still holds. `mode` 'ask' reads the operation's
-   * snapshot; 'authorization' the one its approval was given on, where the
-   * payer's xDAI rising toward the need (the funding it waits for) is the
-   * one change allowed. `fresh`: inputs that must have been read again
-   * since (the final check's). Answers 'valid'; 'failed', a newer read of an
-   * input (or one required afresh) couldn't be read; or 'changed', a newer
-   * observation differs from the value it stands on (exact, before any
-   * rounding; unknown equals nothing).
+   * snapshot; 'authorization' the one its approval was given on (a funded
+   * price, between the tap and the write). `fresh`: inputs that must have
+   * been read again since (the final check's). Answers 'valid'; 'failed', a
+   * newer read of an input (or one required afresh) couldn't be read; or
+   * 'changed', a newer observation differs from the value it stands on
+   * (exact, before any rounding; unknown equals nothing).
    */
   function askState(op, mode = 'ask', { fresh = null, life = true, panel = false } = {}) {
     const entries = mode === 'authorization' ? op?.approvedSnapshot : op?.snapshot;
@@ -6585,12 +6582,6 @@ function createPublishSetupService({
         // once it reads (Codex round 57). A countdown Ant couldn't read
         // (its -1) withholds only.
         if (resize && entry.key === 'rate' && seen.cause !== 'countdown' && seen.cause !== 'conflict') return 'changed';
-        // A resize approved with a swap whose pool read then failed, priced
-        // now with none to acquire (decay took the shortfall): no later
-        // price would read that pool again, so the approval goes, and the
-        // price that needs no swap is asked about (Codex round 59). With a
-        // swap still needed, it withholds.
-        if (ceiling && (entry.key === 'pool' || entry.key.startsWith('swap:')) && swapless(op)) return 'changed';
         failed = true;
         continue;
       }
@@ -6612,20 +6603,9 @@ function createPublishSetupService({
         if (entry.key === ceiling.pair && typeof seen.value === 'string' && seen.value.endsWith(`:${ceiling.rate}`)) continue;
         if (entry.key === ceiling.price && underCeiling(entry.value, seen.value)) continue;
       }
-      // The one change an approval allows: the payer's xDAI rising, between
-      // two balances read as numbers. A verified landing (`landed:<hash>`)
-      // is a change, never compared as a number (round 37).
-      const decimalPair = isDecimal(entry.value) && isDecimal(seen.value);
-      const rising = mode === 'authorization' && entry.key.startsWith('xdai:') && decimalPair && BigInt(seen.value) >= BigInt(entry.value);
-      if (rising) continue;
       return 'changed';
     }
     return failed ? 'failed' : 'valid';
-  }
-  // Whether the operation's current price acquires no xBZZ: its snapshot,
-  // read, holds no swap and no pool.
-  function swapless(op) {
-    return Array.isArray(op.snapshot) && op.snapshot.length > 0 && !op.snapshot.some((entry) => entry.key === 'pool' || entry.key.startsWith('swap:'));
   }
   // A zero-day resize's approval as a ceiling for one exact outcome (the
   // coordinator's decision for the owner, round 56): the same batch, depth,
@@ -6688,10 +6668,11 @@ function createPublishSetupService({
 
   // Run on every new observation. While asking or waiting for funds: an ask
   // a newer read contradicts is withdrawn (the open approval closed, the
-  // figure gone, the price read again), and an approval whose snapshot is
-  // contradicted goes with it; one an input of couldn't be read loses its
-  // funding instructions only. While executing, the last check before the
-  // budget opens decides (execute).
+  // figure gone, the price read again); one an input of couldn't be read
+  // loses its funding instructions only. An approval, given on a funded
+  // price, holds only until its write: one whose snapshot is contradicted
+  // goes. While executing, the last check before the budget opens decides
+  // (execute).
   function checkAsk() {
     // A settlement held for its book is decided once the book is known.
     if (heldSettlements.size > 0) settleHeldAll();
@@ -6703,7 +6684,7 @@ function createPublishSetupService({
     // executing, the last check before the budget opens refuses on it.
     // A budget paused for a retry spends nothing until it opens again, so a
     // contradiction meanwhile is remembered too (Codex round 38).
-    const holding = current.approval && current.approvedSnapshot && (!current.budgetOpen || current.budgetPaused) && (QUOTING_PHASES.has(current.phase) || current.phase === APPROVING_PHASE || current.phase === 'executing');
+    const holding = current.approval && current.approvedSnapshot && (!current.budgetOpen || current.budgetPaused) && (current.phase === 'quoting' || current.phase === APPROVING_PHASE || current.phase === 'executing');
     const revoked = holding && askState(current, 'authorization') === 'changed';
     if (revoked && current.phase === 'executing') current.approvalRevoked = true;
     if (!(current.phase === APPROVING_PHASE || current.phase === 'awaiting-funds')) {
@@ -6738,15 +6719,12 @@ function createPublishSetupService({
     }
     if (!current.snapshot) return;
     const state = askState(current, 'ask', { panel: current.phase === APPROVING_PHASE });
-    // A failed input of either snapshot: the approved one holds what the
-    // figure doesn't (a buy's room), so its failure counts the same (round
-    // 40). The figure goes at once, published at once, while an open card
-    // stays open; the list, if it is that, is read again.
-    const authorizationFailed = Boolean(current.approval && current.approvedSnapshot) && askState(current, 'authorization') === 'failed';
-    if (state === 'valid' && !authorizationFailed) return;
-    if (state === 'failed' || state === 'valid') {
+    // A failed input: the figure goes at once, published at once, while an
+    // open card stays open; the list, if it is that, is read again.
+    if (state === 'valid') return;
+    if (state === 'failed') {
       if (current.phase !== 'awaiting-funds') return;
-      const roomUnread = Boolean(observations.get('room')?.failed) && [...(current.approvedSnapshot ?? []), ...current.snapshot].some((entry) => entry.key === 'room');
+      const roomUnread = Boolean(observations.get('room')?.failed) && current.snapshot.some((entry) => entry.key === 'room');
       withdrawFigure(current);
       current.notice = { kind: 'figures-unconfirmed' };
       emit();
@@ -6829,7 +6807,9 @@ function createPublishSetupService({
   let samplingDone = null;
   let releaseSampling = null;
   function openWindow(current) {
-    if (!(current.kind === 'extend' && current.params?.depth != null)) return () => {};
+    // Any extension (Codex round 65: a plain one's list stands on the batch
+    // read on its own too, which a site's list can cut across).
+    if (current.kind !== 'extend') return () => {};
     if (samplingWindows === 0) samplingDone = new Promise((resolve) => (releaseSampling = resolve));
     samplingWindows += 1;
     let open = true;
@@ -7265,6 +7245,29 @@ function createPublishSetupService({
       // together, which a newer countdown can contradict (Codex round 56).
       if (!(Number(current.params.days) > 0)) bindResizePair(current, built.entries, priceSeq, res.data, { seq: floorSeq, value: (floor.price > 1n ? floor.price : 1n).toString() });
     }
+    // A plain extension's batch balance on the chain, read like a resize's
+    // (Codex round 65): it is what says whether the batch lasts until the
+    // top-up, before anything asks for funds or approval, not only right
+    // before paying (lifeVerdict reads it, below). Unread, nothing is shown.
+    if (current.kind === 'extend' && current.params.depth == null) {
+      const { remaining } = await readFloor(current.params.batchId);
+      if (operation !== current || !QUOTING_PHASES.has(current.phase) || !owns()) return;
+      if (current.readGen !== gen || !ownNodeUp() || !sameNode(pricedBy)) {
+        if (!quoteTimer) scheduleQuote(current);
+        return;
+      }
+      if (remaining === null) {
+        if (current.finalCheck) {
+          refuseApproval(current);
+          return;
+        }
+        withdrawFigure(current);
+        current.notice = { kind: 'chain-balance-unconfirmed' };
+        emit();
+        scheduleQuote(current);
+        return;
+      }
+    }
     // An extension of a batch that would run out before its top-up reaches
     // the contract (Codex round 53): ended, nothing paid. One whose time
     // left no reading says (round 54) asks nothing until one does.
@@ -7444,6 +7447,8 @@ function createPublishSetupService({
         return;
       }
     }
+    // The figure on screen, if any, before this price replaces it.
+    const shownBefore = current.phase === 'awaiting-funds' ? current.quote : null;
     current.quote = quote;
     // The price as Ant gave it: what a standing transfer is checked
     // against when a floor read's balance answers (Codex round 64).
@@ -7455,19 +7460,26 @@ function createPublishSetupService({
     // An approval whose snapshot no longer holds authorizes nothing (Codex
     // round 36): asked again, even for a price it would cover.
     if (current.approval && askState(current, 'authorization') === 'changed') dropApproval(current);
-    // A figure up for an older price this approval no longer authorizes
-    // goes at once, before the wallet read below, so nothing shows it.
-    if (current.phase === 'awaiting-funds' && !authorized(current)) {
-      current.phase = 'quoting';
-      emit();
-    }
-    // A short price asks the user to send xDAI to the node's wallet: only to
-    // the vault's own Bee wallet, checked before the panel is asked about it
-    // or anything shows where to pay. A node on another identity (a
-    // temporary one, before the vault's is put in) gets no request.
-    const short = quote.sufficientFunds === false && (toBigInt(quote.xdaiToSendWei) ?? 0n) > 0n;
-    if (short) {
-      await refreshOwnWallet();
+    // A short price: no approval is asked for, and none waits for funds (the
+    // owner's decision, 2026-12-24): one given before a price found the
+    // wallet short goes, and the user confirms afresh, on a fresh funded
+    // price, once the funds arrive. Meanwhile Setup shows what to send to
+    // the node's wallet, advisory (a move between the user's own wallets
+    // nothing spends on): only to the vault's own Bee wallet, checked before
+    // anything shows where to pay. A node on another identity (a temporary
+    // one, before the vault's is put in) gets no request.
+    if (!quote.sufficientFunds) {
+      if (current.approval) dropApproval(current);
+      // Another figure than the one on screen (another wallet, or another
+      // amount as shown, to the cent) goes at once, before the reads below,
+      // so nothing shows the old one meanwhile.
+      if (shownBefore && (shownBefore.send?.wei !== quote.send?.wei || shownBefore.walletAddress !== quote.walletAddress)) {
+        current.phase = 'quoting';
+        emit();
+      }
+      // The node must be one that can hold a purchase to its approval at
+      // all before anything says to fund it.
+      const [, version] = await Promise.all([refreshOwnWallet(), nodeVersion()]);
       if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
       if (current.readGen !== gen || !ownNodeUp()) {
         if (!quoteTimer) scheduleQuote(current);
@@ -7488,6 +7500,12 @@ function createPublishSetupService({
         scheduleQuote(current, 0);
         return;
       }
+      // A version read that failed says nothing here: the card checks it
+      // again before anything is asked.
+      if (version !== null && !supportsCappedSpends(version)) {
+        failOperation(current, 'legacy-node');
+        return;
+      }
       if (!walletIsOwn(quote.walletAddress)) {
         current.withheld = ownWallet === null ? ownWalletReason : 'setting-up';
         current.phase = 'quoting';
@@ -7496,10 +7514,31 @@ function createPublishSetupService({
         scheduleQuote(current);
         return;
       }
+      current.withheld = null;
+      // A resize short by a block or so of rent its price sampled earlier,
+      // while the wallet already covers the cost at the floor read's block
+      // and holds the reserve (Codex round 61), or the transfer there would
+      // be a smaller figure (round 63): nothing is said to send; priced
+      // again at the next poll.
+      if (current.kind === 'extend' && current.params.depth != null && lowerAtFloor(current, res.data, taggedFloor)) {
+        withdrawFigure(current);
+        current.notice = { kind: 'price-rechecking' };
+        emit();
+        scheduleQuote(current);
+        return;
+      }
+      // Short: what to send, said while this price stands; the card that
+      // follows says the funds arrived.
+      current.waitedForFunds = true;
+      current.phase = 'awaiting-funds';
+      emit();
+      scheduleQuote(current);
+      return;
     }
     current.withheld = null;
-    // An approval an input of couldn't be read again since authorizes
-    // nothing yet: no figure, no write, until a readable read. The list,
+    // Between the tap and the write (the final check, or a dispatch price
+    // superseded): an approval an input of couldn't be read again since
+    // authorizes nothing yet, no write until a readable read. The list,
     // which no price reads, is read again now (round 39). One for another
     // node run or payer, or below this price, is no approval of it: asked
     // again below.
@@ -7511,33 +7550,14 @@ function createPublishSetupService({
       scheduleQuote(current);
       return;
     }
-    // Asked on the first price, and again on one the approval no longer
-    // authorizes. Authorized: decided here, nothing awaited between this
-    // price's checks and what follows.
+    // A funded price: asked about now ("Funds received" after a wait), and
+    // again on one the approval no longer authorizes. Authorized: decided
+    // here, nothing awaited between this price's checks and the write.
     if (!authorized(current)) {
       await approvedNow(current, () => quoteAgain(current), { read, quote });
       return;
     }
-    if (quote.sufficientFunds) {
-      await execute(current);
-      return;
-    }
-    // A resize short by a block or so of rent its price sampled earlier,
-    // while the wallet already covers the cost at the floor read's block
-    // and holds the reserve (Codex round 61), or the transfer there would
-    // be a smaller figure (round 63): nothing is said to send; priced
-    // again at the next poll.
-    if (current.kind === 'extend' && current.params.depth != null && lowerAtFloor(current, res.data, taggedFloor)) {
-      withdrawFigure(current);
-      current.notice = { kind: 'price-rechecking' };
-      emit();
-      scheduleQuote(current);
-      return;
-    }
-    // Short: what to send, said while this price stands.
-    current.phase = 'awaiting-funds';
-    emit();
-    scheduleQuote(current);
+    await execute(current);
   }
 
   /**

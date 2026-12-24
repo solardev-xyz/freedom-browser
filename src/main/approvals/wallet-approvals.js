@@ -829,8 +829,9 @@ function createWalletApprovals({
    * `wallet.swarm_storage` (publish-setup-service.js). Everything shown is
    * main's: the action (`buy`, `extend` or `deposit`), the node wallet that
    * pays (`wallet`), the chain, the most xDAI it may swap for xBZZ (`cost`,
-   * wei), what it sets aside for network fees (`reserve`, wei), the xDAI still to send
-   * to it (`toSend`), and what it buys: the storage's price in xBZZ
+   * wei), what it sets aside for network fees (`reserve`, wei), whether it
+   * is asked once funds the wallet waited for arrived (`fundsReceived`; it
+   * is only ever asked on a funded price, #1571), and what it buys: the storage's price in xBZZ
    * (`price`, PLUR), a size in bytes (`size`), days (`days`), whether the
    * batch is immutable (`immutable`), the batch extended (`batch`), and the
    * xBZZ deposited in the chequebook (`deposit`, PLUR). `signal`
@@ -869,7 +870,7 @@ function createWalletApprovals({
     chainId,
     cost,
     reserve,
-    toSend = null,
+    fundsReceived = false,
     price = null,
     size = null,
     days = null,
@@ -906,7 +907,7 @@ function createWalletApprovals({
     if (reserveWei === null) throw new Error('wallet-approvals: no gas reserve for a storage purchase');
     const optional = (value, ok) => (value === null || value === undefined ? null : ok(value) ? value : undefined);
     const fields = {
-      toSend: toSend === null || toSend === undefined ? null : decimal(toSend) ?? undefined,
+      fundsReceived: typeof fundsReceived === 'boolean' ? fundsReceived : undefined,
       price: price === null || price === undefined ? null : decimal(price) ?? undefined,
       size: optional(size, (v) => Number.isSafeInteger(v) && v > 0),
       days: optional(days, (v) => Number.isSafeInteger(v) && v > 0),
