@@ -4147,10 +4147,11 @@ function createPublishSetupService({
     if (current.executed) return;
     // Ended meanwhile (replaced, cancelled, or failed while it waited).
     if (operation !== current || current.phase === 'done' || current.phase === 'failed') return;
-    // Never without the panel's approval of what this write spends. The
-    // paths here ask first (approvedNow), so this only refuses a bug.
+    // Never without the panel's approval of what this write spends. One a
+    // shortfall retired while a retry waited (Codex round 68) sends it back
+    // to pricing, where a fresh funded price is asked about.
     if (!current.approval) {
-      failOperation(current, 'not-approved');
+      approvalMoved(current, undefined);
       return;
     }
     // The one decider on the approval and this price, on every way in (the
@@ -4163,6 +4164,9 @@ function createPublishSetupService({
       return;
     }
     current.executed = true;
+    // The approval this execution acts on, read again after every await
+    // below (approvalMoved, Codex round 68).
+    const approved = current.approval;
     // The batch as the last list before the write showed it (an extension).
     let lastListed = null;
     // The node this write is checked against, and must go to: a node
@@ -4181,6 +4185,7 @@ function createPublishSetupService({
     const payer = await api.getAddresses({ timeoutMs: PROBE_TIMEOUT_MS });
     const version = await nodeVersion({ fresh: true });
     if (disposed || operation !== current) return;
+    if (approvalMoved(current, approved)) return;
     if (current.revoked) {
       failOperation(current, 'owner-gone');
       return;
@@ -4218,6 +4223,7 @@ function createPublishSetupService({
       const listed = await ownList(() => api.getStamps({ timeoutMs: LIST_TIMEOUT_MS }));
       const listedSeq = listed.read?.seq ?? null;
       if (disposed || operation !== current) return;
+      if (approvalMoved(current, approved)) return;
       const batch = Array.isArray(listed?.data?.stamps)
         ? listed.data.stamps.find((stamp) => normalizeBatchId(stamp?.batchID) === current.params.batchId)
         : null;
@@ -4254,6 +4260,7 @@ function createPublishSetupService({
       if (isPlaceholderStamp(batch)) {
         const single = await readOneBatch(current, current.batchDepth);
         if (disposed || operation !== current || current.phase !== 'executing') return;
+        if (approvalMoved(current, approved)) return;
         if (!single) {
           refuseApproval(current);
           current.notice = { kind: 'batch-unconfirmed' };
@@ -4302,6 +4309,7 @@ function createPublishSetupService({
       // priced.
       await api.getSettlementDeposit();
       if (disposed || operation !== current || current.phase !== 'executing') return;
+      if (approvalMoved(current, approved)) return;
       const key = `bookpolicy:${current.approval.wallet}`;
       const book = observations.get(key);
       const approvedBook = (current.approvedSnapshot ?? []).find((entry) => entry.key === key);
@@ -4316,9 +4324,11 @@ function createPublishSetupService({
           .then(() => readChainBlock())
           .then((block) => (typeof block === 'bigint' ? block : null), () => null);
         if (disposed || operation !== current || current.phase !== 'executing') return;
+        if (approvalMoved(current, approved)) return;
       }
       const fresh = await fetchQuote(current);
       if (disposed || operation !== current || current.phase !== 'executing') return;
+      if (approvalMoved(current, approved)) return;
       if (nodeRun !== checkedRun || !ownNodeUp()) {
         failOperation(current, 'payer-changed');
         return;
@@ -4355,6 +4365,7 @@ function createPublishSetupService({
     if (current.kind === 'extend' && current.params.depth != null) {
       const { floor } = await readFloor(current.params.batchId);
       if (operation !== current || current.phase !== 'executing') return;
+      if (approvalMoved(current, approved)) return;
       const verdict = floorVerdict(current.params, current.quote, current, floor);
       if (verdict === 'below') {
         failOperation(current, 'resize-below-minimum');
@@ -4417,6 +4428,7 @@ function createPublishSetupService({
       const plain = current.kind === 'extend';
       const { floor, price, remaining } = await readFloor(plain ? current.params.batchId : null);
       if (operation !== current || current.phase !== 'executing') return;
+      if (approvalMoved(current, approved)) return;
       const buy = current.kind === 'buy';
       const bound = (current.approvedSnapshot ?? []).find((entry) => entry.key === 'rate');
       const perChunk = toBigInt(decimal(current.quote?.amountPerChunk) ?? null);
@@ -4470,6 +4482,7 @@ function createPublishSetupService({
     spendPolicy.open(current.id, budgetOf(current, current.approval));
     current.budgetOpen = true;
     current.budgetPaused = false;
+    current.shortDuringWrite = null;
     // A write reopened after a late 409 or 503 settles afresh.
     current.settled = false;
     log.info(`[PublishSetup] ${actionLabel(current.kind)} (${JSON.stringify(current.request)})`);
@@ -4597,8 +4610,7 @@ function createPublishSetupService({
       // chequebook's catch-up refusal), and the same approval must not pay
       // another (#1571).
       if (endOnOutstandingPayment(current, label, res, report)) return;
-      spendPolicy.pause(current.id);
-      current.budgetPaused = true;
+      pauseForRetry(current);
       current.executed = false;
       // Ant's word that the wallet is short is a shortfall like a short
       // price's (Codex round 66): the approval goes, and only a fresh card
@@ -4815,8 +4827,7 @@ function createPublishSetupService({
     // it too.
     current.transientRetries += 1;
     current.executed = false;
-    spendPolicy.pause(current.id);
-    current.budgetPaused = true;
+    pauseForRetry(current);
     clearQuoteTimer();
     quoteTimer = setTimeout(() => {
       quoteTimer = null;
@@ -6849,13 +6860,45 @@ function createPublishSetupService({
    */
   function shortfallKnown(current, walletXdai) {
     if (!current || !(QUOTING_PHASES.has(current.phase) || current.phase === APPROVING_PHASE || current.phase === 'executing')) return;
-    if (current.budgetOpen && !current.budgetPaused) return;
+    // A write out keeps the approval its outcome and settlement stand on;
+    // the shortfall is remembered, and retires the approval if that write
+    // is refused and would be tried again (pauseForRetry, Codex round 68).
+    if (current.budgetOpen && !current.budgetPaused) {
+      current.shortDuringWrite = { walletXdai };
+      return;
+    }
     if (current.approval) {
       log.info(`[PublishSetup] ${actionLabel(current.kind)}: the wallet is short, the approval goes`);
       dropApproval(current);
     }
     current.waitedForFunds = true;
     current.shortXdai = walletXdai;
+    // An open card on the price before goes, its answer void (the abort
+    // signal), and the purchase is priced again (Codex round 68): only a
+    // card on a fresh funded price can be tapped.
+    if (current.phase === APPROVING_PHASE) figuresChanged(current);
+  }
+  // A refused write's budget paused for another try: a shortfall seen while
+  // it was out retires the approval now, before any retry can reopen it.
+  function pauseForRetry(current) {
+    spendPolicy.pause(current.id);
+    current.budgetPaused = true;
+    const seen = current.shortDuringWrite;
+    current.shortDuringWrite = null;
+    if (seen) shortfallKnown(current, seen.walletXdai);
+  }
+  // The approval an execution started on (`approved`) is the one it acts
+  // on: re-read after each await (Codex round 68). One a shortfall retired,
+  // or a new tap replaced, sends it back to pricing, nothing spent, where a
+  // fresh funded price is asked about.
+  function approvalMoved(current, approved) {
+    if (current.approval === approved && approved) return false;
+    current.executed = false;
+    closeWindows(current);
+    if (current.phase === 'executing') current.phase = 'quoting';
+    emit();
+    scheduleQuote(current, 0);
+    return true;
   }
   function shortPriceSeen(key, data) {
     const current = operation;
