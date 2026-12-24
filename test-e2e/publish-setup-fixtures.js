@@ -60,12 +60,15 @@ async function startFakeAnt(electronApp) {
           return send(201, { batchID });
         }
         case 'GET /v0/settlement/deposit':
-          // An Ant with the storage routes; no chequebook yet.
+          // An Ant with the storage routes; no chequebook yet, said as Ant
+          // v0.5.81's deposit route says it: an explicit null (#1571).
           return send(200, {
-            chequebook: '0x' + '00'.repeat(20),
+            chequebook: null,
             walletAddress: wallet,
             walletBzzPlur: '0',
-            walletXdaiWei: '0',
+            // The same wallet the quotes read (a purchase's own deposit read
+            // is an observation of it too).
+            walletXdaiWei: state.funded ? '447000000000000000' : '0',
             depositPlur: '0',
             needsTopUp: false,
           });
@@ -84,17 +87,22 @@ async function startFakeAnt(electronApp) {
 // The real service. `txCount` is the node wallet's transaction count on
 // Gnosis Chain, which only the fallback (no `walletScan`) reads.
 async function wireRealService(electronApp, { txCount = 7 } = {}) {
-  await electronApp.evaluate(({ ipcMain, BrowserWindow }, count) => {
+  await electronApp.evaluate(({ ipcMain, BrowserWindow }, { count, wallet }) => {
     const load = process.mainModule.require;
     const { createPublishSetupService } = load('./src/main/swarm/publish-setup-service');
     const setup = createPublishSetupService({
       getNodeStatus: () => ({ status: 'running', error: null }),
       getRegistryMode: () => 'bundled',
       restartNode: async () => {},
-      getTransactionStatus: async () => ({ status: 'pending' }),
+      // The fake node runs on the identity's own Bee wallet (#1571).
+      readOwnNodeWallet: async () => wallet,
       getWalletTxCount: async () => count,
       // advanceClock() moves this, for the stalled-scan bound.
       now: () => Date.now() + (globalThis.__clockOffset || 0),
+      // The postage contract's rate read right before a buy pays (#1571
+      // round 60), with no chain here: the fake node's rate (its 30 days
+      // at 65,318,400 per chunk), and no minimum.
+      readPostageFloor: async () => ({ minimum: 0n, price: 126n }),
       publish: (state) => {
         for (const win of BrowserWindow.getAllWindows()) {
           win.webContents.send('swarm:setup-state', state);
@@ -124,7 +132,7 @@ async function wireRealService(electronApp, { txCount = 7 } = {}) {
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send('ant:statusUpdate', { status: 'running' });
     }
-  }, txCount);
+  }, { count: txCount, wallet: WALLET });
 }
 
 module.exports = { WALLET, startFakeAnt, wireRealService };

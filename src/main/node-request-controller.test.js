@@ -166,6 +166,183 @@ describe('NodeRequestController', () => {
     expect(fetch).toHaveBeenCalledTimes(5);
   });
 
+  // The read boundary (node-read-boundary.js, #1571 Codex round 38): a
+  // diagnostic read of what an ask stands on is recorded for the setup
+  // service, as the node answered it (never the agent's filtered copy),
+  // with the backend it went to. A stored result read back is no new read.
+  test("records the node's own answer to a diagnostic read at the read boundary, once, before any filtering; never a read back", async () => {
+    const nodeReads = require('./swarm/node-read-boundary');
+    const seen = [];
+    const observer = { begin: (backend) => ({ backend }), record: (token, route, answer) => seen.push({ token, route, answer }) };
+    nodeReads.setObserver(observer);
+    try {
+      const priced = { walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '1', xdaiRequiredWei: '1', planCostPlur: '1' };
+      const list = { stamps: [{ batchID: 'c3'.repeat(32), usable: true }] };
+      const fetch = jest.fn(async (url) => new Response(JSON.stringify(String(url).includes('/stamps') ? list : priced), { status: 200 }));
+      const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633/', fetch });
+      const read = (path) => controller.request(requestInput({ method: 'GET', path }), { classifyEffect: async () => classification(EFFECTS.READ) });
+      await read('/stamps');
+      const quoted = await read('/v0/storage/quote?depth=20&days=30');
+      await read('/health');
+      expect(seen).toEqual([
+        { token: { backend: { url: 'http://127.0.0.1:1633' } }, route: { name: 'stamps' }, answer: { ok: true, status: 200, data: list, message: null } },
+        { token: { backend: { url: 'http://127.0.0.1:1633' } }, route: { name: 'quote', query: { batchId: null, depth: '20', days: '30' } }, answer: { ok: true, status: 200, data: priced, message: null } },
+      ]);
+      await controller.status({ operationId: quoted.operation.operationId }, {});
+      expect(seen).toHaveLength(2);
+      // A read that failed in transport is recorded as failed.
+      fetch.mockRejectedValueOnce(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
+      await read('/stamps').catch(() => {});
+      expect(seen[2]).toMatchObject({ route: { name: 'stamps' }, answer: { ok: false, status: 0, data: null, message: null } });
+    } finally {
+      nodeReads.clearObserver(observer);
+    }
+  });
+
+  // Codex round 58: the agent's list read waits while a resize samples its
+  // own; another read goes at once.
+  test("an agent's list read waits for the read boundary's turn; another read doesn't", async () => {
+    const nodeReads = require('./swarm/node-read-boundary');
+    let release;
+    const turn = new Promise((resolve) => (release = resolve));
+    const observer = { begin: () => ({}), record: () => {}, gate: () => turn };
+    nodeReads.setObserver(observer);
+    try {
+      const fetch = jest.fn(async () => new Response(JSON.stringify({ stamps: [] }), { status: 200 }));
+      const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633/', fetch });
+      const read = (path) => controller.request(requestInput({ method: 'GET', path }), { classifyEffect: async () => classification(EFFECTS.READ) });
+      const listed = read('/stamps');
+      await read('/health');
+      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+      expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/health']);
+      release();
+      await listed;
+      expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/health', '/stamps']);
+    } finally {
+      nodeReads.clearObserver(observer);
+    }
+  });
+
+  test("returns Ant's price reads without where or how much to send, stored that way and read back that way: only swarm_storage, which checks the node's key first, says that (#1571)", async () => {
+    const body = JSON.stringify({ walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '447000000000000000', xdaiRequiredWei: '447000000000000000', planCostPlur: '1' });
+    const fetch = jest.fn(async () => new Response(body, { status: 200, headers: { 'content-length': String(body.length), 'content-type': 'application/json' } }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    const read = async (path) => controller.request(requestInput({ method: 'GET', path }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    const clean = (response) => {
+      const returned = JSON.parse(response.body);
+      expect(returned).not.toHaveProperty('walletAddress');
+      expect(returned).not.toHaveProperty('xdaiToSendWei');
+      expect(returned).toMatchObject({ planCostPlur: '1', xdaiRequiredWei: '447000000000000000' });
+      expect(response.bytes).toBe(Buffer.byteLength(response.body, 'utf8'));
+      expect(response.headers['content-length']).toBe(String(response.bytes));
+    };
+    for (const path of ['/v0/storage/quote?depth=20&days=30', '/v0/settlement/deposit']) {
+      const result = await read(path);
+      clean(result.response);
+      const id = result.operation.operationId;
+      expect(id).toEqual(expect.any(String));
+      // Stored without them.
+      clean(controller.operationStore.getAny(id).response);
+      // Read again by id: the same.
+      const again = await controller.status({ operationId: id }, {});
+      clean(again.response);
+    }
+    // Other reads are as Ant answered.
+    const wallet = await read('/wallet');
+    expect(JSON.parse(wallet.response.body)).toHaveProperty('walletAddress');
+  });
+
+  test("a price read kept by an earlier version with the pair is returned without it; one that can't be read back is said unavailable, bounded", async () => {
+    const fetch = jest.fn(async () => new Response('{}', { status: 200 }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    const result = await controller.request(requestInput({ method: 'GET', path: '/v0/storage/quote?depth=20&days=30' }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    const id = result.operation.operationId;
+    const raw = JSON.stringify({ walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '1', planCostPlur: '1' });
+    controller.operationStore.markResponded(id, { status: 200, statusText: 'OK', headers: { 'content-length': String(raw.length) }, body: raw, bytes: raw.length });
+    const old = await controller.status({ operationId: id }, {});
+    expect(JSON.parse(old.response.body)).toEqual({ planCostPlur: '1' });
+    expect(old.response.headers['content-length']).toBe(String(old.response.bytes));
+    expect(old.summary.bytes).toBe(old.response.bytes);
+    controller.operationStore.markResponded(id, { status: 200, statusText: 'OK', headers: {}, body: 'wallet 0x7e7e send 0.45 xDAI', bytes: 29 });
+    const unreadable = await controller.status({ operationId: id }, {});
+    expect(unreadable.response.body).not.toMatch(/0x7e7e|0\.45/);
+    expect(JSON.parse(unreadable.response.body)).toHaveProperty('unavailable');
+    expect(unreadable.response.body.length).toBeLessThan(400);
+  });
+
+  test("a price read's refusal reaches the Agent only as its status and Freedom's words: no node message, nested reasons or error objects; a HEAD stays empty; the list counts what the Agent gets", async () => {
+    const error = JSON.stringify({
+      code: 400,
+      message: 'xDAI required. Send 0.45 to the node wallet.',
+      reasons: [{ field: 'wallet', error: `pay 0.45 xDAI to 0x${'9'.repeat(40)}` }],
+      error: { detail: 'storage.eth' },
+    });
+    const fetch = jest.fn(async (_url, init) => new Response(init?.method === 'HEAD' ? null : error, { status: 400 }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    const read = (method) => controller.request(requestInput({ method, path: '/v0/storage/quote?depth=20&days=30' }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    const refused = await read('GET');
+    const said = JSON.parse(refused.response.body);
+    expect(Object.keys(said).sort()).toEqual(['code', 'message']);
+    expect(said.code).toBe(400);
+    expect(said.message).toMatch(/^The Swarm node refused this price read \(HTTP 400\)/);
+    expect(refused.response.body).not.toMatch(/0\.45|0x9|storage\.eth/);
+    const head = await read('HEAD');
+    expect(head.response.body).toBe('');
+    expect(head.response.bytes).toBe(0);
+    // An old record: the list's count is what the Agent would get.
+    const id = refused.operation.operationId;
+    const raw = JSON.stringify({ walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '1', planCostPlur: '1' });
+    controller.operationStore.markResponded(id, { status: 200, statusText: 'OK', headers: { 'content-length': String(raw.length) }, body: raw, bytes: raw.length });
+    const byId = await controller.status({ operationId: id }, {});
+    const listed = (await controller.status({}, {})).operations.find((operation) => operation.operationId === id);
+    expect(listed.bytes).toBe(byId.response.bytes);
+    expect(byId.summary.bytes).toBe(byId.response.bytes);
+  });
+
+  test("a price read's whole response is Freedom's own: no reason phrase or header value of the node's, directly, stored or kept from before (round 21)", async () => {
+    const body = JSON.stringify({ planCostPlur: '1', xdaiRequiredWei: '447' });
+    const fetch = jest.fn(async () => new Response(body, {
+      status: 200,
+      statusText: 'Send 0.45 xDAI to 0x9999',
+      headers: { location: 'https://pay.example/0x9999', etag: 'send-0.45', 'swarm-tag': 'pay-me', 'content-type': 'text/plain' },
+    }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    const result = await controller.request(requestInput({ method: 'GET', path: '/v0/storage/quote?depth=20&days=30' }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    const whole = (response) => {
+      expect(response.statusText).toBe('');
+      expect(Object.keys(response.headers).sort()).toEqual(['content-length', 'content-type']);
+      expect(response.headers['content-type']).toBe('application/json');
+      expect(JSON.stringify(response)).not.toMatch(/0x9999|0\.45|pay\.example|pay-me/);
+    };
+    whole(result.response);
+    const id = result.operation.operationId;
+    whole(controller.operationStore.getAny(id).response);
+    whole((await controller.status({ operationId: id }, {})).response);
+    // One kept by an earlier version, with the node's metadata.
+    controller.operationStore.markResponded(id, { status: 200, statusText: 'Send 0.45 xDAI', headers: { etag: 'pay-me' }, body, bytes: body.length });
+    whole((await controller.status({ operationId: id }, {})).response);
+  });
+
+  test("a price read's malformed answer keeps Freedom's own explanation, directly and read back (round 21)", async () => {
+    const fetch = jest.fn(async () => new Response('not json at all', { status: 200 }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    const result = await controller.request(requestInput({ method: 'GET', path: '/v0/storage/quote?depth=20&days=30' }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    expect(JSON.parse(result.response.body)).toHaveProperty('unavailable');
+    const again = await controller.status({ operationId: result.operation.operationId }, {});
+    expect(JSON.parse(again.response.body)).toHaveProperty('unavailable');
+  });
+
+  test('a price read returns only its defined price fields, each in its own form: no unknown or nested field', async () => {
+    const body = JSON.stringify({
+      depth: 20, days: 30, planCostPlur: '1', sufficientFunds: false, xdaiRequiredWei: '447',
+      walletAddress: '0x' + '7e'.repeat(20), xdaiToSendWei: '447', note: 'send 0.45 xDAI', gasReserveWei: { pay: 'x' }, swapInputWei: '0.4',
+    });
+    const fetch = jest.fn(async () => new Response(body, { status: 200 }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    const result = await controller.request(requestInput({ method: 'GET', path: '/v0/storage/quote?depth=20&days=30' }), { classifyEffect: async () => classification(EFFECTS.READ) });
+    expect(JSON.parse(result.response.body)).toEqual({ depth: 20, days: 30, planCostPlur: '1', sufficientFunds: false, xdaiRequiredWei: '447' });
+  });
+
   test('rejects embedded Radicle raw requests before classification, approval, or dispatch', async () => {
     const fetch = jest.fn();
     const classifyEffect = jest.fn();

@@ -2599,6 +2599,28 @@
               </button>
             </div>
 
+            <!-- Unlock CTA (a locked vault whose addresses aren't stored yet) -->
+            <div id="sidebar-unlock-cta" class="sidebar-setup-cta hidden">
+              <h3 class="setup-cta-title">Unlock Your Identity</h3>
+              <p class="setup-cta-text">
+                This profile's addresses aren't stored yet. Unlock your wallet once, and Freedom keeps them.
+              </p>
+              <input
+                type="password"
+                class="send-input"
+                id="sidebar-unlock-password"
+                placeholder="Wallet password"
+                autocomplete="current-password"
+              />
+              <button type="button" class="setup-cta-btn" id="sidebar-unlock-password-btn">
+                Unlock with Password
+              </button>
+              <button type="button" class="setup-cta-btn hidden" id="sidebar-unlock-touchid-btn">
+                Unlock with Touch ID
+              </button>
+              <p class="setup-cta-text setup-cta-error hidden" id="sidebar-unlock-error" role="alert"></p>
+            </div>
+
             <!-- Tab panels (shown if vault exists with addresses) -->
             <div id="sidebar-identity" class="hidden">
               <!-- Wallet Tab Panel -->
@@ -2912,6 +2934,7 @@
                         <button
                           type="button"
                           class="node-copy-btn-inline"
+                          id="swarm-wallet-copy"
                           data-copy="swarm"
                           title="Copy address"
                         >
@@ -2926,11 +2949,10 @@
                           </svg>
                         </button>
                       </div>
-                      <div
-                        class="node-balance-row node-balance-clickable"
-                        id="swarm-topup-xdai"
-                        title="Click to top up"
-                      >
+                      <!-- The node reports another wallet than the identity's (node-status.js) -->
+                      <p class="swarm-credit-status hidden" id="swarm-wallet-other" data-level="warn"></p>
+                      <!-- Clickable only for the node Freedom runs (node-status.js) -->
+                      <div class="node-balance-row" id="swarm-topup-xdai" aria-disabled="true">
                         <span class="node-balance-symbol">xDAI</span>
                         <span class="node-balance-value" id="swarm-balance-xdai">--</span>
                       </div>
@@ -4806,6 +4828,14 @@
                 <!-- The node cannot price or buy right now -->
                 <div class="hidden" id="publish-setup-node">
                   <p class="publish-setup-intro" id="publish-setup-node-text"></p>
+                  <!-- A node Freedom doesn't run: its storage, to look at only -->
+                  <button
+                    type="button"
+                    class="stamp-purchase-btn hidden"
+                    id="publish-setup-view-storage"
+                  >
+                    View Storage
+                  </button>
                   <button
                     type="button"
                     class="stamp-retry-btn hidden"
@@ -4825,8 +4855,9 @@
                     <span id="publish-setup-plans-warning-text"></span>
                   </div>
                   <p class="publish-setup-intro">
-                    Pick a storage plan. You pay once, in xDAI: your Swarm node swaps it, buys the
-                    storage and sets up its network payments.
+                    Pick a storage plan. Freedom reads its price for your node, counting what the
+                    node's wallet already holds; anything missing is sent in xDAI, rounded up to the
+                    cent.
                   </p>
                   <div class="stamp-presets" id="publish-plan-list">
                     <!-- Plan buttons inserted dynamically -->
@@ -4856,7 +4887,7 @@
                     </div>
                     <p class="publish-custom-note">
                       Sizes are Swarm's estimates of what a batch holds. Each size up doubles the
-                      price.
+                      storage's price for the same days.
                     </p>
                     <button
                       type="button"
@@ -4890,7 +4921,7 @@
                       <span class="stamp-cost-label" id="publish-pay-label"></span>
                     </div>
                     <div class="stamp-cost-row">
-                      <span class="stamp-cost-label">Send to your Swarm node</span>
+                      <span class="stamp-cost-label hidden" id="publish-pay-amount-label">Send to your Swarm node</span>
                       <span class="stamp-cost-value" id="publish-pay-amount">--</span>
                     </div>
                     <div class="stamp-balance-row">
@@ -4906,6 +4937,8 @@
                     <span id="publish-pay-deposit-text"></span>
                   </div>
 
+                  <!-- The ways to pay: shown only while a figure is to pay (publish-setup.js) -->
+                  <div class="hidden" id="publish-pay-instructions">
                   <button type="button" class="stamp-purchase-btn" id="publish-pay-wallet">
                     Pay from Your Freedom Wallet
                   </button>
@@ -4930,6 +4963,33 @@
                     use
                     <button type="button" class="publish-link-btn" id="publish-pay-fund-link">
                       fund.ethswarm.org</button
+                    >.
+                  </p>
+                  </div>
+
+                  <!-- A locked vault with no public address kept: unlock to go on -->
+                  <div class="hidden" id="publish-pay-unlock">
+                    <input
+                      type="password"
+                      class="send-input"
+                      id="publish-pay-unlock-password"
+                      placeholder="Wallet password"
+                      autocomplete="current-password"
+                    />
+                    <button type="button" class="stamp-purchase-btn" id="publish-pay-unlock-btn">
+                      Unlock with Password
+                    </button>
+                    <button type="button" class="stamp-purchase-btn hidden" id="publish-pay-unlock-touchid">
+                      Unlock with Touch ID
+                    </button>
+                    <div class="stamp-purchase-error hidden" id="publish-pay-unlock-error"></div>
+                  </div>
+
+                  <!-- A payment sent already: the wallet's History follows it -->
+                  <p class="receive-helper-text" id="publish-pay-history-note">
+                    Already sent xDAI? It can take a minute to arrive.
+                    <button type="button" class="publish-link-btn" id="publish-pay-history">
+                      Check History</button
                     >.
                   </p>
 
@@ -5006,10 +5066,17 @@
                     <line x1="12" y1="17" x2="12.01" y2="17" />
                   </svg>
                   <span
-                    >Uploads will stall: your node pays other nodes for bandwidth from its
-                    chequebook, and the deposit there is used up.</span
+                    >Your node reports its chequebook deposit below its target. It can pay other
+                    nodes for bandwidth from that deposit.</span
                   >
                 </div>
+                <!-- A node Freedom doesn't run: no buying or topping up here (#1571) -->
+                <p class="stamp-manager-intro hidden" id="stamp-managed-outside"></p>
+                <!-- Payments that may still land (#1571): listed instead of "used up" -->
+                <p class="stamp-manager-intro hidden" id="stamp-open-payments"></p>
+                <!-- Payments never confirmed, past their day: notes (#1571) -->
+                <p class="stamp-manager-intro hidden" id="stamp-payment-notes"></p>
+                <button type="button" class="stamp-retry-btn hidden" id="stamp-dismiss-notes">Dismiss</button>
                 <button
                   type="button"
                   class="stamp-retry-btn stamp-deposit-topup hidden"
@@ -5029,9 +5096,28 @@
                   </svg>
                   <span id="stamp-scan-warning-text"></span>
                 </div>
+                <!-- The user's word that they checked a purchase that may have paid -->
+                <button type="button" class="stamp-retry-btn hidden" id="stamp-unresolved-dismiss">
+                  I Checked, Dismiss
+                </button>
+                <!-- What the node lists when it lists nothing, and why that may not be all -->
                 <p class="stamp-manager-intro hidden" id="stamp-list-empty">
-                  You have no storage yet. Buy a storage plan to publish on Swarm.
+                  Your node lists no storage for this wallet now. If this wallet had storage
+                  before, storage a site bought for it can still appear after a restore: the node
+                  looks for that after its own search, which can take several minutes, and this list
+                  updates on its own.
                 </p>
+                <!-- Batches listed, none with room by both reads: the same caveat, dated by
+                     the list's read (stamp-manager.js fills it in) -->
+                <p class="stamp-manager-intro hidden" id="stamp-list-no-room">
+                  When Freedom read your node's list, none of the storage in it had room for new
+                  uploads. Storage a site bought for this wallet can still appear after a restore:
+                  the node looks for that after its own search, which can take several minutes, and
+                  this list updates on its own.
+                </p>
+                <button type="button" class="stamp-retry-btn hidden" id="stamp-list-recheck">
+                  Check Again
+                </button>
                 <!-- /stamps is loading: in place of the list, or over the cached one -->
                 <div class="connect-ledger-status stamp-list-loading hidden" id="stamp-list-loading">
                   <span class="connect-ledger-status-spinner"></span>
@@ -5067,9 +5153,11 @@
 
               <div class="subscreen-content">
                 <p class="stamp-manager-intro">
-                  Your node pays other nodes for bandwidth from its chequebook: for uploads, and for
-                  downloads faster than the free tier. It keeps a small xBZZ deposit there, which
-                  stays yours until it is spent.
+                  A node with a chequebook can pay other nodes for bandwidth from an xBZZ deposit
+                  in it: for uploads, and for downloads faster than the free tier. The deposit
+                  stays yours until it is spent. Freedom lists the top-ups and swaps it starts;
+                  your node's automatic refills and a storage purchase's own deposit aren't among
+                  them.
                 </p>
 
                 <div class="stamp-cost-section" id="chequebook-balances">
@@ -5090,6 +5178,13 @@
                 </div>
 
                 <p class="stamp-manager-intro" id="chequebook-deposit-text"></p>
+                <!-- The account the lists below are of: the one read now (#1571) -->
+                <p class="stamp-manager-intro" id="chequebook-account"></p>
+                <!-- Payments never confirmed, past their day: they hold nothing back (#1571) -->
+                <p class="stamp-manager-intro hidden" id="chequebook-payment-notes"></p>
+                <!-- Payments the chain settled, each with whether it landed (#1571) -->
+                <p class="stamp-manager-intro hidden" id="chequebook-payment-settled"></p>
+                <button type="button" class="stamp-retry-btn hidden" id="chequebook-dismiss-notes">Dismiss</button>
 
                 <!-- Any amount (freedom-hq/ant#126); hidden on an older node, which
                      only tops up to its target. Presets come from browsing-credit.js. -->

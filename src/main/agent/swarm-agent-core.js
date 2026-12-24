@@ -64,6 +64,7 @@
 
 const { keccak256, toUtf8Bytes, getAddress } = require('ethers');
 const { createSwarmOwnCalls, swarmOwnCalls } = require('../core/swarm-own-calls');
+const { hasUnconfirmedTtl } = require('../swarm/swarm-service');
 
 // The bound on a stamp read and a tag read.
 const READ_TIMEOUT_MS = 10_000;
@@ -130,7 +131,9 @@ function bytesOf(data) {
 function chooseBatch(batches, estimatedSizeBytes, { requireCapacity = false } = {}, log = null) {
   const requiredBytes = estimatedSizeBytes * SIZE_SAFETY_MARGIN;
   const remainingOf = (batch) => (finite(batch?.remainingSize) ? batch.remainingSize : 0);
-  const ttlOf = (batch) => (finite(batch?.duration) ? batch.duration : 0);
+  // No confirmed countdown (a placeholder or a failed price read) ranks as
+  // none (swarm-service.js hasUnconfirmedTtl, Codex round 31).
+  const ttlOf = (batch) => (!hasUnconfirmedTtl(batch) && finite(batch?.duration) ? batch.duration : 0);
   const usable = (batch) => batch?.usable === true;
   let best = null;
   let bestTtl = -1;
@@ -163,9 +166,12 @@ function chooseBatch(batches, estimatedSizeBytes, { requireCapacity = false } = 
     }
   }
   if (!best && requireCapacity) {
+    // What was found, never a purchase (Codex round 36); the publication
+    // adds the measured figures (`capacity`: the upload, the 1.5× margin,
+    // the most room a usable batch has).
     const message = usableCount
-      ? 'No postage batch has enough capacity for this upload. Select or purchase a suitable batch.'
-      : 'No usable postage batch is available. Check your stamps before publishing.';
+      ? 'No eligible listed postage batch has 1.5× room for this upload.'
+      : 'No eligible listed postage batch is usable now.';
     throw Object.assign(new Error(message), {
       code: usableCount ? 'POSTAGE_CAPACITY_INSUFFICIENT' : 'POSTAGE_UNAVAILABLE',
       capacity: {
@@ -312,12 +318,19 @@ function createAgentSwarmCore(deps = {}) {
       );
     },
 
-    /** The batch `id`, as the core normalizes it. */
+    /**
+     * The batch `id`, as the core normalizes it. The node's own answer to
+     * the core's read is recorded at the read boundary (swarm-shell.js,
+     * node-read-boundary.js) as one batch, never as a whole list.
+     */
     getStamp(id) {
       return own.stamps({ id }, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
     },
 
-    /** The deleted JS backend's `selectBestBatch(bytes, { requireCapacity })` over the core's list. */
+    /**
+     * The deleted JS backend's `selectBestBatch(bytes, { requireCapacity })`
+     * over the core's list, which goes to the setup service as it answers.
+     */
     async selectBestBatch(estimatedSizeBytes, options = {}) {
       const batches = await own.stamps({}, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
       return chooseBatch(batches, estimatedSizeBytes, options, log);

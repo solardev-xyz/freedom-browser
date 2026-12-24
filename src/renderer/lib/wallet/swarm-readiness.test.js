@@ -126,44 +126,103 @@ describe('swarm-readiness view helpers', () => {
     // Whatever the kind, the approvals panel decides before anything is paid.
     for (const kind of ['buy', 'extend', 'deposit']) {
       expect(mod.describeExecuting({ phase: 'approving', request: { kind } })).toEqual({
-        title: 'Approve the Purchase',
-        text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing until you do; rejecting it there, or Cancel here, cancels it.',
+        title: 'Review the Purchase',
+        text: 'Review it in the approvals panel of the window where you chose it. Your Swarm node pays nothing more for it unless you approve it there; rejecting it there, or Cancel here, cancels it.',
       });
     }
+    // A buy whose chequebook deposit Freedom didn't let through says so,
+    // and why (Codex round 38); one opened or not due says nothing of it.
+    expect(mod.describeDone({ request: { kind: 'buy' }, result: { seen: 'usable', settlement: 'unconfirmed' } })).toContain(
+      "Freedom didn't let its chequebook deposit through: it couldn't confirm the deposit was still due."
+    );
+    expect(mod.describeDone({ request: { kind: 'buy' }, result: { settlement: 'withheld' } })).toContain(
+      "Freedom didn't let its chequebook deposit through: what the purchase was approved for changed."
+    );
+    expect(mod.describeDone({ request: { kind: 'buy' }, result: {} })).not.toMatch(/chequebook deposit/);
     expect(
       mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: {} })
-    ).toBe(
-      'Added 0.1 xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.'
+    ).toBe('Freedom verified a credit of 0.1 xBZZ to the chequebook deposit.');
+    // Sent in the node's word, with no verified receipt yet (#1571): never "Added".
+    expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, pending: true } })).toBe(
+      "Your node answered the top-up of 0.1 xBZZ. Freedom hasn't verified its transfer yet."
     );
-    // A retry that added nothing while the earlier top-up it repeated landed (#1568).
-    expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, earlierLanded: true } })).toBe(
-      "Your earlier top-up of 0.1 xBZZ landed, so this one, which didn't go through, isn't needed. The balance may take a moment to show it."
-    );
-    // A retry withdrawn before it was sent, because the earlier top-up landed.
-    expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, earlierLanded: true, withdrawn: true } })).toBe(
-      "Your earlier top-up of 0.1 xBZZ landed, so Freedom didn't send this retry. The balance may take a moment to show it."
-    );
+    expect(mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, pending: true } })).not.toMatch(/Added/);
+    // A 2xx with no transfer of its own, for a chosen amount or the target (round 11): never "Added".
+    for (const request of [{ kind: 'deposit', amountPlur: '1000000000000000' }, { kind: 'deposit' }]) {
+      const copy = mod.describeDone({ request, result: { deposit: true, noTransfer: true } });
+      // No promise of another list's rows (round 27).
+      expect(copy).toBe('Your node answered the top-up without a transfer through Freedom.');
+      expect(copy).not.toMatch(/Added|topped up|credit/);
+    }
     expect(mod.describeDone({ request: { kind: 'deposit' }, result: { alreadyFull: true } })).toBe(
-      'The chequebook deposit is already full.'
+      "Your node's figures show the chequebook deposit at its target."
+    );
+    // A verified credit of a top-up to the target: that, and no claim that
+    // uploads can pay again (round 25).
+    expect(mod.describeDone({ request: { kind: 'deposit' }, result: { deposit: true } })).toBe(
+      "Freedom verified the top-up's credit to the chequebook deposit. Check Deposit shows the balance of the account read now: match its chequebook with this result's."
     );
   });
 
-  test('a bought batch still reaching the network is not called ready yet', () => {
-    const confirming = { phase: 'confirming', request: { kind: 'buy', planId: 'starter' } };
-    expect(mod.describeExecuting(confirming).title).toBe('Almost Ready');
-    expect(mod.describeDone({ request: { kind: 'buy' }, result: { slow: true } })).toMatch(
-      /still catching up/
-    );
-    expect(mod.describeDone({ request: { kind: 'buy' }, result: {} })).toBe(
-      'Your storage is ready. You can publish on Swarm now.'
-    );
-    expect(mod.describePublishCta(stateWith({ operation: confirming }))).toMatchObject({
-      label: 'Confirming Storage…',
-      target: 'setup',
+  // Round 27: Freedom checks the batch and says only the last thing the node
+  // said; what to do now comes from readiness now, its action decided once.
+  test('a bought batch is checked, said by the last observation only, through a failed read, a recovery, a loss of peers and dismissal', () => {
+    const checking = (seen) => ({ phase: 'confirming', request: { kind: 'buy', planId: 'starter' }, result: { batchId: 'a'.repeat(64), seen } });
+    expect(mod.describeExecuting(checking(null))).toEqual({
+      title: 'Checking Your Storage',
+      text: 'Your node answered that it bought this storage. Freedom is checking it with your node: nothing read yet. You can close this screen.',
     });
-    expect(
-      mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'storage-pending' } }))
-    ).toMatchObject({ label: 'Manage Storage', target: 'storage' });
+    expect(mod.describeExecuting(checking('unreadable')).text).toMatch(/: Freedom couldn't read your node's storage just now\./);
+    expect(mod.describeExecuting(checking('unlisted')).text).toMatch(/: your node doesn't list it yet\./);
+    expect(mod.describeExecuting(checking('pending')).text).toMatch(/: your node lists it as not usable yet\./);
+    expect(mod.describeExecuting(checking(null)).text).not.toMatch(/network/i);
+    expect(mod.describePublishCta(stateWith({ operation: checking(null) }))).toMatchObject({ label: 'Checking Storage…', hint: 'Freedom is checking your new storage', target: 'setup' });
+    const buy = (result) => ({ request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), ...result } });
+    const ready = { readiness: { ok: true, key: 'ready' } };
+    const lostPeers = { readiness: { ok: false, key: 'connecting' } };
+    // Usable at the last poll; then the node loses its peers: no "publish now".
+    expect(mod.describeDone(buy({ seen: 'usable' }), ready)).toBe('Your storage is bought; your node reported it usable. You can publish on Swarm now.');
+    expect(mod.describeDone(buy({ seen: 'usable' }), lostPeers)).toBe('Your storage is bought; your node reported it usable. Storage shows whether it can be used.');
+    // The deadline after a failed read, then a recovery that makes it usable.
+    expect(mod.describeDone(buy({ slow: true, seen: 'unreadable' }), lostPeers)).toBe("Your storage is bought; Freedom couldn't read your node's storage when it last checked. Storage shows whether it can be used.");
+    expect(mod.describeDone(buy({ slow: true, seen: 'unreadable' }), ready)).toBe("Your storage is bought; Freedom couldn't read your node's storage when it last checked. You can publish on Swarm now.");
+    expect(mod.describeDone(buy({ slow: true, seen: 'pending' }), lostPeers)).toBe('Your storage is bought; your node listed it as not usable yet when Freedom last checked. Storage shows whether it can be used.');
+    // The node's report, never a diagnosis.
+    expect(mod.describeDone(buy({ slow: true, seen: 'not-propagating' }), lostPeers)).toBe("Your storage is bought; your node reports it isn't propagating it. Storage shows whether it can be used.");
+    expect(mod.describeDone(buy({ slow: true, seen: 'not-propagating' }), lostPeers)).not.toMatch(/didn't take|rejected|network/);
+    expect(mod.describeDone(buy({ slow: true, seen: 'full' }), lostPeers)).toBe('Your storage is bought; your node reports it has no room left. Storage shows whether it can be used.');
+    expect(mod.describeDone(buy({ seen: 'usable' }))).not.toMatch(/publish on Swarm now/);
+    // On screen, not ready: where to look, nothing more.
+    expect(mod.describePublishCta(stateWith({ operation: { phase: 'done', request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), slow: true, seen: 'not-propagating' } }, readiness: { ok: false, key: 'needs-storage', action: 'storage' } }))).toMatchObject({ label: 'Manage Storage', hint: 'Storage shows your new batch as your node lists it', target: 'storage' });
+    // Dismissed: readiness's own action, never a purchase over a batch that exists.
+    expect(mod.describePublishCta(stateWith({ operation: null, readiness: { ok: false, key: 'needs-storage', action: 'storage' } }))).toMatchObject({ label: 'Manage Storage', target: 'storage' });
+  });
+
+  // Round 28: the publishing hint takes the credit's tier, as the card does.
+  test("the ready card's paying-peers hint follows the credit's tier, never the raw switch; a purchase being priced says so", () => {
+    const ready = stateWith({ readiness: { ok: true, key: 'ready' } });
+    const credit = (over) => ({ node: 'running', support: 'supported', swapEnable: true, paying: true, toggle: { inProgress: false }, chequebookState: 'present', chequebook: { address: '0x' + 'ab'.repeat(20) }, ...over });
+    expect(mod.describePublishCta(ready, credit({ swapEnable: false, paying: false }))).toMatchObject({ hint: 'Paying peers is off, so large uploads can stall' });
+    // Off beside a paying report: no tier, so no claim either way.
+    expect(mod.describePublishCta(ready, credit({ swapEnable: false, paying: true }))).toMatchObject({ hint: 'View and extend your storage' });
+    // A switch still changing says nothing yet.
+    expect(mod.describePublishCta(ready, credit({ swapEnable: false, paying: false, toggle: { inProgress: true } }))).toMatchObject({ hint: 'View and extend your storage' });
+    expect(mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'needs-storage', action: 'none-listed' }, operation: { phase: 'quoting', payable: false } }))).toMatchObject({ label: 'Publishing Setup', hint: 'Freedom is getting a price for the purchase' });
+  });
+
+  test("readiness's action picks the card's button, its hint a fact (round 35): nothing listed, a search that couldn't finish, a batch that exists, a purchase that may have paid", () => {
+    const needs = (action) => stateWith({ readiness: { ok: false, key: 'needs-storage', action } });
+    // Nothing listed: never a plain "buy", as storage a site bought for this
+    // wallet can still appear (round 30).
+    expect(mod.describePublishCta(needs('none-listed'))).toMatchObject({ label: 'Set Up Publishing', hint: 'Your node lists no storage now', target: 'setup' });
+    expect(mod.describePublishCta(needs('check-scan'))).toMatchObject({ label: 'Publishing Setup', hint: "The node couldn't finish looking for storage this wallet owns", target: 'setup' });
+    expect(mod.describePublishCta(needs('storage'))).toMatchObject({ label: 'Manage Storage', hint: 'None of your storage can be used now', target: 'storage' });
+    // A purchase that may have paid for a batch the node doesn't list: Storage first (round 29).
+    expect(mod.describePublishCta(needs('unresolved'))).toMatchObject({ label: 'Manage Storage', hint: "A purchase may have been paid: Freedom can't confirm a batch", target: 'storage' });
+    for (const action of ['none-listed', 'check-scan', 'unresolved', 'storage']) expect(mod.describePublishCta(needs(action)).hint).not.toMatch(/\bbuy|before buying|first\b/i);
+    // A batch still propagating takes uploads (ok); one without the flag may be new or rejected.
+    expect(mod.describePublishCta(stateWith({ readiness: { ok: true, key: 'storage-pending' } }))).toMatchObject({ label: 'Manage Storage', hint: 'Uploads wait until your new batch is usable', target: 'storage' });
+    expect(mod.describePublishCta(stateWith({ readiness: { ok: false, key: 'storage-pending' } }))).toMatchObject({ label: 'Manage Storage', hint: "A batch isn't usable yet", target: 'storage' });
   });
 
   test('builds an EIP-681 payment request for a plain xDAI transfer on Gnosis', () => {
@@ -181,14 +240,14 @@ describe('swarm-readiness view helpers', () => {
   });
 
   describe('describePublishCta', () => {
-    test('is hidden without state, for a stopped node and for nodes Freedom does not fund', () => {
+    test('is hidden without state, for a stopped node and with Swarm off', () => {
       expect(mod.describePublishCta(null).visible).toBe(false);
       expect(
         mod.describePublishCta(stateWith({ node: { status: 'stopped', registryMode: 'none' } }))
           .visible
       ).toBe(false);
       expect(
-        mod.describePublishCta(stateWith({ node: { status: 'running', registryMode: 'reused' } }))
+        mod.describePublishCta(stateWith({ node: { status: 'running', registryMode: 'disabled' } }))
           .visible
       ).toBe(false);
     });
@@ -226,11 +285,11 @@ describe('swarm-readiness view helpers', () => {
 
     test('shows the payment it is waiting for, and a purchase in flight', () => {
       const awaiting = stateWith({
-        operation: { phase: 'awaiting-funds', quote: { send: { display: '0.46' }, sufficientFunds: false, xdaiToSendWei: '455000000000000000' } },
+        operation: { phase: 'awaiting-funds', payable: true, quote: { send: { display: '0.46' }, sufficientFunds: false, xdaiToSendWei: '455000000000000000' } },
       });
       expect(mod.describePublishCta(awaiting)).toMatchObject({
         label: 'Waiting for Payment',
-        hint: 'Send 0.46 xDAI to your node',
+        hint: 'Send 0.46 xDAI to your node (rounded up to the cent)',
         target: 'setup',
       });
       expect(
@@ -242,16 +301,18 @@ describe('swarm-readiness view helpers', () => {
           stateWith({ operation: { phase: 'approving', quote: { send: { display: '0.46' } } } })
         )
       ).toMatchObject({
-        label: 'Approve the Purchase',
+        label: 'Review the Purchase',
         hint: 'Waiting for you in the approvals panel',
         target: 'setup',
       });
     });
 
-    test('an attempt that did not finish yields to storage that works', () => {
-      const failed = { phase: 'failed', uncertain: true };
+    // Round 25: a failure that may have sent a payment says so whatever is
+    // ready; one that sent nothing yields to storage that works.
+    test('an attempt that sent nothing yields to storage that works; one that may have paid says so', () => {
+      const failed = { phase: 'failed', outcome: 'nothing-sent' };
       expect(mod.describePublishCta(stateWith({ operation: failed }))).toMatchObject({
-        hint: 'The last purchase did not finish',
+        hint: 'The last purchase failed; nothing was sent',
         target: 'setup',
       });
       expect(
@@ -259,6 +320,17 @@ describe('swarm-readiness view helpers', () => {
           stateWith({ operation: failed, readiness: { ok: true, key: 'ready' } })
         )
       ).toMatchObject({ label: 'Manage Storage', target: 'storage' });
+      for (const operation of [{ phase: 'failed', outcome: 'may-have-gone-out' }, { phase: 'cancelled', outcome: 'may-have-gone-out' }, { phase: 'failed' }]) {
+        expect(mod.describePublishCta(stateWith({ operation, readiness: { ok: true, key: 'ready' } }))).toMatchObject({
+          hint: 'A payment of the last purchase may have gone out',
+          target: 'setup',
+        });
+      }
+      // A top-up or an extension on its way says what it is doing.
+      expect(mod.describePublishCta(stateWith({ operation: { phase: 'executing', request: { kind: 'deposit' } } }))).toMatchObject({ label: 'Topping Up the Deposit…' });
+      expect(mod.describePublishCta(stateWith({ operation: { phase: 'executing', request: { kind: 'extend' } } }))).toMatchObject({ label: 'Extending Storage…' });
+      // A bought batch not usable now offers no new plan.
+      expect(mod.describePublishCta(stateWith({ operation: { phase: 'done', request: { kind: 'buy' }, result: { batchId: 'a'.repeat(64), slow: true } }, readiness: { ok: false, key: 'needs-storage' } }))).toMatchObject({ label: 'Manage Storage', target: 'storage' });
     });
 
     test('stays reachable while the node connects or has failed, so setup can explain', () => {
@@ -300,5 +372,70 @@ describe('swarm-readiness view helpers', () => {
         hint: 'Looking for your existing storage… 7% (retrying)',
       });
     });
+  });
+
+  test('round 16: no "Waiting for Payment" or amount for a figure main does not ask for; the reason instead', () => {
+    const quote = { send: { display: '0.46' }, sufficientFunds: false, xdaiToSendWei: '455000000000000000' };
+    const withheld = (extra) => mod.describePublishCta(stateWith({ operation: { phase: 'awaiting-funds', payable: false, quote, ...extra } }));
+    expect(withheld({})).not.toMatchObject({ label: 'Waiting for Payment' });
+    expect(withheld({ withheld: 'setting-up' })).toMatchObject({ label: 'Publishing Setup', hint: "Setting up this node's wallet" });
+    expect(withheld({ withheld: 'locked' })).toMatchObject({ label: 'Publishing Setup', hint: 'Unlock your wallet to go on' });
+    expect(JSON.stringify(withheld({ withheld: 'setting-up' }))).not.toContain('0.46');
+    // A key Freedom couldn't read is said so, not as setup under way.
+    expect(withheld({ withheld: 'unavailable' })).toMatchObject({ label: 'Publishing Setup', hint: "Freedom couldn't read your wallet's address" });
+  });
+
+  test('round 17, B9: with another wallet\'s balances on the card, the payable hint names no figure beside it', () => {
+    const A = '0x' + 'aa'.repeat(20);
+    const B = '0x' + 'bb'.repeat(20);
+    const quote = { walletAddress: A, send: { display: '0.46' }, sufficientFunds: false, xdaiToSendWei: '455000000000000000' };
+    const at = (walletAddress) => mod.describePublishCta(stateWith({ account: { walletAddress }, operation: { phase: 'awaiting-funds', payable: true, quote } }));
+    expect(at(B)).toMatchObject({ label: 'Waiting for Payment', hint: 'Open Setup to pay' });
+    expect(JSON.stringify(at(B))).not.toContain('0.46');
+    // The same wallet, whatever its case: the figure.
+    expect(at(A.toUpperCase().replace('0X', '0x'))).toMatchObject({ hint: 'Send 0.46 xDAI to your node (rounded up to the cent)' });
+  });
+
+  test('on a Swarm node Freedom does not run, the button only opens its storage to look at, whatever an operation says (#1571)', () => {
+    const payable = { id: 3, phase: 'awaiting-funds', quote: { sufficientFunds: false, xdaiToSendWei: '1000', send: { display: '0.01' } } };
+    for (const registryMode of ['external', 'reused']) {
+      for (const extra of [{}, { operation: payable }, { readiness: { key: 'ready', ok: true, message: 'Ready.' } }]) {
+        expect(mod.describePublishCta(stateWith({ node: { status: 'running', registryMode }, ...extra }))).toMatchObject({
+          visible: true,
+          disabled: false,
+          label: 'View Storage',
+          target: 'storage',
+        });
+      }
+      // Its hint a fact, never where else to buy (round 36).
+      expect(mod.describePublishCta(stateWith({ node: { status: 'running', registryMode } })).hint).toBe("Freedom doesn't buy storage for a node it doesn't run");
+      // Not while it doesn't run.
+      expect(mod.describePublishCta(stateWith({ node: { status: 'error', registryMode } })).visible).toBe(false);
+    }
+  });
+});
+
+// Round 24 (#1571): a done result says what its own answer did, with no
+// account of other attempts or counts of payments: the payment list on
+// Check Deposit is the one place for those.
+describe('a done result says what its own answer did, nothing of other attempts', () => {
+  let describeDone;
+  let describeExecuting;
+  beforeAll(async () => {
+    ({ describeDone, describeExecuting } = await import('./swarm-readiness.js'));
+  });
+  test('no retry narrative or payment count, whatever fields a result carries', () => {
+    const deposit = { request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: { deposit: true, supersededBy: 1, verifiedPayments: 2, othersMayHavePaid: true } };
+    expect(describeDone(deposit)).toBe('Freedom verified a credit of 0.1 xBZZ to the chequebook deposit.');
+  });
+  test('an extension or a top-up in progress names what Freedom is sending, never a payment under way (round 26)', () => {
+    expect(describeExecuting({ phase: 'executing', request: { kind: 'extend' } }).text).toBe('Freedom is checking your Swarm node and sending it the extension. This takes about a minute. You can close this screen.');
+    expect(describeExecuting({ phase: 'executing', request: { kind: 'deposit' } }).text).toBe('Freedom is checking your Swarm node and sending it the top-up. This takes about a minute. You can close this screen.');
+  });
+
+  test('a buy in progress never says it is swapping before it knows it needs to', () => {
+    expect(describeExecuting({ phase: 'executing', request: { kind: 'buy' } }).text).toBe(
+      'Freedom is checking your Swarm node and sending it the purchase. This takes about a minute. You can close this screen.'
+    );
   });
 });

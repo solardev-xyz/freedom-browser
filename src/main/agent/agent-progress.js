@@ -324,8 +324,10 @@ const ERROR_LABELS = Object.freeze({
   [ERROR_CODES.DOWNLOAD_CANCELLED_BY_USER]: 'The user cancelled the download.',
   [ERROR_CODES.WALLET_REQUEST_CANCELLED_BY_USER]: 'The user declined the wallet request.',
   [ERROR_CODES.SWARM_PUBLICATION_CANCELLED_BY_USER]: 'The user declined the Swarm publication.',
-  [ERROR_CODES.POSTAGE_CAPACITY_INSUFFICIENT]: 'The postage batch is too small for this upload.',
-  [ERROR_CODES.POSTAGE_UNAVAILABLE]: 'No usable postage batch is available.',
+  // About the batch Freedom selected, or the batches listed (Codex round 36).
+  [ERROR_CODES.POSTAGE_CAPACITY_INSUFFICIENT]: 'The postage batch has less than 1.5× room for this upload.',
+  [ERROR_CODES.POSTAGE_UNAVAILABLE]: 'No eligible listed postage batch is usable now.',
+  [ERROR_CODES.POSTAGE_SELECTION_UNUSABLE]: 'The postage batch selected for this upload is not usable now.',
   [ERROR_CODES.CAPABILITY_UNAVAILABLE]: 'This browser capability is unavailable.',
   [ERROR_CODES.INTERNAL_ERROR]: 'The browser action failed unexpectedly.',
   SESSION_START_FAILED: 'The agent session could not start.',
@@ -351,6 +353,7 @@ const CONFIRMED_NOT_APPLIED_ERRORS = new Set([
   ERROR_CODES.SWARM_PUBLICATION_CANCELLED_BY_USER,
   ERROR_CODES.POSTAGE_CAPACITY_INSUFFICIENT,
   ERROR_CODES.POSTAGE_UNAVAILABLE,
+  ERROR_CODES.POSTAGE_SELECTION_UNUSABLE,
   ERROR_CODES.CAPABILITY_UNAVAILABLE,
 ]);
 
@@ -863,11 +866,19 @@ function activityProgress(operation, receipt = {}) {
     Number.isSafeInteger(receipt.pageCount) && receipt.pageCount >= 0 ? receipt.pageCount : null;
   let intent = copy.intent;
   let label = copy.completed;
-  // A storage purchase's status is a read, not a purchase.
-  const storageStatus = operation === OPERATIONS.SWARM_STORAGE && receipt.storage?.action === 'status';
+  // A storage purchase's status is a read, not a purchase; an extension or a
+  // top-up says what it is (#1571).
+  const storageAction = operation === OPERATIONS.SWARM_STORAGE ? receipt.storage?.action : null;
+  const storageStatus = storageAction === 'status';
   if (storageStatus) {
     intent = 'Checking a Swarm storage purchase';
     label = 'Checked a Swarm storage purchase';
+  } else if (storageAction === 'extend') {
+    intent = 'Asking to extend Swarm storage';
+    label = 'Asked about extending Swarm storage';
+  } else if (storageAction === 'deposit') {
+    intent = 'Asking to top up the Swarm deposit';
+    label = 'Asked about topping up the Swarm deposit';
   }
   if (pageTool && operation === OPERATIONS.CALL_PAGE_TOOL) {
     const outcome = {

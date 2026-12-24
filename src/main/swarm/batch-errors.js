@@ -8,7 +8,7 @@
  */
 
 function isNoUsableBatchError(err) {
-  return ['no-usable-stamps', 'POSTAGE_UNAVAILABLE', 'POSTAGE_CAPACITY_INSUFFICIENT'].includes(err?.code);
+  return ['no-usable-stamps', 'POSTAGE_UNAVAILABLE', 'POSTAGE_SELECTION_UNUSABLE', 'POSTAGE_CAPACITY_INSUFFICIENT'].includes(err?.code);
 }
 
 module.exports = { isNoUsableBatchError };

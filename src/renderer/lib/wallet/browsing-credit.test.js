@@ -26,6 +26,9 @@ function credit(overrides = {}) {
     },
     spend: { day: '0.0002', week: '0.0005', dayPlur: plur(200), weekPlur: plur(500), since: 1 },
     ...overrides,
+    // As the credit service gives it, from the one normalizer, unless a
+    // test says otherwise (round 28).
+    chequebookState: overrides.chequebookState ?? (overrides.chequebook === null ? 'absent' : overrides.chequebook === undefined && 'chequebook' in overrides ? 'unknown' : overrides.chequebook?.unknown ? 'unknown' : 'present'),
   };
 }
 
@@ -167,14 +170,6 @@ describe('describeBrowsingCredit', () => {
     expect(view.toggle.hint).toBe('Wait for the purchase to finish.');
   });
 
-  test('a swap or a top-up that may still land offers no top-up meanwhile (#1568)', () => {
-    const until = Date.now() + 60_000;
-    expect(mod.describeBrowsingCredit(withBalance(300), { ...setup(), pendingSwap: { since: 1, until } }).showTopUp).toBe(false);
-    expect(mod.describeBrowsingCredit(withBalance(300), { ...setup(), pendingDeposit: { since: 1, until, expired: false } }).showTopUp).toBe(false);
-    // Past the hold: offered again.
-    expect(mod.describeBrowsingCredit(withBalance(300), { ...setup(), pendingSwap: { since: 1, until: Date.now() - 1 } }).showTopUp).toBe(true);
-  });
-
   test('low credit says so, and offers the top-up', () => {
     const view = mod.describeBrowsingCredit(withBalance(300), setup());
     expect(view.level).toBe('low');
@@ -194,6 +189,88 @@ describe('describeBrowsingCredit', () => {
     // Spent but uncashed doesn't matter: an amount is added whatever the
     // on-chain balance reads.
     expect(view.showTopUp).toBe(true);
+  });
+
+  test('an empty or low credit beside a top-up waiting for confirmation: never "used up" or "low" (#1571)', () => {
+    const open = { id: 'deposit|a', kind: 'deposit', amountPlur: '1000000000000000', at: 1, hash: null };
+    for (const micro of [0, 300]) {
+      const view = mod.describeBrowsingCredit(withBalance(micro), { ...setup(), payments: { open: [open], notes: [], landed: null } });
+      // The badge and the status from one tier (round 26), and a balance
+      // that may be out of date settles none (round 27): the node's report
+      // that it pays decides.
+      expect(view.status).toBe('A top-up is waiting for confirmation, so the credit shown may be out of date.');
+      expect(view.tier.value).toBe('paying');
+      // A node that reports it doesn't pay: the free tier, said once.
+      const notPaying = mod.describeBrowsingCredit(withBalance(micro, 1000, { paying: false }), { ...setup(), payments: { open: [open], notes: [], landed: null } });
+      expect([notPaying.tier.value, notPaying.status]).toEqual(['free', 'A top-up is waiting for confirmation, so the credit shown may be out of date. The node is not paying peers yet, so downloads use the free tier and may be slow.']);
+      // Its Top Up opens the deposit screen, which lists it and asks the user to say they checked.
+      expect(view.showTopUp).toBe(true);
+    }
+  });
+
+  test("the card's own credit read must have started after the landing's receipt: one out at the confirmation, or a cached one after a failed refresh, doesn't count (#1571, round 9)", () => {
+    const LANDED_AT = 5_000;
+    const landed = (book = {}) => ({ ...setup(book), payments: { open: [], notes: [], landed: { amountPlur: '1', at: LANDED_AT, fresh: true } } });
+    // A credit read of `micro`, started at `readAt` (main's `chequebook.readAt`).
+    const withRead = (micro, readAt) => {
+      const view = withBalance(micro);
+      view.chequebook = { ...view.chequebook, ...(readAt === undefined ? {} : { readAt }) };
+      return view;
+    };
+    // A verification time says nothing of when it landed (round 27).
+    const SINCE = 'Freedom verified a top-up, so the credit shown may be out of date.';
+    // The setup's balance read is fresh, but the card's credit read started at or before the
+    // receipt (it was out at the confirmation, or it is the cached one a failed refresh kept):
+    // neither "used up" nor "low".
+    for (const readAt of [LANDED_AT - 1, LANDED_AT, undefined]) {
+      for (const micro of [0, 300]) {
+        const view = mod.describeBrowsingCredit(withRead(micro, readAt), landed());
+        expect(view.status).toBe(SINCE);
+        expect(view.tier.value).toBe('paying');
+      }
+    }
+    // A credit read started since: it decides.
+    expect(mod.describeBrowsingCredit(withRead(0, LANDED_AT + 1), landed()).status).toMatch(/^The credit is used up/);
+    expect(mod.describeBrowsingCredit(withRead(300, LANDED_AT + 1), landed()).status).toMatch(/^The credit is low/);
+    // The account now shows another book: this credit is of an older one,
+    // last known, deciding nothing (round 29).
+    const other = mod.describeBrowsingCredit(withRead(0, 1), landed({ address: '0x' + 'cd'.repeat(20) }));
+    expect(other.status).toBe('The credit shown was read earlier, so it may be out of date.');
+    expect(other.detail).toMatch(/last known$/);
+  });
+
+  // Round 29: an old zero after a failed address lookup isn't current, even
+  // with the account showing a book.
+  test('a zero kept after a failed lookup of the book is last known: no "used up", the tier from the paying report', () => {
+    const kept = withBalance(0);
+    kept.chequebook = { ...kept.chequebook, stale: true };
+    kept.chequebookState = 'unknown';
+    const fresh = { ...setup(), account: { ...setup().account, chequebookState: 'present', stale: false } };
+    const view = mod.describeBrowsingCredit(kept, fresh);
+    expect(view.status).toBe('The credit shown was read earlier, so it may be out of date.');
+    expect(view.status).not.toMatch(/used up|low/);
+    expect(view.tier.value).toBe('paying');
+    expect(view.detail).toMatch(/last known$/);
+    // Even unmarked: a lookup of the book that didn't answer leaves its
+    // figures last known.
+    const unmarked = withBalance(0);
+    unmarked.chequebookState = 'unknown';
+    expect(mod.describeBrowsingCredit(unmarked, fresh).status).toBe('The credit shown was read earlier, so it may be out of date.');
+  });
+
+  test('on a Swarm node Freedom does not run, the card offers no top-up and says so as a fact, only where one would be offered (#1571, round 36)', () => {
+    for (const registryMode of ['external', 'reused']) {
+      const outside = { ...setup(), canBuy: false, node: { status: 'running', registryMode } };
+      const empty = mod.describeBrowsingCredit(withBalance(0), outside);
+      expect(empty.showTopUp).toBe(false);
+      expect(empty.status).toMatch(/Freedom doesn't buy storage or top up a Swarm node it doesn't run\.$/);
+      expect(empty.status).not.toMatch(/where it runs/);
+      // At full credit no top-up is offered, so nothing is said of one.
+      const full = mod.describeBrowsingCredit(withBalance(2000), outside);
+      expect(full.showTopUp).toBe(false);
+      expect(full.level).toBe('ok');
+      expect(full.status ?? '').not.toMatch(/top up/i);
+    }
   });
 
   describe('an Ant from before freedom-hq/ant#126 (top-up only to the target)', () => {
@@ -222,7 +299,17 @@ describe('describeBrowsingCredit', () => {
         setup({ needsTopUp: false })
       );
       expect(view.showTopUp).toBe(false);
-      expect(view.status).toMatch(/still reads full on chain until peers cash/);
+      // The node's report of its deposit, nothing of cheques (round 27).
+      expect(view.status).toMatch(/Your node reports the deposit at its target, so there is nothing to top up now\.$/);
+      expect(view.status).not.toMatch(/cheques|cash/);
+      // Figures that don't say (an absent flag, contradicting figures) are no
+      // full deposit (round 25 on #1571).
+      const unsaid = mod.describeBrowsingCredit(withBalance(0, 1000, legacy), setup({ needsTopUp: null }));
+      expect(unsaid.status).not.toMatch(/reads full/);
+      // Nor a read that failed or is stale, or another chequebook's (round 26).
+      for (const state of [{ ...setup({ needsTopUp: false }), accountError: true }, { ...setup({ needsTopUp: false }), account: { ...setup({ needsTopUp: false }).account, stale: true } }, setup({ needsTopUp: false, address: '0x' + 'cd'.repeat(20) })]) {
+        expect(mod.describeBrowsingCredit(withBalance(0, 1000, legacy), state).status).not.toMatch(/reads full|nothing to top up/);
+      }
     });
   });
 
@@ -240,9 +327,51 @@ describe('describeBrowsingCredit', () => {
 
   test('no chequebook yet', () => {
     const view = mod.describeBrowsingCredit(credit({ chequebook: null, spend: null }), setup());
-    expect(view.status).toMatch(/no chequebook yet/);
+    expect(view.status).toBe('Your node reports no chequebook yet, so downloads use the free tier and may be slow. Buying storage normally sets one up.');
     expect(view.tier.value).toBe('free');
     expect(view.spend).toBe('');
+    // A node Freedom doesn't buy through: no purchase promised (round 27).
+    expect(mod.describeBrowsingCredit(credit({ chequebook: null, support: 'unmanaged' }), setup()).status).not.toMatch(/purchase/);
+    // An address the node gave in no readable form: unknown, never none.
+    const unread = mod.describeBrowsingCredit(credit({ chequebook: { unknown: true } }), setup());
+    expect(unread).toMatchObject({ tier: null, status: "Freedom couldn't read the node's chequebook just now." });
+  });
+
+  // Codex round 28: existence from the one chequebook state, a fresh
+  // account read beside it winning a disagreement; a balance unread or old
+  // decides nothing.
+  test('a book the fresh account shows beside an old "none" is read, never "no chequebook yet"; an unread or old balance decides no tier', () => {
+    const fresh = { ...setup(), account: { ...setup().account, chequebookState: 'present', stale: false } };
+    const oldNone = mod.describeBrowsingCredit(credit({ chequebook: null }), fresh);
+    expect(oldNone.status).toBe("Freedom couldn't read the credit just now.");
+    expect(oldNone.status).not.toMatch(/no chequebook/);
+    // The account's own read failed: the credit's reading stands.
+    expect(mod.describeBrowsingCredit(credit({ chequebook: null }), { ...fresh, accountError: true }).status).toMatch(/^Your node reports no chequebook yet/);
+    // Zero, then present while its balance fails.
+    const unread = mod.describeBrowsingCredit(credit({ chequebook: { address: '0x' + 'ab'.repeat(20), unreadBalance: true, readAt: 1 } }), setup());
+    expect(unread.status).toBe("Freedom couldn't read the credit just now.");
+    expect(unread.level).toBe('none');
+    // A balance kept after a read failed is old: a zero there settles no tier.
+    const kept = withBalance(0);
+    kept.chequebook = { ...kept.chequebook, stale: true };
+    expect(mod.describeBrowsingCredit(kept, setup()).tier.value).toBe('paying');
+    expect(mod.describeBrowsingCredit(withBalance(0), setup()).tier.value).toBe('free');
+  });
+
+  // Codex round 27: one tier, its badge and its words from the same facts.
+  test('a switch that reads off beside a node reporting it pays is no tier; a switch on, not paying yet, is the free tier with no "go back"', () => {
+    const inconsistent = mod.describeBrowsingCredit(withBalance(300, 1000, { swapEnable: false, paying: true }), setup());
+    expect(inconsistent.tier).toBeNull();
+    expect(inconsistent.status).toBe("Freedom can't tell whether this node pays peers: its switch reads off while the node reports paying.");
+    const notYet = mod.describeBrowsingCredit(withBalance(300, 1000, { paying: false }), setup());
+    expect([notYet.tier.value, notYet.status]).toEqual(['free', 'The node is not paying peers yet, so downloads use the free tier and may be slow.']);
+    expect(notYet.status).not.toMatch(/go back/);
+    const low = mod.describeBrowsingCredit(withBalance(300), setup());
+    expect([low.tier.value, low.status]).toEqual(['paying', 'The credit is low. When it runs out, downloads and uploads go back to the free tier.']);
+    // The tier decided once is the one exported.
+    expect(mod.creditTier(credit({ swapEnable: false, paying: true }), { level: 'ok', balanceCurrent: true })).toEqual({ value: 'unknown', reason: 'inconsistent' });
+    expect(mod.creditTier(credit({ paying: true }), { level: 'empty', balanceCurrent: false })).toEqual({ value: 'paying', reason: 'paying' });
+    expect(mod.creditTier(credit({ paying: true }), { level: 'empty', balanceCurrent: true })).toEqual({ value: 'free', reason: 'empty' });
   });
 
   test('chequebook not read yet', () => {

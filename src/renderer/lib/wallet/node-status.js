@@ -17,10 +17,12 @@
 
 import { state } from '../state.js';
 import { truncateAddress } from './wallet-utils.js';
+import { walletState } from './wallet-state.js';
+import { isUsableAddress } from './identity-gate.js';
 import { describePublishCta, formatSwarmMode } from './swarm-readiness.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openStampManager } from './stamp-manager.js';
-import { topUpXdai } from './funding-actions.js';
+import { topUpXdai, ownNodeWallet } from './funding-actions.js';
 import { openChequebookDeposit } from './chequebook-deposit.js';
 import { openPublisherIdentities } from './publisher-identities.js';
 import { describeBrowsingCredit } from './browsing-credit.js';
@@ -37,6 +39,10 @@ let swarmModeBadge;
 let swarmStatusBadge;
 let swarmCardContent;
 let swarmBalanceXdaiEl;
+let swarmTopUpXdaiEl;
+let swarmWalletIdEl;
+let swarmWalletCopyEl;
+let swarmWalletOtherEl;
 let swarmBalanceXbzzEl;
 let swarmWalletGroup;
 let swapPendingEl;
@@ -67,6 +73,10 @@ export function initNodeStatus() {
   swarmStatusBadge = document.getElementById('swarm-status-badge');
   swarmCardContent = document.getElementById('swarm-card-content');
   swarmBalanceXdaiEl = document.getElementById('swarm-balance-xdai');
+  swarmTopUpXdaiEl = document.getElementById('swarm-topup-xdai');
+  swarmWalletIdEl = document.getElementById('sidebar-swarm-id');
+  swarmWalletCopyEl = document.getElementById('swarm-wallet-copy');
+  swarmWalletOtherEl = document.getElementById('swarm-wallet-other');
   swarmBalanceXbzzEl = document.getElementById('swarm-balance-xbzz');
   swarmWalletGroup = document.getElementById('swarm-wallet-group');
   swapPendingEl = document.getElementById('swarm-swap-pending');
@@ -97,8 +107,12 @@ export function initNodeStatus() {
 
   setupNodeCards();
 
-  document.getElementById('swarm-topup-xdai')?.addEventListener('click', () => {
-    topUpXdai(setupState?.account?.walletAddress);
+  // Only the vault's own Bee wallet, on the node Freedom runs, is topped up
+  // from here (#1571); another node's balances are there to read. The Send
+  // checks it is still the identity's own key right before it signs.
+  swarmTopUpXdaiEl?.addEventListener('click', () => {
+    if (!ownNodeWallet(setupState)) return;
+    topUpXdai(setupState);
   });
 
   document.getElementById('swarm-topup-chequebook')?.addEventListener('click', () => {
@@ -441,8 +455,55 @@ function renderCredit() {
   renderRefillCap();
 }
 
+// Balances of a wallet that isn't the identity's: whose, and the actual
+// reason, not a promise of work that isn't under way.
+function describeOtherWallet(reported) {
+  // Known to differ, or not comparable (the identity's address unknown).
+  const base = setupState?.ownWallet
+    ? `These are the balances of the wallet your node runs on now (${reported}), not your identity's.`
+    : `These are the balances of the wallet your node reports (${reported}); whether it's your identity's isn't known yet.`;
+  const mode = setupState?.node?.registryMode;
+  if (mode === 'external' || mode === 'reused') return `${base} Freedom doesn't run this node.`;
+  const reason = setupState?.ownWalletReason;
+  if (reason === 'locked') return `${base} Unlock your wallet to check it.`;
+  if (reason === 'setting-up' || (setupState?.ownWallet && reason == null)) return `${base} Freedom is still setting up this node's wallet.`;
+  return `${base} Freedom couldn't read your wallet's address.`;
+}
+
 function updateSwarmBalances() {
   const account = setupState?.account;
+  // The header's address (and its Copy) is the identity's Bee wallet; the
+  // balances below are the wallet the node reports. While those differ (a
+  // node on a temporary identity), the header's address goes, and the
+  // balances say whose they are (#1571).
+  const reported = typeof account?.walletAddress === 'string' ? account.walletAddress.toLowerCase() : null;
+  const own = typeof setupState?.ownWallet === 'string' ? setupState.ownWallet.toLowerCase() : null;
+  const otherWallet = reported !== null && reported !== own;
+  // The header shows, and Copy copies, the one verified address: the
+  // identity's own, once main has read it (after an unlock, say).
+  if (!otherWallet && isUsableAddress(setupState?.ownWallet)) {
+    walletState.fullAddresses.swarm = setupState.ownWallet;
+    if (swarmWalletIdEl) {
+      swarmWalletIdEl.textContent = truncateAddress(setupState.ownWallet);
+      swarmWalletIdEl.title = setupState.ownWallet;
+    }
+  }
+  // Shown, and copied, only while main reads the identity's address now: a
+  // value cached from before (walletState) shows nothing once it's gone.
+  const headerHidden = otherWallet || !isUsableAddress(setupState?.ownWallet);
+  swarmWalletIdEl?.classList.toggle('hidden', headerHidden);
+  swarmWalletCopyEl?.classList.toggle('hidden', headerHidden);
+  if (swarmWalletOtherEl) {
+    swarmWalletOtherEl.textContent = otherWallet ? describeOtherWallet(reported) : '';
+    swarmWalletOtherEl.classList.toggle('hidden', !otherWallet);
+  }
+  // Clickable only for the wallet of the node Freedom runs.
+  const canTopUp = Boolean(ownNodeWallet(setupState));
+  if (swarmTopUpXdaiEl) {
+    swarmTopUpXdaiEl.classList.toggle('node-balance-clickable', canTopUp);
+    swarmTopUpXdaiEl.title = canTopUp ? 'Click to top up' : '';
+    swarmTopUpXdaiEl.setAttribute('aria-disabled', canTopUp ? 'false' : 'true');
+  }
   const hasWallet = Boolean(account && (account.xdai !== null || account.bzz !== null));
   // A swap that may still land: these balances may not show it yet, and a
   // balance whose last read failed is last known. The group stays while
@@ -463,9 +524,25 @@ function updateSwarmBalances() {
   }
 
   const chequebook = account?.chequebook;
-  swarmChequebookGroup?.classList.toggle('hidden', !chequebook);
+  // With no chequebook yet, the group still leads to Check Deposit while it
+  // lists a payment of Freedom's (a first purchase's swap goes out before
+  // there is one, #1571).
+  const payments = setupState?.payments;
+  const listed = ['open', 'notes', 'settled'].some((list) => Array.isArray(payments?.[list]) && payments[list].length > 0);
+  swarmChequebookGroup?.classList.toggle('hidden', !chequebook && !listed);
   chequebookFullAddress = chequebook?.address || null;
-  if (!chequebook) return;
+  // Copy only an address there is.
+  document.getElementById('swarm-chequebook-copy')?.classList.toggle('hidden', !chequebookFullAddress);
+  if (!chequebook) {
+    // "None yet" only on the node's word (main's chequebookState 'absent');
+    // missing, malformed or unread is unknown (Codex round 27).
+    if (swarmChequebookAddress) {
+      swarmChequebookAddress.textContent = account?.chequebookState === 'absent' ? 'None yet' : 'Unknown';
+      swarmChequebookAddress.title = '';
+    }
+    if (swarmChequebookBalance) swarmChequebookBalance.textContent = '--';
+    return;
+  }
 
   if (swarmChequebookAddress) {
     swarmChequebookAddress.textContent = truncateAddress(chequebook.address);

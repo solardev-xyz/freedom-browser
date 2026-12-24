@@ -3,14 +3,16 @@
  *
  * The sidebar screen that takes a profile from "cannot publish" to "can
  * publish" in one payment: pick a storage plan, send the quoted xDAI to the
- * Swarm node (from the Freedom wallet, or from any wallet by QR), and the node
- * swaps it, buys the storage and funds its chequebook. Extensions and deposit
- * top-ups started from the storage screen run through the same pay step.
+ * Swarm node (from the Freedom wallet, or from any wallet by QR), then, once
+ * the node's wallet covers it, approve the latest price in the approvals
+ * panel, and the node swaps it, buys the storage and funds its chequebook.
+ * Extensions and deposit top-ups started from the storage screen run through
+ * the same pay step.
  *
  * The state lives in the main process (src/main/swarm/publish-setup-service.js):
  * readiness, the armed operation and its quotes. This module renders it and
- * forwards the user's choices, so closing the screen drops nothing; the
- * purchase goes through as soon as the payment arrives.
+ * forwards the user's choices, so closing the screen drops nothing; once the
+ * payment arrives, main asks for the approval on a fresh price.
  */
 
 import { walletState, registerScreenHider } from './wallet-state.js';
@@ -19,7 +21,8 @@ import { openSend } from './send.js';
 import { generateThemedQr } from './receive.js';
 import { openStampManager } from './stamp-manager.js';
 import { GNOSIS_CHAIN_ID, XDAI_TOKEN_KEY } from './funding-actions.js';
-import { swapHeld } from './swap-check.js';
+import { describeOpenPayments, describeTransactions } from './swap-check.js';
+import { managedOutside, MANAGED_OUTSIDE_STORAGE } from './managed-node.js';
 import {
   buildFundUrl,
   buildPaymentUri,
@@ -30,7 +33,7 @@ import {
   describePlan,
   describeSize,
 } from './swarm-readiness.js';
-import { createTab } from '../tabs.js';
+import { createTab, openOrFocusInternalPage } from '../tabs.js';
 import { isVisible as isSidebarVisible } from '../sidebar.js';
 
 // DOM references
@@ -40,9 +43,26 @@ let backBtn;
 let originNote;
 let originText;
 let errorNote;
+let payInstructions;
+let historyBtn;
+let unlockGroup;
+let unlockTouchIdBtn;
+// The unlock in the pay view belongs to one operation on one visit: Back,
+// Cancel or another operation ends it, and a late answer then does nothing.
+let unlockRun = 0;
+let unlockOpId = null;
+// Whether the locked pay view is on screen now: entering it checks Touch
+// ID's availability afresh; leaving it ends any unlock still on its way.
+let unlockEntered = false;
+// The operation the pay view drew: what its Cancel cancels.
+let drawnPayOpId = null;
+let unlockPassword;
+let unlockBtn;
+let unlockError;
 let nodeView;
 let nodeText;
 let nodeActionBtn;
+let viewStorageBtn;
 let plansView;
 let plansWarning;
 let plansWarningText;
@@ -63,6 +83,7 @@ let buyMoreBtn;
 let payView;
 let payLabel;
 let payAmount;
+let payAmountLabel;
 let payBalance;
 let payDeposit;
 let payDepositText;
@@ -93,9 +114,19 @@ let isOpen = false;
 let setupState = null;
 // The user asked for the plan list although the node can already publish.
 let showPlans = false;
+// Whether the plans were chosen while the node listed storage with room
+// (main's `roomListed`). Chosen without, they give way to the ready view once a
+// batch with room appears (a site's batch found meanwhile, Codex round 31):
+// the plans were advice for an inventory that has changed.
+let plansWhileRoom = false;
 let plans = null;
 let plansLoading = false;
 let plansRequestId = 0;
+// The node (run and URL, main's `node.read`) the prices on screen are of.
+let plansNodeRead = null;
+// Each opening of the screen: an answer (a price list, a refusal) from an
+// earlier one changes nothing on this one.
+let visit = 0;
 // When the plan prices were last fetched; a failed fetch is retried on a
 // later render once this is PLANS_RETRY_MS old.
 let plansLoadedAt = 0;
@@ -127,9 +158,7 @@ let requestReason = null;
 // keeps it while another window still shows it, so this window hides it
 // itself rather than open on it again.
 let dismissedOpId = null;
-// The payment the Send screen we opened for the pay step was prefilled with
-// ({ to, wei }), while that screen is up.
-let walletPayment = null;
+// The payment request the QR on screen was drawn for (or is being drawn for).
 let renderedQrUri = null;
 
 export function initPublishSetup() {
@@ -139,9 +168,20 @@ export function initPublishSetup() {
   originNote = document.getElementById('publish-setup-origin');
   originText = document.getElementById('publish-setup-origin-text');
   errorNote = document.getElementById('publish-setup-error');
+  payInstructions = document.getElementById('publish-pay-instructions');
+  historyBtn = document.getElementById('publish-pay-history');
+  historyBtn?.addEventListener('click', () => openOrFocusInternalPage('payments'));
+  unlockGroup = document.getElementById('publish-pay-unlock');
+  unlockPassword = document.getElementById('publish-pay-unlock-password');
+  unlockBtn = document.getElementById('publish-pay-unlock-btn');
+  unlockError = document.getElementById('publish-pay-unlock-error');
+  unlockTouchIdBtn = document.getElementById('publish-pay-unlock-touchid');
+  unlockBtn?.addEventListener('click', () => void unlockForPayment('password'));
+  unlockTouchIdBtn?.addEventListener('click', () => void unlockForPayment('touchid'));
   nodeView = document.getElementById('publish-setup-node');
   nodeText = document.getElementById('publish-setup-node-text');
   nodeActionBtn = document.getElementById('publish-setup-node-action');
+  viewStorageBtn = document.getElementById('publish-setup-view-storage');
   plansView = document.getElementById('publish-setup-plans');
   plansWarning = document.getElementById('publish-setup-plans-warning');
   plansWarningText = document.getElementById('publish-setup-plans-warning-text');
@@ -162,6 +202,7 @@ export function initPublishSetup() {
   payView = document.getElementById('publish-setup-pay');
   payLabel = document.getElementById('publish-pay-label');
   payAmount = document.getElementById('publish-pay-amount');
+  payAmountLabel = document.getElementById('publish-pay-amount-label');
   payBalance = document.getElementById('publish-pay-balance');
   payDeposit = document.getElementById('publish-pay-deposit');
   payDepositText = document.getElementById('publish-pay-deposit-text');
@@ -192,8 +233,10 @@ export function initPublishSetup() {
 
   backBtn?.addEventListener('click', () => closePublishSetup());
   manageBtn?.addEventListener('click', () => openStorage());
+  viewStorageBtn?.addEventListener('click', () => openStorage());
   buyMoreBtn?.addEventListener('click', () => {
     showPlans = true;
+    plansWhileRoom = setupState?.readiness?.roomListed === true;
     startError = null;
     render();
   });
@@ -210,7 +253,11 @@ export function initPublishSetup() {
   payWalletBtn?.addEventListener('click', () => payFromWallet());
   payCopyBtn?.addEventListener('click', () => copyPaymentAddress());
   fundLinkBtn?.addEventListener('click', () => openFundLink());
-  payCancelBtn?.addEventListener('click', () => cancelOperation());
+  payCancelBtn?.addEventListener('click', () => {
+    endPaymentUnlock();
+    // The purchase this view drew, not whichever another window put up since.
+    void cancelOperation(drawnPayOpId);
+  });
   // While the approvals panel asks, from any window: by the operation's id,
   // so a newer purchase armed meanwhile is never the one cancelled.
   executingCancelBtn?.addEventListener('click', () => cancelOperation(visibleOperation(setupState)?.id ?? null));
@@ -222,56 +269,41 @@ export function initPublishSetup() {
     void dismissOperation();
     closePublishSetup();
   });
-  // A failure that may still have landed on chain puts checking the storage
-  // first: retrying at once could pay for a second batch.
+  // Three outcomes (#1571): Try Again only on a failure that sent nothing.
+  // Any other puts Check Deposit first, whose payment list shows each payment
+  // and whether it landed, and offers a new purchase, a request of its own.
   failedRetryBtn?.addEventListener('click', () => {
-    // A swap that may still be pending is checked on the node wallet's
-    // balances, on the Nodes card under this screen, opened to them. Main
-    // keeps the swap by wallet (pendingSwap): the deposit and Storage
-    // screens hold back a top-up meanwhile, whatever happens to this result.
     // The click does what the button says: the action decided when it was
-    // drawn (a hold can end between the two).
-    if (failedPrimary === 'wallet') {
-      closePublishSetup();
-      void import('./node-status.js').then((module) => module.revealSwarmWallet());
-      return;
-    }
+    // drawn (an outcome can change between the two).
     if (failedPrimary === 'check') {
-      // A top-up is checked on the chequebook's deposit; a purchase or an
-      // extension on the batch list.
-      const deposit = setupState?.operation?.request?.kind === 'deposit';
       void dismissOperation();
-      if (deposit) {
-        // One screen at a time: this one closes before the deposit opens.
-        closePublishSetup();
-        void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
-      } else {
-        openStorage();
-      }
+      // One screen at a time: this one closes before the deposit opens.
+      closePublishSetup();
+      void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
     } else {
-      retryOperation();
+      againOperation();
     }
   });
   failedCancelBtn?.addEventListener('click', () => {
-    // Beside a check first, the second button tries again (as drawn).
-    if (checkFirst(setupState?.operation)) retryOperation();
-    else cancelOperation();
+    // After an open payment stopped it, with the user's word that they
+    // checked; after a payment that may have gone out, a new purchase; a
+    // plain failure's Cancel leaves the result, by its id (a newer purchase
+    // another window put up stays). As drawn.
+    if (failedSecondary === 'acknowledge') againOperation({ acknowledged: blockedIds });
+    else if (failedSecondary === 'new') againOperation();
+    else if (failedSecondary === 'close') {
+      // A cancellation's result: left, as on the done view.
+      void dismissOperation();
+      closePublishSetup();
+    } else void dismissOperation();
   });
   nodeActionBtn?.addEventListener('click', () => restartNode());
 
   window.publishSetup?.onState((state) => {
     setupState = state;
+    // Main's own state, pushed while this visit is open: as fresh as a read.
+    if (isOpen && state) visitRead = visit;
     if (isOpen) render();
-  });
-
-  // The pay step's own Send: follow the transaction to its receipt, since a
-  // mined but reverted payment sends nothing. Only a transaction that still
-  // pays the node is tracked: the user can edit the prefilled Send.
-  window.addEventListener('wallet:tx-success', (event) => {
-    const hash = event.detail?.hash;
-    if (hash && isNodePayment(event.detail, walletPayment)) {
-      void window.publishSetup?.trackFundingTx(hash);
-    }
   });
 }
 
@@ -289,6 +321,12 @@ export async function openPublishSetup({
   error = null,
   reason = null,
   plans: openOnPlans = false,
+  // A start the opener's screen had refused on open payments: their ids,
+  // listed live here (never the refusal's prose) until none still applies.
+  open = null,
+  // The result a refusal speaks of (main's `operation`: its id and phase):
+  // the refusal stands only while that result shows as it was.
+  about = null,
 } = {}) {
   if (refuseSubscreenWhileInFlight('Publish setup screen')) return;
 
@@ -298,45 +336,95 @@ export async function openPublishSetup({
   requestOrigin = typeof origin === 'string' && origin ? origin : null;
   requestReason = requestOrigin && typeof reason === 'string' ? reason : null;
   showPlans = openOnPlans === true;
+  // Plans asked for while main's last word listed no room give way once
+  // room appears (render); a caller that asks before any word (Storage asks
+  // for plans only with room listed) keeps them.
+  plansWhileRoom = setupState?.readiness ? setupState.readiness.roomListed === true : true;
+  visit += 1;
   plans = null;
   plansLoadedAt = 0;
+  // A price list still on its way from an earlier visit is not this one's.
+  plansLoading = false;
+  plansRequestId += 1;
   resetCustom();
   renderedQrUri = null;
+  // A refusal from an earlier visit goes first, so it can't clear this
+  // visit's own error on the first render.
+  refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
   startError = typeof error === 'string' && error ? error : null;
+  const handedIds = Array.isArray(open) ? open.filter((id) => typeof id === 'string') : [];
+  if (handedIds.length > 0) {
+    refusedOpen = { opId: null, ids: handedIds, phase: null, visit, tied: true, byPayments: true };
+    startError = null;
+  } else if (startError && about && about.id != null) {
+    // Tied at once to the result main named: one that already changed (a
+    // rejection in the panel before this screen read main) drops it.
+    refusedOpen = { opId: about.id, ids: [], phase: about.phase ?? null, visit, tied: true, named: true };
+  }
   shownFinishedOpId = null;
   show(payWalletError, false);
   void window.publishSetup?.watch('publish-setup', true);
 
   render();
+  const opened = visit;
+  let read = false;
   try {
-    setupState = (await window.publishSetup?.getState()) || setupState;
+    const fresh = await window.publishSetup?.getState();
+    if (fresh) {
+      setupState = fresh;
+      read = true;
+    }
   } catch (err) {
     console.error('[PublishSetup] Failed to read setup state:', err);
+  }
+  if (opened !== visit) return;
+  // Main's state for this visit is in (a read that failed isn't: a refusal
+  // handed over may clear only on main's own state, read or pushed since):
+  // a plain one belongs to the result on screen, going when that changes.
+  if (read) visitRead = visit;
+  if (startError && !refusedOpen.tied) {
+    const shown = visibleOperation(setupState);
+    refusedOpen = { opId: shown?.id ?? null, ids: [], phase: shown?.phase ?? null, visit, tied: true };
   }
   if (isOpen) render();
 }
 
-/**
- * An uncertain result whose swap main still holds for the node's wallet: it
- * is checked on the node wallet's balances. Past the hold it is checked like
- * any other uncertain result.
- */
-// What the failed view's primary button does, as last drawn: 'retry',
-// 'check' (the deposit or the storage) or 'wallet'.
+// What the failed view's buttons do, as last drawn: the primary 'retry'
+// (Try Again) or 'check' (Check Deposit); the second 'cancel', 'new' (Start
+// a New Purchase), 'acknowledge' (I checked, continue anyway) or 'close' (a
+// cancellation's result).
 let failedPrimary = null;
-// A wallet check drawn while main holds a swap: drawn again when the hold
-// ends, so the label never outlives its action on a quiet node.
-let holdRepaint = null;
+let failedSecondary = null;
+// The open payments a blocked result listed, as drawn: its "I checked,
+// continue anyway" acknowledges these ids.
+let blockedIds = [];
+// Payments a refused retry named (main's arm answer `open`), by id, for the
+// operation on screen: the result enters review with them, listed beside
+// its own (each as main's payments show it now, so one confirmed or past
+// its day since leaves), and acknowledged with them on the next click.
+// A refused start: the result it was refused for (and the visit), so it
+// never shows above another; `ids`: the payments a blocked refusal named.
+let refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
+// The visit main's state was last read for (openPublishSetup).
+let visitRead = 0;
+// The phases of a result that stays on screen until a viewer leaves it.
+const FINISHED_PHASES = new Set(['done', 'failed', 'cancelled']);
+// Whether the result on screen is in review (open payments listed, "I
+// checked, continue anyway"), as drawn: the click does what was drawn.
+let reviewing = false;
 
-// A failure to check before trying again: its own outcome is unknown, or
-// (a top-up's Try Again) the earlier attempt it repeats may still land.
+// Main's readiness actions that show the check view before any plan:
+// storage that exists, a purchase that may have paid, a search that couldn't
+// finish, and a list with nothing in it (Codex rounds 28 to 30).
+const CHECK_FIRST_ACTIONS = new Set(['storage', 'unresolved', 'check-scan', 'none-listed']);
+// Of those, the ones whose plans come past a warning.
+const WARNED_ACTIONS = new Set(['unresolved', 'check-scan']);
+
+// A failure to check before anything else: a payment of it may have gone
+// out, or an open payment the user didn't say they checked stopped it
+// (#1571). Missing outcome is never "nothing sent".
 function checkFirst(op) {
-  return op?.uncertain === true || op?.earlier === 'unconfirmed';
-}
-
-function walletCheck(state) {
-  const op = state?.operation;
-  return op?.phase === 'failed' && op.uncertain === true && op.check === 'wallet' && swapHeld(state);
+  return op?.outcome !== 'nothing-sent' || op?.blocked === true;
 }
 
 export function closePublishSetup() {
@@ -349,7 +437,7 @@ export function closePublishSetup() {
     isOpen &&
     op &&
     op.id === shownFinishedOpId &&
-    (op.phase === 'done' || op.phase === 'failed')
+    FINISHED_PHASES.has(op.phase)
   ) {
     void dismissOperation();
   }
@@ -360,6 +448,10 @@ export function closePublishSetup() {
   isOpen = false;
   requestOrigin = null;
   requestReason = null;
+  // Nothing of a payment request, or of its unlock, stays behind on the
+  // hidden screen.
+  clearPaymentRequest();
+  endPaymentUnlock();
   screen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
 }
@@ -377,7 +469,7 @@ function show(el, visible) {
 function visibleOperation(state) {
   const op = state?.operation;
   if (!op) return null;
-  if (op.id === dismissedOpId && (op.phase === 'done' || op.phase === 'failed')) return null;
+  if (op.id === dismissedOpId && FINISHED_PHASES.has(op.phase)) return null;
   return op;
 }
 
@@ -399,24 +491,62 @@ function currentView(state) {
     if (op.phase === 'approving' || op.phase === 'executing' || op.phase === 'confirming')
       return 'executing';
     if (op.phase === 'done') return 'done';
-    if (op.phase === 'failed') return 'failed';
+    // A cancellation main keeps on screen (a payment of it may have gone
+    // out) shows like a failure: its outcome, and where to check.
+    if (op.phase === 'failed' || op.phase === 'cancelled') return 'failed';
     return 'pay';
   }
   const key = state?.readiness?.key;
   if (!state || key === 'checking') return 'node';
   if (!state.canBuy) return 'node';
-  // Storage that exists but is still reaching the network needs no purchase.
-  if ((key === 'ready' || key === 'storage-pending') && !showPlans) return 'ready';
-  // "Buy More Storage" from either. On a node without Ant's `propagating`
-  // flag, a batch still "reaching the network" can be one the peers never
-  // accept, so a new plan stays one click away.
+  // Storage that exists needs no purchase: ready storage, a batch still
+  // propagating, or one that exists but can't take uploads now (main's
+  // readiness action, decided once: Codex round 28). Its message and
+  // Manage Storage show, and Buy More Storage stays the explicit way to
+  // plans (`showPlans`).
+  // So does a purchase that may have paid for a batch the node doesn't list,
+  // or a search that couldn't finish: a check first, the plans only as an
+  // explicit choice, with the warning (Codex round 29).
+  // And a list with nothing in it: what the node lists now, and that storage
+  // a site bought for this wallet can still appear, before any plan; the
+  // plans an explicit choice (Codex round 30).
+  const exists = key === 'ready' || key === 'storage-pending' || (key === 'needs-storage' && CHECK_FIRST_ACTIONS.has(state.readiness.action));
+  if (exists && !showPlans) return 'ready';
   if (key === 'ready' || key === 'storage-pending' || key === 'needs-storage') return 'plans';
   return 'node';
+}
+
+/**
+ * A refused start is over once what it was refused on is: the result it
+ * was refused for is gone or in another phase, or each payment it named is
+ * confirmed, handed back or past its day. One handed over by another screen
+ * (`byPayments`) goes with its payments or the visit. The refusal goes
+ * before any view is drawn, so it never stands above what it no longer
+ * speaks for.
+ */
+function clearSpentRefusal(state, op) {
+  if (!refusedOpen.tied) return;
+  if (refusedOpen.byPayments) {
+    // Nothing read for this visit yet says the payments settled.
+    if (!state?.payments || visitRead !== visit) return;
+    if (refusedOpen.visit === visit && refusedNow(state).length > 0) return;
+    refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
+    return;
+  }
+  // One tied to the result main named waits for main's state for this
+  // visit: a cached older result says nothing of it (Codex round 28).
+  if (refusedOpen.named && visitRead !== visit) return;
+  const sameResult = (op?.id ?? null) === refusedOpen.opId && (op?.phase ?? null) === refusedOpen.phase && refusedOpen.visit === visit;
+  if (sameResult && (refusedOpen.ids.length === 0 || refusedNow(state).length > 0)) return;
+  refusedOpen = { opId: null, ids: [], phase: null, visit: 0, tied: false };
+  startError = null;
 }
 
 function render() {
   if (!isOpen) return;
   const state = setupState;
+  clearSpentRefusal(state, visibleOperation(state));
+  if (showPlans && !plansWhileRoom && state?.readiness?.roomListed === true && !visibleOperation(state)) showPlans = false;
   const view = currentView(state);
   const op = visibleOperation(state);
   const roomShortfall = isRoomShortfall(state);
@@ -426,11 +556,18 @@ function render() {
   if ((view === 'done' || view === 'failed') && op?.id != null) shownFinishedOpId = op.id;
 
   show(originNote, Boolean(requestOrigin) && view !== 'done');
-  show(errorNote, Boolean(startError));
-  if (errorNote) errorNote.textContent = startError || '';
+  // A start refused on open payments says only what main lists now; on the
+  // result it was refused for, the failed view lists them itself.
+  const refusalText = refusedOpen.ids.length > 0
+    ? (view === 'failed' && refusedOpen.opId === op?.id ? '' : describeRefusedPayments(refusedNow(state)))
+    : startError || '';
+  show(errorNote, Boolean(refusalText));
+  if (errorNote) errorNote.textContent = refusalText;
   if (originText && requestOrigin) {
+    // The core gives one reason for no storage and too little room: said as
+    // that attempt's, never as a size (Codex round 29).
     originText.textContent = roomShortfall
-      ? `${requestOrigin} tried to publish more than your storage has room for.`
+      ? `${requestOrigin} couldn't publish: no suitable storage batch was available for that attempt.`
       : `${requestOrigin} wants to publish on Swarm. Set up publishing to let it.`;
   }
 
@@ -446,15 +583,32 @@ function render() {
   if (view === 'plans') renderPlans();
   // Ant's search for storage this wallet already owns stopped finishing
   // (a scan that keeps failing): the plans show, with why to look first.
-  const stalled = view === 'plans' && state.readiness?.scanStalled === true;
-  show(plansWarning, stalled);
-  if (plansWarningText) plansWarningText.textContent = stalled ? state.readiness.message : '';
+  // A purchase that may have paid for a batch the node doesn't list warns
+  // there the same way.
+  // With no batch listed that has room, the caveat that a site's storage
+  // can still appear stands beside the plans too (Codex round 31).
+  const planWarning = view === 'plans' ? state?.readiness?.unresolvedPurchase || state?.readiness?.searchStalledMessage || state?.readiness?.siteStorageCaveat || null : null;
+  show(plansWarning, Boolean(planWarning));
+  if (plansWarningText) plansWarningText.textContent = planWarning || '';
+  // Plans behind a check are an explicit choice, named plainly (round 35:
+  // no "anyway", which would advise against it); otherwise Buy More.
+  const action = state?.readiness?.action;
+  if (buyMoreBtn) {
+    buyMoreBtn.textContent = WARNED_ACTIONS.has(action) || action === 'none-listed' || state?.readiness?.siteStorageCaveat ? 'See Storage Plans' : 'Buy More Storage';
+  }
   if (view === 'ready' && readyText) {
     readyText.textContent = roomShortfall
-      ? 'None of your storage batches has room for that upload. Make one bigger under Manage Storage, or buy more storage.'
+      ? 'Storage shows each batch and its room now.'
       : state.readiness.message;
   }
   if (view === 'pay') renderPay(state, op);
+  else {
+    // Off the pay view: nothing of a payment request, or of its unlock,
+    // stays behind, hidden.
+    clearPaymentRequest();
+    if (unlockEntered) endPaymentUnlock();
+    drawnPayOpId = null;
+  }
   if (view === 'executing') {
     const copy = describeExecuting(op);
     if (executingTitle) executingTitle.textContent = copy.title;
@@ -464,32 +618,36 @@ function render() {
   // screen and its own Reject cancels the purchase. Cancel serves where the
   // panel isn't over it: another window, a lost panel, a sidebar out of view.
   show(executingCancelBtn, view === 'executing' && op?.phase === 'approving');
-  if (view === 'done' && doneText) doneText.textContent = describeDone(op);
+  // The result's own transactions, as main keeps them (each with its hash,
+  // account and verified state), beside its words: never a pointer to a list
+  // that changes with the account read now (Codex round 27).
+  if (view === 'done' && doneText) doneText.textContent = [describeDone(op, state), describeTransactions(op)].filter(Boolean).join(' ');
   if (view === 'failed') {
-    const uncertain = checkFirst(op);
-    const message = op.error || 'The purchase failed.';
+    // In review: stopped by open payments (main's live list), or a Try Again
+    // main refused on some (those of them still open now). Each listed, and
+    // "I checked, continue anyway" acknowledges exactly the ids drawn.
+    const refused = refusedOpen.opId === op.id ? refusedNow(state) : [];
+    const blockedBy = mergePayments(op.blocked === true && Array.isArray(op.open) ? op.open : [], refused);
+    reviewing = blockedBy.length > 0;
+    blockedIds = blockedBy.map((payment) => payment.id);
+    const uncertain = checkFirst(op) || reviewing;
+    // Main's words, composed from the facts as read: the reason, and the
+    // outcome's one sentence.
+    const message = [op.error || 'The purchase failed.', describeTransactions(op)].filter(Boolean).join(' ');
+    // Each with its account: Check Deposit reads the account now, which
+    // can be another (Codex round 28).
+    const listed = describeOpenPayments(blockedBy, Date.now(), { account: true });
     show(failedUncertain, uncertain);
     show(failedText, !uncertain);
-    if (failedUncertainText) failedUncertainText.textContent = message;
+    if (failedUncertainText) failedUncertainText.textContent = listed ? `${message} ${listed}` : message;
     if (failedText) failedText.textContent = message;
-    if (failedRetryBtn) {
-      // The label and the click go by the same decision (failedPrimary).
-      failedPrimary = !uncertain ? 'retry' : walletCheck(state) ? 'wallet' : 'check';
-      failedRetryBtn.textContent = !uncertain
-        ? 'Try Again'
-        : failedPrimary === 'wallet'
-          ? 'Check Node Wallet'
-          : op.request?.kind === 'deposit'
-            ? 'Check Deposit'
-            : 'Check Storage';
-      clearTimeout(holdRepaint);
-      holdRepaint = null;
-      const until = state?.pendingSwap?.until;
-      if (failedPrimary === 'wallet' && Number.isFinite(until)) {
-        holdRepaint = setTimeout(() => isOpen && render(), Math.max(0, until - Date.now()) + 50);
-      }
+    // The labels and the clicks go by the same decisions.
+    failedPrimary = uncertain || op.phase === 'cancelled' ? 'check' : 'retry';
+    failedSecondary = op.phase === 'cancelled' ? 'close' : reviewing ? 'acknowledge' : op.outcome !== 'nothing-sent' ? 'new' : 'cancel';
+    if (failedRetryBtn) failedRetryBtn.textContent = failedPrimary === 'retry' ? 'Try Again' : 'Check Deposit';
+    if (failedCancelBtn) {
+      failedCancelBtn.textContent = { acknowledge: 'I checked, continue anyway', new: 'Start a New Purchase', close: 'Close' }[failedSecondary] ?? 'Cancel';
     }
-    if (failedCancelBtn) failedCancelBtn.textContent = uncertain ? 'Try Again' : 'Cancel';
   }
 }
 
@@ -497,18 +655,21 @@ function renderNode(state) {
   if (!state) {
     if (nodeText) nodeText.textContent = 'Checking the Swarm node…';
     show(nodeActionBtn, false);
+    show(viewStorageBtn, false);
     return;
   }
   const readiness = state.readiness || {};
   let message = readiness.message || 'Checking the Swarm node…';
-  if (state.node?.registryMode === 'reused') {
-    message =
-      'This Swarm node was already running when Freedom started, so it is managed outside Freedom. Buy storage for it with the tools that run it.';
+  // Its storage stays one click away, to look at: nothing is bought there.
+  show(viewStorageBtn, managedOutside(state) && state.node?.status === 'running');
+  if (managedOutside(state)) {
+    message = MANAGED_OUTSIDE_STORAGE;
   } else if (state.account?.storage === 'missing' && readiness.key !== 'ready') {
     message = 'This Swarm node cannot buy storage with xDAI. It needs a newer version of Ant.';
   } else if (state.account?.storage === 'no-chain') {
-    message =
-      'The Swarm node has no Gnosis Chain connection for transactions, so it cannot buy storage.';
+    // Ant's own 501: it can't provide this operation (no chain connection,
+    // no wallet key or no funding support: it doesn't say which).
+    message = "Your Swarm node reports it can't provide what buying storage needs, so Freedom can't buy storage through it.";
   }
   if (state.restart?.inProgress) message = 'Restarting the Swarm node…';
   else if (state.restart?.error) message = `${message} Restart failed: ${state.restart.error}`;
@@ -525,11 +686,16 @@ function renderNode(state) {
 
 function renderPlans() {
   const failed = Boolean(plans?.some((p) => p.error));
-  const stale = failed && Date.now() - plansLoadedAt >= PLANS_RETRY_MS;
+  // Prices drawn for another node (another run or URL) are read again.
+  const nodeRead = setupState?.node?.read ?? null;
+  const otherNode = plans !== null && plansNodeRead !== nodeRead;
+  const stale = otherNode || (failed && Date.now() - plansLoadedAt >= PLANS_RETRY_MS);
   if ((!plans || stale) && !plansLoading) void loadPlans();
   if (!planList) return;
 
-  const byId = new Map((plans || []).map((p) => [p.id, p]));
+  // While a new read is on its way, the prices of the last are not drawn
+  // or offered (Codex round 26 on #1571).
+  const byId = new Map((plansLoading ? [] : plans || []).map((p) => [p.id, p]));
   const list = setupState?.plans || [];
   planList.innerHTML = '';
   list.forEach((plan) => {
@@ -594,7 +760,8 @@ function isPricedChoice(choice) {
     isCompleteChoice(choice) &&
     customQuote?.quote &&
     customQuote.depth === choice.depth &&
-    customQuote.days === choice.days
+    customQuote.days === choice.days &&
+    customQuote.read === nodeReadNow()
   );
 }
 
@@ -630,14 +797,21 @@ function requestCustomQuote(choice, delay) {
 // the same retry the plan list gets.
 function customQuoteDue(choice) {
   if (!customForm?.open || customLoading || !isCompleteChoice(choice)) return false;
-  if (!customQuote || customQuote.depth !== choice.depth || customQuote.days !== choice.days) {
+  if (!customQuote || customQuote.depth !== choice.depth || customQuote.days !== choice.days || customQuote.read !== nodeReadNow()) {
     return true;
   }
   return Boolean(customQuote.error) && Date.now() - customQuote.at >= PLANS_RETRY_MS;
 }
 
+// The node read a price is of: one read for another node run or URL is not
+// this node's price.
+function nodeReadNow() {
+  return setupState?.node?.read ?? null;
+}
+
 async function loadCustomQuote(choice) {
   const requestId = ++customRequestId;
+  const read = nodeReadNow();
   let priced;
   try {
     const result = await window.publishSetup?.quote({
@@ -653,7 +827,7 @@ async function loadCustomQuote(choice) {
     priced = { quote: null, error: err.message || 'Could not get a price from the Swarm node.' };
   }
   if (requestId !== customRequestId) return;
-  customQuote = { depth: choice.depth, days: choice.days, at: Date.now(), ...priced };
+  customQuote = { depth: choice.depth, days: choice.days, read, at: Date.now(), ...priced };
   customLoading = false;
   render();
 }
@@ -706,13 +880,17 @@ function renderCustom() {
 async function loadPlans() {
   const requestId = ++plansRequestId;
   plansLoading = true;
+  const readOf = setupState?.node?.read ?? null;
   try {
     const result = await window.publishSetup?.getPlans();
     if (requestId !== plansRequestId) return;
     plans = result?.plans || [];
+    plansNodeRead = readOf;
   } catch (err) {
     if (requestId !== plansRequestId) return;
     plans = [{ error: err.message || 'Could not get prices from the Swarm node.' }];
+    // A failure is of that node too: no new read until the retry interval.
+    plansNodeRead = readOf;
   } finally {
     if (requestId === plansRequestId) {
       plansLoading = false;
@@ -728,8 +906,17 @@ async function loadPlans() {
  * an approval), the last quote's figure may already be paid or stale, so no
  * payment is offered for it.
  */
-function payableQuote(op) {
+// Only while Freedom's own node runs (#1571): stopped, starting or another
+// node's, nothing on screen says to pay it, whatever the last pushed
+// operation still holds.
+function ownNodeUp(state) {
+  return state?.node?.registryMode === 'bundled' && (state.node.status === 'running' || state.node.status === 'error');
+}
+
+function payableQuote(op, state = setupState) {
   const quote = op?.quote;
+  // Main's word first (`payable`: its own node, running, the vault's own key).
+  if (op?.payable !== true || !ownNodeUp(state)) return null;
   if (op?.phase !== 'awaiting-funds' || !quote || quote.sufficientFunds !== false) return null;
   try {
     return BigInt(quote.xdaiToSendWei) > 0n ? quote : null;
@@ -741,46 +928,151 @@ function payableQuote(op) {
 function renderPay(state, op) {
   const quote = payableQuote(op);
   if (payLabel) payLabel.textContent = describeOperationTarget(op, state);
-  if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI` : 'Getting a price…';
-  if (payBalance) {
-    payBalance.textContent = quote?.walletXdai ? `Your node holds ${quote.walletXdai} xDAI` : '';
+  // What the wallet lacks, rounded up to the cent, and said so (round 35);
+  // its "Send to your Swarm node" label goes with the instructions (round 36).
+  if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI, rounded up to the cent` : 'Getting a price…';
+  show(payAmountLabel, Boolean(quote));
+  // The node wallet's balance the figure was priced on (Codex round 38): a
+  // payment already sent shows in the next figure once it arrives.
+  if (payBalance) payBalance.textContent = describeNodeBalance(quote);
+  // The ways to pay go together: only while there is a figure to pay.
+  show(payInstructions, Boolean(quote));
+  // Held back for a locked vault: unlock here, and it is asked for then.
+  drawnPayOpId = op?.id ?? null;
+  if ((op?.id ?? null) !== unlockOpId) {
+    endPaymentUnlock();
+    unlockOpId = op?.id ?? null;
   }
+  const askUnlock = op?.withheld === 'locked';
+  if (askUnlock && !unlockEntered) {
+    // Entering the locked view: Touch ID's availability read afresh.
+    unlockEntered = true;
+    show(unlockTouchIdBtn, false);
+    void offerTouchId();
+  } else if (!askUnlock && unlockEntered) {
+    // The locked view ended (an unlock elsewhere, another phase): so does
+    // any unlock still on its way.
+    endPaymentUnlock();
+  }
+  show(unlockGroup, askUnlock);
 
   show(payDeposit, Boolean(quote?.depositXbzz) && op.request.kind !== 'deposit');
   if (payDepositText && quote?.depositXbzz) {
-    payDepositText.textContent = `Includes a one-time ${quote.depositXbzz} xBZZ chequebook deposit, which pays other nodes for your uploads' bandwidth. It stays yours until it is spent.`;
+    // What this price includes, never that it happens once (round 33).
+    payDepositText.textContent = `Includes ${quote.depositXbzz} xBZZ for your node's chequebook deposit, which pays other nodes for your uploads' bandwidth. It stays yours until it is spent.`;
   }
 
   if (payWalletBtn) payWalletBtn.disabled = !quote;
-  if (payAddress) payAddress.textContent = quote?.walletAddress || '';
   if (payCopyBtn) payCopyBtn.disabled = !quote;
   if (fundLinkBtn) fundLinkBtn.disabled = !quote;
 
+  // The old request goes first; then the new one's address and QR.
   const uri = quote ? buildPaymentUri(quote.walletAddress, quote.send.wei) : null;
-  if (uri !== renderedQrUri) {
+  if (uri !== renderedQrUri) clearPaymentRequest();
+  if (payAddress) payAddress.textContent = quote?.walletAddress || '';
+  if (uri && uri !== renderedQrUri) {
     renderedQrUri = uri;
-    if (payQr) payQr.removeAttribute('src');
-    if (uri) {
-      generateThemedQr(uri).then((dataUrl) => {
-        if (dataUrl && payQr && renderedQrUri === uri) {
-          payQr.src = dataUrl;
-          payQr.alt = `Payment request: ${quote.send.display} xDAI to ${quote.walletAddress}`;
-        }
-      });
-    }
+    generateThemedQr(uri).then((dataUrl) => {
+      // Still the request on screen (none cleared or replaced it meanwhile).
+      if (dataUrl && payQr && renderedQrUri === uri) {
+        payQr.src = dataUrl;
+        payQr.alt = `Payment request: ${quote.send.display} xDAI to ${quote.walletAddress}`;
+      }
+    });
   }
 
   if (payStatus) payStatus.textContent = describePayStatus(op);
 }
 
+/**
+ * The node wallet's balance beside a figure to pay to it, or '': the one
+ * the figure was priced on, said as of that read, never a newer or older
+ * account read beside it (Codex round 38).
+ */
+function describeNodeBalance(quote) {
+  if (!quote || typeof quote.walletXdai !== 'string' || !quote.walletXdai) return '';
+  return `Your node wallet held ${quote.walletXdai} xDAI when this figure was priced`;
+}
+
+/**
+ * Unlock the wallet for a payment main held back because the vault was
+ * locked and keeps no public address to check the node's against, by the
+ * way the user picks: Touch ID (where it is set up) or the password, as
+ * Send offers them. Main reads the address again then, and asks for the
+ * payment at once, if the same operation is still on screen.
+ */
+async function unlockForPayment(method) {
+  const run = unlockRun;
+  const opId = visibleOperation(setupState)?.id ?? null;
+  show(unlockError, false);
+  let result;
+  if (method === 'password' && !(unlockPassword?.value || '')) {
+    if (unlockError) unlockError.textContent = 'Enter your wallet password.';
+    show(unlockError, true);
+    return;
+  }
+  if (unlockBtn) unlockBtn.disabled = true;
+  if (unlockTouchIdBtn) unlockTouchIdBtn.disabled = true;
+  try {
+    result = method === 'touchid' ? await window.quickUnlock.unlock() : await window.identity?.unlock(unlockPassword.value);
+  } catch (err) {
+    result = { success: false, error: err?.message };
+  }
+  // Back, Cancel or another operation since: nothing of this stays.
+  if (run !== unlockRun || !isOpen || (visibleOperation(setupState)?.id ?? null) !== opId) return;
+  if (unlockBtn) unlockBtn.disabled = false;
+  if (unlockTouchIdBtn) unlockTouchIdBtn.disabled = false;
+  if (!result?.success) {
+    if (method === 'touchid' && result?.error === 'Touch ID cancelled') return;
+    if (unlockError) unlockError.textContent = result?.error || "Couldn't unlock the wallet.";
+    show(unlockError, true);
+    return;
+  }
+  if (unlockPassword) unlockPassword.value = '';
+  // A fresh read: main checks the node's wallet against the unlocked one.
+  await window.publishSetup?.watch('publish-setup', true, { fresh: true });
+}
+
 function describePayStatus(op) {
-  const tx = op.fundingTx;
-  if (tx?.status === 'failed') return op.notice || 'Your payment failed on Gnosis Chain.';
   if (op.notice) return op.notice;
-  if (tx?.status === 'pending') return 'Payment sent. Waiting for Gnosis Chain to confirm it…';
-  if (tx?.status === 'confirmed') return 'Payment confirmed. Waiting for your node to see it…';
   if (!payableQuote(op)) return 'Getting a price from your Swarm node…';
-  return 'Waiting for payment… Your node starts as soon as it arrives.';
+  return "This transfers xDAI to your node wallet. Once it's funded, review the latest price and approve the purchase.";
+}
+
+/**
+ * Take the payment request off the screen: the QR image, its description,
+ * and any QR still being drawn (renderedQrUri no longer names it).
+ */
+// Ends the pay view's unlock: its password and error go, and an unlock
+// still on its way does nothing when it answers.
+function endPaymentUnlock() {
+  unlockRun += 1;
+  unlockEntered = false;
+  if (unlockPassword) unlockPassword.value = '';
+  if (unlockBtn) unlockBtn.disabled = false;
+  if (unlockTouchIdBtn) unlockTouchIdBtn.disabled = false;
+  show(unlockError, false);
+}
+
+async function offerTouchId() {
+  const run = unlockRun;
+  let quick;
+  try {
+    quick = Boolean((await window.quickUnlock?.canUseTouchId()) && (await window.quickUnlock?.isEnabled()));
+  } catch {
+    quick = false;
+  }
+  if (run !== unlockRun) return;
+  show(unlockTouchIdBtn, quick);
+}
+
+function clearPaymentRequest() {
+  renderedQrUri = null;
+  if (payQr) {
+    payQr.removeAttribute('src');
+    payQr.alt = 'Payment QR code';
+  }
+  if (payAddress) payAddress.textContent = '';
 }
 
 // ============================================
@@ -790,11 +1082,37 @@ function describePayStatus(op) {
 async function armOperation(request) {
   startError = null;
   show(payWalletError, false);
+  // What it was started from: a refusal belongs to that result and visit.
+  const from = visibleOperation(setupState);
+  const startedIn = visit;
   const result = await window.publishSetup?.arm(request);
+  if (startedIn !== visit) return;
   if (result && !result.ok) {
-    // Shown above whatever view is up: a refused Try Again leaves the
-    // failed view in place, where the plan list's own error is hidden.
-    startError = result.error || 'Could not start the purchase.';
+    // An obsolete click (its result changed since it was drawn): the view
+    // is drawn again from main's state, with no note of its own.
+    if (result.stale === true) {
+      try {
+        setupState = (await window.publishSetup?.getState()) || setupState;
+      } catch (err) {
+        console.error('[PublishSetup] Failed to read setup state:', err);
+      }
+      if (startedIn === visit) render();
+      return;
+    }
+    // Shown above whatever view is up while that result is: a refused start
+    // leaves the failed view in place, where the plan list's own error is
+    // hidden. A start refused on open payments keeps their ids, listed live
+    // (main's prose isn't kept), and they join the list the next "I
+    // checked" acknowledges.
+    const ids = result.blocked === true && Array.isArray(result.open) ? result.open.map((payment) => payment.id).filter((id) => typeof id === 'string') : [];
+    startError = ids.length > 0 ? null : result.error || 'Could not start the purchase.';
+    refusedOpen = {
+      opId: from?.id ?? null,
+      phase: from?.phase ?? null,
+      visit,
+      tied: true,
+      ids,
+    };
     render();
     return;
   }
@@ -815,15 +1133,43 @@ async function dismissOperation() {
   const id = visibleOperation(setupState)?.id;
   if (id == null) return;
   dismissedOpId = id;
+  // Left here at once (a plain failure's Cancel stays on Setup): main may
+  // keep the result for another window and push nothing.
+  render();
   const result = await window.publishSetup?.dismiss(id);
   if (result?.state) setupState = result.state;
+  render();
 }
 
-// Try Again repeats the operation on screen, and says which (main links a
-// top-up's retry to it, and withdraws the retry if that one landed).
-function retryOperation() {
-  const op = setupState?.operation;
-  if (op?.request) void armOperation({ ...op.request, retryOf: op.id });
+/** A start refused on open payments, in words: what main lists of them now. */
+function describeRefusedPayments(payments) {
+  return payments.length > 0 ? `Freedom didn't start it: another payment is waiting for confirmation. ${describeOpenPayments(payments, Date.now(), { account: true })}` : '';
+}
+
+/** The payments a refused start named that main still lists as open. */
+function refusedNow(state) {
+  const ids = new Set(refusedOpen.ids);
+  return (Array.isArray(state?.payments?.open) ? state.payments.open : []).filter((payment) => ids.has(payment.id));
+}
+
+/** Payments by id, each once, oldest first. */
+function mergePayments(...lists) {
+  const byId = new Map();
+  for (const payment of lists.flat()) if (payment && typeof payment.id === 'string') byId.set(payment.id, payment);
+  return [...byId.values()].sort((a, b) => a.at - b.at);
+}
+
+// Try Again, or a new purchase of the same choice; `acknowledged`: the user
+// says they checked the open payments that stopped it. A failure that sent
+// nothing is tried again bound to the result on screen (`tryAgain`: main
+// repeats its own request, only while that result is still the failed one
+// shown and still sent nothing). Any other gets a new purchase, a request
+// of its own, which goes through the open-payments block like any other.
+function againOperation({ acknowledged = null } = {}) {
+  const op = visibleOperation(setupState);
+  if (!op?.request) return;
+  const request = op.outcome === 'nothing-sent' ? { tryAgain: op.id } : { ...op.request };
+  void armOperation(acknowledged ? { ...request, acknowledged } : request);
 }
 
 async function restartNode() {
@@ -846,7 +1192,6 @@ async function payFromWallet() {
   show(payWalletError, false);
 
   closePublishSetup();
-  walletPayment = { to: quote.walletAddress, wei: quote.send.wei };
   const result = await openSend({
     recipient: quote.walletAddress,
     chainId: GNOSIS_CHAIN_ID,
@@ -854,9 +1199,14 @@ async function payFromWallet() {
     tokenSymbol: 'xDAI',
     amount: quote.send.display,
     onClose: returnFromSend,
+    // Right before it signs, Send checks this is still the identity's own
+    // node key.
+    ownKey: true,
   });
   if (!result?.opened) {
-    walletPayment = null;
+    // Another screen opened while Send was opening: that screen has the
+    // sidebar, and Setup stays closed.
+    if (result?.superseded) return;
     // A Safe with a transaction already waiting opens its signing board
     // instead; that board explains itself and keeps the sidebar.
     if (!isWalletHomeShown()) return;
@@ -869,7 +1219,6 @@ async function payFromWallet() {
 }
 
 function returnFromSend({ handedOff = false } = {}) {
-  walletPayment = null;
   // A Safe send hands the sidebar to its signing board: stay away.
   if (handedOff) return;
   // A sidebar close also closes Send; only come back while the user is here
@@ -887,26 +1236,9 @@ function isWalletHomeShown() {
   return !walletState.identityView?.classList.contains('hidden');
 }
 
-/**
- * Whether a sent transaction (the `wallet:tx-success` detail) is the pay
- * step's payment: native xDAI on Gnosis to the node wallet, at least the
- * prefilled amount.
- */
-export function isNodePayment(detail, expected) {
-  if (!detail || !expected?.to || !expected.wei) return false;
-  if (Number(detail.chainId) !== GNOSIS_CHAIN_ID || detail.asset != null) return false;
-  if (typeof detail.to !== 'string' || detail.to.toLowerCase() !== expected.to.toLowerCase()) {
-    return false;
-  }
-  try {
-    return BigInt(detail.value) >= BigInt(expected.wei);
-  } catch {
-    return false;
-  }
-}
-
 async function copyPaymentAddress() {
-  const address = setupState?.operation?.quote?.walletAddress;
+  // Only a figure that is still to pay (payableQuote).
+  const address = payableQuote(setupState?.operation)?.walletAddress;
   if (!address) return;
   try {
     await window.electronAPI?.copyText?.(address);

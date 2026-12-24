@@ -39,6 +39,8 @@ function credit(overrides = {}) {
       availableExact: true,
     },
     spend: { day: '0.00012', week: '0.0002', dayPlur: plur(120), weekPlur: plur(200), since: 1 },
+    // The credit service's one reading of the book (chequebook-state.js).
+    chequebookState: 'present',
     ...overrides,
   };
 }
@@ -318,7 +320,7 @@ test.describe('Nodes tab: browsing credit (#488)', () => {
     await expect(window.locator('#chequebook-target-row')).toBeHidden();
     await expect(window.locator('#chequebook-wallet-xdai')).toHaveText('0.42 xDAI');
     await expect(window.locator('#chequebook-amount-spend')).toHaveText(
-      'Your node pays for this from the 0.42 xDAI in its wallet first, and asks you for xDAI only if that is not enough.'
+      "The price Freedom reads for this counts the 0.42 xDAI and any xBZZ in your node's wallet; you're asked for xDAI only for what is missing."
     );
     await shoot(window, 'deposit-amount-wallet');
   });
@@ -368,8 +370,9 @@ test.describe('Nodes tab: browsing credit (#488)', () => {
         creditState: credit({ ...legacy, chequebook: balance(0, 1000) }),
         setup: setupState({ needsTopUp: false }),
       });
+      // The node's report of its deposit, nothing of cheques (#1571).
       await expect(window.locator('#swarm-credit-status')).toContainText(
-        'still reads full on chain until peers cash'
+        'Your node reports the deposit at its target, so there is nothing to top up now.'
       );
       await expect(window.locator('#swarm-credit-topup-cta')).toBeHidden();
     });
@@ -513,6 +516,9 @@ async function startFakeAnt(electronApp) {
             }
             state.walletXdaiWei -= PRICE_WEI;
             state.depositPlur += BigInt(amount);
+            // As the app's chain bridge would tell it: the node's transfer let out
+            // and sent, and its receipt, verified, says it landed (#1571).
+            globalThis.__fakeBridge?.transfer(BigInt(amount));
             return send(200, depositBody());
           }
           default:
@@ -559,11 +565,45 @@ async function wireRealServices(electronApp) {
       store: { get: () => null, set: () => {} },
       readRefillCap: () => refillCap.readRefillCap(refillSettings),
     });
+    // The chain bridge the bundled node pays through, as far as the setup
+    // service hears it (node-spend-policy.js's events): a top-up's transfer
+    // is told as let out and sent, and its verified receipt says it landed.
+    const { CONTRACTS } = load('./src/main/swarm/node-spend-policy');
+    const listeners = new Set();
+    const receipts = new Map();
+    let admission = 0;
+    globalThis.__fakeBridge = {
+      transfer(bzzPlur) {
+        const opId = globalThis.__realServices?.setup.getState().operation?.id ?? null;
+        const wallet = '0x' + 'cd'.repeat(20);
+        // A fixed hash per transfer, so the result's own evidence reads exactly.
+        const number = ++admission;
+        const hash = '0x' + 'e7'.repeat(28) + number.toString(16).padStart(8, '0');
+        const told = { kind: 'transfer', opId, wallet, hash, admission: number };
+        receipts.set(hash, { receipt: { transactionHash: hash, blockNumber: '0x1', status: '0x1', from: wallet, to: CONTRACTS.BZZ }, verified: true });
+        for (const fn of listeners) fn({ ...told, type: 'admitted', chequebook: '0x' + 'ab'.repeat(20), bzzPlur });
+        for (const fn of listeners) fn({ ...told, type: 'sent' });
+      },
+    };
     const setup = createPublishSetupService({
       getNodeStatus: running,
       getRegistryMode: () => 'bundled',
       restartNode: async () => {},
-      getTransactionStatus: async () => ({ status: 'pending' }),
+      // The harness profile's node runs on the identity's own Bee wallet,
+      // the fake node's: the only one a payment is asked for (#1571).
+      // A test may set another (`__ownBeeWallet`): a node on a temporary identity.
+      readOwnNodeWallet: async () => globalThis.__ownBeeWallet ?? '0x' + 'cd'.repeat(20),
+      spendPolicy: {
+        open: () => {},
+        pause: () => {},
+        close: () => {},
+        spent: () => null,
+        subscribeSwaps(fn) {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      },
+      getSwapReceipt: async (hash) => receipts.get(hash) ?? { receipt: null, verified: false },
       publish: (state) => {
         for (const win of BrowserWindow.getAllWindows()) {
           win.webContents.send('swarm:setup-state', state);
@@ -674,7 +714,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     expect(await fakeAnt(electronApp)).toMatchObject({ swapEnabled: true, setting: true });
   });
 
-  test('top up a chosen amount: priced for that amount, approved in the panel, deposited once paid', async ({
+  test('top up a chosen amount: priced for that amount, paid, then approved in the panel and deposited', async ({
     electronApp,
     window,
   }) => {
@@ -703,34 +743,41 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
 
     await window.click('#chequebook-deposit-btn');
 
-    // The approvals panel asks first, with main's record of the top-up; the
-    // node is told nothing until it is approved there.
-    const panel = await approvalsPage(electronApp);
-    await expect(panel.locator('#heading')).toHaveText('Top Up Deposit', { timeout: 15_000 });
-    await expect(panel.locator('#body')).toContainText('0.25 xBZZ');
-    await expect(panel.locator('#body')).toContainText('Up to 0.055 xDAI');
-    await expect(panel.locator('#body')).toContainText('Set aside for network fees');
-    await expect(panel.locator('#body')).toContainText('0.005 xDAI');
-    await expect(panel.locator('#body')).toContainText("Your node's wallet needs 0.06 xDAI more.");
-    await expect(window.locator('#publish-executing-title')).toHaveText('Approve the Purchase');
-    expect((await fakeAnt(electronApp)).deposits).toEqual([]);
-    await shoot(window, 'deposit-amount-approving');
-    await decideInPanel(electronApp, { heading: 'Top Up Deposit', panel });
-
+    // Short: what to send, advisory, and nothing asked (the owner's
+    // decision, 2026-12-24: no approval waits for funds).
     await expect(window.locator('#publish-pay-label')).toHaveText(
-      'Add 0.25 xBZZ to the chequebook deposit'
+      'Add 0.25 xBZZ to the chequebook deposit',
+      { timeout: 15_000 }
     );
-    await expect(window.locator('#publish-pay-amount')).toHaveText('0.06 xDAI');
+    await expect(window.locator('#publish-pay-amount')).toHaveText('0.06 xDAI, rounded up to the cent');
+    const id = await chromeWindowId(electronApp);
+    expect((await approvalsState(electronApp))[id]?.shown ?? null).toBeNull();
     // Priced by the read: nothing is written while the wallet is short.
     expect((await fakeAnt(electronApp)).deposits).toEqual([]);
     await shoot(window, 'deposit-amount-pay');
 
-    // The xDAI arrives; the next quote (every 6 s) deposits it, once.
+    // The xDAI arrives; the next quote (every 6 s) finds it, and the
+    // approvals panel asks, with main's record of the top-up at that fresh
+    // price; the node is told nothing until it is approved there.
     await electronApp.evaluate(() => {
       globalThis.__fakeAnt.state.walletXdaiWei = 60_000_000_000_000_000n;
     });
+    const panel = await approvalsPage(electronApp);
+    await expect(panel.locator('#heading')).toHaveText('Top Up Deposit', { timeout: 15_000 });
+    await expect(panel.locator('#body')).toContainText('Funds received: top up the deposit for 0.25 xBZZ?');
+    await expect(panel.locator('#body')).toContainText('Up to 0.055 xDAI');
+    await expect(panel.locator('#body')).toContainText('Set aside for network fees');
+    await expect(panel.locator('#body')).toContainText('0.005 xDAI');
+    await expect(panel.locator('#body')).not.toContainText('needs');
+    await expect(window.locator('#publish-executing-title')).toHaveText('Review the Purchase');
+    expect((await fakeAnt(electronApp)).deposits).toEqual([]);
+    await shoot(window, 'deposit-amount-approving');
+    await decideInPanel(electronApp, { heading: 'Top Up Deposit', panel });
+
+    // Approved: deposited, once. Its transfer's verified receipt: a verified credit, and the result's
+    // own transaction, its account and how it ended (#1571).
     await expect(window.locator('#publish-done-text')).toHaveText(
-      'Added 0.25 xBZZ to the chequebook deposit. It pays for faster downloads and for uploads.',
+      'Freedom verified a credit of 0.25 xBZZ to the chequebook deposit. Its transactions: A top-up of 0.25 xBZZ from 0xcdcd…cdcd to chequebook 0xabab…abab (0xe7e7e7e7…0001): landed, by its verified receipt.',
       { timeout: 15_000 }
     );
     expect(await fakeAnt(electronApp)).toMatchObject({
@@ -740,9 +787,37 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
       depositPlur: '2510000000000000',
     });
     // The same price as approved: not asked again.
-    const id = await chromeWindowId(electronApp);
     expect((await approvalsState(electronApp))[id]?.shown ?? null).toBeNull();
     await shoot(window, 'deposit-amount-done');
+  });
+
+  test("a node on another wallet than the identity's: the top-up is never asked for, in the panel or on screen, and nothing is deposited (#1571)", async ({
+    electronApp,
+    window,
+  }) => {
+    await openOnFakeAnt(electronApp, window);
+    await electronApp.evaluate(() => {
+      globalThis.__ownBeeWallet = '0x' + 'ee'.repeat(20);
+    });
+    try {
+      await window.click('#swarm-credit-topup');
+      await expect(window.locator('#chequebook-amount')).toBeVisible();
+      await window.fill('#chequebook-amount-input', '0.25');
+      await window.click('#chequebook-deposit-btn');
+      await expect(window.locator('#publish-pay-status')).toHaveText(
+        "Freedom is still setting up this node's wallet. The payment is asked for once it's ready.",
+        { timeout: 15_000 }
+      );
+      // No approval was asked, and nothing says where or how much to send.
+      await expect(window.locator('#publish-setup-executing')).toBeHidden();
+      await expect(window.locator('#publish-pay-instructions')).toBeHidden();
+      await expect(window.locator('#publish-pay-amount')).toHaveText('Getting a price…');
+      expect((await fakeAnt(electronApp)).deposits).toEqual([]);
+    } finally {
+      await electronApp.evaluate(() => {
+        delete globalThis.__ownBeeWallet;
+      });
+    }
   });
 
   test('rejected in the approvals panel: the node deposits nothing, and the top-up is dropped', async ({
@@ -774,7 +849,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     await window.click('#swarm-credit-topup');
     await expect(window.locator('#chequebook-wallet-xdai')).toHaveText('0.09 xDAI');
     await expect(window.locator('#chequebook-amount-spend')).toContainText(
-      'from the 0.09 xDAI in its wallet first'
+      'counts the 0.09 xDAI and any xBZZ'
     );
     // xDAI lands after the screen showed 0.09: the panel shows the read's own
     // price, and the node may swap no more than that.
@@ -784,7 +859,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     await window.click('#chequebook-deposit-btn');
     const panel = await approvalsPage(electronApp);
     await expect(panel.locator('#body')).toContainText('Up to 0.055 xDAI', { timeout: 15_000 });
-    await expect(panel.locator('#body')).not.toContainText('more. The purchase goes ahead');
+    await expect(panel.locator('#body')).not.toContainText('more. Once it arrives');
     expect((await fakeAnt(electronApp)).deposits).toEqual([]);
     await decideInPanel(electronApp, { heading: 'Top Up Deposit', panel });
     await expect(window.locator('#publish-done-text')).toBeVisible({ timeout: 15_000 });

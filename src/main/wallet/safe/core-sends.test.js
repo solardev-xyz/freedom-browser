@@ -873,6 +873,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
     dropped.mockRestore();
   });
 
+
   // The board's execution (approvals/safe-boards.js `confirmExecutorFee`):
   // a fee ask confirmed in the board's window's panel (`panel`, approving
   // unless a test gives its own; window 1 unless a test names another), then

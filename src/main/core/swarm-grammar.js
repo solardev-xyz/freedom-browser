@@ -58,6 +58,9 @@
  */
 
 const { SwarmData, isNullish, param, truthy } = require('./swarm-typed');
+// The batch list's paths are the read boundary's (node-read-boundary.js):
+// their answers are recorded for the setup service as swarm-shell.js reads them.
+const { PATHS } = require('../swarm/node-read-boundary');
 const {
   CHUNK_SIZE,
   MAX_SLOTS,
@@ -146,7 +149,7 @@ const FORMS = {
   },
   stamps: {
     method: 'GET',
-    path: '/stamps',
+    path: PATHS.stamps,
     query: [],
     headers: [],
     body: null,
@@ -154,7 +157,7 @@ const FORMS = {
   },
   stamp: {
     method: 'GET',
-    path: '/stamps/<b>',
+    path: PATHS.stamp('<b>'),
     query: [],
     headers: [],
     body: null,

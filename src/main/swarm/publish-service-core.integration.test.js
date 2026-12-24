@@ -545,7 +545,10 @@ function batchModelOf(batch, raw) {
     sizeBytes: size,
     remainingBytes: size === batch.size ? batch.remainingSize : Math.ceil(size * (1 - batch.usage)),
     usagePercent: Math.round(batch.usage * 100),
-    ttlSeconds: batch.duration,
+    // No confirmed countdown (rounds 30, 31): Ant's ten-year placeholder
+    // with amount zero, or a present batch whose raw TTL is negative.
+    ttlSeconds: unconfirmedTtlOf(batch, raw) ? 0 : batch.duration,
+    ttlKnown: !unconfirmedTtlOf(batch, raw),
     // Main's #1416, #1444 and #1445: what the node says outright, its relay
     // and its stamped chunks, how full the fullest bucket is, and the site
     // that funds the batch (none in these cases).
@@ -553,13 +556,47 @@ function batchModelOf(batch, raw) {
     expired:
       batch.usable !== true &&
       raw.propagating !== true &&
-      (raw.exists === false || (typeof raw.batchTTL === 'number' && raw.batchTTL <= 0)),
-    relay: typeof raw.relay === 'string' ? raw.relay : null,
+      (raw.exists === false || (!unconfirmedTtlOf(batch, raw) && typeof raw.batchTTL === 'number' && raw.batchTTL <= 0)),
+    // Only the relay's checked host, never the node's text (#1571).
+    relay: relayHostOf(raw.relay),
     fullness: Math.min(1, Math.max(0, batch.usage)),
+    // Full by the batch's own bucket figures when it has them, else by its
+    // usage; and so whether it takes new stamps (round 27, #1571).
+    full: fullOf(batch),
+    publishable: batch.usable === true && !fullOf(batch),
+    takesNewStamps: batch.usable === true && !fullOf(batch),
     stampedChunks:
       Number.isSafeInteger(raw.stampedChunks) && raw.stampedChunks >= 0 ? raw.stampedChunks : null,
     fundedBy: null,
   };
+}
+
+/** Whether a vector batch has no confirmed countdown, from the vector alone. */
+function unconfirmedTtlOf(batch, raw) {
+  const unconfirmed = (entry) =>
+    Boolean(entry) &&
+    (((entry.amount === 0 || entry.amount === '0') && (entry.batchTTL === 315_360_000 || entry.duration === 315_360_000)) ||
+      (entry.exists !== false && typeof entry.batchTTL === 'number' && entry.batchTTL < 0));
+  return unconfirmed(batch) || unconfirmed(raw);
+}
+
+/** Whether a vector batch's fullest bucket is full, from the vector alone. */
+function fullOf(batch) {
+  const { utilization, depth, bucketDepth } = batch;
+  if (![utilization, depth, bucketDepth].every(Number.isInteger)) return batch.usage >= 1;
+  return depth >= bucketDepth && utilization >= 2 ** (depth - bucketDepth);
+}
+
+/** A relay's host as main shows it (stamp-service.js `relayHost`), or null. */
+function relayHostOf(relay) {
+  if (typeof relay !== 'string' || relay.length > 2048) return null;
+  try {
+    const url = new URL(relay);
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return null;
+    return /^[a-z0-9.-]{1,253}(?::\d{1,5})?$/i.test(url.host) ? url.host.toLowerCase() : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -663,13 +700,13 @@ describeIfCore('freedom://publish on the core (real freedom-cored)', () => {
             success: true,
             stamps: reference.result.map((batch, i) => ({
               ...batchModelOf(batch, raw[i]),
-              expiresApprox: batch.duration > 0 ? expect.any(String) : null,
+              expiresApprox: batchModelOf(batch, raw[i]).ttlSeconds > 0 ? expect.any(String) : null,
             })),
           },
         });
         // A batch's rough expiry is counted from the read's own clock.
         reference.result.forEach((batch, i) => {
-          if (batch.duration <= 0) return;
+          if (batchModelOf(batch, raw[i]).ttlSeconds <= 0) return;
           const expires = Date.parse(answer.stamps[i].expiresApprox);
           expect(expires).toBeGreaterThanOrEqual(readFrom + batch.duration * 1000);
           expect(expires).toBeLessThanOrEqual(readTo + batch.duration * 1000);

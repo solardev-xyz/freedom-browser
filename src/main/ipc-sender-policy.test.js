@@ -358,7 +358,8 @@ describe('isSenderAllowed', () => {
 
   test("no renderer, not even the chrome or Settings, may write main's pending-payment records over settings:save (#1568)", () => {
     const { refusedSettingsKeys } = policy;
-    for (const key of ['antPendingTopUps', 'antPendingSwaps']) {
+    // And the warning of a buy that may have paid (round 30 on #1571).
+    for (const key of ['antPendingTopUps', 'antPendingSwaps', 'antUnresolvedPurchases']) {
       expect(refusedSettingsKeys(chrome(), { [key]: [] })).toEqual([key]);
       expect(refusedSettingsKeys(page('settings.html'), { [key]: [], theme: 'dark' })).toEqual([key]);
       expect(refusedSettingsKeys(page('home.html'), { [key]: [] })).toEqual([key]);

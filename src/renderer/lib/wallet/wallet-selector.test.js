@@ -56,3 +56,18 @@ test('a wallet:records-changed broadcast reloads the stored wallet list (#1065)'
   // The Safe card re-reads its owners from the reloaded list.
   expect(refreshSafeStatusCard).toHaveBeenCalled();
 });
+
+test('a wallet switch ends the Send session, so an opening for the account before opens nothing (#1571)', async () => {
+  jest.resetModules();
+  const endSendSession = jest.fn();
+  const walletState = { derivedWallets: [{ index: 1, address: '0x1' }], activeWalletIndex: 0, fullAddresses: {} };
+  global.document = createDocument();
+  global.window = { addEventListener: jest.fn(), wallet: { setActiveWallet: jest.fn(async () => ({ success: true })) } };
+  jest.doMock('./wallet-state.js', () => ({ walletState, endSendSession }));
+  jest.doMock('./wallet-utils.js', () => ({ escapeHtml: (text) => String(text), truncateAddress: (a) => a }));
+  jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn() }));
+  jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard: jest.fn() }));
+  const mod = await import('./wallet-selector.js');
+  await mod.selectWallet(1);
+  expect(endSendSession).toHaveBeenCalled();
+});

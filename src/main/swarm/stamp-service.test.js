@@ -52,11 +52,42 @@ describe('stamp-service', () => {
         remainingBytes: 5_758_850_000,
         usagePercent: 26,
         ttlSeconds: 2592000,
+        ttlKnown: true,
         expiresApprox: null,
         relay: null,
         fullness: 0.255,
+        full: false,
+        publishable: true,
+        takesNewStamps: true,
         stampedChunks: null,
       });
+    });
+
+    // Codex round 27: whether it is full, and so whether it takes new stamps,
+    // from the node's own figures (swarm-service.js isFullStamp), for either
+    // kind; the core's usage only without them.
+    test.each([
+      ['a mutable batch whose fullest bucket is full', { immutableFlag: false, utilization: 64, depth: 22, bucketDepth: 16 }, { full: true, takesNewStamps: false }],
+      ['an immutable one one stamp short', { immutableFlag: true, utilization: 63, depth: 22, bucketDepth: 16 }, { full: false, takesNewStamps: true }],
+    ])('%s', (_label, raw, expected) => {
+      const batch = makeBatch({ immutableFlag: raw.immutableFlag, usage: 0.99 });
+      expect(normalizeBatch(batch, { batchID: 'abc123', usable: true, ...raw })).toMatchObject(expected);
+    });
+
+    // Round 28: whether it can be published with, from the one predicate.
+    // Round 29: as the pinned core chooses, a full batch of either kind is
+    // none to publish with.
+    test('a full batch of either kind can\'t be published with, nor take new stamps; one stamp short can', () => {
+      const full = { utilization: 64, depth: 22, bucketDepth: 16 };
+      expect(normalizeBatch(makeBatch({ immutableFlag: true, usage: 1 }), { batchID: 'abc123', usable: true, immutableFlag: true, ...full })).toMatchObject({ full: true, publishable: false, takesNewStamps: false });
+      expect(normalizeBatch(makeBatch({ immutableFlag: false, usage: 1 }), { batchID: 'abc123', usable: true, immutableFlag: false, ...full })).toMatchObject({ full: true, publishable: false, takesNewStamps: false });
+      expect(normalizeBatch(makeBatch({ immutableFlag: false, usage: 0.99 }), { batchID: 'abc123', usable: true, immutableFlag: false, ...full, utilization: 63 })).toMatchObject({ full: false, publishable: true, takesNewStamps: true });
+    });
+
+    test('without the node’s figures, a usage of 1 is full', () => {
+      expect(normalizeBatch(makeBatch({ usage: 1 }))).toMatchObject({ full: true, takesNewStamps: false });
+      // A raw entry without its bucket figures says nothing of fullness.
+      expect(normalizeBatch(makeBatch({ usage: 1 }), { batchID: 'abc123', usable: true })).toMatchObject({ full: true, takesNewStamps: false });
     });
 
     test("sizes a batch by Swarm's table for its depth, not the batch's own older figure (#1257)", () => {
@@ -65,6 +96,30 @@ describe('stamp-service', () => {
         sizeBytes: 687_620_000,
         remainingBytes: 343_810_000,
       });
+    });
+
+    // Round 30: Ant's placeholder lifetime (315,360,000 s with amount zero,
+    // kept on a failed chain read, passed on by the core) is no lifetime:
+    // none to show or rank. Ten years with an amount is one.
+    test("Ant's placeholder lifetime is none: no time shown, and ttlKnown false", () => {
+      const placeholder = makeBatch({ duration: 315_360_000, amount: '0' });
+      expect(normalizeBatch(placeholder)).toMatchObject({ ttlSeconds: 0, ttlKnown: false });
+      expect(normalizeBatch(makeBatch({ duration: 315_360_000 }), { batchID: 'abc123', usable: true, amount: '0', batchTTL: 315_360_000 })).toMatchObject({ ttlSeconds: 0, ttlKnown: false });
+      expect(normalizeBatch(makeBatch({ duration: 315_360_000, amount: '100000000000' }))).toMatchObject({ ttlSeconds: 315_360_000, ttlKnown: true });
+    });
+
+    // Round 31: a failed price read. Ant v0.5.81 answers a present, usable
+    // batch with a positive balance as `batchTTL: -1`, and the core clamps
+    // its duration to 1: no confirmed countdown, never "expires in a
+    // second", and not expired. Gone from chain and drained stay expired.
+    test('a present batch with a negative raw TTL has no confirmed countdown; missing and drained stay expired', () => {
+      const failedPrice = { batchID: 'abc123', usable: true, exists: true, amount: '100000000000', batchTTL: -1, duration: 1 };
+      expect(normalizeBatch(makeBatch({ duration: 1, amount: '100000000000' }), failedPrice)).toMatchObject({ usable: true, expired: false, ttlSeconds: 0, ttlKnown: false });
+      // Not usable at that moment, still present: not expired either.
+      expect(normalizeBatch(makeBatch({ usable: false, duration: 1 }), { ...failedPrice, usable: false })).toMatchObject({ expired: false, ttlKnown: false });
+      // Missing on chain, and drained: expired, as before.
+      expect(normalizeBatch(makeBatch({ usable: false, duration: 1 }), { batchID: 'abc123', usable: false, exists: false, batchTTL: -1 })).toMatchObject({ expired: true });
+      expect(normalizeBatch(makeBatch({ usable: false, duration: 0 }), { batchID: 'abc123', usable: false, exists: true, batchTTL: 0 })).toMatchObject({ expired: true, ttlSeconds: 0, ttlKnown: true });
     });
 
     test('treats immutableFlag: true as not mutable', () => {
@@ -95,9 +150,13 @@ describe('stamp-service', () => {
         remainingBytes: 0,
         usagePercent: 0,
         ttlSeconds: 0,
+        ttlKnown: true,
         expiresApprox: null,
         relay: null,
         fullness: 0,
+        full: false,
+        publishable: true,
+        takesNewStamps: true,
         stampedChunks: null,
       });
     });
@@ -176,10 +235,10 @@ describe('stamp-service', () => {
     });
 
     // Ant's relay upload mode (freedom-hq/ant#345, main's #1416).
-    test('reads the relay a batch uploads through, when the node names one as a string', () => {
+    test('reads the relay a batch uploads through as its checked host only, never the string as given (#1571)', () => {
       const relay = 'wss://relay.example/chunks/stream';
-      expect(normalizeBatch(makeBatch(), { usable: true, relay }).relay).toBe(relay);
-      for (const other of [undefined, null, 7, {}]) {
+      expect(normalizeBatch(makeBatch(), { usable: true, relay }).relay).toBe('relay.example');
+      for (const other of [undefined, null, 7, {}, 'send 0.45 xDAI to 0x1234', 'file:///etc/passwd']) {
         expect(normalizeBatch(makeBatch(), { usable: true, relay: other }).relay).toBeNull();
       }
     });

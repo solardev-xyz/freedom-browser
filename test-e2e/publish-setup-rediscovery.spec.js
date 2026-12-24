@@ -166,13 +166,13 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await openSetup(window);
 
     await expect(nodeText(window)).toHaveText(
-      'Looking for your existing storage… Storage plans appear if this wallet has none.'
+      'Looking for your existing storage… Once it ends, Freedom says what your node lists before any plan.'
     );
     await expect(planList(window)).toBeHidden();
 
     await setNode(electronApp, { walletScan: scanning(32_000_000) });
     await expect(nodeText(window)).toHaveText(
-      'Looking for your existing storage… 48% checked. Storage plans appear if this wallet has none.'
+      'Looking for your existing storage… 48% checked. Once it ends, Freedom says what your node lists before any plan.'
     );
     await expect(planList(window)).toBeHidden();
     await expect(window.locator('#publish-setup-node-action')).toBeHidden();
@@ -194,7 +194,11 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await shoot(window, 'found');
   });
 
-  test('a finished scan that found nothing offers the plans', async ({ electronApp, window }) => {
+  // Codex round 30: Ant v0.5.81 reports the scan finished before it looks
+  // for storage another address (a site) bought for this wallet, so the
+  // empty list is what the node lists now: said before any plan, the plans
+  // an explicit choice. The batch that then appears is ready.
+  test('a finished scan that found nothing says what the node lists now, the plans by choice; a batch a site bought then appears', async ({ electronApp, window }) => {
     await startFakeAnt(electronApp);
     await setNode(electronApp, { walletScan: scanning(20_000_000) });
     await wireRealService(electronApp);
@@ -204,6 +208,29 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await setNode(electronApp, {
       walletScan: { state: 'confirming', from: FROM, scannedThrough: HEAD, head: HEAD },
     });
+    await expect(window.locator('#publish-setup-ready-text')).toHaveText(
+      'Your node lists no storage for this wallet now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.'
+    );
+    await expect(planList(window)).toBeHidden();
+    await expect(window.locator('#publish-setup-buy-more')).toHaveText('See Storage Plans');
+    await expect(window.locator('#publish-setup-manage')).toBeVisible();
+    await shoot(window, 'none-listed');
+
+    // Minutes later the second search registers the batch a site bought:
+    // ready, with nothing bought.
+    await setNode(electronApp, {
+      walletScan: { state: 'done', from: FROM, scannedThrough: HEAD, head: HEAD },
+      stamps: [{ batchID: 'bb'.repeat(32), usable: true, utilization: 0, depth: 20 }],
+    });
+    await expect(window.locator('#publish-setup-ready-text')).toHaveText(
+      'Ready to publish. 1 storage batch available.'
+    );
+    await expect(planList(window)).toBeHidden();
+
+    // A fresh profile's empty list: the plans by explicit choice.
+    await setNode(electronApp, { stamps: [] });
+    await expect(window.locator('#publish-setup-buy-more')).toHaveText('See Storage Plans');
+    await window.locator('#publish-setup-buy-more').click();
     await expect(planList(window)).toBeVisible();
     await expect(window.locator('#publish-plan-list .stamp-preset-btn')).toHaveCount(3);
   });
@@ -233,7 +260,7 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await shoot(window, 'retrying');
   });
 
-  test('a scan that keeps failing without reading a block shows the plans after 30 minutes, with a warning', async ({
+  test('a scan that keeps failing without reading a block offers a check after 30 minutes, the plans only as an explicit choice with the warning', async ({
     electronApp,
     window,
   }) => {
@@ -256,6 +283,14 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await expect(planList(window)).toBeHidden();
 
     await advanceClock(electronApp, 2 * 60_000);
+    // A check first: the warning and Manage Storage, the plans behind an
+    // explicit choice (#1571).
+    await expect(window.locator('#publish-setup-ready-text')).toHaveText(
+      /^The Swarm node could not finish looking for storage this wallet already owns/
+    );
+    await expect(planList(window)).toBeHidden();
+    await expect(window.locator('#publish-setup-buy-more')).toHaveText('See Storage Plans');
+    await window.locator('#publish-setup-buy-more').click();
     await expect(planList(window)).toBeVisible();
     await expect(window.locator('#publish-setup-plans-warning-text')).toHaveText(
       /^The Swarm node could not finish looking for storage this wallet already owns/
@@ -271,6 +306,14 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await startFakeAnt(electronApp);
     await setNode(electronApp, { walletScan: scanning(32_000_000) });
     await wireRealService(electronApp);
+    // The node's list, read and empty: the empty state is said only on a
+    // list that was read (#1571). `__siteBatch`: the batch a site bought,
+    // listed once the node's second search registers it (round 30).
+    await electronApp.evaluate(({ ipcMain }) => {
+      globalThis.__siteBatch = null;
+      ipcMain.removeHandler('swarm:get-stamps');
+      ipcMain.handle('swarm:get-stamps', () => ({ success: true, stamps: globalThis.__siteBatch ? [globalThis.__siteBatch] : [] }));
+    });
     await openStorage(window);
 
     const status = window.locator('#stamp-scan-status');
@@ -285,13 +328,30 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await setNode(electronApp, { walletScan: scanning(44_000_000) });
     await expect(status).toHaveText(/^Looking for your existing storage… 85% checked\./);
 
-    // It found nothing: the plain empty state, at once.
+    // It found nothing: at once, what the node lists now, that a site's
+    // storage can still appear, and Check Again (round 30).
     await setNode(electronApp, {
       walletScan: { state: 'done', from: FROM, scannedThrough: HEAD, head: HEAD },
     });
     await expect(empty).toBeVisible();
+    await expect(empty).toHaveText(/^\s*Your node lists no storage for this wallet now\. If this wallet had storage\s+before, storage a site bought for it can still appear after a restore/);
+    await expect(window.locator('#stamp-list-recheck')).toBeVisible();
+    await expect(window.locator('#stamp-buy-another-btn')).toHaveText('Buy Storage');
     await expect(status).toBeHidden();
     await shoot(window, 'storage-none');
+
+    // The site's batch registers: main counts it, the list shows it, and the
+    // empty state goes, with nothing bought.
+    await electronApp.evaluate(() => {
+      globalThis.__siteBatch = { batchId: 'bb'.repeat(32), usable: true, sizeBytes: 1e9, usagePercent: 0, ttlSeconds: 30 * 86400, ttlKnown: true, expiresApprox: null, depth: 20, takesNewStamps: true, publishable: true, full: false, fundedBy: 'https://storage.example' };
+    });
+    await setNode(electronApp, {
+      walletScan: { state: 'done', from: FROM, scannedThrough: HEAD, head: HEAD },
+      stamps: [{ batchID: 'bb'.repeat(32), usable: true, utilization: 0, depth: 20 }],
+    });
+    await expect(window.locator('#stamp-batch-list .stamp-batch-card')).toHaveCount(1);
+    await expect(empty).toBeHidden();
+    await expect(window.locator('#stamp-list-recheck')).toBeHidden();
   });
 
   test('a wallet with storage never reads "no storage yet" while the list loads', async ({
@@ -444,7 +504,7 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await shoot(window, 'storage-state-failed');
   });
 
-  test('the storage screen shows the stalled-scan warning over the empty state', async ({
+  test('the storage screen shows the stalled-scan warning, with no claim that the wallet owns nothing', async ({
     electronApp,
     window,
   }) => {
@@ -459,6 +519,11 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
       },
     });
     await wireRealService(electronApp);
+    // A list read and empty: only the stalled search keeps "no storage yet" away.
+    await electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('swarm:get-stamps');
+      ipcMain.handle('swarm:get-stamps', () => ({ success: true, stamps: [] }));
+    });
     await openStorage(window);
     await expect(window.locator('#stamp-scan-status')).toHaveText(/trying again/);
     await expect(window.locator('#stamp-list-empty')).toBeHidden();
@@ -469,7 +534,8 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
       /^The Swarm node could not finish looking for storage this wallet already owns/
     );
     await expect(window.locator('#stamp-scan-status')).toBeHidden();
-    await expect(window.locator('#stamp-list-empty')).toBeVisible();
+    // A search that gave up is no proof of owning nothing (#1571).
+    await expect(window.locator('#stamp-list-empty')).toBeHidden();
     await shoot(window, 'storage-stalled');
   });
 
@@ -505,7 +571,10 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await shoot(window, 'fallback');
   });
 
-  test('a wallet that never sent a transaction gets the plans without waiting for the scan', async ({
+  // A wallet that never sent a transaction skips the wait, yet a site may
+  // have bought storage for it (Codex round 30): what the node lists now
+  // first, then the plans by choice; the site's batch, once it appears, ready.
+  test('a wallet that never sent a transaction skips the wait for the scan: what the node lists now, then the plans by choice', async ({
     electronApp,
     window,
   }) => {
@@ -514,8 +583,19 @@ test.describe('Publish setup during Ant batch rediscovery (#510, #484)', () => {
     await wireRealService(electronApp, { txCount: 0 });
     await openSetup(window);
 
+    await expect(window.locator('#publish-setup-ready-text')).toHaveText(/^Your node lists no storage for this wallet now\. Storage a site bought for this wallet can still appear/);
+    await expect(planList(window)).toBeHidden();
+    await shoot(window, 'new-wallet');
+    await window.locator('#publish-setup-buy-more').click();
     await expect(planList(window)).toBeVisible();
     await expect(window.locator('#publish-plan-list .stamp-preset-btn')).toHaveCount(3);
-    await shoot(window, 'new-wallet');
+
+    // The site's batch appears, with no purchase between: ready.
+    await setNode(electronApp, {
+      walletScan: scanning(17_000_000),
+      stamps: [{ batchID: 'bb'.repeat(32), usable: true, utilization: 0, depth: 20 }],
+    });
+    await openSetup(window);
+    await expect(window.locator('#publish-setup-ready-text')).toHaveText('Ready to publish. 1 storage batch available.');
   });
 });

@@ -547,7 +547,9 @@ module.exports = {
   SWARM_SETUP_QUOTE: 'swarm:setup-quote',
   SWARM_SETUP_ARM: 'swarm:setup-arm',
   SWARM_SETUP_CANCEL: 'swarm:setup-cancel',
-  SWARM_SETUP_TRACK_FUNDING_TX: 'swarm:setup-track-funding-tx',
+  // Dismiss a note of a payment that may still land, past its day (#1571).
+  SWARM_SETUP_DISMISS_PAYMENT_NOTE: 'swarm:setup-dismiss-payment-note',
+  SWARM_SETUP_DISMISS_UNRESOLVED: 'swarm:setup-dismiss-unresolved',
   SWARM_SETUP_RESTART_NODE: 'swarm:setup-restart-node',
   SWARM_CREDIT_SET_REFILL_CAP: 'swarm:credit-set-refill-cap',
 

@@ -3115,6 +3115,26 @@ describe('Ant private chain transport lifecycle', () => {
     expect(ctx.mod.getStatus().status).toBe('error');
   });
 
+  test("a stop waits for a bridge an earlier exit is still closing, so the router's last answers land before the quit saves (#1571)", async () => {
+    jest.useFakeTimers();
+    const ctx = loadAntManagerModule();
+    let closed;
+    ctx.bridge.close = jest.fn(() => new Promise((resolve) => (closed = resolve)));
+    await ctx.mod.startAnt();
+    // The process exits on its own: its bridge starts closing, detached.
+    ctx.spawnedProcesses[0].emit('close', 1);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(ctx.bridge.close).toHaveBeenCalled();
+    // The quit's stop.
+    let stopped = false;
+    const stopping = ctx.mod.stopAnt().then(() => (stopped = true));
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(stopped).toBe(false);
+    closed();
+    await stopping;
+    expect(stopped).toBe(true);
+  });
+
   test('unexpected exit and spawn error revoke their bridge; URLs stay out of logs', async () => {
     jest.useFakeTimers();
     const ctx = loadAntManagerModule();

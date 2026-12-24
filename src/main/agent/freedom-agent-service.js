@@ -588,7 +588,7 @@ function normalizePublicationPostage(value) {
   if (!value || typeof value !== 'object') return null;
   if (value.status === 'none' || value.status === 'unknown') return Object.freeze({ status: value.status });
   if (value.status !== 'ready' || !/^[a-f0-9]{64}$/.test(value.batchId) || !Number.isSafeInteger(value.ttlSeconds) ||
-      value.ttlSeconds < 0 || !['ok', 'soon', 'critical', 'expired'].includes(value.expiry)) return null;
+      value.ttlSeconds < 0 || !['ok', 'soon', 'critical', 'expired', 'unknown'].includes(value.expiry)) return null;
   return Object.freeze({
     status: 'ready',
     batchId: value.batchId,

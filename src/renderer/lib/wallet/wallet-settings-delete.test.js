@@ -49,12 +49,15 @@ async function loadSettings(wallet, { deleteWallet = jest.fn(async () => ({ succ
     activeWalletIndex: wallet.index,
   };
   const selectWallet = jest.fn(async () => {});
-  jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn() }));
+  const endSendSession = jest.fn();
+  jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), endSendSession }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: jest.fn(() => false) }));
   jest.doMock('./wallet-selector.js', () => ({ selectWallet, loadDerivedWallets: jest.fn(async () => {}) }));
   const mod = await import('./wallet-settings.js');
   mod.initWalletSettings(jest.fn());
   elements['wallet-settings-btn'].dispatch('click');
+  // Wallet Settings takes the sidebar: Send's session ends (#1571).
+  expect(endSendSession).toHaveBeenCalled();
   const press = async () => {
     elements['wallet-settings-delete'].dispatch('click');
     await flushMicrotasks();

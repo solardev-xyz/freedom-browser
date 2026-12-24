@@ -361,7 +361,7 @@ const TOOL_SPECS = Object.freeze([
     operation: OPERATIONS.NODE_OPERATION_STATUS,
     label: 'Check a node operation',
     description:
-      'Check a Freedom-local node operation receipt by ID. Omit operationId after an interrupted run to list this conversation’s recent operation summaries, then inspect the relevant ID. Use this when node_request reports in_flight. A responded receipt contains the eventual raw node response. delivery_uncertain means Freedom lost observability after dispatch; do not retry an unsafe operation or claim that it failed without reconciliation.',
+      'Check a Freedom-local node operation receipt by ID. Omit operationId after an interrupted run to list this conversation’s recent operation summaries, then inspect the relevant ID. Use this when node_request reports in_flight. A responded receipt contains the eventual node response, raw except that the price reads of Ant (/v0/storage/quote, /v0/settlement/deposit) leave out the wallet address and the xDAI to send: for a storage purchase, the held or awaiting_funds state of swarm_storage says whether to pay, and Freedom’s publishing setup what. delivery_uncertain means Freedom lost observability after dispatch; do not retry an unsafe operation or claim that it failed without reconciliation.',
     parameters: {
       type: 'object',
       properties: {
@@ -490,7 +490,7 @@ const TOOL_SPECS = Object.freeze([
     operation: OPERATIONS.SWARM_STORAGE,
     label: 'Buy Swarm storage',
     description:
-      "Buy, extend, or top up the Swarm storage Freedom's Ant node pays for, or check that purchase. Freedom quotes it and the user approves the exact amounts in Freedom's approvals panel before the node's wallet pays anything; a decline or cancel spends nothing. buy takes a planId (starter, advanced, plus) or a depth (19-28) and days; extend takes a batchId of the node's own batch and days and/or a larger depth; deposit takes amountPlur (1e16 PLUR = 1 xBZZ). status reports the current purchase. awaiting_funds means the node wallet needs xDAI first: tell the user. node_request cannot make these writes.",
+      "Buy, extend, or top up the Swarm storage Freedom's Ant node pays for, or check that purchase. Freedom quotes it and the user approves the exact amounts in Freedom's approvals panel before the node's wallet pays anything; its outcome is one of three: done; failed (or cancelled) with nothing sent; or failed (or cancelled) with a payment that may have gone out. A failure says why in `error`, a cancellation in `message`. `transactions` lists the top-ups and swaps Freedom recorded for that purchase, each with its hash, the wallet (and chequebook) it was made from, and its state (waiting, landed, reverted or not-sent); network fees and storage payments have no record there. Only a purchase that sent nothing may be tried again; after any other, relay its transactions and leave a new purchase to the user. A done top-up's `result.pending` means Freedom hasn't verified its transfer yet, and the result can still become a failure; `result.noTransfer` means no transfer went through Freedom's bridge for it, nothing more. buy takes a planId (starter, advanced, plus) or a depth (19-28) and days; extend takes a batchId of the node's own batch and days and/or a larger depth; deposit takes amountPlur (1e16 PLUR = 1 xBZZ). status reports the current purchase and, as `unresolvedPurchase`, any warning that an earlier buy may have paid while Freedom can't confirm it produced a batch: relay that before any new purchase. A purchase refused on open payments lists them in `blockedBy`, each with the wallet (and chequebook) it was made from: relay them and leave the next step to the user. held means Freedom isn't asking for any payment yet (its notice says why: the node's wallet is still being set up, or the user's wallet must be unlocked): tell the user that, and never ask for xDAI then. awaiting_funds means the node wallet needs xDAI first: tell the user that Freedom's publishing setup (the wallet sidebar's Nodes tab) shows the amount and address while they hold, and give no figure of your own. in_progress with a notice that the figures changed means any amount told before no longer stands: tell the user, and that Freedom asks again. node_request cannot make these writes.",
     parameters: {
       type: 'object',
       properties: {
@@ -599,7 +599,37 @@ class FreedomBrowserToolError extends Error {
     if (error.code === ERROR_CODES.USER_CANCELLED && ['declined', 'withdrawn'].includes(error.approval)) {
       this.approval = error.approval;
     }
+    // A storage purchase's cancellation carries its id and outcome (#1571):
+    // kept on the error, and said in its text, which is what the model reads.
+    if (operation === OPERATIONS.SWARM_STORAGE && typeof error.details?.outcome === 'string') {
+      this.details = { operationId: error.details.operationId ?? null, outcome: error.details.outcome };
+      this.message = `${this.message} (operation ${this.details.operationId}, outcome: ${this.details.outcome})`;
+    }
+    // One refused on open payments carries them, each with its account
+    // (Codex rounds 29, 30): kept on the error and said in its text, so the
+    // model can name the chequebook Check Deposit should match.
+    if (operation === OPERATIONS.SWARM_STORAGE && Array.isArray(error.details?.blockedBy)) {
+      const blockedBy = error.details.blockedBy.map(blockingPayment);
+      this.details = { ...(this.details || {}), blockedBy };
+      this.message = `${this.message} (blockedBy: ${JSON.stringify(blockedBy)})`;
+    }
   }
+}
+
+// A payment that stopped a storage purchase, as main lists it: only its
+// own fields, each a plain value.
+function blockingPayment(payment) {
+  const field = (value) => (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null);
+  return {
+    kind: field(payment?.kind),
+    amountPlur: field(payment?.amountPlur),
+    amountWei: field(payment?.amountWei),
+    at: field(payment?.at),
+    hash: field(payment?.hash),
+    sent: payment?.sent === true,
+    wallet: field(payment?.wallet),
+    chequebook: field(payment?.chequebook),
+  };
 }
 
 function cancellationError() {

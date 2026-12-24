@@ -69,8 +69,8 @@ const SETTLEMENTS_MAX_AGE_MS = 15_000;
 const NODE_INFO_MAX_AGE_MS = 5_000;
 const STORE_FILE = 'swarm-browsing-credit.json';
 const STORE_VERSION = 1;
-const ZERO_ADDRESS = /^0x0{40}$/i;
-const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+// The one reading of what a node says of its chequebook (chequebook-state.js).
+const { chequebookStateOf } = require('./chequebook-state');
 
 function toBigInt(value) {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') {
@@ -114,6 +114,12 @@ function normalizeSettlement(raw) {
 
 const NO_SETTLEMENT_MESSAGE =
   'This node cannot pay peers in the mode it runs in (ultra-light), so the switch changes nothing.';
+// The panel asks to pay more only for the node Freedom runs (#1571): not
+// while a start still decides which node runs, and an approval for one that
+// has gone since changes nothing.
+const OWN_NODE_UNDECIDED_MESSAGE = 'Start your Swarm node, and once it runs, try again.';
+const NODE_CHANGED_MESSAGE = 'The Swarm node changed while you approved, so nothing was changed. Try again.';
+const REFILL_OWN_NODE_MESSAGE = 'Automatic refills apply only to the Swarm node Freedom runs.';
 
 /** A sentence for a failed `PUT /v0/settlement/swap`. */
 function describeSwitchError(res) {
@@ -123,8 +129,9 @@ function describeSwitchError(res) {
   if (res?.status === 503) {
     return 'The Swarm node is still connecting to Gnosis Chain. Try again in a moment.';
   }
-  const detail = res?.message ? `: ${res.message}` : '.';
-  return `The Swarm node refused the change (HTTP ${res?.status ?? 0})${detail}`;
+  // The node's own words are never shown (they could name a payment nobody
+  // has checked, #1571): its status only.
+  return `The Swarm node refused the change (HTTP ${res?.status ?? 0}).`;
 }
 
 // A peer's high-water mark is refreshed at most this often while its figure
@@ -291,6 +298,10 @@ function createBrowsingCreditService({
   api = antStorageApi,
   getNodeStatus,
   isManaged = () => true,
+  // Whether Freedom's own node runs now, by the live registry
+  // (ownNodeRegistered): the panel asks to pay more only for that one,
+  // never before it registers or after it stops (#1571).
+  isBundled = () => true,
   isSwapEnabled,
   setSwapEnabled,
   store,
@@ -301,13 +312,28 @@ function createBrowsingCreditService({
   // window that asked (wallet-approvals.js `confirmCredit`), so an opt-out
   // holds against the chrome; turning them off asks nothing.
   confirmPayPeers = (request) =>
-    require('../approvals/wallet-approvals').getWalletApprovals().confirmCredit({ ...request, action: 'pay-peers' }),
+    require('../approvals/wallet-approvals')
+      .getWalletApprovals()
+      // The node wallet's open payments: the setup service knows the wallet.
+      .confirmCredit({ ...request, action: 'pay-peers', ...require('./publish-setup-service').openPaymentsForCredit(request.wallet ?? null) }),
   // The weekly cap on the node's own chequebook refills (refill-cap.js), or null.
   readRefillCap = () => require('./refill-cap').readRefillCap(),
+  // Sets that cap (refill-cap.js setRefillCap).
+  setRefillCap = (request, deps) => require('./refill-cap').setRefillCap(request, deps),
 }) {
   let chequebook = null; // { at, address, totalPlur, availablePlur, availableExact } | { at, address: null }
+  // Asks in the approvals panel to pay more through the node Freedom runs
+  // (paying peers again, a higher refill cap), each with the node's URL as
+  // it asked: withdrawn once that node no longer runs there (#1571).
+  const asks = new Set();
   let settlementsAt = 0;
   let addressCache = null; // { at, address }
+  // The balance read's own address lookup failed last: what the node has is
+  // unknown now, the last answer kept only as last known (Codex round 28).
+  // Only that read sets or clears it: a settlement sample's lookup that
+  // succeeds read no balance, so it never makes a kept one current again
+  // (Codex round 30).
+  let addressFailed = false;
   let toggle = { inProgress: false, error: null };
   // `/node`'s settlement, read while the node runs: { at, settlement } with
   // `settlement` null on a node from before the switch; null: not read yet.
@@ -362,11 +388,15 @@ function createBrowsingCreditService({
   async function readChequebookAddress() {
     if (addressCache && now() - addressCache.at < BALANCE_MAX_AGE_MS) return addressCache.address;
     const res = await api.getChequebookAddress();
-    if (!res.ok) return addressCache?.address;
+    // A read that failed says nothing now: the last answer is never taken
+    // as a fresh one (Codex round 28).
+    if (!res.ok) return undefined;
+    // One reading of the node's answer (Codex round 27): an address, null
+    // for the zero address (the node said it has none), false for anything
+    // else (missing or malformed: unknown, never "none").
     const raw = res.data?.chequebookAddress;
-    const address = typeof raw === 'string' && ADDRESS.test(raw) && !ZERO_ADDRESS.test(raw)
-      ? raw.toLowerCase()
-      : null;
+    const state = chequebookStateOf(raw, 'address');
+    const address = state === 'unknown' ? false : state === 'absent' ? null : raw.toLowerCase();
     addressCache = { at: now(), address };
     return address;
   }
@@ -402,17 +432,30 @@ function createBrowsingCreditService({
 
   async function readBalance() {
     const address = await readChequebookAddress();
+    addressFailed = address === undefined;
     if (address === undefined) return;
     const at = now();
+    if (address === false) {
+      chequebook = { at, address: null, unknown: true };
+      return;
+    }
     if (!address) {
       chequebook = { at, address: null };
       return;
     }
     const res = await api.getChequebookBalance();
-    if (!res.ok) return;
-    const totalPlur = toBigInt(res.data?.totalBalance);
-    const availablePlur = toBigInt(res.data?.availableBalance);
-    if (totalPlur === null || availablePlur === null) return;
+    const totalPlur = res.ok ? toBigInt(res.data?.totalBalance) : null;
+    const availablePlur = res.ok ? toBigInt(res.data?.availableBalance) : null;
+    if (totalPlur === null || availablePlur === null) {
+      // The book is there; its balance couldn't be read now. A balance read
+      // earlier of this same book stays, marked as old, so it decides
+      // nothing current (Codex round 28); another book's or none says
+      // only that the balance is unread.
+      chequebook = chequebook?.address === address && chequebook.totalPlur != null
+        ? { ...chequebook, stale: true }
+        : { at, address, unreadBalance: true };
+      return;
+    }
     chequebook = {
       at,
       address,
@@ -421,6 +464,7 @@ function createBrowsingCreditService({
       // Ant sets this when it could not count the cheques it has written;
       // availableBalance is then the on-chain balance, an upper bound.
       availableExact: !res.data?.availableBalanceError,
+      stale: false,
     };
   }
 
@@ -437,7 +481,9 @@ function createBrowsingCreditService({
 
   function publicChequebook() {
     if (!chequebook) return undefined;
+    if (chequebook.unknown) return { unknown: true };
     if (!chequebook.address) return null;
+    if (chequebook.unreadBalance) return { address: chequebook.address, unreadBalance: true, readAt: chequebook.at };
     return {
       address: chequebook.address,
       total: formatPlur(chequebook.totalPlur),
@@ -445,6 +491,12 @@ function createBrowsingCreditService({
       totalPlur: chequebook.totalPlur,
       availablePlur: chequebook.availablePlur,
       availableExact: chequebook.availableExact,
+      // When the read this balance came from started: a balance read before
+      // a top-up landed can't show it (the card's freshness rule, #1571).
+      readAt: chequebook.at,
+      // A later read of it, or of the book's address, failed: last known,
+      // deciding nothing current (Codex rounds 28 and 29).
+      stale: chequebook.stale === true || addressFailed,
     };
   }
 
@@ -487,6 +539,9 @@ function createBrowsingCreditService({
       toggle: { ...toggle },
       // undefined: not read yet; null: the node has no chequebook.
       chequebook: status === 'running' ? publicChequebook() : undefined,
+      // The same fact as one state, from the one normalizer: 'present',
+      // 'absent' or 'unknown' (chequebook-state.js).
+      chequebookState: status !== 'running' || chequebook == null || addressFailed ? 'unknown' : chequebook.unknown ? 'unknown' : chequebook.address ? 'present' : 'absent',
       spend: publicSpend(),
       refillCap: publicRefillCap(),
     };
@@ -508,6 +563,44 @@ function createBrowsingCreditService({
    * node stopped only the setting changes. Turning it on from off asks the
    * approvals panel of chrome `sender`'s window first.
    */
+  const nodeUrl = () => (typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : null);
+
+  /**
+   * Ask the panel (`ask(signal)`) for the node Freedom runs now. The answer
+   * counts only while that node still runs at the URL it was asked for:
+   * `{ answer, same }`. A switch meanwhile withdraws the ask
+   * (handleNodeStatus).
+   */
+  async function askForOwnNode(ask, label) {
+    const entry = { url: nodeUrl(), controller: new AbortController() };
+    asks.add(entry);
+    let answer = null;
+    try {
+      answer = await ask(entry.controller.signal);
+    } catch (err) {
+      log.warn(`[BrowsingCredit] could not ask ${label}: ${err?.message || err}`);
+    } finally {
+      asks.delete(entry);
+    }
+    // Decided now, on the registry as it is: the node asked for, still there.
+    return { answer, same: !entry.controller.signal.aborted && ownNodeAt(entry.url) };
+  }
+
+  /**
+   * The node Freedom runs now, at the URL it ran at: its asks still count.
+   * Not once it starts stopping (its registry clears only when it has
+   * exited), as Setup's pay step and the Nodes card's top-up.
+   */
+  function ownNodeAt(url) {
+    const status = nodeStatus();
+    return url !== null && isBundled() && nodeUrl() === url && (status === 'running' || status === 'error');
+  }
+
+  // An ask for a node that no longer runs where it was asked is withdrawn.
+  function withdrawStaleAsks() {
+    for (const entry of asks) if (!ownNodeAt(entry.url)) entry.controller.abort();
+  }
+
   async function setSwapEnable(enabled, { sender = null } = {}) {
     if (typeof enabled !== 'boolean') return { ok: false, error: 'Invalid setting.' };
     if (toggle.inProgress) return { ok: false, error: 'The switch is already changing.' };
@@ -519,21 +612,13 @@ function createBrowsingCreditService({
     // The approval is for the node asked about: the one Freedom runs, at the
     // URL it answered from. Another node answering by the approval (an
     // external one switched in meanwhile) gets neither the setting nor the
-    // switch.
-    const nodeUrl = () => (typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : null);
-    const askedUrl = nodeUrl();
+    // switch, and a start still deciding which node runs gets no ask.
     const askToPay = async () => {
-      let answer = null;
-      try {
-        answer = await confirmPayPeers({ sender });
-      } catch (err) {
-        log.warn(`[BrowsingCredit] could not ask to pay peers again: ${err?.message || err}`);
-      }
+      if (!ownNodeAt(nodeUrl())) return { ok: false, error: OWN_NODE_UNDECIDED_MESSAGE };
+      const { answer, same } = await askForOwnNode((signal) => confirmPayPeers({ sender, signal }), 'to pay peers again');
+      if (!same) return { ok: false, error: NODE_CHANGED_MESSAGE };
       if (answer?.approved !== true) {
         return { ok: false, error: answer?.code === 'USER_REJECTED' ? null : 'Approve it in the approvals panel to pay peers again.' };
-      }
-      if (!isManaged() || nodeUrl() !== askedUrl) {
-        return { ok: false, error: 'The Swarm node changed while you approved, so nothing was changed. Try again.' };
       }
       return null;
     };
@@ -609,7 +694,28 @@ function createBrowsingCreditService({
     return { ok: !error, error, state: await getState() };
   }
 
+  /**
+   * Set the weekly cap on the node's own refills (refill-cap.js) from chrome
+   * `sender`: only for the node Freedom runs. A higher cap's approval counts
+   * only for the node it was asked for, and a switch meanwhile withdraws it.
+   */
+  async function setRefillCapForOwnNode(capPlur, { sender = null, nodeWallet = () => null } = {}) {
+    // The limit holds the node Freedom runs at the chain bridge; another
+    // node's refills never pass it, so none is set while one runs, or while
+    // a start still decides which runs.
+    if (!ownNodeAt(nodeUrl())) return { ok: false, error: REFILL_OWN_NODE_MESSAGE, cap: null };
+    return setRefillCap(
+      { sender, capPlur },
+      {
+        nodeWallet,
+        ask: (confirmWith) => askForOwnNode(confirmWith, 'to raise the refill limit'),
+        nodeChangedMessage: NODE_CHANGED_MESSAGE,
+      }
+    );
+  }
+
   function handleNodeStatus() {
+    withdrawStaleAsks();
     const running = nodeStatus() === 'running';
     if (running && !sampler) {
       void sampleOnce();
@@ -631,7 +737,7 @@ function createBrowsingCreditService({
     sampler = null;
   }
 
-  return { getState, setSwapEnable, handleNodeStatus, dispose };
+  return { getState, setSwapEnable, setRefillCap: setRefillCapForOwnNode, handleNodeStatus, dispose };
 }
 
 // -----------------------------------------------------------------------------
@@ -647,14 +753,30 @@ function getBrowsingCreditService() {
     service = createBrowsingCreditService({
       getNodeStatus: antManager.getStatus,
       isManaged: antManager.isManagedAntNode,
+      isBundled: () => ownNodeRegistered(),
       isSwapEnabled: () => loadSettings().antSwapEnable !== false,
       setSwapEnabled: (enabled) => saveSettings({ antSwapEnable: enabled }),
       store: createSpendStore(getFreedomDataPath(STORE_FILE)),
     });
     antManager.onStatusChange(() => service.handleNodeStatus());
+    // A stop clears the registry after its status notice: an ask for the
+    // node that stopped is withdrawn then.
+    require('../service-registry').onServiceChange((name) => {
+      if (name === 'ant') service.handleNodeStatus();
+    });
     service.handleNodeStatus();
   }
   return service;
+}
+
+/**
+ * Whether Freedom's own node runs now, by the live registry: registered as
+ * the bundled node, at a URL. False before it registers (ant-manager decides
+ * on spawning first) and once a stop clears it, unlike ant-manager's own
+ * mode, which stays bundled after an exit (#1571).
+ */
+function ownNodeRegistered(services = require('../service-registry')) {
+  return services.getRegistry().ant?.mode === 'bundled' && Boolean(services.getAntApiUrl());
 }
 
 // Chrome-only channels: no webview tier in ipc-sender-policy.js.
@@ -664,20 +786,13 @@ function registerBrowsingCreditIpc() {
   ipcMain.handle(IPC.SWARM_CREDIT_SET_SWAP_ENABLE, (event, enabled) => svc.setSwapEnable(enabled, { sender: event.sender }));
   // The cap on the node's own chequebook refills: raising it asks the panel.
   ipcMain.handle(IPC.SWARM_CREDIT_SET_REFILL_CAP, async (event, capPlur) => {
-    // The limit holds the bundled node at the chain bridge; an external or
-    // reused node's refills never pass it, so none is set while one runs.
-    if (!require('../ant-manager').isManagedAntNode()) {
-      return { ok: false, error: 'Automatic refills apply only to the Swarm node Freedom runs.', cap: null };
-    }
-    const result = await require('./refill-cap').setRefillCap(
-      { sender: event.sender, capPlur: capPlur ?? null },
-      {
-        nodeWallet: () => {
-          const address = require('./publish-setup-service').getPublishSetupService().getState()?.account?.walletAddress;
-          return typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? address : null;
-        },
-      }
-    );
+    const result = await svc.setRefillCap(capPlur ?? null, {
+      sender: event.sender,
+      nodeWallet: () => {
+        const address = require('./publish-setup-service').getPublishSetupService().getState()?.account?.walletAddress;
+        return typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? address : null;
+      },
+    });
     return { ...result, cap: result.cap ? { capPlur: String(result.cap.capPlur), windowSeconds: result.cap.windowSeconds } : null };
   });
   log.info('[BrowsingCredit] IPC handlers registered');
@@ -685,6 +800,7 @@ function registerBrowsingCreditIpc() {
 
 module.exports = {
   createBrowsingCreditService,
+  ownNodeRegistered,
   createSpendStore,
   recordSettlements,
   spendWithin,

@@ -204,11 +204,11 @@ describe('listPinnedUploads', () => {
     );
     mockApi.getPins.mockResolvedValueOnce(fail(501, 'not implemented'));
     await expect(service.listPinnedUploads()).rejects.toThrow(
-      'The Swarm node did not give the list of your uploads (HTTP 501: not implemented). Try again.'
+      'The Swarm node did not give the list of your uploads (HTTP 501). Try again.'
     );
     mockApi.getPins.mockResolvedValueOnce(fail(500, 'Internal error.'));
     await expect(service.listPinnedUploads()).rejects.toThrow(
-      'The Swarm node did not give the list of your uploads (HTTP 500: Internal error). Try again.'
+      'The Swarm node did not give the list of your uploads (HTTP 500). Try again.'
     );
     mockApi.getPins.mockResolvedValueOnce({ ok: false, status: 0, timedOut: true });
     await expect(service.listPinnedUploads()).rejects.toThrow(
@@ -289,17 +289,64 @@ describe('startMove', () => {
     expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(2);
   });
 
+  // Codex round 27: on its fresh read, by the picker's own rule.
+  test('refuses a batch whose fullest bucket is full, of either kind, on its fresh read', async () => {
+    for (const immutableFlag of [true, false]) {
+      mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: true, immutableFlag, utilization: 16, depth: 20, bucketDepth: 16 }] }));
+      await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
+        ok: false,
+        error: 'That batch has no room left. Pick another one.',
+        batchesChanged: true,
+      });
+    }
+    expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+  });
+
+  // Codex round 31: a batch whose countdown the node no longer confirms on
+  // this fresh read (the ten-year placeholder, or a failed price read's -1)
+  // takes no move.
+  test("refuses a batch whose countdown the fresh read doesn't confirm", async () => {
+    for (const unconfirmed of [{ amount: '0', batchTTL: 315_360_000 }, { amount: '100000000000', exists: true, batchTTL: -1 }]) {
+      mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: true, immutableFlag: true, utilization: 0, depth: 20, bucketDepth: 16, ...unconfirmed }] }));
+      await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
+        ok: false,
+        error: "Your node can't confirm that batch's time remaining just now. Pick another one.",
+        batchesChanged: true,
+      });
+    }
+    expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+  });
+
+  // Codex round 32: leaving an expiring batch, the target must outlast it on
+  // this fresh read, both lifetimes known (the source extended since).
+  test('refuses a target that no longer outlasts the batch the uploads leave', async () => {
+    const target = { batchID: BATCH_NEW, usable: true, immutableFlag: true, utilization: 0, depth: 20, bucketDepth: 16, amount: '100000000000', exists: true, batchTTL: 10 * 86400 };
+    const source = { batchID: 'e'.repeat(64), usable: true, immutableFlag: true, utilization: 0, depth: 20, bucketDepth: 16, amount: '100000000000', exists: true };
+    mockApi.getStamps.mockResolvedValue(ok({ stamps: [target, { ...source, batchTTL: 30 * 86400 }] }));
+    await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW, fromBatchId: source.batchID })).resolves.toEqual({
+      ok: false,
+      error: 'That batch no longer lasts longer than the one these uploads are on. Pick another one.',
+      batchesChanged: true,
+    });
+    expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+    // Still shorter-lived: the move goes.
+    mockApi.getStamps.mockResolvedValue(ok({ stamps: [target, { ...source, batchTTL: 3 * 86400 }] }));
+    await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW, fromBatchId: source.batchID, seenMove: 0 })).resolves.toMatchObject({ ok: true });
+  });
+
   test('refuses a batch that is not usable, or not the node’s', async () => {
     mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: false }] }));
     await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
       ok: false,
       error: 'That batch is not usable. Pick another one.',
+      batchesChanged: true,
     });
     await expect(
       service.startMove({ references: [REF_A], batchId: '3'.repeat(64) })
     ).resolves.toEqual({
       ok: false,
       error: 'That batch is not usable. Pick another one.',
+      batchesChanged: true,
     });
   });
 
@@ -378,7 +425,7 @@ describe('startMove', () => {
         name: null,
         state: 'failed',
         error:
-          'Some of it was not stored again: re-upload failed: 3 of 9 chunks not pushed. Try again.',
+          '3 of its 9 chunks were not stored again (HTTP 500). Try again.',
       },
       { reference: REF_B, name: null, state: 'done', error: null },
     ]);
@@ -863,11 +910,14 @@ describe('describeMoveError', () => {
       'It took more than an hour. Move it again to finish; what was done is kept.',
     ],
     [fail(504), 'It took more than an hour. Move it again to finish; what was done is kept.'],
-    [fail(400, 'batch not allowed'), "The batch's relay refused it: batch not allowed"],
+    // Never the relay's or node's own words (round 20, #1571).
+    [fail(400, 'batch not allowed'), "The batch's relay or the Swarm node refused it (HTTP 400)."],
     [fail(422), 'The Swarm node cannot stamp with this batch.'],
     [fail(503), 'The Swarm node cannot stamp yet. Try again in a few minutes.'],
     [fail(502), 'The Swarm node could not stamp with this batch. Try again in a few minutes.'],
     [fail(500), 'Some of it was not stored again (HTTP 500). Try again.'],
+    // A partial re-upload's counts, as numbers; never other words of it.
+    [fail(500, 're-upload failed: 3 of 9 chunks not pushed; pay 0x9999'), '3 of its 9 chunks were not stored again (HTTP 500). Try again.'],
   ])('%j', (res, text) => {
     expect(service.describeMoveError(res)).toBe(text);
   });

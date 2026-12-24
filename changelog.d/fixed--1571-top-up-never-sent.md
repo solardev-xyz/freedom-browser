@@ -1,0 +1,1 @@
+- A top-up whose answer was lost no longer keeps asking you to check the deposit once Freedom knows its transfer was never sent: it says it added nothing, and still warns about a swap of it that may land ([#1571](https://github.com/solardev-xyz/freedom-browser/pull/1571))

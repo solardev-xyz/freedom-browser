@@ -1127,6 +1127,10 @@ The status never says who pays for a batch. Freedom's own Storage screen
 does (`fundedBy`: the site that added it, or `null`), for a single batch as
 for the whole list.
 
+While Freedom is pricing or paying to resize one of its batches, the node's
+list is read for the status once those reads have answered (each has its own
+time limit), so the answer can take longer then, usually a few seconds.
+
 #### `swarm_signIn { nonce, expirationTime? }` → `{ message, signature, address }` (storage tier, prompts per call)
 
 An ERC-4361 sign-in that Freedom builds for the requesting origin. Its fixed

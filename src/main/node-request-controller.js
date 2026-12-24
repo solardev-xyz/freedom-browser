@@ -5,6 +5,7 @@ const { OPERATIONS, MAX_NODE_RESPONSE_BYTES, canonicalNodeRequestPath } = requir
 const { AutomationError, ERROR_CODES } = require('./automation/contract/errors');
 const { EFFECTS, decideEffectPolicy, unknownClassification } = require('./agent/effect-classifier');
 const { OPERATION_STATES } = require('./agent/node-operation-store');
+const nodeReads = require('./swarm/node-read-boundary');
 
 const DEFAULT_READ_TIMEOUT_MS = 10_000;
 const DEFAULT_INTERACTIVE_TIMEOUT_MS = 10_000;
@@ -43,6 +44,86 @@ const SERVICE_PROTOCOLS = Object.freeze({
 // that.
 const WALLET_SPENDING_ROUTE =
   /^\/(?:(?:stamps|stake|chequebook|wallet|transactions)|v0\/(?:storage\/(?:buy|extend)|settlement))(?:\/|$)/i;
+
+// Ant's price reads name the node's wallet and how much xDAI to send it.
+// Freedom asks the user to pay only its own node key, checked first
+// (swarm_storage, #1571): the generic read returns only the price fields
+// below, each in its own form, and a refusal only as its status and
+// Freedom's words. Nothing else of the node's answer (its wallet, what to
+// send, its messages or nested reasons) reaches the Agent.
+const PAYMENT_READ_ROUTE = /^\/v0\/(?:storage\/quote|settlement\/deposit)(?:\/|$)/i;
+const DIGITS = (value) => (typeof value === 'string' && /^\d{1,78}$/.test(value)) || (Number.isSafeInteger(value) && value >= 0);
+const PRICE_FIELDS = Object.freeze({
+  depth: (value) => Number.isInteger(value) && value >= 0 && value <= 64,
+  days: (value) => Number.isInteger(value) && value >= 0 && value <= 100_000,
+  amountPerChunk: DIGITS,
+  planCostPlur: DIGITS,
+  settlementDepositPlur: DIGITS,
+  depositPlur: DIGITS,
+  targetPlur: DIGITS,
+  shortfallPlur: DIGITS,
+  walletBzzPlur: DIGITS,
+  walletXdaiWei: DIGITS,
+  bzzToAcquirePlur: DIGITS,
+  swapInputWei: DIGITS,
+  gasReserveWei: DIGITS,
+  xdaiRequiredWei: DIGITS,
+  sufficientFunds: (value) => typeof value === 'boolean',
+  needsTopUp: (value) => typeof value === 'boolean',
+  managed: (value) => typeof value === 'boolean',
+});
+
+const PAYMENT_READ_UNAVAILABLE = JSON.stringify({
+  unavailable: "Freedom doesn't return this price read here. swarm_storage prices a purchase, and Freedom's publishing setup shows what to send while it holds.",
+});
+
+function isPaymentRead(service, request) {
+  return service === 'ant' && PAYMENT_READ_ROUTE.test(String(request?.path ?? '').split('?')[0]);
+}
+
+function priceReadBody(service, request, response) {
+  const body = response?.body ?? '';
+  if (!isPaymentRead(service, request)) return body;
+  // A HEAD has no body.
+  if (String(request?.method ?? '').toUpperCase() === 'HEAD' && body === '') return body;
+  const status = Number(response?.status);
+  if (!(status >= 200 && status < 300)) {
+    return JSON.stringify({
+      code: Number.isInteger(status) ? status : null,
+      message: `The Swarm node refused this price read${Number.isInteger(status) ? ` (HTTP ${status})` : ''}. swarm_storage prices a purchase, and Freedom's publishing setup shows what to send while it holds.`,
+    });
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return PAYMENT_READ_UNAVAILABLE;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return PAYMENT_READ_UNAVAILABLE;
+  // Freedom's own explanation (normalized already, on its way into the
+  // store) stays as it is when read back.
+  if (Object.keys(parsed).length === 1 && parsed.unavailable === JSON.parse(PAYMENT_READ_UNAVAILABLE).unavailable) return PAYMENT_READ_UNAVAILABLE;
+  const kept = {};
+  for (const [field, valid] of Object.entries(PRICE_FIELDS)) {
+    if (Object.hasOwn(parsed, field) && valid(parsed[field])) kept[field] = parsed[field];
+  }
+  return JSON.stringify(kept);
+}
+
+// A stored response as the Agent may see it: a price read reduced to its
+// price fields (also one kept by an earlier version), its length counted
+// for what is returned.
+function agentResponse(service, request, response) {
+  if (!response || !isPaymentRead(service, request)) return response;
+  const body = priceReadBody(service, request, response);
+  const bytes = Buffer.byteLength(body, 'utf8');
+  const status = Number.isInteger(Number(response.status)) ? Number(response.status) : 0;
+  // Built from Freedom's own fields only: the status, the normalized body
+  // and headers Freedom writes. The node's reason phrase and header values
+  // never pass.
+  const headers = body ? { 'content-type': 'application/json', 'content-length': String(bytes) } : {};
+  return Object.freeze({ status, statusText: '', headers: Object.freeze(headers), body, bytes });
+}
 
 function isWalletSpendingWrite(service, request) {
   if (service !== 'ant' || ['GET', 'HEAD'].includes(request.method)) return false;
@@ -439,22 +520,44 @@ class NodeRequestController {
     const timeout = setTimeout(() => abort('deadline'), options.timeoutMs);
     timeout.unref?.();
     const promise = (async () => {
+      // A diagnostic read of the batch list, a batch, the wallet, the
+      // chequebook or a price (node-read-boundary.js, Codex round 38): the
+      // node's own answer, before any filtering for the agent, is recorded
+      // for the setup service as it comes. Only a dispatched request: a
+      // stored result replayed later is never recorded again.
+      // A read of the list or a batch waits while a resize samples its own
+      // (node-read-boundary.js gate, Codex round 58).
+      const turn = input.service === 'ant' ? nodeReads.gate({ method: input.request.method, path: input.request.path }) : null;
+      if (turn) await turn;
+      let boundaryRead =
+        input.service === 'ant'
+          ? nodeReads.begin({ method: input.request.method, path: input.request.path, backend: this.getAntApiUrl() })
+          : null;
       try {
         const response = await this.#dispatch(input, abortController.signal);
         const body =
           input.request.method === 'HEAD'
             ? ''
             : await readBoundedResponse(response, this.maxResponseBytes);
-        const normalizedResponse = Object.freeze({
+        if (boundaryRead) {
+          const ok = response.status >= 200 && response.status <= 299;
+          nodeReads.settle(boundaryRead, { ok, status: response.status, data: nodeReads.parsedBody(body) });
+          boundaryRead = null;
+        }
+        const normalizedResponse = agentResponse(input.service, input.request, Object.freeze({
           status: response.status,
           statusText: response.statusText || '',
           headers: Object.freeze(safeResponseHeaders(response.headers)),
           body,
           bytes: Buffer.byteLength(body, 'utf8'),
-        });
+        }));
         const operation = this.operationStore.markResponded(operationId, normalizedResponse);
         return { kind: 'result', value: this.#operationResult(operation) };
       } catch (error) {
+        // The node's failure, or its read running past the deadline (round
+        // 41): a failed read, at the request id it was sent with. Never a
+        // deliberate cancel or the shutdown.
+        if (boundaryRead && (abortReason === null || abortReason === 'deadline')) nodeReads.settle(boundaryRead, {});
         if (options.stateChanging) {
           const operation = this.operationStore.markDeliveryUncertain(operationId, {
             code: 'NODE_DELIVERY_UNCERTAIN',
@@ -491,6 +594,8 @@ class NodeRequestController {
 
   #operationResult(operation) {
     const retrySafety = operation.effect === EFFECTS.READ ? 'safe' : 'unsafe';
+    // As the Agent may see it, worked out once (agentResponse).
+    const response = agentResponse(operation.service, operation.request, operation.response);
     const publicOperation = Object.freeze({
       operationId: operation.operationId,
       state: operation.state,
@@ -508,7 +613,7 @@ class NodeRequestController {
         path: operation.request.path,
       }),
       operation: publicOperation,
-      ...(operation.response && { response: operation.response }),
+      ...(response && { response }),
       summary: Object.freeze({
         operationId: operation.operationId,
         state: operation.state,
@@ -517,9 +622,9 @@ class NodeRequestController {
         effect: operation.effect,
         method: operation.request.method,
         path: operation.request.path,
-        ...(operation.response && {
-          status: operation.response.status,
-          bytes: operation.response.bytes,
+        ...(response && {
+          status: response.status,
+          bytes: response.bytes,
         }),
       }),
     });
@@ -536,7 +641,7 @@ class NodeRequestController {
       path: operation.request.path,
       ...(operation.response && {
         status: operation.response.status,
-        bytes: operation.response.bytes,
+        bytes: agentResponse(operation.service, operation.request, operation.response).bytes,
       }),
       ...(operation.error && { error: operation.error }),
       createdAt: operation.createdAt,

@@ -4,7 +4,6 @@
  */
 
 const NODE_WALLET = '0x2222222222222222222222222222222222222222';
-const OTHER = '0x3333333333333333333333333333333333333333';
 
 class FakeClassList {
   constructor(classes = []) {
@@ -50,7 +49,9 @@ class FakeElement {
   appendChild(node) {
     this.children.push(node);
   }
-  removeAttribute() {}
+  removeAttribute(name) {
+    if (name === 'src') delete this.src;
+  }
   querySelector() {
     return null;
   }
@@ -66,10 +67,15 @@ function readiness(key) {
 
 function payState() {
   return {
+    // Freedom's own node, running: the only one a pay step pays (#1571).
+    node: { status: 'running', registryMode: 'bundled' },
     canBuy: true,
     readiness: readiness('needs-storage'),
     plans: [],
     operation: {
+      id: 30,
+      // Main's word that this is a figure to pay now (its node, running, the vault's own key).
+      payable: true,
       phase: 'awaiting-funds',
       request: { kind: 'buy', planId: 'starter' },
       quote: {
@@ -99,7 +105,6 @@ async function load({ state, openSendResult = { opened: true } }) {
       watch: jest.fn().mockResolvedValue(),
       getState: jest.fn().mockResolvedValue(state),
       getPlans: jest.fn().mockResolvedValue({ plans: [] }),
-      trackFundingTx: jest.fn().mockResolvedValue(),
       arm: jest.fn(),
       cancel: jest.fn(),
       dismiss: jest.fn(),
@@ -114,21 +119,26 @@ async function load({ state, openSendResult = { opened: true } }) {
   jest.doMock('./send.js', () => ({ openSend }));
   const openChequebookDeposit = jest.fn();
   jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit }));
-  jest.doMock('./receive.js', () => ({ generateThemedQr: jest.fn().mockResolvedValue(null) }));
+  // A drawn QR, as receive.js gives one; a test may hold it.
+  const generateThemedQr = jest.fn().mockResolvedValue('data:image/png;base64,QR');
+  jest.doMock('./receive.js', () => ({ generateThemedQr }));
   const openStampManager = jest.fn();
   jest.doMock('./stamp-manager.js', () => ({ openStampManager }));
   jest.doMock('./funding-actions.js', () => ({
     GNOSIS_CHAIN_ID: 100,
     XDAI_TOKEN_KEY: '100:native',
   }));
-  jest.doMock('../tabs.js', () => ({ createTab: jest.fn() }));
+  const openOrFocusInternalPage = jest.fn();
+  jest.doMock('../tabs.js', () => ({ createTab: jest.fn(), openOrFocusInternalPage }));
   jest.doMock('../sidebar.js', () => ({ isVisible: () => true }));
 
   const mod = await import('./publish-setup.js');
   mod.initPublishSetup();
   const visible = (id) => !elements[id].classList.contains('hidden');
   const emit = (type, detail) => (windowListeners[type] || []).forEach((fn) => fn({ detail }));
-  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, visible, emit };
+  // Main pushes a new state, as its onState subscription delivers it.
+  const emitState = (next) => window.publishSetup.onState.mock.calls[0][0](next);
+  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, openOrFocusInternalPage, generateThemedQr, visible, emit, emitState };
 }
 
 afterEach(() => {
@@ -150,7 +160,9 @@ afterEach(() => {
 });
 
 describe('views', () => {
-  test('a site whose write found no room is told why, not "Ready to publish"', async () => {
+  // Round 29: the core gives one reason for no storage and too little room,
+  // so that attempt's failure is said as no suitable batch, never a size.
+  test('a site whose write found no suitable batch is told so, not "Ready to publish" nor a size', async () => {
     const { mod, elements, visible } = await load({
       state: { canBuy: true, readiness: readiness('ready'), plans: [] },
     });
@@ -158,11 +170,10 @@ describe('views', () => {
     expect(visible('publish-setup-ready')).toBe(true);
     expect(visible('publish-setup-origin')).toBe(true);
     expect(elements['publish-setup-origin-text'].textContent).toBe(
-      'app.eth tried to publish more than your storage has room for.'
+      "app.eth couldn't publish: no suitable storage batch was available for that attempt."
     );
-    expect(elements['publish-setup-ready-text'].textContent).toMatch(
-      /has room for that upload\. Make one bigger under Manage Storage, or buy more storage\./
-    );
+    expect(elements['publish-setup-ready-text'].textContent).toBe('Storage shows each batch and its room now.');
+    expect(elements['publish-setup-ready-text'].textContent).not.toMatch(/too big|more than|buy more/i);
 
     // Any other reason, or no site, keeps the readiness wording.
     await mod.openPublishSetup({ origin: 'app.eth', reason: 'node-not-ready' });
@@ -186,6 +197,73 @@ describe('views', () => {
     );
   });
 
+  // Round 28: main's readiness action decides, for a site's request too: a
+  // batch that exists but can't take uploads is Storage's, with Buy More
+  // Storage the explicit way to plans.
+  test("a batch that exists but can't take uploads opens on its message and Manage Storage, a site's request included; Buy More Storage still reaches the plans", async () => {
+    const exists = { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'storage', message: "None of your storage can be used to publish now. Storage shows each batch's state." }, plans: [] };
+    const { mod, elements, visible, openStampManager } = await load({ state: exists });
+    await mod.openPublishSetup({ origin: 'app.eth', reason: 'no-usable-stamps' });
+    expect(visible('publish-setup-plans')).toBe(false);
+    expect(visible('publish-setup-ready')).toBe(true);
+    expect(elements['publish-setup-ready-text'].textContent).toBe("None of your storage can be used to publish now. Storage shows each batch's state.");
+    elements['publish-setup-manage'].dispatch('click');
+    expect(openStampManager).toHaveBeenCalled();
+    await mod.openPublishSetup({ plans: true });
+    expect(visible('publish-setup-plans')).toBe(true);
+    // No batches at all: what the node lists now first, and the plans as an
+    // explicit choice (round 30), a site's request included.
+    const NONE = 'Your node lists no storage for this wallet now. Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
+    const none = await load({ state: { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'none-listed', message: NONE }, plans: [] } });
+    await none.mod.openPublishSetup({ origin: 'app.eth', reason: 'no-usable-stamps' });
+    expect(none.visible('publish-setup-plans')).toBe(false);
+    expect(none.visible('publish-setup-ready')).toBe(true);
+    expect(none.elements['publish-setup-ready-text'].textContent).toBe(NONE);
+    expect(none.elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans');
+    none.elements['publish-setup-manage'].dispatch('click');
+    expect(none.openStampManager).toHaveBeenCalled();
+    await none.mod.openPublishSetup();
+    none.elements['publish-setup-buy-more'].dispatch('click');
+    expect(none.visible('publish-setup-plans')).toBe(true);
+    // No warning on them: what was said came first.
+    expect(none.visible('publish-setup-plans-warning')).toBe(false);
+  });
+
+  // Round 29: the node's own 501 on the account read, said as what it can't
+  // provide; and the plans intro promises no swap.
+  test("a node that can't provide what buying needs is said so, and the plans intro promises no swap", async () => {
+    const { mod, elements } = await load({ state: { canBuy: true, readiness: readiness('connecting'), account: { storage: 'no-chain' }, plans: [] } });
+    await mod.openPublishSetup();
+    expect(elements['publish-setup-node-text'].textContent).toBe("Your Swarm node reports it can't provide what buying storage needs, so Freedom can't buy storage through it.");
+    const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'index.html'), 'utf8');
+    const intro = /<div class="hidden" id="publish-setup-plans">[\s\S]*?<p class="publish-setup-intro">([\s\S]*?)<\/p>/.exec(html)[1].replace(/\s+/g, ' ').trim();
+    // What is sent, and its rounding, never "once" (round 34).
+    expect(intro).toBe("Pick a storage plan. Freedom reads its price for your node, counting what the node's wallet already holds; anything missing is sent in xDAI, rounded up to the cent.");
+    const note = /<p class="publish-custom-note">([\s\S]*?)<\/p>/.exec(html)[1].replace(/\s+/g, ' ').trim();
+    expect(note).toBe("Sizes are Swarm's estimates of what a batch holds. Each size up doubles the storage's price for the same days.");
+  });
+
+  // Round 29: a purchase that may have paid for a batch the node doesn't
+  // list, or a search that couldn't finish: a check first, the plans only as
+  // an explicit choice, with the warning there too.
+  test.each([
+    ['unresolved', { unresolvedPurchase: 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists.' }, 'A storage purchase of this wallet may have been paid, and Freedom can\'t confirm whether it produced a batch. A restart makes the node look again for storage it owns; Storage shows what it lists.'],
+    ['check-scan', { scanStalled: true, searchStalledMessage: 'The Swarm node could not finish looking for storage this wallet already owns.' }, 'The Swarm node could not finish looking for storage this wallet already owns.'],
+  ])('readiness %s opens on a check, and its plans only by choice, with the warning', async (action, facts, warning) => {
+    const state = { canBuy: true, readiness: { ...readiness('needs-storage'), action, message: warning, ...facts }, plans: [] };
+    const { mod, elements, visible } = await load({ state });
+    await mod.openPublishSetup();
+    expect(visible('publish-setup-plans')).toBe(false);
+    expect(visible('publish-setup-ready')).toBe(true);
+    expect(elements['publish-setup-ready-text'].textContent).toBe(warning);
+    // A plain action, never "anyway" (round 35).
+    expect(elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans');
+    elements['publish-setup-buy-more'].dispatch('click');
+    expect(visible('publish-setup-plans')).toBe(true);
+    expect(visible('publish-setup-plans-warning')).toBe(true);
+    expect(elements['publish-setup-plans-warning-text'].textContent).toBe(warning);
+  });
+
   test.each(['ready', 'storage-pending'])(
     'Buy More Storage from %s shows the plan list',
     async (key) => {
@@ -203,6 +281,36 @@ describe('views', () => {
       expect(visible('publish-setup-ready')).toBe(false);
     }
   );
+
+  // Round 31, blocker 1: only a full batch listed, the search done. The
+  // check view says a site's storage can still appear, the plans carry it,
+  // and once a batch with room appears (a site's, found meanwhile) the plans
+  // give way to the ready view rather than stay up as advice for an
+  // inventory that changed. Plans chosen while room was listed stay.
+  test('a full inventory: the caveat before and on the plans, which give way once room appears', async () => {
+    const SITE = 'Storage a site bought for this wallet can still appear after a restore, as the node looks for that after its own search, which can take several minutes.';
+    const full = { canBuy: true, readiness: { ...readiness('needs-storage'), action: 'storage', message: `Your storage is full. ${SITE} Storage shows your batches.`, siteStorageCaveat: SITE, roomListed: false }, plans: [] };
+    const { mod, elements, visible, emitState } = await load({ state: full });
+    await mod.openPublishSetup();
+    expect(visible('publish-setup-ready')).toBe(true);
+    expect(elements['publish-setup-ready-text'].textContent).toContain(SITE);
+    expect(elements['publish-setup-buy-more'].textContent).toBe('See Storage Plans');
+    elements['publish-setup-buy-more'].dispatch('click');
+    expect(visible('publish-setup-plans')).toBe(true);
+    expect(visible('publish-setup-plans-warning')).toBe(true);
+    expect(elements['publish-setup-plans-warning-text'].textContent).toBe(SITE);
+    // B appears: room listed, the plans give way.
+    emitState({ canBuy: true, readiness: { ...readiness('ready'), roomListed: true }, plans: [] });
+    expect(visible('publish-setup-plans')).toBe(false);
+    expect(visible('publish-setup-ready')).toBe(true);
+    expect(elements['publish-setup-buy-more'].textContent).toBe('Buy More Storage');
+    // Chosen with room listed, they stay through a later push.
+    elements['publish-setup-buy-more'].dispatch('click');
+    expect(visible('publish-setup-plans')).toBe(true);
+    expect(visible('publish-setup-plans-warning')).toBe(false);
+    emitState({ canBuy: true, readiness: { ...readiness('ready'), roomListed: true }, plans: [] });
+    expect(visible('publish-setup-plans')).toBe(true);
+  });
 
   test.each(['ready', 'storage-pending'])(
     "the storage screen's Buy button opens on the plan list from %s",
@@ -224,6 +332,16 @@ describe('views', () => {
 });
 
 describe('the pay step offers a payment only while the wallet is short now', () => {
+  // Round 33: the deposit a price includes is said as included, never as
+  // something that happens once.
+  test("a price's chequebook deposit is said as what it includes", async () => {
+    const state = payState();
+    state.operation = { ...state.operation, quote: { ...state.operation.quote, depositXbzz: '0.001' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-pay-deposit-text'].textContent).toBe("Includes 0.001 xBZZ for your node's chequebook deposit, which pays other nodes for your uploads' bandwidth. It stays yours until it is spent.");
+  });
+
   test.each([
     ['quoting', { phase: 'quoting' }],
     ['a quote whose wallet holds enough', { quote: { ...payState().operation.quote, sufficientFunds: true, xdaiToSendWei: '0' } }],
@@ -243,10 +361,45 @@ describe('the pay step offers a payment only while the wallet is short now', () 
     expect(ctx.openSend).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ["Freedom's node stopped", { status: 'stopped', registryMode: 'bundled' }],
+    ['its registry cleared', { status: 'stopped', registryMode: 'none' }],
+    ['a start deciding', { status: 'starting', registryMode: 'none' }],
+    ['a node Freedom does not run', { status: 'running', registryMode: 'external' }],
+  ])('round 13, finding 4: with %s, a figure the last state still holds offers no amount, QR or way to pay', async (_label, node) => {
+    const ctx = await load({ state: { ...payState(), node } });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-copy'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-fund-link'].disabled).toBe(true);
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.openSend).not.toHaveBeenCalled();
+  });
+
+  // Round 35: main withdrew the ask (a newer read differed from the figures
+  // it was built on): its notice, and no amount, QR or way to pay until the
+  // fresh ask.
+  test('round 35: an ask main withdrew shows that the figures changed, and no amount, QR or way to pay', async () => {
+    const state = payState();
+    state.operation = { ...state.operation, phase: 'quoting', payable: false, quote: null, notice: 'The figures changed — review again.' };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-pay-status'].textContent).toBe('The figures changed — review again.');
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
+    // Its "Send to your Swarm node" label goes with the instructions (round 36).
+    expect(ctx.visible('publish-pay-amount-label')).toBe(false);
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-fund-link'].disabled).toBe(true);
+    expect(ctx.visible('publish-pay-instructions')).toBe(false);
+  });
+
   test('awaiting funds with a shortfall: the amount and the ways to pay', async () => {
     const ctx = await load({ state: payState() });
     await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI');
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI, rounded up to the cent');
+    expect(ctx.visible('publish-pay-amount-label')).toBe(true);
     expect(ctx.elements['publish-pay-wallet'].disabled).toBe(false);
   });
 });
@@ -266,7 +419,7 @@ describe('while the approvals panel asks (#1561, one sidebar)', () => {
 describe('an unconfirmed top-up (round 6 on #1565)', () => {
   test('Check Deposit closes this screen, then opens the chequebook deposit: one screen at a time', async () => {
     const state = payState();
-    state.operation = { id: 9, phase: 'failed', uncertain: true, error: "Freedom couldn't confirm the top-up", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
+    state.operation = { id: 9, phase: 'failed', outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out.", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
     const ctx = await load({ state });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
@@ -282,51 +435,295 @@ describe('an unconfirmed top-up (round 6 on #1565)', () => {
   });
 });
 
-describe("a top-up's Try Again is a linked retry (round 13 on #1568)", () => {
+describe("a top-up's Try Again, and a payment an open one stopped (#1571)", () => {
   const failedTopUp = (overrides = {}) => {
     const state = payState();
     state.operation = {
       id: 12,
       phase: 'failed',
-      uncertain: false,
-      error: "The top-up's transfer reverted on Gnosis Chain, so it added nothing.",
+      outcome: 'nothing-sent',
+      blocked: false,
+      error: "Topping up the deposit: your Swarm node refused it (HTTP 400). Nothing was sent for this purchase.",
       request: { kind: 'deposit', amountPlur: '1000000000000000' },
       quote: null,
-      retryOf: null,
-      earlier: null,
       ...overrides,
     };
     return state;
   };
+  const STOPPING = { id: `deposit|run:1|#1|0x${'7'.repeat(64)}`, kind: 'deposit', amountPlur: '1000000000000000', amountWei: null, at: Date.now(), hash: `0x${'7'.repeat(64)}` };
+  const OPEN_PAYMENTS =
+    "A top-up your node started is waiting for confirmation, and the balance can't tell whether it went through. Check the chequebook deposit, which lists it: another top-up waits until Freedom confirms it, or until you say there that you checked.";
 
-  test('Try Again repeats the operation on screen, and names it', async () => {
+  test('Try Again, on a failure that sent nothing, repeats the operation on screen', async () => {
     const ctx = await load({ state: failedTopUp() });
     window.publishSetup.arm.mockResolvedValue({ ok: true });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Try Again');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Cancel');
     ctx.elements['publish-failed-retry'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: 12 });
+    // Bound to the failed result shown: main repeats its own request (round 24).
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ tryAgain: 12 });
   });
 
-  test('a retry that added nothing while the top-up it repeats may still land: Check Deposit first, as a caution, and Try Again second, linked', async () => {
-    const error =
-      "The top-up's transfer reverted on Gnosis Chain, so it added nothing. The earlier top-up you retried may still land: check the chequebook deposit before you try again.";
-    const ctx = await load({ state: failedTopUp({ id: 13, retryOf: 12, earlier: 'unconfirmed', error }) });
-    window.publishSetup.arm.mockResolvedValue({ ok: true });
+  test("a plain failure's Cancel leaves the failure on screen at once, also when main keeps it for another window and pushes nothing (round 20)", async () => {
+    const ctx = await load({ state: failedTopUp({ error: 'The node refused it.', request: { kind: 'buy', planId: 'starter' } }) });
+    window.publishSetup.dismiss.mockResolvedValue({ ok: true, state: failedTopUp({ error: 'The node refused it.', request: { kind: 'buy', planId: 'starter' } }) });
     await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
-    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Try Again');
-    expect(ctx.visible('publish-failed-uncertain')).toBe(true);
-    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe(error);
+    expect(ctx.visible('publish-setup-failed')).toBe(true);
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    expect(ctx.visible('publish-setup-failed')).toBe(false);
+    await flush();
+    expect(ctx.visible('publish-setup-failed')).toBe(false);
+  });
+
+  // Round 25: an obsolete click leaves no note of its own; the view is
+  // drawn again from main's state.
+  test("a Try Again main calls obsolete draws the view again from main's state, with no note of its own", async () => {
+    const ctx = await load({ state: failedTopUp() });
+    window.publishSetup.arm.mockResolvedValue({ ok: false, stale: true, error: 'That result changed before Try Again reached Freedom. Check the screen again.' });
+    await ctx.mod.openPublishSetup();
+    const reads = window.publishSetup.getState.mock.calls.length;
+    // Main shows a newer purchase now.
+    window.publishSetup.getState.mockResolvedValue({ ...payState(), operation: { ...payState().operation, id: 99 } });
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    await flush();
+    expect(window.publishSetup.getState.mock.calls.length).toBe(reads + 1);
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    expect(ctx.visible('publish-setup-failed')).toBe(false);
+  });
+
+  test('a plain failure\'s Cancel leaves that result by its id, never whichever purchase main has now (round 19)', async () => {
+    const ctx = await load({ state: failedTopUp({ error: 'The node refused it.', request: { kind: 'buy', planId: 'starter' } }) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Cancel');
     ctx.elements['publish-failed-cancel'].dispatch('click');
     await flush();
-    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', retryOf: 13 });
+    expect(window.publishSetup.dismiss).toHaveBeenCalledWith(12);
     expect(window.publishSetup.cancel).not.toHaveBeenCalled();
   });
 
-  test('Check Deposit there opens the deposit, and arms nothing', async () => {
-    const ctx = await load({ state: failedTopUp({ id: 13, retryOf: 12, earlier: 'unconfirmed' }) });
+  test('stopped by an open top-up: it is listed, Check Deposit first, and "I checked, continue anyway" second, which acknowledges exactly the listed ids', async () => {
+    const ctx = await load({ state: failedTopUp({ id: 13, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] }) });
+    window.publishSetup.arm.mockResolvedValue({ ok: true });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
+    expect(ctx.visible('publish-failed-uncertain')).toBe(true);
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toMatch(
+      new RegExp(`^${OPEN_PAYMENTS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} A top-up of 0\\.1 xBZZ started at \\d{2}:\\d{2} \\(0x77777777…7777\\), waiting for confirmation\\.`)
+    );
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ tryAgain: 13, acknowledged: [STOPPING.id] });
+    expect(window.publishSetup.cancel).not.toHaveBeenCalled();
+  });
+
+  test('a retry refused on payments the screen did not list: they join the list, and the next click acknowledges all of them (round 10)', async () => {
+    const OTHER = { ...STOPPING, id: `deposit|run:1|#2|0x${'8'.repeat(64)}`, hash: `0x${'8'.repeat(64)}`, at: STOPPING.at + 1 };
+    const state = failedTopUp({ id: 13, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] });
+    state.payments = { open: [STOPPING, OTHER], notes: [], landed: null };
+    const ctx = await load({ state });
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [OTHER] });
+    await ctx.mod.openPublishSetup();
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ tryAgain: 13, acknowledged: [STOPPING.id] });
+    // Both listed now; one click covers both.
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toContain('0x88888888…8888');
+    window.publishSetup.arm.mockResolvedValue({ ok: true });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ tryAgain: 13, acknowledged: [STOPPING.id, OTHER.id] });
+  });
+
+  test.each([
+    ['the panel approves', { phase: 'done', result: { deposit: true, pending: true } }],
+    ['the panel rejects', null],
+  ])('a payment that may have gone out, then a new purchase refused on open payments: it enters review with the list, and "I checked" acknowledges what is drawn; %s (round 24)', async (_label, after) => {
+    const state = failedTopUp({ id: 21, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out." });
+    state.payments = { open: [STOPPING], notes: [], landed: null };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    // No Try Again: a new purchase, a request of its own.
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
+    // In review now, though the result wasn't blocked: the list, and the button that acknowledges it.
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toContain('0x77777777…7777');
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: true });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000', acknowledged: [STOPPING.id] });
+    // Main then asks the panel; its answer is the next state.
+    const next = { ...state, operation: after ? { ...state.operation, id: 22, ...after, error: null, outcome: 'done' } : null };
+    ctx.emitState(next);
+    expect(window.publishSetup.arm).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([
+    ['confirmed', { open: [], notes: [], landed: null }],
+    ['past its day', { open: [], notes: [STOPPING], landed: null }],
+  ])('a payment the refusal named that is %s before the click: the review ends, and a new purchase goes plain (round 11)', async (_label, payments) => {
+    const state = failedTopUp({ id: 23, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out." });
+    state.payments = { open: [STOPPING], notes: [], landed: null };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
+    ctx.emitState({ ...state, payments });
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: true });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenLastCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
+  });
+
+  test('round 12, finding 7: a refused start whose result changes before the next click no longer stands above it', async () => {
+    const state = failedTopUp({ id: 25, outcome: 'may-have-gone-out', error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out." });
+    state.payments = { open: [STOPPING], notes: [], landed: null };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    // Listed on the result itself, live, with no note of main's prose.
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toContain('0x77777777…7777');
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    // The same operation in another phase. Another payment the refusal
+    // named is still open, so only the result changed.
+    ctx.emitState({ ...state, operation: { ...state.operation, phase: 'done', outcome: 'done', error: null, result: { deposit: true } } });
+    expect(ctx.visible('publish-setup-done')).toBe(true);
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    // And a result that goes away takes the refusal with it.
+    ctx.emitState(state);
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: false, blocked: true, error: OPEN_PAYMENTS, open: [STOPPING] });
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toContain('0x77777777…7777');
+    ctx.emitState({ ...state, operation: null });
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+  });
+
+  // Round 25: a refusal another screen hands over carries the live ids of
+  // the payments it was refused on, listed here until none applies.
+  test("a start Check Deposit or Storage had refused on open payments is listed live on Setup, never as main's prose, and goes once they settle", async () => {
+    const state = { ...payState(), operation: null, payments: { open: [STOPPING], notes: [], landed: null } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup({ open: [STOPPING.id] });
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    expect(ctx.elements['publish-setup-error'].textContent).toMatch(/^Freedom didn't start it: another payment is waiting for confirmation\. A top-up of 0\.1 xBZZ started at \d{2}:\d{2} \(0x77777777…7777\), waiting for confirmation\./);
+    ctx.emitState({ ...state, payments: { open: [], notes: [], landed: null } });
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+  });
+
+  // Round 26: a cached list from before the refusal clears nothing; main's
+  // state for this visit decides.
+  test('a refusal handed over is kept until main\'s state for this visit is in, even over an older cached list without its payment', async () => {
+    const state = { ...payState(), operation: null, payments: { open: [STOPPING], notes: [], landed: null } };
+    const ctx = await load({ state });
+    ctx.emitState({ ...state, payments: { open: [], notes: [], landed: null } });
+    await ctx.mod.openPublishSetup({ open: [STOPPING.id] });
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    expect(ctx.elements['publish-setup-error'].textContent).toContain('0x77777777…7777');
+  });
+
+  // Round 27: a result carries its own transactions, said beside its words.
+  test("a failed result shows its own transactions: amount, account, hash and verified state; a pending top-up's done view too", async () => {
+    const tx = { kind: 'deposit', amount: '1000000000000000', hash: `0x${'7'.repeat(64)}`, wallet: '0x' + '22'.repeat(20), chequebook: '0x' + '33'.repeat(20), sent: true, state: 'reverted' };
+    const ctx = await load({ state: failedTopUp({ outcome: 'may-have-gone-out', error: 'Your Swarm node answered the top-up as done. A payment for this purchase may have gone out.', transactions: [tx] }) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe("Your Swarm node answered the top-up as done. A payment for this purchase may have gone out. Its transactions: A top-up of 0.1 xBZZ from 0x2222…2222 to chequebook 0x3333…3333 (0x77777777…7777): reverted, by its verified receipt, so its amount didn't move.");
+    const done = await load({ state: failedTopUp({ phase: 'done', outcome: 'done', error: null, result: { deposit: true, pending: true }, transactions: [{ ...tx, state: 'waiting' }, { kind: 'swap', amount: '432000000000000000', hash: null, wallet: tx.wallet, chequebook: null, sent: false, state: 'not-sent' }] }) });
+    await done.mod.openPublishSetup();
+    expect(done.elements['publish-done-text'].textContent).toBe("Your node answered the top-up of 0.1 xBZZ. Freedom hasn't verified its transfer yet. Its transactions: A top-up of 0.1 xBZZ from 0x2222…2222 to chequebook 0x3333…3333 (0x77777777…7777): sent, waiting for confirmation; A swap of 0.432 xDAI for xBZZ from 0x2222…2222: handed back, never sent by this purchase.");
+  });
+
+  // Round 28: a plain refusal tied to the result main named waits for this
+  // visit's state: a cached older result says nothing of it.
+  test('a refusal tied to a named result survives a cached different result until main\'s state for this visit is in', async () => {
+    const pricing = { ...payState(), operation: { ...payState().operation, id: 31, phase: 'quoting', payable: false } };
+    const cachedOther = { ...payState(), operation: { ...payState().operation, id: 30, phase: 'failed', outcome: 'nothing-sent', error: 'Old result.' } };
+    const ctx = await load({ state: cachedOther });
+    ctx.emitState(cachedOther);
+    let answer;
+    window.publishSetup.getState.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const opening = ctx.mod.openPublishSetup({ error: 'Freedom is already buying storage. Wait for it to finish.', about: { id: 31, phase: 'quoting' } });
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    answer(pricing);
+    await opening;
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    expect(ctx.elements['publish-setup-error'].textContent).toBe('Freedom is already buying storage. Wait for it to finish.');
+  });
+
+  // Round 28: a blocking payment is listed with its account.
+  test('a blocked result lists each payment with its account', async () => {
+    const top = { ...STOPPING, wallet: '0x' + '22'.repeat(20), chequebook: '0x' + '33'.repeat(20) };
+    const ctx = await load({ state: failedTopUp({ blocked: true, open: [top], error: 'A top-up your node started is waiting for confirmation. Nothing was sent for this purchase.' }) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toMatch(/A top-up of 0\.1 xBZZ into chequebook 0x3333…3333 started at \d{2}:\d{2} \(0x77777777…7777\), waiting for confirmation\./);
+  });
+
+  // Round 27: a read that failed is no state of main's for this visit; a
+  // push since is.
+  test("a refusal handed over isn't cleared by an older cached list when main's read fails; a push from main decides", async () => {
+    const state = { ...payState(), operation: null, payments: { open: [STOPPING], notes: [], landed: null } };
+    const ctx = await load({ state });
+    ctx.emitState({ ...state, payments: { open: [], notes: [], landed: null } });
+    window.publishSetup.getState.mockRejectedValueOnce(new Error('ipc gone'));
+    await ctx.mod.openPublishSetup({ open: [STOPPING.id] });
+    // Kept through the failed read, so main's push with the row lists it.
+    ctx.emitState(state);
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    expect(ctx.elements['publish-setup-error'].textContent).toContain('0x77777777…7777');
+    ctx.emitState({ ...state, payments: { open: [], notes: [], landed: null } });
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+  });
+
+  // Round 27: a plain refusal names the result it speaks of; one that
+  // changed before this screen read main (a rejection in the panel) drops it.
+  test('a plain refusal tied to a result that changed before the first read is never shown beside it', async () => {
+    const pricing = { ...payState(), operation: { ...payState().operation, phase: 'quoting', payable: false } };
+    const cancelled = { ...pricing, operation: { ...pricing.operation, phase: 'cancelled', outcome: 'may-have-gone-out', error: 'The purchase was cancelled. A payment for this purchase may have gone out.' } };
+    const ctx = await load({ state: pricing });
+    window.publishSetup.getState.mockResolvedValueOnce(cancelled);
+    await ctx.mod.openPublishSetup({ error: 'The purchase on screen may have sent a payment. Cancel it first; its result then says where to check.', about: { id: pricing.operation.id, phase: 'quoting' } });
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    expect(ctx.visible('publish-setup-failed')).toBe(true);
+  });
+
+  // Round 26: a plain refusal another screen hands over belongs to the
+  // result on screen, and goes when that result changes (a rejection in the
+  // panel cancelling it).
+  test('a plain refusal handed over goes once the result on screen changes phase', async () => {
+    const pricing = { ...payState(), operation: { ...payState().operation, phase: 'quoting', payable: false } };
+    const ctx = await load({ state: pricing });
+    await ctx.mod.openPublishSetup({ error: 'The purchase on screen may have sent a payment. Cancel it first; its result then says where to check.' });
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+    ctx.emitState({ ...pricing, operation: { ...pricing.operation, phase: 'cancelled', outcome: 'may-have-gone-out', error: 'The purchase was cancelled. A payment for this purchase may have gone out.' } });
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    expect(ctx.visible('publish-setup-failed')).toBe(true);
+  });
+
+  test('a request the node answered with no transfer says so on the done view, never "Added" (round 11)', async () => {
+    const ctx = await load({ state: failedTopUp({ id: 24, phase: 'done', error: null, result: { deposit: true, noTransfer: true } }) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.visible('publish-setup-done')).toBe(true);
+    // No promise that another list has any payment it made (round 27).
+    expect(ctx.elements['publish-done-text'].textContent).toBe('Your node answered the top-up without a transfer through Freedom.');
+    expect(ctx.elements['publish-done-text'].textContent).not.toMatch(/Added/);
+  });
+
+  test('Check Deposit there opens the deposit, which lists the open payments, and arms nothing', async () => {
+    const ctx = await load({ state: failedTopUp({ id: 13, blocked: true, error: OPEN_PAYMENTS }) });
     await ctx.mod.openPublishSetup();
     ctx.elements['publish-failed-retry'].dispatch('click');
     await flush();
@@ -335,111 +732,71 @@ describe("a top-up's Try Again is a linked retry (round 13 on #1568)", () => {
     expect(window.publishSetup.arm).not.toHaveBeenCalled();
   });
 
-  test('with the earlier top-up known to have added nothing, Try Again is first again', async () => {
-    const ctx = await load({ state: failedTopUp({ id: 13, retryOf: 12, earlier: 'nothing' }) });
-    await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Try Again');
-    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Cancel');
-  });
-
+  // Round 24: no Try Again where a payment may have gone out, and a missing
+  // outcome is never "nothing sent".
   test.each([
-    ['withdrawn before it was sent', { deposit: true, earlierLanded: true, withdrawn: true }, "Your earlier top-up of 0.1 xBZZ landed, so Freedom didn't send this retry."],
-    ['sent, and it added nothing', { deposit: true, earlierLanded: true }, 'Your earlier top-up of 0.1 xBZZ landed, so this one, which didn\'t go through, isn\'t needed.'],
-  ])('a retry done because the earlier top-up landed (%s): the done view says so, with no Try Again', async (_label, result, text) => {
-    const state = failedTopUp({ id: 13, retryOf: 12, earlier: 'landed', phase: 'done', result, error: null });
-    const ctx = await load({ state });
+    ['a payment that may have gone out', { outcome: 'may-have-gone-out' }],
+    ['no outcome said', { outcome: undefined }],
+  ])('%s: Check Deposit first, and Start a New Purchase second, a request of its own (main blocks it on open payments)', async (_label, overrides) => {
+    const ctx = await load({ state: failedTopUp({ ...overrides, error: "Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out." }) });
+    window.publishSetup.arm.mockResolvedValue({ ok: true });
     await ctx.mod.openPublishSetup();
-    expect(ctx.visible('publish-setup-done')).toBe(true);
-    expect(ctx.visible('publish-setup-failed')).toBe(false);
-    expect(ctx.elements['publish-done-text'].textContent).toContain(text);
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
+    // With what the result itself knows of its payments: none recorded here
+    // (round 27).
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe("Freedom couldn't tell whether the top-up went through. A payment for this purchase may have gone out. Freedom recorded no top-up or swap of it. Network fees and storage payments have no record here.");
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', amountPlur: '1000000000000000' });
   });
 });
 
-describe('a swap that may still land (rounds 14–15 on #1568)', () => {
-  const swapFailed = (pendingSwap) => {
+describe('a swap that may still land (rounds 14–15 on #1568; the open payments, #1571)', () => {
+  const SWAP = { id: 'swap|run:1|at:1', kind: 'swap', amountPlur: null, at: 1, hash: null };
+  const swapFailed = (open, overrides = {}) => {
     const state = payState();
-    state.pendingSwap = pendingSwap;
+    state.payments = { open, notes: [], landed: null };
     state.operation = {
       id: 11,
       phase: 'failed',
-      uncertain: true,
-      check: 'wallet',
-      error: "Topping up the deposit failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through.",
+      outcome: 'may-have-gone-out',
+      error: 'Topping up the deposit stopped at the "swap xDAI for xBZZ" step: your node reports its connection to Gnosis Chain dropped. A payment for this purchase may have gone out.',
       request: { kind: 'deposit', amountPlur: '1000000000000000' },
       quote: null,
+      ...overrides,
     };
     return state;
   };
 
-  test('Check Node Wallet opens the Nodes card to the node wallet, and asks for nothing', async () => {
-    const revealSwarmWallet = jest.fn();
-    jest.doMock('./node-status.js', () => ({ revealSwarmWallet }));
-    try {
-      const ctx = await load({ state: swapFailed({ since: 1, until: Date.now() + 15 * 60_000 }) });
-      await ctx.mod.openPublishSetup();
-      expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
-      ctx.elements['publish-failed-retry'].dispatch('click');
-      await flush();
-      await flush();
-      expect(ctx.visible('sidebar-publish-setup')).toBe(false);
-      expect(revealSwarmWallet).toHaveBeenCalledTimes(1);
-      expect(ctx.openChequebookDeposit).not.toHaveBeenCalled();
-      expect(window.publishSetup.arm).not.toHaveBeenCalled();
-    } finally {
-      jest.dontMock('./node-status.js');
-    }
+  // Round 24: Check Deposit is the one place that shows each payment,
+  // swaps included; no separate wallet check.
+  test('a swap that may still land: Check Deposit, which lists it, and asks for nothing', async () => {
+    const ctx = await load({ state: swapFailed([SWAP]) });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    await flush();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+    expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
+    expect(window.publishSetup.arm).not.toHaveBeenCalled();
   });
 
-  test('a screen left open across the hold end is drawn again: the label and the click change together (round 16)', async () => {
-    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
-    try {
-      for (const [kind, label] of [['deposit', 'Check Deposit'], ['buy', 'Check Storage']]) {
-        const state = swapFailed({ since: 1, until: Date.now() + 1000 });
-        state.operation.request = { kind };
-        const ctx = await load({ state });
-        // The hold's end from the clock as the test's load left it.
-        state.pendingSwap.until = Date.now() + 1000;
-        await ctx.mod.openPublishSetup();
-        expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
-        jest.advanceTimersByTime(1100);
-        expect(ctx.elements['publish-failed-retry'].textContent).toBe(label);
-        ctx.elements['publish-failed-retry'].dispatch('click');
-        await flush();
-        await flush();
-        if (kind === 'deposit') expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
-        else expect(ctx.openStampManager).toHaveBeenCalledTimes(1);
-      }
-    } finally {
-      jest.useRealTimers();
-    }
+  test('a purchase stopped by the open swap, nothing of it sent: Check Deposit, and "I checked, continue anyway" with the acknowledgement', async () => {
+    const ctx = await load({ state: swapFailed([SWAP], { outcome: 'nothing-sent', blocked: true, open: [SWAP], request: { kind: 'buy', planId: 'starter' } }) });
+    window.publishSetup.arm.mockResolvedValue({ ok: true });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('I checked, continue anyway');
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ tryAgain: 11, acknowledged: [SWAP.id] });
   });
 
-  test('a click just past the end, before the screen is drawn again, does what the button still says (round 17)', async () => {
-    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
-    const revealSwarmWallet = jest.fn();
-    jest.doMock('./node-status.js', () => ({ revealSwarmWallet }));
-    try {
-      const state = swapFailed({ since: 1, until: 0 });
-      const ctx = await load({ state });
-      state.pendingSwap.until = Date.now() + 1000;
-      await ctx.mod.openPublishSetup();
-      expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
-      // One millisecond past the end; the redraw comes 50 ms later.
-      jest.advanceTimersByTime(1001);
-      expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
-      ctx.elements['publish-failed-retry'].dispatch('click');
-      await flush();
-      await flush();
-      expect(revealSwarmWallet).toHaveBeenCalledTimes(1);
-      expect(ctx.openChequebookDeposit).not.toHaveBeenCalled();
-    } finally {
-      jest.dontMock('./node-status.js');
-      jest.useRealTimers();
-    }
-  });
-
-  test("past the swap's hold, the label and the click agree: Check Deposit opens the deposit screen", async () => {
-    const ctx = await load({ state: swapFailed(null) });
+  test('once main settles the swap (its receipt, or a give-back) or its day ends, the label and the click agree: Check Deposit', async () => {
+    const ctx = await load({ state: swapFailed([]) });
     await ctx.mod.openPublishSetup();
     expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
     ctx.elements['publish-failed-retry'].dispatch('click');
@@ -458,36 +815,6 @@ describe('paying from the Freedom wallet', () => {
     await flush();
     return ctx;
   }
-
-  test('tracks only a transaction that pays the node', async () => {
-    const { emit } = await openPay();
-    const paid = { chainId: 100, asset: null, to: NODE_WALLET, value: '450000000000000000' };
-
-    emit('wallet:tx-success', { ...paid, hash: '0x01', to: OTHER });
-    emit('wallet:tx-success', { ...paid, hash: '0x02', value: '100' });
-    emit('wallet:tx-success', { ...paid, hash: '0x03', chainId: 1 });
-    emit('wallet:tx-success', { ...paid, hash: '0x04', asset: '0xtoken' });
-    expect(window.publishSetup.trackFundingTx).not.toHaveBeenCalled();
-
-    emit('wallet:tx-success', {
-      ...paid,
-      hash: '0x05',
-      to: NODE_WALLET.toUpperCase().replace('0X', '0x'),
-    });
-    expect(window.publishSetup.trackFundingTx).toHaveBeenCalledWith('0x05');
-  });
-
-  test('a transaction outside the pay step is not tracked', async () => {
-    const { emit } = await load({ state: payState() });
-    emit('wallet:tx-success', {
-      hash: '0x01',
-      chainId: 100,
-      asset: null,
-      to: NODE_WALLET,
-      value: '450000000000000000',
-    });
-    expect(window.publishSetup.trackFundingTx).not.toHaveBeenCalled();
-  });
 
   test('comes back after Send closes', async () => {
     const { openSend, visible } = await openPay();
@@ -544,7 +871,8 @@ describe('finished operations and refusals', () => {
       kind: 'extend',
       request: { kind: 'extend', batchId: 'a'.repeat(64), days: 30, depth: null },
       result: phase === 'done' ? { batchId: 'a'.repeat(64) } : null,
-      error: phase === 'failed' ? 'The extension failed.' : null,
+      error: phase === 'failed' ? 'The extension failed. Nothing was sent for this purchase.' : null,
+      outcome: phase === 'failed' ? 'nothing-sent' : phase === 'done' ? 'done' : null,
       ...extra,
     },
   });
@@ -566,7 +894,7 @@ describe('finished operations and refusals', () => {
   );
 
   test('a result this window left stays hidden here while main still holds it', async () => {
-    const state = finished('failed', { uncertain: true });
+    const state = finished('failed', { outcome: 'may-have-gone-out' });
     const { mod, elements, visible } = await load({ state });
     // Main keeps the operation: another window is showing it.
     window.publishSetup.dismiss.mockResolvedValue({ ok: true, state });
@@ -582,7 +910,7 @@ describe('finished operations and refusals', () => {
     // A new operation armed later shows as usual.
     window.publishSetup.getState.mockResolvedValue({
       ...state,
-      operation: { ...state.operation, id: 8, phase: 'failed', uncertain: false },
+      operation: { ...state.operation, id: 8, phase: 'failed', outcome: 'nothing-sent' },
     });
     await mod.openPublishSetup();
     expect(visible('publish-setup-failed')).toBe(true);
@@ -716,6 +1044,31 @@ describe('custom size and duration (#1257)', () => {
     el('-choice').dispatch('click');
     await flush();
     expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'buy', depth: 20, days: 30 });
+  });
+
+  // Round 26 on #1571: a custom price is of the node it was read from.
+  test("a custom price read from another node run is neither drawn nor offered; this node's is read", async () => {
+    const ctx = await openCustom();
+    const { el } = ctx;
+    expect(el('-label').textContent).toBe('Custom · 20/30 xDAI');
+    let answer;
+    window.publishSetup.quote.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    ctx.emitState({ ...plansState(), node: { status: 'running', registryMode: 'bundled', read: '2:0' } });
+    await flush();
+    expect(el('-label').textContent).toBe('Custom · …');
+    expect(el('-choice').disabled).toBe(true);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(window.publishSetup.quote).toHaveBeenCalledTimes(2);
+    answer({ quote: { price: { display: 'new' } }, error: null });
+    await flush();
+    expect(el('-label').textContent).toBe('Custom · new xDAI');
+    expect(el('-choice').disabled).toBe(false);
+    // Folded, so nothing is asked: the last read's price isn't drawn either.
+    el('').open = false;
+    ctx.emitState({ ...plansState(), node: { status: 'running', registryMode: 'bundled', read: '3:0' } });
+    await flush();
+    expect(el('-label').textContent).toBe('Custom');
+    expect(el('-choice').disabled).toBe(true);
   });
 
   test('a new size or number of days drops the old price until the new one arrives', async () => {
@@ -857,5 +1210,445 @@ describe('custom size and duration (#1257)', () => {
     expect(el('-days').value).toBe('30');
     expect(el('-size').value).toBe('20');
     expect(el('-label').textContent).toBe('Custom');
+  });
+});
+
+test('on a Swarm node Freedom does not run, Setup says where to buy storage, and offers no plan (#1571)', async () => {
+  for (const registryMode of ['external', 'reused']) {
+    const state = payState();
+    state.operation = null;
+    state.canBuy = false;
+    state.node = { ...(state.node || {}), status: 'running', registryMode };
+    // Whatever readiness says (here, storage it can publish with), the node view says where to buy.
+    state.readiness = { ok: true, key: 'ready', reason: null, message: 'Ready to publish.' };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-setup-node-text'].textContent).toBe("Freedom doesn't buy storage or top up a Swarm node it doesn't run.");
+    expect(ctx.visible('publish-setup-node')).toBe(true);
+    expect(ctx.visible('publish-setup-plans')).toBe(false);
+    // Its storage, to look at only (round 12, finding 5).
+    expect(ctx.visible('publish-setup-view-storage')).toBe(true);
+    ctx.elements['publish-setup-view-storage'].dispatch('click');
+    expect(ctx.openStampManager).toHaveBeenCalledTimes(1);
+  }
+  // Not on the node Freedom runs, whose own views lead there.
+  const own = await load({ state: { ...payState(), operation: null, canBuy: false, node: { status: 'running', registryMode: 'bundled' }, readiness: readiness('checking') } });
+  await own.mod.openPublishSetup();
+  expect(own.visible('publish-setup-node')).toBe(true);
+  expect(own.visible('publish-setup-view-storage')).toBe(false);
+});
+
+// Codex round 15 on #1571: the pay step offers a payment only for a figure
+// main calls payable (its own node, running, the vault's own key), as one
+// group; it says where a payment already sent shows, and leaves no request
+// behind.
+describe('the pay step, round 15', () => {
+  test('the ways to pay show as one group for a payable figure, with the node wallet\'s balance and where to check a payment already sent', async () => {
+    const priced = payState();
+    priced.operation.quote.walletXdai = '0.12';
+    const state = { ...priced, account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.visible('publish-pay-instructions')).toBe(true);
+    expect(ctx.elements['publish-pay-balance'].textContent).toBe('Your node wallet held 0.12 xDAI when this figure was priced');
+    expect(ctx.elements['publish-pay-qr'].src).toBe('data:image/png;base64,QR');
+    expect(ctx.elements['publish-pay-status'].textContent).toBe("This transfers xDAI to your node wallet. Once it's funded, review the latest price and approve the purchase.");
+    ctx.elements['publish-pay-history'].dispatch('click');
+    expect(ctx.openOrFocusInternalPage).toHaveBeenCalledWith('payments');
+  });
+
+  test.each([
+    ['main not calling it payable (another identity, or none read)', (s) => ({ ...s, operation: { ...s.operation, payable: false, notice: "Freedom is still setting up this node's wallet. The payment is asked for once it's ready." } })],
+    ['waiting for a price', (s) => ({ ...s, operation: { ...s.operation, phase: 'quoting', payable: false, quote: null } })],
+  ])('with %s, none of the ways to pay shows, and the status says why', async (_label, change) => {
+    const ctx = await load({ state: change(payState()) });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.visible('publish-pay-instructions')).toBe(false);
+    expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe('');
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.openSend).not.toHaveBeenCalled();
+  });
+
+  test("the pay step's Send goes to the payable figure's wallet and has Send check it is still the identity's own key before signing", async () => {
+    const ctx = await load({ state: payState() });
+    await ctx.mod.openPublishSetup();
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    const options = ctx.openSend.mock.calls[0][0];
+    expect(options).toMatchObject({ recipient: NODE_WALLET, chainId: 100, tokenKey: '100:native', tokenSymbol: 'xDAI', amount: '0.45', ownKey: true });
+    expect(options).not.toHaveProperty('purpose');
+    expect(options).not.toHaveProperty('guard');
+  });
+
+  test('a request withdrawn while Send is open leaves no QR, description or address when Setup comes back; a QR drawn late for it never lands', async () => {
+    const ctx = await load({ state: payState() });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.elements['publish-pay-qr'].src).toBe('data:image/png;base64,QR');
+    expect(ctx.elements['publish-pay-qr'].alt).toMatch(/^Payment request: 0\.45 xDAI to /);
+    // Off to Send; the node stops meanwhile, and main withdraws the figure.
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    const withdrawn = { ...payState(), node: { status: 'stopping', registryMode: 'bundled' }, operation: { ...payState().operation, phase: 'quoting', payable: false, quote: null } };
+    ctx.emitState(withdrawn);
+    expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
+    expect(ctx.elements['publish-pay-qr'].alt).toBe('Payment QR code');
+    window.publishSetup.getState.mockResolvedValue(withdrawn);
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.visible('publish-setup-pay')).toBe(true);
+    expect(ctx.visible('publish-pay-instructions')).toBe(false);
+    expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe('');
+    // A QR still being drawn when the request goes: it never lands.
+    let drawn;
+    ctx.generateThemedQr.mockImplementationOnce(() => new Promise((resolve) => (drawn = resolve)));
+    ctx.emitState(payState());
+    ctx.emitState(withdrawn);
+    drawn('data:image/png;base64,LATE');
+    await flush();
+    expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
+  });
+});
+
+// Codex round 16 on #1571.
+describe('the pay step, round 16', () => {
+  test('the address shows beside the QR on the first payable push, and again after the amount changes', async () => {
+    const pricing = { ...payState(), operation: { ...payState().operation, phase: 'quoting', payable: false, quote: { price: { display: '0.45' } } } };
+    const ctx = await load({ state: pricing });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe('');
+    ctx.emitState(payState());
+    await flush();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe(NODE_WALLET);
+    expect(ctx.elements['publish-pay-qr'].src).toBe('data:image/png;base64,QR');
+    const more = payState();
+    more.operation.quote = { ...more.operation.quote, xdaiToSendWei: '500000000000000000', send: { wei: '500000000000000000', display: '0.5' } };
+    ctx.emitState(more);
+    await flush();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe(NODE_WALLET);
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.5 xDAI, rounded up to the cent');
+    // Off the pay view (asking the panel again): nothing of the request stays behind.
+    ctx.emitState({ ...payState(), operation: { ...payState().operation, phase: 'approving', payable: false } });
+    expect(ctx.elements['publish-pay-address'].textContent).toBe('');
+    expect(ctx.elements['publish-pay-qr'].src).toBeUndefined();
+  });
+
+  // Codex round 38: the balance the figure was priced on, said as of that
+  // read; never a newer or older account read beside it (after a partial
+  // payment, the account read can show a balance the figure isn't on).
+  test.each([
+    ['an account read newer than the figure', { walletAddress: NODE_WALLET, xdai: '0.3' }, false, '0.12', 'Your node wallet held 0.12 xDAI when this figure was priced'],
+    ['an account read that failed', { walletAddress: NODE_WALLET, xdai: '0.05' }, true, '0.12', 'Your node wallet held 0.12 xDAI when this figure was priced'],
+    ['no account read', null, false, '0', 'Your node wallet held 0 xDAI when this figure was priced'],
+    ['a figure without its balance', { walletAddress: NODE_WALLET, xdai: '0.12' }, false, undefined, ''],
+  ])('the balance beside the figure, with %s', async (_label, account, accountError, walletXdai, text) => {
+    const state = payState();
+    if (walletXdai !== undefined) state.operation.quote.walletXdai = walletXdai;
+    const ctx = await load({ state: { ...state, account, accountError } });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.elements['publish-pay-balance'].textContent).toBe(text);
+  });
+
+  test('held for a locked vault: an unlock right there, with the password, then a fresh read for main to ask again; Touch ID where it is set up', async () => {
+    const locked = { ...payState(), operation: { ...payState().operation, phase: 'quoting', payable: false, withheld: 'locked', notice: 'Unlock your wallet so Freedom can check that this node pays into your own wallet. The payment is asked for then.', quote: { price: { display: '0.45' } } } };
+    const ctx = await load({ state: locked });
+    window.identity = { unlock: jest.fn().mockResolvedValue({ success: true }) };
+    window.quickUnlock = { canUseTouchId: jest.fn().mockResolvedValue(false), isEnabled: jest.fn().mockResolvedValue(false), unlock: jest.fn() };
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(ctx.visible('publish-pay-unlock')).toBe(true);
+    expect(ctx.visible('publish-pay-instructions')).toBe(false);
+    expect(ctx.elements['publish-pay-status'].textContent).toMatch(/^Unlock your wallet/);
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    expect(window.identity.unlock).toHaveBeenCalledWith('secret');
+    expect(window.quickUnlock.unlock).not.toHaveBeenCalled();
+    expect(window.publishSetup.watch).toHaveBeenLastCalledWith('publish-setup', true, { fresh: true });
+    // No Touch ID set up: no Touch ID choice.
+    expect(ctx.visible('publish-pay-unlock-touchid')).toBe(false);
+    delete window.identity;
+    delete window.quickUnlock;
+  });
+
+  test('round 17, B5: the pay view offers both unlocks as Send does, ends them on Back, Cancel or another operation, and a late answer re-adds no watch', async () => {
+    const lockedOp = (id) => ({ ...payState().operation, id, phase: 'quoting', payable: false, withheld: 'locked', notice: 'Unlock your wallet…', quote: { price: { display: '0.45' } } });
+    const locked = { ...payState(), operation: lockedOp('op-a') };
+    const ctx = await load({ state: locked });
+    let answer;
+    window.identity = { unlock: jest.fn(() => new Promise((resolve) => (answer = resolve))) };
+    window.quickUnlock = { canUseTouchId: jest.fn().mockResolvedValue(true), isEnabled: jest.fn().mockResolvedValue(true), unlock: jest.fn().mockResolvedValue({ success: true }) };
+    await ctx.mod.openPublishSetup();
+    await flush();
+    // Both choices; the password button uses the password, not Touch ID.
+    expect(ctx.visible('publish-pay-unlock-touchid')).toBe(true);
+    ctx.elements['publish-pay-unlock-touchid'].dispatch('click');
+    await flush();
+    expect(window.quickUnlock.unlock).toHaveBeenCalledTimes(1);
+    expect(window.identity.unlock).not.toHaveBeenCalled();
+    const watches = () => window.publishSetup.watch.mock.calls.filter((c) => c[2]?.fresh).length;
+    expect(watches()).toBe(1);
+    // A password unlock still on its way when the operation changes: it
+    // does nothing when it answers, and the typed password is gone.
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    ctx.emitState({ ...locked, operation: lockedOp('op-b') });
+    await flush();
+    expect(ctx.elements['publish-pay-unlock-password'].value).toBe('');
+    answer({ success: true });
+    await flush();
+    expect(watches()).toBe(1);
+    // Back while one waits: the same.
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    ctx.mod.closePublishSetup();
+    expect(ctx.elements['publish-pay-unlock-password'].value).toBe('');
+    answer({ success: false, error: 'Incorrect password' });
+    await flush();
+    expect(ctx.visible('publish-pay-unlock-error')).toBe(false);
+    expect(watches()).toBe(1);
+    // Cancel clears what was typed.
+    await ctx.mod.openPublishSetup();
+    await flush();
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-cancel'].dispatch('click');
+    expect(ctx.elements['publish-pay-unlock-password'].value).toBe('');
+    delete window.identity;
+    delete window.quickUnlock;
+  });
+});
+
+describe('round 17, A: a Send open another screen superseded', () => {
+  test('ends the pay action: Setup does not reopen over that screen, and says nothing', async () => {
+    const ctx = await load({ state: payState(), openSendResult: { opened: false, superseded: true, reason: 'Another screen opened meanwhile.' } });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    window.publishSetup.getState.mockClear();
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.openSend).toHaveBeenCalled();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+    expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
+  });
+});
+
+describe('round 18, B5: the locked pay view', () => {
+  const lockedOp = (id, extra = {}) => ({ ...payState().operation, id, phase: 'quoting', payable: false, withheld: 'locked', notice: 'Unlock your wallet…', quote: { price: { display: '0.45' } }, ...extra });
+
+  test('Touch ID is read afresh on entering the locked view, also after a close during the first read', async () => {
+    const locked = { ...payState(), operation: lockedOp('op-a') };
+    const ctx = await load({ state: locked });
+    let available;
+    window.quickUnlock = { canUseTouchId: jest.fn(() => new Promise((resolve) => (available = resolve))), isEnabled: jest.fn().mockResolvedValue(true), unlock: jest.fn() };
+    await ctx.mod.openPublishSetup();
+    await flush();
+    ctx.mod.closePublishSetup();
+    available(true);
+    await flush();
+    window.quickUnlock.canUseTouchId = jest.fn().mockResolvedValue(true);
+    await ctx.mod.openPublishSetup();
+    await flush();
+    expect(window.quickUnlock.canUseTouchId).toHaveBeenCalled();
+    expect(ctx.visible('publish-pay-unlock-touchid')).toBe(true);
+    delete window.quickUnlock;
+  });
+
+  test.each([
+    ['the pay view, payable now', (op) => ({ ...op, phase: 'awaiting-funds', payable: true, withheld: null, notice: null, quote: payState().operation.quote })],
+    ['the purchase being written', (op) => ({ ...op, phase: 'executing', payable: false, withheld: null, notice: null })],
+  ])('the locked view ending on the same operation (%s) ends its unlock: the password goes, and a late success adds no watch', async (_label, next) => {
+    const locked = { ...payState(), operation: lockedOp('op-a') };
+    const ctx = await load({ state: locked });
+    let answer;
+    window.identity = { unlock: jest.fn(() => new Promise((resolve) => (answer = resolve))) };
+    window.quickUnlock = { canUseTouchId: jest.fn().mockResolvedValue(false), isEnabled: jest.fn().mockResolvedValue(false), unlock: jest.fn() };
+    await ctx.mod.openPublishSetup();
+    await flush();
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    // Unlocked elsewhere: the same purchase, no longer held.
+    ctx.emitState({ ...payState(), operation: next(lockedOp('op-a')) });
+    await flush();
+    expect(ctx.elements['publish-pay-unlock-password'].value).toBe('');
+    answer({ success: true });
+    await flush();
+    expect(window.publishSetup.watch.mock.calls.filter((c) => c[2]?.fresh)).toHaveLength(0);
+    delete window.identity;
+    delete window.quickUnlock;
+  });
+
+  test('a late success after Back adds no watch', async () => {
+    const ctx = await load({ state: { ...payState(), operation: lockedOp('op-a') } });
+    let answer;
+    window.identity = { unlock: jest.fn(() => new Promise((resolve) => (answer = resolve))) };
+    window.quickUnlock = { canUseTouchId: jest.fn().mockResolvedValue(false), isEnabled: jest.fn().mockResolvedValue(false), unlock: jest.fn() };
+    await ctx.mod.openPublishSetup();
+    await flush();
+    ctx.elements['publish-pay-unlock-password'].value = 'secret';
+    ctx.elements['publish-pay-unlock-btn'].dispatch('click');
+    await flush();
+    ctx.mod.closePublishSetup();
+    answer({ success: true });
+    await flush();
+    expect(window.publishSetup.watch.mock.calls.filter((c) => c[2]?.fresh)).toHaveLength(0);
+    delete window.identity;
+    delete window.quickUnlock;
+  });
+
+  test("the pay view's Cancel cancels the purchase it drew", async () => {
+    const ctx = await load({ state: payState() });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    const drawn = payState().operation.id;
+    ctx.elements['publish-pay-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.cancel).toHaveBeenCalledWith(drawn);
+  });
+});
+
+describe('round 20-21: prices of an earlier visit', () => {
+  test("a price list still on its way when Setup closes is not the next visit's: it is asked again, and the old answer never replaces the new one on screen", async () => {
+    const starter = { id: 'starter', title: 'Starter', depth: 20, days: 30 };
+    const ctx = await load({ state: { canBuy: true, readiness: readiness('needs-storage'), plans: [starter] } });
+    let answerOld;
+    window.publishSetup.getPlans.mockImplementationOnce(() => new Promise((resolve) => (answerOld = resolve)));
+    await ctx.mod.openPublishSetup({ plans: true });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
+    ctx.mod.closePublishSetup();
+    window.publishSetup.getPlans.mockResolvedValue({ plans: [{ id: 'starter', quote: { price: { display: '0.33' } } }] });
+    await ctx.mod.openPublishSetup({ plans: true });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(2);
+    const label = () => ctx.elements['publish-plan-list'].children[0]?.children?.[0]?.textContent;
+    expect(label()).toBe('Starter · 0.33 xDAI');
+    answerOld({ plans: [{ id: 'starter', quote: { price: { display: '9.99' } } }] });
+    await flush();
+    expect(label()).toBe('Starter · 0.33 xDAI');
+  });
+});
+
+describe('round 21: results and refusals', () => {
+  test("an earlier visit's refusal never clears the error this visit opens with", async () => {
+    const starter = { id: 'starter', title: 'Starter', depth: 20, days: 30 };
+    const ctx = await load({ state: { canBuy: true, readiness: readiness('needs-storage'), plans: [starter] } });
+    window.publishSetup.getPlans.mockResolvedValue({ plans: [{ id: 'starter', quote: { price: { display: '0.33' } } }] });
+    window.publishSetup.arm.mockResolvedValue({ ok: false, error: 'The first refusal.' });
+    await ctx.mod.openPublishSetup({ plans: true });
+    await flush();
+    ctx.elements['publish-plan-list'].children[0].dispatch('click');
+    await flush();
+    expect(ctx.elements['publish-setup-error'].textContent).toBe('The first refusal.');
+    ctx.mod.closePublishSetup();
+    await ctx.mod.openPublishSetup({ error: 'A new error from Manage Storage.' });
+    expect(ctx.elements['publish-setup-error'].textContent).toBe('A new error from Manage Storage.');
+    expect(ctx.visible('publish-setup-error')).toBe(true);
+  });
+});
+
+// Codex round 25, finding 5: a cancellation after a possible payment stays
+// on screen with its outcome, from the pay view's Cancel too.
+describe('round 25: a cancellation that may have paid', () => {
+  const cancelledState = () => {
+    const state = payState();
+    state.operation = { ...state.operation, payable: false, phase: 'cancelled', outcome: 'may-have-gone-out', notice: null, error: 'The purchase was cancelled. A payment for this purchase may have gone out.' };
+    return state;
+  };
+
+  test("the pay view's Cancel shows main's cancellation and its outcome, with Check Deposit and Close; Close leaves it", async () => {
+    const ctx = await load({ state: payState() });
+    window.publishSetup.cancel.mockResolvedValue({ ok: true, state: cancelledState() });
+    await ctx.mod.openPublishSetup();
+    ctx.elements['publish-pay-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.cancel).toHaveBeenCalledWith(30);
+    expect(ctx.visible('publish-setup-failed')).toBe(true);
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toBe('The purchase was cancelled. A payment for this purchase may have gone out. Freedom recorded no top-up or swap of it. Network fees and storage payments have no record here.');
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Close');
+    ctx.elements['publish-failed-cancel'].dispatch('click');
+    await flush();
+    expect(window.publishSetup.dismiss).toHaveBeenCalledWith(30);
+    expect(window.publishSetup.arm).not.toHaveBeenCalled();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+  });
+});
+
+describe('round 22: no Try Again main would refuse, and prices of another node', () => {
+  // Round 24: a Try Again main refuses (the result changed to "may have
+  // gone out" before the click) is said over the result, which then offers
+  // Check Deposit and a new purchase.
+  test("a Try Again main refuses is said over the result; once the result says a payment may have gone out, no Try Again is offered", async () => {
+    const state = payState();
+    state.operation = { id: 15, phase: 'failed', outcome: 'nothing-sent', blocked: false, error: "Topping up the deposit: your Swarm node refused it (HTTP 400). Nothing was sent for this purchase.", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
+    const ctx = await load({ state });
+    const refusal = "Freedom doesn't try this purchase again. A payment for this purchase may have gone out.";
+    window.publishSetup.arm.mockResolvedValueOnce({ ok: false, stale: true, error: refusal });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Try Again');
+    // Main's state by then: the result says a payment may have gone out.
+    window.publishSetup.getState.mockResolvedValue({ ...state, operation: { ...state.operation, outcome: 'may-have-gone-out', error: "Topping up the deposit: your Swarm node refused it (HTTP 400). A payment for this purchase may have gone out." } });
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    await flush();
+    expect(window.publishSetup.arm).toHaveBeenCalledWith({ tryAgain: 15 });
+    // The view is drawn again from that state: no note of the refusal.
+    expect(ctx.visible('publish-setup-error')).toBe(false);
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    expect(ctx.elements['publish-failed-cancel'].textContent).toBe('Start a New Purchase');
+  });
+
+  test('prices drawn for another node (its run or URL) are read again', async () => {
+    const starter = { id: 'starter', title: 'Starter', depth: 20, days: 30 };
+    const base = { canBuy: true, readiness: readiness('needs-storage'), plans: [starter], node: { status: 'running', registryMode: 'bundled', read: '1:0' } };
+    const ctx = await load({ state: base });
+    window.publishSetup.getPlans.mockResolvedValue({ plans: [{ id: 'starter', quote: { price: { display: '0.33' } } }] });
+    await ctx.mod.openPublishSetup({ plans: true });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
+    ctx.emitState({ ...base, node: { ...base.node, read: '1:0' } });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
+    // The last node's prices are neither drawn nor offered while this
+    // node's are read (round 26).
+    let answer;
+    window.publishSetup.getPlans.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    expect(ctx.elements['publish-plan-list'].children[0].children[0].textContent).toBe('Starter · 0.33 xDAI');
+    ctx.emitState({ ...base, node: { ...base.node, read: '1:1' } });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(2);
+    const [button] = ctx.elements['publish-plan-list'].children;
+    expect([button.children[0].textContent, button.disabled]).toEqual(['Starter · …', true]);
+    answer({ plans: [{ id: 'starter', quote: { price: { display: '0.41' } } }] });
+    await flush();
+    const [priced] = ctx.elements['publish-plan-list'].children;
+    expect([priced.children[0].textContent, priced.disabled]).toEqual(['Starter · 0.41 xDAI', false]);
+  });
+});
+
+describe('round 23: a price read that fails for a node', () => {
+  test('is not read again on every push: a failure is of that node too, until the retry interval', async () => {
+    const starter = { id: 'starter', title: 'Starter', depth: 20, days: 30 };
+    const base = { canBuy: true, readiness: readiness('needs-storage'), plans: [starter], node: { status: 'running', registryMode: 'bundled', read: '1:0' } };
+    const ctx = await load({ state: base });
+    window.publishSetup.getPlans.mockRejectedValue(new Error('node busy'));
+    await ctx.mod.openPublishSetup({ plans: true });
+    await flush();
+    await flush();
+    ctx.emitState({ ...base });
+    await flush();
+    ctx.emitState({ ...base });
+    await flush();
+    expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
   });
 });

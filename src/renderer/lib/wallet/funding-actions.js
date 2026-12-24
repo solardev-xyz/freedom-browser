@@ -42,14 +42,32 @@ export function hasPositiveTokenBalance(balances, tokenKey) {
 }
 
 /**
- * Top up the Swarm node wallet with xDAI.
- * - Main wallet has xDAI → open send flow pre-filled to the node wallet
- * - Main wallet empty → open receive screen (QR + address)
+ * The wallet of the Swarm node Freedom runs, from the publish setup state,
+ * or null. Only while that node runs (not while it stops, is stopped or
+ * starts), and only when the wallet it reports is the vault's own Bee
+ * wallet, which main read (`ownWallet`): a node on a temporary identity,
+ * before the vault's is put in, gets nothing (#1571).
  */
-export function topUpXdai(antWalletAddress) {
-  const recipient = antWalletAddress || walletState.fullAddresses.swarm;
+export function ownNodeWallet(setupState) {
+  const node = setupState?.node;
+  if (node?.registryMode !== 'bundled' || (node.status !== 'running' && node.status !== 'error')) return null;
+  const own = typeof setupState.ownWallet === 'string' ? setupState.ownWallet.toLowerCase() : null;
+  const reported = setupState.account?.walletAddress;
+  if (!own || typeof reported !== 'string' || reported.toLowerCase() !== own) return null;
+  return reported;
+}
+
+/**
+ * Top up the wallet of the Swarm node Freedom runs with xDAI.
+ * - Main wallet has xDAI → open send flow pre-filled to the node wallet,
+ *   which Send checks is still the identity's own key right before signing
+ * - Main wallet empty → open receive screen (QR + address)
+ * Otherwise (ownNodeWallet), nothing opens.
+ */
+export function topUpXdai(setupState) {
+  const recipient = ownNodeWallet(setupState);
   if (!recipient) {
-    return { error: 'Ant wallet address not available.' };
+    return { error: "Freedom is still setting up this node's wallet." };
   }
 
   const hasMainXdai = hasPositiveTokenBalance(walletState.currentBalances, XDAI_TOKEN_KEY);
@@ -64,6 +82,7 @@ export function topUpXdai(antWalletAddress) {
     chainId: GNOSIS_CHAIN_ID,
     tokenKey: XDAI_TOKEN_KEY,
     tokenSymbol: 'xDAI',
+    ownKey: true,
   });
   return { action: 'send' };
 }

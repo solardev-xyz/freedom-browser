@@ -14,6 +14,7 @@
 
 const crypto = require('crypto');
 const { getAntApiUrl } = require('../service-registry');
+const { hasUnconfirmedTtl, isExpiredStamp } = require('../swarm/swarm-service');
 
 const SETTLEMENT_BLOCKS = 10;
 const CHUNK_BYTES = 4096;
@@ -55,10 +56,16 @@ function corePostage() {
     selectBestBatch: (bytes) => core().selectBestBatch(bytes, { requireCapacity: true }),
     async stamp(batchId) {
       const local = await core().getStamp(batchId);
+      // No confirmed countdown (Codex round 31): no time, said as unknown.
+      const ttlKnown = !hasUnconfirmedTtl(local);
       return {
         usable: local.usable,
+        // The node's own word that it expired, kept apart from a countdown it
+        // can't confirm (round 34).
+        expired: isExpiredStamp(local),
         amount: local.amount,
-        ttlSeconds: durationSeconds(local.duration),
+        ttlSeconds: ttlKnown ? durationSeconds(local.duration) : 0,
+        ttlKnown,
         remainingBytes: local.remainingSize,
       };
     },
@@ -107,12 +114,16 @@ class SwarmPostageReadiness {
     const batchId = await this.select(ownerId, bytes);
     if (!batchId) return { status: 'none' };
     const local = await this.postage.stamp(batchId);
-    const ttlSeconds = Math.max(0, Math.floor(local.ttlSeconds));
+    // A countdown the node doesn't confirm is no time and no warning.
+    const ttlKnown = local.ttlKnown !== false;
+    const ttlSeconds = ttlKnown ? Math.max(0, Math.floor(local.ttlSeconds)) : 0;
     const chunks = estimateChunks(bytes, options);
     // `amount` is the batch's per-chunk balance in PLUR. Without it the card
     // shows the time left without a cost.
     const amount = String(local.amount ?? '');
-    const estimatedCostPlur = /^\d{1,40}$/.test(amount) ? (BigInt(amount) * BigInt(chunks)).toString() : null;
+    // A zero balance is Ant's placeholder (its chain read failed), no price
+    // to estimate from (Codex round 32): no "≈ 0 xBZZ".
+    const estimatedCostPlur = /^\d{1,40}$/.test(amount) && BigInt(amount) > 0n ? (BigInt(amount) * BigInt(chunks)).toString() : null;
     const { remainingBytes } = local;
     return {
       status: 'ready',
@@ -122,7 +133,7 @@ class SwarmPostageReadiness {
       estimatedChunks: chunks,
       ...(estimatedCostPlur !== null && { estimatedCostPlur }),
       ...(Number.isFinite(remainingBytes) && { remainingBytes }),
-      expiry: ttlSeconds <= 0 ? 'expired' : ttlSeconds < TTL_CRITICAL_SECONDS ? 'critical'
+      expiry: !ttlKnown ? 'unknown' : ttlSeconds <= 0 ? 'expired' : ttlSeconds < TTL_CRITICAL_SECONDS ? 'critical'
         : ttlSeconds < TTL_WARN_SECONDS ? 'soon' : 'ok',
     };
   }
@@ -132,17 +143,29 @@ class SwarmPostageReadiness {
       this.postage.stamp(batchId), this.postage.globalBatch(batchId), this.postage.chainState(),
     ]);
     if (!Number.isSafeInteger(chain.block) || chain.block < 1) throw new Error('Chain height is unavailable');
-    if (!Number.isFinite(chainBatch.batchTTL) || chainBatch.batchTTL <= 0) {
-      throw Object.assign(new Error('The postage batch has expired. Inspect postage before publishing.'), { code: 'POSTAGE_UNAVAILABLE', permanent: true });
+    // Ant answers -1 when its price read failed (Codex round 32), whatever
+    // the batch's state; the chain read's `value` can't tell, as Ant reports
+    // the remaining balance plus the total outpayment there (round 33). So
+    // the node's own read decides: usable, no confirmed countdown; its own
+    // word that it expired, expired; neither (one still propagating, say),
+    // indeterminate: waited on, never a permanent expiry (round 34). A TTL
+    // of 0 is expired.
+    const ttl = chainBatch.batchTTL;
+    const unconfirmed = ttl < 0 && local.usable === true;
+    const indeterminate = ttl < 0 && local.usable !== true && local.expired === false;
+    if (!Number.isFinite(ttl) || (ttl <= 0 && !unconfirmed && !indeterminate)) {
+      throw Object.assign(new Error('The selected postage batch has expired.'), { code: 'POSTAGE_SELECTION_UNUSABLE', permanent: true });
     }
     const remaining = local.remainingBytes;
     if (!Number.isFinite(remaining) || remaining < bytes * 1.5) {
-      throw Object.assign(new Error('The selected postage batch lacks sufficient effective capacity. Inspect postage; do not repeat a purchase automatically.'), { code: 'POSTAGE_CAPACITY_INSUFFICIENT', permanent: true });
+      throw Object.assign(new Error(`The selected postage batch has less than 1.5× room for this upload: it needs about ${Math.ceil(bytes * 1.5)} bytes with that margin, and the batch has ${Number.isFinite(remaining) ? remaining : 'an unknown number of'} bytes.`), { code: 'POSTAGE_CAPACITY_INSUFFICIENT', permanent: true });
     }
     // Ant reports start=0. Count actual advancing blocks from our first
     // confirmed contract read rather than treating that placeholder as age.
     const base = Number.isSafeInteger(chainBatch.start) && chainBatch.start > 0
       ? chainBatch.start : firstConfirmedBlock ?? chain.block;
+    // Usable decides readiness; an indeterminate batch is never usable, so
+    // it waits (Codex round 35: no second check needed).
     return { firstConfirmedBlock: base, ready: local.usable === true && chain.block >= base + SETTLEMENT_BLOCKS,
       blocksRemaining: Math.max(0, base + SETTLEMENT_BLOCKS - chain.block) };
   }
