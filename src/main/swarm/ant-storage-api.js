@@ -410,6 +410,7 @@ const boundaryRead =
 const getNode = boundaryRead('getNode');
 const getStamps = boundaryRead('getStamps');
 const getChainBatch = boundaryRead('getChainBatch');
+const getStamp = boundaryRead('getStamp');
 const getWallet = boundaryRead('getWallet');
 const getChequebookAddress = boundaryRead('getChequebookAddress');
 const getChequebookBalance = boundaryRead('getChequebookBalance');
@@ -644,6 +645,7 @@ module.exports = {
   getReadiness,
   getStamps,
   getChainBatch,
+  getStamp,
   getAddresses,
   getWallet,
   getChequebookAddress,

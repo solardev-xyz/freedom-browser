@@ -264,6 +264,7 @@ const READS = {
   getNode: () => PATHS.node,
   getStamps: () => PATHS.stamps,
   getChainBatch: (id) => PATHS.chainBatch(id),
+  getStamp: (id) => PATHS.stamp(id),
   getWallet: () => PATHS.wallet,
   getChequebookAddress: () => PATHS.chequebookAddress,
   getChequebookBalance: () => PATHS.chequebookBalance,
@@ -323,6 +324,10 @@ function readers() {
       // A batch as the chain has it (Bee's `/batches/{id}`): its depth there,
       // which the node's own list may not show yet after an unconfirmed resize.
       getChainBatch: (id, opts) => transport.antRequest('GET', PATHS.chainBatch(id), opts),
+      // One of the node's batches as its list would show it (Ant's
+      // `/stamps/{id}`): read on its own when the list left its balance out
+      // (Codex round 64).
+      getStamp: (id, opts) => transport.antRequest('GET', PATHS.stamp(id), opts),
       getWallet: (opts) => transport.antRequest('GET', PATHS.wallet, opts),
       getChequebookAddress: (opts) => transport.antRequest('GET', PATHS.chequebookAddress, opts),
       getChequebookBalance: (opts) => transport.antRequest('GET', PATHS.chequebookBalance, opts),

@@ -98,6 +98,17 @@ describe("main's own reads (ant-storage-api.js)", () => {
     expect(priced.read).toEqual({ n: 2, backend: { url: 'http://127.0.0.1:11633' } });
   });
 
+  // Codex round 64: one batch read on its own, when the list leaves its
+  // balance out, is a boundary read like the list.
+  test('one batch read on its own is recorded as that batch, and waits for the turn like the list', async () => {
+    const body = { batchID: id, amount: '5', depth: 20, batchTTL: 100 };
+    const fetchImpl = respond(body);
+    const res = await api.getStamp(id, { fetchImpl });
+    expect(res).toMatchObject({ ok: true, data: body });
+    expect(seen).toEqual([expect.objectContaining({ route: { name: 'stamp', id }, answer: expect.objectContaining({ ok: true, data: body }) })]);
+    expect(nodeReads.gate({ method: 'GET', path: nodeReads.PATHS.stamp(id) })).toBeNull();
+  });
+
   test('the wallet, the chequebook and the deposit reads too; a failed one is recorded as failed, with the node\'s message', async () => {
     await api.getWallet({ fetchImpl: respond({ walletAddress: '0x' + '12'.repeat(20) }) });
     await api.getChequebookAddress({ fetchImpl: respond({ chequebookAddress: '0x' + '34'.repeat(20) }) });

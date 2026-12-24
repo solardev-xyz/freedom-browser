@@ -356,6 +356,10 @@ const REASON_TEXT = Object.freeze({
   // different blocks. Nothing was paid.
   'price-unverifiable':
     "Freedom couldn't confirm the price for growing this batch and adding time: your Swarm node's chain reads kept answering from different blocks. Nothing was paid. Try again in a few minutes, or grow the batch and add the time in two steps.",
+  // A batch the node's list kept showing without its balance, and that it
+  // couldn't read on its own either (Codex round 64). Nothing was paid.
+  'batch-unreadable':
+    "Your Swarm node kept listing this batch without its balance and couldn't read it on its own either, so Freedom stopped without paying anything. Try again in a few minutes; restarting your Swarm node can help.",
   // A zero-day resize whose price never matched the batch's balance on the
   // chain (Codex round 63). Nothing was paid.
   'balance-unverifiable':
@@ -4233,12 +4237,19 @@ function createPublishSetupService({
       }
       // A balance the node couldn't read (Ant's placeholder) is no confirmed
       // batch: nothing is paid on it, whatever a later price said of its
-      // depth; asked again once a list confirms it (round 41).
+      // depth; asked again once a list confirms it (round 41). The batch
+      // read on its own, at the depth checked, stands in for it (Codex round
+      // 64).
       if (isPlaceholderStamp(batch)) {
-        refuseApproval(current);
-        current.notice = { kind: 'batch-unconfirmed' };
-        emit();
-        return;
+        const single = await readOneBatch(current, current.batchDepth);
+        if (disposed || operation !== current || current.phase !== 'executing') return;
+        if (!single) {
+          refuseApproval(current);
+          current.notice = { kind: 'batch-unconfirmed' };
+          emit();
+          return;
+        }
+        lastListed = single.stamp;
       }
     }
     if (current.revoked) {
@@ -4391,13 +4402,22 @@ function createPublishSetupService({
         refuseApproval(current);
         return;
       }
-      const { floor, price } = await readFloor();
+      const plain = current.kind === 'extend';
+      const { floor, price, remaining } = await readFloor(plain ? current.params.batchId : null);
       if (operation !== current || current.phase !== 'executing') return;
       const buy = current.kind === 'buy';
       const bound = (current.approvedSnapshot ?? []).find((entry) => entry.key === 'rate');
       const perChunk = toBigInt(decimal(current.quote?.amountPerChunk) ?? null);
       const rate = price === null ? null : (price > 1n ? price : 1n).toString();
       if (rate === null || (buy && !floor) || (bound && bound.value !== rate) || (buy && (perChunk === null || perChunk < floor.minimum))) {
+        refuseApproval(current);
+        return;
+      }
+      // A plain extension's batch must still last, at that block's balance
+      // and rate, until the top-up reaches the contract (Codex round 64):
+      // Ant pays for the token approval first, and the contract refuses a
+      // batch already spent. Unread, nothing is paid either.
+      if (plain && (remaining === null || (5n * remaining) / BigInt(rate) < lifeCutoff(current.quote))) {
         refuseApproval(current);
         return;
       }
@@ -4871,28 +4891,58 @@ function createPublishSetupService({
     // Ant's placeholder (its balance lookup failed): not even the balance
     // is known, so nothing says it can still be topped up. No ask until a
     // read confirms it (Codex round 36); a positive balance with an
-    // unconfirmed countdown is eligible.
+    // unconfirmed countdown is eligible. The list stays the inventory, and
+    // the batch is read on its own (Codex round 64): a list that runs out
+    // of time before reaching it keeps leaving its balance out. That read,
+    // at the same depth and readable, stands in for the row; anything else
+    // asks nothing, and after a few the purchase ends.
+    let row = batch;
+    let rowEntry = batchEntry;
     if (isPlaceholderStamp(batch)) {
-      if (current.finalCheck) {
-        refuseApproval(current);
+      const single = await readOneBatch(current, batch.depth);
+      if (!owns() || operation !== current || !QUOTING_PHASES.has(current.phase)) return false;
+      if (!single) {
+        current.unreadBatch = (current.unreadBatch ?? 0) + 1;
+        if (current.unreadBatch >= MAX_UNVERIFIED) {
+          failOperation(current, 'batch-unreadable');
+          return false;
+        }
+        if (current.finalCheck) {
+          refuseApproval(current);
+          return false;
+        }
+        withdrawFigure(current);
+        current.notice = { kind: 'batch-unconfirmed' };
+        emit();
+        scheduleQuote(current);
         return false;
       }
-      withdrawFigure(current);
-      current.notice = { kind: 'batch-unconfirmed' };
-      emit();
-      scheduleQuote(current);
-      return false;
+      row = single.stamp;
+      rowEntry = { key: `batch:${current.params.batchId}`, seq: single.seq, value: batchFact(single.stamp) };
     }
-    current.batchDepth = batch.depth;
+    current.unreadBatch = 0;
+    current.batchDepth = row.depth;
     current.batchRun = run;
     current.batchNode = askedOf;
     // The batch's state, and for a resize the room, this price stands on.
-    current.batchObs = batchEntry;
+    current.batchObs = rowEntry;
     current.depthObs = { key: `depth:${current.params.batchId}`, seq: listSeq, value: String(batch.depth) };
     current.roomObs = { key: 'room', seq: listSeq, value: listHasRoom(res.data.stamps) };
     return true;
   }
 
+  // The operation's batch read on its own (Ant's `/stamps/{id}`, a boundary
+  // read like the list): the batch with its balance, at `depth`, neither
+  // expired nor Ant's placeholder, with its request id; or null.
+  async function readOneBatch(current, depth) {
+    if (typeof api.getStamp !== 'function') return null;
+    const id = current.params.batchId;
+    const res = await ownList(() => api.getStamp(id, { timeoutMs: LIST_TIMEOUT_MS })).catch(() => null);
+    const stamp = res?.ok && normalizeBatchId(res.data?.batchID) === id ? res.data : null;
+    const seq = res?.read?.seq ?? null;
+    if (!stamp || seq === null || isPlaceholderStamp(stamp) || isExpiredStamp(stamp) || stamp.depth !== depth) return null;
+    return { stamp, seq };
+  }
   // Whether a list read shows a batch that can take uploads: one with room,
   // or one propagating with room (the core's two passes).
   function listHasRoom(stamps) {
@@ -5044,6 +5094,14 @@ function createPublishSetupService({
     if (isExpiredStamp(stamp)) return 'expired';
     if (isPlaceholderStamp(stamp)) return 'unconfirmed';
     return 'live';
+  }
+  // A batch as an observation: Ant's placeholder (its balance left out) is
+  // a reading that says nothing of the batch, so it withholds rather than
+  // contradicts (Codex round 64: a list that keeps leaving the balance out,
+  // the batch read on its own, never revokes an approval on its own).
+  function listedFact(stamp) {
+    const fact = batchFact(stamp);
+    return fact === 'unconfirmed' ? undefined : fact;
   }
   function observeDepth(seq, id, depth) {
     if (Number.isInteger(depth)) observe(`depth:${id}`, seq, String(depth), { check: false });
@@ -5339,7 +5397,7 @@ function createPublishSetupService({
       if (!id) continue;
       // Drained: present, unusable, not propagating, its countdown at 0.
       if (isExpiredStamp(stamp) && stamp.exists !== false) expiredIds.add(id);
-      observe(`batch:${id}`, seq, batchFact(stamp), { check: false });
+      observe(`batch:${id}`, seq, listedFact(stamp), { check: false });
       observeDepth(seq, id, stamp.depth);
       observeCountdown(seq, id, stamp);
       observeAmount(seq, id, stamp, stamp.amount);
@@ -5370,7 +5428,7 @@ function createPublishSetupService({
       const id = normalizeBatchId(stamp?.batchID);
       if (!id) continue;
       if (isExpiredStamp(stamp) && stamp.exists !== false) expiredIds.add(id);
-      observe(`batch:${id}`, seq, batchFact(stamp), { check: false });
+      observe(`batch:${id}`, seq, listedFact(stamp), { check: false });
       observeDepth(seq, id, stamp.depth);
       observeCountdown(seq, id, stamp);
       observeAmount(seq, id, stamp, stamp.amount);
@@ -5524,7 +5582,7 @@ function createPublishSetupService({
     if (stamp) observeAmount(seq, id, stamp, stamp.amount);
     if (stamp) observeRateCeiling(seq, id, stamp, stamp.amount);
     if (readsNoRate(stamp)) observe('rate', seq, undefined, { check: false, cause: 'countdown' });
-    observe(`batch:${id}`, seq, stamp ? batchFact(stamp) : undefined, { check: false });
+    observe(`batch:${id}`, seq, stamp ? listedFact(stamp) : undefined, { check: false });
     // Checked once, whichever of its facts was the newest (Codex round 51).
     checkAsk();
   }
@@ -5789,7 +5847,15 @@ function createPublishSetupService({
       if (batchId && value === null) balanceUnread(batchId);
       return value;
     };
-    const [minimum, price, block, remaining] = await Promise.all([word(calls?.minimum).then(required), pricing, batchId ? word(calls?.block).then(tagged) : word(calls?.block), batchId ? word(calls?.remaining).then(tagged) : word(calls?.remaining)]);
+    const remainingRead = batchId ? word(calls?.remaining).then(tagged) : word(calls?.remaining);
+    // A standing transfer checked as soon as the balance and the rate it
+    // needs answer (Codex round 64), whatever the minimum is doing.
+    if (batchId) {
+      void Promise.all([pricing, remainingRead]).then(([rate, left]) => {
+        if (rate !== null && left !== null) transferAtBalance(batchId, rate, left);
+      });
+    }
+    const [minimum, price, block, remaining] = await Promise.all([word(calls?.minimum).then(required), pricing, batchId ? word(calls?.block).then(tagged) : word(calls?.block), remainingRead]);
     const floor = minimum !== null && price !== null ? { minimum, price, seq, block, remaining } : null;
     // The batch's balance on chain at a known block is how long it has left
     // too (Codex round 60), at its request id like any exact balance.
@@ -5798,11 +5864,23 @@ function createPublishSetupService({
       if (!kept || kept.seq < seq) exactBalances.set(batchId, { seq, balance: remaining });
     }
     if (floor) observe('floor', seq, `${minimum}:${price}`);
-    return { seq, floor, price };
+    return { seq, floor, price, remaining };
   }
   // A resize of `batchId` waiting for funds whose balance on the chain, or
   // the block it is read at, couldn't be read: its figure withdrawn now,
   // saying so; pricing reads it again (Codex round 63).
+  // A resize of `batchId` showing an amount to send whose transfer at a
+  // floor read's balance and rate, rounded to the cent, would be smaller
+  // (lowerAtFloor): withdrawn now, while its pricing finishes (Codex round
+  // 64).
+  function transferAtBalance(batchId, rate, remaining) {
+    const current = operation;
+    if (!current || current.kind !== 'extend' || current.params?.depth == null || current.params.batchId !== batchId || current.phase !== 'awaiting-funds' || !current.quote || !current.quoteData) return;
+    if (!lowerAtFloor(current, current.quoteData, { price: rate, remaining })) return;
+    withdrawFigure(current);
+    current.notice = { kind: 'price-rechecking' };
+    emit();
+  }
   function balanceUnread(batchId) {
     const current = operation;
     if (!current || current.kind !== 'extend' || current.params?.depth == null || current.params.batchId !== batchId || current.phase !== 'awaiting-funds' || !current.quote) return;
@@ -6154,8 +6232,15 @@ function createPublishSetupService({
   function observeWallet(seq, walletAddress, xdaiWei, bzzPlur) {
     if (!isAddress(walletAddress)) return;
     const wallet = walletAddress.toLowerCase();
-    observe(`xdai:${wallet}`, seq, decimal(xdaiWei), { check: false });
-    observe(`xbzz:${wallet}`, seq, decimal(bzzPlur), { check: false });
+    // Two readings of the wallet that overlapped and disagree (Codex round
+    // 64): the order they were asked in says nothing of when each read the
+    // chain, so neither stands; the balance is unconfirmed (no amount to
+    // send) until a reading asked for after that is seen.
+    for (const [key, value] of [[`xdai:${wallet}`, decimal(xdaiWei)], [`xbzz:${wallet}`, decimal(bzzPlur)]]) {
+      const newest = observations.get(key);
+      if (value !== undefined && newest && newest.seq > seq && !newest.failed && newest.value !== value) observe(key, nextObs(), undefined, { check: false, cause: 'conflict' });
+      else observe(key, seq, value, { check: false });
+    }
     // A failed read of the node's wallet, or of a deposit (which reads the
     // same balances), from before its payer was known (rounds 43, 44): this
     // payer's balances are unconfirmed from then, if that is newer than what
@@ -7253,7 +7338,13 @@ function createPublishSetupService({
       }
       withdrawFigure(current);
       emit();
-      scheduleQuote(current, standing === 'changed' ? 0 : REQUOTE_MS);
+      // Two overlapping readings that disagree (Codex rounds 60, 64): a read
+      // asked for now is what resolves them, at once.
+      const conflicted = built.entries.some((entry) => {
+        const seen = observations.get(entry.key);
+        return seen?.cause === 'conflict' && seen.seq > entry.seq;
+      });
+      scheduleQuote(current, standing === 'changed' || conflicted ? 0 : REQUOTE_MS);
       return;
     }
     // What it implies of the book (a buy priced after the book was read),
@@ -7354,6 +7445,9 @@ function createPublishSetupService({
       }
     }
     current.quote = quote;
+    // The price as Ant gave it: what a standing transfer is checked
+    // against when a floor read's balance answers (Codex round 64).
+    current.quoteData = res.data;
     current.snapshot = built.entries;
     current.snapshotBook = built.book ?? null;
     current.pricedBy = pricedBy;
