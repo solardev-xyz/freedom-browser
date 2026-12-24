@@ -1,3 +1,0 @@
-- ENS names no longer fail the cross-check because built-in Ethereum servers refused the lookup ([#1621](https://github.com/solardev-xyz/freedom-browser/issues/1621)):
-  - Pocket Network, BlockTailor, Blockmachine, BlockPI and Sentio join PublicNode
-  - Cloudflare, LlamaRPC, Merkle, Flashbots, 1RPC, Blast API and dRPC's keyless endpoint are gone
