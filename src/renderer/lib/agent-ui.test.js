@@ -3146,6 +3146,61 @@ describe('Agent UI', () => {
     );
   });
 
+  test.each([false, true])('continues a truncated response without replaying the task or consuming the draft (legacy copy: %s)', async legacy => {
+    const ctx = await loadAgentUi();
+    ctx.elements['agent-prompt'].value = 'Build a website';
+    ctx.elements['agent-run'].dispatch('click');
+    await flush();
+    ctx.emit({ type: 'run_started', conversationId: 'conversation_test', runId: 'run_test', userText: 'Build a website' });
+    ctx.emit({ type: 'assistant_text_delta', conversationId: 'conversation_test', runId: 'run_test', text: 'I created the first page.' });
+    ctx.emit({
+      type: 'run_finished', conversationId: 'conversation_test', runId: 'run_test',
+      status: 'failed', durationMs: 2000, actionCount: 0,
+      error: { code: 'MODEL_OUTPUT_LIMIT', message: 'The model reached its output limit' },
+      outcome: {
+        kind: 'recovery', tone: 'caution', headline: 'Agent reached the response limit',
+        detail: legacy ? 'The model reached its output limit.' : 'The model ran out of room for this response. Your conversation is kept.',
+        nextStep: 'Continue this conversation to finish in smaller steps.',
+        canRetry: false, retrySafety: 'review',
+      },
+    });
+    const outcome = ctx.elements['agent-transcript'].querySelector('.agent-turn-outcome');
+    const button = outcome.querySelector('.agent-turn-outcome-actions').children[0];
+    expect(button.hidden).toBe(false);
+    expect(button.textContent).toBe('Continue');
+    expect(outcome.children[1].children[1].textContent).toContain('Your conversation is kept');
+    expect(ctx.elements['agent-run-message'].textContent).toBe('');
+    expect(ctx.elements['agent-run-status'].textContent).toBe('Response limit');
+    ctx.elements['agent-prompt'].value = 'My next question';
+    button.dispatch('click');
+    button.dispatch('click');
+    await flush();
+    expect(ctx.electronAPI.startAgent).toHaveBeenCalledTimes(2);
+    expect(ctx.electronAPI.startAgent).toHaveBeenLastCalledWith(7,
+      expect.stringContaining('Continue where you stopped, in smaller steps.'), 'sensitive_actions');
+    expect(ctx.electronAPI.startAgent.mock.calls[1][1]).toContain('do not repeat completed actions');
+    expect(ctx.elements['agent-prompt'].value).toBe('My next question');
+    expect(ctx.elements['agent-transcript'].querySelector('.agent-output').textContent).toBe('I created the first page.');
+  });
+
+  test('a failed continuation leaves an empty draft empty and lets the user try again', async () => {
+    const ctx = await loadAgentUi();
+    ctx.emit({ type: 'run_started', conversationId: 'conversation_test', runId: 'run_test', userText: 'Build a website' });
+    ctx.emit({
+      type: 'run_finished', conversationId: 'conversation_test', runId: 'run_test', status: 'failed',
+      error: { code: 'MODEL_OUTPUT_LIMIT' },
+      outcome: { kind: 'recovery', tone: 'caution', headline: 'Agent reached the response limit' },
+    });
+    const button = ctx.elements['agent-transcript'].querySelector('.agent-turn-outcome-actions').children[0];
+    ctx.electronAPI.startAgent.mockResolvedValueOnce({ ok: false });
+    button.dispatch('click');
+    await flush();
+    expect(ctx.electronAPI.startAgent).toHaveBeenCalledTimes(1);
+    expect(ctx.elements['agent-prompt'].value).toBe('');
+    expect(button.textContent).toBe('Continue');
+    expect(button.disabled).toBe(false);
+  });
+
   test('does not show a browser-evidence outcome for conversation', async () => {
     const ctx = await loadAgentUi();
     ctx.elements['agent-prompt'].value = 'Hello';

@@ -1,5 +1,29 @@
 # Agent tool errors and recovery
 
+## Response limits and conversation context
+
+`MODEL_OUTPUT_LIMIT` means the provider reported a length stop. That alone
+doesn't establish whether the conversation is full. Freedom keeps the partial
+answer and the conversation, and offers **Continue** on that turn. This sends a
+follow-up in the same conversation asking Agent to check earlier results and
+finish in smaller steps. It does not resubmit the original task. Existing tool
+permissions and approvals still apply, and completed effects are not rolled back.
+The button leaves any unsent composer draft and attachments in place.
+
+Pi's automatic context compaction is enabled separately for conversations nearing
+their context limit. There is no manual compact control in the current UI.
+Restarting Freedom is unnecessary for a response limit and does not clear a saved
+conversation. Starting a new chat does not undo actions performed by the earlier chat.
+
+For a custom OpenAI-compatible connection, check **Settings > AI > Models &
+providers > [connection] > Details & connection settings**. The selected model's
+**Maximum output tokens** defaults to 4,096 and **Context window (tokens)** to
+32,768. These are estimates. Check both against the server's configuration.
+Pi may request fewer output tokens when the prompt, tools and history leave
+less space. The server may also apply its own cap.
+
+## Model-facing tool recovery
+
 Freedom's model-facing tools report errors with a stable code, an explanation,
 and main-owned recovery guidance. `tool-error-recovery.js` wraps browser,
 workspace and attachment tools, and the final Pi session tool list also wraps

@@ -14,6 +14,25 @@ const {
 } = require('./agent-progress');
 
 describe('Agent progress projection', () => {
+  test('distinguishes a response limit from full conversation context and recommends continuation', () => {
+    const outcome = buildAgentOutcome([], 'failed', { code: 'MODEL_OUTPUT_LIMIT' });
+    expect(outcome).toMatchObject({
+      kind: 'recovery', tone: 'caution', headline: 'Agent reached the response limit',
+      canRetry: false, retrySafety: 'safe',
+    });
+    expect(outcome.detail).toContain('Your conversation is kept');
+    expect(outcome.nextStep).toContain('Continue this conversation');
+    expect(outcome.nextStep).toContain('do not need to restart');
+    expect(outcome.nextStep).not.toContain('try the task again');
+  });
+  test('response-limit recovery preserves earlier effects and requires reconciliation', () => {
+    const outcome = buildAgentOutcome([
+      { operation: OPERATIONS.CLICK, status: 'succeeded', effect: 'changed', pageId: 'tab_1' },
+    ], 'failed', { code: 'MODEL_OUTPUT_LIMIT' });
+    expect(outcome).toMatchObject({ canRetry: false, retrySafety: 'review', counts: { changed: 1 } });
+    expect(outcome.detail).toContain('earlier browser change remains');
+    expect(outcome.nextStep).toContain('check what already completed');
+  });
   test('cancellation does not certify that a dispatched action had no effects', () => {
     const item = { operation: OPERATIONS.CLICK, status: 'failed', effect: 'changed', errorCode: ERROR_CODES.USER_CANCELLED, approval: 'approved' };
     expect(buildAgentOutcome([item], 'cancelled').detail).toContain('cannot confirm whether');

@@ -2100,7 +2100,7 @@ function createTurnView(turn) {
   const outcomeRetry = document.createElement('button');
   outcomeRetry.type = 'button';
   outcomeRetry.textContent = 'Retry';
-  outcomeRetry.addEventListener('click', () => void retryProviderTurn(view));
+  outcomeRetry.addEventListener('click', () => void recoverTurn(view));
   outcomeActions.appendChild(outcomeRetry);
   const outcomeChooseModel = document.createElement('button');
   outcomeChooseModel.type = 'button';
@@ -3525,6 +3525,18 @@ function renderTurnOutcome(view, outcome, error, { stopped = false, answerCutOff
   if (!view) return;
   const notice = visibleOutcome(outcome);
   outcome = stopped || notice?.kind === 'interrupted' ? stoppedOutcome(outcome, notice, answerCutOff) : notice;
+  // Saved turns from older builds carry the old, misleading retry advice.
+  if (error?.code === 'MODEL_OUTPUT_LIMIT' && outcome?.detail?.startsWith('The model reached its output limit.')) {
+    outcome = {
+      ...outcome,
+      tone: 'caution',
+      headline: 'Agent reached the response limit',
+      detail: outcome.detail.replace('The model reached its output limit.', 'The model ran out of room for this response. Your conversation is kept.'),
+      nextStep: outcome.retrySafety === 'review'
+        ? 'Review the recorded actions, then continue this conversation. Agent should check what already completed before taking more actions.'
+        : 'Continue this conversation to finish in smaller steps. You do not need to restart Freedom or clear the chat.',
+    };
+  }
   view.outcome.hidden = !outcome;
   if (!outcome) return;
   const icons = { success: '✓', caution: '!', danger: '×', neutral: '•' };
@@ -3545,11 +3557,14 @@ function renderTurnOutcome(view, outcome, error, { stopped = false, answerCutOff
     error?.code === 'PROVIDER_ERROR' &&
     typeof view.userText === 'string' &&
     Boolean(view.userText.trim());
+  const canContinue = error?.code === 'MODEL_OUTPUT_LIMIT';
+  view.recoveryAction = canContinue ? 'continue' : canRetry ? 'retry' : null;
   // A missing model will not appear by retrying: offer a new chat with
   // another model, or the provider setup where the model can be made available.
   const canChooseModel = outcome.providerAction === 'choose_model' && error?.code === 'PROVIDER_ERROR';
-  view.outcomeActions.hidden = !canRetry && !canChooseModel;
-  view.outcomeRetry.hidden = !canRetry;
+  view.outcomeActions.hidden = !canRetry && !canContinue && !canChooseModel;
+  view.outcomeRetry.hidden = !canRetry && !canContinue;
+  view.outcomeRetry.textContent = canContinue ? 'Continue' : 'Retry';
   view.outcomeRetry.disabled = false;
   view.outcomeChooseModel.hidden = !canChooseModel;
   view.outcomeChooseModel.disabled = false;
@@ -4592,13 +4607,15 @@ function applyAgentEvent(event) {
           ? 'Complete'
           : event.error?.code === 'PROVIDER_ERROR'
             ? 'Provider issue'
-            : status
+            : event.error?.code === 'MODEL_OUTPUT_LIMIT'
+              ? 'Response limit'
+              : status
     );
     if (wasStopped) {
       // The turn itself carries the stop notice after its partial answer; the
       // status line above the transcript is only a fallback when there's no turn.
       setMessage(elements.runMessage, turnView(event.runId) ? '' : 'Agent stopped.');
-    } else if (event.error?.message && event.error.code !== 'PROVIDER_ERROR') {
+    } else if (event.error?.message && !['PROVIDER_ERROR', 'MODEL_OUTPUT_LIMIT'].includes(event.error.code)) {
       setMessage(elements.runMessage, event.error.message, true);
     } else {
       setMessage(elements.runMessage);
@@ -4655,7 +4672,7 @@ async function startRun(options = {}) {
         setAgentControlledTab(null);
         setConversationTitle('New task');
       }
-      if (!elements.prompt.value) elements.prompt.value = pendingPromptText;
+      if (!elements.prompt.value && options.restoreOnFailure !== false) elements.prompt.value = pendingPromptText;
       pendingPromptText = '';
       setRunState('idle', '');
       setMessage(elements.runMessage, responseMessage(response, 'Could not start the agent'), true);
@@ -4693,7 +4710,7 @@ async function startRun(options = {}) {
       setAgentControlledTab(null);
       setConversationTitle('New task');
     }
-    if (!elements.prompt.value) elements.prompt.value = pendingPromptText;
+    if (!elements.prompt.value && options.restoreOnFailure !== false) elements.prompt.value = pendingPromptText;
     pendingPromptText = '';
     setRunState('idle', '');
     setMessage(elements.runMessage, 'Could not start the agent', true);
@@ -4702,22 +4719,27 @@ async function startRun(options = {}) {
   }
 }
 
-async function retryProviderTurn(view) {
+async function recoverTurn(view) {
   if (
     currentRunStatus !== 'idle' ||
     !currentConversationId ||
     !view || view !== [...turnViews.values()].at(-1) ||
+    !view.recoveryAction ||
     typeof view.userText !== 'string' ||
     !view.userText.trim()
   ) {
     return;
   }
+  const continuing = view.recoveryAction === 'continue';
   view.outcomeRetry.disabled = true;
-  view.outcomeRetry.textContent = 'Retrying…';
-  const started = await startRun({ prompt: view.userText });
+  view.outcomeRetry.textContent = continuing ? 'Continuing…' : 'Retrying…';
+  const prompt = continuing
+    ? 'Continue where you stopped, in smaller steps. Check earlier results first and do not repeat completed actions or actions with uncertain outcomes.'
+    : view.userText;
+  const started = await startRun({ prompt, restoreOnFailure: !continuing });
   if (!started) {
     view.outcomeRetry.disabled = false;
-    view.outcomeRetry.textContent = 'Retry';
+    view.outcomeRetry.textContent = continuing ? 'Continue' : 'Retry';
   }
 }
 

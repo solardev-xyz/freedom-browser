@@ -1539,6 +1539,31 @@ describe('FreedomAgentService', () => {
     expect(fake.session.dispose).not.toHaveBeenCalled();
   });
 
+  test('keeps the session and partial answer after an output limit and accepts a continuing turn', async () => {
+    const fake = createFakeSession();
+    const runIdFactory = jest.fn().mockReturnValueOnce('run_limited').mockReturnValueOnce('run_continue');
+    const { service, dependencies } = createService(fake, { runIdFactory });
+    await service.start(startOptions({ prompt: 'Build a website' }));
+    fake.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'The first page is ready.' } });
+    fake.emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'length' } });
+    fake.prompt.resolve();
+    await service.waitForIdle();
+    expect(service.getState()).toMatchObject({
+      status: 'ready', runtimeAvailable: true,
+      transcript: [{ assistantText: 'The first page is ready.', error: { code: 'MODEL_OUTPUT_LIMIT' }, outcome: { canRetry: false } }],
+    });
+    expect(fake.session.prompt).toHaveBeenCalledTimes(1);
+    expect(fake.session.dispose).not.toHaveBeenCalled();
+    await service.start(startOptions({ prompt: 'Continue the previous task in smaller steps.' }));
+    expect(dependencies.createSession).toHaveBeenCalledTimes(1);
+    expect(dependencies.createTools.mock.calls[0][0].controller.prepareResume).toHaveBeenCalledTimes(1);
+    expect(fake.session.prompt).toHaveBeenLastCalledWith(expect.stringContaining('Continue the previous task'), expect.any(Object));
+    fake.emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } });
+    fake.prompts[1].resolve();
+    await service.waitForIdle();
+    expect(service.getState().transcript[1].status).toBe('completed');
+  });
+
   test('rebuilds a failed provider session while preserving its browser workspace', async () => {
     const failed = createFakeSession();
     const recovered = createFakeSession();
