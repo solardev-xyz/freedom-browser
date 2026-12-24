@@ -1750,11 +1750,12 @@ describe('permission-manage: a step begun for one site never shows on another', 
   // allow goes, or asks each time when nothing does.
   test.each([
     [
+      // The send rule goes with the access the manifest holds.
       'messaging: the grant the manifest holds, the send rule the user\'s own',
       'messaging',
       { messagingGrant: ['messaging'] },
       { messaging: true, autoApprove: { messaging: true } },
-      ['messaging · allowed by manifest', ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: “Always allow” for sends."]],
+      ['messaging · allowed by manifest', ['Ask each time', '']],
     ],
     [
       'messaging: the grant the user\'s own, the send rule off',
@@ -1808,6 +1809,40 @@ describe('permission-manage: a step begun for one site never shows on another', 
         },
       },
     });
+    await ctx.mod.showSwarmPermissions(A);
+    expect(manifestRows(ctx)).toEqual([row]);
+  });
+
+  // Feed writes need the feed grant as well as the rule: with the manifest
+  // owning the last feed grant, the rule the user turned on again isn't an
+  // allow of the user's alone.
+  test.each([
+    [
+      'the manifest owns the last feed grant, the user turned the rule on again',
+      { feedGrant: ['feeds'] },
+      ['feeds · allowed by manifest', ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: “Always allow”."]],
+    ],
+    [
+      'the feed grant and the rule both the user\'s own',
+      {},
+      [
+        'feeds · allowed by manifest · always allowed by you',
+        ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: feed access, “Always allow”."],
+      ],
+    ],
+  ])('feeds: %s', async (_name, managed, row) => {
+    const { ctx, identities } = await twoSites({
+      reading: { [A]: { origin: A, autoApprove: { feeds: true } } },
+      manifests: {
+        [A]: {
+          managed: { connection: ['feeds'], identity: ['feeds'], ...managed },
+          acknowledged: { feeds: { decision: 'managed', source: 'sheet', decidedAt: 1 } },
+          detached: { 'autoApprove.feeds': true },
+          revision: 2,
+        },
+      },
+    });
+    global.window.swarmFeedStore.getOriginIdentities.mockResolvedValue({ activeIdentityId: 'a', identities, feedGranted: true });
     await ctx.mod.showSwarmPermissions(A);
     expect(manifestRows(ctx)).toEqual([row]);
   });

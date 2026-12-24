@@ -194,7 +194,7 @@ function registerFeedStoreIpc() {
       switchingSigner(origin, (live) => ({
         switches:
           live?.activeIdentityId !== ANT_WALLET_IDENTITY_ID &&
-          (options?.activate !== false || !live?.activeIdentityId),
+          (options?.activate === true || !live?.activeIdentityId),
         change: () => chromeOp('ensure-ant-wallet-identity', { origin, options }),
       }))
     )

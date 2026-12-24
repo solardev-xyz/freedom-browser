@@ -485,48 +485,58 @@ async function renderActGrants(view) {
 }
 
 // Each capability a manifest declares, and what lets the site use it
-// without a prompt, as main's reading has it: each piece is a projection
-// the manifest may manage, its name in a sentence, and whether the reading
-// has it on. A rule alone answers publishes, feed writes and signing;
-// sends and storage requests need the access grant and its automatic rule
-// both (page-swarm.js).
+// without a prompt, as main's readings have it: each piece is a projection
+// the manifest may manage, its name in a sentence, whether the readings
+// (the permission, the identities) have it on, and the access it goes
+// with, if any. A rule alone answers publishes; feed writes and signing
+// need the feed grant too, sends and storage requests their access grant
+// (page-swarm.js). The core clears a send or storage rule with its access.
 const MANIFEST_STANDING_ALLOWS = {
   publish: [['autoApprove.publish', '“Always allow”', (permission) => permission?.autoApprove?.publish === true]],
-  feeds: [['autoApprove.feeds', '“Always allow”', (permission) => permission?.autoApprove?.feeds === true]],
-  signing: [['autoApprove.signing', '“Always allow”', (permission) => permission?.autoApprove?.signing === true]],
+  feeds: [
+    ['feedGrant', 'feed access', (_permission, identities) => identities?.feedGranted === true],
+    ['autoApprove.feeds', '“Always allow”', (permission) => permission?.autoApprove?.feeds === true],
+  ],
+  signing: [
+    ['feedGrant', 'feed access', (_permission, identities) => identities?.feedGranted === true],
+    ['autoApprove.signing', '“Always allow”', (permission) => permission?.autoApprove?.signing === true],
+  ],
   messaging: [
     ['messagingGrant', 'messaging access', (permission) => Boolean(permission?.messaging)],
-    ['autoApprove.messaging', '“Always allow” for sends', (permission) => permission?.autoApprove?.messaging === true],
+    ['autoApprove.messaging', '“Always allow” for sends', (permission) => permission?.autoApprove?.messaging === true, 'messagingGrant'],
   ],
   storage: [
     ['storageGrant', 'storage access', (permission) => Boolean(permission?.storage?.grantedAt)],
-    ['autoApprove.storage', '“Always allow” for storage', (permission) => permission?.autoApprove?.storage === true],
+    ['autoApprove.storage', '“Always allow” for storage', (permission) => permission?.autoApprove?.storage === true, 'storageGrant'],
   ],
 };
 
 /**
  * What of `capability`'s standing allow is the user's own, from `record`
- * and `reading` (`{ permission }`, or null when the permission couldn't be
- * read): `{ own, all }`, `own` naming each piece that is on and that no
- * manifest capability manages (the user turned it on after turning off
- * the manifest's, which detached it, or had it before the manifest), `all`
- * whether every piece the site needs is one of them, so its requests don't
- * prompt with the manifest's allow gone. Null when the reading is unknown.
+ * and `reading` (`{ permission, identities }`, or null when the permission
+ * couldn't be read): `{ own, all }`, `own` naming each piece that is on
+ * and that no manifest capability manages (the user turned it on after
+ * turning off the manifest's, which detached it, or had it before the
+ * manifest), less a rule whose access the manifest holds, which goes with
+ * it; `all` whether every piece the site needs is one of them, so its
+ * requests don't prompt with the manifest's allow gone. Null when the
+ * reading is unknown.
  * Releasing the manifest (main's `useIndividual`) leaves each own piece on:
  * only its switch turns it off.
  */
 function ownStandingAllow(capability, record, reading) {
   if (!reading) return null;
   const pieces = MANIFEST_STANDING_ALLOWS[capability] || [];
+  const held = (projection) => record?.managed?.[projection]?.length > 0;
   const own = pieces
-    .filter(([projection, , on]) => on(reading.permission) && !(record?.managed?.[projection]?.length > 0))
+    .filter(([projection, , on, access]) => on(reading.permission, reading.identities) && !held(projection) && !(access && held(access)))
     .map(([, name]) => name);
   return { own, all: pieces.length > 0 && own.length === pieces.length };
 }
 
 /**
- * The manifest's rows from `record`, read with `reading` (`{ permission
- * }`, or null when the permission read failed): what each capability the
+ * The manifest's rows from `record`, read with `reading` (`{ permission,
+ * identities }`, or null when the permission read failed): what each capability the
  * site declared is (allowed by the manifest, or approved individually),
  * and beside it "always allowed by you" when the site's own allow alone
  * answers its requests (`ownStandingAllow`). A managed row's button hands
@@ -678,7 +688,10 @@ async function refreshSwarmPermissionControls(view) {
     swarmPermsManifestSection?.classList.add('hidden');
     setSwarmPermsError(SWARM_UNREADABLE);
   } else {
-    renderManifestGrant(view, manifestRead.value, { permission });
+    renderManifestGrant(view, manifestRead.value, {
+      permission,
+      identities: identitiesRead.status === 'fulfilled' ? identitiesRead.value : undefined,
+    });
   }
   await renderActGrants(view);
   if (!swarmViewIs(view)) return null;

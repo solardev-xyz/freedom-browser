@@ -696,6 +696,27 @@ describe("feed auto-approve goes off, confirmed, before a site's signer can chan
     }).toEqual({ active: other, feedAutoApprove: 'off', received: [['activate-feed-identity', false]], rule: false });
   });
 
+  // Ensuring the Ant wallet's with `activate` not given keeps an active
+  // signer (the core activates it only when asked to, or when the site has
+  // none): no switch, so the rule stays on.
+  test("the Ant wallet's ensured with options omitted while another identity is active: the signer and the rule stay", async () => {
+    const before = await twoSigners();
+    const answer = await mockHandlers[IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY]({}, A);
+    expect({
+      active: answer.activeIdentityId,
+      feedAutoApprove: Object.hasOwn(answer, 'feedAutoApprove'),
+      received,
+      rule: grantCore.entries.swarm[A].autoApprove.feeds,
+      writes: grantCore.calls.filter(({ method }) => method !== 'approval.touch'),
+    }).toEqual({
+      active: before.activeIdentityId,
+      feedAutoApprove: false,
+      received: [['ensure-ant-wallet-identity', true]],
+      rule: true,
+      writes: [],
+    });
+  });
+
   // The site's identities can't be read (the vault locked): whether a pick
   // would switch the signer is unknown, so nothing is sent, nothing
   // revoked; the refusal says why, and the screens offer to unlock.
