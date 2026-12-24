@@ -4348,6 +4348,14 @@ function createPublishSetupService({
         if (operation === current && current.phase === 'executing') backToPricing(current, REQUOTE_MS);
         return;
       }
+      // A zero-day resize, its price reconciled with that block's balance
+      // (Codex round 62): one below it beyond the head difference (another
+      // payer's top-up) is never sent; priced again, and asked again if
+      // that is above the approval.
+      if (!adds && !zeroDayCurrent(current, current.quote, floor)) {
+        backToPricing(current, REQUOTE_MS);
+        return;
+      }
       // The batch's balance at that block must itself still cover the steps
       // before the top-up and the minute's margin, at that block's rate
       // (Codex round 60), apart from how the price compares: unread or too
@@ -5891,16 +5899,49 @@ function createPublishSetupService({
   // the time it would be shown as what to send, nothing is. The cost at
   // that block: (F - 1) x the balance read + F x days x 17,280 x the rate,
   // per chunk at the batch's depth now.
+  // Round 62: or holds the gas reserve and what the smaller swap for the
+  // xBZZ it still lacks there could cost, at the pool price the price's own
+  // swap allows (its quantity and input, the same integer rules as
+  // onePoolPrice); a swap at least the price's own leaves the price's
+  // figure standing.
   function coveredAtFloor(current, data, floor) {
     if (!floor || typeof floor.remaining !== 'bigint' || !Number.isInteger(current.batchDepth) || !(current.params.depth > current.batchDepth)) return false;
     const bzz = toBigInt(decimal(data?.walletBzzPlur) ?? null);
     const xdai = toBigInt(decimal(data?.walletXdaiWei) ?? null);
     const reserve = toBigInt(decimal(data?.gasReserveWei) ?? null);
-    if (bzz === null || xdai === null || reserve === null) return false;
+    if (bzz === null || xdai === null || reserve === null || xdai < reserve) return false;
     const factor = 2n ** BigInt(current.params.depth - current.batchDepth);
     const rate = floor.price > 1n ? floor.price : 1n;
     const perChunk = (factor - 1n) * floor.remaining + factor * BigInt(current.params.days ?? 0) * BLOCKS_PER_DAY * rate;
-    return bzz >= perChunk * 2n ** BigInt(current.batchDepth) && xdai >= reserve;
+    const lacking = perChunk * 2n ** BigInt(current.batchDepth) - bzz;
+    if (lacking <= 0n) return true;
+    const quantity = toBigInt(decimal(data?.bzzToAcquirePlur) ?? null);
+    const input = toBigInt(decimal(data?.swapInputWei) ?? null);
+    if (quantity === null || input === null || quantity <= 0n || lacking >= quantity) return false;
+    return leastSwapInput(quantity, input, lacking) <= xdai - reserve;
+  }
+  // The least input a swap of `q` can take at a pool price that gave
+  // `input` for `quantity` (onePoolPrice's rules: input = floor(fair x
+  // 105 / 100), fair = floor(p x q)).
+  function leastSwapInput(quantity, input, q) {
+    const low = (input * 100n + 104n) / 105n;
+    // p >= low / quantity, so p x q >= low x q / quantity.
+    const fair = (low * q) / quantity;
+    return (fair * 105n) / 100n;
+  }
+  // Whether a zero-day resize's price still stands on the batch's balance
+  // read at the floor's block (Codex round 62): its amount is (F - 1) x the
+  // balance it sampled, which must not be materially below the balance
+  // there (more than the head difference mixedExact allows, in blocks'
+  // rent): someone else's top-up since asks for a fresh price, and above
+  // the approval, another decision. A lower balance there (decay) is
+  // ordinary.
+  function zeroDayCurrent(current, data, floor) {
+    if (!floor || typeof floor.remaining !== 'bigint') return false;
+    const sampled = resizeFacts({ depth: current.params.depth, days: '0' }, data).remaining;
+    if (sampled === null) return false;
+    const rate = floor.price > 1n ? floor.price : 1n;
+    return floor.remaining <= BigInt(sampled) + rate * HEAD_SKEW_BLOCKS;
   }
   // How long a batch must still last for a top-up to reach the contract,
   // in seconds (Codex round 53): the token approval and the top-up, any
@@ -7064,6 +7105,15 @@ function createPublishSetupService({
       // priced again; after a few in a row the purchase ends.
       if (Number(current.params.days) > 0 && !verifiedMixed(current, res.data, floor, current.blockBeforePrice)) {
         if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
+        withdrawFigure(current);
+        current.notice = { kind: 'figures-unconfirmed' };
+        emit();
+        scheduleQuote(current);
+        return;
+      }
+      // A zero-day resize's price below the balance at the floor's block
+      // (Codex round 62): withheld, priced again.
+      if (!(Number(current.params.days) > 0) && !zeroDayCurrent(current, res.data, floor)) {
         withdrawFigure(current);
         current.notice = { kind: 'figures-unconfirmed' };
         emit();

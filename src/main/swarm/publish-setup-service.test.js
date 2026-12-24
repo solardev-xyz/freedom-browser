@@ -8157,6 +8157,133 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(ctx.api.extendStorage.mock.calls[0][0]).toMatchObject({ amountPerChunk: '25712640000', maxXdaiWei: '0' });
   });
 
+  // ---------------------------------------------------------------------------
+  // Round 62.
+  // ---------------------------------------------------------------------------
+  // Blocker 1: round 61's crossing with a wallet one block of rent (D, at
+  // 24,000) short of the cost at the floor's block, holding the gas
+  // reserve and that smaller swap's input (the fixtures' pool): the price
+  // sampled a block earlier needs a swap of 2D and xDAI to send; at the
+  // floor's block the wallet covers a swap of D and the gas. Nothing is
+  // ever published to send; once the node catches up, one write with the
+  // smaller swap's cap, no funds added.
+  test('round 62: a resize adding 30 days whose post-approval price is a block behind a wallet that covers the smaller swap', async () => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const rate = 24_000n;
+    const D = rate * 2n ** 20n;
+    let block = 40_000_000n;
+    let chainLeft = 829_464_000n;
+    let antLeft = chainLeft;
+    const ctx = setup({
+      spendPolicy,
+      readChainBlock: async () => block,
+      readPostageFloor: async () => ({ minimum: rate * 17_280n, price: rate, block, remaining: chainLeft }),
+    });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    await readTheBook(ctx);
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: [{ ...FULL_A, batchTTL: Number((5n * antLeft) / rate) }] }));
+    const wallet = { bzz: (829_440_000n + DAYS_30 * rate) * 2n ** 20n - D, xdai: RESERVE + BigInt(samePoolSwap(D.toString())) };
+    let mixed = 0;
+    ctx.api.getStorageQuote.mockImplementation(async ({ depth, days }) => {
+      if (depth == null) return ok(plainAt(rate, days, wallet));
+      mixed += 1;
+      const quote = mixedAt(antLeft + DAYS_30 * rate, 30, wallet);
+      if (mixed === 2) {
+        block += 1n;
+        chainLeft -= rate;
+      }
+      if (mixed >= 2) antLeft = chainLeft;
+      return ok(quote);
+    });
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockImplementation(() => new Promise(() => {}));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30, depth: 21 }, { sender: CHROME });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 3);
+    expect(ctx.published.filter((pushed) => pushed.operation?.payable === true)).toEqual([]);
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(ctx.api.extendStorage).toHaveBeenCalledTimes(1);
+    const [write] = ctx.api.extendStorage.mock.calls[0];
+    expect(write.amountPerChunk).toBe('25712640000');
+    expect(write.maxXdaiWei).toBe(samePoolSwap(D.toString()));
+    expect(BigInt(write.maxXdaiWei)).toBeGreaterThan(0n);
+  });
+
+  // Blocker 2: Make Bigger on full A at 24,000, 829,440,000 per old chunk
+  // left; approved, the post-approval price, last list and dispatch price
+  // all at that. Another payer's 30-day top-up lands before the floor read
+  // right before paying: 13,271,016,000 there. That price is never sent;
+  // priced again (the list and price catching up), the higher cost is a
+  // second card (declined): nothing opens or is written. A block of decay
+  // there instead writes once, at the price.
+  test.each([
+    ["another payer's top-up", true],
+    ['a block of decay', false],
+  ])('round 62: a funded zero-day resize whose floor read right before paying shows %s', async (_label, toppedUp) => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const rate = 24_000n;
+    let block = 40_000_000n;
+    let chainLeft = 829_440_000n;
+    let antLeft = chainLeft;
+    const ctx = setup({
+      spendPolicy,
+      readPostageFloor: async () => {
+        if (ctx.service.getState().operation?.phase === 'executing' && block === 40_000_000n) {
+          block += 1n;
+          chainLeft = toppedUp ? chainLeft + 12_441_600_000n - rate : chainLeft - rate;
+        }
+        return { minimum: rate * 17_280n, price: rate, block, remaining: chainLeft };
+      },
+    });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    await readTheBook(ctx);
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: [{ ...FULL_A, batchTTL: Number((5n * antLeft) / rate) }] }));
+    ctx.api.getStorageQuote.mockImplementation(async () => {
+      const quote = { ...walletResize(antLeft, { bzz: 10n ** 30n, xdai: RESERVE }) };
+      // The node catches up once the chain moved.
+      antLeft = chainLeft;
+      return ok(quote);
+    });
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockResolvedValue({ approved: false, code: 'USER_REJECTED' });
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    if (!toppedUp) {
+      expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(ctx.api.extendStorage.mock.calls.map(([call]) => call.amountPerChunk)).toEqual(['829440000']);
+      return;
+    }
+    expect(opened).not.toHaveBeenCalled();
+    expect(ctx.api.extendStorage).not.toHaveBeenCalled();
+    expect(ctx.askSpend).toHaveBeenCalledTimes(2);
+    expect(BigInt(ctx.askSpend.mock.calls[1][0].price)).toBe((829_440_000n + 12_441_600_000n - rate) * 2n ** 20n);
+  });
+
+  // And while pricing: the top-up lands before the first floor read, the
+  // price still sampling the old balance. That price is never asked about;
+  // priced again, the card shows the higher cost.
+  test('round 62: a zero-day resize whose first floor read shows a top-up its price missed', async () => {
+    const rate = 24_000n;
+    const block = 40_000_000n;
+    const toppedUp = 829_440_000n + 12_441_600_000n - rate;
+    let antLeft = 829_440_000n;
+    const ctx = setup({ readPostageFloor: async () => ({ minimum: rate * 17_280n, price: rate, block, remaining: toppedUp }) });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    await readTheBook(ctx);
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: [{ ...FULL_A, batchTTL: Number((5n * antLeft) / rate) }] }));
+    ctx.api.getStorageQuote.mockImplementation(async () => {
+      const quote = walletResize(antLeft, { bzz: 10n ** 30n, xdai: RESERVE });
+      antLeft = toppedUp;
+      return ok(quote);
+    });
+    ctx.askSpend.mockImplementation(() => new Promise(() => {}));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    expect(BigInt(ctx.askSpend.mock.calls[0][0].price)).toBe(toppedUp * 2n ** 20n);
+  });
+
   // Nonblocking: the same payer with an execution price above the approved
   // one (someone topped the batch up) is asked again, not failed as a
   // changed node; another payer at a lower execution price fails as one.
