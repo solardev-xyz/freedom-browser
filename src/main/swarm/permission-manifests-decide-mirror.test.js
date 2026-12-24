@@ -22,10 +22,11 @@
  * `confirmPermission`), never a miss in the mirror, which a check that just
  * freed the lock may have caused with its `approval.changed`. Three
  * documents of one key, on main's real check, lock, mirror and the chrome's
- * real handler, show that a Connect queued behind another document's check
- * sees the connection an Allow made, and keeps its rule, and that the
- * chrome's switch turned off there reaches the core (freedom-core #704's
- * review; freedom-browser #1629's).
+ * real handlers, show that a Connect queued behind another document's
+ * check, or behind the chrome's "Ask each time", sees the connection an
+ * Allow made, and keeps its rule, and that the chrome's switch turned off
+ * there reaches the core (freedom-core #704's review; freedom-browser
+ * #1629's).
  */
 
 // The handlers main registers with ipcMain, by channel.
@@ -220,6 +221,7 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
 
   beforeAll(() => {
     permissions.registerSwarmPermissionsIpc();
+    require('./permission-manifests').registerPermissionManifestIpc();
   });
 
   /**
@@ -230,12 +232,16 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
    * (`record`). C's fetch is held until `finishC()`. Then, in one drive as
    * the core's worker does, C's check drops the capabilities in `drops`
    * (their grants, rules, owners and acknowledgements), sends
-   * `approval.changed` with its answer if it dropped any, and answers
+   * `approval.changed` if it dropped any, `changed` 'with' its answer (main
+   * handles it first) or 'after' it (on a later turn), and answers
    * `answers` (a consent, or `ready`). A decide sent while C's check is out
-   * waits for it, then commits before main reads either answer. `log` is
+   * waits for it, then commits before main reads either answer. The
+   * chrome's "Ask each time" (`use-individual`) is held until
+   * `finishIndividual()`, then drops its capability, keeps it acknowledged
+   * as one by one, and sends `approval.changed` with its answer. `log` is
    * the order the core saw.
    */
-  function threeDocumentCore({ allows = ['publish'], drops = [], answers = 'consent' } = {}) {
+  function threeDocumentCore({ allows = ['publish'], drops = [], answers = 'consent', changed = 'with' } = {}) {
     const log = [];
     const decides = [];
     const afterC = [];
@@ -243,6 +249,7 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
     const sheet = { origin: KEY, name: 'Notes', changed: allows };
     let checking = false;
     let finish = null;
+    let finishIndividual = null;
     const answer = (value) => ({ result_typed: writeTyped(value) });
     const allow = async (key) => {
       await grants.grant({ store: 'swarm', change: { op: 'connect', key } }, null);
@@ -258,27 +265,36 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
       }
       events.changed('swarm', key);
     };
-    const drop = async (key) => {
-      for (const capability of drops) {
-        if (capability === 'messaging') {
-          await grants.revoke({ store: 'swarm', key, what: 'messaging' }, null);
-          delete record.owners.messagingGrant;
-        } else {
-          await grants.revoke({ store: 'swarm', key, what: { flag: capability } }, null);
-        }
-        delete record.owners[`autoApprove.${capability}`];
-        delete record.acknowledged[capability];
-        record.owners.connection = record.owners.connection.filter((owner) => owner !== capability);
+    const drop = async (key, capability) => {
+      if (capability === 'messaging') {
+        await grants.revoke({ store: 'swarm', key, what: 'messaging' }, null);
+        delete record.owners.messagingGrant;
+      } else {
+        await grants.revoke({ store: 'swarm', key, what: { flag: capability } }, null);
       }
+      delete record.owners[`autoApprove.${capability}`];
+      delete record.acknowledged[capability];
+      record.owners.connection = record.owners.connection.filter((owner) => owner !== capability);
     };
     return {
       log,
       decides,
       record,
       finishC: () => finish(),
+      finishIndividual: () => finishIndividual(),
       async request(method, params) {
         if (method !== 'swarm.manifest') throw new Error(`no ${method} here`);
         if (params.op === 'release') return answer(null);
+        if (params.op === 'use-individual') {
+          const key = readPlain(params.origin);
+          const capability = readPlain(params.capability);
+          log.push(`use-individual ${capability}`);
+          await new Promise((resolve) => (finishIndividual = resolve));
+          await drop(key, capability);
+          record.acknowledged[capability] = 'individual';
+          events.changed('swarm', key);
+          return answer({ origin: key, acknowledged: { ...record.acknowledged } });
+        }
         if (params.op === 'check') {
           const doc = new URL(readPlain(params.url)).pathname.slice(1);
           log.push(`check ${doc}`);
@@ -291,10 +307,16 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
           for (const commit of afterC.splice(0)) await commit();
           if (drops.length > 0) {
             const key = readPlain(params.key);
-            await drop(key);
-            // The change event goes with the small answer: main forgets the
-            // key before the check's promise runs on.
-            events.changed('swarm', key);
+            for (const capability of drops) await drop(key, capability);
+            // The worker queues the answer, then its change events
+            // (freedom-cored's swarm/engine/store_ops.rs). 'with' is chosen
+            // on purpose: a small answer and its event can arrive in one
+            // read, and main handles the event before the check's promise
+            // runs on, so the next task in the lock finds the key forgotten.
+            // 'after' is the event on a later turn, once that task has
+            // started.
+            if (changed === 'after') setImmediate(() => events.changed('swarm', key));
+            else events.changed('swarm', key);
           }
           return answer(answers === 'ready' ? { kind: 'ready' } : { kind: 'consent', token: 'c', model: sheet });
         }
@@ -454,8 +476,11 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
     });
   });
 
-  test('a check that drops one capability after a full Allow, a Connect queued behind it: no connect, and the other kept', async () => {
-    const core = threeDocumentCore({ allows: ['publish', 'messaging'], drops: ['messaging'], answers: 'ready' });
+  test.each([
+    ['with its answer', 'with'],
+    ['after its answer', 'after'],
+  ])('a check that drops one capability after a full Allow, its change event %s, a Connect queued behind it: no connect, and the other kept', async (_order, changed) => {
+    const core = threeDocumentCore({ allows: ['publish', 'messaging'], drops: ['messaging'], answers: 'ready', changed });
     const docs = world(core);
     const lAgain = await lConnectedThenDisconnected(docs);
     // M allows publish and messaging, and its whole request answers.
@@ -501,6 +526,53 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
       record: {
         owners: { connection: ['publish'], 'autoApprove.publish': ['publish'] },
         acknowledged: { publish: 'managed' },
+      },
+    });
+  });
+
+  test('the chrome\'s "Ask each time" for messaging, a Connect queued behind it: no connect, and publish kept', async () => {
+    // The site's content is unchanged: only the user's edit drops messaging.
+    const core = threeDocumentCore({ allows: ['publish', 'messaging'] });
+    const docs = world(core);
+    const lAgain = await lConnectedThenDisconnected(docs);
+    const mAccess = await mAsks(docs);
+    allowSheet(mAccess);
+    expect(await mAccess.answer).toEqual(ANSWER);
+    // The user picks "Ask each time" for messaging: the chrome's real
+    // handler, which the core is slow to answer, holding the site's lock.
+    const individual = mockHandlers.get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)({}, { origin: KEY, capability: 'messaging' });
+    await flush();
+    // L's Connect, approved meanwhile, queues behind it.
+    lAgain.prompts[0].decide(APPROVE);
+    await flush();
+    const before = grants.calls.length;
+
+    // The mirror lags. The edit drops messaging, sends approval.changed
+    // with its answer, and frees the lock: main has forgotten the key.
+    const reads = grants.holdKeyReads();
+    core.finishIndividual();
+    await flush();
+    expect(permissions.getPermission(KEY)).toBeNull();
+    reads.release();
+    await individual;
+    const answer = await lAgain.answer;
+
+    expect({
+      order: core.log,
+      mainGrants: mainWrites({ calls: grants.calls.slice(before) }),
+      answer,
+      saved: saved(),
+      mirror: mirrored(),
+      record: core.record,
+    }).toEqual({
+      order: ['check l', 'check m', 'decide m', 'use-individual messaging'],
+      mainGrants: [],
+      answer: ANSWER,
+      saved: { publish: true, messaging: false, messagingRule: false },
+      mirror: { publish: true, messaging: false, messagingRule: false },
+      record: {
+        owners: { connection: ['publish'], 'autoApprove.publish': ['publish'] },
+        acknowledged: { publish: 'managed', messaging: 'individual' },
       },
     });
   });

@@ -447,37 +447,53 @@ async function renderManifestGrant(origin) {
 }
 
 /**
- * A Swarm switch the user turned off (a rule, messaging, storage): main's
+ * A Swarm switch turned off (a rule, messaging, storage): main's
  * `turnOff(origin)` (true once the core has it off), then the switch as main
- * now holds it. A change main couldn't confirm (it threw: the site's grant
- * couldn't be read from the identity core, or the core refused the change)
- * puts the switch back on, so it never shows off what may still answer; one
- * main found nothing to change for (false: the core holds no connection for
- * the site) shows the site's controls as main now reads them.
+ * now holds it. Resolves false only for a change main couldn't confirm.
+ * - It threw (the site's grant couldn't be read from the identity core, or
+ *   the core refused the change, or failed after making it): the switch
+ *   goes back to `was`, so it never shows off what may still answer, then
+ *   shows main's reading of the site, in case the core made the change
+ *   before the error. Main reads a site it couldn't read as none, so no
+ *   reading, or a read that fails, leaves the switch back.
+ * - False (the core holds no connection for the site): the site's controls
+ *   as main now reads them.
  */
-async function turnSwarmSwitchOff(toggle, turnOff, what, sync) {
+async function turnSwarmSwitchOff(toggle, turnOff, what, sync, { was = true } = {}) {
   const origin = swarmPermsKey;
   let off;
   try {
     off = (await turnOff(origin)) === true;
   } catch (err) {
     console.error(`[WalletUI] Turning off Swarm ${what} failed:`, err);
-    if (swarmPermsKey !== origin) return;
-    toggle.checked = true;
+    if (swarmPermsKey !== origin) return false;
+    if (toggle) toggle.checked = was;
     sync();
-    return;
+    try {
+      await refreshSwarmPermissionControls(origin, { orKeep: true });
+    } catch (readErr) {
+      console.error('[WalletUI] Reading the Swarm permission again failed:', readErr);
+    }
+    return false;
   }
-  if (swarmPermsKey !== origin) return;
+  if (swarmPermsKey !== origin) return true;
   if (!off) {
     await refreshSwarmPermissionControls(origin);
-    return;
+    return true;
   }
+  if (toggle) toggle.checked = false;
   sync();
   updateSwarmConnectionBanner(origin);
+  return true;
 }
 
-async function refreshSwarmPermissionControls(origin) {
+/**
+ * The site's controls as main reads them now. `orKeep`, after a change that
+ * failed: a site main has no reading of keeps them as they are.
+ */
+async function refreshSwarmPermissionControls(origin, { orKeep = false } = {}) {
   const permission = await window.swarmPermissions.getPermission(origin);
+  if (orKeep && (!permission || swarmPermsKey !== origin)) return;
   if (swarmPermsPublishToggle) swarmPermsPublishToggle.checked = permission?.autoApprove?.publish === true;
   if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = permission?.autoApprove?.feeds === true;
   if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = permission?.autoApprove?.signing === true;
@@ -589,12 +605,23 @@ function renderSwarmIdentitySection(note) {
   }
 }
 
+const FEEDS_NOT_OFF = 'Feed auto-approve could not be turned off: try its switch again.';
+
+/**
+ * Feed auto-approve off once the site's identity changed, as its switch
+ * turns it off (`turnSwarmSwitchOff`): the note the change shows, which
+ * says so only once main has it off.
+ */
 async function disableFeedAutoApprove() {
-  if (!swarmPermsKey) return;
-  await window.swarmPermissions.setAutoApprove(swarmPermsKey, 'feeds', false);
-  if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = false;
-  syncSwarmRuleToggles();
-  updateSwarmConnectionBanner(swarmPermsKey);
+  if (!swarmPermsKey) return FEEDS_NOT_OFF;
+  const off = await turnSwarmSwitchOff(
+    swarmPermsFeedsToggle,
+    (origin) => window.swarmPermissions.setAutoApprove(origin, 'feeds', false),
+    'feeds auto-approve',
+    syncSwarmRuleToggles,
+    { was: swarmPermsFeedsToggle?.checked === true }
+  );
+  return off ? 'Feed auto-approve was turned off.' : FEEDS_NOT_OFF;
 }
 
 async function activateSwarmIdentity(identity) {
@@ -606,8 +633,8 @@ async function activateSwarmIdentity(identity) {
   } else {
     swarmPermsIdentityState = await window.swarmFeedStore.activateFeedIdentity(swarmPermsKey, identity.id);
   }
-  await disableFeedAutoApprove();
-  renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(swarmPermsIdentityState))} is now active. Feed auto-approve was turned off.`);
+  const feeds = await disableFeedAutoApprove();
+  renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(swarmPermsIdentityState))} is now active. ${feeds}`);
 }
 
 async function createSwarmAppScopedIdentity() {
@@ -618,8 +645,8 @@ async function createSwarmAppScopedIdentity() {
     swarmPermsScreen?.classList.remove('hidden');
     if (state) {
       swarmPermsIdentityState = state;
-      await disableFeedAutoApprove();
-      renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. Feed auto-approve was turned off.`);
+      const feeds = await disableFeedAutoApprove();
+      renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. ${feeds}`);
     } else {
       await refreshSwarmIdentitySection();
     }
