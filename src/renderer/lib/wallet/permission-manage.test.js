@@ -142,6 +142,9 @@ const permissionElementIds = [
   'swarm-perms-messaging-toggle',
   'swarm-perms-storage-toggle',
   'swarm-perms-identity-note',
+  'swarm-perms-act-list',
+  'swarm-perms-manifest-section',
+  'swarm-perms-manifest-list',
   'swarm-perms-disconnect',
   'sidebar-x402-permissions',
   'x402-perms-back',
@@ -211,6 +214,7 @@ async function loadPermissionManage(options = {}) {
     swarmPermissions: {
       getPermission: jest.fn().mockResolvedValue(null),
       setAutoApprove: jest.fn().mockResolvedValue({ success: true }),
+      getActGrants: jest.fn().mockResolvedValue([]),
     },
     electronAPI: {
       x402GetAllPermissions: jest.fn().mockResolvedValue({
@@ -946,6 +950,162 @@ describe('permission-manage: one reading for every Swarm switch', () => {
     expect({ publish: [publish.checked, publish.disabled], messaging: [messaging.checked, messaging.disabled] }).toEqual({
       publish: [false, true],
       messaging: [false, true],
+    });
+  });
+});
+
+// Each opening of the Swarm screen is its own: a step begun for one site
+// (an identity change, an ACT rule removed) that finishes after the user
+// has moved to another neither shows there nor cancels its reads.
+describe('permission-manage: a step begun for one site never shows on another', () => {
+  afterEach(() => {
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+
+  const A = 'bzz://aaaa';
+  const B = 'bzz://bbbb';
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  const ACT = Object.freeze({ publicKey: `02${'a'.repeat(64)}`, address: '0xabc', grantedAt: 1 });
+
+  /**
+   * Two sites' screens on one sidebar. `reading[origin]` is main's reading
+   * of a site: a value, or a function giving a promise to hold it.
+   */
+  async function twoSites({ reading, actGrants = {}, manifests = {} }) {
+    const selector = { handlers: null };
+    const identities = [
+      { id: 'a', label: 'Identity A', mode: 'app-scoped', stored: true },
+      { id: 'b', label: 'Identity B', mode: 'app-scoped', stored: true },
+    ];
+    const ctx = await loadPermissionManage({
+      identityCreate: {
+        showPublisherIdentityCreate: jest.fn().mockResolvedValue({
+          activeIdentityId: 'c',
+          identities: [{ id: 'c', label: 'Identity C', mode: 'app-scoped', stored: true }],
+        }),
+      },
+      identitySelector: {
+        BEE_WALLET_IDENTITY_ID: 'bee-wallet',
+        getActivePublisherIdentity: (state) => state?.identities?.find((identity) => identity.id === state.activeIdentityId) ?? null,
+        identityLabel: (identity) => identity?.label ?? 'Identity',
+        renderPublisherIdentitySelector: (_element, _state, handlers) => {
+          selector.handlers = handlers;
+        },
+      },
+    });
+    Object.assign(global.window.swarmPermissions, {
+      getPermission: jest.fn((origin) => (typeof reading[origin] === 'function' ? reading[origin]() : Promise.resolve(reading[origin]))),
+      getActGrants: jest.fn(async (origin) => actGrants[origin] || []),
+      setAutoApprove: jest.fn().mockResolvedValue(true),
+      revokeAct: jest.fn().mockResolvedValue(true),
+    });
+    global.window.swarmManifest = {
+      get: jest.fn(async (origin) => {
+        const record = manifests[origin];
+        if (record instanceof Error) throw record;
+        return record || null;
+      }),
+      useIndividual: jest.fn().mockResolvedValue({}),
+    };
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities }),
+      activateFeedIdentity: jest.fn().mockResolvedValue({ activeIdentityId: 'b', identities }),
+    };
+    return { ctx, selector };
+  }
+
+  test.each([
+    ['activating', false],
+    ['creating', true],
+  ])('%s an identity on A, its read out while B opens: B shows no note of it, and its own switch', async (_name, create) => {
+    const reading = {
+      [A]: { origin: A, autoApprove: { feeds: true } },
+      [B]: { origin: B, autoApprove: { feeds: true } },
+    };
+    const { ctx, selector } = await twoSites({ reading });
+    await ctx.mod.showSwarmPermissions(A);
+    const onA = selector.handlers;
+    // Main turns A's feed rule off; its read of A after is held.
+    let answerA = null;
+    reading[A] = () => new Promise((resolve) => (answerA = resolve));
+    const changing = create ? onA.onCreateAppScoped() : onA.onSelect({ id: 'b' });
+    await tick();
+    expect(answerA).toEqual(expect.any(Function));
+    // Back, then B, whose feed rule is on.
+    ctx.mod.closeSwarmPerms();
+    await ctx.mod.showSwarmPermissions(B);
+    answerA({ origin: A, autoApprove: { feeds: false } });
+    await changing;
+    const toggle = ctx.elements['swarm-perms-feeds-toggle'];
+    const note = ctx.elements['swarm-perms-identity-note'];
+    expect({
+      site: ctx.elements['swarm-perms-site'].textContent,
+      feeds: [toggle.checked, toggle.disabled],
+      note: note.textContent,
+      shown: !ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden'),
+    }).toEqual({ site: B, feeds: [true, false], note: '', shown: true });
+  });
+
+  test('A\'s ACT removal finishing during B\'s "Ask each time" read: B\'s switches as main reads B', async () => {
+    const reading = {
+      [A]: { origin: A, autoApprove: {}, act: { [ACT.publicKey]: { grantedAt: 1 } } },
+      [B]: { origin: B, autoApprove: { publish: true } },
+    };
+    const { ctx } = await twoSites({
+      reading,
+      actGrants: { [A]: [ACT] },
+      manifests: { [B]: { acknowledged: { publish: { decision: 'managed' } } } },
+    });
+    await ctx.mod.showSwarmPermissions(A);
+    // A's Remove, its revoke held.
+    let finishRevoke = null;
+    global.window.swarmPermissions.revokeAct.mockImplementation(() => new Promise((resolve) => (finishRevoke = resolve)));
+    const removeA = ctx.elements['swarm-perms-act-list'].children[0].children[1];
+    const removing = removeA.fire('click');
+    await tick();
+    expect(finishRevoke).toEqual(expect.any(Function));
+    // Back, then B: "Ask each time" for publish, its read held.
+    ctx.mod.closeSwarmPerms();
+    await ctx.mod.showSwarmPermissions(B);
+    let answerB = null;
+    reading[B] = () => new Promise((resolve) => (answerB = resolve));
+    const askB = ctx.elements['swarm-perms-manifest-list'].children[0].children[1];
+    const asking = askB.fire('click');
+    await tick();
+    expect(answerB).toEqual(expect.any(Function));
+    // A's removal finishes now, then B's read answers: publish off.
+    finishRevoke(true);
+    await removing;
+    answerB({ origin: B, autoApprove: { publish: false } });
+    await asking;
+    const publish = ctx.elements['swarm-perms-publish-toggle'];
+    expect({ site: ctx.elements['swarm-perms-site'].textContent, publish: [publish.checked, publish.disabled] }).toEqual({
+      site: B,
+      publish: [false, true],
+    });
+  });
+
+  test("a manifest record that can't be read when the screen opens: it opens, saying it couldn't read the site", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { ctx } = await twoSites({
+      reading: { [A]: { origin: A, autoApprove: { publish: true } } },
+      manifests: { [A]: new Error("Couldn't read the manifest record") },
+    });
+    await ctx.mod.showSwarmPermissions(A);
+    const error = ctx.elements['swarm-perms-error'];
+    expect({
+      shown: !ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden'),
+      switches: !ctx.elements['swarm-perms-switches'].classList.contains('hidden'),
+      publish: ctx.elements['swarm-perms-publish-toggle'].checked,
+      error: [error.classList.contains('hidden'), error.textContent],
+    }).toEqual({
+      shown: true,
+      switches: true,
+      publish: true,
+      error: [false, "Couldn't read this site's permissions from the identity core. What's shown may be out of date."],
     });
   });
 });

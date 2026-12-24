@@ -47,13 +47,21 @@ let swarmPermsManifestList;
 let swarmPermsIdentitySelector;
 let swarmPermsIdentityNote;
 let swarmPermsDisconnect;
-let swarmPermsKey = null;
 let swarmPermsIdentityState = null;
-// Each change made on the Swarm screen (a switch turned off, "Ask each
-// time", an ACT rule removed), each read of the site and each site shown
-// starts a new generation: only the newest read renders. Every change ends
-// with a read, so the last one repaints every switch.
-let swarmControlsGeneration = 0;
+// The Swarm screen as one opening shows its site, `{ key, generation }`: a
+// new one each time it opens, null while closed. Every async step in this
+// section captures the opening it began for and, after each await, goes on
+// only while that opening is still the screen's (`swarmViewIs`). A step
+// begun for an earlier opening (another site, or the same one opened again)
+// neither touches the screen, nor answers its caller, nor starts or cancels
+// a read. Within an opening, each change (a switch turned off, "Ask each
+// time", an ACT rule removed) and each read of the site takes the next
+// `generation`: only the newest read renders, and every change ends with a
+// read, so the last one repaints every switch.
+let swarmView = null;
+// Each call to show the screen: only the latest goes on to open it.
+let swarmOpenings = 0;
+const swarmViewIs = (view) => view !== null && view === swarmView;
 const SWARM_UNREADABLE = "Couldn't read this site's permissions from the identity core. What's shown may be out of date.";
 
 // x402 permission management
@@ -129,13 +137,15 @@ export function initPermissionManage() {
     [swarmPermsSigningToggle, 'signing'],
   ]) {
     toggle?.addEventListener('change', async () => {
-      if (!swarmPermsKey) return;
+      const view = swarmView;
+      if (!view) return;
       if (toggle.checked) {
         toggle.checked = false;
         syncSwarmRuleToggles();
         return;
       }
       await turnSwarmSwitchOff(
+        view,
         toggle,
         (origin) => window.swarmPermissions.setAutoApprove(origin, type, false),
         `${type} auto-approve`,
@@ -146,13 +156,15 @@ export function initPermissionManage() {
   // Messaging is granted only from a messaging prompt main shows (freedom-
   // core design 0011, PRQ-7b): here it can only be revoked.
   swarmPermsMessagingToggle?.addEventListener('change', async () => {
-    if (!swarmPermsKey) return;
+    const view = swarmView;
+    if (!view) return;
     if (swarmPermsMessagingToggle.checked) {
       swarmPermsMessagingToggle.checked = false;
       syncSwarmMessagingToggle();
       return;
     }
     await turnSwarmSwitchOff(
+      view,
       swarmPermsMessagingToggle,
       (origin) => window.swarmPermissions.revokeMessaging(origin),
       'messaging',
@@ -163,13 +175,15 @@ export function initPermissionManage() {
   // prompt. Off: the site stops seeing the batches it added; they stay with
   // the node, and still its.
   swarmPermsStorageToggle?.addEventListener('change', async () => {
-    if (!swarmPermsKey) return;
+    const view = swarmView;
+    if (!view) return;
     if (swarmPermsStorageToggle.checked) {
       swarmPermsStorageToggle.checked = false;
       syncSwarmStorageToggle();
       return;
     }
     await turnSwarmSwitchOff(
+      view,
       swarmPermsStorageToggle,
       (origin) => window.swarmPermissions.revokeStorage(origin),
       'storage',
@@ -326,6 +340,7 @@ async function handleDappDisconnect() {
 
 export async function showSwarmPermissions(permissionKey, options = {}) {
   if (signatureInFlightBlocks('swarm permissions')) return;
+  const opening = ++swarmOpenings;
 
   // A site the core holds no connection for has nothing to manage. One the
   // core can't be asked about still opens: the screen says so.
@@ -335,26 +350,27 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
   } catch (err) {
     console.error('[PermissionManage] Reading the Swarm permission failed:', err);
   }
-  if (permission === null) return;
+  if (opening !== swarmOpenings || permission === null) return;
 
   const unlocked = await ensurePublisherIdentityUnlocked(permissionKey);
-  if (!unlocked) {
-    return;
-  }
+  if (opening !== swarmOpenings || !unlocked) return;
 
   if (signatureInFlightBlocks('swarm permissions')) return;
   hideAllSubscreens();
-  swarmPermsKey = permissionKey;
-  swarmControlsGeneration += 1;
+  const view = { key: permissionKey, generation: 0 };
+  swarmView = view;
   if (swarmPermsSite) swarmPermsSite.textContent = permissionKey;
   // The switches show once a reading of this site has set them, read again
   // now the screen opens (the unlock may have taken a while).
   swarmPermsSwitches?.classList.add('hidden');
   setSwarmPermsError('');
 
-  await refreshSwarmPermissionControls(permissionKey);
-  await renderManifestGrant(permissionKey);
-  await refreshSwarmIdentitySection();
+  await refreshSwarmPermissionControls(view);
+  if (!swarmViewIs(view)) return;
+  await renderManifestGrant(view);
+  if (!swarmViewIs(view)) return;
+  await refreshSwarmIdentitySection(view);
+  if (!swarmViewIs(view)) return;
 
   walletState.identityView?.classList.add('hidden');
   swarmPermsScreen?.classList.remove('hidden');
@@ -370,15 +386,15 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
  * each with its own Remove: the rule is per publisher, so is its revocation.
  * Only the site's own ACT prompt allows one; here one only goes.
  */
-async function renderActGrants(origin) {
+async function renderActGrants(view) {
   if (!swarmPermsActList) return;
   let grants = [];
   try {
-    grants = (await window.swarmPermissions.getActGrants(origin)) || [];
+    grants = (await window.swarmPermissions.getActGrants(view.key)) || [];
   } catch (err) {
     console.error('[PermissionManage] Failed to load ACT rules:', err);
   }
-  if (swarmPermsKey !== origin) return;
+  if (!swarmViewIs(view)) return;
 
   swarmPermsActList.innerHTML = '';
   if (!grants.length) {
@@ -412,13 +428,15 @@ async function renderActGrants(origin) {
     removeBtn.className = 'perms-tx-remove';
     removeBtn.textContent = 'Remove';
     removeBtn.addEventListener('click', async () => {
-      swarmControlsGeneration += 1;
+      if (!swarmViewIs(view)) return;
+      view.generation += 1;
       try {
-        await window.swarmPermissions.revokeAct(origin, grant.publicKey);
+        await window.swarmPermissions.revokeAct(view.key, grant.publicKey);
       } catch (err) {
         console.error('[PermissionManage] Removing the ACT rule failed:', err);
       }
-      await refreshSwarmPermissionControls(origin);
+      if (!swarmViewIs(view)) return;
+      await refreshSwarmPermissionControls(view);
     });
 
     row.appendChild(info);
@@ -427,9 +445,20 @@ async function renderActGrants(origin) {
   }
 }
 
-async function renderManifestGrant(origin) {
+async function renderManifestGrant(view) {
   if (!swarmPermsManifestSection || !swarmPermsManifestList) return;
-  const record = await window.swarmManifest?.get?.(origin);
+  let record;
+  try {
+    record = await window.swarmManifest?.get?.(view.key);
+  } catch (err) {
+    // The screen still opens, saying it couldn't read the site.
+    console.error('[PermissionManage] Reading the Swarm manifest record failed:', err);
+    if (!swarmViewIs(view)) return;
+    swarmPermsManifestSection.classList.add('hidden');
+    setSwarmPermsError(SWARM_UNREADABLE);
+    return;
+  }
+  if (!swarmViewIs(view)) return;
   const entries = Object.entries(record?.acknowledged || {});
   swarmPermsManifestSection.classList.toggle('hidden', entries.length === 0);
   swarmPermsManifestList.innerHTML = '';
@@ -446,14 +475,17 @@ async function renderManifestGrant(origin) {
       button.className = 'perms-tx-remove';
       button.textContent = 'Ask each time';
       button.addEventListener('click', async () => {
-        swarmControlsGeneration += 1;
+        if (!swarmViewIs(view)) return;
+        view.generation += 1;
         try {
-          await window.swarmManifest.useIndividual(origin, capability);
+          await window.swarmManifest.useIndividual(view.key, capability);
         } catch (err) {
           console.error('[PermissionManage] Asking each time failed:', err);
         }
-        await refreshSwarmPermissionControls(origin);
-        await renderManifestGrant(origin);
+        if (!swarmViewIs(view)) return;
+        await refreshSwarmPermissionControls(view);
+        if (!swarmViewIs(view)) return;
+        await renderManifestGrant(view);
       });
       row.appendChild(button);
     }
@@ -481,21 +513,24 @@ async function renderManifestGrant(origin) {
  *   core refused the change, or failed after making it), and the reading
  *   shows it so;
  * - 'unconfirmed': main didn't, and there's no reading (the read failed, or
- *   a later change's read replaces it).
+ *   a later change's read replaces it);
+ * - 'stale': `view` is no longer the screen's opening, so nothing is shown
+ *   and the caller shows nothing either.
  */
-async function turnSwarmSwitchOff(toggle, turnOff, what, sync, { was = true } = {}) {
-  swarmControlsGeneration += 1;
-  const origin = swarmPermsKey;
+async function turnSwarmSwitchOff(view, toggle, turnOff, what, sync, { was = true } = {}) {
+  if (!swarmViewIs(view)) return 'stale';
+  view.generation += 1;
   let off = false;
   try {
-    off = (await turnOff(origin)) === true;
+    off = (await turnOff(view.key)) === true;
   } catch (err) {
     console.error(`[WalletUI] Turning off Swarm ${what} failed:`, err);
   }
-  if (swarmPermsKey !== origin) return off ? 'off' : 'unconfirmed';
+  if (!swarmViewIs(view)) return 'stale';
   if (toggle) toggle.checked = off ? false : was;
   sync();
-  const shown = await refreshSwarmPermissionControls(origin);
+  const shown = await refreshSwarmPermissionControls(view);
+  if (!swarmViewIs(view)) return 'stale';
   if (off) return 'off';
   if (!shown || !toggle) return 'unconfirmed';
   return toggle.checked ? 'read-on' : 'read-off';
@@ -507,25 +542,28 @@ async function turnSwarmSwitchOff(toggle, turnOff, what, sync, { was = true } = 
  * queued before it): the five switches from that one reading, then its ACT
  * rules and banner. Resolves `{ permission }` once shown (null permission:
  * the core holds no connection, every switch off), or null when nothing was
- * shown: a later change, read or site began after this read, or the read
- * failed, which keeps what the screen shows and says so.
+ * shown: `view` isn't the screen's opening (then it doesn't even take a
+ * generation), a later change or read of the same opening began after this
+ * one, or the read failed, which keeps what the screen shows and says so.
  */
-async function refreshSwarmPermissionControls(origin) {
-  const generation = ++swarmControlsGeneration;
-  const current = () => generation === swarmControlsGeneration && swarmPermsKey === origin;
+async function refreshSwarmPermissionControls(view) {
+  if (!swarmViewIs(view)) return null;
+  const generation = ++view.generation;
+  const newest = () => swarmViewIs(view) && generation === view.generation;
   let permission;
   try {
-    permission = await window.swarmPermissions.getPermission(origin);
+    permission = await window.swarmPermissions.getPermission(view.key);
   } catch (err) {
     console.error('[PermissionManage] Reading the Swarm permission failed:', err);
-    if (current()) setSwarmPermsError(SWARM_UNREADABLE);
+    if (newest()) setSwarmPermsError(SWARM_UNREADABLE);
     return null;
   }
-  if (!current()) return null;
+  if (!newest()) return null;
   setSwarmPermsError('');
   renderSwarmSwitches(permission);
-  await renderActGrants(origin);
-  updateSwarmConnectionBanner(origin);
+  await renderActGrants(view);
+  if (!swarmViewIs(view)) return null;
+  updateSwarmConnectionBanner(view.key);
   return { permission: permission || null };
 }
 
@@ -587,8 +625,7 @@ function syncSwarmRuleToggles() {
 export function closeSwarmPerms() {
   swarmPermsScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
-  swarmPermsKey = null;
-  swarmControlsGeneration += 1;
+  swarmView = null;
   setSwarmPermsError('');
   swarmPermsIdentityState = null;
   if (swarmPermsActList) swarmPermsActList.innerHTML = '';
@@ -600,9 +637,10 @@ export function closeSwarmPerms() {
 }
 
 async function handleSwarmDisconnect() {
-  if (!swarmPermsKey) return;
-  await disconnectSwarmApp(swarmPermsKey);
-  closeSwarmPerms();
+  const view = swarmView;
+  if (!view) return;
+  await disconnectSwarmApp(view.key);
+  if (swarmViewIs(view)) closeSwarmPerms();
 }
 
 async function ensurePublisherIdentityUnlocked(permissionKey) {
@@ -616,15 +654,18 @@ async function ensurePublisherIdentityUnlocked(permissionKey) {
   }
 }
 
-async function refreshSwarmIdentitySection(note = '') {
-  if (!swarmPermsKey) return;
+async function refreshSwarmIdentitySection(view, note = '') {
+  if (!swarmViewIs(view)) return;
+  let state;
   try {
-    swarmPermsIdentityState = await loadOrCreateIdentityState(swarmPermsKey);
+    state = await loadOrCreateIdentityState(view.key);
   } catch (err) {
     console.error('[PermissionManage] Failed to load Swarm identities:', err);
-    swarmPermsIdentityState = null;
+    state = null;
   }
-  renderSwarmIdentitySection(note);
+  if (!swarmViewIs(view)) return;
+  swarmPermsIdentityState = state;
+  renderSwarmIdentitySection(view, note);
 }
 
 async function loadOrCreateIdentityState(origin) {
@@ -635,10 +676,10 @@ async function loadOrCreateIdentityState(origin) {
   return state;
 }
 
-function renderSwarmIdentitySection(note) {
+function renderSwarmIdentitySection(view, note) {
   renderPublisherIdentitySelector(swarmPermsIdentitySelector, swarmPermsIdentityState, {
-    onSelect: (identity) => activateSwarmIdentity(identity),
-    onCreateAppScoped: () => createSwarmAppScopedIdentity(),
+    onSelect: (identity) => activateSwarmIdentity(view, identity),
+    onCreateAppScoped: () => createSwarmAppScopedIdentity(view),
   });
 
   if (swarmPermsIdentityNote) {
@@ -659,49 +700,53 @@ const FEED_NOTES = Object.freeze({
 /**
  * Feed auto-approve off once the site's identity changed, as its switch
  * turns it off: the note the change shows, which says only what main
- * confirmed or reads.
+ * confirmed or reads, or null once `view` isn't the screen's opening.
  */
-async function disableFeedAutoApprove() {
-  if (!swarmPermsKey) return FEED_NOTES.unconfirmed;
+async function disableFeedAutoApprove(view) {
   const shown = await turnSwarmSwitchOff(
+    view,
     swarmPermsFeedsToggle,
     (origin) => window.swarmPermissions.setAutoApprove(origin, 'feeds', false),
     'feeds auto-approve',
     syncSwarmRuleToggles,
     { was: swarmPermsFeedsToggle?.checked === true }
   );
-  return FEED_NOTES[shown];
+  return shown === 'stale' ? null : FEED_NOTES[shown];
 }
 
-async function activateSwarmIdentity(identity) {
-  if (!swarmPermsKey || !identity) return;
+async function activateSwarmIdentity(view, identity) {
+  if (!swarmViewIs(view) || !identity) return;
   if (identity.id === swarmPermsIdentityState?.activeIdentityId) return;
 
-  if (identity.id === BEE_WALLET_IDENTITY_ID) {
-    swarmPermsIdentityState = await window.swarmFeedStore.ensureAntWalletIdentity(swarmPermsKey, { activate: true });
-  } else {
-    swarmPermsIdentityState = await window.swarmFeedStore.activateFeedIdentity(swarmPermsKey, identity.id);
-  }
-  const feeds = await disableFeedAutoApprove();
-  renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(swarmPermsIdentityState))} is now active. ${feeds}`);
+  const state =
+    identity.id === BEE_WALLET_IDENTITY_ID
+      ? await window.swarmFeedStore.ensureAntWalletIdentity(view.key, { activate: true })
+      : await window.swarmFeedStore.activateFeedIdentity(view.key, identity.id);
+  if (!swarmViewIs(view)) return;
+  swarmPermsIdentityState = state;
+  const feeds = await disableFeedAutoApprove(view);
+  if (!swarmViewIs(view) || feeds === null) return;
+  renderSwarmIdentitySection(view, `${identityLabel(getActivePublisherIdentity(state))} is now active. ${feeds}`);
 }
 
-async function createSwarmAppScopedIdentity() {
-  if (!swarmPermsKey) return;
+async function createSwarmAppScopedIdentity(view) {
+  if (!swarmViewIs(view)) return;
   swarmPermsScreen?.classList.add('hidden');
   try {
-    const state = await showPublisherIdentityCreate(swarmPermsKey);
+    const state = await showPublisherIdentityCreate(view.key);
+    if (!swarmViewIs(view)) return;
     swarmPermsScreen?.classList.remove('hidden');
     if (state) {
       swarmPermsIdentityState = state;
-      const feeds = await disableFeedAutoApprove();
-      renderSwarmIdentitySection(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. ${feeds}`);
+      const feeds = await disableFeedAutoApprove(view);
+      if (!swarmViewIs(view) || feeds === null) return;
+      renderSwarmIdentitySection(view, `${identityLabel(getActivePublisherIdentity(state))} was created and selected. ${feeds}`);
     } else {
-      await refreshSwarmIdentitySection();
+      await refreshSwarmIdentitySection(view);
     }
   } catch (err) {
     console.error('[PermissionManage] Publisher identity creation dismissed:', err);
-    closeSwarmPerms();
+    if (swarmViewIs(view)) closeSwarmPerms();
   }
 }
 
