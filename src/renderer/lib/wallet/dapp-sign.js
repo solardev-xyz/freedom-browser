@@ -71,8 +71,17 @@ export function initDappSign() {
   dappSignApproveBtn = document.getElementById('dapp-sign-approve');
   dappSignAutoApproveCheckbox = document.getElementById('dapp-sign-auto-approve');
 
-  // Register screen hider
-  registerScreenHider(() => dappSignScreen?.classList.add('hidden'));
+  // Register screen hider. Another screen taking the sidebar ends a message
+  // on screen: nothing brings it back, and the page waits on it with no
+  // deadline (#1622), so it is answered now. A signature in flight (a Safe
+  // ceremony's board takes the screen) carries on.
+  registerScreenHider(() => {
+    if (dappSignPending && !dappSignPending.signing && isDappSignScreenShowing()) {
+      rejectDappSign();
+      dappSignPending = null;
+    }
+    dappSignScreen?.classList.add('hidden');
+  });
   // Showing an undecided message: newcomers wait (dapp-prompt-guard.js).
   registerDappPrompt(
     () => dappSignPending !== null && Boolean(dappSignScreen) && !dappSignScreen.classList.contains('hidden')
@@ -484,7 +493,13 @@ export function dismissDappSign(webview) {
   if (!webview || !dappSignPending || dappSignPending.webview !== webview) return;
   if (dappSignPending.signing) return;
   rejectDappSign();
-  closeDappSign();
+  // Still being prepared, never shown: there is no screen to take down.
+  if (isDappSignScreenShowing()) closeDappSign();
+  else dappSignPending = null;
+}
+
+function isDappSignScreenShowing() {
+  return Boolean(dappSignScreen) && !dappSignScreen.classList.contains('hidden');
 }
 
 function closeDappSign() {

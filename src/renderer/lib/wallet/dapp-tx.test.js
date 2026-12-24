@@ -341,6 +341,20 @@ describe('dapp-tx approval lifecycle', () => {
     expect(second.settled.state).toBe('pending');
   });
 
+  // #1622: see dapp-sign.test.js.
+  test('another screen taking the sidebar answers the transaction on screen with 4001', async () => {
+    const { elements, openApproval, hideForOtherScreen } = await loadDappTx();
+    const { settled, promise } = await openApproval();
+
+    hideForOtherScreen();
+    await promise;
+
+    expect(settled).toMatchObject({ state: 'rejected', value: { code: 4001 } });
+    elements['dapp-tx-approve'].dispatch('click');
+    await flush();
+    expect(window.wallet.dappSendTransaction).not.toHaveBeenCalled();
+  });
+
   test('a failed preparation answers the dApp and holds off nothing', async () => {
     const { openApproval } = await loadDappTx();
     window.networks.getChains.mockRejectedValueOnce(new Error('chains unavailable'));

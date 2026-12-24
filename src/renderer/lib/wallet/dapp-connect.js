@@ -71,7 +71,15 @@ export function initDappConnect() {
   dappConnectionManage = document.getElementById('dapp-connection-manage');
 
   // Register screen hider
-  registerScreenHider(() => dappConnectScreen?.classList.add('hidden'));
+  // Another screen taking the sidebar ends a connect request on screen; see
+  // dapp-sign.js (#1622). A grant being written carries on.
+  registerScreenHider(() => {
+    if (dappConnectPending && !dappConnectPending.deciding && isDappConnectScreenShowing()) {
+      rejectDappConnect();
+      dappConnectPending = null;
+    }
+    dappConnectScreen?.classList.add('hidden');
+  });
   // Showing an undecided connection: newcomers wait (dapp-prompt-guard.js).
   registerDappPrompt(
     () => dappConnectPending !== null && Boolean(dappConnectScreen) && !dappConnectScreen.classList.contains('hidden')
@@ -320,7 +328,12 @@ export function dismissDappConnect(webview) {
   if (!webview || !dappConnectPending || dappConnectPending.webview !== webview) return;
   if (dappConnectPending.deciding) return;
   rejectDappConnect();
-  closeDappConnect();
+  if (isDappConnectScreenShowing()) closeDappConnect();
+  else dappConnectPending = null;
+}
+
+function isDappConnectScreenShowing() {
+  return Boolean(dappConnectScreen) && !dappConnectScreen.classList.contains('hidden');
 }
 
 function closeDappConnect() {

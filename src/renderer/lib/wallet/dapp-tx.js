@@ -102,7 +102,15 @@ export function initDappTx() {
   dappTxAutoApproveCheckbox = document.getElementById('dapp-tx-auto-approve');
 
   // Register screen hider
-  registerScreenHider(() => dappTxScreen?.classList.add('hidden'));
+  // Another screen taking the sidebar ends a transaction on screen; see
+  // dapp-sign.js (#1622). One being signed or sent carries on.
+  registerScreenHider(() => {
+    if (dappTxPending && !dappTxPending.signing && isDappTxScreenShowing()) {
+      rejectDappTx();
+      dappTxPending = null;
+    }
+    dappTxScreen?.classList.add('hidden');
+  });
   // Showing an undecided transaction: newcomers wait (dapp-prompt-guard.js).
   registerDappPrompt(
     () => dappTxPending !== null && Boolean(dappTxScreen) && !dappTxScreen.classList.contains('hidden')
@@ -658,7 +666,12 @@ export function dismissDappTx(webview) {
   if (!webview || !dappTxPending || dappTxPending.webview !== webview) return;
   if (dappTxPending.signing) return;
   rejectDappTx();
-  closeDappTx();
+  if (isDappTxScreenShowing()) closeDappTx();
+  else dappTxPending = null;
+}
+
+function isDappTxScreenShowing() {
+  return Boolean(dappTxScreen) && !dappTxScreen.classList.contains('hidden');
 }
 
 function closeDappTx() {

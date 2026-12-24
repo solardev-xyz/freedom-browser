@@ -198,6 +198,43 @@ describe('dapp-sign approval lifecycle', () => {
     expect(second.settled.state).toBe('pending');
   });
 
+  // #1622: nothing brings a hidden prompt back, and the page waits on it
+  // with no deadline, so another screen taking the sidebar answers it.
+  test('another screen taking the sidebar answers the message on screen with 4001', async () => {
+    const { elements, openApproval, hideForOtherScreen, executeSign } = await loadDappSign();
+    const { settled, promise } = await openApproval();
+
+    hideForOtherScreen();
+    await promise;
+
+    expect(settled).toMatchObject({ state: 'rejected', value: { code: 4001 } });
+    elements['dapp-sign-approve'].dispatch('click');
+    await flush();
+    expect(executeSign).not.toHaveBeenCalled();
+  });
+
+  test('a page leaving while its prompt is still being prepared answers it and repaints nothing', async () => {
+    const { mod, elements } = await loadDappSign();
+    const { walletState } = require('./wallet-state.js');
+    // A vault account: preparing waits on the vault status.
+    require('./wallet-utils.js').bypassUnlockGateForDevice.mockReturnValueOnce(false);
+    let status;
+    window.identity = { getStatus: jest.fn(() => new Promise((resolve) => (status = resolve))) };
+    const webview = {};
+    const pending = mod.showDappSignApproval(webview, 'https://app.example', 'personal_sign', ['0xdeadbeef', '0xvault']);
+    await flush();
+    // Another screen is up meanwhile.
+    walletState.identityView.classList.add('hidden');
+
+    mod.dismissDappSign(webview);
+    await expect(pending).rejects.toMatchObject({ code: 4001 });
+    expect(walletState.identityView.classList.contains('hidden')).toBe(true);
+
+    status({ isUnlocked: true });
+    await flush();
+    expect(elements['sidebar-dapp-sign'].classList.contains('hidden')).toBe(true);
+  });
+
   test('a prompt shown while this one prepared keeps the screen', async () => {
     const { mod, elements } = await loadDappSign();
     // A vault account: preparing waits on the vault status.

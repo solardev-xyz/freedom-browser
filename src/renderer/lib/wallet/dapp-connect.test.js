@@ -320,6 +320,19 @@ describe('dapp-connect prompt', () => {
     expect(first.state).toBe('resolved');
   });
 
+  // #1622: see dapp-sign.test.js.
+  test('another screen taking the sidebar answers the connect request on screen with 4001', async () => {
+    const { elements, grantPermission, openConnect, hideForOtherScreen } = await loadDappConnectPrompt();
+    const first = openConnect('https://app.example');
+
+    hideForOtherScreen();
+
+    expect(first).toMatchObject({ state: 'rejected', value: { code: 4001 } });
+    elements['dapp-connect-approve'].dispatch('click');
+    await flush();
+    expect(grantPermission).not.toHaveBeenCalled();
+  });
+
   test('a prompt another screen hid holds off nothing', async () => {
     const { openConnect, hideForOtherScreen } = await loadDappConnectPrompt();
     openConnect('https://app.example');
