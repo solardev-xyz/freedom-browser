@@ -174,7 +174,10 @@ function coreBatchAnswer(id, out) {
   // floor(balance / price) seconds, round 49), and an explicit null apart:
   // a description that read the balance and price and found no whole block
   // left (round 50). Missing or another value says nothing.
-  const expiresAt = typeof batch.expiresAt === 'string' || batch.expiresAt === null ? batch.expiresAt : undefined;
+  // Only the description's (its own rounding): an add's nested batch comes
+  // from the node's stamp status, whose seconds round otherwise (round 51).
+  const described = batch === out.result;
+  const expiresAt = described && (typeof batch.expiresAt === 'string' || batch.expiresAt === null) ? batch.expiresAt : undefined;
   return { verdict: 'live', depth: batch.depth, ...(expiresAt !== undefined ? { expiresAt } : {}) };
 }
 

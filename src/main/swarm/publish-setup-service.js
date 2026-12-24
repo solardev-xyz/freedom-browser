@@ -100,6 +100,11 @@ const DEPTH_RECHECKS = 4;
 const WATCH_REFRESH_MS = 15_000;
 const STARTUP_REFRESH_MS = 3_000;
 const PROBE_TIMEOUT_MS = 5_000;
+// The node's list: Ant enriches every batch from the chain before it
+// answers, in sequence, and allows that 8 s (its stamps.rs): a slow but
+// complete list must not time out here and stall a purchase (Codex round
+// 51). Its own read's 10 s, and a margin.
+const LIST_TIMEOUT_MS = 12_000;
 const READINESS_MAX_AGE_MS = 2_000;
 const STATE_MAX_AGE_MS = 5_000;
 // After a buy, how often and how long to wait for the node to call the new
@@ -2579,7 +2584,7 @@ function createPublishSetupService({
     const [nodeRes, readinessRes, stampsRes] = await Promise.all([
       api.getNode({ timeoutMs: PROBE_TIMEOUT_MS }),
       api.getReadiness({ timeoutMs: PROBE_TIMEOUT_MS }),
-      api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS }),
+      api.getStamps({ timeoutMs: LIST_TIMEOUT_MS }),
     ]);
     if (!sameNode(probedOn) || gen !== probeGen) return;
     const stamps = listOf(stampsRes);
@@ -3423,7 +3428,7 @@ function createPublishSetupService({
     confirmTimer = null;
     if (operation !== current || current.phase !== 'confirming') return;
     // A boundary read: an observation of the list like any other.
-    const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+    const res = await api.getStamps({ timeoutMs: LIST_TIMEOUT_MS });
     if (operation !== current || current.phase !== 'confirming') return;
     const listed = res.ok && Array.isArray(res.data?.stamps);
     const batch = listed
@@ -4060,7 +4065,7 @@ function createPublishSetupService({
     // depth the bridge checks it at.
     if (current.kind === 'extend') {
       // A boundary read: recorded and checked as it answers.
-      const listed = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+      const listed = await api.getStamps({ timeoutMs: LIST_TIMEOUT_MS });
       const listedSeq = listed.read?.seq ?? null;
       if (disposed || operation !== current) return;
       const batch = Array.isArray(listed?.data?.stamps)
@@ -4514,7 +4519,7 @@ function createPublishSetupService({
     // A boundary read (Codex round 38): what the node's list shows is
     // recorded and checked against the standing ask the moment it answers,
     // before the price is awaited, so a withdrawal is published at once.
-    const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+    const res = await api.getStamps({ timeoutMs: LIST_TIMEOUT_MS });
     const listSeq = res.read?.seq ?? null;
     // Another read took over meanwhile: this list changes nothing, its
     // errors included (that read has its own).
@@ -4643,7 +4648,7 @@ function createPublishSetupService({
   // check's): the newest observation, recorded only for the node it asked.
   async function readInventory() {
     // A boundary read: recorded, and checked, as it answers.
-    await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+    await api.getStamps({ timeoutMs: LIST_TIMEOUT_MS });
   }
   // The list read again in full because a read left room or a batch
   // unconfirmed: one at a time, however many reads asked for it (round 41).
@@ -4805,9 +4810,70 @@ function createPublishSetupService({
     // nothing.
     const bound = amountBounds.get(id);
     if (bound && bound.amount < balance) observe(`remaining:${id}`, bound.seq, REMAINING_MOVED, { check: false });
+    // The newest list with this batch's row (Codex round 51): its amount less
+    // the balance is the reply's one payout, so every row's balance follows,
+    // and their countdowns must share one whole rate.
+    const own = listRows?.run === nodeRun ? listRows.rows.find((row) => row.id === id) : null;
+    if (own && own.amount >= balance) {
+      const payout = own.amount - balance;
+      let low = 1n;
+      let high = null;
+      for (const { amount, ttl } of listRows.rows) {
+        const left = amount - payout;
+        if (left < 0n) {
+          high = 0n;
+          break;
+        }
+        const five = 5n * left;
+        if (five / (ttl + 1n) + 1n > low) low = five / (ttl + 1n) + 1n;
+        if (ttl > 0n && (high === null || five / ttl < high)) high = five / ttl;
+      }
+      if (high !== null && low > high) observe(`remaining:${id}`, listRows.seq, REMAINING_MOVED, { check: false });
+    }
   }
   // The newest amount (or value) read of each batch, with its request id.
   const amountBounds = new Map();
+  // The newest list's rows that carry the chain's figures (Codex round 51):
+  // every real stamp of one reply has amount = balance + payout and a
+  // countdown of floor(5 x balance / rate), with one rate and one payout
+  // for the whole reply (Ant v0.5.81 stamps.rs). Placeholders, batches gone
+  // from the chain, -1 and saturated figures are left out; amounts of
+  // separate replies are never combined.
+  let listRows = null;
+  const SATURATED = 2n ** 128n - 1n;
+  function keepListRows(seq, stamps) {
+    const rows = [];
+    for (const stamp of stamps ?? []) {
+      const id = normalizeBatchId(stamp?.batchID);
+      const raw = stamp?.amount;
+      const amount = toBigInt(decimal(typeof raw === 'number' && Number.isSafeInteger(raw) ? String(raw) : raw) ?? null);
+      const ttl = stamp?.batchTTL;
+      if (!id || amount === null || amount >= SATURATED || stamp.exists === false || isPlaceholderStamp(stamp) || !Number.isSafeInteger(ttl) || ttl < 0) continue;
+      rows.push({ id, amount, ttl: BigInt(ttl) });
+    }
+    if (!listRows || listRows.run !== nodeRun || listRows.seq < seq) listRows = { seq, run: nodeRun, rows };
+  }
+  // Whether one payout fits every row at `rate`: a countdown T gives a
+  // balance in [ceil(T x rate / 5), ceil((T + 1) x rate / 5) - 1], and the
+  // payout is the amount less it, never below zero.
+  function listAdmitsRate(rows, rate) {
+    let low = 0n;
+    let high = null;
+    for (const { amount, ttl } of rows) {
+      const least = (ttl * rate + 4n) / 5n;
+      const most = ((ttl + 1n) * rate + 4n) / 5n - 1n;
+      if (amount - most > low) low = amount - most;
+      if (high === null || amount - least < high) high = amount - least;
+    }
+    return high === null || low <= high;
+  }
+  // The rate confirmed against the newest list, in either order: one its
+  // rows admit no common payout at is unconfirmed from that list.
+  function checkListRate() {
+    const seen = observations.get('rate');
+    if (listRows?.run !== nodeRun || listRows.rows.length === 0 || !seen || seen.failed || !isDecimal(seen.value)) return;
+    if (!listAdmitsRate(listRows.rows, BigInt(seen.value))) observe('rate', listRows.seq, undefined, { check: false });
+  }
   function observeAmount(seq, id, batch, value) {
     const amount = toBigInt(decimal(typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value) ?? null);
     if (amount === null || batch?.exists === false || isPlaceholderStamp(batch)) return;
@@ -4900,6 +4966,7 @@ function createPublishSetupService({
   // failed read leaves the batch an extension targets unknown too. Checked
   // against the standing ask and approval the moment it answers.
   function observeList(seq, at, stamps, { check = true, of = nodeNow() } = {}) {
+    keepListRows(seq, stamps);
     recordInventory(seq, at, stamps ? listHasRoom(stamps) : null, of);
     observe('room', seq, stamps ? listHasRoom(stamps) : undefined, { check: false });
     for (const stamp of stamps ?? []) {
@@ -4913,6 +4980,7 @@ function createPublishSetupService({
       observeAmount(seq, id, stamp, stamp.amount);
     }
     if ((stamps ?? []).some(readsNoRate)) observe('rate', seq, undefined, { check: false });
+    checkListRate();
     const target = operation?.kind === 'extend' ? operation.params.batchId : null;
     if (target && !stamps) observe(`batch:${target}`, seq, undefined, { check: false });
     else if (target && !stamps.some((stamp) => normalizeBatchId(stamp?.batchID) === target)) observe(`batch:${target}`, seq, 'absent', { check: false });
@@ -4931,6 +4999,7 @@ function createPublishSetupService({
   // ask that stands on room or that batch is withheld, never refused, and
   // the list is read again in full.
   function observePartialList(seq, stamps) {
+    keepListRows(seq, stamps);
     const target = operation?.kind === 'extend' ? operation.params.batchId : null;
     for (const stamp of stamps ?? []) {
       const id = normalizeBatchId(stamp?.batchID);
@@ -4942,6 +5011,7 @@ function createPublishSetupService({
       observeAmount(seq, id, stamp, stamp.amount);
     }
     if ((stamps ?? []).some(readsNoRate)) observe('rate', seq, undefined, { check: false });
+    checkListRate();
     const roomShown = Boolean(stamps) && listHasRoom(stamps);
     observe('room', seq, roomShown ? true : undefined, { check: false });
     // Room it shows is room for what the approval card says (round 40).
@@ -5088,7 +5158,9 @@ function createPublishSetupService({
     if (stamp) observeCountdown(seq, id, stamp);
     if (stamp) observeAmount(seq, id, stamp, stamp.amount);
     if (readsNoRate(stamp)) observe('rate', seq, undefined, { check: false });
-    observe(`batch:${id}`, seq, stamp ? batchFact(stamp) : undefined);
+    observe(`batch:${id}`, seq, stamp ? batchFact(stamp) : undefined, { check: false });
+    // Checked once, whichever of its facts was the newest (Codex round 51).
+    checkAsk();
   }
   // A batch as the chain holds it (the agent's inspection). If it disagrees
   // with the list (another depth; no time left as the chain counts it, or a
@@ -5106,7 +5178,10 @@ function createPublishSetupService({
     if (ttl < 0) observe('rate', seq, undefined, { check: false });
     observeCountdown(seq, id, data);
     observeAmount(seq, id, data, data.value);
-    observe(`batch:${id}`, seq, ttl > 0 ? 'live' : 'chain-unconfirmed');
+    observe(`batch:${id}`, seq, ttl > 0 ? 'live' : 'chain-unconfirmed', { check: false });
+    // Checked once, whichever of its facts was the newest: a newer list of
+    // the batch leaves its failed rate standing (Codex round 51).
+    checkAsk();
   }
   // What the core read of one batch on Gnosis for a site's add (round 39):
   // the batch gone, or no balance left, or its depth there. Like the chain
@@ -5114,11 +5189,11 @@ function createPublishSetupService({
   // batch and has it read again; it is never kept as a drain, and one batch
   // says nothing of room.
   function recordCoreBatch(seq, id, { verdict, depth, expiresAt }, from = now()) {
-    if (verdict === 'expired') observe(`batch:${id}`, seq, 'core-expired');
-    else if (verdict === 'absent') observe(`batch:${id}`, seq, 'core-absent');
+    if (verdict === 'expired') observe(`batch:${id}`, seq, 'core-expired', { check: false });
+    else if (verdict === 'absent') observe(`batch:${id}`, seq, 'core-absent', { check: false });
     // The core couldn't read the batch on Gnosis (round 41): unconfirmed
     // until a readable read.
-    else if (verdict === 'unreadable') observe(`batch:${id}`, seq, undefined);
+    else if (verdict === 'unreadable') observe(`batch:${id}`, seq, undefined, { check: false });
     else if (verdict === 'live' && Number.isInteger(depth)) {
       observeDepth(seq, id, depth);
       // An explicit null: no whole block left (round 50), apart from an
@@ -5130,8 +5205,10 @@ function createPublishSetupService({
         checkRemaining(id);
         checkResize(id);
       }
-      observe(`batch:${id}`, seq, 'live');
+      observe(`batch:${id}`, seq, 'live', { check: false });
     }
+    // Checked once, whichever of its facts was the newest (Codex round 51).
+    checkAsk();
   }
   // A quote: exactly that purchase's price, and the payer's balances. A
   // failed one leaves that price unconfirmed, at its request id (round 38).
@@ -5202,8 +5279,10 @@ function createPublishSetupService({
       const rate = rateOf(query, data);
       if (rate !== undefined) {
         observe('rate', seq, rate, { check: false });
-        // A resize price that answered first, against this rate (round 48).
+        // A resize price that answered first, against this rate (round 48),
+        // and a list (round 51).
         checkMixedQuotes();
+        checkListRate();
       }
       if (!query.batchId) observePlanDeposit(seq, data);
       // A plain extension's price gives the batch's depth on the chain, any
@@ -5316,6 +5395,7 @@ function createPublishSetupService({
     if (raw === undefined) return;
     observe('rate', seq, (BigInt(raw) > 1n ? BigInt(raw) : 1n).toString(), { check: false });
     checkMixedQuotes();
+    checkListRate();
     checkAsk();
   }
   // Any plan's price gives the book's deposit due, the same for every plan
@@ -5525,7 +5605,12 @@ function createPublishSetupService({
   // (Codex rounds 47, 48). A failure in transport says nothing of it.
   function recordBookBalance(seq, data, answer = null) {
     const total = toBigInt(decimal(data?.totalBalance) ?? null);
-    const present = total !== null ? total > 0n : !data && (answer?.status === 502 || answer?.status === 504) && isAntAnswer(answer);
+    // A readable total with Ant's own note on its available credit (its
+    // issued-cheques total or the book's payout couldn't be read, or the
+    // ledger lost its figures) comes only from a book it found, a zero one
+    // included: no book answers two bare zeros (Codex round 51).
+    const noted = Boolean(data) && (typeof data.availableBalanceError === 'string' || typeof data.chequeLedgerLost === 'string');
+    const present = total !== null ? total > 0n || noted : !data && (answer?.status === 502 || answer?.status === 504) && isAntAnswer(answer);
     if (!bookTotalRead || bookTotalRead.run !== nodeRun || bookTotalRead.seq < seq) bookTotalRead = { seq, run: nodeRun, total, present };
     // A book there where the last deposit read found none (round 47).
     if (bookAbsent?.run === nodeRun) challengeAbsence(bookAbsent.wallet);

@@ -5228,6 +5228,122 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   }
 
   // ---------------------------------------------------------------------------
+  // Round 51.
+  // ---------------------------------------------------------------------------
+  // One list reply: every real stamp's amount is its balance plus one
+  // payout, its countdown floor(5 x balance / rate) at one rate.
+  const PAYOUT = 1_000_000n;
+  const rowsAt = (rate, left) => left.map(([id, balance]) => ({ ...FULL_A, batchID: id, batchTTL: Number((5n * balance) / rate), amount: String(PAYOUT + balance) }));
+
+  // Blocker 1: a plain 30-day extension of A priced at 127 (65,836,800 per
+  // chunk), funded; the rate falls to 126 before the last list, which shows
+  // A at 86,400 and B at 172,800 seconds, their amounts 2,177,280 apart.
+  // At 127 they would be 85,719 or 85,720 apart: no common payout, the rate
+  // is ruled out. Nothing opens or is written; 126 throughout writes once.
+  // So does one row whose amount is below the balance its countdown needs at
+  // the rate (no payout is negative).
+  test.each([
+    ['priced at 127, the rate fallen to 126', 127n, null, false],
+    ['priced at 126, A\'s amount below what 86,400 seconds needs at 126', 126n, 'short', false],
+    ['priced at 126 throughout', 126n, null, true],
+  ])('round 51: a plain extension %s, the last list showing A and B', async (_label, rate, lastRows, writes) => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const ctx = setup({ spendPolicy });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    const before = rowsAt(rate, [[BATCH_A, (2_177_280n * rate) / 126n], [BATCH_B, (4_354_560n * rate) / 126n]]);
+    const last = lastRows === 'short' ? [{ ...FULL_A, batchTTL: 86_400, amount: '2000000' }] : rowsAt(126n, [[BATCH_A, 2_177_280n], [BATCH_B, 4_354_560n]]);
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: ctx.service.getState().operation?.phase === 'executing' ? last : before }));
+    const perChunk = rate * 17_280n * 30n;
+    const cost = (perChunk * 2n ** 20n).toString();
+    const swapInputWei = samePoolSwap(cost);
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded({ ...EXTEND_DAYS_QUOTE, amountPerChunk: perChunk.toString(), planCostPlur: cost, bzzToAcquirePlur: cost, swapInputWei, xdaiRequiredWei: (BigInt(swapInputWei) + 15_000_000_000_000_000n).toString() })));
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockResolvedValue({ approved: false, code: 'USER_REJECTED' });
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(opened).toHaveBeenCalledTimes(writes ? 1 : 0);
+    expect(ctx.api.extendStorage).toHaveBeenCalledTimes(writes ? 1 : 0);
+  });
+
+  // Blocker 2: a funded zero-day resize of A on 16,002 left (635 seconds) at
+  // 126, B listed too. A block later the last list has A at 630 seconds,
+  // B at 86,400, their amounts as before. A's amount less 16,002 is the
+  // payout, which leaves B 2,177,406: 86,400 seconds fits no whole rate
+  // that also gives A 630. Nothing opens or is written. B at 85,724 seconds
+  // fits 127 for both, a rate change alone: written.
+  test.each([
+    ['B at 86,400 seconds', 86_400, false],
+    ['B at 85,724 seconds', 85_724, true],
+  ])('round 51: a funded zero-day resize on 16,002 left, the last list showing A at 630 seconds and %s', async (_label, ttlB, writes) => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const ctx = setup({ spendPolicy });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    const row = (id, ttl, amount) => ({ ...FULL_A, batchID: id, batchTTL: ttl, amount: String(PAYOUT + amount) });
+    const before = [row(BATCH_A, 635, 15_876n), row(BATCH_B, 86_405, 2_177_280n)];
+    const last = [row(BATCH_A, 630, 15_876n), row(BATCH_B, ttlB, 2_177_280n)];
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: ctx.service.getState().operation?.phase === 'executing' ? last : before }));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(grownTo21(16_002n)));
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockResolvedValue({ approved: false, code: 'USER_REJECTED' });
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await settle();
+    expect(opened).toHaveBeenCalledTimes(writes ? 1 : 0);
+    expect(ctx.api.extendStorage).toHaveBeenCalledTimes(writes ? 1 : 0);
+  });
+
+  // Blocker 3, progress: a node whose list takes six seconds, complete and
+  // readable, the caller's deadline respected. A funded buy and a funded
+  // plain extension each reach one ask, one budget and one write. A list
+  // that never answers authorizes nothing.
+  const slowList = (stamps) => ({ timeoutMs } = {}) =>
+    new Promise((resolve) => setTimeout(() => resolve(stamps && (timeoutMs ?? 10_000) >= 6_000 ? ok({ stamps }) : { ok: false, status: 0, data: null, message: null }), Math.min(timeoutMs ?? 10_000, 6_000)));
+  test.each([
+    ['a buy', { kind: 'buy', planId: 'starter' }, 'buyStorage', true],
+    ['a plain extension', { kind: 'extend', batchId: BATCH_A, days: 30 }, 'extendStorage', true],
+    ['a buy, the list never answering', { kind: 'buy', planId: 'starter' }, 'buyStorage', false],
+  ])('round 51: %s with a list that takes six seconds', async (_label, request, write, readable) => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const ctx = setup({ spendPolicy });
+    ctx.api.getStamps.mockImplementation(slowList(readable ? [LIVE_A] : null));
+    ctx.api.getStorageQuote.mockResolvedValue(ok(request.kind === 'buy' ? funded() : funded(EXTEND_DAYS_QUOTE)));
+    ctx.service.arm(request, { sender: CHROME });
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(ctx.askSpend).toHaveBeenCalledTimes(readable ? 1 : 0);
+    expect(opened).toHaveBeenCalledTimes(readable ? 1 : 0);
+    expect(ctx.api[write]).toHaveBeenCalledTimes(readable ? 1 : 0);
+  });
+
+  // Blocker 4: a short extension of A; the Agent's chain read of A is held;
+  // a newer list of A answers first, so the batch's state is the list's;
+  // then the chain read says -1 (its rate read failed). The rate is
+  // unconfirmed from the chain read, and the amount goes on the first push
+  // after it, the next price held. The same chain read with a countdown is
+  // the control. (A fresh price can't be one here: a chain read's -1 also
+  // leaves the batch unconfirmed, its balance not apart from the chain's
+  // total, round 40, so only a newer list isolates the rate.)
+  test.each([
+    ['-1', -1, false],
+    ['a countdown', 86_400, true],
+  ])("round 51: a short extension, a newer list of its batch, then the held chain read with %s", async (_label, batchTTL, stays) => {
+    const ctx = await standingExtension();
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    ctx.api.getStorageQuote.mockImplementation(() => new Promise(() => {}));
+    const chain = otherRead(`/batches/${BATCH_A}`, { url: NODE_URL });
+    otherRead('/stamps', { url: NODE_URL }).answer({ stamps: [LIVE_A] });
+    expect(ctx.service.getState().operation).toMatchObject({ payable: true });
+    const from = ctx.published.length;
+    chain.answer({ batchID: BATCH_A, value: '100000000000', start: 0, owner: 'ab'.repeat(20), depth: 20, bucketDepth: 16, immutable: true, batchTTL });
+    if (stays) {
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+      return;
+    }
+    expect(ctx.published.slice(from).find((pushed) => pushed.operation)?.operation).toMatchObject({ payable: false });
+  });
+
+  // ---------------------------------------------------------------------------
   // Round 50.
   // ---------------------------------------------------------------------------
   const shortOf = (quote) => ({ ...quote, walletXdaiWei: '0', xdaiToSendWei: quote.xdaiRequiredWei, sufficientFunds: false });
@@ -5817,6 +5933,9 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ['a full total alone', 'total', true],
     ["Ant's 502 on the total", 'total-502', true],
     ['a zero total', 'zero', false],
+    // Round 51: a zero total with Ant's own note on the available credit
+    // comes only from a book it found.
+    ["a zero total with Ant's availability note", 'zero-noted', true],
     ['a total failing in transport', 'total-transport', false],
     ['the probe naming the book', 'probe', true],
     ['the settlement state naming the book', 'swap', true],
@@ -5842,6 +5961,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       otherRead('/chequebook/balance', { url: NODE_URL }).answer({ totalBalance: total, availableBalance: total });
     }
     if (read === 'total-502') otherRead('/chequebook/balance', { url: NODE_URL }).answer({ code: 502, message: 'chain rpc: connection reset' }, 502);
+    if (read === 'zero-noted') otherRead('/chequebook/balance', { url: NODE_URL }).answer({ totalBalance: '0', availableBalance: '0', availableBalanceError: 'chequebook.totalPaidOut: connection reset' });
     if (read === 'total-transport') otherRead('/chequebook/balance', { url: NODE_URL }).answer(null, 0);
     if (read === 'probe' || read === 'probe-none') {
       ctx.api.getNode.mockResolvedValue(ok({ beeMode: 'light', settlement: { supported: true, swapSwitch: true, swapEnabled: true, paying: false, chequebook: read === 'probe' ? CHEQUEBOOK : null, depositedPlur: null, issuedPlur: null, availablePlur: null } }));
@@ -5871,6 +5991,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ['a newer full total', 'total', false],
     // Round 48: Ant's own 502 on the total.
     ["a newer Ant 502 on the total", 'total-502', false],
+    // Round 51: a zero total with Ant's availability note.
+    ["a newer zero total with Ant's availability note", 'zero-noted', false],
     ['no address read', null, true],
   ])('round 46: a first buy whose book read is held, and %s', async (_label, named, asksAtOnce) => {
     const ctx = setup();
@@ -5886,6 +6008,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     if (named === 'address') otherRead('/chequebook/address', { url: NODE_URL }).answer({ chequebookAddress: CHEQUEBOOK });
     if (named === 'total') otherRead('/chequebook/balance', { url: NODE_URL }).answer({ totalBalance: DEPOSIT, availableBalance: DEPOSIT });
     if (named === 'total-502') otherRead('/chequebook/balance', { url: NODE_URL }).answer({ code: 502, message: 'chain rpc: connection reset' }, 502);
+    if (named === 'zero-noted') otherRead('/chequebook/balance', { url: NODE_URL }).answer({ totalBalance: '0', availableBalance: '0', availableBalanceError: 'chequebook.totalPaidOut: connection reset' });
     held.answer(NO_BOOK('447000000000000000'));
     await settle();
     if (asksAtOnce) {

@@ -947,6 +947,9 @@ describe("the core's own batch reads for a site's add reach the read boundary", 
     expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22 } } })).toEqual({ verdict: 'live', depth: 22 });
     expect(coreBatchAnswer(BATCH, { result: description({ depth: 22, expiresAt: 5 }) })).toEqual({ verdict: 'live', depth: 22 });
     expect(coreBatchAnswer(BATCH, { result: description({ depth: 22, expiresAt: null }) })).toEqual({ verdict: 'live', depth: 22, expiresAt: null });
+    // An add's nested batch comes from the node's stamp status, rounded
+    // otherwise: its expiry is not the description's (round 51).
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22, expiresAt: '2027-03-01T12:00:00.000Z' } } })).toEqual({ verdict: 'live', depth: 22 });
     expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'batch_not_found' } } })).toEqual({ verdict: 'absent' });
   });
 });
