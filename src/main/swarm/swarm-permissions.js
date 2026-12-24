@@ -504,10 +504,6 @@ function registerSwarmPermissionsIpc() {
     throw new Error(MESSAGING_GRANT_REFUSED);
   });
 
-  ipcMain.handle(IPC.SWARM_HAS_MESSAGING_GRANT, (_event, origin) => {
-    return hasMessagingGrant(origin);
-  });
-
   ipcMain.handle(IPC.SWARM_REVOKE_MESSAGING, (_event, origin) => {
     return withOriginLock(origin, () => revokeMessaging(origin));
   });
@@ -520,10 +516,6 @@ function registerSwarmPermissionsIpc() {
   // its own prompt.
   ipcMain.handle(IPC.SWARM_GRANT_STORAGE, () => {
     throw new Error(STORAGE_GRANT_REFUSED);
-  });
-
-  ipcMain.handle(IPC.SWARM_HAS_STORAGE_GRANT, (_event, origin) => {
-    return hasStorageGrant(origin);
   });
 
   ipcMain.handle(IPC.SWARM_REVOKE_STORAGE, (_event, origin) => {

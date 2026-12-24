@@ -608,7 +608,6 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
   async function showSwarm(ctx, publish, type = 'publish') {
     Object.assign(global.window.swarmPermissions, {
       getPermission: jest.fn().mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { [type]: publish } }),
-      hasMessagingGrant: jest.fn().mockResolvedValue(false),
       setAutoApprove: jest.fn().mockResolvedValue(true),
     });
     global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
@@ -738,7 +737,6 @@ describe('permission-manage: activating a Swarm identity turns feed auto-approve
     ];
     Object.assign(global.window.swarmPermissions, {
       getPermission: jest.fn().mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { feeds: true } }),
-      hasMessagingGrant: jest.fn().mockResolvedValue(false),
       setAutoApprove,
     });
     global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
@@ -846,14 +844,11 @@ describe('permission-manage: one reading for every Swarm switch', () => {
     };
   }
 
+  // While a publish revoke queued meanwhile is out, main hides the whole
+  // grant: a separate messaging read could find none, so there is none.
   test('messaging, after a revoke that failed, shows from the reading the rules come from', async () => {
     const ctx = await loadPermissionManage();
-    // While a publish revoke queued meanwhile is out, main hides the whole
-    // grant: a separate messaging read would find none.
-    const { messaging } = await showSwarm(ctx, {
-      hasMessagingGrant: jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
-      hasStorageGrant: jest.fn().mockResolvedValue(false),
-    });
+    const { messaging } = await showSwarm(ctx);
     expect(messaging.checked).toBe(true);
     messaging.checked = false;
     await messaging.fire('change');

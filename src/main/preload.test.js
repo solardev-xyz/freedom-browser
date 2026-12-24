@@ -520,7 +520,6 @@ describe('preload', () => {
         ['origin.eth'],
       ],
       [exposures.swarmPermissions, 'revokeStorage', ['origin.eth'], IPC.SWARM_REVOKE_STORAGE, ['origin.eth']],
-      [exposures.swarmPermissions, 'hasStorageGrant', ['origin.eth'], IPC.SWARM_HAS_STORAGE_GRANT, ['origin.eth']],
       [exposures.swarmManifest, 'get', ['origin.eth'], IPC.SWARM_MANIFEST_GET, ['origin.eth']],
       [exposures.swarmManifest, 'useIndividual', ['origin.eth', 'feeds'], IPC.SWARM_MANIFEST_USE_INDIVIDUAL, [{ origin: 'origin.eth', capability: 'feeds' }]],
       [exposures.swarmManifest, 'disconnect', ['origin.eth'], IPC.SWARM_MANIFEST_DISCONNECT, ['origin.eth']],
@@ -1091,7 +1090,9 @@ describe('preload', () => {
         'proxyRpc',
       ],
       dappPermissions: ['grantPermission', 'updateLastUsed', 'isTransactionAutoApproved'],
-      swarmPermissions: ['grantPermission', 'grantMessaging', 'updateLastUsed', 'getAutoApprove'],
+      // The site's screen reads messaging and storage from the permission
+      // it reads (getPermission), one reading for every switch.
+      swarmPermissions: ['grantPermission', 'grantMessaging', 'updateLastUsed', 'getAutoApprove', 'hasMessagingGrant', 'hasStorageGrant'],
       radiclePermissions: ['grantPermission', 'grantSigning', 'updateLastUsed', 'hasSigningGrant', 'getAutoApprove'],
       swarmFeedStore: ['setFeedIdentity', 'hasFeedGrant', 'previewAppScopedIdentity'],
     };
