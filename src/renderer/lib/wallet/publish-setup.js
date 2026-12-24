@@ -3,14 +3,16 @@
  *
  * The sidebar screen that takes a profile from "cannot publish" to "can
  * publish" in one payment: pick a storage plan, send the quoted xDAI to the
- * Swarm node (from the Freedom wallet, or from any wallet by QR), and the node
- * swaps it, buys the storage and funds its chequebook. Extensions and deposit
- * top-ups started from the storage screen run through the same pay step.
+ * Swarm node (from the Freedom wallet, or from any wallet by QR), then, once
+ * the node's wallet covers it, approve the latest price in the approvals
+ * panel, and the node swaps it, buys the storage and funds its chequebook.
+ * Extensions and deposit top-ups started from the storage screen run through
+ * the same pay step.
  *
  * The state lives in the main process (src/main/swarm/publish-setup-service.js):
  * readiness, the armed operation and its quotes. This module renders it and
- * forwards the user's choices, so closing the screen drops nothing; the
- * purchase goes through as soon as the payment arrives.
+ * forwards the user's choices, so closing the screen drops nothing; once the
+ * payment arrives, main asks for the approval on a fresh price.
  */
 
 import { walletState, registerScreenHider } from './wallet-state.js';
@@ -1034,7 +1036,7 @@ async function unlockForPayment(method) {
 function describePayStatus(op) {
   if (op.notice) return op.notice;
   if (!payableQuote(op)) return 'Getting a price from your Swarm node…';
-  return 'Waiting for payment… The purchase goes on once your node sees it.';
+  return "This transfers xDAI to your node wallet. Once it's funded, review the latest price and approve the purchase.";
 }
 
 /**

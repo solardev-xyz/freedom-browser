@@ -1253,7 +1253,7 @@ describe('the pay step, round 15', () => {
     expect(ctx.visible('publish-pay-instructions')).toBe(true);
     expect(ctx.elements['publish-pay-balance'].textContent).toBe('Your node wallet held 0.12 xDAI when this figure was priced');
     expect(ctx.elements['publish-pay-qr'].src).toBe('data:image/png;base64,QR');
-    expect(ctx.elements['publish-pay-status'].textContent).toBe('Waiting for payment… The purchase goes on once your node sees it.');
+    expect(ctx.elements['publish-pay-status'].textContent).toBe("This transfers xDAI to your node wallet. Once it's funded, review the latest price and approve the purchase.");
     ctx.elements['publish-pay-history'].dispatch('click');
     expect(ctx.openOrFocusInternalPage).toHaveBeenCalledWith('payments');
   });

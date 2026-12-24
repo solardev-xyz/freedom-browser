@@ -1,0 +1,8 @@
+- Storage the node's wallet pays for no longer pays on an earlier approval, or stalls, at the edges of the wait for funds ([#1571](https://github.com/solardev-xyz/freedom-browser/pull/1571))
+  - When the node refuses a purchase because its wallet is short, the approval goes too: once the wallet covers it again, a fresh card asks, and only that tap can pay
+  - "Funds received" on the approval card now means the node's wallet received xDAI since the shortfall was shown; a price that fell to what the wallet holds asks without it
+  - The publishing setup says the transfer funds the node's wallet and that the latest price is approved once it's funded
+  - Make Bigger by many sizes always shows an amount to send: the smaller transfer at the batch's balance on the chain is shown as an estimate, rather than nothing
+  - Make Bigger retried with a swap the node no longer needs asks afresh instead of waiting for a swap price it will never read again
+  - Keep Longer shows no amount to send while the node's list and the chain disagree about whether the batch outlives the top-up, and withdraws a standing one as soon as the chain shows the batch too short
+  - No amount to send is shown while the node's version can't be read

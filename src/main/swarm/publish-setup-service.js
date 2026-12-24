@@ -258,6 +258,12 @@ const RESIZE_FLOOR_UNCONFIRMED_MESSAGE = "Freedom couldn't read the storage cont
 // its countdown couldn't be read (Ant's -1), so whether a top-up reaches the
 // contract in time is unknown.
 const BATCH_LIFE_UNCONFIRMED_MESSAGE = "Your Swarm node couldn't read how long this storage has left just now, so Freedom asks nothing for extending it until it can.";
+// A plain extension whose list and chain readings of its time left
+// disagree about outliving the top-up, or whose chain balance just said it
+// doesn't (Codex round 66).
+const BATCH_LIFE_RECHECKING_MESSAGE = 'Freedom is checking again how long this storage has left before showing an amount to send.';
+// A short price on a node whose release couldn't be read (Codex round 66).
+const NODE_VERSION_UNCONFIRMED_MESSAGE = "Freedom couldn't read your Swarm node's version just now, so it shows no amount to send until it can.";
 // A resize whose payer's book no read has said (Codex round 57).
 const BOOK_UNCONFIRMED_MESSAGE = "Your Swarm node couldn't say just now whether its wallet has a chequebook, so Freedom asks nothing for growing this storage until it can.";
 const BATCH_ABSENT_UNCONFIRMED_MESSAGE = "Your Swarm node says the chain doesn't show this batch just now, so Freedom asks nothing until it can confirm it.";
@@ -1677,6 +1683,14 @@ function createPublishSetupService({
     if ((toBigInt(quote.xdaiToSendWei) ?? 0n) <= 0n) return false;
     return ownNodeUp() && walletIsOwn(quote.walletAddress) && askValid(op);
   }
+  // Whether the wallet's xDAI on the price asked about rose above what it
+  // held at the last shortfall shown (none known: Ant's own word that it
+  // was short).
+  function fundsArrived(op) {
+    if (op.shortXdai == null) return true;
+    const now = toBigInt(decimal(op.quoteData?.walletXdaiWei) ?? null);
+    return now !== null && now > op.shortXdai;
+  }
   // Top-ups and swaps that may still land (payment-book.js), kept with the
   // profile.
   // A payment of an operation whose result still shows (on screen, or a
@@ -2693,11 +2707,11 @@ function createPublishSetupService({
     // request id, for the node it went to, the moment it answers, never
     // waiting on the other reads.
     const listOf = (res) => (res.ok && Array.isArray(res.data?.stamps) ? res.data.stamps : null);
-    // While a resize prices or pays, its own lists are the batch's (Codex
-    // round 57): the watch reads none then, so no newer countdown cuts
+    // While an extension prices or pays, its own lists are the batch's
+    // (Codex rounds 57, 65): the watch reads none then, so no newer countdown cuts
     // across that price and its checks; the last list's summary stands.
     const keptStamps = probe?.stamps ?? null;
-    const listing = !resizeReading();
+    const listing = !extensionReading();
     const [nodeRes, readinessRes, stampsRes] = await Promise.all([
       api.getNode({ timeoutMs: PROBE_TIMEOUT_MS }),
       api.getReadiness({ timeoutMs: PROBE_TIMEOUT_MS }),
@@ -3708,8 +3722,10 @@ function createPublishSetupService({
       cost: record.swapXdaiWei.toString(),
       reserve: record.gasWei.toString(),
       // The card is asked only on a funded price (the owner's decision,
-      // 2026-12-24); after a wait for funds it says they arrived.
-      fundsReceived: op.waitedForFunds === true,
+      // 2026-12-24); after a wait for funds it says they arrived, when the
+      // wallet's xDAI rose since the shortfall shown (Codex round 66: a
+      // price that fell is no transfer received) or Ant said it was short.
+      fundsReceived: op.waitedForFunds === true && fundsArrived(op),
       price: kind === 'deposit' ? null : (quote?.planCostPlur ?? null),
       deposit: record.depositPlur > 0n ? record.depositPlur.toString() : null,
       size: sizeOf(depth),
@@ -3878,6 +3894,8 @@ function createPublishSetupService({
     if (notice.kind === 'rate-unconfirmed') return RATE_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'resize-floor-unconfirmed') return RESIZE_FLOOR_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'batch-life-unconfirmed') return BATCH_LIFE_UNCONFIRMED_MESSAGE;
+    if (notice.kind === 'batch-life-rechecking') return BATCH_LIFE_RECHECKING_MESSAGE;
+    if (notice.kind === 'node-version-unconfirmed') return NODE_VERSION_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'book-unconfirmed') return BOOK_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'deposit-unconfirmed') return DEPOSIT_UNCONFIRMED_MESSAGE;
     if (notice.kind === 'room-unconfirmed') return ROOM_UNCONFIRMED_MESSAGE;
@@ -4274,7 +4292,8 @@ function createPublishSetupService({
     // left, the floor and the spend limits below. Never the older price,
     // and no list read again. A price showing more balance than the list's
     // countdown leaves (a block behind it) is refused; one saying the
-    // wallet is short goes back to funding, the approval kept.
+    // wallet is short goes back to pricing, where a short price drops the
+    // approval (the owner's decision, 2026-12-24).
     let dispatch = null;
     if (current.kind === 'extend' && current.params.depth != null) {
       // The payer's book once more on the pass that pays (Codex round 58),
@@ -4578,6 +4597,15 @@ function createPublishSetupService({
       // chequebook's catch-up refusal), and the same approval must not pay
       // another (#1571).
       if (endOnOutstandingPayment(current, label, res, report)) return;
+      // Ant's word that the wallet is short is a shortfall like a short
+      // price's (Codex round 66): the approval goes, and only a fresh card
+      // on a fresh funded price, and a fresh tap, can write (the owner's
+      // decision, 2026-12-24).
+      if (isShortOfXdai(res)) {
+        dropApproval(current);
+        current.waitedForFunds = true;
+        current.shortXdai = null;
+      }
       spendPolicy.pause(current.id);
       current.budgetPaused = true;
       current.executed = false;
@@ -5850,7 +5878,10 @@ function createPublishSetupService({
         if (left !== null && !(Number(operation?.params?.days) > 0)) transferAtBalance(batchId, 1n, left);
       });
       void Promise.all([pricing, remainingRead]).then(([rate, left]) => {
-        if (rate !== null && left !== null) transferAtBalance(batchId, rate, left);
+        if (rate !== null && left !== null) {
+          transferAtBalance(batchId, rate, left);
+          lifeAtBalance(batchId, rate, left);
+        }
       });
     }
     const [minimum, price, block, remaining] = await Promise.all([word(calls?.minimum).then(required), pricing, batchId ? word(calls?.block).then(tagged) : word(calls?.block), remainingRead]);
@@ -5867,16 +5898,47 @@ function createPublishSetupService({
   // A resize of `batchId` waiting for funds whose balance on the chain, or
   // the block it is read at, couldn't be read: its figure withdrawn now,
   // saying so; pricing reads it again (Codex round 63).
-  // A resize of `batchId` showing an amount to send whose transfer at a
-  // floor read's balance and rate, rounded to the cent, would be smaller
-  // (lowerAtFloor): withdrawn now, while its pricing finishes (Codex round
-  // 64).
+  // A resize of `batchId` showing an amount to send, checked against a
+  // floor read's balance and rate as soon as they answer (Codex round 64):
+  // a wallet that covers the cost there has nothing to send, withdrawn now
+  // while its pricing finishes; one still short there shows the smaller
+  // transfer, an advisory estimate (round 66: withdrawing it instead, a
+  // resize whose every price samples a block before its floor read never
+  // showed anything to send).
   function transferAtBalance(batchId, rate, remaining) {
     const current = operation;
     if (!current || current.kind !== 'extend' || current.params?.depth == null || current.params.batchId !== batchId || current.phase !== 'awaiting-funds' || !current.quote || !current.quoteData) return;
-    if (!lowerAtFloor(current, current.quoteData, { price: rate, remaining })) return;
+    if (!atFloorEstimate(current, current.quote, current.quoteData, { price: rate, remaining })) return;
     withdrawFigure(current);
     current.notice = { kind: 'price-rechecking' };
+    emit();
+  }
+  // The transfer at the floor's balance (transferAtFloor) applied to the
+  // figure `quote` shows: true where the wallet covers the cost there
+  // (nothing to send: the caller withdraws); a smaller transfer replaces
+  // the figure in place, published by the caller's next push (or at once
+  // here, for a standing one).
+  function atFloorEstimate(current, quote, data, floor) {
+    const need = transferAtFloor(current, data, floor);
+    if (need === null) return false;
+    if (need === 0n) return true;
+    const atFloor = roundUpToCent(need.toString());
+    if (BigInt(atFloor.wei) >= BigInt(quote.send.wei)) return false;
+    quote.xdaiToSendWei = need.toString();
+    quote.send = atFloor;
+    if (current.quote === quote && current.phase === 'awaiting-funds') emit();
+    return false;
+  }
+  // A plain extension of `batchId` showing an amount to send whose
+  // balance on the chain, at the rate read with it, says it can't outlive
+  // the top-up: withdrawn now, whatever the minimum is still doing (Codex
+  // round 66); its pricing decides.
+  function lifeAtBalance(batchId, rate, remaining) {
+    const current = operation;
+    if (!current || current.kind !== 'extend' || current.params?.depth != null || current.params.batchId !== batchId || current.phase !== 'awaiting-funds' || !current.quote) return;
+    if ((5n * remaining) / (rate > 0n ? rate : 1n) >= lifeCutoff(current.quoteData ?? current.quote)) return;
+    withdrawFigure(current);
+    current.notice = { kind: 'batch-life-rechecking' };
     emit();
   }
   function balanceUnread(batchId) {
@@ -5924,6 +5986,11 @@ function createPublishSetupService({
   // a -1 or no reading being no evidence it lasts; and for a resize adding
   // days, on the balance its own price implies at its rate too, which
   // stands as evidence where the newest reading says nothing.
+  // A plain extension's two readings, both readable, must agree (Codex
+  // round 66): Ant's list and Freedom's chain reads can come from heads
+  // apart either way, so neither outranks the other by its request id.
+  // Both clearing the cutoff is 'ok', both short 'late'; disagreeing,
+  // 'unknown' until both are read again (lifeDisagrees says which).
   const EXTEND_MARGIN_BLOCKS = 12;
   function lifeVerdict(current, data) {
     const cutoff = lifeCutoff(data);
@@ -5931,14 +5998,31 @@ function createPublishSetupService({
     const mixed = Number(current.params.days) > 0 && current.params.depth != null && rate && !rate.failed && data ? mixedRemaining(current, data) : null;
     const own = mixed === null ? null : (5n * BigInt(mixed)) / BigInt(rate.value);
     if (own !== null && own < cutoff) return 'late';
-    let life = lives.get(current.params.batchId);
-    const exact = exactBalances.get(current.params.batchId);
-    if (exact && (!life || exact.seq > life.seq)) {
-      const seen = observations.get('rate');
-      life = { seq: exact.seq, seconds: seen && !seen.failed ? (5n * exact.balance) / BigInt(seen.value) : null };
+    let { list: life, chain } = lifeReadings(current);
+    if (current.params.depth == null && life?.seconds != null && chain?.seconds != null) {
+      const [listLate, chainLate] = [life.seconds < cutoff, chain.seconds < cutoff];
+      if (listLate !== chainLate) return 'unknown';
+      return listLate ? 'late' : 'ok';
     }
+    if (chain && (!life || chain.seq > life.seq)) life = chain;
     if (life && life.seconds !== null) return life.seconds < cutoff ? 'late' : 'ok';
     return own !== null ? 'ok' : 'unknown';
+  }
+  // A batch's time left by its newest countdown (lives) and by its newest
+  // exact balance on the chain at the rate read (exactBalances).
+  function lifeReadings(current) {
+    const list = lives.get(current.params.batchId) ?? null;
+    const exact = exactBalances.get(current.params.batchId);
+    const seen = observations.get('rate');
+    const chain = exact ? { seq: exact.seq, seconds: seen && !seen.failed ? (5n * exact.balance) / BigInt(seen.value) : null } : null;
+    return { list, chain };
+  }
+  function lifeDisagrees(current, data) {
+    if (current.kind !== 'extend' || current.params.depth != null) return false;
+    const { list, chain } = lifeReadings(current);
+    if (list?.seconds == null || chain?.seconds == null) return false;
+    const cutoff = lifeCutoff(data);
+    return list.seconds < cutoff !== chain.seconds < cutoff;
   }
   // A resize that adds days (Ant v0.5.81 funding.rs): its amount per chunk
   // is (F - 1) x balance left + F x days x 17,280 x rate, F = 2^(depth
@@ -6004,7 +6088,7 @@ function createPublishSetupService({
     return false;
   }
   // Whether the wallet, at the floor read's block, already holds what the
-  // resize costs there and the gas reserve (Codex round 61; lowerAtFloor
+  // resize costs there and the gas reserve (Codex round 61; transferAtFloor
   // now): a price sampled
   // a block or so earlier can say it's short by that block's rent when, by
   // the time it would be shown as what to send, nothing is. The cost at
@@ -6015,17 +6099,16 @@ function createPublishSetupService({
   // swap allows (its quantity and input, the same integer rules as
   // onePoolPrice); a swap at least the price's own leaves the price's
   // figure standing.
-  // Round 63: more generally, whether the transfer at that block, rounded
-  // up to the cent as it is shown, could be less than the price's: the gas
-  // reserve and any smaller swap, less what the wallet holds. Equal keeps
-  // the price's figure (and progress).
-  function lowerAtFloor(current, data, floor) {
-    if (!floor || typeof floor.remaining !== 'bigint' || !Number.isInteger(current.batchDepth) || !(current.params.depth > current.batchDepth)) return false;
+  // Round 63: more generally, the transfer at that block: the gas reserve
+  // and any smaller swap, less what the wallet holds (zero where it covers
+  // it). Null where it doesn't apply, or a swap at least the price's own
+  // leaves the price's figure standing.
+  function transferAtFloor(current, data, floor) {
+    if (!floor || typeof floor.remaining !== 'bigint' || !Number.isInteger(current.batchDepth) || !(current.params.depth > current.batchDepth)) return null;
     const bzz = toBigInt(decimal(data?.walletBzzPlur) ?? null);
     const xdai = toBigInt(decimal(data?.walletXdaiWei) ?? null);
     const reserve = toBigInt(decimal(data?.gasReserveWei) ?? null);
-    const shown = roundUpToCent(decimal(data?.xdaiToSendWei) ?? null);
-    if (bzz === null || xdai === null || reserve === null || !shown) return false;
+    if (bzz === null || xdai === null || reserve === null) return null;
     const factor = 2n ** BigInt(current.params.depth - current.batchDepth);
     const rate = floor.price > 1n ? floor.price : 1n;
     const perChunk = (factor - 1n) * floor.remaining + factor * BigInt(current.params.days ?? 0) * BLOCKS_PER_DAY * rate;
@@ -6034,11 +6117,10 @@ function createPublishSetupService({
     if (lacking > 0n) {
       const quantity = toBigInt(decimal(data?.bzzToAcquirePlur) ?? null);
       const input = toBigInt(decimal(data?.swapInputWei) ?? null);
-      if (quantity === null || input === null || quantity <= 0n || lacking >= quantity) return false;
+      if (quantity === null || input === null || quantity <= 0n || lacking >= quantity) return null;
       swap = leastSwapInput(quantity, input, lacking);
     }
-    const need = reserve + swap > xdai ? reserve + swap - xdai : 0n;
-    return BigInt(roundUpToCent(need.toString()).wei) < BigInt(shown.wei);
+    return reserve + swap > xdai ? reserve + swap - xdai : 0n;
   }
   // The least input a swap of `q` can take at a pool price that gave
   // `input` for `quantity` (onePoolPrice's rules: input = floor(fair x
@@ -6234,10 +6316,15 @@ function createPublishSetupService({
     // 64): the order they were asked in says nothing of when each read the
     // chain, so neither stands; the balance is unconfirmed (no amount to
     // send) until a reading asked for after that is seen.
+    // Either completion order (Codex round 66): a newer-asked reading, or an
+    // older-asked one recorded once this one was asked (walletRecordedAt,
+    // the newest request id when it was recorded), overlapped it.
     for (const [key, value] of [[`xdai:${wallet}`, decimal(xdaiWei)], [`xbzz:${wallet}`, decimal(bzzPlur)]]) {
       const newest = observations.get(key);
-      if (value !== undefined && newest && newest.seq > seq && !newest.failed && newest.value !== value) observe(key, nextObs(), undefined, { check: false, cause: 'conflict' });
+      const overlapped = newest && !newest.failed && (newest.seq > seq || walletRecordedAt.get(key) >= seq);
+      if (value !== undefined && overlapped && newest.value !== value) observe(key, nextObs(), undefined, { check: false, cause: 'conflict' });
       else observe(key, seq, value, { check: false });
+      if (observations.get(key)?.seq >= seq) walletRecordedAt.set(key, obsSeq);
     }
     // A failed read of the node's wallet, or of a deposit (which reads the
     // same balances), from before its payer was known (rounds 43, 44): this
@@ -6249,6 +6336,9 @@ function createPublishSetupService({
       observe(`xbzz:${wallet}`, failure.seq, undefined, { check: false });
     }
   }
+  // When each wallet balance was last recorded, as the newest request id
+  // then (observeWallet).
+  const walletRecordedAt = new Map();
   // The newest failed read of the node's wallet in this node run, kept also
   // while no payer is attached to a price yet (round 43).
   let walletFailure = null;
@@ -6582,6 +6672,12 @@ function createPublishSetupService({
         // once it reads (Codex round 57). A countdown Ant couldn't read
         // (its -1) withholds only.
         if (resize && entry.key === 'rate' && seen.cause !== 'countdown' && seen.cause !== 'conflict') return 'changed';
+        // A resize approved with a swap whose pool read then failed (a
+        // retry after the final check), priced now with none to acquire:
+        // no later price would read that pool again, so the approval goes,
+        // and the price that needs no swap is asked about afresh (Codex
+        // rounds 59, 66). With a swap still needed, it withholds.
+        if (ceiling && (entry.key === 'pool' || entry.key.startsWith('swap:')) && swapless(op)) return 'changed';
         failed = true;
         continue;
       }
@@ -6606,6 +6702,11 @@ function createPublishSetupService({
       return 'changed';
     }
     return failed ? 'failed' : 'valid';
+  }
+  // Whether the operation's current price acquires no xBZZ: its snapshot,
+  // read, holds no swap and no pool.
+  function swapless(op) {
+    return Array.isArray(op.snapshot) && op.snapshot.length > 0 && !op.snapshot.some((entry) => entry.key === 'pool' || entry.key.startsWith('swap:'));
   }
   // A zero-day resize's approval as a ceiling for one exact outcome (the
   // coordinator's decision for the owner, round 56): the same batch, depth,
@@ -6711,8 +6812,9 @@ function createPublishSetupService({
     // the funding instructions until one does, saying so.
     const life = current.kind === 'extend' ? lifeVerdict(current, current.quote) : 'ok';
     if (life === 'unknown' && current.phase === 'awaiting-funds') {
+      const disagrees = lifeDisagrees(current, current.quoteData ?? current.quote);
       withdrawFigure(current);
-      current.notice = { kind: 'batch-life-unconfirmed' };
+      current.notice = { kind: disagrees ? 'batch-life-rechecking' : 'batch-life-unconfirmed' };
       emit();
       scheduleQuote(current);
       return;
@@ -6739,6 +6841,10 @@ function createPublishSetupService({
     current.approvedSnapshot = null;
     current.approvalRevoked = false;
     current.finalCheck = false;
+    // What the approval bound (its node process and book) goes with it; the
+    // next tap binds them afresh.
+    current.approvalSpawn = undefined;
+    current.approvalBook = undefined;
   }
   // Out of the execution, back to pricing at once, nothing spent: a resize
   // whose price about to be sent was superseded, or says the wallet is
@@ -6783,22 +6889,21 @@ function createPublishSetupService({
     if (current.phase === 'awaiting-funds') current.phase = 'quoting';
   }
 
-  // A resize's pricing in flight (resizeReading): counted around each.
+  // An extension's pricing in flight holds the sampling window open
+  // (extensionReading).
   async function requote(current) {
-    current.pricing = (current.pricing ?? 0) + 1;
     const close = openWindow(current);
     try {
       await priceOnce(current);
     } finally {
-      current.pricing -= 1;
       close();
     }
   }
-  function resizeReading() {
+  function extensionReading() {
     return samplingWindows > 0;
   }
-  // A resize's own list, price and checks as one bounded sequence (Codex
-  // round 58): while one runs, a list another surface reads waits its turn
+  // An extension's own list, price and checks as one bounded sequence
+  // (Codex rounds 58, 65): while one runs, a list another surface reads waits its turn
   // (node-read-boundary.js gate), so no later sample cuts across them; the
   // sequence ends before the approval panel is awaited and before the
   // write. Each opening returns its own closer, closing once;
@@ -7283,7 +7388,7 @@ function createPublishSetupService({
           return;
         }
         withdrawFigure(current);
-        current.notice = { kind: 'batch-life-unconfirmed' };
+        current.notice = { kind: lifeDisagrees(current, res.data) ? 'batch-life-rechecking' : 'batch-life-unconfirmed' };
         emit();
         scheduleQuote(current);
         return;
@@ -7500,9 +7605,17 @@ function createPublishSetupService({
         scheduleQuote(current, 0);
         return;
       }
-      // A version read that failed says nothing here: the card checks it
-      // again before anything is asked.
-      if (version !== null && !supportsCappedSpends(version)) {
+      // A version read that failed can't say this node holds a purchase to
+      // its approval (Codex round 66): nothing is shown to send until it
+      // reads; a release that can't ends the purchase.
+      if (version === null) {
+        withdrawFigure(current);
+        current.notice = { kind: 'node-version-unconfirmed' };
+        emit();
+        scheduleQuote(current);
+        return;
+      }
+      if (!supportsCappedSpends(version)) {
         failOperation(current, 'legacy-node');
         return;
       }
@@ -7517,10 +7630,10 @@ function createPublishSetupService({
       current.withheld = null;
       // A resize short by a block or so of rent its price sampled earlier,
       // while the wallet already covers the cost at the floor read's block
-      // and holds the reserve (Codex round 61), or the transfer there would
-      // be a smaller figure (round 63): nothing is said to send; priced
-      // again at the next poll.
-      if (current.kind === 'extend' && current.params.depth != null && lowerAtFloor(current, res.data, taggedFloor)) {
+      // and holds the reserve (Codex round 61): nothing is said to send;
+      // priced again at the next poll. Still short there, the smaller
+      // transfer there is shown (rounds 63, 66).
+      if (current.kind === 'extend' && current.params.depth != null && atFloorEstimate(current, quote, res.data, taggedFloor)) {
         withdrawFigure(current);
         current.notice = { kind: 'price-rechecking' };
         emit();
@@ -7530,6 +7643,7 @@ function createPublishSetupService({
       // Short: what to send, said while this price stands; the card that
       // follows says the funds arrived.
       current.waitedForFunds = true;
+      current.shortXdai = toBigInt(decimal(res.data?.walletXdaiWei) ?? null);
       current.phase = 'awaiting-funds';
       emit();
       scheduleQuote(current);
