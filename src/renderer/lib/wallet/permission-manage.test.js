@@ -815,7 +815,8 @@ describe('permission-manage: an identity change shows the site as main reads it 
         BEE_WALLET_IDENTITY_ID: 'bee-wallet',
         getActivePublisherIdentity: (state) => state?.identities?.find((identity) => identity.id === state.activeIdentityId) ?? null,
         identityLabel: (identity) => identity?.label ?? 'Identity',
-        renderPublisherIdentitySelector: (_element, _state, handlers) => {
+        renderPublisherIdentitySelector: (_element, state, handlers) => {
+          selector.state = state;
           selector.handlers = handlers;
         },
       },
@@ -840,14 +841,17 @@ describe('permission-manage: an identity change shows the site as main reads it 
     expect(toggle.checked).toBe(true);
     reread?.(global.window.swarmPermissions.getPermission);
     if (identitiesAfter) global.window.swarmFeedStore.getOriginIdentities.mockResolvedValue(identitiesAfter);
+    const readsBefore = global.window.swarmFeedStore.getOriginIdentities.mock.calls.length;
     if (create) await selector.handlers.onCreateAppScoped();
     else await selector.handlers.onSelect({ id: 'b' });
     // Main wrote the feed rule with the switch: the renderer writes none.
     expect(global.window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
     return {
       ctx,
+      selector,
       shown: () => [toggle.checked, toggle.disabled],
       note: () => ctx.elements['swarm-perms-identity-note'].textContent,
+      identitiesReadAfter: () => global.window.swarmFeedStore.getOriginIdentities.mock.calls.length - readsBefore,
     };
   }
 
@@ -880,6 +884,29 @@ describe('permission-manage: an identity change shows the site as main reads it 
       shown: [true, false],
       note: "The identity was not changed: feed auto-approve couldn't be confirmed off first (the store is unreadable) Identity A is active. Feed auto-approve is on.",
     });
+  });
+
+  // Another tab's feed prompt can switch the signer while this screen
+  // stays open: a later refresh reads the identities with the switches, so
+  // the selector and the note both say who is active now.
+  test("another tab switches back to A with \"Always allow\", then Publish turned off: the selector and the note say A, feeds on", async () => {
+    const { ctx, selector, note } = await change({
+      reread: (getPermission) => getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: true, feeds: false } }),
+    });
+    expect([selector.state.activeIdentityId, note()]).toEqual(['b', 'Identity B is now active. Feed auto-approve is off.']);
+    // The site's feed prompt, in another tab: A, with "Always allow".
+    global.window.swarmFeedStore.getOriginIdentities.mockResolvedValue({ activeIdentityId: 'a', identities: [...IDENTITIES] });
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: false, feeds: true } });
+    const publish = ctx.elements['swarm-perms-publish-toggle'];
+    publish.checked = false;
+    await publish.fire('change');
+    expect({ selected: selector.state.activeIdentityId, note: note() }).toEqual({
+      selected: 'a',
+      note: 'Identity A is now active. Feed auto-approve is on.',
+    });
+    // B is no longer the active one: picking it switches again.
+    await selector.handlers.onSelect({ id: 'b' });
+    expect(global.window.swarmFeedStore.activateFeedIdentity).toHaveBeenCalledTimes(2);
   });
 
   // The note's feed sentence is said again at each later reading: turning
@@ -935,13 +962,13 @@ describe('permission-manage: an identity change shows the site as main reads it 
   });
 
   test('the create dialog answering nothing: every switch and the identities read again, no note', async () => {
-    const { shown, note, ctx } = await change({ create: true, created: null, reread: READS_OFF });
+    const { shown, note, ctx, identitiesReadAfter } = await change({ create: true, created: null, reread: READS_OFF });
     expect({
       shown: shown(),
       note: note(),
-      identitiesRead: global.window.swarmFeedStore.getOriginIdentities.mock.calls.length,
+      identitiesReadAgain: identitiesReadAfter() > 0,
       shownAgain: !ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden'),
-    }).toEqual({ shown: [false, true], note: '', identitiesRead: 2, shownAgain: true });
+    }).toEqual({ shown: [false, true], note: '', identitiesReadAgain: true, shownAgain: true });
   });
 
   // A site with no identity, its feed rule on: the screen asks main for one

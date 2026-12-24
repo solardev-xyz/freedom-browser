@@ -986,6 +986,33 @@ describe("Permissions opening on a manifest site keeps the manifest's later feed
     expect(await manifests.decidePageManifest(FLOW, check.token, 'allow', guard)).toMatchObject({ allowed: true });
   }
 
+  // Main sends nothing before a decide: a site with feed auto-approve on
+  // and no signer still gets its consent decided, not refused as stale
+  // (the rule's binding to a signer is the core's; see the PR's "Needs a
+  // core change").
+  test('feed auto-approve on and no signer: the consent is decided, allowed', async () => {
+    const { grantCore } = await freshWorld(
+      {
+        seed: {
+          grants: {
+            swarm: {
+              [FLOW]: {
+                origin: FLOW,
+                connectedAt: 1,
+                lastUsed: 1,
+                autoApprove: { publish: false, feeds: true, signing: false, messaging: false, storage: false },
+              },
+            },
+          },
+        },
+      },
+      'feeds-no-signer'
+    );
+    mockMove.client = { request: sim.request };
+    await allow(manifest({ feeds: { why: 'Update feed' } }));
+    expect(grantCore.calls.filter(({ method, caller }) => method === 'approval.revoke' && caller !== 'shell')).toEqual([]);
+  });
+
   test('publish allowed, Permissions makes the identity, then feeds allowed: the rule ends on, and a feed write asks nothing', async () => {
     const { grantCore } = await freshWorld({}, 'feeds-after-open');
     mockMove.client = { request: sim.request };

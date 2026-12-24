@@ -712,21 +712,44 @@ describe("feed auto-approve goes off, confirmed, before a site's signer can chan
       received: [],
       active: before.activeIdentityId,
     });
-    // The retry: the rule reads off (in memory), and the revoke goes again.
+    // The retry: the rule reads off (in memory), and a rewrite goes again,
+    // as main's own (`shell`): it only saves what the core applied, no
+    // second change of the user's.
     grantCore.calls.length = 0;
     const answer = await mockHandlers[IPC.SWARM_ACTIVATE_FEED_IDENTITY]({}, A, 'bee-wallet');
     expect({
       active: answer.activeIdentityId,
       received,
-      revokes: grantCore.calls.filter(({ method }) => method === 'approval.revoke').length,
+      revokes: grantCore.calls.filter(({ method }) => method === 'approval.revoke').map(({ params, caller }) => [params.what, caller]),
       rule: grantCore.entries.swarm[A].autoApprove.feeds,
-    }).toEqual({ active: 'bee-wallet', received: [['activate-feed-identity', false]], revokes: 1, rule: false });
+    }).toEqual({ active: 'bee-wallet', received: [['activate-feed-identity', false]], revokes: [[{ flag: 'feeds' }, 'shell']], rule: false });
   });
 
   test("a switch the chrome turned off that the core couldn't save fails: it isn't off", async () => {
     await twoSigners();
     grantCore.failNext('approval.revoke', Object.assign(new Error('disk full'), { code: 'storage', data: { applied: true } }));
     await expect(permissions.setAutoApprove(A, 'feeds', false)).rejects.toThrow("couldn't be saved");
+  });
+
+  // The chrome's switch turned off, unsaved: a later signer switch saves it
+  // first (as `shell`), then switches; an off rule already saved would send
+  // nothing.
+  test("the chrome's toggle-off left unsaved, then a switch: the rewrite goes as shell first, then the switch", async () => {
+    const before = await twoSigners();
+    grantCore.failNext('approval.revoke', Object.assign(new Error('disk full'), { code: 'storage', data: { applied: true } }));
+    await expect(permissions.setAutoApprove(A, 'feeds', false)).rejects.toThrow("couldn't be saved");
+    grantCore.calls.length = 0;
+    const answer = await mockHandlers[IPC.SWARM_ACTIVATE_FEED_IDENTITY]({}, A, 'bee-wallet');
+    expect({
+      active: answer.activeIdentityId,
+      received,
+      revokes: grantCore.calls.filter(({ method }) => method === 'approval.revoke').map(({ params, caller }) => [params.what, caller]),
+    }).toEqual({ active: 'bee-wallet', received: [['activate-feed-identity', false]], revokes: [[{ flag: 'feeds' }, 'shell']] });
+    // Saved now: the next switch sends nothing.
+    grantCore.calls.length = 0;
+    received.length = 0;
+    await mockHandlers[IPC.SWARM_ACTIVATE_FEED_IDENTITY]({}, A, before.activeIdentityId);
+    expect(grantCore.calls.filter(({ method }) => method === 'approval.revoke')).toEqual([]);
   });
 
   test('the rule revoked, then its confirmation failing: no switch, and the refusal says it may already be off', async () => {

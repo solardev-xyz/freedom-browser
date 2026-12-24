@@ -533,31 +533,44 @@ async function turnSwarmSwitchOff(view, toggle, turnOff, what, sync) {
 /**
  * The site's controls from main's confirmed reading of its permission
  * (swarm:get-permission, read under the site's lock after every change
- * queued before it): the five switches from that one reading, then its ACT
- * rules and banner. Resolves `{ permission }` once shown (null permission:
- * the core holds no connection, every switch off), or null when nothing was
- * shown: `view` isn't the screen's opening (then it doesn't even take a
- * generation), a later change or read of the same opening began after this
- * one, or the read failed, which keeps what the screen shows and says so.
+ * queued before it): the five switches from that one reading, and, read
+ * with it, the site's identities (swarm:get-origin-identities, never making
+ * one), so the selector and an identity change's note follow the same
+ * moment as the switches (another tab's feed prompt may have switched the
+ * signer meanwhile); then its ACT rules and banner. Both are applied only
+ * while this read is the newest of the screen's opening; an identities read
+ * that fails keeps the identities shown. Resolves `{ permission }` once
+ * shown (null permission: the core holds no connection, every switch off),
+ * or null when nothing was shown: `view` isn't the screen's opening (then
+ * it doesn't even take a generation), a later change or read of the same
+ * opening began after this one, or the permission read failed, which keeps
+ * what the screen shows and says so.
  */
 async function refreshSwarmPermissionControls(view) {
   if (!swarmViewIs(view)) return null;
   const generation = ++view.generation;
   const newest = () => swarmViewIs(view) && generation === view.generation;
-  let permission;
-  try {
-    permission = await window.swarmPermissions.getPermission(view.key);
-  } catch (err) {
-    console.error('[PermissionManage] Reading the Swarm permission failed:', err);
+  const [permissionRead, identitiesRead] = await Promise.allSettled([
+    window.swarmPermissions.getPermission(view.key),
+    Promise.resolve(window.swarmFeedStore?.getOriginIdentities?.(view.key)),
+  ]);
+  if (permissionRead.status === 'rejected') {
+    console.error('[PermissionManage] Reading the Swarm permission failed:', permissionRead.reason);
     if (newest()) setSwarmPermsError(SWARM_UNREADABLE);
     return null;
   }
   if (!newest()) return null;
+  const permission = permissionRead.value;
   setSwarmPermsError('');
   renderSwarmSwitches(permission);
   // An identity change's note says what the latest reading shows.
   view.feedsRead = permission?.autoApprove?.feeds === true;
-  if (view.identityNote) setIdentityNote(identityNoteText(view));
+  if (identitiesRead.status === 'fulfilled' && identitiesRead.value !== undefined) {
+    view.identityState = identitiesRead.value;
+    renderSwarmIdentitySection(view);
+  } else if (view.identityNote) {
+    setIdentityNote(identityNoteText(view));
+  }
   await renderActGrants(view);
   if (!swarmViewIs(view)) return null;
   updateSwarmConnectionBanner(view.key);

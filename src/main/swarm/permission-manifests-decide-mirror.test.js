@@ -176,6 +176,8 @@ describe("an allowed manifest decide on the core's store waits for main's mirror
     mockCore.client = scriptedCore();
     const { prompts, answer } = await requestAccess();
     expect(prompts).toEqual(['swarm.manifest']);
+    // The decide went: it's its read back that failed.
+    expect(mockCore.client.decides).toEqual([{ key: SITE, outcome: 'allow', live: true }]);
     expect(answer.error).toBeDefined();
     expect(answer.error.code).toBe(-32603);
     expect(mainWrites(grants)).toEqual([]);
@@ -196,6 +198,8 @@ describe("an allowed manifest decide on the core's store waits for main's mirror
     await jest.advanceTimersByTimeAsync(1);
     const { prompts, answer } = await pending;
     expect(prompts).toEqual(['swarm.manifest']);
+    // The decide went: it's the mirror's read back that never landed.
+    expect(mockCore.client.decides).toEqual([{ key: SITE, outcome: 'allow', live: true }]);
     expect(answer.error.code).toBe(-32603);
     expect(mainWrites(grants)).toEqual([]);
   });
