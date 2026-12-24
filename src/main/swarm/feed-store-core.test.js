@@ -63,6 +63,7 @@ jest.mock('../core/core-process', () => ({ getCoreClient: () => mockMove.client 
 
 const IPC = require('../../shared/ipc-channels');
 const feeds = require('./feed-store');
+const { useSimulatedGrantCore } = require('../../../test/helpers/simulated-grant-core');
 const { simulatedSwarmStores } = require('../../../test/helpers/simulated-swarm-stores-core');
 const {
   FEED_STORE_CASES,
@@ -112,7 +113,11 @@ afterAll(() => {
   for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  // The Swarm grants a signer switch's feed rule goes to (feed-store.js
+  // `switchingSigner`): none, so the rule is off.
+  await useSimulatedGrantCore();
+  signerAnswers.length = 0;
   mockVault.unlocked = true;
   mockMove.client = { request: sim.request };
   sim.calls.length = 0;
@@ -165,8 +170,20 @@ function spyMainFeedStore() {
 }
 
 /** Main, its hello naming `swarm_stores`: its handlers and `coreOps`. */
+// Main's own word on the feed rule a signer switch turns off
+// (`feedAutoApprove`, feed-store.js `switchingSigner`), which the reference
+// has no part in: kept apart from the answers compared, by channel.
+const signerAnswers = [];
+async function mainChrome(channel, args) {
+  const answer = await mockHandlers[channel]({}, ...args);
+  if (!answer || typeof answer !== 'object' || !Object.hasOwn(answer, 'feedAutoApprove')) return answer;
+  const { feedAutoApprove, ...state } = answer;
+  signerAnswers.push([channel, feedAutoApprove]);
+  return state;
+}
+
 const mainSide = {
-  chrome: (channel, args) => mockHandlers[channel]({}, ...args),
+  chrome: mainChrome,
   main: (op, args) => feeds.coreOps[op](...mainOpArgs(op, args)[0]),
   vault: (state) => {
     mockVault.unlocked = state === 'unlock';
@@ -231,6 +248,8 @@ describe("feed-store.js's store cases on the simulated core", () => {
     expect(played.map(({ step, main }) => [step, main])).toEqual(
       played.map(({ step, reference: answer }) => [step, answer])
     );
+    // A signer switch's feed rule is off: no site here is connected.
+    expect(signerAnswers.filter(([, value]) => value !== 'off')).toEqual([]);
     // The core was asked each op once, as the caller main relays it for,
     // each site by its permission key: the core normalizes none again.
     expect(sim.calls).toEqual(played.map(({ step }) => askedOf(step)).filter(Boolean));
@@ -532,5 +551,88 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
     expect(run.out).toEqual({ error: { code: -32603, message: 'Storage error' } });
     expect(run.execute).not.toHaveBeenCalled();
     expect(await feeds.coreOps.hasFeedGrant(KEY)).toBe(false);
+  });
+});
+
+// A switch of a site's signer takes its feed auto-approve off in main, in
+// the same task under the site's lock (feed-store.js `switchingSigner`), so
+// nothing the chrome shows, or no longer shows, by the time the core
+// answers can keep a rule chosen for the old signer on for the new one.
+describe("a signer switch takes the site's feed auto-approve off with it, in main", () => {
+  const A = 'a.eth';
+  const B = 'b.eth';
+  const connected = (origin) => ({
+    origin,
+    connectedAt: 1,
+    lastUsed: 1,
+    autoApprove: { publish: false, feeds: true, signing: false, messaging: false, storage: false },
+  });
+  const permissions = require('./swarm-permissions');
+  let grantCore;
+
+  beforeEach(async () => {
+    app.getPath.mockReturnValue(tempDir('signer'));
+    // Both sites connected, their feed rule on.
+    grantCore = await useSimulatedGrantCore({ swarm: { [A]: connected(A), [B]: connected(B) } });
+  });
+
+  /** The core's answer to the identity op `op` held until `release()`. */
+  function holdOp(op) {
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    mockMove.client = {
+      request: async (method, params, ...rest) => {
+        if (method === 'swarm.identities' && params.op === op) await gate;
+        return sim.request(method, params, ...rest);
+      },
+    };
+    return release;
+  }
+
+  test.each([
+    ['activating an identity', IPC.SWARM_ACTIVATE_FEED_IDENTITY, 'activate-feed-identity', [A, 'bee-wallet']],
+    ['creating one, activated', IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, 'create-app-scoped-identity', [A, { label: 'New', activate: true }]],
+  ])('%s, its answer held while the screen that asked is gone: A\'s rule ends off, and only A\'s', async (_name, channel, op, args) => {
+    await mockHandlers[IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY]({}, A, { activate: false });
+    grantCore.calls.length = 0;
+    const release = holdOp(op);
+    const switching = mockHandlers[channel]({}, ...args);
+    await new Promise((resolve) => setImmediate(resolve));
+    // Nothing on the screen waits for this answer any more: main's task does.
+    release();
+    const answer = await switching;
+    expect({
+      feedAutoApprove: answer.feedAutoApprove,
+      core: [grantCore.entries.swarm[A].autoApprove.feeds, grantCore.entries.swarm[B].autoApprove.feeds],
+      mirror: permissions.getPermission(A).autoApprove.feeds,
+      writes: grantCore.calls.filter(({ method }) => method !== 'approval.touch'),
+    }).toEqual({
+      feedAutoApprove: 'off',
+      core: [false, true],
+      mirror: false,
+      writes: [{ method: 'approval.revoke', params: { store: 'swarm', key: A, what: { flag: 'feeds' } }, caller: 'chrome' }],
+    });
+  });
+
+  test("a switch whose feed rule main can't confirm off answers so, never off", async () => {
+    await mockHandlers[IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY]({}, A, { activate: false });
+    const read = grantCore.grants.bind(grantCore);
+    grantCore.grants = async (params) => {
+      if (params.key !== undefined) throw Object.assign(new Error('the store is unreadable'), { code: 'storage' });
+      return read(params);
+    };
+    const answer = await mockHandlers[IPC.SWARM_ACTIVATE_FEED_IDENTITY]({}, A, 'bee-wallet');
+    expect({ active: answer.activeIdentityId, feedAutoApprove: answer.feedAutoApprove }).toEqual({
+      active: 'bee-wallet',
+      feedAutoApprove: 'unconfirmed',
+    });
+  });
+
+  test('a change that switches no signer writes no feed rule', async () => {
+    grantCore.calls.length = 0;
+    const answer = await mockHandlers[IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY]({}, A, { activate: false });
+    expect(Object.hasOwn(answer, 'feedAutoApprove')).toBe(false);
+    expect(grantCore.calls).toEqual([]);
+    expect(grantCore.entries.swarm[A].autoApprove.feeds).toBe(true);
   });
 });

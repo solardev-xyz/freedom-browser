@@ -15,7 +15,8 @@
  *
  * The store survives permission revocation: revoking Swarm connection does
  * not forget publisher identities. Switching identity is an explicit user
- * action.
+ * action, and a switch of the site's signer takes the site's feed
+ * auto-approve off with it, in main (`switchingSigner`).
  */
 
 const { ipcMain } = require('electron');
@@ -35,6 +36,33 @@ function chromeOp(op, members = {}) {
     ? { ...members, origin: normalizeOrigin(members.origin) }
     : members;
   return require('../core/swarm-stores').identities(op, sent, { caller: 'chrome' });
+}
+
+/**
+ * The chrome's change of a site's identity, then, when it makes another
+ * identity the site's signer (`switches`), the write that goes with it: the
+ * site's feed auto-approve off, as the chrome's switch turns it off
+ * (swarm-permissions.js `setAutoApprove`, which asks the core first), so no
+ * rule the user chose for the old signer answers for the new one. Both run
+ * in the caller's one task under the site's lock, in main, so no renderer
+ * can drop the second, whatever the screen shows by then. Answers the
+ * core's state with `feedAutoApprove`: 'off' once a confirmed reading of
+ * the site (`confirmPermission`) shows the rule off, else 'unconfirmed',
+ * never off. A change that fails rejects, with nothing more written.
+ */
+async function switchingSigner(origin, switches, change) {
+  const state = await change();
+  if (!switches) return state;
+  const permissions = require('./swarm-permissions');
+  let feedAutoApprove = 'unconfirmed';
+  try {
+    await permissions.setAutoApprove(origin, 'feeds', false);
+    const record = await permissions.confirmPermission(origin);
+    if (record?.autoApprove?.feeds !== true) feedAutoApprove = 'off';
+  } catch (err) {
+    log.warn('[FeedStore] Feed auto-approve could not be confirmed off after an identity change:', err.message);
+  }
+  return { ...state, feedAutoApprove };
 }
 
 /** The core's `swarm.identities` op `op`, main's own (D7). */
@@ -77,7 +105,9 @@ const coreOps = Object.freeze({
  * together, `source` always `'user'`. A change still takes main's lock on
  * the site, so it keeps its order with main's other writes under that lock
  * (the Swarm grants, the feed prompt's choice); the core's own keeper
- * serializes it there.
+ * serializes it there. A change that switches the site's signer also takes
+ * its feed auto-approve off, in the same task (`switchingSigner`), and
+ * answers what main confirmed of it (`feedAutoApprove`).
  */
 function registerFeedStoreIpc() {
   ipcMain.handle(IPC.SWARM_GET_ALL_ORIGINS, () => chromeOp('get-all-origins'));
@@ -97,17 +127,29 @@ function registerFeedStoreIpc() {
   // Everything arriving over IPC is a user action by definition: the core's
   // ops take no `source` from the chrome, so a renderer cannot mutate an
   // origin's identity as a manifest's projection would.
+  // Creating or ensuring an identity switches the signer only when asked to
+  // activate it; activating one always does.
   ipcMain.handle(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, (_event, origin, options = {}) =>
-    withOriginLock(origin, () => chromeOp('create-app-scoped-identity', { origin, options }))
+    withOriginLock(origin, () =>
+      switchingSigner(origin, options?.activate === true, () =>
+        chromeOp('create-app-scoped-identity', { origin, options })
+      )
+    )
   );
 
   ipcMain.handle(IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY, (_event, origin, options = {}) =>
-    withOriginLock(origin, () => chromeOp('ensure-ant-wallet-identity', { origin, options }))
+    withOriginLock(origin, () =>
+      switchingSigner(origin, options?.activate === true, () =>
+        chromeOp('ensure-ant-wallet-identity', { origin, options })
+      )
+    )
   );
 
   ipcMain.handle(IPC.SWARM_ACTIVATE_FEED_IDENTITY, (_event, origin, identityId) =>
     withOriginLock(origin, () =>
-      chromeOp('activate-feed-identity', { origin, identity_id: identityId })
+      switchingSigner(origin, true, () =>
+        chromeOp('activate-feed-identity', { origin, identity_id: identityId })
+      )
     )
   );
 

@@ -259,6 +259,7 @@ async function loadPermissionManage(options = {}) {
   }));
   if (options.identitySelector) jest.doMock('./publisher-identity-selector.js', () => options.identitySelector);
   if (options.identityCreate) jest.doMock('./publisher-identity-create.js', () => options.identityCreate);
+  if (options.vaultUnlock) jest.doMock('./vault-unlock.js', () => options.vaultUnlock);
 
   const mod = await import('./permission-manage.js');
   mod.initPermissionManage();
@@ -750,9 +751,12 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
   });
 });
 
-// Activating another identity turns the site's feed rule off (its signer
-// changed), as its switch does: the note says so only once main has it off.
-describe('permission-manage: activating a Swarm identity turns feed auto-approve off, truthfully', () => {
+// Activating another identity switches the site's signer, and main turns
+// its feed rule off in the same task (feed-store.js `switchingSigner`),
+// answering whether it could confirm it (`feedAutoApprove`). The renderer
+// writes nothing of it: its note and switch say what main answered and
+// reads.
+describe('permission-manage: an identity switch shows what main confirmed of the feed rule', () => {
   afterEach(() => {
     global.window = originalWindow;
     global.document = originalDocument;
@@ -760,19 +764,25 @@ describe('permission-manage: activating a Swarm identity turns feed auto-approve
   });
 
   /**
-   * The site's screen, its feed rule on, with identities A and B; then
-   * `act`: B activated (the default), or an app-scoped identity C created.
-   * `reread(getPermission)` sets what main reads of the site after the
-   * screen showed.
+   * The site's screen, its feed rule on, with identities A and B; then B
+   * activated (or, `create`, an app-scoped identity C made), main answering
+   * `feedAutoApprove`. `reread(getPermission)` sets main's reading of the
+   * site after the screen showed.
    */
-  async function activate(setAutoApprove, { reread = null, create = false } = {}) {
+  async function activate(feedAutoApprove, { reread = null, create = false } = {}) {
     const selector = { handlers: null };
-    const created = {
-      activeIdentityId: 'c',
-      identities: [{ id: 'c', label: 'Identity C', mode: 'app-scoped', stored: true }],
-    };
+    const identities = [
+      { id: 'a', label: 'Identity A', mode: 'app-scoped', stored: true },
+      { id: 'b', label: 'Identity B', mode: 'app-scoped', stored: true },
+    ];
     const ctx = await loadPermissionManage({
-      identityCreate: { showPublisherIdentityCreate: jest.fn().mockResolvedValue(created) },
+      identityCreate: {
+        showPublisherIdentityCreate: jest.fn().mockResolvedValue({
+          activeIdentityId: 'c',
+          identities: [{ id: 'c', label: 'Identity C', mode: 'app-scoped', stored: true }],
+          feedAutoApprove,
+        }),
+      },
       identitySelector: {
         BEE_WALLET_IDENTITY_ID: 'bee-wallet',
         getActivePublisherIdentity: (state) => state?.identities?.find((identity) => identity.id === state.activeIdentityId) ?? null,
@@ -782,18 +792,14 @@ describe('permission-manage: activating a Swarm identity turns feed auto-approve
         },
       },
     });
-    const identities = [
-      { id: 'a', label: 'Identity A', mode: 'app-scoped', stored: true },
-      { id: 'b', label: 'Identity B', mode: 'app-scoped', stored: true },
-    ];
     Object.assign(global.window.swarmPermissions, {
       getPermission: jest.fn().mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { feeds: true } }),
-      setAutoApprove,
+      setAutoApprove: jest.fn().mockResolvedValue(true),
     });
     global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
     global.window.swarmFeedStore = {
       getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities }),
-      activateFeedIdentity: jest.fn().mockResolvedValue({ activeIdentityId: 'b', identities }),
+      activateFeedIdentity: jest.fn().mockResolvedValue({ activeIdentityId: 'b', identities, feedAutoApprove }),
     };
     await ctx.mod.showSwarmPermissions('bzz://aaaa');
     const toggle = ctx.elements['swarm-perms-feeds-toggle'];
@@ -805,80 +811,75 @@ describe('permission-manage: activating a Swarm identity turns feed auto-approve
       await selector.handlers.onSelect({ id: 'b' });
       expect(global.window.swarmFeedStore.activateFeedIdentity).toHaveBeenCalledWith('bzz://aaaa', 'b');
     }
-    expect(setAutoApprove).toHaveBeenCalledWith('bzz://aaaa', 'feeds', false);
+    // Main wrote the feed rule with the switch: the renderer writes none.
+    expect(global.window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
     return {
+      ctx,
       toggle,
-      note: ctx.elements['swarm-perms-identity-note'].textContent,
+      note: () => ctx.elements['swarm-perms-identity-note'].textContent,
       closed: ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden'),
     };
   }
 
-  test('turned off: the switch shows it, and the note says so', async () => {
-    const { toggle, note } = await activate(jest.fn().mockResolvedValue(true), {
-      reread: (getPermission) => getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { feeds: false } }),
-    });
-    expect([toggle.checked, toggle.disabled]).toEqual([false, true]);
-    expect(note).toBe('Identity B is now active. Feed auto-approve was turned off.');
-  });
+  const READS_OFF = (getPermission) => getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { feeds: false } });
+  const READ_FAILS = (getPermission) => getPermission.mockRejectedValue(new Error("Couldn't read this site's Swarm permission from the identity core"));
 
-  test("one main can't confirm keeps the switch on, and the note says it isn't off", async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-    const { toggle, note } = await activate(
-      jest.fn().mockRejectedValue(new Error("Couldn't read this site's Swarm permission from the identity core"))
-    );
-    expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
-    expect(note).toBe('Identity B is now active. Feed auto-approve could not be turned off: try its switch again.');
-  });
-
-  // The note says what main's reading after the failure shows, or that
-  // there was none: never "try again" for a rule main reads off.
-  test('one that failed after the core made it: the switch and the note say the rule is off', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-    const { toggle, note } = await activate(jest.fn().mockRejectedValue(new Error('The identity core restarted')), {
-      reread: (getPermission) => getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { feeds: false } }),
-    });
-    expect([toggle.checked, toggle.disabled]).toEqual([false, true]);
-    expect(note).toBe('Identity B is now active. Feed auto-approve is off.');
-  });
-
-  test('one that failed, with a read of the site after that fails: the note says it could not be confirmed', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-    const { toggle, note } = await activate(
-      jest.fn().mockRejectedValue(new Error("Couldn't read this site's Swarm permission from the identity core")),
-      { reread: (getPermission) => getPermission.mockRejectedValue(new Error('gone')) }
-    );
-    expect([toggle.checked, toggle.disabled]).toEqual([true, false]);
-    expect(note).toBe('Identity B is now active. Freedom could not confirm feed auto-approve is off: try its switch again.');
-  });
-
-  // Main answers false for a site the core holds no connection for. The
-  // switch and the note follow main's reading after; a read that fails is
-  // no reason to skip the note, or to close the screen after an identity
-  // was made.
   test.each([
     ['activating', false, 'Identity B is now active.'],
     ['creating', true, 'Identity C was created and selected.'],
-  ])('%s, main answering false, then a read that fails: the switch back on, the note unconfirmed, the screen stays', async (_name, create, lead) => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-    const { toggle, note, closed } = await activate(jest.fn().mockResolvedValue(false), {
-      create,
-      reread: (getPermission) => getPermission.mockRejectedValue(new Error('gone')),
+  ])('%s, main confirming the rule off: the switch shows it, and the note says so', async (_name, create, lead) => {
+    const { toggle, note, closed } = await activate('off', { reread: READS_OFF, create });
+    expect({ shown: [toggle.checked, toggle.disabled], note: note(), closed }).toEqual({
+      shown: [false, true],
+      note: `${lead} Feed auto-approve was turned off.`,
+      closed: false,
     });
-    expect({ shown: [toggle.checked, toggle.disabled], note, closed }).toEqual({
+  });
+
+  test("main confirming the rule off, then a read that fails: the switch off, as main said, and the note so", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { toggle, note, ctx } = await activate('off', { reread: READ_FAILS });
+    expect({ shown: [toggle.checked, toggle.disabled], note: note() }).toEqual({
+      shown: [false, true],
+      note: 'Identity B is now active. Feed auto-approve was turned off.',
+    });
+    expect(ctx.elements['swarm-perms-error'].classList.contains('hidden')).toBe(false);
+  });
+
+  test.each([
+    ['on', (getPermission) => getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { feeds: true } }), [true, false], 'Freedom could not confirm feed auto-approve is off: try its switch again.'],
+    ['off', READS_OFF, [false, true], 'Feed auto-approve is off.'],
+  ])("main couldn't confirm it, then a reading with the rule %s: the switch and the note follow the reading", async (_name, reread, shown, said) => {
+    const { toggle, note } = await activate('unconfirmed', { reread });
+    expect({ shown: [toggle.checked, toggle.disabled], note: note() }).toEqual({ shown, note: `Identity B is now active. ${said}` });
+  });
+
+  test.each([
+    ['activating', false, 'Identity B is now active.'],
+    ['creating', true, 'Identity C was created and selected.'],
+  ])("%s, main couldn't confirm it, then a read that fails: the switch as it was, the note unconfirmed, the screen stays", async (_name, create, lead) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { toggle, note, closed } = await activate('unconfirmed', { reread: READ_FAILS, create });
+    expect({ shown: [toggle.checked, toggle.disabled], note: note(), closed }).toEqual({
       shown: [true, false],
       note: `${lead} Freedom could not confirm feed auto-approve is off: try its switch again.`,
       closed: false,
     });
   });
 
-  test.each([
-    ['off', { feeds: false }, [false, true], 'Feed auto-approve is off.'],
-    ['on', { feeds: true }, [true, false], 'Feed auto-approve could not be turned off: try its switch again.'],
-  ])('main answering false, then a reading with the rule %s: the switch and the note follow it', async (_name, autoApprove, shown, said) => {
-    const { toggle, note } = await activate(jest.fn().mockResolvedValue(false), {
-      reread: (getPermission) => getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove }),
+  // The advice to try the switch again goes once a reading confirms the
+  // rule off, after the user does.
+  test('the advice to try again goes once a later reading confirms the rule off', async () => {
+    const { toggle, note } = await activate('unconfirmed');
+    expect(note()).toBe('Identity B is now active. Freedom could not confirm feed auto-approve is off: try its switch again.');
+    READS_OFF(global.window.swarmPermissions.getPermission);
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect(global.window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('bzz://aaaa', 'feeds', false);
+    expect({ shown: [toggle.checked, toggle.disabled], note: note() }).toEqual({
+      shown: [false, true],
+      note: 'Identity B is now active. Feed auto-approve is off.',
     });
-    expect({ shown: [toggle.checked, toggle.disabled], note }).toEqual({ shown, note: `Identity B is now active. ${said}` });
   });
 });
 
@@ -979,13 +980,15 @@ describe('permission-manage: a step begun for one site never shows on another', 
       { id: 'a', label: 'Identity A', mode: 'app-scoped', stored: true },
       { id: 'b', label: 'Identity B', mode: 'app-scoped', stored: true },
     ];
+    const createIdentity = jest.fn().mockResolvedValue({
+      activeIdentityId: 'c',
+      identities: [{ id: 'c', label: 'Identity C', mode: 'app-scoped', stored: true }],
+      feedAutoApprove: 'off',
+    });
+    const showVaultUnlock = jest.fn().mockResolvedValue(undefined);
     const ctx = await loadPermissionManage({
-      identityCreate: {
-        showPublisherIdentityCreate: jest.fn().mockResolvedValue({
-          activeIdentityId: 'c',
-          identities: [{ id: 'c', label: 'Identity C', mode: 'app-scoped', stored: true }],
-        }),
-      },
+      identityCreate: { showPublisherIdentityCreate: createIdentity },
+      vaultUnlock: { showVaultUnlock },
       identitySelector: {
         BEE_WALLET_IDENTITY_ID: 'bee-wallet',
         getActivePublisherIdentity: (state) => state?.identities?.find((identity) => identity.id === state.activeIdentityId) ?? null,
@@ -1012,41 +1015,100 @@ describe('permission-manage: a step begun for one site never shows on another', 
     global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
     global.window.swarmFeedStore = {
       getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities }),
-      activateFeedIdentity: jest.fn().mockResolvedValue({ activeIdentityId: 'b', identities }),
+      activateFeedIdentity: jest.fn().mockResolvedValue({ activeIdentityId: 'b', identities, feedAutoApprove: 'off' }),
+      createAppScopedIdentity: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities }),
     };
-    return { ctx, selector };
+    return { ctx, selector, createIdentity, showVaultUnlock, identities };
   }
 
+  /** A promise and the function that settles it. */
+  const held = () => {
+    let settle;
+    const promise = new Promise((resolve) => (settle = resolve));
+    return { promise, settle };
+  };
+
+  // Main makes the switch and its feed write whatever the screen shows
+  // (feed-store.js `switchingSigner`, tested there): here, whether held at
+  // the switch itself or at the read after it, nothing of A's change shows
+  // on B, and the renderer writes nothing.
   test.each([
-    ['activating', false],
-    ['creating', true],
-  ])('%s an identity on A, its read out while B opens: B shows no note of it, and its own switch', async (_name, create) => {
+    ['activating', 'the switch itself', false],
+    ['activating', 'the read after it', false],
+    ['creating', 'the switch itself', true],
+    ['creating', 'the read after it', true],
+  ])('%s an identity on A, held at %s, while B opens: B shows no note of it, and its own switch', async (_name, holdAt, create) => {
     const reading = {
       [A]: { origin: A, autoApprove: { feeds: true } },
       [B]: { origin: B, autoApprove: { feeds: true } },
     };
-    const { ctx, selector } = await twoSites({ reading });
+    const { ctx, selector, createIdentity, identities } = await twoSites({ reading });
     await ctx.mod.showSwarmPermissions(A);
     const onA = selector.handlers;
-    // Main turns A's feed rule off; its read of A after is held.
-    let answerA = null;
-    reading[A] = () => new Promise((resolve) => (answerA = resolve));
+    const hold = held();
+    const answer = create
+      ? { activeIdentityId: 'c', identities: [{ id: 'c', label: 'Identity C', mode: 'app-scoped', stored: true }], feedAutoApprove: 'off' }
+      : { activeIdentityId: 'b', identities, feedAutoApprove: 'off' };
+    if (holdAt === 'the switch itself') {
+      if (create) createIdentity.mockReturnValue(hold.promise.then(() => answer));
+      else global.window.swarmFeedStore.activateFeedIdentity.mockReturnValue(hold.promise.then(() => answer));
+    } else {
+      reading[A] = () => hold.promise.then(() => ({ origin: A, autoApprove: { feeds: false } }));
+    }
     const changing = create ? onA.onCreateAppScoped() : onA.onSelect({ id: 'b' });
     await tick();
-    expect(answerA).toEqual(expect.any(Function));
     // Back, then B, whose feed rule is on.
     ctx.mod.closeSwarmPerms();
     await ctx.mod.showSwarmPermissions(B);
-    answerA({ origin: A, autoApprove: { feeds: false } });
+    hold.settle();
     await changing;
     const toggle = ctx.elements['swarm-perms-feeds-toggle'];
-    const note = ctx.elements['swarm-perms-identity-note'];
     expect({
       site: ctx.elements['swarm-perms-site'].textContent,
       feeds: [toggle.checked, toggle.disabled],
-      note: note.textContent,
+      note: ctx.elements['swarm-perms-identity-note'].textContent,
       shown: !ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden'),
-    }).toEqual({ site: B, feeds: [true, false], note: '', shown: true });
+      rendererWrites: global.window.swarmPermissions.setAutoApprove.mock.calls,
+    }).toEqual({ site: B, feeds: [true, false], note: '', shown: true, rendererWrites: [] });
+  });
+
+  test('no identity is made for a site the user left before its lookup answered', async () => {
+    const reading = {
+      [A]: { origin: A, autoApprove: { feeds: true } },
+      [B]: { origin: B, autoApprove: { feeds: true } },
+    };
+    const { ctx, identities } = await twoSites({ reading });
+    const lookupA = held();
+    global.window.swarmFeedStore.getOriginIdentities.mockImplementation((origin) =>
+      origin === A ? lookupA.promise.then(() => ({ activeIdentityId: null, identities: [] })) : Promise.resolve({ activeIdentityId: 'a', identities })
+    );
+    const openingA = ctx.mod.showSwarmPermissions(A);
+    await tick();
+    ctx.mod.closeSwarmPerms();
+    await ctx.mod.showSwarmPermissions(B);
+    lookupA.settle();
+    await openingA;
+    expect(global.window.swarmFeedStore.createAppScopedIdentity).not.toHaveBeenCalled();
+    expect(ctx.elements['swarm-perms-site'].textContent).toBe(B);
+  });
+
+  test('no unlock prompt for an opening a later one replaced', async () => {
+    const reading = {
+      [A]: { origin: A, autoApprove: {} },
+      [B]: { origin: B, autoApprove: {} },
+    };
+    const { ctx, showVaultUnlock } = await twoSites({ reading });
+    const statusA = held();
+    global.window.identity.getStatus
+      .mockImplementationOnce(() => statusA.promise.then(() => ({ isUnlocked: false })))
+      .mockResolvedValue({ isUnlocked: true });
+    const openingA = ctx.mod.showSwarmPermissions(A);
+    await tick();
+    await ctx.mod.showSwarmPermissions(B);
+    statusA.settle();
+    await openingA;
+    expect(showVaultUnlock).not.toHaveBeenCalled();
+    expect(ctx.elements['swarm-perms-site'].textContent).toBe(B);
   });
 
   test('A\'s ACT removal finishing during B\'s "Ask each time" read: B\'s switches as main reads B', async () => {

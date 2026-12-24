@@ -205,9 +205,8 @@ async function activateIdentityForDetail(identity) {
     activeDetailState = await window.swarmFeedStore.activateFeedIdentity(activeDetailOrigin, identity.id);
   }
 
-  await disableFeedAutoApprove(activeDetailOrigin);
   await reloadEntries();
-  renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(activeDetailState))} is now active. Feed auto-approve was turned off.`);
+  renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(activeDetailState))} is now active. ${feedNote(activeDetailState)}`);
 }
 
 async function createAppScopedIdentityForDetail() {
@@ -221,9 +220,8 @@ async function createAppScopedIdentityForDetail() {
 
     if (state) {
       activeDetailState = state;
-      await disableFeedAutoApprove(activeDetailOrigin);
       await reloadEntries();
-      renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. Feed auto-approve was turned off.`);
+      renderIdentityDetail(`${identityLabel(getActivePublisherIdentity(state))} was created and selected. ${feedNote(state)}`);
     } else {
       await refreshDetail();
     }
@@ -233,8 +231,13 @@ async function createAppScopedIdentityForDetail() {
   }
 }
 
-async function disableFeedAutoApprove(origin) {
-  await window.swarmPermissions?.setAutoApprove?.(origin, 'feeds', false);
+// Main turns the site's feed auto-approve off with each switch of its
+// signer, and answers whether it could confirm it (feed-store.js
+// `switchingSigner`, `feedAutoApprove`): the note says only that.
+function feedNote(state) {
+  return state?.feedAutoApprove === 'off'
+    ? 'Feed auto-approve was turned off.'
+    : 'Freedom could not confirm feed auto-approve is off: turn it off in the site\'s Swarm permissions.';
 }
 
 async function reloadEntries() {

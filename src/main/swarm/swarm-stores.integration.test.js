@@ -458,8 +458,17 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
           await importVault(core);
           if (kase.vault === 'locked') await core.request('vault.lock', {}, shell);
 
+          // A signer switch's answer from main carries main's own word on
+          // the feed rule it turns off (feed-store.js `switchingSigner`),
+          // which the reference has no part in: left out of the answers
+          // compared.
           const side = (feeds, handlers, vault, which) => ({
-            chrome: (channel, args) => handlers.get(channel)({}, ...args),
+            chrome: async (channel, args) => {
+              const answer = await handlers.get(channel)({}, ...args);
+              if (!answer || typeof answer !== 'object' || !Object.hasOwn(answer, 'feedAutoApprove')) return answer;
+              const { feedAutoApprove: _feedAutoApprove, ...state } = answer;
+              return state;
+            },
             main: (op, args) => feeds[op](...feedCases.mainOpArgs(op, args)[which]),
             vault,
           });
