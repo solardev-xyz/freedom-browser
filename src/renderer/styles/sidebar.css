@@ -3037,6 +3037,23 @@ html:not([data-platform='darwin']) #sidebar-touchid-status {
   color: var(--danger);
 }
 
+/* Reserved space (#1624): the over-cap warning above the auto-pay box and
+   the cap error below it both change with the box. Each lays out the text it
+   would show with the box the other way, invisibly, so ticking or unticking
+   moves neither the box nor Pay. */
+.x402-warning-texts {
+  display: grid;
+}
+
+.x402-warning-texts > * {
+  grid-area: 1 / 1;
+}
+
+.x402-warning-reserve,
+.x402-grant-error-reserve {
+  visibility: hidden;
+}
+
 .x402-grant-input-suffix {
   position: absolute;
   right: 10px;
@@ -6712,6 +6729,12 @@ html:not([data-platform='darwin']) #sidebar-touchid-status {
   display: flex;
   gap: 8px;
   margin-bottom: 12px;
+}
+
+/* The gap between the owner list and the name field, the same 12px the
+   Ledger form leaves under its list (#1624). */
+#create-safe-owner-list {
+  margin-bottom: var(--space-3);
 }
 
 .safe-preset {

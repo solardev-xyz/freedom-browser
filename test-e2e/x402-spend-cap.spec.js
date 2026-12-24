@@ -28,7 +28,7 @@ const CHEAP_USDC_ACCEPT = {
   autoPay: { kind: 'none' },
 };
 
-function stubMainIpc(electronApp) {
+function stubMainIpc(electronApp, acceptToOffer) {
   return electronApp.evaluate(({ ipcMain }, accept) => {
     const replace = (channel, handler) => {
       ipcMain.removeHandler(channel);
@@ -57,11 +57,11 @@ function stubMainIpc(electronApp) {
       globalThis.__x402ApproveCalls.push(payload);
       return { success: true };
     });
-  }, CHEAP_USDC_ACCEPT);
+  }, acceptToOffer);
 }
 
-async function openPaymentCard(electronApp, window) {
-  await stubMainIpc(electronApp);
+async function openPaymentCard(electronApp, window, accept = CHEAP_USDC_ACCEPT) {
+  await stubMainIpc(electronApp, accept);
   // The Network row's name comes from the real chain registry, which the
   // wallet loads at start-up.
   await window.waitForFunction(async () => {
@@ -82,6 +82,53 @@ async function openPaymentCard(electronApp, window) {
 // Evidence screenshots only: let Pay's enabled/disabled colour transition
 // finish so the picture matches the state just asserted.
 const settle = (window) => window.waitForTimeout(400);
+
+// A charge bigger than the site's remaining allowance (#1624): the warning
+// above the auto-pay box is worded for what Pay does with the box ticked or
+// not, so its length changes with the box.
+const OVER_CAP_ACCEPT = {
+  ...CHEAP_USDC_ACCEPT,
+  autoPay: { kind: 'over-cap', remaining: '5000', capAmount: '1000000', expiresAt: 1_900_000_000 },
+};
+
+// And one above the card's default 10 USDC spend cap, so ticking the box also
+// raises the cap error between the box and Pay.
+const OVER_DEFAULT_CAP_ACCEPT = {
+  ...OVER_CAP_ACCEPT,
+  accept: { ...CHEAP_USDC_ACCEPT.accept, amount: '20000000' },
+  tuple: { ...CHEAP_USDC_ACCEPT.tuple, amount: '20000000' },
+  balance: '50000000',
+};
+
+// Where the auto-pay box and Pay sit, in window coordinates.
+const controlRects = (window) =>
+  window.evaluate(() =>
+    ['#x402-approval-grant-toggle', '#x402-approval-approve'].map((selector) => {
+      const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+      return { selector, x, y, width, height };
+    })
+  );
+
+// The sidebar slides in when the card opens: measure once it has stopped.
+async function settledControlRects(window) {
+  await window.waitForFunction(() =>
+    document
+      .getAnimations()
+      // Spinners elsewhere in the chrome loop forever; only finite ones end.
+      .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+      .every((animation) => animation.playState !== 'running')
+  );
+  let last = null;
+  await expect
+    .poll(async () => {
+      const now = JSON.stringify(await controlRects(window));
+      const same = now === last;
+      last = now;
+      return same;
+    })
+    .toBe(true);
+  return JSON.parse(last);
+}
 
 const approveCalls = (electronApp) => electronApp.evaluate(() => globalThis.__x402ApproveCalls);
 
@@ -134,6 +181,58 @@ for (const theme of ['dark', 'light']) {
           grant: { capAmount: '20000', windowSeconds: 30 * 24 * 60 * 60 },
         },
       ]);
+    });
+
+    test('ticking auto-pay leaves the box and Pay where they are (#1624)', async ({
+      electronApp,
+      window,
+    }, testInfo) => {
+      await openPaymentCard(electronApp, window, OVER_CAP_ACCEPT);
+      const toggle = window.locator('#x402-approval-grant-toggle');
+      const warning = window.locator('#x402-approval-warning-text');
+      await expect(warning).toHaveText(/Paying covers this charge only/);
+      const before = await settledControlRects(window);
+      await settle(window);
+      await window.screenshot({ path: testInfo.outputPath(`x402-over-cap-unticked-${theme}.png`) });
+
+      await toggle.click();
+      await expect(toggle).toBeChecked();
+      await expect(warning).toHaveText(/Paying replaces that allowance/);
+      expect(await controlRects(window)).toEqual(before);
+      await settle(window);
+      await window.screenshot({ path: testInfo.outputPath(`x402-over-cap-ticked-${theme}.png`) });
+
+      await toggle.click();
+      await expect(toggle).not.toBeChecked();
+      await expect(warning).toHaveText(/Paying covers this charge only/);
+      expect(await controlRects(window)).toEqual(before);
+    });
+
+    test('ticking auto-pay with a too-small default cap leaves Pay where it is (#1624)', async ({
+      electronApp,
+      window,
+    }, testInfo) => {
+      await openPaymentCard(electronApp, window, OVER_DEFAULT_CAP_ACCEPT);
+      const toggle = window.locator('#x402-approval-grant-toggle');
+      const pay = window.locator('#x402-approval-approve');
+      const capError = window.locator('#x402-approval-grant-cap-error');
+      await expect(pay).toBeEnabled();
+      const before = await settledControlRects(window);
+
+      await toggle.click();
+      await expect(capError).toBeVisible();
+      await expect(capError).toHaveText('The spend cap must cover this payment (20 USDC).');
+      await expect(pay).toBeDisabled();
+      expect(await controlRects(window)).toEqual(before);
+      await settle(window);
+      await window.screenshot({
+        path: testInfo.outputPath(`x402-over-default-cap-ticked-${theme}.png`),
+      });
+
+      await toggle.click();
+      await expect(capError).toBeHidden();
+      await expect(pay).toBeEnabled();
+      expect(await controlRects(window)).toEqual(before);
     });
 
     test('the auto-pay screen shows a cap below 1 USDC exactly and saves decimal edits', async ({

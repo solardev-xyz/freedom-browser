@@ -1,0 +1,1 @@
+- The Multi-Owner Account form now leaves a gap between the owner list and the name field ([#1624](https://github.com/solardev-xyz/freedom-browser/issues/1624))

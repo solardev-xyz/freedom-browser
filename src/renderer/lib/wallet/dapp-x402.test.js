@@ -210,6 +210,7 @@ const dappX402ElementIds = [
   'x402-approval-insufficient-refresh',
   'x402-approval-warning',
   'x402-approval-warning-text',
+  'x402-approval-warning-reserve',
   'x402-approval-unlock',
   'x402-approval-touchid-btn',
   'x402-approval-password-link',
@@ -223,6 +224,7 @@ const dappX402ElementIds = [
   'x402-approval-grant-cap-input',
   'x402-approval-grant-cap-symbol',
   'x402-approval-grant-cap-error',
+  'x402-approval-grant-cap-error-reserve',
   'x402-approval-grant-window-select',
   'x402-approval-reject',
   'x402-approval-approve',
@@ -459,6 +461,25 @@ describe('dapp-x402 approval card lifecycle', () => {
       await ctx.elements['x402-approval-grant-toggle'].fire('change');
     }
 
+    test('unticked, the error a tick would show is held in place invisibly (#1624)', async () => {
+      const ctx = await openCard();
+      const errorEl = ctx.elements['x402-approval-grant-cap-error'];
+      const reserveEl = ctx.elements['x402-approval-grant-cap-error-reserve'];
+      await typeCap(ctx, '0.005');
+      expect(errorEl.classList.contains('hidden')).toBe(true);
+      expect(reserveEl.classList.contains('hidden')).toBe(false);
+      expect(reserveEl.textContent).toMatch(/cover this payment/);
+
+      await tickAutoPay(ctx);
+      expect(errorEl.classList.contains('hidden')).toBe(false);
+      expect(errorEl.textContent).toMatch(/cover this payment/);
+      expect(reserveEl.classList.contains('hidden')).toBe(true);
+
+      await typeCap(ctx, '0.02');
+      expect(errorEl.classList.contains('hidden')).toBe(true);
+      expect(reserveEl.classList.contains('hidden')).toBe(true);
+    });
+
     test('a cap below one token is stored exactly as typed', async () => {
       const ctx = await openCard();
       await tickAutoPay(ctx);
@@ -614,6 +635,20 @@ describe('dapp-x402 approval card lifecycle', () => {
       ctx.elements['x402-approval-grant-toggle'].checked = false;
       await ctx.elements['x402-approval-grant-toggle'].fire('change');
       expect(warning(ctx).text).toMatch(/covers this charge only/);
+    });
+
+    // The real layout is pinned in x402-spend-cap.spec.js; here, that the
+    // invisible twin always holds the wording not shown (#1624).
+    test('keeps the other wording laid out under the one shown', async () => {
+      const ctx = await openCard();
+      const reserve = () => ctx.elements['x402-approval-warning-reserve'].textContent;
+      expect(reserve()).toMatch(/replaces that allowance/);
+      ctx.elements['x402-approval-grant-toggle'].checked = true;
+      await ctx.elements['x402-approval-grant-toggle'].fire('change');
+      expect(reserve()).toMatch(/covers this charge only/);
+      ctx.elements['x402-approval-grant-toggle'].checked = false;
+      await ctx.elements['x402-approval-grant-toggle'].fire('change');
+      expect(reserve()).toMatch(/replaces that allowance/);
     });
 
     test('no warning when the charge fits, or there is no allowance', async () => {
