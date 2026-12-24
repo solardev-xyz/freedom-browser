@@ -406,13 +406,17 @@ describe('swarm-permissions', () => {
       // request it serves (freedom-core design 0011, PRQ-9).
       expect(ipcHandlers['swarm:update-last-used']).toBeUndefined();
       expect(ipcHandlers['swarm:get-auto-approve']).toBeUndefined();
+      // The site's screen reads messaging and storage from the permission.
+      expect(ipcHandlers['swarm:has-messaging-grant']).toBeUndefined();
+      expect(ipcHandlers['swarm:has-storage-grant']).toBeUndefined();
     });
 
     test('get-permission handler works', async () => {
       await grantPermission('ipc-test.eth', page('ipc-test.eth'));
-      const result = ipcHandlers['swarm:get-permission']({}, 'ipc-test.eth');
+      const result = await ipcHandlers['swarm:get-permission']({}, 'ipc-test.eth');
       expect(result).not.toBeNull();
       expect(result.origin).toBe('ipc-test.eth');
+      expect(await ipcHandlers['swarm:get-permission']({}, 'none.eth')).toBeNull();
     });
 
     // #1599: a read that says whether it succeeded, so a rule is said to be
@@ -440,7 +444,7 @@ describe('swarm-permissions', () => {
       const held = new Promise((resolve) => (release = resolve));
       core.revoke = async (...args) => {
         await held;
-        return revoke(...args);
+        return revoke.apply(core, args);
       };
       try {
         const turningOff = ipcHandlers['swarm:set-auto-approve']({}, 'held-test.eth', 'publish', false);
@@ -467,7 +471,7 @@ describe('swarm-permissions', () => {
       const held = new Promise((resolve) => (release = resolve));
       core.revoke = async (...args) => {
         await held;
-        return revoke(...args);
+        return revoke.apply(core, args);
       };
       try {
         // Not through the chrome's lock: as a page's or main's own change.
@@ -531,11 +535,14 @@ describe('swarm-permissions', () => {
       expect(ipcHandlers['swarm:describe-storage-batch']).toBeUndefined();
       expect(core.calls).toEqual([]);
 
-      expect(ipcHandlers['swarm:has-storage-grant']({}, SITE)).toBe(true);
+      // The chrome reads the grant from the site's permission
+      // (swarm:get-permission): there is no channel of its own.
+      expect(ipcHandlers['swarm:has-storage-grant']).toBeUndefined();
+      expect((await ipcHandlers['swarm:get-permission']({}, SITE)).storage.grantedAt).toEqual(expect.any(Number));
       expect(await ipcHandlers['swarm:set-auto-approve']({}, SITE, 'storage', false)).toBe(true);
       expect(getAutoApprove(SITE, 'storage')).toBe(false);
       expect(await ipcHandlers['swarm:revoke-storage']({}, SITE)).toBe(true);
-      expect(ipcHandlers['swarm:has-storage-grant']({}, SITE)).toBe(false);
+      expect((await ipcHandlers['swarm:get-permission']({}, SITE)).storage?.grantedAt).toBeUndefined();
       expect(core.calls.map(({ params, caller }) => [params.what, caller])).toEqual([
         [{ flag: 'storage' }, 'chrome'],
         ['storage', 'chrome'],

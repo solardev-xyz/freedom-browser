@@ -26,6 +26,10 @@
  *   the same way, from before the write until the answer after it; a
  *   widening keeps the narrower record while the core writes it, then
  *   forgets it until that answer; a last use (`touch`) hides nothing.
+ * - **A miss proves nothing:** a change main makes only if the site holds
+ *   something reads the key afresh first (`confirm`) and goes on only on
+ *   the core's answer, never on the mirror's no grant, which may be a key
+ *   just forgotten.
  * - **One mirror per core process:** each exit and each start of the core
  *   makes a new, empty mirror that isn't ready until that process's load.
  *   A page's request waits for it (`whenLoaded`), and is refused if it
@@ -96,6 +100,9 @@ function createMirror(store) {
   // key -> the grant and revoke writes in flight for it: the key reads as
   // no grant until the last one ends and the core has answered for it.
   const writing = new Map();
+  // key -> every write in flight for it that can change its record (all
+  // but a last use): no answer for the key is confirmed while one is out.
+  const changing = new Map();
 
   function settleWaiters(ok) {
     const pending = waiters;
@@ -222,7 +229,8 @@ function createMirror(store) {
    * core's error for a write that took no effect.
    */
   async function write(method, params, caller, key, mode) {
-    if (mode === 'hide') writing.set(key, (writing.get(key) || 0) + 1);
+    if (mode === 'hide') count(writing, key, 1);
+    if (mode !== 'keep') count(changing, key, 1);
     let reply = null;
     let failure = null;
     try {
@@ -231,12 +239,11 @@ function createMirror(store) {
       failure = err;
     } finally {
       // Whatever was read while the write was in flight may predate it.
-      if (mode !== 'keep') forget(key);
-      if (mode === 'hide') {
-        const left = writing.get(key) - 1;
-        if (left > 0) writing.set(key, left);
-        else writing.delete(key);
+      if (mode !== 'keep') {
+        forget(key);
+        count(changing, key, -1);
       }
+      if (mode === 'hide') count(writing, key, -1);
     }
     refresh(key);
     await settled(key);
@@ -251,6 +258,13 @@ function createMirror(store) {
       log.warn(`${label} Saved, but the save may not survive a power loss yet (the flush after the rename failed)`);
     }
     return reply;
+  }
+
+  // One more or one fewer write in flight for the key in `counts`.
+  function count(counts, key, delta) {
+    const left = (counts.get(key) || 0) + delta;
+    if (left > 0) counts.set(key, left);
+    else counts.delete(key);
   }
 
   const visible = (key) => !writing.has(key);
@@ -324,6 +338,26 @@ function createMirror(store) {
       if (g !== gen || g.unread.has(key) || !visible(key)) return { read: false };
       const record = g.records.get(key);
       return { read: true, record: record ? structuredClone(record) : null };
+    },
+    /**
+     * The key's record as the core holds it now, for a change main makes
+     * only if the site holds something (swarm-permissions.js
+     * `confirmPermission`, under the site's lock): a read asked now, then
+     * every read of the key in flight landed, as `readBack`. A miss in the
+     * mirror alone proves nothing: an `approval.changed` forgets the key at
+     * once and reads it again. Resolves `{ ok: true, record }` (a copy, or
+     * null for none) once the mirror holds the core's answer with no write
+     * of the key in flight; else `{ ok: false, record: null }`: the read
+     * that landed last failed, the core process changed meanwhile, or a
+     * write that can change the record is still out. Never rejects.
+     */
+    async confirm(key) {
+      const g = gen;
+      await refresh(key);
+      await settled(key);
+      if (g !== gen || g.unread.has(key) || changing.has(key)) return { ok: false, record: null };
+      const record = g.records.get(key);
+      return { ok: true, record: record ? structuredClone(record) : null };
     },
     /**
      * `approval.grant { store, change }`: a page's for its own key, or main's

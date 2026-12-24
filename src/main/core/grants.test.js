@@ -168,6 +168,53 @@ test('a core client that fails for good settles the wait for the first load', as
 });
 
 describe('no stale grant while the core answers (review of #1252)', () => {
+  // A change main makes only if the site holds something (freedom-browser
+  // #1629's review): a miss in the mirror is no answer, the core's is.
+  test("confirm: a key just forgotten is read afresh; a failed read, or a write still out, confirms nothing", async () => {
+    const core = simulatedGrantCore();
+    core.entries.swarm[SITE] = entry(SITE, { autoApprove: { publish: true, feeds: false, signing: false, messaging: false } });
+    await grants._useBackendForTests(core);
+    const client = fakeClient();
+    grants.attachGrants(client);
+    const store = grants.grantStore('swarm');
+    // approval.changed: the mirror forgets the key, its read held.
+    const reads = core.holdKeyReads();
+    client.emit('event', 'approval.changed', { store: 'swarm', key: SITE });
+    expect(store.get(SITE)).toBeNull();
+    let confirmed = null;
+    store.confirm(SITE).then((answer) => {
+      confirmed = answer;
+    });
+    await settle();
+    expect(confirmed).toBeNull();
+    reads.release();
+    await settle();
+    expect(confirmed).toEqual({ ok: true, record: expect.objectContaining({ origin: SITE }) });
+    expect(confirmed.record.autoApprove.publish).toBe(true);
+    // A site the core holds nothing for is confirmed as none.
+    expect(await store.confirm('https://none.example')).toEqual({ ok: true, record: null });
+    // A write of the key still out: nothing confirmed.
+    let finish;
+    const grantOf = core.grant.bind(core);
+    core.grant = (params, caller) =>
+      new Promise((resolve) => {
+        finish = () => resolve(grantOf(params, caller));
+      });
+    const writing = store.grant({ op: 'flag', flag: 'feeds' }, testPage(SITE));
+    await settle();
+    expect(await store.confirm(SITE)).toEqual({ ok: false, record: null });
+    finish();
+    await writing;
+    core.grant = grantOf;
+    // A read that fails: nothing confirmed.
+    const grantsOf = core.grants;
+    core.grants = async () => {
+      throw Object.assign(new Error('busy'), { code: 'busy' });
+    };
+    expect(await store.confirm(SITE)).toEqual({ ok: false, record: null });
+    core.grants = grantsOf;
+  });
+
   test('approval.changed: the key reads as no grant at once, until its read lands; a widening shows once it does', async () => {
     const core = simulatedGrantCore();
     core.entries.swarm[SITE] = entry(SITE, { autoApprove: { publish: true, feeds: false, signing: false, messaging: false } });

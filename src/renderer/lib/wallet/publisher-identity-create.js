@@ -86,24 +86,18 @@ async function handleSave() {
   const request = pending;
   request.saving = true;
   if (saveBtn) saveBtn.disabled = true;
+  // The request this save answers: the user may go Back while it's out,
+  // which answers the request already (null); the caller then reads the
+  // site again, as main has it by then.
   try {
     const state = await window.swarmFeedStore.createAppScopedIdentity(request.origin, {
       label,
       activate: true,
     });
-    // Activated on its site: that site's feed auto-approve goes off with it,
-    // here, whatever screen is up by now (cancelled, superseded, or another
-    // site's), so it never depends on a parent getting its screen back
-    // (#1599).
-    const feedAutoApprove = await turnOffFeedAutoApprove(request.origin);
-    // That request was answered already (cancelled, or superseded): the
-    // identity is created all the same, and the newer screen stays.
     if (pending !== request) return;
     pending = null;
     closePublisherIdentityCreate();
-    // The identity, and the site's feed auto-approve as read back ('off',
-    // 'on', or 'unknown'): its caller says only what is so (#1599).
-    request.resolve(state && typeof state === 'object' ? { ...state, feedAutoApprove } : state);
+    request.resolve(state);
   } catch (err) {
     if (pending === request) showError(err.message || 'Failed to create publisher identity.');
   } finally {
@@ -111,43 +105,6 @@ async function handleSave() {
     // Freed for this request (still up, or done); a newer one set its own.
     if (saveBtn && (pending === request || pending === null)) saveBtn.disabled = false;
   }
-}
-
-/**
- * Turn the site's feed auto-approve off, then read it back from the core
- * (#1599): 'off' only on positive evidence, a read that succeeded showing
- * no rule on; 'on' when that read shows it still on (the revoke failed);
- * 'unknown' when it can't be read (the core away, a failed lookup), whose
- * empty answer is never taken for off. Never rejects.
- * @param {string} origin
- * @returns {Promise<'off'|'on'|'unknown'>}
- */
-export async function turnOffFeedAutoApprove(origin) {
-  try {
-    await window.swarmPermissions?.setAutoApprove?.(origin, 'feeds', false);
-  } catch (err) {
-    console.error('[PublisherIdentityCreate] Turning feed auto-approve off failed:', err);
-  }
-  let answer = null;
-  try {
-    answer = await window.swarmPermissions?.readPermission?.(origin);
-  } catch (err) {
-    console.error('[PublisherIdentityCreate] Reading the feed rule back failed:', err);
-  }
-  if (answer?.read !== true) return 'unknown';
-  return answer.permission?.autoApprove?.feeds === true ? 'on' : 'off';
-}
-
-/**
- * What a screen says of the site's feed auto-approve after turning it off
- * (`turnOffFeedAutoApprove`), `where` naming the control that turns it off.
- * @param {'off'|'on'|'unknown'} rule
- * @param {string} where
- */
-export function feedAutoApproveNote(rule, where) {
-  if (rule === 'off') return 'Feed auto-approve was turned off.';
-  if (rule === 'on') return `Feed auto-approve could not be turned off: turn it off ${where}.`;
-  return `Feed auto-approve couldn't be checked, so it may still be on: turn it off ${where}.`;
 }
 
 function handleCancel() {

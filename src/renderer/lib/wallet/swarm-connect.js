@@ -116,7 +116,8 @@ export function noteSwarmManageRead(key, read) {
  * changed — a grant made for a background tab's request, say (#764) — and
  * is only a refresh hint, ignored unless it is the visible tab's own key.
  *
- * The site's grant comes from a read that says whether it could be made
+ * A site main's mirror holds is shown from it (#1629); one it lacks is
+ * asked of the core with a read that says whether it could be made
  * (`readPermission`): main's mirror drops a site while a write for it runs
  * or a read fails, which says nothing of what the core holds. One that
  * can't be made leaves the site's banner as it is; another site's banner
@@ -140,7 +141,16 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
 
   let answer = null;
   try {
-    answer = await window.swarmPermissions.readPermission(permissionKey);
+    // Main's mirror first, a hint shown on every tab switch without waiting
+    // for the site's lock (a manifest check may hold it): a site it holds
+    // is the banner's. Keys are main's own (`getPermissionKey` is main's
+    // `normalizeOrigin`). A site it lacks may only be hidden for now (a
+    // write running, a read that failed): that is asked of the core with
+    // the read that says whether it could be made, so an unreadable site
+    // keeps its banner (#1599).
+    const all = (await window.swarmPermissions.getAllPermissions()) || [];
+    const mirrored = all.find((record) => record?.origin === permissionKey) || null;
+    answer = mirrored ? { read: true, permission: mirrored } : await window.swarmPermissions.readPermission(permissionKey);
   } catch (err) {
     console.error('[SwarmConnect] Failed to check connection:', err);
   }

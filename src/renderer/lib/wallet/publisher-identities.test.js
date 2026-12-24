@@ -63,6 +63,7 @@ async function load({ createModule = () => ({ showPublisherIdentityCreate: jest.
     takeSidebar: jest.fn(() => ++turn > 0),
     currentSidebarTurn: jest.fn(() => turn),
     startNavigation: jest.fn(() => ++turn),
+    showHomeIfUnowned: jest.fn(),
     holdSidebar: jest.fn(() => {
       const hold = { released: false };
       holds.push(hold);
@@ -76,6 +77,8 @@ async function load({ createModule = () => ({ showPublisherIdentityCreate: jest.
   jest.doMock('./publisher-identity-selector.js', () => ({
     BEE_WALLET_IDENTITY_ID: 'bee',
     getActivePublisherIdentity: jest.fn(),
+    // A refusal of main's, said as the selector says it (#1629).
+    identityChangeFailedNote: jest.requireActual('./publisher-identity-selector.js').identityChangeFailedNote,
     identityLabel: jest.fn(() => 'Identity'),
     renderPublisherIdentitySelector,
   }));
@@ -123,35 +126,68 @@ test("Back pressed while a site's detail reads its vault state: no detail, no un
   expect(window.swarmFeedStore.getOriginIdentities).not.toHaveBeenCalled();
 });
 
-// Codex's sixth review of #1599, §7: the Publisher screen says the site's
+// Codex's sixth review of #1599, §7: the Publisher screen said the site's
 // feed rule as the creation, or an activation, read it back: off only when
 // a read showed it off; still on, or unknown, pointing to where it is
-// turned off.
-describe("the Publisher screen's feed rule note", () => {
+// turned off. Since #1629 main takes the rule off, confirmed, before it
+// switches the signer, or refuses the switch (feed-store.js
+// `switchingSigner`): the screen writes and reads no rule, and its note says
+// what main did and, from a fresh read of the site's identities, which one
+// is active.
+describe("the Publisher screen's note after an identity change", () => {
   async function onDetail(createWith) {
+    // The site's identities as main has them: its active one, each change
+    // applied in the order it was sent. Every change ends on a fresh read
+    // of them (#1629).
+    const main = { active: 'a1' };
     const ctx = await load({
       createModule: () => ({
-        ...jest.requireActual('./publisher-identity-create.js'),
-        showPublisherIdentityCreate: jest.fn(async (origin) => createWith(origin)),
+        showPublisherIdentityCreate: jest.fn(async (origin) => createWith(origin, main)),
       }),
     });
     ctx.row(A).dispatch('click');
     await flush();
     ctx.reads[A]({ activeIdentityId: 'a1', origin: A });
     await flush();
-    return { ...ctx, options: () => ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[2] };
+    window.swarmFeedStore.getOriginIdentities = jest.fn(async (origin) => ({ activeIdentityId: main.active, origin }));
+    // Main's answer for a switch it made: `feedAutoApprove: 'off'` (#1629).
+    window.swarmFeedStore.activateFeedIdentity = jest.fn(async (origin, id) => {
+      main.active = id;
+      return { origin, activeIdentityId: id, feedAutoApprove: 'off' };
+    });
+    // Spies only: the screen writes and reads no feed rule (#1629).
+    window.swarmPermissions = {
+      setAutoApprove: jest.fn(async () => true),
+      readPermission: jest.fn(async () => ({ read: true, permission: { autoApprove: { feeds: false } } })),
+    };
+    const { identityLabel, getActivePublisherIdentity } = await import('./publisher-identity-selector.js');
+    getActivePublisherIdentity.mockImplementation((state) => (state?.activeIdentityId ? { id: state.activeIdentityId } : null));
+    identityLabel.mockImplementation((identity) => identity?.id ?? 'Identity');
+    return { ...ctx, main, options: () => ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[2] };
   }
 
-  test.each([
-    ['off', /was created and selected\. Feed auto-approve was turned off\./],
-    ['on', /Feed auto-approve could not be turned off: turn it off in this site's Swarm permissions\./],
-    ['unknown', /Feed auto-approve couldn't be checked, so it may still be on: turn it off in this site's Swarm permissions\./],
-  ])('a creation reading the rule back %s says so', async (rule, note) => {
-    const ctx = await onDetail((origin) => ({ origin, activeIdentityId: 'a2', feedAutoApprove: rule }));
-    await ctx.options().onCreateAppScoped();
-    await flush();
-    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(note);
-  });
+  // The dialog's answer for a creation main made, `id` the site's active
+  // identity since, and main's state as main sent it.
+  const createdAs = (id, feedAutoApprove = 'off') => (origin, main) => {
+    main.active = id;
+    return { origin, activeIdentityId: id, feedAutoApprove };
+  };
+
+  // #1629: the dialog answers main's state as main sent it. Whatever that
+  // says of the rule, the note says what was created and, from the final
+  // read, what is active; the screen writes and reads no rule.
+  test.each([['off'], ['on'], ['unknown']])(
+    'a creation the dialog answers with the rule %s: the note says what was created and is active, nothing of the rule',
+    async (rule) => {
+      const ctx = await onDetail(createdAs('a2', rule));
+      await ctx.options().onCreateAppScoped();
+      await flush();
+      expect(ctx.elements['publisher-identity-detail-note'].textContent).toBe('a2 was created. a2 is now active.');
+      expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: 'a2' });
+      expect(window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
+      expect(window.swarmPermissions.readPermission).not.toHaveBeenCalled();
+    }
+  );
 
   // Codex's seventh review of #1599, §3 follow-up: two activations on one
   // visit, the older finishing last: the newer note stays.
@@ -159,66 +195,55 @@ describe("the Publisher screen's feed rule note", () => {
   // and its read of the identities writes nothing over a newer selection.
   test("a creation cancelled, its identities read answering after a newer selection: the newer one stays", async () => {
     const ctx = await onDetail(() => null);
-    window.swarmPermissions = {
-      setAutoApprove: jest.fn(async () => true),
-      readPermission: jest.fn(async () => ({ read: true, permission: { autoApprove: { feeds: false } } })),
-    };
-    const { identityLabel, getActivePublisherIdentity } = await import('./publisher-identity-selector.js');
-    getActivePublisherIdentity.mockImplementation((state) => ({ id: state?.activeIdentityId }));
-    identityLabel.mockImplementation((identity) => identity?.id ?? 'Identity');
-    window.swarmFeedStore.activateFeedIdentity = jest.fn(async (origin, id) => ({ origin, activeIdentityId: id }));
-    let snapshot;
-    window.swarmFeedStore.getOriginIdentities = jest.fn(() => new Promise((resolve) => (snapshot = resolve)));
+    // Each read of the identities answered by hand, in the order sent: the
+    // selection ends on a read of its own too (#1629).
+    const answers = [];
+    window.swarmFeedStore.getOriginIdentities = jest.fn(() => new Promise((resolve) => answers.push(resolve)));
     const creating = ctx.options().onCreateAppScoped();
     await flush();
-    await ctx.options().onSelect({ id: 'z' });
+    expect(answers).toHaveLength(1);
+    const selecting = ctx.options().onSelect({ id: 'z' });
+    await flush();
+    expect(answers).toHaveLength(2);
+    answers[1]({ activeIdentityId: 'z', origin: A });
+    await selecting;
     await flush();
     expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: 'z' });
-    snapshot({ activeIdentityId: 'a1', origin: A });
+    answers[0]({ activeIdentityId: 'a1', origin: A });
     await creating;
     await flush();
     expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: 'z' });
   });
 
   // Codex's tenth review of #1599: Cancel reads nothing new of the feed rule,
-  // so Y's warning stays while Y is still the active identity.
+  // so Y's warning stays while Y is still the active identity. Since #1629
+  // main confirms the rule off before it switches to Y, or refuses the
+  // switch: no selection leaves a warning to keep, and the cancel's read
+  // shows the identities as main has them, with no note.
   test.each([
-    ['Y still active', 'y', /^y is now active\. Feed auto-approve couldn't be checked, so it may still be on/],
+    ['Y still active', 'y', /^$/],
     ['another identity active since', 'q', /^$/],
-  ])("Y selected, its feed rule unknown, then a creation cancelled (%s): the warning stays only with Y", async (_label, activeAfter, note) => {
+  ])("Y selected (main confirming its feed rule off first), then a creation cancelled (%s): no warning to keep, the identities as main has them", async (_label, activeAfter, note) => {
     const ctx = await onDetail(() => null);
-    window.swarmPermissions = {
-      setAutoApprove: jest.fn(async () => false),
-      readPermission: jest.fn(async () => ({ read: false })),
-    };
-    const { identityLabel, getActivePublisherIdentity } = await import('./publisher-identity-selector.js');
-    getActivePublisherIdentity.mockImplementation((state) => ({ id: state?.activeIdentityId }));
-    identityLabel.mockImplementation((identity) => identity?.id ?? 'Identity');
-    window.swarmFeedStore.activateFeedIdentity = jest.fn(async (origin, id) => ({ origin, activeIdentityId: id }));
     await ctx.options().onSelect({ id: 'y' });
     await flush();
     const noteEl = ctx.elements['publisher-identity-detail-note'];
-    expect(noteEl.textContent).toMatch(/^y is now active\. Feed auto-approve couldn't be checked/);
+    expect(noteEl.textContent).toBe('y is now active.');
     window.swarmFeedStore.getOriginIdentities = jest.fn(async () => ({ activeIdentityId: activeAfter, origin: A }));
     await ctx.options().onCreateAppScoped();
     await flush();
     expect(ctx.renderPublisherIdentitySelector.mock.calls.at(-1)[1]).toMatchObject({ activeIdentityId: activeAfter });
     expect(noteEl.textContent).toMatch(note);
-    expect(noteEl.classList.contains('hidden')).toBe(activeAfter !== 'y');
+    expect(noteEl.classList.contains('hidden')).toBe(true);
   });
 
   // Codex's eighth review of #1599: an activation of X still reading its list
   // when Y is created and selected on the same detail writes nothing of X's.
-  test("an activation's list read answering after a creation on the same detail: the creation's note and list stay", async () => {
-    const ctx = await onDetail((origin) => ({ origin, activeIdentityId: 'y', feedAutoApprove: 'off' }));
-    window.swarmPermissions = {
-      setAutoApprove: jest.fn(async () => true),
-      readPermission: jest.fn(async () => ({ read: true, permission: { autoApprove: { feeds: false } } })),
-    };
-    const { identityLabel, getActivePublisherIdentity } = await import('./publisher-identity-selector.js');
-    getActivePublisherIdentity.mockImplementation((state) => ({ id: state?.activeIdentityId }));
-    identityLabel.mockImplementation((identity) => identity?.id ?? 'Identity');
-    window.swarmFeedStore.activateFeedIdentity = jest.fn(async (origin, id) => ({ origin, activeIdentityId: id }));
+  // Since #1629 every change ends on a fresh read of the site's identities:
+  // X's activation, ending last, shows Y as main has it, never X, and its
+  // note names the identity that read shows active.
+  test("an activation's list read answering after a creation on the same detail: the detail stays Y's as main has it, never X's", async () => {
+    const ctx = await onDetail(createdAs('y'));
     let listForX;
     const lists = window.swarmFeedStore.getAllOrigins;
     window.swarmFeedStore.getAllOrigins = jest
@@ -230,27 +255,24 @@ describe("the Publisher screen's feed rule note", () => {
     expect(listForX).toEqual(expect.any(Function));
     await ctx.options().onCreateAppScoped();
     await flush();
-    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(/^y was created and selected/);
+    expect(ctx.elements['publisher-identity-detail-note'].textContent).toBe('y was created. y is now active.');
     const rendersBefore = ctx.renderPublisherIdentitySelector.mock.calls.length;
     listForX([{ origin: A, identityMode: 'app-scoped', feedCount: 9 }]);
     await activating;
     await flush();
-    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(/^y was created and selected/);
-    expect(ctx.renderPublisherIdentitySelector.mock.calls.length).toBe(rendersBefore);
+    expect(ctx.elements['publisher-identity-detail-note'].textContent).toBe('y is now active.');
+    expect(ctx.renderPublisherIdentitySelector.mock.calls.slice(rendersBefore).map((call) => call[1].activeIdentityId)).toEqual(['y']);
   });
 
   test('two activations on one visit, the older finishing last: the newer note stays', async () => {
     const ctx = await onDetail(() => null);
-    window.swarmPermissions = {
-      setAutoApprove: jest.fn(async () => true),
-      readPermission: jest.fn(async () => ({ read: true, permission: { autoApprove: { feeds: false } } })),
-    };
+    // Main applies the picks in the order sent; the older one's answer
+    // comes last (#1629).
     const done = {};
-    window.swarmFeedStore.activateFeedIdentity = jest.fn((origin, id) => new Promise((resolve) => (done[id] = () => resolve({ origin, activeIdentityId: id }))));
-    const { identityLabel } = await import('./publisher-identity-selector.js');
-    const { getActivePublisherIdentity } = await import('./publisher-identity-selector.js');
-    getActivePublisherIdentity.mockImplementation((state) => ({ id: state?.activeIdentityId }));
-    identityLabel.mockImplementation((identity) => identity?.id ?? 'Identity');
+    window.swarmFeedStore.activateFeedIdentity = jest.fn((origin, id) => {
+      ctx.main.active = id;
+      return new Promise((resolve) => (done[id] = () => resolve({ origin, activeIdentityId: id, feedAutoApprove: 'off' })));
+    });
     const older = ctx.options().onSelect({ id: 'a3' });
     const newer = ctx.options().onSelect({ id: 'a4' });
     done.a4();
@@ -263,21 +285,36 @@ describe("the Publisher screen's feed rule note", () => {
     expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(/^a4 is now active/);
   });
 
+  // #1629: main takes the rule off, confirmed, before the switch, and a
+  // rule it can't confirm off refuses the switch, unsent, saying why
+  // (feed-store.js `switchingSigner`, swarm-permissions.js
+  // `feedRuleOffFirst`): the note says that, and the identity still active.
+  const NOT_OFF = "The identity was not changed: feed auto-approve couldn't be confirmed off first";
   test.each([
-    ['read back off', { read: true, permission: { autoApprove: { feeds: false } } }, /is now active\. Feed auto-approve was turned off\./],
-    ['unreadable (the core away)', { read: false }, /is now active\. Feed auto-approve couldn't be checked/],
-    ['still on', { read: true, permission: { autoApprove: { feeds: true } } }, /is now active\. Feed auto-approve could not be turned off/],
-  ])('an activation, the rule %s: the note says so', async (_label, readBack, note) => {
+    ['read back off', null, 'a3 is now active.'],
+    [
+      'unreadable (the core away)',
+      `${NOT_OFF} (Couldn't read this site's Swarm permission from the identity core).`,
+      `${NOT_OFF} (Couldn't read this site's Swarm permission from the identity core). a1 is active.`,
+    ],
+    [
+      'still on',
+      `${NOT_OFF} (The core still holds feed auto-approve on). Feed auto-approve may already be off.`,
+      `${NOT_OFF} (The core still holds feed auto-approve on). Feed auto-approve may already be off. a1 is active.`,
+    ],
+  ])('an activation, the rule %s as main turns it off first: the note says what main did', async (_label, refusal, note) => {
     const ctx = await onDetail(() => null);
-    window.swarmPermissions = {
-      setAutoApprove: jest.fn(async () => readBack.read === true),
-      readPermission: jest.fn(async () => readBack),
-    };
-    window.swarmFeedStore.activateFeedIdentity = jest.fn(async (origin, id) => ({ origin, activeIdentityId: id }));
+    if (refusal) {
+      window.swarmFeedStore.activateFeedIdentity = jest.fn(async () => {
+        throw new Error(`Error invoking remote method 'swarm:activate-feed-identity': Error: ${refusal}`);
+      });
+    }
     await ctx.options().onSelect({ id: 'a3' });
     await flush();
-    expect(window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith(A, 'feeds', false);
-    expect(ctx.elements['publisher-identity-detail-note'].textContent).toMatch(note);
+    expect(window.swarmFeedStore.activateFeedIdentity).toHaveBeenCalledWith(A, 'a3');
+    expect(window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
+    expect(window.swarmPermissions.readPermission).not.toHaveBeenCalled();
+    expect(ctx.elements['publisher-identity-detail-note'].textContent).toBe(note);
   });
 });
 

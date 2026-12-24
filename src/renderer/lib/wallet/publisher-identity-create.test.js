@@ -34,14 +34,19 @@ async function load() {
   global.document = createDocument({ elementsById: elements });
   const created = [];
   global.window = {
+    // Spies only: the dialog writes and reads no feed rule. Main turns the
+    // site's feed auto-approve off, confirmed, before it switches the
+    // signer (#1629).
     swarmPermissions: {
       setAutoApprove: jest.fn(async () => true),
-      // Main's read from the core: the rule off.
       readPermission: jest.fn(async () => ({ read: true, permission: { autoApprove: { feeds: false } } })),
     },
     swarmFeedStore: {
+      // Main's answer for a switch it made: the core's state with
+      // `feedAutoApprove: 'off'` (#1629).
       createAppScopedIdentity: jest.fn(
-        (origin, options) => new Promise((resolve) => created.push(() => resolve({ origin, label: options.label })))
+        (origin, options) =>
+          new Promise((resolve) => created.push(() => resolve({ origin, label: options.label, feedAutoApprove: 'off' })))
       ),
     },
   };
@@ -114,24 +119,36 @@ test("Save pressed twice (Enter and the button): one identity; and a newer reque
 });
 
 // Codex's fourth review of #1599, §7: a creation activated on site A turns
-// off A's feed auto-approve itself, whatever happened to the screens: a
-// Save cancelled while it ran, and B's screen up by then, included.
-test("a Save cancelled while it ran, B's creation screen up by its end: A's feed rule is turned off, B's left", async () => {
+// off A's feed auto-approve, whatever happened to the screens: a Save
+// cancelled while it ran, and B's screen up by then, included. Since #1629
+// main does that itself, in the creation it was sent for A: the dialog
+// writes no feed rule, for A or for B.
+test("a Save cancelled while it ran, B's creation screen up by its end: A's creation stays main's to finish, the dialog writes no feed rule for A or B", async () => {
   const { mod, elements, created, save } = await load();
   void mod.showPublisherIdentityCreate('https://a.example');
   await save('A');
   elements['publisher-identity-create-cancel'].dispatch('click');
-  void mod.showPublisherIdentityCreate('https://b.example');
+  let bAnswer = 'unanswered';
+  mod.showPublisherIdentityCreate('https://b.example').then((value) => (bAnswer = value));
   created[0]();
   await flush();
-  expect(window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('https://a.example', 'feeds', false);
-  expect(window.swarmPermissions.setAutoApprove).not.toHaveBeenCalledWith('https://b.example', expect.anything(), expect.anything());
+  expect(window.swarmFeedStore.createAppScopedIdentity).toHaveBeenCalledTimes(1);
+  expect(window.swarmFeedStore.createAppScopedIdentity).toHaveBeenCalledWith('https://a.example', { label: 'A', activate: true });
+  expect(window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
+  expect(window.swarmPermissions.readPermission).not.toHaveBeenCalled();
+  expect(bAnswer).toBe('unanswered');
+  expect(elements['publisher-identity-create-origin'].textContent).toBe('https://b.example');
+  expect(elements['sidebar-publisher-identity-create'].classList.contains('hidden')).toBe(false);
 });
 
 // Codex's fifth and sixth reviews of #1599, §7: the creation says what the
-// site's feed auto-approve is, as main read it back from the core after the
+// site's feed auto-approve is, as it was read back from the core after the
 // revoke: off only on a read that succeeded showing it off, whatever the
-// write answered; a read that couldn't be made is unknown, never off.
+// write answered; a read that couldn't be made is unknown, never off. Since
+// #1629 main turns the rule off, confirmed, before it switches the signer,
+// and says so in its answer: the dialog answers main's state as main sent
+// it, and writes and reads no rule, whatever its write and read here would
+// have given.
 const failed = () => { throw new Error('main busy'); };
 test.each([
   ['the revoke failed, the rule still on', failed, { read: true, permission: { autoApprove: { feeds: true } } }, 'on'],
@@ -142,19 +159,23 @@ test.each([
   ['the revoke wrote nothing and the rule could not be read', async () => false, { read: false }, 'unknown'],
   ['the read itself rejected', async () => true, Promise.reject(new Error('ipc gone')), 'unknown'],
   ['the site has no connection, read from the core', async () => false, { read: true, permission: null }, 'off'],
-])('%s: the answer says so', async (_label, revoke, readBack, rule) => {
+])("%s: the dialog answers main's state as sent, and writes and reads no rule", async (_label, revoke, readBack, rule) => {
   const { mod, created, save } = await load();
   window.swarmPermissions.setAutoApprove = jest.fn(revoke);
   if (readBack instanceof Promise) readBack.catch(() => {});
   window.swarmPermissions.readPermission = jest.fn(() => (readBack instanceof Promise ? readBack : Promise.resolve(readBack)));
   // The mirror's own answer counts for nothing: empty, as when the core went away.
   window.swarmPermissions.getPermission = jest.fn(async () => null);
-  jest.spyOn(console, 'error').mockImplementation(() => {});
+  // Main's answer, the rule in it as main put it (#1629).
+  const sent = { origin: 'https://a.example', label: 'A', feedAutoApprove: rule };
+  window.swarmFeedStore.createAppScopedIdentity = jest.fn(() => new Promise((resolve) => created.push(() => resolve(sent))));
   const a = mod.showPublisherIdentityCreate('https://a.example');
   await save('A');
   created[0]();
-  await expect(a).resolves.toMatchObject({ feedAutoApprove: rule });
-  expect(window.swarmPermissions.readPermission).toHaveBeenCalledWith('https://a.example');
+  await expect(a).resolves.toBe(sent);
+  expect(window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
+  expect(window.swarmPermissions.readPermission).not.toHaveBeenCalled();
+  expect(window.swarmPermissions.getPermission).not.toHaveBeenCalled();
 });
 
 // Codex's seventh review of #1599, §3: Enter in the label field saves, once,

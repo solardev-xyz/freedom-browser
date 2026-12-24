@@ -165,6 +165,10 @@ async function loadSwarmConnect() {
   global.document = document;
   global.window = {
     swarmPermissions: {
+      // Main's mirror, the banner's first look (#1629): empty unless a test
+      // puts the site there.
+      getAllPermissions: jest.fn().mockResolvedValue([]),
+      // The site as the core holds it, for a site the mirror lacks.
       getPermission: jest.fn().mockResolvedValue(null),
       setAutoApprove: jest.fn().mockResolvedValue({ success: true }),
       // The read that says whether it was made: as the plain read answers
@@ -247,7 +251,7 @@ describe('disconnectSwarmApp', () => {
     const visible = { send: jest.fn() };
     provider.getActivePageUrl.mockReturnValue('bzz://visible');
     provider.getActiveWebview.mockReturnValue(visible);
-    global.window.swarmPermissions.getPermission.mockResolvedValue({ autoApprove: {} });
+    global.window.swarmPermissions.getAllPermissions.mockResolvedValue([{ origin: 'bzz://visible', autoApprove: {} }]);
     global.window.swarmPermissions.revokePermission = jest.fn().mockResolvedValue({ success: true });
     const banner = ctx.elements['swarm-connection-banner'];
 
@@ -338,11 +342,13 @@ describe('the Swarm banner', () => {
     const ctx = await loadSwarmConnect();
     const provider = await import('../dapp-provider.js');
     provider.getActivePageUrl.mockReturnValue('bzz://aaaa');
+    // The banner's first look is main's mirror (#1629): A's answer from it
+    // comes back late.
     let readA;
-    global.window.swarmPermissions.readPermission = jest.fn(() => new Promise((resolve) => (readA = resolve)));
+    global.window.swarmPermissions.getAllPermissions = jest.fn(() => new Promise((resolve) => (readA = resolve)));
     const reading = ctx.mod.updateSwarmConnectionBanner();
     provider.getActivePageUrl.mockReturnValue('bzz://bbbb');
-    readA({ read: true, permission: { autoApprove: {} } });
+    readA([{ origin: 'bzz://aaaa', autoApprove: {} }]);
     await reading;
     expect(ctx.elements['swarm-connection-banner'].classList.contains('hidden')).toBe(true);
   });

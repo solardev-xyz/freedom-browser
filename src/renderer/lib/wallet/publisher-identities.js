@@ -9,10 +9,11 @@ import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, star
 import { refuseSubscreenWhileInFlight, isSignatureInFlight } from './signature-flight.js';
 import { escapeHtml } from './wallet-utils.js';
 import { showVaultUnlock } from './vault-unlock.js';
-import { showPublisherIdentityCreate, turnOffFeedAutoApprove, feedAutoApproveNote } from './publisher-identity-create.js';
+import { showPublisherIdentityCreate } from './publisher-identity-create.js';
 import {
   BEE_WALLET_IDENTITY_ID,
   getActivePublisherIdentity,
+  identityChangeFailedNote,
   identityLabel,
   renderPublisherIdentitySelector,
 } from './publisher-identity-selector.js';
@@ -29,8 +30,14 @@ let detailSelector;
 let detailNote;
 
 let cachedEntries = [];
-let activeDetailOrigin = null;
-let activeDetailState = null;
+// A site's detail as one opening shows it: `{ origin, state }`, a new one
+// each time a detail opens, null while the list shows or the screen is
+// closed. Each async step captures the opening it began for and renders
+// only while it is still the screen's (`detailIs`): a change the user asked
+// for goes to main whatever the screen shows by then, and an identity made
+// because the site had none is made only for the opening the user is on.
+let detail = null;
+const detailIs = (opened) => opened !== null && opened === detail;
 
 export function initPublisherIdentities() {
   screen = document.getElementById('sidebar-publisher-identities');
@@ -50,7 +57,7 @@ export function initPublisherIdentities() {
     // A dismissal: a detail (or its unlock) still on its way opens nothing
     // over the list, or over the home Back brings back (#1599).
     startNavigation();
-    if (activeDetailOrigin) {
+    if (detail) {
       showPublisherIdentityList();
     } else {
       closePublisherIdentities();
@@ -73,15 +80,17 @@ export async function openPublisherIdentities() {
   // Held while the list is read, before anything shows: a site payment a
   // signature held back waits for it (#1599).
   const releaseRead = holdSidebar();
+  const read = ++entryReads;
   let entries;
   try {
-    entries = await reloadEntries();
+    entries = await readEntries();
   } finally {
     releaseRead();
   }
   if (turn !== currentSidebarTurn()) return;
-  // The list's cache only from the read that shows it (#1599).
-  cachedEntries = entries;
+  // The list's cache only from the read that shows it, and only while no
+  // newer read of it came (#1599).
+  if (read === entryReads) cachedEntries = entries;
   if (filterInput) filterInput.value = '';
   showPublisherIdentityList();
 
@@ -163,77 +172,75 @@ function showPublisherIdentityList() {
 
 async function openOriginIdentityDetail(origin, note = '') {
   // After the unlock (its own prompt excepted), only if no screen took the
-  // sidebar meanwhile.
+  // sidebar meanwhile (#1599).
   const turn = await ensurePublisherIdentityUnlocked(origin, startNavigation());
   if (turn === null || turn !== currentSidebarTurn()) return;
 
-  activeDetailOrigin = origin;
-  detailVisit += 1;
+  const opened = { origin, state: null };
+  detail = opened;
   listView?.classList.add('hidden');
   detailView?.classList.remove('hidden');
   if (!takeSidebar()) return;
   screen?.classList.remove('hidden');
   if (detailOrigin) detailOrigin.textContent = origin;
 
-  await refreshDetail(note);
+  await refreshDetail(opened, note);
 }
 
-// Each site detail shown, as one visit: one more each time a detail opens
-// or the detail is left. What a detail reads or does is written only on
-// the visit it started on (#1599).
-let detailVisit = 0;
-const detailVisitOf = (origin) => {
-  const visit = detailVisit;
-  return () => detailVisit === visit && activeDetailOrigin === origin;
-};
-
-// `isCurrent`: the caller's own check (a cancelled creation's), else the
-// detail's visit. `note` null: the note a selection wrote on this visit
-// stays, its feed outcome with it, while that identity is still the active
-// one (a cancelled creation reads nothing new of the rule, #1599).
-async function refreshDetail(note = '', isCurrent = null) {
-  // The site this read is for: written only while its detail visit is
-  // still the one up, never under another site's or a newer visit (#1599).
-  const origin = activeDetailOrigin;
-  if (!origin) return;
-  const visit = detailVisitOf(origin);
-  const current = isCurrent ? () => visit() && isCurrent() : visit;
-  const state = await loadOrCreateIdentityState(origin, current);
-  if (!current()) return;
-  activeDetailState = state;
-  if (note === null) {
-    const kept = selectionNote.visit === detailVisit && selectionNote.identity && state?.activeIdentityId === selectionNote.identity;
-    renderIdentityDetail(kept ? selectionNote.text : '');
-    return;
+/**
+ * The site's identities as main has them now, with `note`: a text, or a
+ * function of the state read (an identity change's, whose claims come from
+ * this final read). A read that fails keeps the identities shown, and the
+ * note still shows.
+ */
+async function refreshDetail(opened, note = '') {
+  if (!detailIs(opened)) return;
+  // Only the latest read of this opening renders: an older one (a cancelled
+  // creation's, an earlier pick's) answering after a newer one writes
+  // nothing over it (#1599).
+  const reading = (opened.reads = (opened.reads ?? 0) + 1);
+  let state = opened.state;
+  let read = false;
+  try {
+    state = await loadOrCreateIdentityState(opened);
+    read = true;
+  } catch (err) {
+    console.error('[PublisherIdentities] Failed to load the identities:', err);
   }
-  renderIdentityDetail(note);
+  if (!detailIs(opened) || reading !== opened.reads) return;
+  opened.state = state;
+  renderIdentityDetail(opened, typeof note === 'function' ? note(read ? state : null) : note);
 }
 
-// The note the latest selection wrote on a detail visit, and the identity
-// it names (#1599).
-const selectionNote = { visit: null, identity: null, text: '' };
-
-function noteSelection(state, text) {
-  selectionNote.visit = detailVisit;
-  selectionNote.identity = state?.activeIdentityId ?? null;
-  selectionNote.text = text;
-  renderIdentityDetail(text);
+/**
+ * An identity change's note: what came of it (`said`), then the active
+ * identity as the final read has it (none when that read failed), "now"
+ * after a change that went through.
+ */
+function outcomeNote(said, state, changed) {
+  const parts = said ? [said] : [];
+  const active = getActivePublisherIdentity(state);
+  if (active) parts.push(`${identityLabel(active)} is ${changed ? 'now ' : ''}active.`);
+  return parts.join(' ');
 }
 
-async function loadOrCreateIdentityState(origin, current = () => true) {
-  let state = await window.swarmFeedStore.getOriginIdentities(origin);
+// The site's identities, one made for it if it has none: only for the
+// opening the user is on, and only if the site still has none when main
+// reads it again under the lock (`ifNoIdentity`).
+async function loadOrCreateIdentityState(opened) {
+  let state = await window.swarmFeedStore.getOriginIdentities(opened.origin);
   if (!state?.activeIdentityId) {
-    state = await window.swarmFeedStore.createAppScopedIdentity(origin);
-    const entries = await reloadEntries();
-    if (current()) cachedEntries = entries;
+    if (!detailIs(opened)) return null;
+    state = await window.swarmFeedStore.createAppScopedIdentity(opened.origin, { ifNoIdentity: true });
+    await reloadEntries();
   }
   return state;
 }
 
-function renderIdentityDetail(note) {
-  renderPublisherIdentitySelector(detailSelector, activeDetailState, {
-    onSelect: (identity) => activateIdentityForDetail(identity),
-    onCreateAppScoped: () => createAppScopedIdentityForDetail(),
+function renderIdentityDetail(opened, note) {
+  renderPublisherIdentitySelector(detailSelector, opened.state, {
+    onSelect: (identity) => activateIdentityForDetail(opened, identity),
+    onCreateAppScoped: () => createAppScopedIdentityForDetail(opened),
   });
 
   if (detailNote) {
@@ -246,7 +253,7 @@ function renderIdentityDetail(note) {
  * Unlock the vault for `origin` if it is locked. Resolves the sidebar turn
  * to compare against afterwards: `turn` when no prompt was needed, the
  * unlock prompt's own when one was shown; null when it wasn't unlocked, or
- * another screen took the sidebar before the prompt would have.
+ * another screen took the sidebar before the prompt would have (#1599).
  */
 async function ensurePublisherIdentityUnlocked(origin, turn) {
   try {
@@ -262,119 +269,97 @@ async function ensurePublisherIdentityUnlocked(origin, turn) {
   }
 }
 
-async function activateIdentityForDetail(identity) {
-  // The site this activation is for, kept through its follow-ups: the
-  // auto-approve turned off is its own, and the detail is written only
-  // while it is still that site's (#1599).
-  const origin = activeDetailOrigin;
-  if (!origin || !identity) return;
-  if (identity.id === activeDetailState?.activeIdentityId) return;
-  const visit = detailVisitOf(origin);
-  // The latest activation on this visit: an older one finishing after a
-  // newer choice writes nothing of it (#1599).
-  const activation = ++detailOps;
-  const current = () => visit() && activation === detailOps;
-
-  const state =
-    identity.id === BEE_WALLET_IDENTITY_ID
-      ? await window.swarmFeedStore.ensureAntWalletIdentity(origin, { activate: true })
-      : await window.swarmFeedStore.activateFeedIdentity(origin, identity.id);
-  if (current()) activeDetailState = state;
-
-  // Read back as for a creation: said off only when it is (#1599).
-  const rule = await turnOffFeedAutoApprove(origin);
-  const entries = await reloadEntries();
-  if (!current()) return;
-  cachedEntries = entries;
-  noteSelection(state, `${identityLabel(getActivePublisherIdentity(state))} is now active. ${feedAutoApproveNote(rule, IN_SWARM_PERMISSIONS)}`);
+async function activateIdentityForDetail(opened, identity) {
+  // A pick in the selector of a detail the screen no longer shows is no
+  // pick.
+  if (!identity || !detailIs(opened) || identity.id === opened.state?.activeIdentityId) return;
+  // The user's pick goes to main whatever the screen shows by then; main
+  // reads the site's signer and, for a switch, takes the site's feed
+  // auto-approve off, confirmed, first. It says `feedAutoApprove: 'off'`
+  // for a switch it made; the signer the site had already comes back
+  // without it.
+  let said = '';
+  let changed = false;
+  try {
+    const state =
+      identity.id === BEE_WALLET_IDENTITY_ID
+        ? await window.swarmFeedStore.ensureAntWalletIdentity(opened.origin, { activate: true })
+        : await window.swarmFeedStore.activateFeedIdentity(opened.origin, identity.id);
+    changed = state?.feedAutoApprove === 'off';
+  } catch (err) {
+    said = identityChangeFailedNote(err);
+  }
+  await reloadEntries();
+  // Whatever came of it, the identities as main has them now, the note's
+  // claims from that read.
+  await refreshDetail(opened, (state) => outcomeNote(said, state, changed));
 }
 
-// Each change of a site's detail by an identity action, numbered: an
-// activation, or a creation (activateIdentityForDetail,
-// createAppScopedIdentityForDetail). Only the latest writes its list and
-// note (#1599).
-let detailOps = 0;
-
-async function createAppScopedIdentityForDetail() {
-  // The site this creation is for: the detail is written only while it is
-  // still that site's visit (#1599). The site's feed auto-approve is turned
-  // off by the creation itself (publisher-identity-create.js).
-  const origin = activeDetailOrigin;
-  if (!origin) return;
-  const visit = detailVisit;
+async function createAppScopedIdentityForDetail(opened) {
+  if (!detailIs(opened)) return;
   screen?.classList.add('hidden');
-  const creating = showPublisherIdentityCreate(origin);
+  const creating = showPublisherIdentityCreate(opened.origin);
   // The creation screen's turn: one after it is another screen's, which
-  // keeps the sidebar whether the creation ends saved or dismissed.
+  // keeps the sidebar whether the creation ends saved or dismissed (#1599).
   const turn = currentSidebarTurn();
-  const ours = () => activeDetailOrigin === origin && detailVisit === visit;
-  let back = null;
+  let state;
   try {
-    const state = await creating;
-    if (turn !== currentSidebarTurn() || !ours() || !takeSidebar()) {
-      if (ours()) resetDetailState();
-      // Its turn went to something that took no screen: the home again.
-      showHomeIfUnowned();
-      return;
-    }
-    back = currentSidebarTurn();
-    // Saved: the newest selection, as it returns; an activation still on
-    // its way writes nothing after this. Cancelled: nothing selected, no
-    // number moves, and its read writes only if no selection came while it
-    // read (`detailOps`, #1599).
-    const op = state ? ++detailOps : detailOps;
-    const current = () => ours() && back === currentSidebarTurn() && op === detailOps;
-    screen?.classList.remove('hidden');
-    detailView?.classList.remove('hidden');
-    listView?.classList.add('hidden');
-
-    if (state) {
-      activeDetailState = state;
-      const entries = await reloadEntries();
-      if (!current()) return;
-      cachedEntries = entries;
-      const label = identityLabel(getActivePublisherIdentity(state));
-      noteSelection(state, `${label} was created and selected. ${feedAutoApproveNote(state.feedAutoApprove, IN_SWARM_PERMISSIONS)}`);
-    } else {
-      // Cancelled: the note an earlier selection wrote stays (#1599).
-      await refreshDetail(null, current);
-    }
+    state = await creating;
   } catch (err) {
     console.error('[PublisherIdentities] Publisher identity creation dismissed:', err);
-    // Back on its screen already: a later failure is not a dismissal, and
-    // never touches a newer visit.
-    if (back !== null) return;
-    // A tab change or the sidebar closing dismissed it (the coordinator
-    // closes this screen too): the home is back. Another screen dismissed it
-    // by taking the sidebar: that screen keeps it, home stays hidden.
-    // Another site's detail up by then is that site's.
-    if (!ours()) return;
+    // A tab change or the sidebar closing dismissed it: the home is back.
+    // Another screen dismissed it by taking the sidebar: that screen keeps
+    // it, the home stays hidden. Another site's detail is that site's.
+    if (!detailIs(opened)) return;
     if (turn === currentSidebarTurn() && !isSignatureInFlight()) closePublisherIdentities();
     else {
       resetDetailState();
       showHomeIfUnowned();
     }
+    return;
+  }
+  if (!detailIs(opened)) return;
+  // Back only on the creation screen's own turn: one that went to
+  // something that took no screen gives the home back (#1599).
+  if (turn !== currentSidebarTurn() || !takeSidebar()) {
+    resetDetailState();
+    showHomeIfUnowned();
+    return;
+  }
+  screen?.classList.remove('hidden');
+  detailView?.classList.remove('hidden');
+  listView?.classList.add('hidden');
+  await reloadEntries();
+  if (!state) {
+    await refreshDetail(opened);
+    return;
+  }
+  const made = `${identityLabel(getActivePublisherIdentity(state))} was created.`;
+  await refreshDetail(opened, (read) => outcomeNote(made, read, true));
+}
+
+// The sites' list, read; [] when it can't be.
+async function readEntries() {
+  try {
+    return (await window.swarmFeedStore?.getAllOrigins?.()) || [];
+  } catch {
+    return [];
   }
 }
 
-// Where the Publisher screen sends the user to turn a site's feed
-// auto-approve off when it couldn't be turned off, or checked, here.
-const IN_SWARM_PERMISSIONS = "in this site's Swarm permissions";
+// Each read of the sites' list after a change, numbered: only the latest
+// writes the cache, so one answering late never puts back an older list
+// (#1599).
+let entryReads = 0;
 
 async function reloadEntries() {
-  let entries;
-  try {
-    entries = (await window.swarmFeedStore?.getAllOrigins?.()) || [];
-  } catch {
-    entries = [];
-  }
-  return entries;
+  const read = ++entryReads;
+  const entries = await readEntries();
+  if (read === entryReads) cachedEntries = entries;
 }
 
 function resetDetailState() {
-  detailVisit += 1;
-  activeDetailOrigin = null;
-  activeDetailState = null;
+  detail = null;
   if (detailSelector) detailSelector.innerHTML = '';
   if (detailNote) {
     detailNote.textContent = '';
