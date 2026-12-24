@@ -6246,8 +6246,12 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     mockChainRequest.mockImplementation(async (_chain, method, [call]) => {
       // The block both words are read at (round 57), at once.
       if (method === 'eth_blockNumber') return { result: '0x10' };
-      // A resize's batch balance at that block (round 60), at once: A's.
-      if (call.data.startsWith('0xd71ba7c4')) return { result: POSTAGE_WORD(remaining) };
+      // A resize's batch balance at that block (round 60), at once: A's,
+      // or (a function, round 63) what it says, null failing the call.
+      if (call.data.startsWith('0xd71ba7c4')) {
+        const left = typeof remaining === 'function' ? remaining() : remaining;
+        return left === null ? {} : { result: POSTAGE_WORD(left) };
+      }
       if (calls.length < auto || calls.length >= auto + heldCount) {
         calls.push({ data: call.data });
         return { result: POSTAGE_WORD(call.data === '0x90697842' ? FLOOR : 126n) };
@@ -8282,6 +8286,235 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
     expect(ctx.askSpend).toHaveBeenCalledTimes(1);
     expect(BigInt(ctx.askSpend.mock.calls[0][0].price)).toBe(toppedUp * 2n ** 20n);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round 63.
+  // ---------------------------------------------------------------------------
+  // Blocker 1: the payable zero-day resize of full A (round 55's, through
+  // the contract reader); on the next poll the list and price say the
+  // same, and the contract read's balance call fails at once while its
+  // minimum is still out. The funding figure goes at once: a non-payable
+  // push, and a fresh state with no funding details, before the minimum
+  // answers. The next complete read brings it back.
+  test("round 63: a payable zero-day resize whose next contract read can't read the batch's balance", async () => {
+    const ctx = setup({ readPostageFloor: readPostageFloorOnChain });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStamps.mockResolvedValue(ok({ stamps: [{ ...FULL_A, batchTTL: Number((5n * FLOOR * 2n) / 126n) }] }));
+    const short = grownTo21(FLOOR * 2n);
+    ctx.api.getStorageQuote.mockResolvedValue(ok({ ...short, walletXdaiWei: '0', xdaiToSendWei: short.xdaiRequiredWei, sufficientFunds: false }));
+    let balanceFails = false;
+    // The ask's and the final check's contract reads at once; the poll's
+    // two held.
+    const calls = chainCallsHeld(4, 2, () => (balanceFails ? null : FLOOR * 2n));
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockImplementation(() => new Promise(() => {}));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    balanceFails = true;
+    const from = ctx.published.length;
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    const [minimum, price] = [calls.find((call, i) => i >= 4 && call.data === MINIMUM_CALL), calls.find((call, i) => i >= 4 && call.data !== MINIMUM_CALL)];
+    expect(minimum?.held).toBeDefined();
+    good(price);
+    await settle();
+    expect(ctx.published.slice(from).some((pushed) => pushed.operation && pushed.operation.payable === false)).toBe(true);
+    const state = ctx.service.getState().operation;
+    expect(state.payable).toBe(false);
+    expect(state.quote?.walletAddress).toBeUndefined();
+    balanceFails = false;
+    good(minimum);
+    await settle();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  // And a resize adding 30 days, payable: on the next poll the block read
+  // before its price fails. Its figure goes at once, nothing priced on
+  // that poll; the next poll brings it back.
+  test('round 63: a payable resize adding 30 days whose next block read fails', async () => {
+    const rate = 24_000n;
+    const block = 40_000_000n;
+    const left = 829_440_000n;
+    let blockFails = false;
+    const ctx = setup({ readChainBlock: async () => (blockFails ? null : block), readPostageFloor: async () => ({ minimum: rate * 17_280n, price: rate, block, remaining: left }) });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    await readTheBook(ctx);
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: [{ ...FULL_A, batchTTL: Number((5n * left) / rate) }] }));
+    const wallet = { bzz: 0n, xdai: 0n };
+    ctx.api.getStorageQuote.mockImplementation(async ({ depth, days }) => ok(depth == null ? plainAt(rate, days, wallet) : mixedAt(left + DAYS_30 * rate, 30, wallet)));
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockImplementation(() => new Promise(() => {}));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 30, depth: 21 }, { sender: CHROME });
+    await settle();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+    const priced = ctx.api.getStorageQuote.mock.calls.length;
+    blockFails = true;
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation.payable).toBe(false);
+    expect(ctx.service.getState().operation.quote?.walletAddress).toBeUndefined();
+    expect(ctx.api.getStorageQuote.mock.calls.length).toBe(priced);
+    blockFails = false;
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'awaiting-funds', payable: true });
+  });
+
+  // Blocker 2: a buy of the starter plan at 126; during the payer wait
+  // Keep Longer prices two durations of another batch (30 and 90 days);
+  // the payer answers and the contract read right before paying takes its
+  // block, its price out. The 90 days fails reading the storage price,
+  // then the 30 days answers 130 (asked for first, sampled later). The
+  // failed reading hides nothing: nothing opens or is written on the
+  // contract's 126, and it is asked again. The 30 days at 126 completes.
+  test.each([
+    ['the 30 days at 130', 130n, false],
+    ['the 30 days at the same 126', 126n, true],
+  ])('round 63: a buy whose last contract read is out while a failed duration price and %s answer', async (_label, rate, opens) => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const heldPrice = deferredAnswer();
+    let contractRead = false;
+    const ctx = setup({
+      spendPolicy,
+      readPostageFloor: async () => {
+        contractRead = true;
+        return { minimum: 0n, price: heldPrice.promise };
+      },
+    });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    ctx.api.getStorageQuote.mockResolvedValue(ok(funded()));
+    listBoughtBatchAsUsable(ctx.api);
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockResolvedValue({ approved: false, code: 'USER_REJECTED' });
+    let answerPayer = null;
+    ctx.api.getAddresses.mockImplementationOnce(() => new Promise((resolve) => (answerPayer = resolve)));
+    ctx.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(answerPayer).not.toBeNull();
+    const other = 'dd'.repeat(32);
+    const thirty = otherRead(`/v0/storage/quote?batchId=${other}&days=30`, { url: NODE_URL });
+    const ninety = otherRead(`/v0/storage/quote?batchId=${other}&days=90`, { url: NODE_URL });
+    answerPayer(ok({ ethereum: WALLET }));
+    await settle();
+    expect(contractRead).toBe(true);
+    ninety.answer(antFailure('read storage price: rpc error: timed out'), 502);
+    thirty.answer(funded({ ...EXTEND_DAYS_QUOTE, days: 30, amountPerChunk: String(rate * 17_280n * 30n) }));
+    heldPrice.answer(126n);
+    await settle();
+    expect(opened).toHaveBeenCalledTimes(opens ? 1 : 0);
+    expect(ctx.api.buyStorage).toHaveBeenCalledTimes(opens ? 1 : 0);
+    if (!opens) expect(ctx.askSpend.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  // Blocker 3: Make Bigger on full A at 24,000, the node's lists and
+  // prices on a current head, Freedom's block and contract reads on a
+  // source fourteen blocks behind; everything answers at once. Every price
+  // samples a balance fourteen blocks' rent below the one at the floor's
+  // block, more than the head difference allowed: after three tries the
+  // purchase ends, nothing asked or written, saying why. Two blocks behind
+  // is the control: one write.
+  test.each([
+    ['fourteen blocks behind', 14n, false],
+    ['two blocks behind', 2n, true],
+  ])("round 63: Make Bigger with Freedom's contract reads %s the node's", async (_label, lag, writes) => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const rate = 24_000n;
+    const base = 40_000_000n;
+    const start = Date.now();
+    const theirs = () => base + BigInt(Math.floor((Date.now() - start) / 5_000));
+    const ours = () => theirs() - lag;
+    const leftAt = (block) => 829_440_000n - rate * (block - base);
+    const ctx = setup({
+      spendPolicy,
+      readChainBlock: async () => ours(),
+      readPostageFloor: async () => {
+        const block = ours();
+        return { minimum: rate * 17_280n, price: rate, block, remaining: leftAt(block) };
+      },
+    });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    await readTheBook(ctx);
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: [{ ...FULL_A, batchTTL: Number((5n * leftAt(theirs())) / rate) }] }));
+    ctx.api.getStorageQuote.mockImplementation(async () => ok(walletResize(leftAt(theirs()), { bzz: 10n ** 30n, xdai: RESERVE })));
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockImplementation(() => new Promise(() => {}));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 6);
+    if (writes) {
+      expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(ctx.api.extendStorage).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(ctx.askSpend).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    expect(ctx.api.extendStorage).not.toHaveBeenCalled();
+    expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/couldn't match the price for growing this batch with its balance on the chain/) });
+  });
+
+  // Blocker 4: a block of rent moving the transfer from just over a cent
+  // (0.02 shown) to under it (0.01). Make Bigger at 24,000 with no xBZZ and
+  // the xDAI just over a cent short of the swap and gas at the approved
+  // balance; or round 61's wallet with 0.005 xDAI, whose xBZZ covers the
+  // cost at the floor's block exactly. The post-approval price samples the
+  // balance a block before the floor read. No 0.02 is ever published to
+  // send; once the node catches up, 0.01; exactly 0.01 arriving, one write
+  // (the smaller swap's cap; no swap).
+  test.each([
+    ['a smaller swap', 'swap'],
+    ['no swap left', 'none'],
+  ])('round 63: a resize whose transfer one block of rent takes below a cent, %s', async (_label, kind) => {
+    const spendPolicy = quietPolicy();
+    const opened = jest.spyOn(spendPolicy, 'open');
+    const rate = 24_000n;
+    const days = kind === 'none' ? 30 : 0;
+    const added = kind === 'none' ? DAYS_30 * rate : 0n;
+    let block = 40_000_000n;
+    let chainLeft = kind === 'none' ? 829_464_000n : 829_440_000n;
+    let antLeft = chainLeft;
+    const ctx = setup({
+      spendPolicy,
+      readChainBlock: async () => block,
+      readPostageFloor: async () => ({ minimum: rate * 17_280n, price: rate, block, remaining: chainLeft }),
+    });
+    ctx.api.currentNodeUrl = () => NODE_URL;
+    await readTheBook(ctx);
+    ctx.api.getStamps.mockImplementation(async () => ok({ stamps: [{ ...FULL_A, batchTTL: Number((5n * antLeft) / rate) }] }));
+    const priceAt = (left, wallet) => (days > 0 ? mixedAt(left + added, days, wallet) : walletResize(left, wallet));
+    const wallet = { bzz: 0n, xdai: 0n };
+    if (kind === 'none') {
+      wallet.bzz = (chainLeft - rate + added) * 2n ** 20n;
+      wallet.xdai = 5_000_000_000_000_000n;
+    } else {
+      // Just over a cent short at the approved balance.
+      const required = BigInt(priceAt(chainLeft, { bzz: 0n, xdai: 0n }).xdaiRequiredWei);
+      wallet.xdai = required - 10_000_000_000_000_001n;
+    }
+    let resized = 0;
+    ctx.api.getStorageQuote.mockImplementation(async ({ depth, days: d }) => {
+      if (depth == null) return ok(plainAt(rate, d, wallet));
+      resized += 1;
+      const quote = priceAt(antLeft, wallet);
+      if (resized === 2) {
+        block += 1n;
+        chainLeft -= rate;
+      }
+      if (resized >= 2) antLeft = chainLeft;
+      return ok(quote);
+    });
+    ctx.askSpend.mockResolvedValueOnce({ approved: true }).mockImplementation(() => new Promise(() => {}));
+    ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days, depth: 21 }, { sender: CHROME });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    const shown = () => ctx.published.filter((pushed) => pushed.operation?.payable === true).map((pushed) => pushed.operation.quote.send.display);
+    expect(shown()).not.toContain('0.02');
+    expect(shown()).toContain('0.01');
+    expect(opened).not.toHaveBeenCalled();
+    const swapThen = priceAt(chainLeft, wallet).swapInputWei;
+    wallet.xdai += 10_000_000_000_000_000n;
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+    expect(shown()).not.toContain('0.02');
+    expect(ctx.askSpend).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(ctx.api.extendStorage).toHaveBeenCalledTimes(1);
+    expect(ctx.api.extendStorage.mock.calls[0][0].maxXdaiWei).toBe(kind === 'none' ? '0' : swapThen);
   });
 
   // Nonblocking: the same payer with an execution price above the approved
