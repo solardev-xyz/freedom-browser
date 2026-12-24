@@ -47,10 +47,13 @@ let swarmPermsManifestSection;
 let swarmPermsManifestList;
 let swarmPermsIdentitySelector;
 let swarmPermsIdentityNote;
+let swarmPermsIdentityUnread;
+let swarmPermsIdentityUnreadText;
+let swarmPermsIdentityRetry;
 let swarmPermsDisconnect;
 // The Swarm screen as one opening shows its site: `{ key, opening,
-// generation, identityState, identityNote }`, a new one each time it opens,
-// null while closed. Every async step in this section captures the opening
+// generation, identityState, identityNote, identityUnread, feedsRead }`, a
+// new one each time it opens, null while closed. Every async step in this section captures the opening
 // it began for and, after each await, renders only while that opening is
 // still the screen's (`swarmViewIs`). The guard skips showing, never a
 // write: a change the user asked for (a switch, "Ask each time", an ACT
@@ -129,9 +132,20 @@ export function initPermissionManage() {
   swarmPermsManifestList = document.getElementById('swarm-perms-manifest-list');
   swarmPermsIdentitySelector = document.getElementById('swarm-perms-identity-selector');
   swarmPermsIdentityNote = document.getElementById('swarm-perms-identity-note');
+  swarmPermsIdentityUnread = document.getElementById('swarm-perms-identity-unread');
+  swarmPermsIdentityUnreadText = document.getElementById('swarm-perms-identity-unread-text');
+  swarmPermsIdentityRetry = document.getElementById('swarm-perms-identity-retry');
   swarmPermsDisconnect = document.getElementById('swarm-perms-disconnect');
 
   swarmPermsBack?.addEventListener('click', leaveSwarmPerms);
+  // The site's identities couldn't be read: the screen's own way in again,
+  // the vault unlocked first if it's locked, then every reading afresh. The
+  // identity change's note goes along, said from the new readings.
+  swarmPermsIdentityRetry?.addEventListener('click', () => {
+    const view = swarmView;
+    if (!view || !swarmViewShowing(view)) return;
+    return showSwarmPermissions(view.key, { focusIdentity: true, identityNote: view.identityNote });
+  });
   swarmPermsDisconnect?.addEventListener('click', handleSwarmDisconnect);
   registerScreenHider(() => closeSwarmPerms());
   // Every Swarm rule is turned on only with "Always allow" on the prompt
@@ -364,7 +378,19 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
 
   if (signatureInFlightBlocks('swarm permissions')) return;
   hideAllSubscreens();
-  const view = { key: permissionKey, opening, generation: 0, identityState: null, identityNote: null, feedsRead: undefined };
+  // An identity change's note, when its screen opens again to read the
+  // identities it couldn't (the identity section's Retry), is said anew
+  // from this opening's readings.
+  const identityNote = options.identityNote ?? null;
+  const view = {
+    key: permissionKey,
+    opening,
+    generation: 0,
+    identityState: null,
+    identityNote,
+    identityUnread: null,
+    feedsRead: undefined,
+  };
   swarmView = view;
   const showing = () => swarmViewShowing(view);
   if (swarmPermsSite) swarmPermsSite.textContent = permissionKey;
@@ -375,9 +401,7 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
 
   await refreshSwarmPermissionControls(view);
   if (!showing()) return;
-  await renderManifestGrant(view);
-  if (!showing()) return;
-  await refreshSwarmIdentitySection(view);
+  await refreshSwarmIdentitySection(view, identityNote);
   if (!showing()) return;
 
   walletState.identityView?.classList.add('hidden');
@@ -453,35 +477,58 @@ async function renderActGrants(view) {
   }
 }
 
-async function renderManifestGrant(view) {
+// Each capability a manifest declares, and the site's own standing allow
+// for it as a switch above shows it: the projection a manifest manages it
+// as, and whether main's reading of the site has it on.
+const MANIFEST_STANDING_ALLOWS = {
+  publish: { projection: 'autoApprove.publish', on: (permission) => permission?.autoApprove?.publish === true },
+  feeds: { projection: 'autoApprove.feeds', on: (permission) => permission?.autoApprove?.feeds === true },
+  signing: { projection: 'autoApprove.signing', on: (permission) => permission?.autoApprove?.signing === true },
+  messaging: { projection: 'messagingGrant', on: (permission) => Boolean(permission?.messaging) },
+};
+
+/**
+ * Whether `capability`'s standing allow is the user's own: on in the
+ * reading, and no manifest capability manages it (the user turned it on
+ * with "Always allow" after turning off the manifest's, which detached it,
+ * or had it before the manifest). Releasing the manifest leaves it on:
+ * only its switch turns it off.
+ */
+function allowedByUser(capability, record, permission) {
+  const allow = MANIFEST_STANDING_ALLOWS[capability];
+  if (!allow?.on(permission)) return false;
+  return !(record?.managed?.[allow.projection]?.length > 0);
+}
+
+/**
+ * The manifest's rows from `record`, read with `permission`: what each
+ * capability the site declared is (allowed by the manifest, or approved
+ * individually), and beside it the user's own standing allow when one is
+ * on (`allowedByUser`). A managed row's button hands the capability back
+ * to individual approvals (main's `useIndividual`): "Ask each time", or,
+ * while the user's own allow is on, "Remove manifest allow", since then
+ * the site still won't ask.
+ */
+function renderManifestGrant(view, record, permission) {
   if (!swarmPermsManifestSection || !swarmPermsManifestList) return;
-  let record;
-  try {
-    record = await window.swarmManifest?.get?.(view.key);
-  } catch (err) {
-    // The screen still opens, saying it couldn't read the site.
-    console.error('[PermissionManage] Reading the Swarm manifest record failed:', err);
-    if (!swarmViewIs(view)) return;
-    swarmPermsManifestSection.classList.add('hidden');
-    setSwarmPermsError(SWARM_UNREADABLE);
-    return;
-  }
-  if (!swarmViewIs(view)) return;
   const entries = Object.entries(record?.acknowledged || {});
   swarmPermsManifestSection.classList.toggle('hidden', entries.length === 0);
   swarmPermsManifestList.innerHTML = '';
   for (const [capability, decision] of entries) {
+    const managed = decision.decision === 'managed';
+    const yours = allowedByUser(capability, record, permission);
     const row = document.createElement('div');
     row.className = 'perms-toggle-row';
     const label = document.createElement('span');
     label.className = 'perms-label';
-    label.textContent = `${capability} · ${decision.decision === 'managed' ? 'allowed by manifest' : 'individual approvals'}`;
+    label.textContent = [capability, managed ? 'allowed by manifest' : 'individual approvals', ...(yours ? ['always allowed by you'] : [])].join(' · ');
     row.appendChild(label);
-    if (decision.decision === 'managed') {
+    if (managed) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'perms-tx-remove';
-      button.textContent = 'Ask each time';
+      button.textContent = yours ? 'Remove manifest allow' : 'Ask each time';
+      if (yours) button.title = 'Your own “Always allow” stays on: turn it off with its switch above.';
       button.addEventListener('click', async () => {
         // The user's choice goes to main whatever the screen shows by then.
         if (swarmViewIs(view)) view.generation += 1;
@@ -492,8 +539,6 @@ async function renderManifestGrant(view) {
         }
         if (!swarmViewIs(view)) return;
         await refreshSwarmPermissionControls(view);
-        if (!swarmViewIs(view)) return;
-        await renderManifestGrant(view);
       });
       row.appendChild(button);
     }
@@ -537,12 +582,15 @@ async function turnSwarmSwitchOff(view, toggle, turnOff, what, sync) {
  * with it, the site's identities (swarm:get-origin-identities, never making
  * one), so the selector and an identity change's note follow the same
  * moment as the switches (another tab's feed prompt may have switched the
- * signer meanwhile); then its ACT rules and banner. Both are applied only
- * while this read is the newest of the screen's opening; an identities read
- * that fails keeps the identities shown. Resolves `{ permission }` once
- * shown (null permission: the core holds no connection, every switch off),
- * or null when nothing was shown: `view` isn't the screen's opening (then
- * it doesn't even take a generation), a later change or read of the same
+ * signer meanwhile), and its manifest record, whose rows say which allows
+ * are the user's own by the same switches; then its ACT rules and banner.
+ * All are applied only while this read is the newest of the screen's
+ * opening. An identities read that fails (the vault locked meanwhile)
+ * claims no identity active and offers the way to read them again
+ * (`identitiesUnreadable`). Resolves `{ permission }` once shown (null
+ * permission: the core holds no connection, every switch off), or null
+ * when nothing was shown: `view` isn't the screen's opening (then it
+ * doesn't even take a generation), a later change or read of the same
  * opening began after this one, or the permission read failed, which keeps
  * what the screen shows and says so.
  */
@@ -550,14 +598,20 @@ async function refreshSwarmPermissionControls(view) {
   if (!swarmViewIs(view)) return null;
   const generation = ++view.generation;
   const newest = () => swarmViewIs(view) && generation === view.generation;
-  const [permissionRead, identitiesRead] = await Promise.allSettled([
+  const [permissionRead, identitiesRead, manifestRead] = await Promise.allSettled([
     window.swarmPermissions.getPermission(view.key),
     Promise.resolve(window.swarmFeedStore?.getOriginIdentities?.(view.key)),
+    Promise.resolve(window.swarmManifest?.get?.(view.key)),
   ]);
   if (permissionRead.status === 'rejected') {
     console.error('[PermissionManage] Reading the Swarm permission failed:', permissionRead.reason);
     if (newest()) setSwarmPermsError(SWARM_UNREADABLE);
     return null;
+  }
+  let identitiesFailed = null;
+  if (identitiesRead.status === 'rejected') {
+    console.error('[PermissionManage] Reading the Swarm identities failed:', identitiesRead.reason);
+    identitiesFailed = await identitiesReadFailure();
   }
   if (!newest()) return null;
   const permission = permissionRead.value;
@@ -565,11 +619,23 @@ async function refreshSwarmPermissionControls(view) {
   renderSwarmSwitches(permission);
   // An identity change's note says what the latest reading shows.
   view.feedsRead = permission?.autoApprove?.feeds === true;
-  if (identitiesRead.status === 'fulfilled' && identitiesRead.value !== undefined) {
+  if (identitiesFailed) {
+    identitiesUnreadable(view, identitiesFailed);
+    renderSwarmIdentitySection(view);
+  } else if (identitiesRead.value !== undefined) {
     view.identityState = identitiesRead.value;
+    view.identityUnread = null;
     renderSwarmIdentitySection(view);
   } else if (view.identityNote) {
     setIdentityNote(identityNoteText(view));
+  }
+  if (manifestRead.status === 'rejected') {
+    // The screen still shows the rest, saying it couldn't read the site.
+    console.error('[PermissionManage] Reading the Swarm manifest record failed:', manifestRead.reason);
+    swarmPermsManifestSection?.classList.add('hidden');
+    setSwarmPermsError(SWARM_UNREADABLE);
+  } else {
+    renderManifestGrant(view, manifestRead.value, permission);
   }
   await renderActGrants(view);
   if (!swarmViewIs(view)) return null;
@@ -649,6 +715,7 @@ export function closeSwarmPerms() {
     swarmPermsIdentityNote.textContent = '';
     swarmPermsIdentityNote.classList.add('hidden');
   }
+  setIdentityUnread(null);
 }
 
 async function handleSwarmDisconnect() {
@@ -676,28 +743,41 @@ async function ensurePublisherIdentityUnlocked(permissionKey, current) {
  * change's (`{ said, changed }`) or none. Asking main for an identity
  * because the site had none may switch its signer, and main takes the feed
  * rule off first, whatever comes of the ask: the switches are read again
- * after any ask, made or refused.
+ * after any ask, made or refused. A read that fails asks for nothing
+ * (`identitiesUnreadable`).
  */
 async function refreshSwarmIdentitySection(view, note = null) {
   if (!swarmViewIs(view)) return;
-  let state = null;
-  let asked = false;
+  let listed;
   try {
-    const listed = await window.swarmFeedStore.getOriginIdentities(view.key);
-    if (listed?.activeIdentityId) {
-      state = listed;
-    } else if (swarmViewShowing(view)) {
-      // Made only for the opening the user is on, and only if the site
-      // still has none when main reads it again under the lock
-      // (`ifNoIdentity`), so a signer chosen meanwhile stays.
-      asked = true;
-      state = await window.swarmFeedStore.createAppScopedIdentity(view.key, { ifNoIdentity: true });
-    }
+    listed = await window.swarmFeedStore.getOriginIdentities(view.key);
   } catch (err) {
     console.error('[PermissionManage] Failed to load Swarm identities:', err);
+    const failure = await identitiesReadFailure();
+    if (!swarmViewIs(view)) return;
+    identitiesUnreadable(view, failure);
+    view.identityNote = note;
+    renderSwarmIdentitySection(view);
+    return;
+  }
+  let state = null;
+  let asked = false;
+  if (listed?.activeIdentityId) {
+    state = listed;
+  } else if (swarmViewShowing(view)) {
+    // Made only for the opening the user is on, and only if the site
+    // still has none when main reads it again under the lock
+    // (`ifNoIdentity`), so a signer chosen meanwhile stays.
+    asked = true;
+    try {
+      state = await window.swarmFeedStore.createAppScopedIdentity(view.key, { ifNoIdentity: true });
+    } catch (err) {
+      console.error('[PermissionManage] Failed to make a Swarm identity:', err);
+    }
   }
   if (!swarmViewIs(view)) return;
   view.identityState = state;
+  view.identityUnread = null;
   if (asked) {
     await refreshSwarmPermissionControls(view);
     if (!swarmViewIs(view)) return;
@@ -712,6 +792,49 @@ function renderSwarmIdentitySection(view) {
     onCreateAppScoped: () => createSwarmAppScopedIdentity(view),
   });
   setIdentityNote(identityNoteText(view));
+  setIdentityUnread(view.identityUnread);
+}
+
+// Why the site's identities couldn't be read, and the way to read them
+// again: the identity section's Retry opens the screen anew, which unlocks
+// the vault first if it's locked (`ensurePublisherIdentityUnlocked`).
+const IDENTITIES_UNREAD = {
+  locked: {
+    text: "The vault is locked, so this site's publisher identity can't be read. No identity is shown as active.",
+    action: 'Unlock',
+  },
+  failed: {
+    text: "Couldn't read this site's publisher identity. No identity is shown as active.",
+    action: 'Retry',
+  },
+};
+
+// A failed identities read: whether the vault is locked now, as main says.
+async function identitiesReadFailure() {
+  try {
+    return (await window.identity.getStatus())?.isUnlocked === false ? 'locked' : 'failed';
+  } catch {
+    return 'failed';
+  }
+}
+
+/**
+ * The site's identities couldn't be read (`failure`: 'locked' or
+ * 'failed'): another tab may have switched the signer since the last
+ * reading, so no identity is shown as active, nor said so in the note. The
+ * list last read stays to pick from, and a pick goes to main
+ * (`activateSwarmIdentity`). The section offers the way to read them again.
+ */
+function identitiesUnreadable(view, failure) {
+  view.identityUnread = failure;
+  if (view.identityState) view.identityState = { ...view.identityState, activeIdentityId: null };
+}
+
+function setIdentityUnread(failure) {
+  const unread = IDENTITIES_UNREAD[failure] || null;
+  swarmPermsIdentityUnread?.classList.toggle('hidden', !unread);
+  if (swarmPermsIdentityUnreadText) swarmPermsIdentityUnreadText.textContent = unread?.text ?? '';
+  if (swarmPermsIdentityRetry) swarmPermsIdentityRetry.textContent = unread?.action ?? 'Retry';
 }
 
 function setIdentityNote(note) {
@@ -724,9 +847,9 @@ function setIdentityNote(note) {
  * An identity change's note (`view.identityNote`): what came of it (`said`:
  * an identity made, a refusal, a failure), then what the screen reads of
  * the site, from its latest reads only (never the change's answer): the
- * active identity, "now" after a change that went through (`changed`), and
- * the feed rule once a reading of it landed (`view.feedsRead`), said again
- * at each later reading.
+ * active identity (none while the identities are unread), "now" after a
+ * change that went through (`changed`), and the feed rule once a reading
+ * of it landed (`view.feedsRead`), said again at each later reading.
  */
 function identityNoteText(view) {
   const note = view.identityNote;
@@ -764,7 +887,10 @@ async function showIdentityOutcome(view, { said = '', changed = false, feedsOff 
 }
 
 async function activateSwarmIdentity(view, identity) {
-  if (!identity || identity.id === view.identityState?.activeIdentityId) return;
+  if (!identity) return;
+  // The active identity as last read: picking it changes nothing. While
+  // the identities are unread, none is known active, so any pick is sent.
+  if (!view.identityUnread && identity.id === view.identityState?.activeIdentityId) return;
   // The user's pick goes to main whatever the screen shows by then.
   let outcome;
   try {
