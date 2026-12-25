@@ -170,12 +170,31 @@ function contextOf(page) {
 }
 
 /** A request's failure as a VaultBackendError, the key store's and the
- * secrets file's with main's own message (`call`). */
+ * secrets file's with main's own message, and the core's refusals of the
+ * expected signer in main's words (`call`). */
 function backendError(err) {
   if (err instanceof VaultBackendError) return err;
   const code = err.code || CORE_UNAVAILABLE;
-  return new VaultBackendError(code, keyStoreMessage(code, err.data) ?? err.message, err.data);
+  return new VaultBackendError(code, keyStoreMessage(code, err.data) ?? expectMessage(code, err.data) ?? err.message, err.data);
 }
+
+/**
+ * The core's refusals of a request's `expect` (freedom-core #702), in
+ * main's words: `signer_changed`, the account that would sign isn't the one
+ * approved (never retried: the user reviews it again); a shared index
+ * (`invalid_argument` with `data.code: ACCOUNT_INDEX_SHARED`), the
+ * duplicate account's refusal. Null for any other.
+ */
+function expectMessage(code, data) {
+  if (code === SIGNER_CHANGED) return SIGNER_CHANGED_TEXT;
+  if (code === 'invalid_argument' && data?.code === 'ACCOUNT_INDEX_SHARED') {
+    return "Two accounts in your wallet have this account's number, so Freedom can't tell which one this is.";
+  }
+  return null;
+}
+
+const SIGNER_CHANGED = 'signer_changed';
+const SIGNER_CHANGED_TEXT = 'The account changed while you were approving; nothing was signed. Please review it again.';
 
 /**
  * One core request under its watchdog: from main itself (caller `shell`), or
@@ -643,10 +662,25 @@ async function safeDeviceCall(method, params, caller, device, requires) {
  * intent-replace, or `{ standing: { paused? } }` for a request a site's
  * standing rule answers, checked by the core before any key is derived; a
  * page's under `page` with its PageContext. None, from main itself, as
- * before.
+ * before. `expect`, the signer the caller expects (`{ address, kind }`,
+ * freedom-core #702), goes beside it at the top level (`withExpect`).
  */
-function signed(params, { authorization = null } = {}) {
-  return authorization ? { ...params, authorization } : params;
+function signed(params, { authorization = null, expect = null } = {}) {
+  return withExpect(authorization ? { ...params, authorization } : params, expect);
+}
+
+/**
+ * Whether the pinned core takes `expect: { address, kind }` on a signing or
+ * spending request: the signer the user approved, which it refuses with
+ * `SIGNER_CHANGED` when the account resolves to another (freedom-cored
+ * 0.48.0, the pinned core). A rule's send passes on the core's own
+ * `send.expect` (page-core-sends.js); the other callers send none yet.
+ */
+const CORE_TAKES_EXPECT = true;
+
+/** `params` with `expect`, where the pinned core takes it (`CORE_TAKES_EXPECT`). */
+function withExpect(params, expect) {
+  return CORE_TAKES_EXPECT && expect ? { ...params, expect } : params;
 }
 
 /**
@@ -1431,8 +1465,9 @@ const vaultBackend = {
    */
   sign: {
     /**
-     * `options`: `{ authorization, page }`, the confirmation the core checks
-     * and the PageContext of a page's request (`signed`); for a Ledger key
+     * `options`: `{ authorization, page, expect? }`, the confirmation the
+     * core checks, the PageContext of a page's request and the signer it
+     * expects (`signed`); for a Ledger key
      * also `deviceCall`'s `beforeSign`, `hashOnlySurface` and `signal`.
      * @returns {{ raw: string, hash: string, rule?: object }} `rule`: what
      *   became of a flagged `dapp-send`'s "Always allow" (design 0012)

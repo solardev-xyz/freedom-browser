@@ -23,13 +23,18 @@
  *     broadcast; and the page's answer, the hash. "Always allow" ticked on a
  *     contract call rides in the token, and the core writes its rule as it
  *     signs; main reports what the core said.
- *   - **`{ send: { kind, account, tx, standing: true } }`**, a send the
- *     site's rule answers (`pay`): the site's turn without waiting, refused
- *     while another of the site's payments is under way or waiting (D12's
- *     text); the signature under `{ standing: { paused: false } }`, which the
- *     core judges and counts again, with the rule read again by main
- *     (`approval.check`) just before it and after it, before the journal;
- *     then, after the broadcast, the key's last use (`approval.touch`).
+ *   - **`{ send: { kind, account, tx, standing: true, expect? } }`**, a
+ *     send the site's rule answers (`pay`): the site's turn without
+ *     waiting, refused while another of the site's payments is under way or
+ *     waiting (D12's text); the signature under `{ standing: { paused:
+ *     false } }`, which the core judges and counts again, with the rule
+ *     read again by main (`approval.check`) just before it and after it,
+ *     before the journal; then, after the broadcast, the key's last use
+ *     (`approval.touch`). Its `expect`, the sender the vault confirmed
+ *     (cored 0.48.0, freedom-core #702), goes unchanged beside the
+ *     signature's `{ standing }`, so the core signs only as that address
+ *     or refuses `signer_changed`; an account main now lists at another
+ *     address is gone, unsigned.
  *   - **A device's send** (`device`): a Ledger's (`ledger`) as a vault
  *     send, its token presented to the core's `sign.transaction` with the
  *     Ledger key, which the core signs on its device lane (freedom-core
@@ -436,6 +441,15 @@ function createCoreSends(shared, deps = {}) {
     return Boolean(permission && permission.walletIndex === walletIndex);
   }
 
+  // Whether `account`, as main lists it now, is at the address `expect`
+  // names (a rule's `send.expect`): its listing gives none only for a vault
+  // account with none stored while the vault is locked, which the core's
+  // `expect` checks against the key as it signs.
+  function listedAs(account, expect) {
+    if (!expect || typeof account.address !== 'string') return true;
+    return account.address.toLowerCase() === expect.address.toLowerCase();
+  }
+
   // The account as main lists it now, or null.
   async function listed(account) {
     let wallets;
@@ -562,8 +576,10 @@ function createCoreSends(shared, deps = {}) {
    * judges again as it signs. Just before it, and after the signature,
    * the name, the site's rule as the core reads it now, custody read live,
    * the grant and the document's key (`page-sends.js`'s `ruleStillAnswers`).
+   * `expect`, the core's `send.expect` (or null before `vault_meta` is
+   * moved), goes beside `{ standing }` as it came.
    */
-  async function standing(context, { account, tx }) {
+  async function standing(context, { account, tx, expect = null }) {
     const { requester } = context;
     const payload = mainTxOf(tx);
     // The site's rule for this send (`approval.check`, which counts nothing),
@@ -612,7 +628,7 @@ function createCoreSends(shared, deps = {}) {
           // Not paused: its turn is the send's own, which a paused site
           // doesn't get (`sendDappPayment`). The PageContext read live, so
           // a tab the Agent took meanwhile is the core's refusal too.
-          authorized: () => ({ page: context.pageContext(), standing: { paused: false } }),
+          authorized: () => ({ page: context.pageContext(), standing: { paused: false }, ...(expect ? { expect } : {}) }),
         },
         paymentDeps
       );
@@ -630,17 +646,20 @@ function createCoreSends(shared, deps = {}) {
   /**
    * A `{ send }` the relay checked against its request: `{ kind, account,
    * tx, handle, token, remember }` for an approved send, or `{ kind,
-   * account, tx, standing: true }` for a rule's. `page` is the PageContext
-   * main sent the request under; `agent`, that the Agent's sheet approved
-   * it (A7-6).
+   * account, tx, standing: true, expect? }` for a rule's. `page` is the
+   * PageContext main sent the request under; `agent`, that the Agent's
+   * sheet approved it (A7-6). A rule's `expect` names the address the core
+   * confirmed: an account main now lists at another is gone.
    */
   async function pay(context, send, page, { agent = false } = {}) {
     const account = await listed(send.account);
-    if (!account || !VAULT_TYPES.has(account.type)) {
+    if (!account || !VAULT_TYPES.has(account.type) || !listedAs(account, send.expect)) {
       discard(send.token);
       return error(ACCOUNT_GONE);
     }
-    if (send.standing === true) return standing(context, { account: send.account, tx: send.tx });
+    if (send.standing === true) {
+      return standing(context, { account: send.account, tx: send.tx, expect: send.expect ?? null });
+    }
     return confirmed(context, {
       account: send.account,
       type: 'mnemonic',

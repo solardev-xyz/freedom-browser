@@ -607,6 +607,54 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
     });
   });
 
+  // freedom-core #702 (cored 0.48.0): a rule's send passes the core's own
+  // `send.expect` beside `{ standing }`, unchanged (page-core-sends.js).
+  test("a rule's send goes with the expect it was given, beside { standing }; none without one", async () => {
+    approvals().setStanding(() => ({ covered: true }));
+    const tx = {
+      to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+      value: '0',
+      data: '0x095ea7b3',
+      gasLimit: '50000',
+      gasPrice: '7',
+      nonce: 1,
+      chainId: 100,
+      type: 0,
+    };
+    const sender = { address: testWallet.address, kind: 'vault' };
+    await getSigner(0, { page: PAGE, standing: { paused: false }, expect: sender }).signTransaction(tx);
+    expect(signed('sign.transaction')).toMatchObject({
+      page: PAGE,
+      params: { authorization: { standing: { paused: false } }, expect: sender },
+    });
+    await getSigner(0, { page: PAGE, standing: { paused: false } }).signTransaction(tx);
+    expect(signed('sign.transaction').params).not.toHaveProperty('expect');
+  });
+
+  // freedom-core #702: the core's refusal of the account it would sign as
+  // keeps vault-backend.js's words, with no "signing failed" before them.
+  test("a signature refused signer_changed or for a shared index keeps the core's refusal as it is", async () => {
+    const refusals = [
+      Object.assign(new Error('The account changed while you were approving; nothing was signed. Please review it again.'), {
+        code: 'signer_changed',
+        data: { index: 0 },
+      }),
+      Object.assign(new Error("Two accounts in your wallet have this account's number, so Freedom can't tell which one this is."), {
+        code: 'invalid_argument',
+        data: { code: 'ACCOUNT_INDEX_SHARED' },
+      }),
+    ];
+    const hash = TypedDataEncoder.hash(TYPED.domain, TYPED.types, TYPED.message);
+    for (const refusal of refusals) {
+      approvals().setStanding(() => {
+        throw refusal;
+      });
+      const signer = getSigner(0, { page: PAGE, standing: {}, chainId: 100 });
+      await expect(signer.signMessage('hello')).rejects.toBe(refusal);
+      await expect(signer.signTypedData(TYPED, { expectedHash: hash })).rejects.toBe(refusal);
+    }
+  });
+
   test('a rule the core refuses is a confirmation refused, with its reason; no page, no rule', async () => {
     approvals().setStanding(() => ({ covered: false, reason: 'custody' }));
     const refused = await getSigner(0, { page: PAGE, standing: {} })
