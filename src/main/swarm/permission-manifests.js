@@ -11,9 +11,11 @@
  * - the page path (page/page-swarm.js) runs `check`, `decide` and
  *   `release`: `checkPageManifest` makes the window checks (the window read
  *   when the check comes in, then again once the site's lock is free) and
- *   sends `check`; `decidePageManifest` reads the guard (`recheck()`, then
- *   `holds()`) just before it sends `decide` with its answer as `live`;
- *   `releasePageManifest` sends `release`;
+ *   sends `check`; `decidePageManifest`, under the site's lock too, reads
+ *   the guard (`recheck()`, then `holds()`) just before it sends `decide`
+ *   with its answer as `live`, and keeps the lock until main's mirror has
+ *   read an allowed decision's grant back; `releasePageManifest` sends
+ *   `release`;
  * - the chrome's three handlers send `get`, `use-individual` and
  *   `disconnect`, as `shell` (the core's callers), under the site's lock;
  * - every site key goes as its permission key (`normalizeOrigin`): the core
@@ -23,7 +25,18 @@
  *   `answerManifestAsk`), and main fetches it on the asking window's
  *   session, or answers `{ failed: true }`;
  * - the core detaches a projection the user changed (D17) and replays its
- *   own journal.
+ *   own journal;
+ * - an op the core answers `storage` (cored 0.48.0, freedom-core #701: a
+ *   store it can't read, with `data.store` or, from a manifest step's own
+ *   error, without) may still have changed the site's grant (a Disconnect
+ *   already waiting can revoke access before it answers; a check can replay
+ *   a journal or prune a record), so every op of a site's (`check`,
+ *   `decide`, the chrome's three) has the grant read back into main's
+ *   mirror, under the site's lock, before the error goes on, and is never
+ *   sent again (swarm-permissions.js `readBackAfterRefusal`); the core's
+ *   refusals for an unread store or a waiting change reject in main's words
+ *   (core/grants.js `refusedChange`), and a Disconnect's says what the read
+ *   back saw of the connection.
  */
 
 const { ipcMain } = require('electron');
@@ -182,15 +195,17 @@ const askKey = (generation, id) => `${generation}:${id}`;
 async function checkThroughCore({ key, url, eager }, { guest, fetchContext }) {
   let sent = null;
   try {
-    return await coreManifest(
-      'check',
-      { key: normalizeOrigin(key), url, eager: Boolean(eager) },
-      {
-        onSent: (id, generation) => {
-          sent = askKey(generation, id);
-          manifestAsks.set(sent, { guest, fetchContext, url });
-        },
-      }
+    return await permissions.readBackAfterRefusal(key, () =>
+      coreManifest(
+        'check',
+        { key: normalizeOrigin(key), url, eager: Boolean(eager) },
+        {
+          onSent: (id, generation) => {
+            sent = askKey(generation, id);
+            manifestAsks.set(sent, { guest, fetchContext, url });
+          },
+        }
+      )
     );
   } finally {
     if (sent !== null) manifestAsks.delete(sent);
@@ -337,31 +352,47 @@ async function answerManifestAsk(params, context = {}) {
 
 /**
  * Decide a consent main showed for a page (PRQ-7b): the core's `decide`
- * (`decideThroughCore`). Resolves `{ refused: true }` with nothing written,
- * or the decision.
+ * (`decideThroughCore`), under the key's lock. Resolves `{ refused: true }`
+ * with nothing written, or the decision.
  */
 function decidePageManifest(key, token, outcome, { recheck, holds }) {
   return decideThroughCore(key, token, outcome, { recheck, holds });
 }
 
 /**
- * The core's `decide` for a page (design 0015, D6): the guard read just
- * before it is sent, `recheck()` and then, if it passed, `holds()`, as the
- * reference reads them, and sent as `live` with the site's key normalized.
- * The core checks the consent is the key's (else `Manifest consent
- * expired`, as main answers for no token at all, unsent), spends it on
- * `live: false` (`{ refused: true }`), and makes the decision's writes
- * itself, in its own order for the site: main's lock isn't held, since none
- * of the writes is main's.
+ * The core's `decide` for a page (design 0015, D6), under the key's lock,
+ * as the reference decides: inside it, the guard read just before the
+ * decide is sent, `recheck()` and then, if it passed, `holds()`, sent as
+ * `live` with the site's key normalized, and, for an allowed decision, the
+ * site's grant read back (`grantReadBack`) before the lock goes. The core
+ * checks the consent is the key's (else `Manifest consent expired`, as main
+ * answers for no token at all, unsent), spends it on `live: false`
+ * (`{ refused: true }`), and makes the decision's writes itself. The lock
+ * orders them with main's own: a page's write queued behind the decision
+ * reads the grant it made, so another document's Connect ("connect if not
+ * already connected") finds the site connected and never sends the connect
+ * that would replace the rules the decision set.
+ *
+ * Nothing here takes the lock again: the guard, the core's `decide` and the
+ * read back take no lock of main's. Nor does the wait close a loop: the
+ * core's decide waits for an earlier check of its site, and every check
+ * main sends holds this lock until the core has answered it
+ * (`checkPageManifest`), so the decide is sent only once main's earlier
+ * checks of the site have their answers, and a check still running in the
+ * core asks main only for its manifest (`answerManifestAsk`), under no lock.
  */
 async function decideThroughCore(key, token, outcome, { recheck, holds }) {
   // No token is no consent of the core's, as no page consent is the key's.
   if (typeof token !== 'string') throw new Error('Manifest consent expired');
-  const live = Boolean(await recheck()) && Boolean(holds());
   const origin = normalizeOrigin(key);
-  const decided = await coreManifest('decide', { key: origin, token, outcome, live });
-  if (decided?.allowed) await grantReadBack(origin);
-  return decided;
+  return withOriginLock(key, async () => {
+    const live = Boolean(await recheck()) && Boolean(holds());
+    const decided = await permissions.readBackAfterRefusal(origin, () =>
+      coreManifest('decide', { key: origin, token, outcome, live })
+    );
+    if (decided?.allowed) await grantReadBack(origin);
+    return decided;
+  });
 }
 
 /**
@@ -372,7 +403,8 @@ async function decideThroughCore(key, token, outcome, { recheck, holds }) {
  * `approval.changed`, a moment later: a caller reading the grant at once
  * (page-swarm.js's requestAccess, after the consent) would find none and
  * ask the user to connect a second time. As main's own grant writes
- * resolve once main has read the key back, so does the decide. Bounded by
+ * resolve once main has read the key back, so does the decide, still under
+ * the site's lock, so a write queued behind it reads the grant. Bounded by
  * a grant read's own watchdog: a mirror that doesn't catch up, or a read
  * that fails, rejects, so nothing is asked again and no grant is assumed.
  */
@@ -390,9 +422,17 @@ async function grantReadBack(origin) {
   }
 }
 
-/** The chrome's request on the manifest store: the core's op `op` with the site's key normalized. */
+/**
+ * The chrome's request on the manifest store: the core's op `op` with the
+ * site's key normalized, its grant read back after a `storage` answer, a
+ * Disconnect's refusal saying what that read saw
+ * (swarm-permissions.js `readBackAfterRefusal`).
+ */
 function chromeRequest(op, origin, members) {
-  return coreManifest(op, { origin: normalizeOrigin(origin), ...members });
+  const key = normalizeOrigin(origin);
+  return permissions.readBackAfterRefusal(key, () => coreManifest(op, { origin: key, ...members }), {
+    disconnect: op === 'disconnect',
+  });
 }
 
 function registerPermissionManifestIpc() {

@@ -80,9 +80,10 @@ const { assertSignableMessage } = require('../../shared/personal-message');
  * here.
  */
 function signOptions({ confirmation = null, page = null, standing = null, expect = null } = {}) {
-  // The signer the user approved (wallet/approved-accounts.js `expectFor`),
-  // passed on with every request; core/vault-backend.js sends it once the
-  // pinned core takes it.
+  // The signer the request expects (wallet/approved-accounts.js `expectFor`
+  // for an approval, a rule's own `send.expect` for a standing send,
+  // page-core-sends.js), passed on as the caller gave it;
+  // core/vault-backend.js sends it beside the authorization.
   const expecting = expect ? { expect } : {};
   if (confirmation) return { ...signingAuthorization(confirmation), ...expecting };
   if (page && standing) return { authorization: { standing: { ...standing } }, page, ...expecting };
@@ -101,6 +102,20 @@ function standingView(typedData, { standing = null, chainId } = {}) {
     ...(options.primaryType !== undefined ? { primary_type: options.primaryType } : {}),
     ...(options.chainId !== undefined ? { chain_id: String(options.chainId) } : {}),
   };
+}
+
+// The core's `signer_changed` in main's words (core/vault-backend.js).
+const SIGNER_CHANGED_TEXT = 'The account changed while you were approving; nothing was signed. Please review it again.';
+
+/**
+ * Whether `err` is the core's refusal of the account it would sign as
+ * (freedom-core #702): `signer_changed`, or an index two records name
+ * (`invalid_argument` with `data.code: ACCOUNT_INDEX_SHARED`). Nothing was
+ * signed, and the request is never sent again: the user reviews it.
+ */
+function signerRefusal(err) {
+  if (err?.code === 'signer_changed') return true;
+  return err?.code === 'invalid_argument' && err.data?.code === 'ACCOUNT_INDEX_SHARED';
 }
 
 /** The core's refusal of a confirmation, in today's words, or null. */
@@ -129,8 +144,10 @@ function createVaultBackend(walletIndex, authorized = {}) {
   // with ethers before it leaves, so a core fault can't produce a signature
   // for something else or from another key.
   const mismatch = () => new Error('The identity core returned a signature that does not match');
+  // The locked vault's, and the core's refusal of the expected signer
+  // (freedom-core #702, in vault-backend.js's words), go as they are.
   const wrapped = (label, err) =>
-    err?.code === 'vault_locked'
+    err?.code === 'vault_locked' || signerRefusal(err)
       ? err
       : refusal(err) || new Error(`${label}: ${err.message}`, { cause: err });
   const options = signOptions(authorized);
@@ -523,6 +540,13 @@ async function getSigner(walletIndex, authorized = {}) {
   const refused = resolve.signingRefusal(account);
   if (refused) throw refused;
   const type = resolve.typeOf(account);
+  // A vault signer expected (a rule's `send.expect`, freedom-core #702) is
+  // signed by the vault or not at all: an index the core now answers with a
+  // device (its route changed since the request was checked) is the account
+  // changed, refused as the core refuses it, nothing asked of the device.
+  if (authorized?.expect?.kind === 'vault' && type !== WALLET_TYPES.MNEMONIC) {
+    throw Object.assign(new Error(SIGNER_CHANGED_TEXT), { code: 'signer_changed', data: { index: walletIndex } });
+  }
   // A device's own details (a Ledger's path, a phone's check) as the list
   // shows them, its address the core's: the core checks both again as it
   // signs (`ledger_record`, `address`).

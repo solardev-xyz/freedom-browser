@@ -6,8 +6,9 @@
  * built in. CI checks out freedom-core's at a reviewed commit and names
  * it; a file named there that is missing fails the suite rather than
  * skipping it. The check itself runs on files written here as well: one of
- * main's table, with design 0009's and design 0015's `"protocol": 2` rows
- * and design 0016's `"device"` ones, and ones that differ from it.
+ * main's table, with design 0009's and design 0015's `"protocol": 2` rows,
+ * design 0016's `"device"` ones and design 0013's `"expect": true` ones,
+ * and ones that differ from it.
  */
 
 const fs = require('fs');
@@ -21,6 +22,7 @@ const {
   IDLE_WATCHDOGS,
   KEY_STORE_DEADLINE_MS,
   LANE_QUEUE_MS,
+  EXPECT_METHODS,
   METHOD_CLASSES,
   PROTOCOL_2_METHODS,
   SAFE_OWNER_METHODS,
@@ -405,7 +407,10 @@ describe("the device watchdog's classifier (design 0016, D7)", () => {
  * protocol 2 (core-process.js), so a file without those rows (a core
  * before 0009's protocol 2, as 0.9.1) fails. An idle method's deadline is
  * written `"idle"` (design 0015, D5) and a device-class one's `"device"`
- * (design 0016, D7), apart from an immediate one's `null`.
+ * (design 0016, D7), apart from an immediate one's `null`. A row's
+ * `expect`, when it has one, is `true`, and the rows that carry it are
+ * exactly EXPECT_METHODS, in its order (design 0013, "The expected signer";
+ * freedom-core #702, cored 0.48.0).
  */
 function checkSchema(schema) {
   const classOf = {
@@ -424,6 +429,10 @@ function checkSchema(schema) {
     .filter((m) => Object.hasOwn(m, 'protocol'))
     .map((m) => [m.name, m.protocol]);
   expect(marked).toEqual(PROTOCOL_2_METHODS.map((name) => [name, PROTOCOL_VERSION_STREAMS]));
+  const expecting = schema.methods
+    .filter((m) => Object.hasOwn(m, 'expect'))
+    .map((m) => [m.name, m.expect]);
+  expect(expecting).toEqual(EXPECT_METHODS.map((name) => [name, true]));
 }
 
 const DEADLINE_OF = {
@@ -437,7 +446,7 @@ const DEADLINE_OF = {
   device: 'device',
 };
 
-/** Main's table as the core writes it: the protocol-2 rows marked. */
+/** Main's table as the core writes it: the protocol-2 rows and the `expect` ones marked. */
 function schemaOf() {
   const methods = Object.entries(METHOD_CLASSES).map(([name, kind]) => ({
     name,
@@ -445,6 +454,7 @@ function schemaOf() {
     mutates: false,
     deadline_ms: DEADLINE_OF[kind],
     ...(PROTOCOL_2_METHODS.includes(name) && { protocol: 2 }),
+    ...(EXPECT_METHODS.includes(name) && { expect: true }),
   }));
   return { protocol: 1, methods };
 }
@@ -574,6 +584,64 @@ describe("the check against the core's file", () => {
         const i = at(methods, 'safe.message_sign');
         methods.splice(i, 2, methods[i + 1], methods[i]);
       },
+    ];
+    for (const edit of fails) expect(() => checkSchema(edited(edit))).toThrow();
+  });
+
+  test("0013's expected signer (cored-v0.48.0): the eleven rows marked \"expect\": true, and only they", () => {
+    const written = schemaOf();
+    expect(written.methods.filter((m) => m.expect === true).map((m) => m.name)).toEqual([
+      'sign.transaction',
+      'sign.message',
+      'sign.typed_data',
+      'phone.job',
+      'x402.authorize',
+      'safe.deploy',
+      'safe.propose',
+      'safe.execute',
+      'safe.message_start',
+      'safe.message_sign',
+      'safe.sign_owner',
+    ]);
+    expect(() => checkSchema(written)).not.toThrow();
+    const fails = [
+      // A row unmarked (a file before 0.48.0, as 0.47.0's), or another marked.
+      (methods) => {
+        for (const m of methods) delete m.expect;
+      },
+      (methods) => delete methods[at(methods, 'x402.authorize')].expect,
+      (methods) => delete methods[at(methods, 'safe.sign_owner')].expect,
+      (methods) => (methods[at(methods, 'x402.settle')].expect = true),
+      (methods) => (methods[at(methods, 'intents.held_page')].expect = true),
+      // Anything but `true`.
+      (methods) => (methods[at(methods, 'sign.message')].expect = false),
+      (methods) => (methods[at(methods, 'phone.job')].expect = 'true'),
+    ];
+    for (const edit of fails) expect(() => checkSchema(edited(edit))).toThrow();
+  });
+
+  test("0013's bounded intent reads (cored-v0.48.0): immediate, after intents.void_refusal", () => {
+    const names = Object.keys(METHOD_CLASSES);
+    const from = names.indexOf('intents.void_refusal');
+    expect(names.slice(from, from + 4)).toEqual([
+      'intents.void_refusal',
+      'intents.held_page',
+      'intents.fields',
+      'intents.hashes',
+    ]);
+    for (const method of ['intents.held_page', 'intents.fields', 'intents.hashes']) {
+      expect(METHOD_CLASSES[method]).toBe('immediate');
+      expect(watchdogMs(method)).toBe(15_000);
+    }
+    // A file before 0.48.0 (as 0.47.0's), or the rows in another order.
+    const fails = [
+      (methods) => methods.splice(at(methods, 'intents.held_page'), 3),
+      (methods) => methods.splice(at(methods, 'intents.hashes'), 1),
+      (methods) => {
+        const i = at(methods, 'intents.fields');
+        methods.splice(i, 2, methods[i + 1], methods[i]);
+      },
+      (methods) => (methods[at(methods, 'intents.fields')].deadline_ms = SESSION_DEADLINE_MS),
     ];
     for (const edit of fails) expect(() => checkSchema(edited(edit))).toThrow();
   });

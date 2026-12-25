@@ -169,16 +169,21 @@ const loadScreen = async ({ world = null } = {}) => {
   global.window = { ledger: bridge };
   global.document = createDocument({ elementsById });
 
-  jest.doMock('./wallet-state.js', () => ({
-    walletState: { identityView: createElement('div'), derivedWallets: [], fullAddresses: {} },
-    registerScreenHider: jest.fn(),
-  }));
+  jest.doMock('./wallet-state.js', () => {
+    const walletState = { identityView: createElement('div'), derivedWallets: [], fullAddresses: {} };
+    return {
+      walletState,
+      registerScreenHider: jest.fn(),
+      takeSidebar: jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; }),
+    };
+  });
   jest.doMock('./signature-flight.js', () => ({
     refuseSubscreenWhileInFlight: jest.fn(() => false),
   }));
   jest.doMock('./wallet-selector.js', () => ({
     loadDerivedWallets: jest.fn(async () => {}),
     activateAddedWallet: jest.fn(async () => {}),
+    selectionMark: jest.fn(() => 0),
   }));
   jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn() }));
   jest.doMock('./wallet-utils.js', () => ({
@@ -417,6 +422,26 @@ describe('connect ledger, through main and the core', () => {
       expect(ctx.accountsView.classList.contains('hidden')).toBe(false);
     };
 
+    // Codex round 19 on #1599, finding 4: an add finishing after the user
+    // left keeps its account, and no longer selects it.
+    test('leaving the screen while an add waits keeps the account added, and no longer wants it selected', async () => {
+      await open();
+      await toAccountsStep();
+      let stillWanted = null;
+      ctx.activateAddedWallet.mockImplementation(async (_wallet, options) => {
+        stillWanted = options.stillWanted;
+        return false;
+      });
+      ctx.choose(ctx.listed()[0]);
+      ctx.submitBtn.dispatch('click');
+      await ctx.mod.closeConnectLedger();
+      await driver.settled(ctx);
+      await flushMicrotasks();
+      expect(ctx.addAccount).toHaveBeenCalled();
+      expect(ctx.activateAddedWallet).toHaveBeenCalledTimes(1);
+      expect(stillWanted()).toBe(false);
+    });
+
     test('the account is added, and the success step shows its address', async () => {
       const onDevice = deviceAccount('device-a', live(0)).address;
       await open();
@@ -434,7 +459,9 @@ describe('connect ledger, through main and the core', () => {
       expect(ctx.resultName.textContent).toBe('My Stax');
       expect(ctx.resultAddress.textContent).toBe(onDevice);
       expect(ctx.activateAddedWallet).toHaveBeenCalledWith(
-        expect.objectContaining({ address: onDevice })
+        expect.objectContaining({ address: onDevice }),
+        // Selected only while this visit still wants it (#1599).
+        expect.objectContaining({ since: 0, stillWanted: expect.any(Function) })
       );
       // The device showed the address for the user to confirm, and the
       // core wrote the record.
@@ -491,6 +518,27 @@ describe('connect ledger, through main and the core', () => {
       expect(ctx.getAccounts.mock.calls.length).toBe(asked);
       expect(ctx.successView.classList.contains('hidden')).toBe(false);
       expect(ctx.schemeSelect.disabled).toBe(false);
+    });
+
+    // Codex's second review of #1599: an add's screen writes belong to its
+    // visit; reopened while it waits, the new visit is the user's.
+    test('reopened while an add waits: the add finishing shows no success on the new visit', async () => {
+      await open();
+      await toAccountsStep();
+      ctx.world.device.script = (apdu) => (apdu[2] === 0x01 ? { hold: true } : undefined);
+      ctx.choose(ctx.listed()[0]);
+      ctx.submitBtn.dispatch('click');
+      await until(() => ctx.world.devices.held.length === 1, 'the add on the device');
+      await flushMicrotasks();
+      await ctx.mod.closeConnectLedger();
+      void ctx.mod.openConnectLedger();
+      await flushMicrotasks();
+      ctx.world.devices.release(addressAnswer('device-a', live(0)).toString('hex'));
+      await driver.settled(ctx);
+      await flushMicrotasks();
+      expect(ctx.addAccount).toHaveBeenCalledTimes(1);
+      expect(ctx.successView.classList.contains('hidden')).toBe(true);
+      expect(ctx.resultAddress.textContent).not.toBe(deviceAccount('device-a', live(0)).address);
     });
 
     test('a failed add hands the controls back', async () => {
@@ -602,6 +650,156 @@ describe('connect ledger: the screen alone', () => {
     expect(statusText.textContent).toBe('Ledger bridge unavailable');
     expect(statusSpinner.classList.contains('hidden')).toBe(true);
     expect(statusEl.classList.contains('connect-ledger-status-failed')).toBe(true);
+  });
+
+  // Codex's fifth review of #1599: a scheme reload of an earlier visit,
+  // answered after the screen was opened again, is nothing of the new
+  // visit's: no step, list, status or second discovery.
+  test.each([
+    ['answered', (resolve) => resolve({ success: true, accounts: [{ address: '0x' + 'ee'.repeat(20), index: 0 }] })],
+    ['refused', (_resolve, reject) => reject(new Error('Ledger unplugged'))],
+    ['answered with a failure', (resolve) => resolve({ success: false, error: 'Ledger busy', code: 'LEDGER_BUSY' })],
+  ])("an earlier visit's scheme reload %s after the screen was opened again changes nothing on the new visit", async (_label, answer) => {
+    const ctx = await loadScreen();
+    const page = { success: true, accounts: [{ address: '0x' + 'aa'.repeat(20), index: 0 }] };
+    ctx.getAccounts.mockResolvedValue(page);
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    expect(ctx.accountsView.classList.contains('hidden')).toBe(false);
+    let held;
+    ctx.getAccounts.mockImplementationOnce(() => new Promise((resolve, reject) => (held = { resolve, reject })));
+    ctx.schemeSelect.value = 'legacy';
+    ctx.schemeSelect.dispatch('change');
+    await flushMicrotasks();
+    await ctx.mod.closeConnectLedger();
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    expect(ctx.accountsView.classList.contains('hidden')).toBe(false);
+    const calls = ctx.getAccounts.mock.calls.length;
+    const listedBefore = ctx.listed();
+    const statusBefore = ctx.statusText.textContent;
+    answer(held.resolve, held.reject);
+    await flushMicrotasks();
+    jest.advanceTimersByTime(5000);
+    await flushMicrotasks();
+    expect(ctx.accountsView.classList.contains('hidden')).toBe(false);
+    expect(ctx.detectView.classList.contains('hidden')).toBe(true);
+    expect(ctx.listed()).toEqual(listedBefore);
+    expect(ctx.statusText.textContent).toBe(statusBefore);
+    expect(ctx.getAccounts.mock.calls.length).toBe(calls);
+  });
+
+  test('two scheme changes in one visit: the earlier answering last changes nothing', async () => {
+    const ctx = await loadScreen();
+    ctx.getAccounts.mockResolvedValue({ success: true, accounts: [{ address: '0x' + 'aa'.repeat(20), index: 0 }] });
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    const held = [];
+    ctx.getAccounts.mockImplementation(() => new Promise((resolve) => held.push(resolve)));
+    ctx.schemeSelect.value = 'legacy';
+    ctx.schemeSelect.dispatch('change');
+    ctx.schemeSelect.value = 'live';
+    ctx.schemeSelect.dispatch('change');
+    await flushMicrotasks();
+    held[1]({ success: true, accounts: [{ address: '0x' + 'bb'.repeat(20), index: 0 }] });
+    await flushMicrotasks();
+    held[0]({ success: true, accounts: [{ address: '0x' + 'cc'.repeat(20), index: 0 }] });
+    await flushMicrotasks();
+    expect(ctx.listed().map((a) => a.address)).toEqual(['0x' + 'bb'.repeat(20)]);
+  });
+
+  // Codex's sixth review of #1599: a page asked for under the scheme before
+  // (Load More's under Live, the user then picking Legacy) writes nothing:
+  // not its rows, its error, nor Load More's state; and Add is never bound
+  // to a row no longer shown.
+  const row = (scheme, index, byte) => ({ scheme, index, address: '0x' + byte.repeat(20), path: `44'/60'/${index}'/0/0` });
+  async function loadMoreThenLegacy(ctx, liveAnswer) {
+    ctx.getAccounts.mockResolvedValue({ success: true, accounts: [row('live', 0, 'aa')] });
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    const held = [];
+    ctx.getAccounts.mockImplementation(() => new Promise((resolve, reject) => held.push({ resolve, reject })));
+    ctx.loadMoreBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(ctx.loadMoreBtn.disabled).toBe(true);
+    ctx.schemeSelect.value = 'legacy';
+    ctx.schemeSelect.dispatch('change');
+    await flushMicrotasks();
+    const listedBefore = ctx.listed();
+    liveAnswer(held[0]);
+    await flushMicrotasks();
+    return { held, listedBefore };
+  }
+
+  test.each([
+    ['answered', (page) => page.resolve({ success: true, accounts: [row('live', 1, 'bb')] })],
+    ['refused', (page) => page.resolve({ success: false, error: 'Ledger busy' })],
+    ['thrown', (page) => page.reject(new Error('Ledger unplugged'))],
+  ])("Load More under the scheme before, %s after a scheme change: nothing written, and the new scheme's page is the list", async (_label, liveAnswer) => {
+    const ctx = await loadScreen();
+    const { held, listedBefore } = await loadMoreThenLegacy(ctx, liveAnswer);
+    // Still reading Legacy: no Live rows, no error, Load More still off.
+    expect(ctx.listed()).toBe(listedBefore);
+    expect(ctx.showInlineError).not.toHaveBeenCalled();
+    expect(ctx.loadMoreBtn.disabled).toBe(true);
+    expect(ctx.submitBtn.disabled).toBe(true);
+    held[1].resolve({ success: true, accounts: [row('legacy', 0, 'cc')] });
+    await flushMicrotasks();
+    expect(ctx.listed().map((a) => a.address)).toEqual(['0x' + 'cc'.repeat(20)]);
+    expect(ctx.loadMoreBtn.disabled).toBe(false);
+  });
+
+  test("a row chosen while the scheme's page was read, the new page not listing it: Add is off, and names nothing", async () => {
+    const ctx = await loadScreen();
+    const { held } = await loadMoreThenLegacy(ctx, (page) => page.resolve({ success: true, accounts: [row('live', 1, 'bb')] }));
+    // A Live row picked in that interval, as the user could from a list
+    // still on screen.
+    ctx.choose(row('live', 1, 'bb'));
+    held[1].resolve({ success: true, accounts: [row('legacy', 0, 'cc')] });
+    await flushMicrotasks();
+    expect(ctx.submitBtn.disabled).toBe(true);
+    ctx.submitBtn.disabled = false;
+    ctx.submitBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(ctx.addAccount).not.toHaveBeenCalled();
+  });
+
+  // Codex's seventh review of #1599, §6: Add names only a row the list
+  // shows, on its own; and an old append landing after the new scheme's
+  // page writes nothing over it.
+  test('a choice of a row the list no longer shows, with nothing replaced since: Add names nothing', async () => {
+    const ctx = await loadScreen();
+    ctx.getAccounts.mockResolvedValue({ success: true, accounts: [row('live', 0, 'aa')] });
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    ctx.choose(row('live', 7, 'ee'));
+    expect(ctx.submitBtn.disabled).toBe(false);
+    ctx.submitBtn.dispatch('click');
+    await flushMicrotasks();
+    expect(ctx.addAccount).not.toHaveBeenCalled();
+  });
+
+  test("Load More under Live answering after Legacy's page: the Legacy list stays, and Load More with it", async () => {
+    const ctx = await loadScreen();
+    ctx.getAccounts.mockResolvedValue({ success: true, accounts: [row('live', 0, 'aa')] });
+    await ctx.mod.openConnectLedger();
+    await flushMicrotasks();
+    const held = [];
+    ctx.getAccounts.mockImplementation(() => new Promise((resolve) => held.push(resolve)));
+    ctx.loadMoreBtn.dispatch('click');
+    await flushMicrotasks();
+    ctx.schemeSelect.value = 'legacy';
+    ctx.schemeSelect.dispatch('change');
+    await flushMicrotasks();
+    held[1]({ success: true, accounts: [row('legacy', 0, 'cc')] });
+    await flushMicrotasks();
+    const legacy = ctx.listed();
+    expect(legacy.map((a) => a.address)).toEqual(['0x' + 'cc'.repeat(20)]);
+    expect(ctx.loadMoreBtn.disabled).toBe(false);
+    held[0]({ success: true, accounts: [row('live', 1, 'bb')] });
+    await flushMicrotasks();
+    expect(ctx.listed()).toBe(legacy);
+    expect(ctx.loadMoreBtn.disabled).toBe(false);
   });
 
   test('several accounts are named together', async () => {

@@ -2793,3 +2793,81 @@ describe("a remote node's header bytes (0015's amendment, #1338)", () => {
     }
   });
 });
+
+// The read boundary (node-read-boundary.js, #1571 Codex round 38): a site's
+// `swarm_getStorageStatus`, Storage's list and the agent's batch reads all
+// reach the node through here, so the node's own answer is recorded as it
+// is read, before the core gets it. The site's filtered result never is.
+describe('the read boundary', () => {
+  const nodeReads = require('../swarm/node-read-boundary');
+  const LIST = { stamps: [{ batchID: BATCH, usable: true, depth: 22, bucketDepth: 16, utilization: 0, batchTTL: 900000 }] };
+  let seen;
+  let observer;
+  beforeEach(() => {
+    seen = [];
+    observer = {
+      begin: (backend) => ({ backend, at: seen.length }),
+      record: (token, route, answer) => seen.push({ token, route, answer }),
+    };
+    nodeReads.setObserver(observer);
+  });
+  afterEach(() => nodeReads.clearObserver(observer));
+
+  test("a site's storage status: the node's whole list is recorded, for the backend it went to, before the core gets it", async () => {
+    const shell = makeShell();
+    const node = scriptedNode((init) =>
+      init.path === '/stamps' ? new Response(JSON.stringify(LIST), { status: 200, headers: { 'content-type': 'application/json' } }) : undefined
+    );
+    const p = parent(shell, 'getStorageStatus', {}, { node });
+    const out = await p.api(calls.stamps());
+    expect(out.result).toBeDefined();
+    expect(seen).toEqual([{ token: { backend: { url: LOOPBACK }, at: 0 }, route: { name: 'stamps' }, answer: { ok: true, status: 200, data: LIST, message: null } }]);
+  });
+
+  test('a list read the node failed is recorded as failed; one that names a single batch as that batch', async () => {
+    const shell = makeShell();
+    const failing = parent(shell, 'getStorageStatus', {}, { node: scriptedNode((init) => (init.path === '/stamps' ? new Response('{"code":503,"message":"busy"}', { status: 503 }) : undefined)) });
+    await failing.api(calls.stamps());
+    expect(seen).toEqual([expect.objectContaining({ route: { name: 'stamps' }, answer: expect.objectContaining({ ok: false, status: 503 }) })]);
+  });
+
+  // Codex round 58: while a resize samples its own reads, a site's list
+  // waits its turn, and is dispatched to the node only once it comes.
+  test("a site's storage status waits for the observer's turn before its list reaches the node", async () => {
+    const shell = makeShell();
+    let release;
+    observer.gate = () => new Promise((resolve) => (release = resolve));
+    const node = scriptedNode((init) =>
+      init.path === '/stamps' ? new Response(JSON.stringify(LIST), { status: 200, headers: { 'content-type': 'application/json' } }) : undefined
+    );
+    const p = parent(shell, 'getStorageStatus', {}, { node });
+    const out = p.api(calls.stamps());
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(node.dials.filter((init) => init.path === '/stamps')).toHaveLength(0);
+    expect(release).toEqual(expect.any(Function));
+    release();
+    expect((await out).result).toBeDefined();
+    expect(node.dials.filter((init) => init.path === '/stamps')).toHaveLength(1);
+    expect(seen.filter((entry) => entry.route.name === 'stamps')).toHaveLength(1);
+  });
+
+  // (The readiness probe before it is one: the node's status, round 48.)
+  test("another form (a chunk) is no boundary read: nothing recorded", async () => {
+    const shell = makeShell();
+    const p = parent(shell, 'readChunk', { reference: A });
+    await p.ready('reachable');
+    await p.api(calls.chunk(A));
+    expect(seen.filter((entry) => entry.route.name !== 'node')).toEqual([]);
+  });
+
+  // Codex round 48: the readiness probe's `GET /node` names the chequebook
+  // the node's settlement runs on: recorded as it is read.
+  test("the readiness probe's node status is recorded, for the backend it went to", async () => {
+    const shell = makeShell();
+    const STATUS = { beeMode: 'light', settlement: { supported: true, swapSwitch: true, chequebook: '0x' + 'cb'.repeat(20) } };
+    const node = scriptedNode((init) => (init.path === '/node' ? new Response(JSON.stringify(STATUS), { status: 200, headers: { 'content-type': 'application/json' } }) : undefined));
+    const p = parent(shell, 'readChunk', { reference: A }, { node });
+    await p.ready('reachable');
+    expect(seen).toEqual([expect.objectContaining({ token: expect.objectContaining({ backend: { url: LOOPBACK } }), route: { name: 'node' }, answer: { ok: true, status: 200, data: STATUS, message: null } })]);
+  });
+});

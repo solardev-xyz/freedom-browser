@@ -85,6 +85,35 @@ function getAllPermissions() {
 }
 
 /**
+ * An origin's caps read from the core now, said whether the read could be
+ * made: `{ read: true, permissions }` (those that answer now; none for no
+ * caps) once the mirror holds the core's answer for the site and no write
+ * for it is in flight, else `{ read: false }`, a read that failed, ran past
+ * a grant read's watchdog, or met a revoke still running, which hides the
+ * site's caps. For the chrome's display of a failed Disconnect only: the
+ * payment checks keep reading the mirror as they do (#1599).
+ */
+async function readOriginPermissions(origin) {
+  const key = normalizeOrigin(origin);
+  if (!key) return { read: false };
+  let timer = null;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ read: false }), require('../core/core-deadlines').watchdogMs('approval.grants'));
+  });
+  try {
+    const answer = await Promise.race([mirror().readStable(key), late]);
+    if (answer?.read !== true) return { read: false };
+    const now = nowSeconds();
+    const records = Array.isArray(answer.record) ? answer.record : [];
+    return { read: true, permissions: records.filter((record) => answers(record, now)).map((record) => ({ ...record, origin: key })) };
+  } catch {
+    return { read: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Revoke one cap: `approval.revoke { store: 'x402', key, what: { cap } }`,
  * the chrome's narrowing. Resolves once the core has answered and the
  * mirror holds its answer.
@@ -249,7 +278,7 @@ async function settleSent(reservation, origin = null) {
 /**
  * `x402.settle { reservation, signature }`: a device's signature over the
  * typed data `x402.authorize { device }` gave. Resolves the core's reply,
- * `{ payload, charged, grant?, durable? }` (the reservation then waits for
+ * `{ payload, charged, grant?, durable?, caps_unread? }` (the reservation then waits for
  * `sent` or `withheld`); rejects with the core's refusal (`not_authorized`,
  * `wrong_account` or `bad_response`, with `data.refunded`: the reservation
  * is spent). The mirror reads the seller's caps again either way.
@@ -291,7 +320,7 @@ function refusal(code, message, data) {
  * the settle ends), and `track.signed` once it ends, the relay's
  * `handle.signed` (whether the device's signature may have left main).
  * Resolves
- * `{ payload, charged, grant?, durable? }` (the reservation then waits for
+ * `{ payload, charged, grant?, durable?, caps_unread? }` (the reservation then waits for
  * `sent` or `withheld`); rejects with the core's error, whose `data.refunded`
  * says whether the charge's room is back on its cap (`cancelled` carries
  * none). The mirror reads the seller's caps again either way.
@@ -342,6 +371,7 @@ async function settleTypedData(reservation, typedData, { path, expectedHash, ori
 module.exports = {
   getPermission,
   getAllPermissions,
+  readOriginPermissions,
   revoke,
   revokeAllForOrigin,
   authorize,

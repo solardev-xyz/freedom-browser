@@ -423,6 +423,20 @@ async function removeTransactionAutoApprove(origin, to, selector, chainId) {
   return true;
 }
 
+/**
+ * The chrome's read of a key, said whether it could be made: `{ read: true,
+ * permission }` (`permission` null for none) or `{ read: false }`. A failed
+ * read is never taken for a rule turned off (#1599).
+ */
+async function readPermission(origin) {
+  try {
+    return { read: true, permission: await refreshGrant(origin) };
+  } catch (err) {
+    console.error('[DAppPermissions] Failed to read a permission:', err?.message || err);
+    return { read: false };
+  }
+}
+
 /** The chrome's read of a key: the core's entry now, or null. */
 async function readGrant(origin) {
   try {
@@ -441,6 +455,9 @@ function registerDappPermissionsIpc() {
   ipcMain.handle(IPC.DAPP_GET_PERMISSION, (_event, origin) => {
     return readGrant(origin);
   });
+
+  // The same read, said whether it succeeded (`readPermission`).
+  ipcMain.handle(IPC.DAPP_READ_PERMISSION, (_event, origin) => readPermission(origin));
 
   // Refused for every site (freedom-core design 0011, "Grants"; PRQ-4): a
   // connection is written by the identity core, for the key main attested,
@@ -506,6 +523,7 @@ function _resetCache() {
 module.exports = {
   loadPermissions,
   getPermission,
+  readPermission,
   revokePermission,
   revokePermissionsForWalletIndex,
   getAllPermissions,

@@ -119,6 +119,9 @@ const PHONE_INDEX = 6;
 const VAULT_INDEX = 0;
 const PANEL = 42;
 const SAFE = mockRecords[SAFE_INDEX].address;
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE, kind: 'safe' });
 const PHONE = mockRecords[PHONE_INDEX].address;
 const ZERO = '0x' + '00'.repeat(20);
 const PAGE = { origin: 'https://dapp.example', top_origin: 'https://dapp.example', frame: 0, navigation: 1 };
@@ -409,7 +412,7 @@ describe("a phone owner's SafeTx", () => {
     const job = await phoneSigns();
     const state = await signed;
     expect(core().sent('safe.sign_owner').map((m) => m.params)).toEqual([
-      { safe: SAFE_INDEX, owner: PHONE_INDEX, safe_tx_hash: SAFE_TX_HASH, target: PANEL },
+      { safe: SAFE_INDEX, owner: PHONE_INDEX, safe_tx_hash: SAFE_TX_HASH, target: PANEL, expect: SAFE_EXPECT },
     ]);
     // The core's own request, never main's rebuilt one, under the core's job id.
     const [{ params: opened }] = core().sent('phone.sent');
@@ -483,7 +486,7 @@ describe("a phone owner's SafeTx", () => {
     await setup();
     await coreSends.signOwner(SAFE_INDEX, VAULT_INDEX, { safeTxHash: SAFE_TX_HASH });
     expect(core().sent('safe.sign_owner').map((m) => m.params)).toEqual([
-      { safe: SAFE_INDEX, owner: VAULT_INDEX, safe_tx_hash: SAFE_TX_HASH },
+      { safe: SAFE_INDEX, owner: VAULT_INDEX, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT },
     ]);
     expect(requestsToPanel()).toEqual([]);
   });
@@ -737,7 +740,7 @@ describe("a phone owner's SafeMessage", () => {
     const job = await phoneSigns();
     const state = await signed;
     expect(core().sent('safe.message_sign').map((m) => m.params)).toEqual([
-      { safe: SAFE_INDEX, session: SESSION_ID, owner: PHONE_INDEX, target: PANEL },
+      { safe: SAFE_INDEX, session: SESSION_ID, owner: PHONE_INDEX, target: PANEL, expect: SAFE_EXPECT },
     ]);
     expect(job.params).toEqual(world.messageRequest.params);
     expect(job.chain).toMatchObject({ chainId: '0x64' });

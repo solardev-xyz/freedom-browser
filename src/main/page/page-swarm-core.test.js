@@ -209,8 +209,22 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     storage: true,
     storageWrites: [],
     feedGrant: true,
+    // The site's identities as the core holds them (`identityState`), and
+    // each step of a signer change main made, in order, the feed rule as it
+    // stood then.
+    identities: { identities: [], activeIdentityId: null },
+    signerSteps: [],
+    // An identity op the core refuses (feed-store.js's `siteChange` reads the
+    // grant back and throws), and each feed grant main sent.
+    identityFails: null,
+    feedGrants: 0,
     custody,
     agent: false,
+  };
+  const feedsOf = (key) => state.grants.get(key)?.autoApprove?.feeds === true;
+  const switched = (key) => {
+    if (state.identityFails) throw state.identityFails;
+    return state.signerSteps.push(['identity op', feedsOf(key)]);
   };
   const documents = createPageDocuments({
     isPrivateWebContents: () => false,
@@ -232,7 +246,7 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
   };
   const vaultTimer = jest.fn();
   const routeToSetup = jest.fn();
-  const createIdentityAt = jest.fn();
+  const createIdentityAt = jest.fn((key) => switched(key));
   const coreDeps = {
     coreClient: () => client,
     swarmShell: () => shell,
@@ -297,7 +311,15 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     inCustody: () => state.custody,
     isVaultUnlocked: async () => true,
     hasFeedGrant: () => state.feedGrant,
-    identityState: async () => ({ identities: [], activeIdentityId: null }),
+    identityState: async () => structuredClone(state.identities),
+    // As swarm-permissions.js's `feedRuleOffFirst`, on the test's grant.
+    feedRuleOffFirst: async (key) => {
+      state.signerSteps.push(['feed rule off', feedsOf(key)]);
+      const autoApprove = state.grants.get(key)?.autoApprove;
+      if (autoApprove?.feeds !== true) return false;
+      autoApprove.feeds = false;
+      return true;
+    },
     // The site's own next key (#1155), as the core previews it.
     previewIdentity: async () => ({
       id: 'app-scoped:site:0',
@@ -307,10 +329,12 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
       siteKey: { site: KEY, index: 0 },
     }),
     createIdentityAt,
-    ensureAntWalletIdentity: () => {},
-    activateIdentity: () => {},
+    ensureAntWalletIdentity: (key) => switched(key),
+    activateIdentity: (key) => switched(key),
     assertFeedGrantable: () => {},
-    grantFeedAccess: () => {},
+    grantFeedAccess: () => {
+      state.feedGrants += 1;
+    },
     routeToSetup,
     ...swarmCoreDependencies(coreDeps),
   });
@@ -859,6 +883,102 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
   });
 });
 
+// The read boundary (node-read-boundary.js, #1571 Codex round 39): the core
+// reads a site's batch on Gnosis itself for swarm_addBatch. What it answers
+// of the batch asked about is recorded for the setup service, by when the
+// request was sent and for the node it went to: its expiry or absence (the
+// typed batch_expired and batch_not_found), its depth there. Never the
+// page's parameter alone, and nothing for another batch or an ID that
+// isn't one.
+describe("the core's own batch reads for a site's add reach the read boundary", () => {
+  const nodeReads = require('../swarm/node-read-boundary');
+  const { coreBatchAnswer } = require('./page-swarm-core');
+  let seen;
+  let observer;
+  beforeEach(() => {
+    seen = [];
+    let n = 0;
+    observer = { begin: (backend) => ({ n: (n += 1), backend }), record: (token, route, answer) => seen.push({ token, route, answer }) };
+    nodeReads.setObserver(observer);
+  });
+  afterEach(() => nodeReads.clearObserver(observer));
+  const expired = { code: 4100, message: 'The batch has expired', data: { reason: 'batch_expired' } };
+  async function describeRequest(env, n = 0) {
+    await until(() => env.core().requests('swarm.describe').length > n, `swarm.describe #${n}`);
+    return env.core().requests('swarm.describe')[n];
+  }
+
+  test("a description's typed expiry, and its depth, for the batch asked about; the add's own recheck too", async () => {
+    const env = await setup({ rules: { storage: false } });
+    const page = env.tab();
+    const refused = page.ask('swarm_addBatch', ADD);
+    const first = await describeRequest(env);
+    expect(seen).toEqual([]);
+    env.core().respond(first.id, { error_typed: writeTyped(expired) });
+    expect(await refused).toEqual({ error: expired });
+    expect(seen).toEqual([{ token: { n: 1, backend: { url: NODE_URL } }, route: { name: 'coreBatch', id: BATCH }, answer: { ok: true, status: 200, data: { verdict: 'expired' }, message: null } }]);
+    // Described with a depth: that depth. Then the add, which the core
+    // rechecks on Gnosis: its expiry by then.
+    const asked = page.ask('swarm_addBatch', ADD);
+    const second = await describeRequest(env, 1);
+    env.core().respond(second.id, typedResult(description({ depth: 21 })));
+    await until(() => env.prompts().length === 1, 'the add prompt');
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: false });
+    const request = await env.swarmRequest();
+    env.core().respond(request.id, { error_typed: writeTyped(expired) });
+    expect(await asked).toEqual({ error: expired });
+    expect(seen.slice(1).map(({ token, route, answer }) => [token.n, route.id, answer.data])).toEqual([
+      // Its expiry too (round 49).
+      [2, BATCH, { verdict: 'live', depth: 21, expiresAt: '2027-03-01T12:00:00.000Z' }],
+      [3, BATCH, { verdict: 'expired' }],
+    ]);
+  });
+
+  // Round 41: the core couldn't read the batch on Gnosis (its own 4900, with
+  // its own message's prefix): that batch unconfirmed. Another 4900, a
+  // locked vault and bad params say nothing of the batch.
+  test("the core's own failure to read the batch on Gnosis, and nothing else, says the batch is unconfirmed", async () => {
+    const env = await setup({ rules: { storage: false } });
+    const page = env.tab();
+    const gnosis = { code: 4900, message: 'Could not read the batch from Gnosis: rpc timed out', data: { reason: 'node-not-ready' } };
+    const asked = page.ask('swarm_addBatch', ADD);
+    const described = await describeRequest(env);
+    env.core().respond(described.id, { error_typed: writeTyped(gnosis) });
+    expect(await asked).toEqual({ error: gnosis });
+    expect(seen).toEqual([expect.objectContaining({ route: { name: 'coreBatch', id: BATCH }, answer: expect.objectContaining({ data: { verdict: 'unreadable' } }) })]);
+    expect(coreBatchAnswer(BATCH, { error: { code: 4900, message: 'Swarm node is not ready', data: { reason: 'node-not-ready' } } })).toBeNull();
+    expect(coreBatchAnswer(BATCH, { error: { code: 4100, message: 'The vault is locked', data: { reason: 'locked' } } })).toBeNull();
+    expect(coreBatchAnswer(BATCH, { error: { code: -32602, message: 'Could not read the batch from Gnosis: x', data: { reason: 'invalid_params' } } })).toBeNull();
+  });
+
+  test('another batch in the answer, an answer with nothing of the batch, or an ID that is none: nothing recorded', async () => {
+    const env = await setup();
+    const page = env.tab();
+    const other = page.ask('swarm_addBatch', ADD);
+    const described = await describeRequest(env);
+    env.core().respond(described.id, typedResult(description({ batchId: 'b8'.repeat(32) })));
+    await until(() => env.prompts().length === 1, 'the add prompt');
+    env.decide(env.prompts()[0].handle, false, { alwaysAllow: false });
+    await other.catch(() => {});
+    const invalid = page.ask('swarm_addBatch', { batchId: 'x' });
+    const refused = await describeRequest(env, 1);
+    env.core().respond(refused.id, { error_typed: writeTyped({ code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'batch_expired' } }) });
+    await invalid;
+    expect(seen).toEqual([]);
+    expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'wallet_mismatch' } } })).toBeNull();
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH } } })).toBeNull();
+    // No expiry given says nothing of one; a description's explicit null
+    // (no whole block left) is kept apart (round 50).
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22 } } })).toEqual({ verdict: 'live', depth: 22 });
+    expect(coreBatchAnswer(BATCH, { result: description({ depth: 22, expiresAt: 5 }) })).toEqual({ verdict: 'live', depth: 22 });
+    expect(coreBatchAnswer(BATCH, { result: description({ depth: 22, expiresAt: null }) })).toEqual({ verdict: 'live', depth: 22, expiresAt: null });
+    // An add's nested batch comes from the node's stamp status, rounded
+    // otherwise: its expiry is not the description's (round 51).
+    expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH, depth: 22, expiresAt: '2027-03-01T12:00:00.000Z' } } })).toEqual({ verdict: 'live', depth: 22 });
+    expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'batch_not_found' } } })).toEqual({ verdict: 'absent' });
+  });
+});
+
 describe("the core's answer as the page gets it", () => {
   test("an error with its data; a 4900 setup reason takes the user to the setup screen, as the JS backend's did", async () => {
     const env = await setup();
@@ -1318,6 +1438,61 @@ describe("main's own refusals and prompt views, before the core (#1157, #647, #9
       mode: 'signing',
     });
     expect(env.prompts()[1].view.publicKeys).toBeUndefined();
+  });
+
+  // Picking another signer on a feed prompt changes it: the site's feed
+  // rule goes off, confirmed, before the identity op, so a rule chosen for
+  // the old signer can't answer a feed write by the new one. Picking the
+  // active one (activated again) changes no signer, and the rule stands.
+  test.each([
+    ['another identity', 'bee-wallet', [['feed rule off', true], ['identity op', false]], false],
+    ['a new one', 'app-scoped:site:0', [['feed rule off', true], ['identity op', false]], false],
+    ['the active one', 'app-scoped:a', [['identity op', true]], true],
+  ])("a signing prompt's pick of %s: the feed rule as it should stand when the signer changes", async (_name, identity, steps, feedsAfter) => {
+    const env = await setup({ rules: { ...RULES, feeds: true, signing: false } });
+    env.state.identities = {
+      activeIdentityId: 'app-scoped:a',
+      identities: [
+        { id: 'app-scoped:a', mode: 'app-scoped', label: 'A', owner: '0xA' },
+        { id: 'bee-wallet', mode: 'bee-wallet', label: 'Ant wallet', owner: '0xB' },
+      ],
+    };
+    const page = env.tab();
+    const asked = page.ask('swarm_getSigningIdentity', {});
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.decide(env.prompts()[0].handle, true, { identity });
+    const request = await env.swarmRequest();
+    env.core().respond(request.id, typedResult({ address: '0x00' }));
+    await asked;
+    expect({ steps: env.state.signerSteps, feeds: env.state.grants.get(KEY).autoApprove.feeds }).toEqual({ steps, feeds: feedsAfter });
+  });
+
+  // Codex's second look: the identity op before a feed grant can replay the
+  // site's journal and fail (cored 0.48.0, freedom-core #704). The page hears
+  // it, the feed grant is never sent, and nothing reaches the core's swarm.
+  test("a feed prompt's identity op the core refuses: the page hears it, and no feed grant is sent", async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false, signing: false } });
+    env.state.feedGrant = false;
+    env.state.identities = {
+      activeIdentityId: 'app-scoped:a',
+      identities: [
+        { id: 'app-scoped:a', mode: 'app-scoped', label: 'A', owner: '0xA' },
+        { id: 'app-scoped:b', mode: 'app-scoped', label: 'B', owner: '0xB' },
+      ],
+    };
+    env.state.identityFails = Object.assign(
+      new Error("Swarm couldn't apply this change yet. Check the site's permissions and try again."),
+      { code: 'storage', data: { refusal: 'waits' } }
+    );
+    const page = env.tab();
+    const asked = page.ask('swarm_getSigningIdentity', {});
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:b' });
+    expect(await asked).toEqual({
+      error: { code: -32603, message: "Swarm couldn't apply this change yet. Check the site's permissions and try again." },
+    });
+    expect(env.state.feedGrants).toBe(0);
+    expect(env.core().requests('swarm.request')).toHaveLength(0);
   });
 });
 

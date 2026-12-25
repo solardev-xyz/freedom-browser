@@ -509,6 +509,9 @@ function createApprovalsDocuments({
   // A window's panel is gone while the window stays (page-requests.js
   // `panelGone`): its prompts close, and none opens there again.
   onLost = () => {},
+  // The panel reports a prompt on screen, for the revision main sent last
+  // (page-requests.js `promptShown`, #1599).
+  onShown = () => {},
   windowShows = defaultWindowShows,
   dialogs = require('../windows/native-dialogs'),
   windowFocused = (window) => window.isFocused(),
@@ -1059,6 +1062,7 @@ function createApprovalsDocuments({
     }
     record.report = { handle, at: now() };
     trace({ kind: 'shown', window: record.windowId, handle, revision: record.revision, at: record.report.at });
+    safely(() => onShown(record.windowId, handle));
     return { ok: true };
   }
 
@@ -1482,6 +1486,7 @@ function getApprovalsDocuments() {
           : require('../page/page-requests').getPageRequests().decideInWindow(windowId, payload),
       cancel: (windowId, payload) => require('../page/page-requests').getPageRequests().cancelInWindow(windowId, payload),
       onLost: (windowId) => require('../page/page-requests').getPageRequests().panelGone(windowId),
+      onShown: (windowId, handle) => require('../page/page-requests').getPageRequests().promptShown(windowId, handle),
       themeSetting: () => settings.loadSettings().theme,
       onThemeChange: (listener) =>
         settings.onSettingsChanged((merged, previous) => {

@@ -72,14 +72,16 @@ const DEFAULT_SETTINGS = {
   // cap's window (swarm/node-spend-policy.js): kept here so a relaunch, or
   // a profile move, doesn't start a fresh allowance.
   antRefillLog: [],
-  // Chequebook top-ups whose outcome Freedom couldn't confirm, by wallet and
-  // chequebook (swarm/publish-setup-service.js): kept here so a relaunch still
-  // holds back a second top-up while the first may land. No renderer may
-  // write it (ipc-sender-policy.js MAIN_ONLY_SETTINGS).
+  // Chequebook top-ups the node sent, until a verified receipt settles them
+  // (swarm/payment-book.js): kept here so a relaunch still lists one that
+  // may land, and keeps looking up its receipt. No renderer may write it
+  // (ipc-sender-policy.js MAIN_ONLY_SETTINGS).
   antPendingTopUps: [],
-  // Swaps of xDAI for xBZZ that may still land, by node wallet, the same way:
-  // a purchase or top-up that needs another swap waits meanwhile.
+  // Swaps of xDAI for xBZZ the node sent, by node wallet, the same way.
   antPendingSwaps: [],
+  // Buys that may have paid for a batch the node doesn't list, by node
+  // wallet (publish-setup-service.js), so the warning outlives a restart.
+  antUnresolvedPurchases: [],
   // The Swarm node's disk cache size in bytes (#579), one of the sizes in
   // swarm/ant-cache.js. Null until chosen: the node's first start saves the
   // default, or 10 GB for a profile whose node already has a cache from
@@ -311,10 +313,13 @@ function writeSettingsFile(filePath, settings) {
     throw new Error(`${SETTINGS_FILE} is malformed and no copy of it could be kept: not replacing it`);
   }
   const { durable } = writeFileAtomicSync(filePath, JSON.stringify(settings, null, 2));
+  lastWriteDurable = durable;
   if (!durable) {
     log.warn(`[settings] ${SETTINGS_FILE} saved, but not flushed to disk (durable: false)`);
   }
 }
+// Whether the last settings write was flushed to disk (saveSettingsDurable).
+let lastWriteDurable = true;
 
 // Rewrites bee-era keys to their ant-named replacements in place. Returns true
 // when at least one key was migrated so the caller can persist the result.
@@ -703,6 +708,20 @@ function saveSettings(newSettings) {
   }
 }
 
+/**
+ * saveSettings, and whether what it wrote is on disk for good: `durable`
+ * false when the file was replaced but its flush failed (a power loss could
+ * bring back the old one). A save that changed nothing writes nothing and
+ * is durable. For records that must survive a restart before what they
+ * guard may happen (swarm/payment-book.js).
+ * @returns {{ saved: boolean, durable: boolean }}
+ */
+function saveSettingsDurable(newSettings) {
+  lastWriteDurable = true;
+  const saved = saveSettings(newSettings) !== false;
+  return { saved, durable: saved && lastWriteDurable };
+}
+
 function registerSettingsIpc() {
   ipcMain.handle(IPC.SETTINGS_GET, () => {
     return loadSettings();
@@ -739,6 +758,7 @@ module.exports = {
   loadSettings,
   peekSettings,
   saveSettings,
+  saveSettingsDurable,
   registerSettingsIpc,
   // Exported for the parity test against the renderer copy in search-utils.js.
   normalizeSearchUrlTemplate,

@@ -42,6 +42,11 @@ const {
 } = require('./fee-check');
 const { guestHostedBy } = require('./agent-tab-custody');
 
+// x402's refusals of a payment its card can't pay any more, at the
+// approvals panel as at Pay (x402/intercept.js `STALE_AUTO_PAY`,
+// `SUPERSEDED_PAYMENT`): the card hands over on them (#1599).
+const X402_HANDOFF_CODES = new Set(['X402_STALE_AUTO_PAY', 'X402_SUPERSEDED']);
+
 // The renderer's context is display data for the history row. An intent
 // key in it would name a held intent to send again, outside this request's
 // authorization: keys come only from main's own callers (Safe execution and
@@ -507,6 +512,23 @@ function handle(channel, listener) {
 /**
  * Register wallet IPC handlers
  */
+// A wallet send's confirmation asked while main's active account is no
+// longer the one the chrome reviewed it on (#1599): nothing asked or minted.
+const ACCOUNT_CHANGED = 'ACCOUNT_CHANGED';
+const ACCOUNT_CHANGED_ERROR =
+  'The active account changed after this payment was reviewed, so nothing was asked or sent. Open Send again to pay from the account selected now.';
+
+/** Whether account `index` is the one `expected` names: its index, and its address when named. */
+function isExpectedAccount(index, expected, account) {
+  if (!Number.isInteger(expected?.index) || expected.index !== index) return false;
+  if (typeof expected.address !== 'string' || !expected.address) return true;
+  // The account's address as the core answers it (`accounts.resolve`,
+  // freedom-browser #1566: the vault's own key for a vault account, the
+  // record's for a device), never main's own reading of the file.
+  const address = account?.address ?? account?.recorded_address;
+  return typeof address === 'string' && address.toLowerCase() === expected.address.toLowerCase();
+}
+
 function registerWalletIpc() {
   // Get all balances for an address (always fetches fresh)
   handle('wallet:get-balances', async (_event, address) => {
@@ -684,7 +706,7 @@ function registerWalletIpc() {
   // fee check (design 0005, A): judged against evidence at most 60 s old, a
   // send above the threshold gets no token unless the user confirmed it
   // again, which the approvals document asks (wallet-approvals.js).
-  handle('wallet:confirm-signing', async (event, kind, accountIndex, payload) => {
+  handle('wallet:confirm-signing', async (event, kind, accountIndex, payload, options = {}) => {
     try {
       // A page's signature or send is confirmed by the identity core, on the
       // decision of its own prompt (`eip1193.request`, design 0012), never
@@ -747,6 +769,22 @@ function registerWalletIpc() {
       } else {
         index = accountIndex;
       }
+      // A wallet send, or an x402 payment, reviewed on one account (the
+      // chrome's expectation, never its choice: main's active account
+      // decides): asked for only while that is still main's account.
+      // Another window can switch it without this one hearing yet, and
+      // nothing is asked for another payer (#1599). An x402 card always
+      // names the account it was read for; one read with none (a locked
+      // vault) names none, and is read again.
+      const expectsAccount =
+        (kind === CONFIRM_KINDS.WALLET_SEND && options?.expectAccount) ||
+        (kind === CONFIRM_KINDS.X402_PAYMENT && options && 'expectAccount' in options);
+      // Another account active than the one reviewed: said first, before
+      // the core is asked about the new one. Its address is checked once
+      // the core has answered for the account (below).
+      if (expectsAccount && options.expectAccount?.index !== index) {
+        return { success: false, error: ACCOUNT_CHANGED_ERROR, code: ACCOUNT_CHANGED };
+      }
       // A replacement whose signer the wallet can't name mints nothing.
       if (kind === CONFIRM_KINDS.INTENT_REPLACE && !Number.isSafeInteger(index)) {
         return { success: false, error: "This payment's account isn't in your wallet: add it again to replace the payment.", code: NOT_CONFIRMED };
@@ -759,6 +797,11 @@ function registerWalletIpc() {
         const checked = await signingAccount(index);
         if (checked.refused) return checked.refused;
         account = checked.account;
+      }
+      // Another record at the reviewed index (an account removed and another
+      // added) is another account too (#1599).
+      if (expectsAccount && !isExpectedAccount(index, options.expectAccount, account)) {
+        return { success: false, error: ACCOUNT_CHANGED_ERROR, code: ACCOUNT_CHANGED };
       }
       // A phone account's send: the phone picks its fee, so the core's fee
       // check at minting skips it, as main's does.
@@ -808,7 +851,11 @@ function registerWalletIpc() {
       if (err?.code === FEE_CHECK_ASK_AGAIN) {
         return { success: false, error: err.message, code: err.code, feeCheck: err.feeCheck };
       }
-      return { success: false, error: err.message, ...(err?.code === NOT_CONFIRMED ? { code: NOT_CONFIRMED } : {}) };
+      // An x402 payment main no longer holds as the card's (another 402
+      // replaced it, its page was left): said with x402's code, so the card
+      // hands over to the tab's own payment (x402/ipc.js, #1599).
+      const x402Refusal = kind === CONFIRM_KINDS.X402_PAYMENT && X402_HANDOFF_CODES.has(err?.code);
+      return { success: false, error: err.message, ...(err?.code === NOT_CONFIRMED || x402Refusal ? { code: err.code } : {}) };
     }
   });
 
@@ -1002,21 +1049,59 @@ function registerWalletIpc() {
   );
 
   // The wallet's own Safe board in the window's approvals document (design
-  // 0011, APS-3b): main runs it, for the Safe's pending SafeTx, and answers
-  // with how it ended (executed, parked, discarded…), for the chrome's
-  // summary.
+  // 0011, APS-3b): main runs it, for the Safe's pending SafeTx. It answers
+  // as soon as the board's first prompt is in the panel, `{ opened: true,
+  // boardId }`, and how the board ended comes from `wallet:safe-board-end`
+  // (executed, parked, discarded…, for the chrome's summary): the chrome
+  // can tell a board that opened from one that couldn't (#1599). A board
+  // that ended before it showed answers with its outcome at once: `opened`
+  // when it ran to one on its own (an execution needing no prompt, or the
+  // Safe's board already up), not when there was no window, nothing pending,
+  // or the panel refused its prompt.
+  const BOARD_RAN = new Set(['executed', 'parked', 'discarded', 'complete', 'open']);
+  const boardEnds = new Map(); // boardId -> { sender, end }
+  const boardAnswer = (outcome) =>
+    outcome?.error
+      ? { success: false, error: outcome.error.message || 'The board could not open' }
+      : { success: true, outcome };
   handle('wallet:safe-board', async (event, safeIndex) => {
     try {
       const boards = require('../approvals/safe-boards').getSafeBoards();
       const { BrowserWindow } = require('electron');
       const win = BrowserWindow.fromWebContents(event?.sender);
       const windowId = win && !win.isDestroyed() && win.webContents === event?.sender ? win.id : null;
-      const outcome = await boards.openWalletBoard(windowId, safeIndex);
-      if (outcome?.error) return { success: false, error: outcome.error.message || 'The board could not open' };
-      return { success: true, outcome };
+      let markOpened;
+      const opened = new Promise((resolve) => (markOpened = resolve));
+      const end = boards
+        .openWalletBoard(windowId, safeIndex, { onOpened: () => markOpened(true) })
+        .then(boardAnswer, (err) => ({ success: false, error: err.message }));
+      const first = await Promise.race([opened, end.then((answer) => ({ ended: answer }))]);
+      if (first !== true) {
+        const answer = first.ended;
+        return { ...answer, opened: answer.success === true && BOARD_RAN.has(answer.outcome?.outcome) };
+      }
+      const boardId = require('crypto').randomUUID();
+      // A window gone before it asked how its board ended: nothing to keep.
+      const forget = () => boardEnds.delete(boardId);
+      event?.sender?.once?.('destroyed', forget);
+      const detach = () => event?.sender?.removeListener?.('destroyed', forget);
+      boardEnds.set(boardId, { sender: event?.sender?.id ?? null, end, detach });
+      return { success: true, opened: true, boardId };
     } catch (err) {
-      return { success: false, error: err.message };
+      return { success: false, opened: false, error: err.message };
     }
+  });
+
+  // How an opened board ended, once (`wallet:safe-board`'s boardId), for
+  // the window that opened it.
+  handle('wallet:safe-board-end', async (event, boardId) => {
+    const entry = boardEnds.get(boardId);
+    if (!entry || entry.sender !== (event?.sender?.id ?? null)) {
+      return { success: false, error: 'No board of this window by that id' };
+    }
+    boardEnds.delete(boardId);
+    entry.detach();
+    return entry.end;
   });
 
   handle('wallet:safe-pending-list', async () => {

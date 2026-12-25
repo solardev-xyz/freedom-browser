@@ -406,6 +406,7 @@ const eventLoopWatchdog = require('./event-loop-watchdog').startEventLoopWatchdo
 });
 
 const { createShutdownDiagnostics, registerShutdownSignalHandlers } = require('./shutdown-signals');
+const { runQuitWindDown } = require('./quit-wind-down');
 const { drainLogFile, flushLogFileSync } = require('./log-file-flush');
 const shutdownDiagnostics = createShutdownDiagnostics({ app, logger: log });
 const unregisterShutdownSignalHandlers = registerShutdownSignalHandlers({
@@ -1467,25 +1468,22 @@ app.on('before-quit', async (event) => {
     log.warn('[App] Could not stop the Swarm purchase:', err?.message || err);
   }
 
-  const watchdog = setTimeout(() => {
-    log.warn('[App] Shutdown watchdog fired; quitting with the wind-down unfinished');
-    flushLogFileSync(log.transports.file);
-    shutdownSettled = true;
-    app.quit();
-  }, SHUTDOWN_WATCHDOG_MS);
-
-  try {
-    await windDown();
-  } catch (err) {
-    // A manager that rejects must not strand the app in a half-quit state.
-    log.error('[App] Wind-down failed:', err);
-  } finally {
-    // The log file is written asynchronously (#511): write everything still
-    // pending, in order, and make the quit handlers' lines land at once.
-    await drainLogFile(log.transports.file);
-    clearTimeout(watchdog);
-    shutdownSettled = true;
-  }
+  // The node and its chain bridge go down in the wind-down: a payment record
+  // changed meanwhile (a give-back) that couldn't be saved then gets one
+  // last write, also when the watchdog gives up on it (quit-wind-down.js).
+  await runQuitWindDown({
+    windDown,
+    flushPayments: () => require('./swarm/publish-setup-service').flushPublishSetupPayments(),
+    drainLog: () => drainLogFile(log.transports.file),
+    flushLogSync: () => flushLogFileSync(log.transports.file),
+    onWatchdog: () => {
+      shutdownSettled = true;
+      app.quit();
+    },
+    watchdogMs: SHUTDOWN_WATCHDOG_MS,
+    log,
+  });
+  shutdownSettled = true;
 
   shutdownDiagnostics.phase('final_quit_requested');
   app.quit();

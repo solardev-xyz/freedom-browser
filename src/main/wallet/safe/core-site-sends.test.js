@@ -41,6 +41,9 @@ jest.mock('../../core/core-process', () => ({
 }));
 
 const SAFE = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE, kind: 'safe' });
 const OWNERS = ['0x' + '0a'.repeat(20), '0x' + '0b'.repeat(20)];
 const TO = '0x2222222222222222222222222222222222222222';
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -364,7 +367,7 @@ describe("a site's send on the core: recorded, proposed under the page, its boar
     expect(fake.sent('safe.propose').map((m) => [m.context, m.params])).toEqual([
       [
         { caller: 'page', page: PAGE },
-        { safe: 5, safe_tx_hash: SAFE_TX_HASH, authorization: { token: TOKEN, handle: HANDLE }, display: DISPLAY },
+        { safe: 5, safe_tx_hash: SAFE_TX_HASH, authorization: { token: TOKEN, handle: HANDLE }, display: DISPLAY, expect: SAFE_EXPECT },
       ],
     ]);
     expect(context.traceCoreToken).toHaveBeenCalledWith('spent', 'safe-send');

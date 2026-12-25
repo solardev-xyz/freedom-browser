@@ -1614,6 +1614,120 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(env.core.sent.at(-1).params.world.paused).toBe(true);
   });
 
+  // freedom-core #702 (cored 0.48.0): once `vault_meta` is moved, a rule's
+  // `{ send }` carries the sender the vault confirmed as `send.expect`, in
+  // `sign.transaction`'s own shape, which main passes on unchanged.
+  test("a rule's send with the core's send.expect: checked against the account main listed, passed on unchanged beside { standing }; on a token's send, in another shape, kind or address, it sends nothing", async () => {
+    const { getAddress } = require('ethers');
+    const { env, paid } = sendSetup();
+    const lower = '0x' + 'ab'.repeat(20);
+    const shown = getAddress(lower);
+    env.state.wallets = [{ index: 0, name: 'Main Wallet', address: lower, type: 'mnemonic' }];
+    const page = env.tab();
+    const ruled = (sender) => async () => ({ send: { kind: 'dapp-send', account: 0, tx: CORE_TX, standing: true, expect: sender } });
+    env.core.script = ruled({ address: shown, kind: 'vault' });
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: SEND_HASH });
+    expect(env.prompts()).toEqual([]);
+    // As the core spelled it, beside the rule's authorization.
+    expect(paid.signed[0].authorized).toEqual({
+      page: env.core.sent[0].context.page,
+      standing: { paused: false },
+      expect: { address: shown, kind: 'vault' },
+    });
+    expect(paid.turns).toEqual([[KEY_A, false]]);
+    // A vault account main listed with no address (none stored, the vault
+    // locked when it was listed): the core's own check stands.
+    env.state.wallets = [{ index: 0, name: 'Main Wallet', type: 'mnemonic' }];
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: SEND_HASH });
+    expect(paid.signed[1].authorized.expect).toEqual({ address: shown, kind: 'vault' });
+    env.state.wallets = [{ index: 0, name: 'Main Wallet', address: lower, type: 'mnemonic' }];
+    // Crossed: another kind, a member missing or added, another address or
+    // a malformed one, no object; and on a token's send.
+    for (const crossed of [
+      { address: shown, kind: 'ledger' },
+      { address: shown },
+      { kind: 'vault' },
+      { address: shown, kind: 'vault', index: 0 },
+      { address: SECOND, kind: 'vault' },
+      { address: '0xabab', kind: 'vault' },
+      { address: 7, kind: 'vault' },
+      null,
+      shown,
+    ]) {
+      env.core.script = ruled(crossed);
+      expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ error: SEND_MISMATCH });
+    }
+    sending(env, sendAsk, (a) => ({ send: { ...tokenSend(a).send, expect: { address: shown, kind: 'vault' } } }));
+    expect((await approveSend(env, page)).answer).toEqual({ error: SEND_MISMATCH });
+    expect(env.state.discarded).toEqual([TOKEN]);
+    // The account main lists by the time it signs is at another address:
+    // gone, with nothing signed.
+    env.core.script = async () => {
+      env.state.wallets = [{ index: 0, name: 'Main Wallet', address: SECOND, type: 'mnemonic' }];
+      return { send: { kind: 'dapp-send', account: 0, tx: CORE_TX, standing: true, expect: { address: shown, kind: 'vault' } } };
+    };
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({
+      error: { code: -32603, message: 'The connected account is no longer available' },
+    });
+    expect(paid.signed).toHaveLength(2);
+  });
+
+  // With `vault_meta` moved (every build's hello names it), the core names
+  // the sender of every rule's send: one that carries none is no answer of
+  // that core's, told apart from one whose `expect` lacks a member. Before
+  // the move (a hello taking no store), a rule's send carries none.
+  test("a rule's send with no send.expect, from a core that took vault_meta: sends nothing; before the move it goes", async () => {
+    const { env, paid } = sendSetup();
+    const page = env.tab();
+    const ruled = (extra = {}) => async () => ({ send: { kind: 'dapp-send', account: 0, tx: CORE_TX, standing: true, ...extra } });
+    env.core.hello = { core_version: '0.48.0', store_moved: ['vault_meta', 'intents'] };
+    env.core.script = ruled();
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ error: SEND_MISMATCH });
+    env.core.script = ruled({ expect: { address: ACCOUNT } });
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ error: SEND_MISMATCH });
+    expect(paid.signed).toEqual([]);
+    env.core.script = ruled({ expect: { address: ACCOUNT, kind: 'vault' } });
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: SEND_HASH });
+    // A core that took no store: none to name.
+    env.core.hello = { core_version: '0.48.0', store_moved: [] };
+    env.core.script = ruled();
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: SEND_HASH });
+    expect(paid.signed).toHaveLength(2);
+  });
+
+  // freedom-core #702: the core refuses a signature as another account than
+  // the one approved (`signer_changed`, a token's bound address or a rule's
+  // `expect`), or at an index two records name (`ACCOUNT_INDEX_SHARED`):
+  // the page hears main's words (vault-backend.js), the token is burnt, and
+  // nothing is asked or sent again.
+  test("signer_changed and a shared index, for a token's send and a rule's: main's words to the page, the token discarded, nothing sent again", async () => {
+    const { env, paid } = sendSetup();
+    const page = env.tab();
+    const refusals = [
+      Object.assign(new Error('The account changed while you were approving; nothing was signed. Please review it again.'), {
+        code: 'signer_changed',
+        data: { index: 0 },
+      }),
+      Object.assign(new Error("Two accounts in your wallet have this account's number, so Freedom can't tell which one this is."), {
+        code: 'invalid_argument',
+        data: { code: 'ACCOUNT_INDEX_SHARED' },
+      }),
+    ];
+    for (const refusal of refusals) {
+      paid.refuse = refusal;
+      const asked = env.core.sent.length;
+      sending(env, sendAsk, (a) => tokenSend(a));
+      expect((await approveSend(env, page)).answer).toEqual({ error: { code: -32603, message: refusal.message } });
+      env.core.script = async () => ({ send: { kind: 'dapp-send', account: 0, tx: CORE_TX, standing: true } });
+      expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ error: { code: -32603, message: refusal.message } });
+      // One request each, never asked again.
+      expect(env.core.sent).toHaveLength(asked + 2);
+    }
+    expect(paid.signed).toEqual([]);
+    expect(paid.committed).toEqual([]);
+    expect(env.state.discarded).toEqual([TOKEN, TOKEN]);
+  });
+
   test('a device\'s send: a Ledger\'s signer presents the core\'s payload with the handle and PageContext, cancellable; a phone\'s job gets the same; a payload for another send is refused, nothing spent', async () => {
     const { env, paid } = sendSetup();
     const page = env.tab();
@@ -2886,7 +3000,7 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
               if (method === 'chain.configure') continue;
               const result =
                 method === 'core.hello'
-                  ? { protocol: 2, core_version: '0.47.0', capabilities: ['streams'], safe3: true }
+                  ? { protocol: 2, core_version: '0.48.0', capabilities: ['streams'], safe3: true }
                   : method === 'eip1193.request'
                     ? { result: '0x' + '77'.repeat(32) }
                     : {};

@@ -330,6 +330,30 @@ describe('signing handlers require a main-side confirmation', () => {
       expect(software).not.toHaveProperty('cancellable');
     });
 
+    // #1599: the chrome says which account it reviewed the send on; main
+    // asks for nothing when its own active account is another.
+    test("a wallet send reviewed on another account than main's active one is refused before anything is asked", async () => {
+      getActiveWalletIndex.mockReturnValue(11); // another window switched main to the Ledger
+      mockWalletApprovals.confirm.mockClear();
+      const moved = await handlers['wallet:confirm-signing']({}, 'wallet-send', null, TX, {
+        expectAccount: { index: 0, address: '0x' + '00'.repeat(20) },
+      });
+      expect(moved).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
+      expect(mockWalletApprovals.confirm).not.toHaveBeenCalled();
+      // The same index under another address (a record replaced): refused too.
+      const replaced = await handlers['wallet:confirm-signing']({}, 'wallet-send', null, TX, {
+        expectAccount: { index: 11, address: '0x' + '22'.repeat(20) },
+      });
+      expect(replaced).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
+      expect(mockWalletApprovals.confirm).not.toHaveBeenCalled();
+      // Main's own account named: asked as before.
+      const same = await handlers['wallet:confirm-signing']({}, 'wallet-send', null, TX, {
+        expectAccount: { index: 11, address: '0x' + '11'.repeat(20) },
+      });
+      expect(same).toMatchObject({ success: true });
+      expect(mockWalletApprovals.confirm).toHaveBeenCalledTimes(1);
+    });
+
     test('main binds the active account, whatever index the renderer names', async () => {
       getActiveWalletIndex.mockReturnValue(4);
       const confirmation = await mint('wallet-send', 9, TX);
@@ -851,6 +875,30 @@ describe('signing handlers require a main-side confirmation', () => {
     expect(await payWith(again, 4)).toBe('paid');
   });
 
+  // Codex's third review of #1599: an x402 card names the account it was
+  // read for; main asks for nothing on another one, or for a card read with
+  // none.
+  test('an x402-payment confirmation for a card read on another account, or on none, is refused before anything is asked', async () => {
+    guest(42, 'https://api.example/article');
+    getActiveWalletIndex.mockReturnValue(4);
+    const asked = () => mockApprovals.calls.filter(({ method }) => method === 'approval.issue').length;
+    const before = asked();
+    for (const expectAccount of [{ index: 0, address: '0x' + '0a'.repeat(20) }, null]) {
+      const result = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', null, X402_PAYMENT, { expectAccount });
+      expect(result).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
+    }
+    expect(asked()).toBe(before);
+    // The card read for main's account, named by its index and address, is
+    // asked as before; the same index with another address is not.
+    getActiveWalletIndex.mockReturnValue(11);
+    const otherAddress = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', null, X402_PAYMENT, { expectAccount: { index: 11, address: '0x' + '12'.repeat(20) } });
+    expect(otherAddress).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
+    expect(asked()).toBe(before);
+    const same = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', null, X402_PAYMENT, { expectAccount: { index: 11, address: '0x' + '11'.repeat(20) } });
+    expect(same.success).toBe(true);
+    expect(asked()).toBe(before + 1);
+  });
+
   test("an x402-payment confirmation is minted only by the window hosting the payment's tab", async () => {
     const refusal = { success: false, error: 'This payment is not on a tab of this window' };
     // Another window's tab.
@@ -950,6 +998,21 @@ describe('signing handlers require a main-side confirmation', () => {
       expect(await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', 0, X402_PAYMENT)).toMatchObject({ success: false });
       expect(asked).toEqual([]);
       expect(outstanding()).toBe(0);
+    });
+
+    // #1599: x402's refusal codes ride through, so the card hands over to
+    // the tab's own payment; another error's code does not.
+    test.each([
+      ['X402_SUPERSEDED', { code: 'X402_SUPERSEDED' }],
+      ['X402_STALE_AUTO_PAY', { code: 'X402_STALE_AUTO_PAY' }],
+      ['something else', {}],
+    ])("main's refusal of the payment (%s) says its code to the card when it is x402's", async (code, expected) => {
+      mockX402Record.build = () => {
+        throw Object.assign(new Error('Not this payment'), { code: code === 'something else' ? 'EOTHER' : code });
+      };
+      const result = await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', 0, X402_PAYMENT);
+      expect(result).toEqual({ success: false, error: 'Not this payment', ...expected });
+      expect(asked).toEqual([]);
     });
 
     test('a cap\'s edit is refused before the panel is asked (X402-2)', async () => {

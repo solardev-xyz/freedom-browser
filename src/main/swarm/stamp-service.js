@@ -23,17 +23,20 @@
  */
 
 const { ipcMain } = require('electron');
-const { isPendingStamp, isPropagatingStamp } = require('./swarm-service');
+const { isPendingStamp, isPropagatingStamp, batchIsFull, canPublishWith, takesNewStamps, hasUnconfirmedTtl, isExpiredStamp } = require('./swarm-service');
 const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
 
-/** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
-function isExpiredStamp(raw) {
-  // A batch the node says is on its way isn't expired, whatever else it says.
-  if (!raw || raw.usable === true || raw.propagating === true) return false;
-  if (raw.exists === false) return true;
-  const ttl = Number(raw.batchTTL);
-  return raw.batchTTL !== null && raw.batchTTL !== undefined && Number.isFinite(ttl) && ttl <= 0;
+/** A relay's host (http, https, ws or wss, a valid host name), or null. */
+function relayHost(relay) {
+  if (typeof relay !== 'string' || relay.length > 2048) return null;
+  try {
+    const url = new URL(relay);
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) return null;
+    return /^[a-z0-9.-]{1,253}(?::\d{1,5})?$/i.test(url.host) ? url.host.toLowerCase() : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -58,8 +61,19 @@ function normalizeBatch(batch, raw = null) {
   const remainingBytes = usableBytes
     ? Math.ceil(usableBytes * (1 - usageRaw))
     : plainNumber(batch.remainingSize);
-  const ttlSeconds = plainNumber(batch.duration);
+  // No confirmed countdown (hasUnconfirmedTtl, Codex rounds 30 and 31):
+  // Ant's ten-year placeholder, or a present batch whose raw TTL is negative
+  // (a failed price read, the core's duration clamped to 1). Nothing is
+  // shown, warned about or ranked from it, and `ttlKnown` says so.
+  const ttlKnown = !hasUnconfirmedTtl(batch) && !hasUnconfirmedTtl(raw);
+  const ttlSeconds = ttlKnown ? plainNumber(batch.duration) : 0;
   const batchId = typeof batch.batchID === 'string' ? batch.batchID : '';
+  // The batch as the predicates read it: the node's own figures, with the
+  // core's usability and kind. Whether it is full, can be published with or
+  // can take new stamps is swarm-service.js's one answer each, never worked
+  // out here or on a screen (Codex round 28).
+  const facts = { ...(raw ?? {}), usable: batch.usable === true, immutableFlag: batch.immutableFlag };
+  const full = batchIsFull(facts, usageRaw);
 
   return {
     batchId,
@@ -78,16 +92,26 @@ function normalizeBatch(batch, raw = null) {
     remainingBytes,
     usagePercent: Math.round(usageRaw * 100),
     ttlSeconds,
+    ttlKnown,
     expiresApprox: null,
     // The relay the node uploads this batch's chunks through (Ant's relay
     // upload mode, freedom-hq/ant#345), or null when it pushes them itself.
-    relay: typeof raw?.relay === 'string' ? raw.relay : null,
+    // Only its host, checked: never the string as given (#1571).
+    relay: relayHost(raw?.relay),
     // How full the fullest collision bucket is, 0 to 1 (the batch's
     // `usage`). An immutable batch takes no new chunks at 1, so this is how
     // close it is to full; a mutable one keeps taking them by overwriting
     // the oldest stamps in a full bucket. It overstates what was stored, up
     // to 2^bucketDepth times.
     fullness: Math.min(1, Math.max(0, usageRaw)),
+    // Whether its fullest bucket is full, by the node's own figures
+    // (swarm-service.js isFullStamp; the core's usage without them), and
+    // so whether it can take new stamps without overwriting any: the one
+    // reading the card, its key, the move picker and main's move check
+    // share (Codex round 27 on #1571).
+    full,
+    publishable: canPublishWith(facts, { usage: usageRaw }),
+    takesNewStamps: takesNewStamps(facts, { usage: usageRaw }),
     // How many chunks the node stamped with the batch, each once (Ant's
     // `stampedChunks`, freedom-hq/pinnow#17), or null when the node
     // doesn't say. A mutable batch undercounts once a bucket fills: the
@@ -113,7 +137,11 @@ function normalizeCoreBatch(batch, now = Date.now()) {
   return normalized;
 }
 
-/** The batches through the core's `swarm.stamps`, normalized. */
+/**
+ * The batches through the core's `swarm.stamps`, normalized. The node's own
+ * answer to the core's read is recorded at the read boundary as it comes
+ * (swarm-shell.js, node-read-boundary.js), batches and room alike.
+ */
 async function getStampsFromCore() {
   const batches = await require('../core/swarm-own-calls').swarmOwnCalls().stamps();
   if (!Array.isArray(batches)) throw new Error("The core's swarm.stamps answer is not a list");
@@ -142,4 +170,5 @@ module.exports = {
   normalizeBatch,
   normalizeCoreBatch,
   registerSwarmIpc,
+  getStampsFromCore,
 };

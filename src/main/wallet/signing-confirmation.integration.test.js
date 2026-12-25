@@ -136,7 +136,9 @@ function coreFixtures(core, scOf, modulesOf) {
   const vaultAddress = (index) => HDNodeWallet.fromPhrase(ABANDON, undefined, `m/44'/60'/${index}'/0/0`).address;
   const WALLETS = [
     ...[0, 1, 2].map((index) => ({ index, name: `Account ${index}`, address: vaultAddress(index), type: 'mnemonic' })),
-    { index: LEDGER_INDEX, name: 'My Ledger', address: DEVICE_ADDRESS, type: 'ledger' },
+    // A Ledger's record has its path, as ledger.add writes it: from cored
+    // 0.48.0 (freedom-core #702) the core signs as no Ledger record without one.
+    { index: LEDGER_INDEX, name: 'My Ledger', address: DEVICE_ADDRESS, type: 'ledger', path: "44'/60'/0'/0/0" },
     { index: PHONE_INDEX, name: 'My Phone', address: DEVICE_ADDRESS, type: 'remote' },
     { index: SAFE_INDEX, name: 'Safe', address: SAFE_ADDRESS, type: 'safe', owners: [0], threshold: 1, deployed: { 100: true } },
   ];
@@ -783,7 +785,9 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         intent: { id: INTENT.intentId },
       });
       expect(await reasonOf(present(0, 8))).toBe('mismatch');
-      expect(await reasonOf(present(1, 7))).toBe('mismatch');
+      // Another account's key: the token binds its sender (cored 0.48.0,
+      // freedom-core #702), so the core refuses the signer before the token.
+      expect(await refusal(present(1, 7))).toMatchObject({ code: 'signer_changed', data: { index: 1 } });
       expect(await reasonOf(present(0, 7, 'intent-0002'))).toBe('mismatch');
     });
   });
@@ -1335,7 +1339,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       custody = new Set();
       const wallets = async () => [
         { index: 0, name: 'Main Wallet', address: SIGNER, type: 'mnemonic' },
-        { index: LEDGER_INDEX, name: 'My Ledger', address: DEVICE_ADDRESS, type: 'ledger' },
+        { index: LEDGER_INDEX, name: 'My Ledger', address: DEVICE_ADDRESS, type: 'ledger', path: "44'/60'/0'/0/0" },
         { index: PHONE_INDEX, name: 'My Phone', address: DEVICE_ADDRESS, type: 'remote' },
       ];
       // Chain 100's node: the estimate and a legacy gas price, from which

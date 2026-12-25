@@ -666,7 +666,7 @@ function createWalletApprovals({
    * @param {object} request `{ windowId, index, safe, chainId, verdict }`
    * @param {(fee: {feeAcknowledged: boolean}) => object} [onApproved]
    */
-  async function confirmCoreFee({ windowId, index, safe, chainId, verdict: given }, onApproved = () => ({})) {
+  async function confirmCoreFee({ windowId, index, safe, chainId, verdict: given, onShown }, onApproved = () => ({})) {
     if (given === null || typeof given !== 'object' || Array.isArray(given)) {
       throw new Error('wallet-approvals: the core gave no fee verdict');
     }
@@ -703,6 +703,7 @@ function createWalletApprovals({
           choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
           released,
           holds: { safe, chainId, verdict },
+          onShown,
         });
         if (decision?.error) return LIMITED;
         if (decision?.approve !== true) return REJECTED;
@@ -890,8 +891,9 @@ function createWalletApprovals({
    * `wallet.swarm_storage` (publish-setup-service.js). Everything shown is
    * main's: the action (`buy`, `extend` or `deposit`), the node wallet that
    * pays (`wallet`), the chain, the most xDAI it may swap for xBZZ (`cost`,
-   * wei), what it sets aside for network fees (`reserve`, wei), the xDAI still to send
-   * to it (`toSend`), and what it buys: the storage's price in xBZZ
+   * wei), what it sets aside for network fees (`reserve`, wei), whether it
+   * is asked once funds the wallet waited for arrived (`fundsReceived`; it
+   * is only ever asked on a funded price, #1571), and what it buys: the storage's price in xBZZ
    * (`price`, PLUR), a size in bytes (`size`), days (`days`), whether the
    * batch is immutable (`immutable`), the batch extended (`batch`), and the
    * xBZZ deposited in the chequebook (`deposit`, PLUR). `signal`
@@ -901,14 +903,24 @@ function createWalletApprovals({
    *
    * @param {object} request
    */
-  // The earlier top-up a retry repeats, as the panel shows it, or null;
-  // undefined if malformed.
-  function earlierOf(earlier) {
-    if (earlier === null || earlier === undefined) return null;
-    if (typeof earlier !== 'object' || !['unconfirmed', 'nothing'].includes(earlier.state)) return undefined;
-    const amount = earlier.deposit === null || earlier.deposit === undefined ? null : decimal(earlier.deposit);
-    if (earlier.deposit != null && amount === null) return undefined;
-    return { state: earlier.state, deposit: amount };
+  // Open payments of the node's wallet (#1571), as the panel lists them, or
+  // null for none; undefined if malformed.
+  function openOf(open) {
+    if (open === null || open === undefined) return null;
+    if (!Array.isArray(open) || open.length > 1024) return undefined;
+    const list = [];
+    for (const payment of open) {
+      if (!payment || typeof payment !== 'object' || !['deposit', 'swap'].includes(payment.kind)) return undefined;
+      const amount = payment.amount === null || payment.amount === undefined ? null : decimal(payment.amount);
+      if (payment.amount != null && amount === null) return undefined;
+      if (!Number.isSafeInteger(payment.at) || payment.at < 0) return undefined;
+      const hash = payment.hash === null || payment.hash === undefined ? null : payment.hash;
+      if (hash !== null && (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/.test(hash))) return undefined;
+      if (payment.sent !== undefined && typeof payment.sent !== 'boolean') return undefined;
+      // The bridge's word that it was sent, through to the card.
+      list.push({ kind: payment.kind, amount, at: payment.at, hash, sent: payment.sent === true });
+    }
+    return list.length ? list : null;
   }
 
   async function confirmStorage({
@@ -920,15 +932,31 @@ function createWalletApprovals({
     chainId,
     cost,
     reserve,
-    toSend = null,
+    fundsReceived = false,
     price = null,
     size = null,
     days = null,
     immutable = null,
     batch = null,
     deposit = null,
-    // A top-up's Try Again: the earlier top-up it repeats (`{ state, deposit }`).
-    earlier = null,
+    // Open payments of the node's wallet it goes ahead beside (the user said
+    // they checked): `[{ kind, amount, at, hash }]`.
+    open = null,
+    // A buy of a wallet whose earlier buy may have paid while Freedom can't
+    // confirm it produced a batch (Codex round 30): said on the card.
+    unresolved = false,
+    // Storage that adds room while no batch the node lists has room: a
+    // site's storage can still appear (Codex round 31), said on the card.
+    noRoomListed = false,
+    // No read established whether a batch has room (Codex round 32): the
+    // caveat said conditionally.
+    roomUnconfirmed = false,
+    // When the list behind either was read (Codex round 35): the card says
+    // what that read found, dated, never what is true now.
+    roomAt = null,
+    // Top-ups of the node's chequebook still open beside a buy that adds to
+    // the deposit (Codex round 32), as `open`.
+    besideOpen = null,
   }) {
     if (!STORAGE_ACTIONS.has(action)) throw new Error(`wallet-approvals: not a storage action: ${action}`);
     if (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet)) {
@@ -941,14 +969,19 @@ function createWalletApprovals({
     if (reserveWei === null) throw new Error('wallet-approvals: no gas reserve for a storage purchase');
     const optional = (value, ok) => (value === null || value === undefined ? null : ok(value) ? value : undefined);
     const fields = {
-      toSend: toSend === null || toSend === undefined ? null : decimal(toSend) ?? undefined,
+      fundsReceived: typeof fundsReceived === 'boolean' ? fundsReceived : undefined,
       price: price === null || price === undefined ? null : decimal(price) ?? undefined,
       size: optional(size, (v) => Number.isSafeInteger(v) && v > 0),
       days: optional(days, (v) => Number.isSafeInteger(v) && v > 0),
       immutable: optional(immutable, (v) => typeof v === 'boolean'),
       batch: optional(batch, (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)),
       deposit: deposit === null || deposit === undefined ? null : decimal(deposit) ?? undefined,
-      earlier: earlierOf(earlier),
+      open: openOf(open),
+      unresolved: typeof unresolved === 'boolean' ? (action === 'buy' && unresolved) : undefined,
+      noRoomListed: typeof noRoomListed === 'boolean' ? (action !== 'deposit' && noRoomListed) : undefined,
+      roomUnconfirmed: typeof roomUnconfirmed === 'boolean' ? (action !== 'deposit' && roomUnconfirmed) : undefined,
+      roomAt: action === 'deposit' ? null : optional(roomAt, (v) => Number.isSafeInteger(v) && v > 0),
+      besideOpen: action === 'buy' ? openOf(besideOpen) : null,
     };
     const bad = Object.keys(fields).find((name) => fields[name] === undefined);
     if (bad) throw new Error(`wallet-approvals: a storage purchase's ${bad} is malformed`);
@@ -986,9 +1019,10 @@ function createWalletApprovals({
    * Ant's own refills of its chequebook (`refill-cap`, `capPlur` PLUR per
    * `windowSeconds`, swarm/refill-cap.js), or paying peers from it again
    * (`pay-peers`, browsing-credit-service.js). `wallet` is the node wallet,
-   * or null when main doesn't know it yet.
+   * or null when main doesn't know it yet. `signal` withdraws the prompt,
+   * which then answers `REJECTED`.
    */
-  async function confirmCredit({ sender, windowId: inWindow, action, capPlur = null, windowSeconds = null, wallet = null }) {
+  async function confirmCredit({ sender, windowId: inWindow, signal = null, action, capPlur = null, windowSeconds = null, wallet = null, open = null, openOmitted = 0 }) {
     if (action !== 'refill-cap' && action !== 'pay-peers') throw new Error(`wallet-approvals: not a credit action: ${action}`);
     const cap = action === 'refill-cap' ? decimal(capPlur) : null;
     if (action === 'refill-cap' && (cap === null || cap === '0' || !Number.isSafeInteger(windowSeconds) || windowSeconds <= 0)) {
@@ -997,6 +1031,11 @@ function createWalletApprovals({
     if (wallet !== null && (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet))) {
       throw new Error('wallet-approvals: not a node wallet');
     }
+    // The node's payments that may still land, listed beside it (#1571).
+    const openList = openOf(open);
+    if (openList === undefined) throw new Error('wallet-approvals: open payments are malformed');
+    // Older open payments past what the card lists: it says how many.
+    if (!Number.isSafeInteger(openOmitted) || openOmitted < 0) throw new Error('wallet-approvals: open payments are malformed');
     let windowId = Number.isInteger(inWindow) ? inWindow : null;
     if (windowId === null) {
       try {
@@ -1008,8 +1047,10 @@ function createWalletApprovals({
     if (!Number.isInteger(windowId)) return NO_WINDOW;
     const decision = await walletPrompt(windowId, {
       kind: CREDIT_PROMPT_KIND,
-      view: { action, capPlur: cap, windowSeconds: action === 'refill-cap' ? windowSeconds : null, wallet },
+      view: { action, capPlur: cap, windowSeconds: action === 'refill-cap' ? windowSeconds : null, wallet, open: openList, ...(openOmitted > 0 ? { openOmitted } : {}) },
       choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
+      // Withdraws the prompt: the node it asks for no longer runs.
+      ...(signal ? { signal } : {}),
     });
     if (decision?.error) return LIMITED;
     if (decision?.approve !== true) return REJECTED;

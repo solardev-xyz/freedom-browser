@@ -14,9 +14,9 @@
  * detect step shows as a wait, not a failure, polling on.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
-import { loadDerivedWallets, activateAddedWallet } from './wallet-selector.js';
+import { loadDerivedWallets, activateAddedWallet, selectionMark } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
 import { showInlineError, hideInlineError } from './wallet-utils.js';
 import { renderDeviceAccountList, existingWalletAddresses } from './device-account-list.js';
@@ -91,10 +91,15 @@ export function initConnectLedger() {
   submitBtn?.addEventListener('click', handleAddAccount);
 }
 
+// Which visit of the screen this is: an add that finishes after the user
+// left it, or came back for another, keeps its account and selects nothing.
+let openVisit = 0;
+
 export async function openConnectLedger() {
   if (refuseSubscreenWhileInFlight('Connect Ledger screen')) return;
+  openVisit += 1;
 
-  walletState.identityView?.classList.add('hidden');
+  if (!takeSidebar()) return;
   screen?.classList.remove('hidden');
 
   resetFlowState();
@@ -105,6 +110,7 @@ export async function openConnectLedger() {
 export async function closeConnectLedger() {
   if (!screen || screen.classList.contains('hidden')) return;
 
+  openVisit += 1;
   stopDetectLoop();
   screen.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
@@ -153,8 +159,11 @@ async function detectTick() {
   if (!screen || screen.classList.contains('hidden')) return;
   // No poll while an add waits on the device (handleAddAccount).
   if (adding) return;
+  // This visit's detection: a reopened screen runs its own (#1599).
+  const visit = openVisit;
 
   const loaded = await loadAccountsPage(true, setDetectFailure);
+  if (visit !== openVisit) return;
   if (loaded) {
     showStep('accounts');
   } else {
@@ -196,8 +205,16 @@ function setDetectFailure(message, code) {
 
 // --- Step 2: account selection ----------------------------------------
 
+// Each scheme change's reload, numbered: only the latest one's answer, on
+// its own visit, is the screen's, and so is a page of any kind (the first,
+// or Load More's) only when asked for under the scheme shown now (#1599).
+let schemeReloads = 0;
+
 async function reloadAccounts() {
   if (adding) return;
+  // A page asked for under the scheme before (Load More's, the reload
+  // before) is no longer the screen's (`loadAccountsPage`).
+  schemeReloads += 1;
   discoveredAccounts = [];
   selectedAccount = null;
   if (submitBtn) submitBtn.disabled = true;
@@ -205,6 +222,9 @@ async function reloadAccounts() {
   hideError();
 
   const loaded = await loadAccountsPage(true, showError);
+  // An answer for a visit or scheme since replaced: neither a failure of the
+  // device nor anything of the screen's now.
+  if (loaded === null) return;
   if (!loaded) {
     // The device may have been unplugged mid-flow — fall back to detection.
     // Re-arm the waiting status so the step does not reopen on a stale error
@@ -226,6 +246,13 @@ async function reloadAccounts() {
  */
 async function loadAccountsPage(replace, onFailure = showError) {
   if (adding) return true;
+  // This visit's, under this scheme: a page answering for an earlier
+  // visit, or a scheme the user has changed since (a Load More under Live
+  // answering after Legacy was picked), writes nothing, not its rows, its
+  // error, nor Load More's state (#1599).
+  const visit = openVisit;
+  const scheme = schemeReloads;
+  const current = () => visit === openVisit && scheme === schemeReloads;
   if (loadMoreBtn) loadMoreBtn.disabled = true;
   try {
     const result = await window.ledger.getAccounts({
@@ -234,13 +261,23 @@ async function loadAccountsPage(replace, onFailure = showError) {
       count: ACCOUNTS_PER_PAGE,
     });
     // A page asked for before an add started and answered while it waits
-    // is dropped: the list the user chose from stays as it was.
+    // is dropped: the list the user chose from stays as it was. So is one
+    // asked for on an earlier visit (#1599).
     if (adding) return true;
+    // Answered for a visit (or a scheme) since replaced: null, nothing
+    // written (#1599).
+    if (!current()) return null;
     if (!result.success) {
       onFailure(result.error || 'Failed to read accounts from the device', result.code);
       return false;
     }
     discoveredAccounts = replace ? result.accounts : [...discoveredAccounts, ...result.accounts];
+    // A choice stays only while its row is still listed: Add never names a
+    // row the list no longer shows.
+    if (selectedAccount && !discoveredAccounts.some((account) => sameRow(account, selectedAccount))) {
+      selectedAccount = null;
+      if (submitBtn) submitBtn.disabled = true;
+    }
     renderAccountList();
     if (replace && result.mismatched?.length) {
       // The core checked the wallet's unchecked Ledger accounts against this
@@ -258,12 +295,16 @@ async function loadAccountsPage(replace, onFailure = showError) {
     return true;
   } catch (err) {
     console.error('[ConnectLedger] Account load failed:', err);
+    if (!current()) return null;
     onFailure(err.message);
     return false;
   } finally {
-    if (loadMoreBtn) loadMoreBtn.disabled = adding;
+    if (loadMoreBtn && current()) loadMoreBtn.disabled = adding;
   }
 }
+
+// A row as the add names it (`accountToAdd`): its scheme and index.
+const sameRow = (a, b) => a.scheme === b.scheme && a.index === b.index;
 
 /** The notice for wallet Ledger accounts the connected device doesn't hold. */
 export function mismatchNotice(mismatched) {
@@ -323,11 +364,16 @@ function setDiscoveryControlsDisabled(disabled) {
 
 async function handleAddAccount() {
   if (!selectedAccount || adding) return;
+  // Only a row the list shows now (#1599).
+  if (!discoveredAccounts.some((account) => sameRow(account, selectedAccount))) return;
 
   // The add can wait minutes on the device (the core shows the address
   // there to confirm), and the core answers discovery LEDGER_BUSY
   // meanwhile: the screen stops polling until the add settles.
   adding = true;
+  // This visit, and no selection since: what may select the account added.
+  const visit = openVisit;
+  const since = selectionMark();
   stopDetectLoop();
   setDiscoveryControlsDisabled(true);
   // The core reads the address with the display on: the user confirms it
@@ -348,14 +394,24 @@ async function handleAddAccount() {
       throw new Error(result.error);
     }
 
-    accountAdded = true;
-    if (resultName) resultName.textContent = result.wallet.name;
-    if (resultAddress) resultAddress.textContent = result.wallet.address;
+    // A reread on close for this visit's add only: an earlier visit's is
+    // listed already (activateAddedWallet keeps its record, #1599).
+    if (visit === openVisit) accountAdded = true;
+    // Its screen writes only on its own visit: a reopened screen is a new
+    // one's (#1599). The account is kept, and selected only while wanted.
+    if (visit === openVisit) {
+      if (resultName) resultName.textContent = result.wallet.name;
+      if (resultAddress) resultAddress.textContent = result.wallet.address;
+    }
 
-    await activateAddedWallet(result.wallet);
-    showStep('success');
+    await activateAddedWallet(result.wallet, {
+      since,
+      stillWanted: () => visit === openVisit && Boolean(screen) && !screen.classList.contains('hidden'),
+    });
+    if (visit === openVisit) showStep('success');
   } catch (err) {
     console.error('[ConnectLedger] Failed to add account:', err);
+    if (visit !== openVisit) return;
     showError(err.message || 'Failed to add the Ledger account');
     if (submitBtn) {
       submitBtn.disabled = false;

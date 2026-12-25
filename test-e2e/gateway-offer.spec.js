@@ -335,7 +335,9 @@ test('a Swarm CID the gateway redirects to its forbidden page is still offered',
 // counted as a traversal like the toolbar's, or a gateway page behind the
 // paywall is taken for a fresh visit and, with "always" on, sent forward to
 // its native version instead of staying put. The card is the real renderer
-// card; only the wallet-side IPC it reads is stubbed (x402:cancel is real).
+// card; only the wallet-side IPC it reads is stubbed. Main runs the Back
+// itself, in the same step as its last check (#1599): the card marks it as a
+// traversal before it asks.
 const PAYER = {
   index: 0,
   name: 'Account 1',
@@ -359,7 +361,7 @@ test('with "always" on, cancelling a payment page whose previous entry is a gate
     .toBe('https://example.com/paywall');
   await window.evaluate(() => window.electronAPI.saveSettings({ openWithoutGateway: true }));
 
-  await electronApp.evaluate(({ ipcMain }, payer) => {
+  await electronApp.evaluate(({ ipcMain, webContents }, payer) => {
     const replace = (channel, handler) => {
       ipcMain.removeHandler(channel);
       ipcMain.handle(channel, handler);
@@ -388,6 +390,14 @@ test('with "always" on, cancelling a payment page whose previous entry is a gate
       initialSelectionIndex: 0,
     }));
     replace('x402:get-all-permissions', () => ({ success: true, permissions: [] }));
+    // The 402 here is the test's, not a detection main holds: main's answer
+    // for a page still showing its own 402 is stood in for, its Back run
+    // as main runs it (#1599).
+    replace('x402:cancel', (_event, args = {}) => {
+      const wc = webContents.fromId(args.webContentsId);
+      if (args.navigate !== false && wc?.canGoBack()) wc.goBack();
+      return { success: true, current: true };
+    });
   }, PAYER);
   const guestId = await window.evaluate(async (payer) => {
     const { walletState } = await import('./lib/wallet/wallet-state.js');

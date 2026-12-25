@@ -273,6 +273,9 @@ function setup(options = {}) {
     messages,
     walletPrompt: jest.fn((windowId, spec) => {
       prompts.push([windowId, spec.kind]);
+      // The panel shows it (#1599: the board is open once one of its
+      // prompts is shown).
+      spec.onShown?.();
       return current.ask(spec);
     }),
     walletUnlock: jest.fn(async (windowId, view) => {

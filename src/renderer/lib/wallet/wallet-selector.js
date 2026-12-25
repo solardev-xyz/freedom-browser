@@ -4,15 +4,16 @@
  * Multi-wallet dropdown, switching, loadDerivedWallets.
  */
 
-import { walletState } from './wallet-state.js';
+import { walletState, noteAccountChange, activeAccountKey, accountKeyOf } from './wallet-state.js';
 import { escapeHtml } from './wallet-utils.js';
-import { refreshBalances } from './balance-display.js';
+import { refreshBalances, forgetBalances } from './balance-display.js';
 import { refreshSafeStatusCard } from './safe-status.js';
 
 // DOM references
 let walletSelectorBtn;
 let walletSelectorName;
 let walletSelectorAddress;
+let walletAccountsRetry;
 let walletSelectorDropdown;
 let walletSelectorList;
 let walletCreateBtn;
@@ -38,6 +39,11 @@ export function initWalletSelector(openCreateWallet, openConnectLedger, openConn
   walletConnectPhoneBtn = document.getElementById('wallet-connect-phone-btn');
   walletCreateSafeBtn = document.getElementById('wallet-create-safe-btn');
   walletHeadlineName = document.getElementById('wallet-headline-name');
+  walletAccountsRetry = document.getElementById('wallet-accounts-retry');
+  walletAccountsRetry?.addEventListener('click', () => {
+    showAccountPending();
+    loadDerivedWallets();
+  });
 
   openCreateWalletFn = openCreateWallet;
   openConnectLedgerFn = openConnectLedger;
@@ -204,9 +210,38 @@ function renderWalletList() {
   });
 }
 
+// Each row button's pending reset: a second copy restarts it, so an earlier
+// copy's timer never clears the later confirmation.
+const copyResets = new WeakMap();
+// Each row button's latest press: only its answer is confirmed, so an older
+// success never shows over a newer press that failed (#1599).
+const copyPresses = new WeakMap();
+
+const COPY_ICON = `
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+        </svg>
+      `;
+
+function resetCopyIcon(buttonEl) {
+  clearTimeout(copyResets.get(buttonEl));
+  copyResets.delete(buttonEl);
+  if (!buttonEl.classList.contains('copied')) return;
+  buttonEl.classList.remove('copied');
+  buttonEl.innerHTML = COPY_ICON;
+}
+
 async function handleCopyWalletAddress(address, buttonEl) {
+  const press = (copyPresses.get(buttonEl) || 0) + 1;
+  copyPresses.set(buttonEl, press);
+  // A new press: an earlier confirmation goes now.
+  resetCopyIcon(buttonEl);
   try {
-    await window.electronAPI.copyText(address);
+    const result = await window.electronAPI.copyText(address);
+    // Main's own failure answer copied nothing: no confirmation.
+    if (result?.success === false) throw new Error(result.error || 'Copy failed');
+    if (copyPresses.get(buttonEl) !== press) return;
 
     buttonEl.classList.add('copied');
     buttonEl.innerHTML = `
@@ -215,44 +250,158 @@ async function handleCopyWalletAddress(address, buttonEl) {
       </svg>
     `;
 
-    setTimeout(() => {
-      buttonEl.classList.remove('copied');
-      buttonEl.innerHTML = `
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-        </svg>
-      `;
-    }, 1500);
+    clearTimeout(copyResets.get(buttonEl));
+    copyResets.set(buttonEl, setTimeout(() => resetCopyIcon(buttonEl), 1500));
   } catch (err) {
     console.error('[WalletUI] Copy address failed:', err);
   }
 }
 
+// Account writes (a selection, an added account's activation) go to main one
+// at a time, in the order asked for: their replies can't land reversed, and
+// a later refused selection leaves an earlier successful one standing
+// (#1599).
+let selectionQueue = Promise.resolve();
+function queueSelection(task) {
+  const run = selectionQueue.then(task);
+  selectionQueue = run.catch(() => {});
+  return run;
+}
+// Selections asked for: an added account is selected only if none was asked
+// for since its add began (selectionMark).
+let selectionsAsked = 0;
+// Account writes committed here: a reload whose reads were out meanwhile
+// may predate one, and reads again.
+let accountCommits = 0;
+// Reloads, numbered as they start: only the latest one's answer applies.
+let reloads = 0;
+// Records written into the list here (an added account's): a reload whose
+// list was read before one reads again, so it can't drop the record.
+let listWrites = 0;
+
+/** Put an added account's record in the list (once), as a write reloads yield to. */
 /**
- * Select a wallet
+ * Take account `index` out of the list, as a list write: a reload read
+ * before it reads again rather than bring it back (#1599).
  */
-export async function selectWallet(index) {
-  closeWalletDropdown();
-
-  try {
-    const result = await window.wallet.setActiveWallet(index);
-    if (!result.success) {
-      throw new Error(result.error);
-    }
-
-    walletState.activeWalletIndex = index;
-    const selectedWallet = walletState.derivedWallets.find(w => w.index === index);
-
-    if (selectedWallet) {
-      updateWalletSelectorDisplay(selectedWallet);
-      walletState.fullAddresses.wallet = selectedWallet.address || '';
-
-      refreshBalances();
-    }
-  } catch (err) {
-    console.error('[WalletUI] Failed to select wallet:', err);
+export function removeRecord(index) {
+  if (walletState.derivedWallets.some((w) => w.index === index)) {
+    walletState.derivedWallets = walletState.derivedWallets.filter((w) => w.index !== index);
   }
+  listWrites += 1;
+  // The account shown is gone: a screen offering its address (Receive's QR)
+  // takes it down now, and the home says main's account is being read,
+  // rather than show the removed one, until a reload installs main's
+  // (#1599).
+  if (index === walletState.activeWalletIndex) {
+    walletState.accountPending = true;
+    forgetBalances();
+    showAccountPending();
+    // A Safe's activation or funding card for it goes too, and any check
+    // still on its way for it paints nothing (safe-status.js).
+    refreshSafeStatusCard();
+    window.dispatchEvent?.(new CustomEvent('wallet:active-record-removed', { detail: { index } }));
+  }
+}
+
+const ACCOUNT_PENDING_TEXT = 'Reading your accounts…';
+const ACCOUNT_FAILED_TEXT = "Couldn't read your accounts";
+const ACCOUNT_FAILED_HINT = 'The account shown was removed. Try again.';
+
+/**
+ * The home's account while the one shown was removed and main's isn't read
+ * back: being read, or (`failed`) unreadable for now, with a retry (#1599).
+ */
+function showAccountPending({ failed = false } = {}) {
+  if (walletSelectorName) walletSelectorName.textContent = failed ? ACCOUNT_FAILED_TEXT : ACCOUNT_PENDING_TEXT;
+  if (walletSelectorAddress) {
+    walletSelectorAddress.textContent = failed ? ACCOUNT_FAILED_HINT : '';
+    walletSelectorAddress.classList.toggle('wallet-selector-address-hint', failed);
+  }
+  if (walletHeadlineName) walletHeadlineName.textContent = '';
+  walletAccountsRetry?.classList.toggle('hidden', !failed);
+}
+
+function insertRecord(wallet) {
+  if (!walletState.derivedWallets.some((w) => w.index === wallet.index)) {
+    walletState.derivedWallets = [...walletState.derivedWallets, wallet];
+  }
+  listWrites += 1;
+}
+
+/** A mark to compare later: whether any selection was asked for since. */
+export function selectionMark() {
+  return selectionsAsked;
+}
+
+/**
+ * Select a wallet. A Send opening or preparing meanwhile ends only once the
+ * switch to another account has happened (setActiveAccount): picking the
+ * account already active, or a switch main refuses, leaves it be.
+ */
+export function selectWallet(index) {
+  closeWalletDropdown();
+  selectionsAsked += 1;
+  return queueSelection(async () => {
+    try {
+      const result = await window.wallet.setActiveWallet(index);
+      if (!result.success) {
+        throw new Error(result.error);
+      }
+
+      const selectedWallet = walletState.derivedWallets.find(w => w.index === index);
+      if (!selectedWallet) {
+        // Main switched to an account this window doesn't list (yet): its
+        // list and active account are read again, rather than half of one
+        // shown.
+        await loadDerivedWallets();
+        return;
+      }
+      setActiveAccount(index, selectedWallet);
+      refreshBalances();
+    } catch (err) {
+      console.error('[WalletUI] Failed to select wallet:', err);
+    }
+  });
+}
+
+/**
+ * Make account `index`, whose record is `wallet`, the active one here: its
+ * index, address and selector display move together, in this one place, and
+ * only for a complete account (the record of that very index). Another
+ * account than the one before (index or address) is a change of account
+ * (noteAccountChange): the Send session ends, so an opening or preparation
+ * for the account before writes nothing, a form still up for it closes, and
+ * the screens showing it close; and the balances read for it are dropped, so
+ * nothing of the new account's is checked against them (#1571, #1599). The
+ * same account again changes neither: a reload or a reselection doesn't cut
+ * a lookup short. Returns whether the account changed from another one
+ * already shown.
+ */
+export function setActiveAccount(index, wallet) {
+  if (!wallet || wallet.index !== index || typeof wallet.address !== 'string' || !wallet.address) return false;
+  accountCommits += 1;
+  const shown = Boolean(walletState.fullAddresses.wallet);
+  const changed = accountKeyOf(index, wallet.address) !== activeAccountKey();
+  // The account before is done with before the new one is installed. The
+  // first account installed ends nothing, and moves no sidebar turn: no
+  // screen was opened for an account before it (#1599).
+  if (changed && shown) noteAccountChange();
+  walletState.activeWalletIndex = index;
+  walletState.fullAddresses.wallet = wallet.address || '';
+  // Main's account read back: the home shows it again (#1599).
+  const wasPending = walletState.accountPending;
+  walletState.accountPending = false;
+  walletAccountsRetry?.classList.add('hidden');
+  walletSelectorAddress?.classList.remove('wallet-selector-address-hint');
+  updateWalletSelectorDisplay(wallet);
+  if (wasPending && !changed) {
+    refreshBalances();
+    return false;
+  }
+  if (!changed || !shown) return false;
+  forgetBalances();
+  return true;
 }
 
 /**
@@ -274,49 +423,87 @@ export function updateWalletSelectorDisplay(wallet) {
 }
 
 /**
- * Register a freshly added device account locally and switch to it —
- * the shared tail of the connect-ledger / connect-phone add flows.
- * walletState's index, selector display, and fullAddresses must move
- * together, so the sequence lives in one place.
+ * Register a freshly added account (a Ledger's, a phone's, a new Safe) and
+ * switch to it: the shared tail of the add flows. The record is kept
+ * whatever happens; the switch only while it is still wanted, that is while
+ * the add's screen is up (`stillWanted`) and no other selection was asked
+ * for since the add began (`since`, a selectionMark() taken then). Leaving
+ * the add, or choosing another account meanwhile, selects nothing (#1599).
+ * A switch reads the new account's balances at once, not at a later Done.
+ * Resolves whether it switched.
  */
-export async function activateAddedWallet(wallet) {
-  walletState.derivedWallets.push(wallet);
-
-  const activated = await window.wallet.setActiveWallet(wallet.index);
-  if (activated.success) {
-    walletState.activeWalletIndex = wallet.index;
-    updateWalletSelectorDisplay(wallet);
-    walletState.fullAddresses.wallet = wallet.address || '';
-  }
+export async function activateAddedWallet(wallet, { since = selectionsAsked, stillWanted = () => true } = {}) {
+  // Only a complete record is activated: one this window can publish, its
+  // address with it, so main and the window never stand on two accounts.
+  if (!Number.isInteger(wallet?.index) || typeof wallet.address !== 'string' || !wallet.address) return false;
+  insertRecord(wallet);
+  if (!stillWanted() || selectionsAsked !== since) return false;
+  const mine = ++selectionsAsked;
+  return queueSelection(async () => {
+    if (!stillWanted() || selectionsAsked !== mine) return false;
+    const activated = await window.wallet.setActiveWallet(wallet.index);
+    if (!activated?.success) return false;
+    // In the list the account is published from, whatever a reload left.
+    insertRecord(wallet);
+    if (setActiveAccount(wallet.index, wallet)) refreshBalances();
+    return true;
+  });
 }
+
+const activeRecord = () => walletState.derivedWallets.find((w) => w.index === walletState.activeWalletIndex) || null;
 
 /**
- * Load derived wallets list
+ * Load derived wallets list, and main's active account (another window may
+ * have switched it). Both reads are applied together, and only if they are
+ * current and agree: a newer reload answers instead, an account written
+ * here meanwhile has the reads done again, and an active index with no
+ * record in the list (two reads of different moments) is read again rather
+ * than half an account shown. With no agreeing answer, the account shown
+ * stays as it is (#1599).
  */
 export async function loadDerivedWallets() {
-  try {
-    const [walletsResult, activeResult] = await Promise.all([
-      window.wallet.getDerivedWallets(),
-      window.wallet.getActiveIndex(),
-    ]);
-
-    if (walletsResult.success) {
-      walletState.derivedWallets = walletsResult.wallets;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const reload = ++reloads;
+    const commits = accountCommits;
+    const writes = listWrites;
+    let walletsResult;
+    let activeResult;
+    try {
+      [walletsResult, activeResult] = await Promise.all([
+        window.wallet.getDerivedWallets(),
+        window.wallet.getActiveIndex(),
+      ]);
+    } catch (err) {
+      console.error('[WalletUI] Failed to load derived wallets:', err);
+      // A newer reload answers instead: this one stops, retrying nothing.
+      if (reload !== reloads) return activeRecord();
+      // Read again, as for an answer that doesn't agree (#1599).
+      continue;
     }
+    if (reload !== reloads) return activeRecord();
+    if (commits !== accountCommits || writes !== listWrites) continue;
 
-    if (activeResult.success) {
-      walletState.activeWalletIndex = activeResult.index;
-    }
+    const wallets = walletsResult?.success ? walletsResult.wallets : walletState.derivedWallets;
+    const index = activeResult?.success ? activeResult.index : walletState.activeWalletIndex;
+    const record = wallets.find((w) => w.index === index);
+    // A record this window can publish, its address with it: the list goes
+    // in only with an account it can show (#1599).
+    if (!record || typeof record.address !== 'string' || !record.address) continue;
 
-    const activeWallet = walletState.derivedWallets.find(w => w.index === walletState.activeWalletIndex);
-    if (activeWallet) {
-      updateWalletSelectorDisplay(activeWallet);
-      walletState.fullAddresses.wallet = activeWallet.address || '';
-    }
-
-    return activeWallet;
-  } catch (err) {
-    console.error('[WalletUI] Failed to load derived wallets:', err);
-    return null;
+    if (walletsResult?.success) walletState.derivedWallets = walletsResult.wallets;
+    // Main's active account: a change reads its balances again.
+    if (setActiveAccount(index, record)) refreshBalances();
+    return record;
   }
+  // A send reviewed on the account shown is refused by main if main is on
+  // another one (wallet-ipc.js `expectAccount`, #1599), and the Send screen
+  // retires its draft then.
+  console.warn("[WalletUI] The account list and main's active account didn't agree: the account shown stays as it is.");
+  // One removed here and main's not read back: said so, with a retry,
+  // never shown as if it were still the account (#1599).
+  if (walletState.accountPending) showAccountPending({ failed: true });
+  return activeRecord();
 }
+
+// For tests: the row Copy handler, without the row's generated markup.
+export const __test__ = { handleCopyWalletAddress };

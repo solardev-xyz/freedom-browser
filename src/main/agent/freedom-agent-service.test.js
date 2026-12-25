@@ -2665,6 +2665,14 @@ describe('FreedomAgentService', () => {
     await service.decideApproval('run_test', approval.approvalId, true);
     await expect(draft).resolves.toBe('approved');
 
+    // A countdown the node doesn't confirm reaches the card as such (round 31).
+    const unknown = requestApproval({ action: 'swarm_publish', operation: OPERATIONS.SWARM_PUBLISH, label: 'dist',
+      publication: { kind: 'folder', name: 'dist', target: 'draft', public: false, encrypted: true, postage: { ...postage, ttlSeconds: 0, expiry: 'unknown' } } });
+    approval = events.at(-1);
+    expect(approval.publication.postage).toMatchObject({ status: 'ready', ttlSeconds: 0, expiry: 'unknown' });
+    await service.decideApproval('run_test', approval.approvalId, false);
+    await expect(unknown).resolves.toBe('declined');
+
     const stable = requestApproval({ action: 'swarm_publish', operation: OPERATIONS.SWARM_PUBLISH, label: 'dist',
       publication: { kind: 'folder', name: 'dist', target: 'public', public: true, postage: { status: 'none' },
         stableAddress: { name: 'my-site', owner: `0x${'1'.repeat(40)}`, currentBzzUrl: `bzz://${'f'.repeat(64)}` } } });

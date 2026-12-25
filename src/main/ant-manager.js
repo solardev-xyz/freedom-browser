@@ -99,9 +99,27 @@ const PLANNED_RESTART_MAX_MS = 30_000;
 const plannedRestarts = new Set();
 const settleWaiters = new Set();
 
+// Every chain bridge still closing, one a process exit closed included: a
+// stop, and so the quit's wind-down, waits for each, so the router's last
+// answers (a payment handed back) are in before the quit's final save of the
+// payment records (#1571).
+const closingBridges = new Set();
+
 function closeChainBridge(bridge = chainBridge) {
   if (chainBridge === bridge) chainBridge = null;
-  return bridge ? bridge.close() : Promise.resolve();
+  if (!bridge) return Promise.resolve();
+  const closing = Promise.resolve(bridge.close());
+  closingBridges.add(closing);
+  closing.then(
+    () => closingBridges.delete(closing),
+    () => closingBridges.delete(closing)
+  );
+  return closing;
+}
+
+/** Settles once every bridge closing now has closed. */
+function bridgesClosed() {
+  return Promise.allSettled([...closingBridges]).then(() => undefined);
 }
 
 const CONFIG_FILE = 'config.yaml';
@@ -1840,7 +1858,7 @@ function stopAnt() {
 
     // Try graceful shutdown via SIGTERM
     antProcess.kill('SIGTERM');
-  }).then(() => bridgeClosed);
+  }).then(() => Promise.allSettled([bridgeClosed, bridgesClosed()]).then(() => undefined));
 }
 
 function checkBinary() {

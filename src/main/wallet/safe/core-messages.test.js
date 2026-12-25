@@ -34,6 +34,9 @@ jest.mock('../../core/core-process', () => ({
 }));
 
 const SAFE = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE, kind: 'safe' });
 // Checksummed, as the core reads a record's address (a mixed-case one
 // with another checksum names no address, so no Safe's).
 const OTHER_SAFE = '0x43ad4887971f90Bb3FE4D83eca65177281283261';
@@ -315,7 +318,7 @@ describe('a session opened by the core', () => {
       {
         method: 'safe.message_start',
         caller: 'page',
-        params: { safe: 5, request: REQUEST, display: DISPLAY, authorization: { token: 'tok-1', handle: HANDLE } },
+        params: { safe: 5, request: REQUEST, display: DISPLAY, authorization: { token: 'tok-1', handle: HANDLE }, expect: SAFE_EXPECT },
       },
     ]);
     expect(fake.sent('safe.message_start')[0].context.page).toEqual(PAGE);
@@ -424,8 +427,8 @@ describe("the board's calls, named by main's token", () => {
     expect(two).toMatchObject({ token, collected: 2, complete: true });
     const id = sessionId();
     expect(sent('safe.message_sign')).toEqual([
-      { method: 'safe.message_sign', caller: 'shell', params: { safe: 5, session: id, owner: 1 } },
-      { method: 'safe.message_sign', caller: 'shell', params: { safe: 5, session: id, owner: 0 } },
+      { method: 'safe.message_sign', caller: 'shell', params: { safe: 5, session: id, owner: 1, expect: SAFE_EXPECT } },
+      { method: 'safe.message_sign', caller: 'shell', params: { safe: 5, session: id, owner: 0, expect: SAFE_EXPECT } },
     ]);
     expect(await messages.getSafeMessageState(5, token)).toEqual(two);
     expect(sent('safe.message_state')).toEqual([
@@ -468,8 +471,8 @@ describe("the board's calls, named by main's token", () => {
     expect(await messages.signSafeMessage(5, undefined, token)).toMatchObject({ collected: 2, complete: true });
     expect(await messages.signSafeMessage(5, null, token)).toMatchObject({ collected: 2 });
     expect(sent('safe.message_sign').map((m) => m.params)).toEqual([
-      { safe: 5, session: sessionId() },
-      { safe: 5, session: sessionId() },
+      { safe: 5, session: sessionId(), expect: SAFE_EXPECT },
+      { safe: 5, session: sessionId(), expect: SAFE_EXPECT },
     ]);
   });
 

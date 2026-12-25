@@ -42,18 +42,21 @@ mockCore.setX402Locked = (locked) => {
 
 const mockGetActiveWalletIndex = jest.fn(() => 0);
 const mockCoreActive = { value: null };
+const mockGetWalletRecord = jest.fn(() => null);
 const mockGetActiveWalletAddress = jest.fn(async () => '0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => mockGetActiveWalletIndex(),
   getActiveWalletAddress: () => mockGetActiveWalletAddress(),
-  getWalletRecord: () => null,
+  // Every account here is the vault's own (a device account's index is 100+).
+  getWalletRecord: (index) => mockGetWalletRecord(index),
   WALLET_TYPES: { MNEMONIC: 'mnemonic' },
 }));
 // Which account pays, as the identity core answers it (`accounts.resolve`,
-// freedom-browser #1566): every account here is the vault's own, with no
-// record of its own.
+// freedom-browser #1566) over the record mockGetWalletRecord gives at the
+// index: every account here is the vault's own, with no record of its own
+// unless a test gives one.
 jest.mock('../wallet/account-resolve', () =>
-  require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex(() => null, {
+  require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex((index) => mockGetWalletRecord(index), {
     unlocked: () => !mockVault.locked,
     // The core's active account: main's read's unless a test says another.
     active: () => mockCoreActive.value ?? mockGetActiveWalletIndex(),
@@ -185,6 +188,7 @@ beforeEach(async () => {
   signed.length = 0;
   mockCore.setX402Signer(signPayment);
   mockGetActiveWalletIndex.mockReturnValue(0);
+  mockGetWalletRecord.mockReset().mockReturnValue(null);
   intercept.clearAllApprovalClaims();
   CHROME.send.mockReset();
   // Every tab is one of CHROME's unless a test says otherwise, the same
@@ -359,6 +363,27 @@ describe('x402:get-details', () => {
     expect(result.requirements.x402Version).toBe(2);
     expect(result.asset).toEqual({ symbol: 'USDC', decimals: 6 });
     expect(mockGetToken).toHaveBeenCalledWith('8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913');
+  });
+
+  // #1599: the details name the payer they were read for, so Pay can name
+  // it to main; none when main reads no address (a locked vault).
+  test('names the payer the card was read for: its index and address, or none with no address', async () => {
+    const detect = () =>
+      require('./intercept').detectPaymentRequiredHandler({
+        webContentsId: 42,
+        url: 'https://api.example/article',
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        responseHeaders: { 'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(v2Detected().requirements)).toString('base64')] },
+      });
+    detect();
+    mockGetActiveWalletIndex.mockReturnValue(3);
+    mockGetActiveWalletAddress.mockResolvedValueOnce('0x' + '3c'.repeat(20));
+    const read = await ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42 });
+    expect(read.account).toEqual({ index: 3, address: '0x' + '3c'.repeat(20) });
+    mockGetActiveWalletAddress.mockResolvedValueOnce(null);
+    const locked = await ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42 });
+    expect(locked.account).toBeNull();
+    mockGetActiveWalletIndex.mockReturnValue(0);
   });
 
   test('returns null asset when the token is not in the allowlist', async () => {
@@ -577,6 +602,44 @@ describe('x402:approve', () => {
     }
   });
 
+  // Codex's fifth review of #1599: a page's own payment acts only while the
+  // tab is on the page that asked.
+  test('the tab committed another page while the panel asked: nothing signed or loaded, and the old detection goes', async () => {
+    seedDetection(42);
+    const loadURL = jest.fn().mockResolvedValue();
+    webContents.fromId.mockReturnValue(hostedTab({ loadURL }));
+    const payment = paymentAsShown(42);
+    const confirmation = await tokenFor(payment);
+    // The 402 page commits, then an ordinary page.
+    intercept.settlePendingPaymentsOnNavigation(42, 'https://api.example/article', 402);
+    intercept.settlePendingPaymentsOnNavigation(42, 'https://elsewhere.example/', 200);
+    const result = await ipcHandlers['x402:approve'](fromChrome, { webContentsId: 42, detectionId: payment.detectionId, selectedAcceptIndex: 0, confirmation });
+    expect(result).toMatchObject({ success: false, code: 'X402_STALE_AUTO_PAY' });
+    expect(corePayments()).toEqual([]);
+    expect(loadURL).not.toHaveBeenCalled();
+    expect(intercept.getDetectedPayment(42)).toBeNull();
+  });
+
+  test.each([
+    ['an ordinary page', (tab) => intercept.settlePendingPaymentsOnNavigation(tab, 'https://elsewhere.example/', 200)],
+    ['the same paywall again (a second 402)', (tab) => intercept.settlePendingPaymentsOnNavigation(tab, 'https://api.example/article', 402)],
+  ])('the tab committed %s while the device signed: nothing stashed or loaded, and the old detection goes', async (_label, navigate) => {
+    seedDetection(42);
+    const loadURL = jest.fn().mockResolvedValue();
+    webContents.fromId.mockReturnValue(hostedTab({ loadURL }));
+    // A's own 402 page has committed by Pay.
+    intercept.settlePendingPaymentsOnNavigation(42, 'https://api.example/article', 402);
+    const release = coreAnswersLater();
+    const paying = approveAsCard(42);
+    await new Promise((resolve) => setImmediate(resolve));
+    navigate(42);
+    release();
+    const result = await paying;
+    expect(result).toMatchObject({ success: false });
+    expect(loadURL).not.toHaveBeenCalled();
+    expect(intercept.getDetectedPayment(42)).toBeNull();
+  });
+
   test('has the core sign it with the card\'s token, stashes a V2 pending payment, and re-navigates the webview', async () => {
     seedDetection(42);
     const detectionId = intercept.getDetectedPayment(42).detectionId;
@@ -656,10 +719,12 @@ describe('x402:approve', () => {
 
   test('snapshot path (auto-pay): does NOT clear the tab-keyed detection so a newer pending approval flow survives', async () => {
     // Auto-pay captured snapshot A. Before A's setImmediate fires, a
-    // second 402 (B) replaces detectedPayments[42]. When sign-flow
-    // completes for A, it must not clear the map and erase B.
-    seedDetection(42);  // simulate B sitting in the map
-    expect(intercept.getDetectedPayment(42)).not.toBeNull();
+    // second 402 (B, a subresource of the same page, held for its card)
+    // replaces detectedPayments[42]. When sign-flow completes for A, it
+    // must not clear the map and erase B.
+    void seedDetection(42, 'xhr');  // simulate B sitting in the map
+    const b = intercept.getDetectedPayment(42);
+    expect(b).not.toBeNull();
     await seedCap();
     webContents.fromId.mockReturnValue(hostedTab({ loadURL: jest.fn().mockResolvedValue() }));
 
@@ -669,7 +734,26 @@ describe('x402:approve', () => {
     expect(signed).toHaveLength(1);
     // Map entry survives — whatever is in the map (e.g. B's approval
     // card) remains accessible to the IPC handlers.
-    expect(intercept.getDetectedPayment(42)).not.toBeNull();
+    expect(intercept.getDetectedPayment(42)).toBe(b);
+  });
+
+  // Codex's sixth review of #1599: another page's 402 (its headers, before
+  // its commit counts) has taken the tab: the old page's auto-pay is no
+  // longer the tab's to make.
+  test("snapshot path (auto-pay): another page's 402 on the tab first: nothing asked, signed or loaded, and B stays", async () => {
+    seedDetection(42);  // B, a page's own 402, in the map
+    const b = intercept.getDetectedPayment(42);
+    await seedCap();
+    const loadURL = jest.fn().mockResolvedValue();
+    webContents.fromId.mockReturnValue(hostedTab({ loadURL }));
+
+    const { signAndQueueRetry } = require('./sign-flow');
+    await expect(signAndQueueRetry(42, { detection: { ...snapshot(), chargeId: 'req-a' }, authorizedBy: 'cap' }))
+      .rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
+    expect(corePayments()).toEqual([]);
+    expect(signed).toEqual([]);
+    expect(loadURL).not.toHaveBeenCalled();
+    expect(intercept.getDetectedPayment(42)).toBe(b);
   });
 
   test('IPC approve path (no snapshot): does clear the tab-keyed detection on success', async () => {
@@ -758,7 +842,8 @@ describe('x402:approve', () => {
   test('vault-unlock resume: x402:resume-unlock uses the stashed snapshot, even if a NEWER 402 replaced the map detection', async () => {
     // Full reproduction of the reviewer's bad-interleaving scenario:
     //   1. Cap-covered A 402s; vault is locked; resume token captured.
-    //   2. Newer B 402s and replaces detectedPayments[id].
+    //   2. Newer B 402s (a subresource of the same page, over the cap)
+    //      and replaces detectedPayments[id].
     //   3. User unlocks; renderer calls x402:resume-unlock (NOT approve).
     //   4. Resume must sign A (from token), not B (from map).
     const urlA = 'https://api.example/article-A';
@@ -791,12 +876,12 @@ describe('x402:approve', () => {
     await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
     expect(signed).toEqual([]);
 
-    // (2) B — replaces detectedPayments[42].
-    detectPagePayment({
+    // (2) B — replaces detectedPayments[42], held for its card.
+    void detectPagePayment({
       webContentsId: 42,
       url: urlB,
       statusLine: 'HTTP/1.1 402 Payment Required',
-      resourceType: 'mainFrame',
+      resourceType: 'xhr',
       responseHeaders: { 'PAYMENT-REQUIRED': [overCapB64] },
     });
     expect(intercept.getDetectedPayment(42)?.url).toBe(urlB);
@@ -820,6 +905,228 @@ describe('x402:approve', () => {
     expect(await intercept.injectPaymentSignatureHandler({
       webContentsId: 42, url: urlB, requestHeaders: {},
     })).toBeNull();
+  });
+
+  // Codex's sixth review of #1599: an unlock's resume is for the page that
+  // asked. One the tab has left (another page's 402, a page committed or
+  // only started) asks nothing of the core, and nothing reloads the old
+  // page over the new one, a cap's refusal included.
+  describe('vault-unlock resume after the tab left the page', () => {
+    const urlA = 'https://api.example/article-A';
+    const urlB = 'https://api.example/article-B';
+    const b64 = (requirements) => Buffer.from(JSON.stringify(requirements)).toString('base64');
+
+    async function lockedAutoPay(loadURL) {
+      await seedCap();
+      mockCore.setX402Locked(true);
+      webContents.fromId.mockReturnValue(hostedTab({ loadURL, hostWebContents: { send: jest.fn() } }));
+      // A's own navigation (optional: the test runs on a main without starts).
+      intercept.noteNavigationStart?.(42);
+      detectPagePayment({
+        webContentsId: 42,
+        url: urlA,
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        resourceType: 'mainFrame',
+        responseHeaders: { 'PAYMENT-REQUIRED': [b64(v2Detected().requirements)] },
+      });
+      await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      intercept.settlePendingPaymentsOnNavigation(42, urlA, 402); // A's 402 page
+      expect(signed).toEqual([]);
+      // The locked attempt itself: asked, and refused.
+      return corePayments().length;
+    }
+
+    test.each([
+      ['an ordinary page committed', () => {
+        intercept.noteNavigationStart?.(42);
+        intercept.settlePendingPaymentsOnNavigation(42, urlB, 200);
+      }],
+      ['an ordinary page only started', () => intercept.noteNavigationStart(42)],
+      ['the same page reloaded with a 200', () => intercept.settlePendingPaymentsOnNavigation(42, urlA, 200)],
+    ])('%s, its cap gone meanwhile: nothing asked, and A is not loaded over it', async (_label, leave) => {
+      const loadURL = jest.fn().mockResolvedValue();
+      const asked = await lockedAutoPay(loadURL);
+      leave();
+      await revokeCap();
+      mockCore.setX402Locked(false);
+
+      const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
+      expect(result).toMatchObject({ success: false, code: 'X402_STALE_AUTO_PAY' });
+      expect(corePayments()).toHaveLength(asked);
+      expect(signed).toEqual([]);
+      expect(loadURL).not.toHaveBeenCalled();
+    });
+
+    test("another page's 402 (its headers, not yet committed): nothing asked, and B's card stays", async () => {
+      const loadURL = jest.fn().mockResolvedValue();
+      const asked = await lockedAutoPay(loadURL);
+      detectPagePayment({
+        webContentsId: 42,
+        url: urlB,
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        resourceType: 'mainFrame',
+        responseHeaders: {
+          'PAYMENT-REQUIRED': [b64({
+            ...v2Detected().requirements,
+            accepts: [{ ...v2Detected().requirements.accepts[0], amount: '30000' }],
+          })],
+        },
+      });
+      const b = intercept.getDetectedPayment(42);
+      expect(b?.url).toBe(urlB);
+      mockCore.setX402Locked(false);
+
+      const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
+      expect(result).toMatchObject({ success: false, code: 'X402_STALE_AUTO_PAY' });
+      expect(corePayments()).toHaveLength(asked);
+      expect(loadURL).not.toHaveBeenCalled();
+      expect(intercept.getDetectedPayment(42)).toBe(b);
+    });
+
+    // Codex's seventh review of #1599, §5: the unlock's resume pays from the
+    // account the auto-pay first tried, or not at all: another account
+    // active since, on the same page with the cap still covering, asks the
+    // core nothing and puts the charge on the card for a new decision.
+    test('another account active after the unlock, same page, cap still covering: nothing asked or loaded, and a new decision on the card', async () => {
+      const loadURL = jest.fn().mockResolvedValue();
+      const send = jest.fn();
+      await seedCap();
+      mockCore.setX402Locked(true);
+      webContents.fromId.mockReturnValue(hostedTab({ loadURL, getURL: () => urlA, hostWebContents: { send } }));
+      intercept.noteNavigationStart?.(42);
+      detectPagePayment({
+        webContentsId: 42,
+        url: urlA,
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        resourceType: 'mainFrame',
+        responseHeaders: { 'PAYMENT-REQUIRED': [b64(v2Detected().requirements)] },
+      });
+      await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      intercept.settlePendingPaymentsOnNavigation(42, urlA, 402);
+      const asked = corePayments().length;
+      expect(asked).toBeGreaterThan(0);
+      mockCore.setX402Locked(false);
+      mockGetActiveWalletIndex.mockReturnValue(1);
+
+      const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
+      expect(result).toMatchObject({ success: false, code: 'X402_PAYER_CHANGED' });
+      expect(corePayments()).toHaveLength(asked);
+      expect(signed).toEqual([]);
+      expect(loadURL).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledWith('x402:approval-needed', expect.objectContaining({ webContentsId: 42, url: urlA }));
+      expect(intercept.getDetectedPayment(42)).toMatchObject({ authorizedBy: 'manual' });
+    });
+
+    // Codex's eighth review of #1599, §6: the payer is its address as well:
+    // another record at the same index after the unlock is another payer;
+    // the same address in another case is the same one.
+    test.each([
+      ['another address at the same index', '0x' + 'bb'.repeat(20), false],
+      ['the same address in other case', '0x' + 'AA'.repeat(20), true],
+    ])('the unlock\'s resume, %s: %s', async (_label, after, pays) => {
+      const loadURL = jest.fn().mockResolvedValue();
+      mockGetWalletRecord.mockReturnValue({ type: 'mnemonic', address: '0x' + 'aa'.repeat(20) });
+      const asked = await lockedAutoPay(loadURL);
+      mockCore.setX402Locked(false);
+      mockGetWalletRecord.mockReturnValue({ type: 'mnemonic', address: after });
+      const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
+      if (pays) {
+        expect(result).toEqual({ success: true });
+        expect(signed.map(({ url }) => url)).toEqual([urlA]);
+      } else {
+        expect(result).toMatchObject({ success: false, code: 'X402_PAYER_CHANGED' });
+        expect(corePayments()).toHaveLength(asked);
+        expect(signed).toEqual([]);
+      }
+    });
+
+    test('a held fetch: another account active after the unlock: nothing asked, no redirect, and its card asks for a new decision', async () => {
+      const send = jest.fn();
+      await seedCap();
+      mockCore.setX402Locked(true);
+      webContents.fromId.mockReturnValue(hostedTab({ hostWebContents: { send } }));
+      let settledWith = 'pending';
+      detectPagePayment({
+        webContentsId: 42,
+        url: 'https://api.example/data',
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        resourceType: 'xhr',
+        responseHeaders: { 'PAYMENT-REQUIRED': [b64(v2Detected().requirements)] },
+      }).then((value) => (settledWith = value));
+      await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      expect(intercept.hasPendingUnlockWait(42)).toBe(true);
+      const asked = corePayments().length;
+      mockCore.setX402Locked(false);
+      mockGetActiveWalletIndex.mockReturnValue(1);
+
+      expect(await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 })).toEqual({ success: true });
+      await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+      expect(corePayments()).toHaveLength(asked);
+      expect(signed).toEqual([]);
+      // Held for its card, not redirected.
+      expect(settledWith).toBe('pending');
+      expect(send).toHaveBeenCalledWith('x402:approval-needed', expect.objectContaining({ webContentsId: 42, url: 'https://api.example/data' }));
+    });
+
+    // Codex's seventh review of #1599, §1: the page left while the resumed
+    // payment was with the core, the core then refusing the cap: nothing is
+    // reloaded over the new page (the resume's catch, alone).
+    test('the page left during the resumed core call, the cap then refused: A is not loaded over it', async () => {
+      const loadURL = jest.fn().mockResolvedValue();
+      await lockedAutoPay(loadURL);
+      await revokeCap();
+      mockCore.setX402Locked(false);
+      mockCore.x402.authorize = async (params, context) => {
+        intercept.settlePendingPaymentsOnNavigation(42, urlB, 200);
+        return coreAuthorize(params, context);
+      };
+      try {
+        const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
+        expect(result).toMatchObject({ success: false, code: 'X402_CAP_NOT_COVERED' });
+        expect(loadURL).not.toHaveBeenCalled();
+      } finally {
+        mockCore.x402.authorize = coreAuthorize;
+      }
+    });
+
+    // Codex's eighth review of #1599: another page's 402 (its headers alone,
+    // no start or commit counted) arriving during the resumed core call: the
+    // catch tests page ownership as sign-flow does, and reloads nothing.
+    test("another page's 402 headers during the resumed core call, the cap then refused: A is not loaded over B", async () => {
+      const loadURL = jest.fn().mockResolvedValue();
+      await lockedAutoPay(loadURL);
+      await revokeCap();
+      mockCore.setX402Locked(false);
+      mockCore.x402.authorize = async (params, context) => {
+        detectPagePayment({
+          webContentsId: 42,
+          url: urlB,
+          statusLine: 'HTTP/1.1 402 Payment Required',
+          resourceType: 'mainFrame',
+          responseHeaders: { 'PAYMENT-REQUIRED': [b64({ ...v2Detected().requirements, accepts: [{ ...v2Detected().requirements.accepts[0], amount: '30000' }] })] },
+        });
+        return coreAuthorize(params, context);
+      };
+      try {
+        const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
+        expect(result).toMatchObject({ success: false, code: 'X402_CAP_NOT_COVERED' });
+        expect(loadURL).not.toHaveBeenCalled();
+        expect(intercept.getDetectedPayment(42)?.url).toBe(urlB);
+      } finally {
+        mockCore.x402.authorize = coreAuthorize;
+      }
+    });
+
+    test('still on the page: a cap refusal on resume still reloads it for the card', async () => {
+      const loadURL = jest.fn().mockResolvedValue();
+      await lockedAutoPay(loadURL);
+      await revokeCap();
+      mockCore.setX402Locked(false);
+
+      const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
+      expect(result).toMatchObject({ success: false, code: 'X402_CAP_NOT_COVERED' });
+      expect(loadURL).toHaveBeenCalledWith(urlA);
+    });
   });
 
   test('x402:approve does NOT consume an unrelated resume token (source-mixing fix)', async () => {
@@ -911,6 +1218,89 @@ describe('x402:approve', () => {
     });
     expect(injected?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
     expect(settles()).toEqual([]);
+  });
+
+  // Codex's sixth review of #1599: a held request keeps its page's marks
+  // from its 402. Decided after the page was left, it pays nothing, isn't
+  // offered again, and its card is told so with the code it hands over on.
+  test.each([
+    ['another page committed', () => intercept.settlePendingPaymentsOnNavigation(42, 'https://elsewhere.example/', 200)],
+    ['another page only started', () => intercept.noteNavigationStart(42)],
+  ])('a held subresource decided after %s: nothing signed, the request ends, and the card hears why', async (_label, leave) => {
+    const send = jest.fn();
+    webContents.fromId.mockReturnValue(hostedTab({ hostWebContents: { send } }));
+    const detecting = seedDetection(42, 'xhr');
+    const payment = paymentAsShown(42);
+    leave();
+
+    // Codex's eighth review: refused at Pay already, its wait ended there.
+    const result = await approveAsCard(42);
+    expect(result).toMatchObject({ success: false, code: 'X402_STALE_AUTO_PAY' });
+    await expect(detecting).resolves.toBeNull();
+    expect(corePayments()).toEqual([]);
+    expect(signed).toEqual([]);
+    expect(intercept.hasPendingApproval(payment.detectionId)).toBe(false);
+    expect(intercept.getDetectedPayment(42)).toBeNull();
+    expect(send).not.toHaveBeenCalledWith('x402:approval-result', expect.anything());
+  });
+
+  // Codex's eighth review of #1599, 1b: a refused fetch is never offered or
+  // paid again, its id matching the tab's record notwithstanding; and a held
+  // request whose page was left asks nothing at the panel.
+  test('a held fetch refused: its record goes, and neither its card read nor a Pay with a token minted before finds it', async () => {
+    webContents.fromId.mockReturnValue(hostedTab());
+    const detecting = seedDetection(42, 'xhr');
+    const payment = paymentAsShown(42);
+    const confirmation = await tokenFor(payment);
+    // Refused, as the card's Reject does; read and Pay in that same turn,
+    // before the detector has run on.
+    intercept.settlePendingApproval(payment.detectionId, { approved: false });
+    const read = ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42, detectionId: payment.detectionId });
+    const byTab = ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42, detectionId: null });
+    const paying = ipcHandlers['x402:approve'](fromChrome, {
+      webContentsId: 42,
+      detectionId: payment.detectionId,
+      selectedAcceptIndex: 0,
+      confirmation,
+    });
+    expect(await read).toMatchObject({ success: false });
+    expect(await byTab).toMatchObject({ success: false });
+    expect(await paying).toMatchObject({ success: false });
+    await expect(detecting).resolves.toBeNull();
+    expect(intercept.getDetectedPayment(42)).toBeNull();
+    expect(corePayments()).toEqual([]);
+    expect(signed).toEqual([]);
+  });
+
+  // Codex's ninth review of #1599, 1b: a card read that waited on the
+  // account's balances answers only for a request still waiting then.
+  test.each([
+    ['by its id', (payment) => ({ webContentsId: 42, detectionId: payment.detectionId })],
+    ['by its tab', () => ({ webContentsId: 42, detectionId: null })],
+  ])('a held fetch refused while its card read (%s) waited on balances: the read offers nothing', async (_label, args) => {
+    webContents.fromId.mockReturnValue(hostedTab());
+    const detecting = seedDetection(42, 'xhr');
+    const payment = paymentAsShown(42);
+    let balances;
+    mockGetBalancesWithCache.mockImplementationOnce(() => new Promise((resolve) => (balances = resolve)));
+    const reading = ipcHandlers['x402:get-details'](fromChrome, args(payment));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(balances).toEqual(expect.any(Function));
+    intercept.settlePendingApproval(payment.detectionId, { approved: false });
+    balances({ balances: {}, fromCache: true });
+    expect(await reading).toMatchObject({ success: false });
+    await expect(detecting).resolves.toBeNull();
+  });
+
+  test("a held fetch whose page was left: the approvals panel's request is refused, and its wait ends", async () => {
+    webContents.fromId.mockReturnValue(hostedTab());
+    const detecting = seedDetection(42, 'xhr');
+    const payment = paymentAsShown(42);
+    intercept.noteNavigationStart(42);
+    expect(() => paymentApprovalRequest(fromChrome.sender, payment)).toThrow(expect.objectContaining({ code: 'X402_STALE_AUTO_PAY' }));
+    await expect(detecting).resolves.toBeNull();
+    expect(intercept.hasPendingApproval(payment.detectionId)).toBe(false);
+    expect(intercept.getDetectedPayment(42)).toBeNull();
   });
 
   test('subresource 402 (xhr/fetch/media/...): pays and stashes signature but does NOT navigate the tab', async () => {
@@ -1128,6 +1518,33 @@ describe('x402:get-all-permissions + x402:revoke-permission', () => {
     expect((await ipcHandlers['x402:get-all-permissions'](senderEvent(42))).permissions).toEqual([]);
   });
 
+  // Codex's eighth review of #1599, §4: one site's caps, said whether they
+  // could be read. A revoke still running hides them: unknown, never none.
+  test('read-permissions: the site\'s caps as read; unknown while a revoke for it runs; none once one has', async () => {
+    expect(await ipcHandlers['x402:read-permissions'](senderEvent(42), { origin: A })).toMatchObject({
+      read: true,
+      permissions: [expect.objectContaining({ chainId: 8453 }), expect.objectContaining({ chainId: 100 })],
+    });
+    const realRevoke = mockCore.approval.revoke;
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    mockCore.approval.revoke = async (...args) => {
+      await held;
+      return realRevoke(...args);
+    };
+    try {
+      const revoking = ipcHandlers['x402:revoke-all-for-origin'](senderEvent(42), { origin: A });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect((await ipcHandlers['x402:get-all-permissions'](senderEvent(42))).permissions.filter((cap) => cap.origin === A)).toEqual([]);
+      expect(await ipcHandlers['x402:read-permissions'](senderEvent(42), { origin: A })).toEqual({ read: false });
+      release();
+      expect(await revoking).toEqual({ success: true });
+    } finally {
+      mockCore.approval.revoke = realRevoke;
+    }
+    expect(await ipcHandlers['x402:read-permissions'](senderEvent(42), { origin: A })).toEqual({ read: true, permissions: [] });
+  });
+
   test("a revoke the core refuses is reported as failed, and the cap stands", async () => {
     const realRevoke = mockCore.approval.revoke;
     mockCore.approval.revoke = async () => {
@@ -1287,13 +1704,54 @@ describe('x402:approve with detectionId — strict identity (P1)', () => {
         ],
       },
     });
-    // Map now has detectionId=req-9200 for tab 42. Click arrives for A.
+    // Map now has detectionId=req-9200 for tab 42. Click arrives for A, for
+    // that same tab: never falling through to its newer B.
     const result = await ipcHandlers['x402:approve'](fromChrome, {
+      webContentsId: 42,
       detectionId: 'req-NONEXISTENT-A',
     });
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/stale|superseded/i);
+    // Said as superseded, so the card hands over to the tab's own payment
+    // rather than offering Pay again on one that can't be paid (#1599).
+    expect(result.code).toBe('X402_SUPERSEDED');
     expect(corePayments()).toEqual([]);
+  });
+
+  // Codex's sixth review of #1599: the approvals panel refuses as Pay does,
+  // with the same codes.
+  describe("the approvals panel's request for a card main no longer holds", () => {
+    const pageB64 = Buffer.from(JSON.stringify(v2Detected().requirements)).toString('base64');
+    const detectPage = (id, url) =>
+      detectPagePayment({
+        id,
+        webContentsId: 42,
+        url,
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        resourceType: 'mainFrame',
+        responseHeaders: { 'PAYMENT-REQUIRED': [pageB64] },
+      });
+
+    test('another 402 replaced it: refused as superseded, and the newer one stays', () => {
+      webContents.fromId.mockReturnValue(hostedTab());
+      detectPage(9400, 'https://api.example/article');
+      const a = intercept.getDetectedPayment(42).detectionId;
+      detectPage(9401, 'https://api.example/other');
+      const b = intercept.getDetectedPayment(42);
+      expect(() => paymentApprovalRequest(fromChrome.sender, { webContentsId: 42, detectionId: a }))
+        .toThrow(expect.objectContaining({ code: 'X402_SUPERSEDED' }));
+      expect(intercept.getDetectedPayment(42)).toBe(b);
+    });
+
+    test('its page was left: refused as stale, and its record goes', () => {
+      webContents.fromId.mockReturnValue(hostedTab());
+      detectPage(9402, 'https://api.example/article');
+      const a = intercept.getDetectedPayment(42).detectionId;
+      intercept.noteNavigationStart(42);
+      expect(() => paymentApprovalRequest(fromChrome.sender, { webContentsId: 42, detectionId: a }))
+        .toThrow(expect.objectContaining({ code: 'X402_STALE_AUTO_PAY' }));
+      expect(intercept.getDetectedPayment(42)).toBeNull();
+    });
   });
 
   test('detectionId that matches the tab-keyed map IS allowed to fall through (mainFrame approval-card)', async () => {
@@ -2078,7 +2536,7 @@ describe("x402 payment authority belongs to the window hosting the payment's tab
     expect(loadURL).not.toHaveBeenCalled();
 
     // The hosting window's own Cancel clears it and steps the tab away.
-    expect(await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42 })).toEqual({ success: true });
+    expect(await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42 })).toEqual({ success: true, current: true });
     expect(intercept.getDetectedPayment(42)).toBeNull();
     expect(loadURL).toHaveBeenCalledWith('about:blank');
   });
@@ -2282,6 +2740,7 @@ describe('x402:cancel', () => {
       webContentsId: 42,
       url: 'https://api.example/article',
       statusLine: 'HTTP/1.1 402 Payment Required',
+      resourceType: 'mainFrame',
       responseHeaders: {
         'PAYMENT-REQUIRED': [
           Buffer.from(JSON.stringify(v2Detected().requirements)).toString('base64'),
@@ -2298,6 +2757,7 @@ describe('x402:cancel', () => {
   });
 
   test('falls back to about:blank when no history is available', async () => {
+    detectOn(42, { id: 8301 });
     const loadURL = jest.fn().mockResolvedValue();
     webContents.fromId.mockReturnValue(hostedTab({ canGoBack: () => false, goBack: jest.fn(), loadURL }));
 
@@ -2306,8 +2766,91 @@ describe('x402:cancel', () => {
     expect(loadURL).toHaveBeenCalledWith('about:blank');
   });
 
-  // The renderer runs the Back itself (through goBackInHistory, so the
-  // gateway offer counts it as a traversal) and asks main only to clear.
+  // Codex's fifth review of #1599: navigating needs evidence that the tab is
+  // still on the page that asked.
+  test.each([
+    ['the page replaced its entry with an ordinary page', (tab) => intercept.settlePendingPaymentsOnNavigation(tab, 'https://elsewhere.example/', 200)],
+    ['a reload of the same URL answered 200', (tab) => {
+      intercept.settlePendingPaymentsOnNavigation(tab, 'https://api.example/article', 402);
+      intercept.settlePendingPaymentsOnNavigation(tab, 'https://api.example/article', 200);
+    }],
+    ['no detection on the tab at all', (tab) => intercept.clearDetectedPayment(tab)],
+    // Codex's sixth review: a navigation started and not committed yet (a
+    // reload under way, a slow link) is left alone too.
+    ['a navigation started since, not committed yet', (tab) => intercept.noteNavigationStart(tab)],
+  ])('%s: the detection is cleared, and nothing navigates, with history or without', async (_label, change) => {
+    for (const canGoBack of [true, false]) {
+      detectOn(42, { id: canGoBack ? 8302 : 8303 });
+      change(42);
+      const goBack = jest.fn();
+      const loadURL = jest.fn().mockResolvedValue();
+      webContents.fromId.mockReturnValue(hostedTab({ canGoBack: () => canGoBack, goBack, loadURL }));
+      const answer = await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42 });
+      expect(answer).toEqual({ success: true, current: false });
+      expect(goBack).not.toHaveBeenCalled();
+      expect(loadURL).not.toHaveBeenCalled();
+      expect(intercept.getDetectedPayment(42)).toBeNull();
+      // The renderer's own Back hears the same.
+      detectOn(42, { id: canGoBack ? 8304 : 8305 });
+      change(42);
+      expect(await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42, navigate: false })).toEqual({ success: true, current: false });
+    }
+  });
+
+  // #1599: a card names its detection; an older card's Reject leaves the
+  // tab's newer detection, and its page, alone.
+  test("a cancel naming an older detection than the tab's leaves the newer one and navigates nothing", async () => {
+    require('./intercept').detectPaymentRequiredHandler({
+      webContentsId: 42,
+      url: 'https://api.example/article',
+      statusLine: 'HTTP/1.1 402 Payment Required',
+      resourceType: 'mainFrame',
+      responseHeaders: {
+        'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(v2Detected().requirements)).toString('base64')],
+      },
+    });
+    const current = intercept.getDetectedPayment(42);
+    const goBack = jest.fn();
+    const loadURL = jest.fn().mockResolvedValue();
+    webContents.fromId.mockReturnValue(hostedTab({ canGoBack: () => true, goBack, loadURL }));
+
+    const stale = await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42, detectionId: 'an-older-detection' });
+    expect(stale).toMatchObject({ success: false, stale: true });
+    expect(intercept.getDetectedPayment(42)).toBe(current);
+    expect(goBack).not.toHaveBeenCalled();
+    expect(loadURL).not.toHaveBeenCalled();
+
+    const own = await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42, detectionId: current.detectionId ?? null });
+    expect(own.success).toBe(true);
+    expect(intercept.getDetectedPayment(42)).toBeNull();
+    expect(goBack).toHaveBeenCalledTimes(1);
+    // With no detection left on the tab, nothing shows it is still the
+    // page that asked: cleared, and no Back.
+    const none = await ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42, detectionId: current.detectionId ?? null });
+    expect(none).toEqual({ success: true, current: false });
+    expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
+  // Codex's sixth review of #1599: the last check and the Back are one step
+  // in main, so a commit after main's answer can't be stepped back from.
+  test('the Back runs in the same step as the check: the tab is still on the page when it goes back', async () => {
+    detectOn(42, { id: 8306 });
+    intercept.settlePendingPaymentsOnNavigation(42, 'https://api.example/article', 402);
+    const seen = [];
+    const goBack = jest.fn(() => seen.push(intercept.navigationStarts(42)));
+    webContents.fromId.mockReturnValue(hostedTab({ canGoBack: () => true, goBack, loadURL: jest.fn() }));
+    const starts = intercept.navigationStarts(42);
+
+    const answering = ipcHandlers['x402:cancel'](fromChrome, { webContentsId: 42 });
+    // A reload starting as soon as main has answered: too late to be
+    // stepped back from, because the Back has already gone.
+    intercept.noteNavigationStart(42);
+    expect(await answering).toEqual({ success: true, current: true });
+    expect(goBack).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([starts]);
+  });
+
+  // Only discards: the Back is main's (above), so nothing else asks for one.
   test('navigate: false clears the detection without navigating', async () => {
     require('./intercept').detectPaymentRequiredHandler({
       webContentsId: 42,
@@ -2352,7 +2895,9 @@ describe('x402:refresh-balances', () => {
 
     const result = await ipcHandlers['x402:refresh-balances'](senderEvent(42));
 
-    expect(result).toEqual({ success: true });
+    // The account read, so a card read for another one reads itself again
+    // (#1599).
+    expect(result).toEqual({ success: true, address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' });
     expect(mockClearBalanceCache).toHaveBeenCalledWith(expect.any(String));
     expect(mockGetAllBalances).toHaveBeenCalledTimes(1);
     expect(sidebarSend).toHaveBeenCalledWith('x402:balances-updated', expect.objectContaining({

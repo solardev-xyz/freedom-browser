@@ -127,6 +127,7 @@ const loadNavigationModule = async (options = {}) => {
     SEND_FLOW_DISABLED: 'disabled',
     SEND_FLOW_PRIVATE: 'private',
     SEND_FLOW_SETUP: 'setup',
+    SEND_FLOW_BUSY: 'busy',
   };
   const activeRef = {};
   const tabsRef = { list: [] };
@@ -3025,6 +3026,19 @@ describe('navigation', () => {
 
       expect(global.alert).toHaveBeenCalledWith(
         'Finish setting up Identity & Wallet to accept tips.'
+      );
+    });
+
+    // #1599: a prompt a page waits on has the sidebar; Send doesn't open under it.
+    test('says to finish the request in the sidebar first while one has it', async () => {
+      const ctx = await loadWithChains();
+      ctx.walletUiMocks.openSendFlow.mockReturnValue('busy');
+
+      ctx.mod.loadTarget('ethereum:0x1111111111111111111111111111111111111111@100');
+      await flushMicrotasks();
+
+      expect(global.alert).toHaveBeenCalledWith(
+        'Finish the request open in the sidebar first, then open the tip link again.'
       );
     });
   });

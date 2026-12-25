@@ -4,9 +4,9 @@
  * Create wallet subscreen with unlock.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
-import { loadDerivedWallets, updateWalletSelectorDisplay } from './wallet-selector.js';
+import { loadDerivedWallets, activateAddedWallet, selectionMark } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
 import { presetWalletPath } from './wallet-path-presets.js';
 
@@ -76,7 +76,12 @@ export function initCreateWallet() {
   createWalletDoneBtn = document.getElementById('create-wallet-done');
 
   // Register screen hider
-  registerScreenHider(() => createWalletScreen?.classList.add('hidden'));
+  // Hidden by another screen: this visit is over, and its delayed Touch ID
+  // prompt or answers open nothing over that screen (#1599).
+  registerScreenHider(() => {
+    if (createWalletScreen && !createWalletScreen.classList.contains('hidden')) openVisit += 1;
+    createWalletScreen?.classList.add('hidden');
+  });
 
   setupCreateWalletSubscreen();
 }
@@ -178,20 +183,31 @@ function resetWalletPathForm() {
   showWalletPathError('');
 }
 
+// Which visit of the screen this is: a wallet created after the user left
+// the screen, or came back for another, keeps its account and selects
+// nothing.
+let openVisit = 0;
+
 export async function openCreateWallet() {
   if (refuseSubscreenWhileInFlight('Create wallet screen')) return;
+  openVisit += 1;
 
-  walletState.identityView?.classList.add('hidden');
+  if (!takeSidebar()) return;
   createWalletScreen?.classList.remove('hidden');
 
   resetCreateWalletState();
 
+  // Its first step only on its own visit: a reopened screen is a new
+  // visit's (#1599).
+  const visit = openVisit;
   const status = await window.identity.getStatus();
+  if (visit !== openVisit) return;
 
   if (status.isUnlocked) {
     showCreateWalletStep('name');
   } else {
-    await configureCreateWalletUnlockUI();
+    await configureCreateWalletUnlockUI(visit);
+    if (visit !== openVisit) return;
     showCreateWalletStep('unlock');
   }
 }
@@ -200,6 +216,7 @@ export async function closeCreateWallet() {
   // Guard: skip network requests if screen is already hidden
   if (!createWalletScreen || createWalletScreen.classList.contains('hidden')) return;
 
+  openVisit += 1;
   resetCreateWalletState();
 
   createWalletScreen?.classList.add('hidden');
@@ -241,13 +258,14 @@ function showCreateWalletStep(step) {
   }
 }
 
-async function configureCreateWalletUnlockUI() {
+async function configureCreateWalletUnlockUI(visit = openVisit) {
   try {
     const canUseTouchId = await window.quickUnlock.canUseTouchId();
     const touchIdEnabled = await window.quickUnlock.isEnabled();
 
     const vaultMeta = await window.identity.getVaultMeta();
     const userKnowsPassword = vaultMeta?.userKnowsPassword ?? true;
+    if (visit !== openVisit) return;
 
     if (createWalletTouchIdBtn) {
       createWalletTouchIdBtn.classList.toggle('hidden', !(canUseTouchId && touchIdEnabled));
@@ -258,7 +276,9 @@ async function configureCreateWalletUnlockUI() {
     }
 
     if (canUseTouchId && touchIdEnabled) {
-      setTimeout(() => handleCreateWalletTouchIdUnlock(), 100);
+      setTimeout(() => {
+        if (visit === openVisit) handleCreateWalletTouchIdUnlock();
+      }, 100);
     }
   } catch (err) {
     console.error('[WalletUI] Failed to configure create wallet unlock UI:', err);
@@ -266,16 +286,17 @@ async function configureCreateWalletUnlockUI() {
 }
 
 async function handleCreateWalletTouchIdUnlock() {
+  const visit = openVisit;
   try {
     const result = await window.quickUnlock.unlock();
     if (!result.success) {
       throw new Error(result.error || 'Touch ID cancelled');
     }
 
-    showCreateWalletStep('name');
+    if (visit === openVisit) showCreateWalletStep('name');
   } catch (err) {
     console.error('[WalletUI] Touch ID unlock failed:', err);
-    if (err.message !== 'Touch ID cancelled') {
+    if (visit === openVisit && err.message !== 'Touch ID cancelled') {
       showCreateWalletUnlockError(err.message);
     }
   }
@@ -288,16 +309,17 @@ async function handleCreateWalletPasswordUnlock() {
     return;
   }
 
+  const visit = openVisit;
   try {
     const result = await window.identity.unlock(password);
     if (!result.success) {
       throw new Error(result.error || 'Incorrect password');
     }
 
-    showCreateWalletStep('name');
+    if (visit === openVisit) showCreateWalletStep('name');
   } catch (err) {
     console.error('[WalletUI] Password unlock failed:', err);
-    showCreateWalletUnlockError(err.message);
+    if (visit === openVisit) showCreateWalletUnlockError(err.message);
   }
 }
 
@@ -329,6 +351,9 @@ async function handleCreateWalletSubmit() {
   creatingWallet = true;
   syncCreateWalletSubmit();
   if (createWalletSubmitBtn) createWalletSubmitBtn.textContent = 'Creating…';
+  // This visit, and no selection since: what may select the account added.
+  const visit = openVisit;
+  const since = selectionMark();
 
   try {
     // Only null means the default account: '' is a path that isn't finished.
@@ -341,28 +366,35 @@ async function handleCreateWalletSubmit() {
       throw new Error(result.error);
     }
 
-    walletState.derivedWallets.push(result.wallet);
-
-    if (createWalletResultName) {
-      createWalletResultName.textContent = result.wallet.name;
+    // Its screen writes only on its own visit: a reopened screen is a new
+    // one's (#1599). The account is kept, and selected only while wanted.
+    if (visit === openVisit) {
+      if (createWalletResultName) {
+        createWalletResultName.textContent = result.wallet.name;
+      }
+      if (createWalletResultAddress) {
+        createWalletResultAddress.textContent = result.wallet.address;
+      }
+      if (createWalletResultPath) {
+        createWalletResultPath.textContent = result.wallet.path || '';
+        createWalletResultPath.classList.toggle('hidden', !result.wallet.path);
+      }
     }
-    if (createWalletResultAddress) {
-      createWalletResultAddress.textContent = result.wallet.address;
-    }
-    if (createWalletResultPath) {
-      createWalletResultPath.textContent = result.wallet.path || '';
-      createWalletResultPath.classList.toggle('hidden', !result.wallet.path);
-    }
 
-    walletState.activeWalletIndex = result.wallet.index;
-    updateWalletSelectorDisplay(result.wallet);
-    walletState.fullAddresses.wallet = result.wallet.address || '';
+    // The new account is kept, and becomes the active one while still
+    // wanted (activateAddedWallet), main's too.
+    await activateAddedWallet(result.wallet, {
+      since,
+      stillWanted: () => visit === openVisit && Boolean(createWalletScreen) && !createWalletScreen.classList.contains('hidden'),
+    });
 
-    showCreateWalletStep('success');
+    if (visit === openVisit) showCreateWalletStep('success');
   } catch (err) {
     console.error('[WalletUI] Failed to create wallet:', err);
-    showCreateWalletNameError(err.message || 'Failed to create wallet');
+    // The busy flag and the form are this visit's: a newer visit has its own.
+    if (visit !== openVisit) return;
     creatingWallet = false;
+    showCreateWalletNameError(err.message || 'Failed to create wallet');
     syncCreateWalletSubmit();
     if (createWalletSubmitBtn) createWalletSubmitBtn.textContent = 'Create Wallet';
   }

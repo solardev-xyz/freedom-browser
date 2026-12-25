@@ -32,6 +32,9 @@ const { ownerWallet } = require('./__tests__/helpers/test-owners');
 const { startSafeCore } = require('../../../../test/helpers/fake-safe-core');
 
 const SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE_ADDRESS, kind: 'safe' });
 const FACTORY = '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67';
 const EXECUTOR = ownerWallet(0).address;
 const TOKEN = 'executor-token-' + '5e'.repeat(16);
@@ -582,7 +585,10 @@ describe("a held activation's speed-up, on the core (SAFE-3's PR 7)", () => {
     answers['safe.deploy'] = inTurn({ fee_check: FASTER_VERDICT }, FASTER);
     answers['safe.deployed'] = { deployed: true };
     await service.activateSafe(5, { speedUp: true, sender: CHROME });
-    expect(sent('safe.deploy').map(({ params }) => params)).toEqual([{ safe: 5 }, { safe: 5, fee_ack: true }]);
+    expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
+      { safe: 5, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
+    ]);
     expect(prompts.map((p) => [p.kind, p.view.speedUp, p.view.feeCheck?.maxCost])).toEqual([
       ['wallet.safe_activate', true, FASTER_VERDICT.maxCost],
     ]);
@@ -653,7 +659,7 @@ describe('activate, on the core', () => {
       speedUp: false,
     });
     expect(fits(prompts[0])).toBe(true);
-    expect(sent('safe.deploy')).toEqual([{ context: SHELL, params: { safe: 5 } }]);
+    expect(sent('safe.deploy')).toEqual([{ context: SHELL, params: { safe: 5, expect: SAFE_EXPECT } }]);
     // Exactly the core's transaction, the nonce the one field main added,
     // under its token, as main's own.
     expect(sent('sign.transaction')).toEqual([
@@ -763,8 +769,8 @@ describe('activate, on the core', () => {
     const result = await service.activateSafe(5, { sender: CHROME });
 
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
-      { safe: 5 },
-      { safe: 5, fee_ack: true },
+      { safe: 5, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
     ]);
     expect(prompts).toHaveLength(1);
     const [prompt] = prompts;
@@ -833,8 +839,8 @@ describe('activate, on the core', () => {
     await service.activateSafe(5, { sender: CHROME });
     expect(prompts.map((prompt) => prompt.view.feeAskAgain)).toEqual([false, true]);
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
-      { safe: 5 },
-      { safe: 5, fee_ack: true },
+      { safe: 5, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
     ]);
 
     events.length = 0;
@@ -847,7 +853,7 @@ describe('activate, on the core', () => {
       code: 'USER_REJECTED',
       message: 'User rejected the request',
     });
-    expect(sent('safe.deploy').map(({ params }) => params)).toEqual([{ safe: 5 }]);
+    expect(sent('safe.deploy').map(({ params }) => params)).toEqual([{ safe: 5, expect: SAFE_EXPECT }]);
     expect(events).toEqual(['safe.deploy', 'prompt']);
     expect(journal).toEqual([]);
   });
@@ -894,10 +900,10 @@ describe('activate, on the core', () => {
     await expect(service.activateSafe(5, { sender: CHROME })).rejects.toThrow(/kept changing/);
     expect(prompts).toHaveLength(3);
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
-      { safe: 5 },
-      { safe: 5, fee_ack: true },
-      { safe: 5, fee_ack: true },
-      { safe: 5, fee_ack: true },
+      { safe: 5, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
     ]);
     expect(core.sent('sign.transaction')).toEqual([]);
   });

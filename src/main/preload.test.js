@@ -520,7 +520,6 @@ describe('preload', () => {
         ['origin.eth'],
       ],
       [exposures.swarmPermissions, 'revokeStorage', ['origin.eth'], IPC.SWARM_REVOKE_STORAGE, ['origin.eth']],
-      [exposures.swarmPermissions, 'hasStorageGrant', ['origin.eth'], IPC.SWARM_HAS_STORAGE_GRANT, ['origin.eth']],
       [exposures.swarmManifest, 'get', ['origin.eth'], IPC.SWARM_MANIFEST_GET, ['origin.eth']],
       [exposures.swarmManifest, 'useIndividual', ['origin.eth', 'feeds'], IPC.SWARM_MANIFEST_USE_INDIVIDUAL, [{ origin: 'origin.eth', capability: 'feeds' }]],
       [exposures.swarmManifest, 'disconnect', ['origin.eth'], IPC.SWARM_MANIFEST_DISCONNECT, ['origin.eth']],
@@ -559,7 +558,6 @@ describe('preload', () => {
       [exposures.publishSetup, 'arm', [{ kind: 'buy', planId: 'starter' }], IPC.SWARM_SETUP_ARM, [{ kind: 'buy', planId: 'starter' }]],
       [exposures.publishSetup, 'cancel', [7], IPC.SWARM_SETUP_CANCEL, [7]],
       [exposures.publishSetup, 'dismiss', [7], IPC.SWARM_SETUP_CANCEL, [7, { dismiss: true }]],
-      [exposures.publishSetup, 'trackFundingTx', ['0x' + '1'.repeat(64)], IPC.SWARM_SETUP_TRACK_FUNDING_TX, ['0x' + '1'.repeat(64)]],
       [exposures.publishSetup, 'restartNode', [], IPC.SWARM_SETUP_RESTART_NODE, []],
       [exposures.browsingCredit, 'getState', [], IPC.SWARM_CREDIT_GET_STATE, []],
       [exposures.browsingCredit, 'setSwapEnable', [false], IPC.SWARM_CREDIT_SET_SWAP_ENABLE, [false]],
@@ -1091,7 +1089,9 @@ describe('preload', () => {
         'proxyRpc',
       ],
       dappPermissions: ['grantPermission', 'updateLastUsed', 'isTransactionAutoApproved'],
-      swarmPermissions: ['grantPermission', 'grantMessaging', 'updateLastUsed', 'getAutoApprove'],
+      // The site's screen reads messaging and storage from the permission
+      // it reads (getPermission), one reading for every switch.
+      swarmPermissions: ['grantPermission', 'grantMessaging', 'updateLastUsed', 'getAutoApprove', 'hasMessagingGrant', 'hasStorageGrant'],
       radiclePermissions: ['grantPermission', 'grantSigning', 'updateLastUsed', 'hasSigningGrant', 'getAutoApprove'],
       swarmFeedStore: ['setFeedIdentity', 'hasFeedGrant', 'previewAppScopedIdentity'],
     };

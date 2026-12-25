@@ -8,10 +8,20 @@ const {
   activityProgress,
   buildAgentOutcome,
   createToolReceipt,
+  errorExplanation,
   normalizeAttachmentReceipt,
   normalizePublicationReceipt,
   normalizeWorkspaceReceipt,
 } = require('./agent-progress');
+
+// Rounds 36, 37: postage errors state what was found, never that one
+// should be bought: the batch selected for an upload no longer usable is
+// told apart from no eligible batch at all.
+test('postage errors are about the selected batch and its room', () => {
+  expect(errorExplanation(ERROR_CODES.POSTAGE_SELECTION_UNUSABLE)).toBe('The postage batch selected for this upload is not usable now.');
+  expect(errorExplanation(ERROR_CODES.POSTAGE_UNAVAILABLE)).toBe('No eligible listed postage batch is usable now.');
+  expect(errorExplanation(ERROR_CODES.POSTAGE_CAPACITY_INSUFFICIENT)).toBe('The postage batch has less than 1.5× room for this upload.');
+});
 
 describe('Agent progress projection', () => {
   test('cancellation does not certify that a dispatched action had no effects', () => {
@@ -1724,6 +1734,10 @@ describe('swarm_storage (Codex on #1565)', () => {
     expect(receipt.storage).toEqual({ action: 'status', state: 'none' });
     expect(activityProgress('swarm_storage', receipt).effect).toBe('observed');
     expect(activityProgress('swarm_storage', { storage: { action: 'buy' } }).effect).toBe('changed');
+    // An extension or a top-up says what it is, not "buy" (round 26 on #1571).
+    // Its completed label too (round 27).
+    expect(activityProgress('swarm_storage', { storage: { action: 'extend' } })).toMatchObject({ effect: 'changed', intent: 'Asking to extend Swarm storage', label: 'Asked about extending Swarm storage' });
+    expect(activityProgress('swarm_storage', { storage: { action: 'deposit' } })).toMatchObject({ effect: 'changed', intent: 'Asking to top up the Swarm deposit', label: 'Asked about topping up the Swarm deposit' });
   });
 });
 

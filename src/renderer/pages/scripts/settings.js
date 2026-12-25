@@ -2197,20 +2197,25 @@ const renderSwarmPublishingRow = (settings, setupState) => {
     swarmPublishingBtn.onclick = null;
   };
 
-  if (setupState?.node?.registryMode === 'reused') {
-    swarmPublishingHelp.textContent =
-      'Connected to a Swarm node managed outside Freedom. Set up publishing where that node runs.';
-    hideAction();
-    return;
-  }
+  const outside = setupState?.node?.registryMode === 'reused' || setupState?.node?.registryMode === 'external';
 
   // The publish setup lives inside the wallet sidebar, which is gated by the
   // Identity & Wallet feature flag. If that's off, offering a button would
   // deep-link into a sidebar the user can't open.
   if (settings?.enableIdentityWallet !== true) {
-    swarmPublishingHelp.textContent =
-      'Enable Identity & Wallet under Advanced to publish on Swarm.';
+    swarmPublishingHelp.textContent = outside
+      ? "Freedom doesn't buy storage or top up a Swarm node it doesn't run."
+      : 'Enable Identity & Wallet under Advanced to publish on Swarm.';
     hideAction();
+    return;
+  }
+
+  // Freedom spends only through the node it runs (#1571): another node's
+  // storage is there to look at only.
+  if (outside) {
+    swarmPublishingHelp.textContent = "Freedom doesn't buy storage or top up a Swarm node it doesn't run.";
+    if (setupState.node.status === 'running') showAction('View storage', 'storage');
+    else hideAction();
     return;
   }
 
@@ -2220,25 +2225,13 @@ const renderSwarmPublishingRow = (settings, setupState) => {
     return;
   }
 
-  const readiness = setupState.readiness || {};
-  if (readiness.ok || readiness.key === 'storage-pending') {
-    swarmPublishingHelp.textContent = readiness.message;
-    showAction('Manage storage', 'storage');
-    return;
-  }
-
-  const op = setupState.operation;
-  swarmPublishingHelp.textContent =
-    op?.phase === 'approving'
-      ? 'Waiting for you to approve the purchase in the approvals panel.'
-      : op?.phase === 'awaiting-funds'
-      ? 'Waiting for your payment to the Swarm node.'
-      : op?.phase === 'executing'
-        ? 'Buying storage…'
-        : op?.phase === 'confirming'
-          ? 'Your storage is bought. The Swarm network is confirming it.'
-          : readiness.message || 'Publishing is not set up.';
-  showAction('Set up publishing', 'setup');
+  // The text and the screen its button opens, decided once
+  // (settings-publishing.js, loaded before this script).
+  // eslint-disable-next-line no-undef
+  const row = describePublishingRow(setupState);
+  swarmPublishingHelp.textContent = row.text;
+  if (row.action === 'storage') showAction('Manage storage', 'storage');
+  else showAction('Set up publishing', 'setup');
 };
 
 const refreshSwarmPublishingRow = async () => {

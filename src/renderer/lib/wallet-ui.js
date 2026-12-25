@@ -8,7 +8,7 @@
 import { showOnboarding } from './onboarding.js';
 import { open as openSidebarPanel, isFeatureEnabled as isSidebarFeatureEnabled } from './sidebar.js';
 import { isPrivateWindow } from './private-mode.js';
-import { walletState } from './wallet/wallet-state.js';
+import { walletState, takeSidebar, hideAllSubscreens, startNavigation, promptClaimPending, onPromptClaimsReleased, sidebarClaimPending } from './wallet/wallet-state.js';
 import { isSignatureInFlight, onSignatureFlightChange } from './wallet/signature-flight.js';
 import { truncateAddress, timeAgo } from './wallet/wallet-utils.js';
 import { describeRadicleIdentity } from './wallet/radicle-identity.js';
@@ -21,7 +21,7 @@ import { initDappConnect, updateConnectionBanner } from './wallet/dapp-connect.j
 import { initDappX402, updateX402ConnectionBanner } from './wallet/dapp-x402.js';
 import { initSiweSignin } from './wallet/siwe-signin.js';
 import { initRecentPayments, refreshRecentPayments } from './wallet/recent-payments.js';
-import { initSend, openSend, closeSend } from './wallet/send.js';
+import { initSend, openLinkSend, closeSend } from './wallet/send.js';
 import { initExportMnemonic, closeExportMnemonic } from './wallet/export-mnemonic.js';
 import {
   initAccountList,
@@ -42,9 +42,11 @@ import { initHeldPayments, closeHeldPayments } from './wallet/held-payments.js';
 import { initPublishSetup, openPublishSetup, closePublishSetup } from './wallet/publish-setup.js';
 import { initStampManager, openStampManager, closeStampManager } from './wallet/stamp-manager.js';
 import { initChequebookDeposit, closeChequebookDeposit } from './wallet/chequebook-deposit.js';
-import { initRadicleConnection, updateRadicleConnectionBanner } from './wallet/radicle-connection.js';
+import { initRadicleConnection, updateRadicleConnectionBanner, closeRadiclePerms } from './wallet/radicle-connection.js';
 import { initSwarmConnect, updateSwarmConnectionBanner } from './wallet/swarm-connect.js';
 import { initVaultUnlock } from './wallet/vault-unlock.js';
+import { identityViewFor, queuesPageRequest, refreshesOnOpen } from './wallet/identity-gate.js';
+import { createSidebarUnlock } from './wallet/sidebar-unlock.js';
 import { initPermissionManage, showDappPermissions, showSwarmPermissions, showX402Permissions, closeDappPerms, closeSwarmPerms, closeX402Perms } from './wallet/permission-manage.js';
 import { initPublisherIdentities, closePublisherIdentities } from './wallet/publisher-identities.js';
 import { initPublisherIdentityCreate, closePublisherIdentityCreate } from './wallet/publisher-identity-create.js';
@@ -56,6 +58,9 @@ export { showDappPermissions, showSwarmPermissions, showX402Permissions };
 
 // DOM references owned by the coordinator
 let setupCta;
+// A locked vault whose addresses aren't stored yet: unlock it here.
+let unlockCta;
+let sidebarUnlock = null;
 let privateNotice;
 let swarmIdEl;
 let ipfsIdEl;
@@ -79,6 +84,19 @@ const IPFS_EPHEMERAL_TITLE =
 export function initWalletUi() {
   // Cache coordinator DOM references
   setupCta = document.getElementById('sidebar-setup-cta');
+  unlockCta = document.getElementById('sidebar-unlock-cta');
+  sidebarUnlock = createSidebarUnlock({
+    passwordEl: document.getElementById('sidebar-unlock-password'),
+    passwordBtn: document.getElementById('sidebar-unlock-password-btn'),
+    touchIdBtn: document.getElementById('sidebar-unlock-touchid-btn'),
+    errorEl: document.getElementById('sidebar-unlock-error'),
+    // The core stores the profile's addresses as it unlocks: the sidebar
+    // reads the status again, and a page's request waiting for it opens.
+    onUnlocked: async () => {
+      await updateIdentityState();
+      resumePendingPublishSetup();
+    },
+  });
   setupErrorEl = document.getElementById('sidebar-setup-error');
   setupBtnEl = document.getElementById('sidebar-setup-btn');
   privateNotice = document.getElementById('sidebar-private-notice');
@@ -152,13 +170,27 @@ export function initWalletUi() {
   });
 
   // Listen for sidebar close to clean up sub-screens
+  // A new visit to the legacy unlock: the identity, and whether Touch ID is
+  // set up, read afresh (an unlock may have finished after a close).
+  document.addEventListener('sidebar-opened', () => {
+    // A page's request this visit queued opens once the identity loads.
+    if (refreshesOnOpen(walletState.viewMode)) void updateIdentityState().then(() => resumePendingPublishSetup());
+  });
+
   document.addEventListener('sidebar-closed', () => {
+    // A dismissal in every view (setup's Radicle Manage included): an
+    // opener still reading reopens nothing (#1599).
+    startNavigation();
     pendingPublishSetupTarget = null;
+    // An unlock typed or on its way ends with the sidebar.
+    sidebarUnlock?.end();
     closeAllSubscreens();
   });
 
-  // Initial state check
-  updateIdentityState();
+  // Initial state check: a page's request queued before it (the setup
+  // view) goes once it finds an identity, as after an identity-ready event
+  // (#1599).
+  void updateIdentityState().then(() => resumePendingPublishSetup());
 
   // The Radicle DID shown is the running node's, which a start, a restart
   // or a stop changes (freedom-core design 0008, Main's side): shown again
@@ -198,6 +230,14 @@ function setupCoordinatorListeners() {
   // approval screen is up, so it gets the same treatment as the close
   // button: visibly dead while a device confirmation owns the sidebar.
   const tabs = Array.from(document.querySelectorAll('.sidebar-tab'));
+  // A view switch that waited for a device confirmation goes ahead once it
+  // is answered.
+  onSignatureFlightChange((inFlight) => {
+    if (inFlight || deferredView === null) return;
+    const view = deferredView;
+    deferredView = null;
+    showView(view);
+  });
   onSignatureFlightChange((inFlight) => {
     tabs.forEach(tab => {
       tab.disabled = inFlight;
@@ -209,6 +249,9 @@ function setupCoordinatorListeners() {
   document.querySelectorAll('.sidebar-tab').forEach(tab => {
     tab.addEventListener('click', () => {
       const tabName = tab.dataset.tab;
+      // The user's own tab pick: a page's request still queued doesn't move
+      // them to another tab after it (#1599).
+      pendingPublishSetupTarget = null;
       switchTab(tabName);
       if ((tabName === 'wallet' || tabName === 'nodes') && (walletState.fullAddresses.wallet || walletState.fullAddresses.swarm)) {
         refreshBalances();
@@ -219,6 +262,15 @@ function setupCoordinatorListeners() {
     });
   });
 }
+
+let identityDataReads = 0;
+
+// The status fields both the full identity load and a Radicle refresh write
+// (the identity data, the Radicle DID), as one sequence: neither an older
+// load nor an older refresh writes over a newer one's, and leaving the
+// identity view ends both, so one from before it never writes over the
+// view's next load (#1599).
+let statusWrites = 0;
 
 /**
  * Update identity state - called on init and after state changes
@@ -233,21 +285,27 @@ export async function updateIdentityState() {
     return;
   }
 
+  // Each status read, numbered: only the latest one's answer changes the
+  // view, so an older read answering last (a locked status from before an
+  // unlock, say) never closes a newer visit (#1599).
+  const read = ++statusReads;
   try {
     const status = await window.identity.getStatus();
+    if (read !== statusReads) return;
     // The identity folder couldn't be read (say, it is a symbolic link,
     // which Freedom refuses, K-3): say why here rather than only offering
     // a setup that would fail on the same folder.
     showSetupError(status?.error);
 
-    if (!status.hasVault) {
-      showView('setup');
-      return;
-    }
-
-    if (status.addresses && status.addresses.userWallet) {
+    const view = identityViewFor(status);
+    if (view === 'identity') {
       showView('identity');
       await loadIdentityData();
+      return;
+    }
+    if (view === 'unlock') {
+      showView('unlock');
+      void sidebarUnlock?.offerTouchId();
       return;
     }
 
@@ -255,10 +313,12 @@ export async function updateIdentityState() {
 
   } catch (err) {
     console.error('[WalletUI] Failed to update identity state:', err);
+    if (read !== statusReads) return;
     showSetupError(null);
     showView('setup');
   }
 }
+let statusReads = 0;
 
 /**
  * Show why the identity folder can't be used, or clear it. While a reason is
@@ -272,14 +332,93 @@ function showSetupError(message) {
   if (setupBtnEl) setupBtnEl.disabled = Boolean(message);
 }
 
+/** Whether a sub-screen has the sidebar now. */
+function sidebarScreenUp() {
+  return Boolean(document.querySelector('#sidebar .sidebar-subscreen:not(.hidden)'));
+}
+
 /**
- * Show a specific view
+ * Whether a prompt a page waits on has the sidebar: a modal screen (vault
+ * unlock, SIWE, an x402 card), which covers the tabs and the close button.
+ */
+function sidebarPromptUp() {
+  return Boolean(document.querySelector('#sidebar .sidebar-modal:not(.hidden)')) || promptClaimPending();
+}
+
+// A view switch away from the identity that waited for a device
+// confirmation to be answered (showView): applied once it is.
+let deferredView = null;
+
+// Run `fn` once the wallet home is showing again (a prompt closed): a
+// destination that had to wait goes there then. One waiter at a time.
+let homeWaiter = null;
+function whenHomeShown(fn) {
+  const home = walletState.identityView;
+  if (!home || typeof MutationObserver !== 'function') return;
+  homeWaiter?.disconnect();
+  homeClaimWaiter?.();
+  const done = () => {
+    homeWaiter?.disconnect();
+    homeWaiter = null;
+    homeClaimWaiter?.();
+    homeClaimWaiter = null;
+    fn();
+  };
+  // Detached only once the sidebar is free: the home showing, and no
+  // prompt, screen or signature over it. Otherwise it keeps waiting, and a
+  // release that changes nothing calls nothing again (#1599).
+  const free = () =>
+    !home.classList.contains('hidden') && !sidebarPromptUp() && !sidebarScreenUp() && !isSignatureInFlight();
+  homeWaiter = new MutationObserver(() => {
+    if (free()) done();
+  });
+  homeWaiter.observe(home, { attributes: true, attributeFilter: ['class'] });
+  // A prompt's claim released with the home already showing changes no
+  // class: its release says so instead (#1599).
+  homeClaimWaiter = onPromptClaimsReleased(() => {
+    if (free()) done();
+  });
+}
+let homeClaimWaiter = null;
+
+/**
+ * Show a specific view. Leaving the identity view hands the sidebar over:
+ * the identity's screens close (none stays up over the setup or unlock
+ * step) and takeSidebar() ends the Send session, so a Send still opening
+ * opens nothing there. Entering it shows the wallet home only if no screen
+ * took the sidebar meanwhile (a site's prompt during the setup or unlock
+ * step, say): that screen keeps it, and closing it brings the home back
+ * (#1599).
  */
 function showView(view) {
+  if (walletState.viewMode === 'identity' && view !== 'identity') {
+    // A live device confirmation owns the sidebar: the switch waits for it
+    // to be answered, rather than changing mode with its screen still up.
+    if (isSignatureInFlight()) {
+      deferredView = view;
+      return;
+    }
+    // Leaving the identity: an identity data read, or a Radicle refresh,
+    // still on its way writes nothing (#1599).
+    identityDataReads += 1;
+    statusWrites += 1;
+    closeAllSubscreens();
+    // The prompts a page waits on (vault unlock, SIWE, an x402 card) stay up
+    // through a tab change, but can't be answered without the identity:
+    // their hiders take them down now. The vault unlock is answered; an
+    // x402 card is settled on its own detection (a page's own 402 stays
+    // with main); a SIWE sign-in is parked, and comes back with its tab.
+    hideAllSubscreens();
+    takeSidebar();
+  }
+  deferredView = null;
   walletState.viewMode = view;
   setupCta?.classList.toggle('hidden', view !== 'setup');
+  unlockCta?.classList.toggle('hidden', view !== 'unlock');
   privateNotice?.classList.toggle('hidden', view !== 'private');
-  walletState.identityView?.classList.toggle('hidden', view !== 'identity');
+  // A screen up, or one that took the sidebar and is still loading (a
+  // page's card reading its unlock state), keeps the home hidden (#1599).
+  walletState.identityView?.classList.toggle('hidden', view !== 'identity' || sidebarScreenUp() || sidebarClaimPending());
 
   // Only the identity view has tabs to switch between.
   const tabBar = document.querySelector('.sidebar-tabs');
@@ -290,12 +429,19 @@ function showView(view) {
  * Load and display identity data
  */
 async function loadIdentityData() {
+  // Each read, numbered: an older one answering last writes nothing (#1599).
+  const read = ++identityDataReads;
+  // Its place among the status writes (`statusWrites`): a Radicle refresh
+  // started after it has the newer status.
+  const writes = ++statusWrites;
   try {
     const status = await window.identity.getStatus();
-    walletState.identityData = status;
+    if (read !== identityDataReads) return;
+    if (writes === statusWrites) walletState.identityData = status;
 
     // Load derived wallets (multi-wallet support)
     await loadDerivedWallets();
+    if (read !== identityDataReads) return;
 
     // Display Swarm/Bee address
     if (status.addresses?.beeWallet) {
@@ -336,11 +482,13 @@ async function loadIdentityData() {
       }
     }
 
-    // Display Radicle DID
-    renderRadicleIdentity(status);
+    // Display Radicle DID, unless a Radicle refresh since has a newer one
+    // (a selector load waited on above, say).
+    if (writes === statusWrites) renderRadicleIdentity(status);
 
     // Update security status
-    await updateSecurityStatus();
+    await updateSecurityStatus(() => read === identityDataReads);
+    if (read !== identityDataReads) return;
 
     // Load cached balances first (instant display), then refresh in background
     if (walletState.fullAddresses.wallet || walletState.fullAddresses.swarm) {
@@ -373,8 +521,10 @@ function renderRadicleIdentity(status) {
 }
 
 async function refreshRadicleIdentity() {
+  const writes = ++statusWrites;
   try {
     const status = await window.identity.getStatus();
+    if (writes !== statusWrites || walletState.viewMode !== 'identity') return;
     walletState.identityData = status;
     renderRadicleIdentity(status);
   } catch (err) {
@@ -385,9 +535,11 @@ async function refreshRadicleIdentity() {
 /**
  * Update security status display
  */
-async function updateSecurityStatus() {
+// `isCurrent`: whether the read that asked is still the latest (#1599).
+async function updateSecurityStatus(isCurrent = () => true) {
   try {
     const vaultMeta = await window.identity.getVaultMeta();
+    if (!isCurrent()) return;
 
     if (passwordValueEl) {
       if (vaultMeta?.userKnowsPassword === false) {
@@ -411,6 +563,7 @@ async function updateSecurityStatus() {
   try {
     const canUseTouchId = await window.quickUnlock.canUseTouchId();
     const isEnabled = await window.quickUnlock.isEnabled();
+    if (!isCurrent()) return;
 
     if (!canUseTouchId) {
       touchIdValueEl.textContent = 'Not available';
@@ -422,6 +575,9 @@ async function updateSecurityStatus() {
       touchIdValueEl.textContent = 'Disabled';
     }
   } catch {
+    // A failed read for an older request writes nothing over a newer one's
+    // answer (#1599).
+    if (!isCurrent()) return;
     touchIdValueEl.textContent = '--';
   }
 }
@@ -467,9 +623,17 @@ let pendingPublishSetupTarget = null;
  */
 export function openPublishSetupFromPage(target = 'setup') {
   pendingPublishSetupTarget = null;
+  // A prompt a page waits on has the sidebar: this click's destination waits
+  // for it, as one made before the identity was ready does.
+  if (walletState.viewMode === 'identity' && isSidebarFeatureEnabled() && (sidebarPromptUp() || isSignatureInFlight())) {
+    pendingPublishSetupTarget = target === 'storage' ? 'storage' : 'setup';
+    openSidebarPanel();
+    whenHomeShown(resumePendingPublishSetup);
+    return true;
+  }
   if (openPublishSetupFlow(target)) return true;
   if (!isSidebarFeatureEnabled()) return false;
-  if (walletState.viewMode === 'setup') {
+  if (queuesPageRequest(walletState.viewMode)) {
     pendingPublishSetupTarget = target === 'storage' ? 'storage' : 'setup';
   }
   openSidebarPanel();
@@ -479,6 +643,16 @@ export function openPublishSetupFromPage(target = 'setup') {
 function resumePendingPublishSetup() {
   const target = pendingPublishSetupTarget;
   if (!target || walletState.viewMode !== 'identity') return;
+  // A prompt a page waits on, or a device confirmation, has the sidebar:
+  // the destination is kept, and opens once the home shows again, rather
+  // than switching tabs under the prompt (#1599). A sidebar close or a
+  // dismissed onboarding still drops it.
+  // Another screen up (a Send the user started) is theirs too: the
+  // destination waits for the home as well.
+  if (sidebarPromptUp() || isSignatureInFlight() || sidebarScreenUp()) {
+    whenHomeShown(resumePendingPublishSetup);
+    return;
+  }
   pendingPublishSetupTarget = null;
   openPublishSetupFlow(target);
 }
@@ -499,7 +673,9 @@ const publishSetupRoutedAt = new Map();
  */
 export function routeToPublishSetup(origin, reason = null) {
   if (isSignatureInFlight()) return false;
-  if (document.querySelector('#sidebar .sidebar-subscreen:not(.hidden)')) return false;
+  // A screen up, or a page's card that has claimed the sidebar and is still
+  // reading before it shows (#1599), keeps it.
+  if (sidebarScreenUp() || promptClaimPending()) return false;
   const now = Date.now();
   const last = publishSetupRoutedAt.get(origin);
   if (last !== undefined && now - last < PUBLISH_SETUP_ROUTE_INTERVAL_MS) return false;
@@ -517,19 +693,29 @@ export function routeToPublishSetup(origin, reason = null) {
 // on, open a normal window, finish identity setup), so a single boolean would
 // force the caller to guess — and guessing "enable the feature" at a user
 // whose wallet is already enabled leaves them no path forward (#240).
-// Returns 'ok' when the send screen opened, otherwise one of the reasons.
+// Returns 'ok' when the send screen's opening was accepted (a Safe's opening
+// can still fail after, and says so on the wallet home), otherwise one of
+// the reasons.
 export const SEND_FLOW_OK = 'ok';
 export const SEND_FLOW_DISABLED = 'disabled';
 export const SEND_FLOW_PRIVATE = 'private';
 export const SEND_FLOW_SETUP = 'setup';
+// A prompt a page waits on (vault unlock, SIWE, an x402 card) or a device
+// confirmation has the sidebar: the link doesn't open Send under it (#1599).
+// The sidebar shows that prompt, and the link can be opened again after.
+export const SEND_FLOW_BUSY = 'busy';
 
 export function openSendFlow({ recipient, chainId, amount } = {}) {
   if (!isSidebarFeatureEnabled()) return SEND_FLOW_DISABLED;
   if (walletState.viewMode === 'private') return SEND_FLOW_PRIVATE;
   if (walletState.viewMode !== 'identity') return SEND_FLOW_SETUP;
+  if (sidebarPromptUp() || isSignatureInFlight()) {
+    openSidebarPanel();
+    return SEND_FLOW_BUSY;
+  }
   openSidebarPanel();
   switchTab('wallet');
-  openSend({ recipient, chainId, amount });
+  openLinkSend({ recipient, chainId, amount });
   return SEND_FLOW_OK;
 }
 
@@ -582,6 +768,10 @@ function closeAllSubscreens() {
     console.warn('[WalletUI] Sub-screens not closed: a signature is in flight');
     return;
   }
+  // A dismissal: an opener still reading (Publisher Identities, a
+  // permission screen, a list) shows nothing over the tab picked, and
+  // reopens no closed sidebar (#1599).
+  startNavigation();
 
   closeExportMnemonic();
   closeExportAccounts();
@@ -602,6 +792,13 @@ function closeAllSubscreens() {
   closeDappPerms();
   closeSwarmPerms();
   closeX402Perms();
+  // Its screen hider isn't run here (no hideAllSubscreens): closed like its
+  // siblings. The vault unlock, SIWE and x402 cards are left up on purpose:
+  // prompts a page is waiting on, which survive a tab change or a closed
+  // sidebar and are there when it opens again (modal, they cover the tabs
+  // and the close button anyway). Leaving the identity view answers them
+  // (showView).
+  closeRadiclePerms();
   closePublisherIdentities();
   closePublisherIdentityCreate({ reject: true });
 }

@@ -188,6 +188,27 @@ describe('webcontents-setup', () => {
     expect(x402Intercept.cleanupWebContents).toHaveBeenCalledWith(21);
   });
 
+  // #1599: a page an x402 payment asked from is left as soon as the tab's
+  // next main-frame navigation starts, before it commits.
+  test("hands each main-frame cross-document start to x402's navigation count", () => {
+    const x402Intercept = {
+      cleanupWebContents: jest.fn(),
+      settlePendingPaymentsOnNavigation: jest.fn(),
+      noteNavigationStart: jest.fn(),
+    };
+    const ctx = loadWebContentsSetupModule({ x402Intercept });
+    const contents = createContentsMock({ id: 22, type: 'webview' });
+    ctx.mod.registerWebContentsHandlers();
+    ctx.app.emit('web-contents-created', {}, contents);
+
+    contents.emit('did-start-navigation', {}, 'https://api.example/frame', false, false);
+    contents.emit('did-start-navigation', {}, 'https://api.example/article#top', true, true);
+    expect(x402Intercept.noteNavigationStart).not.toHaveBeenCalled();
+    contents.emit('did-start-navigation', {}, 'https://api.example/article', false, true);
+    expect(x402Intercept.noteNavigationStart).toHaveBeenCalledWith(22);
+    expect(x402Intercept.noteNavigationStart).toHaveBeenCalledTimes(1);
+  });
+
   // #410: iframes need the webview preload for their adblock scriptlets; the
   // <webview> attribute can't turn this on, only the embedder's event can.
   test('attaches tab webviews with the preload running in sub-frames', () => {

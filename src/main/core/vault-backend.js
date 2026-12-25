@@ -170,7 +170,8 @@ function contextOf(page) {
 }
 
 /** A request's failure as a VaultBackendError, the key store's and the
- * secrets file's with main's own message (`call`). */
+ * secrets file's with main's own message, and the core's refusals of the
+ * expected signer in main's words (`call`). */
 function backendError(err) {
   if (err instanceof VaultBackendError) return err;
   const code = err.code || CORE_UNAVAILABLE;
@@ -665,26 +666,24 @@ async function safeDeviceCall(method, params, caller, device, requires) {
  * intent-replace, or `{ standing: { paused? } }` for a request a site's
  * standing rule answers, checked by the core before any key is derived; a
  * page's under `page` with its PageContext. None, from main itself, as
- * before.
+ * before. `expect`, the signer the caller expects (`{ address, kind }`,
+ * freedom-core #702), goes beside it at the top level (`withExpect`).
  */
 function signed(params, { authorization = null, expect = null } = {}) {
   return withExpect(authorization ? { ...params, authorization } : params, expect);
 }
 
 /**
- * Whether the pinned core takes `expect: { address, kind }` on a signing or
- * spending request: the signer the user approved, which it refuses with
- * `SIGNER_CHANGED` when the account resolves to another (freedom-cored
- * 0.48.0). Main builds `expect` for every such request already
- * (wallet/approved-accounts.js `expectFor`); until the core is pinned at
- * that release it is not sent, as an older core refuses a member it
- * doesn't know. Flip this, and nothing else, with the pin.
+ * `params` with `expect: { address, kind }`, the signer the caller expects,
+ * where it has one: the pinned core (freedom-cored 0.48.0, freedom-core
+ * #702) takes it on each of the eleven signing and spending requests, and
+ * refuses with `SIGNER_CHANGED` when the account resolves to another.
+ * Every caller that has one passes it (wallet/approved-accounts.js
+ * `expectFor`; a rule's send, the core's own `send.expect`,
+ * page-core-sends.js).
  */
-const CORE_TAKES_EXPECT = false;
-
-/** `params` with `expect`, where the pinned core takes it (`CORE_TAKES_EXPECT`). */
 function withExpect(params, expect) {
-  return CORE_TAKES_EXPECT && expect ? { ...params, expect } : params;
+  return expect ? { ...params, expect } : params;
 }
 
 /**
@@ -1482,8 +1481,9 @@ const vaultBackend = {
    */
   sign: {
     /**
-     * `options`: `{ authorization, page }`, the confirmation the core checks
-     * and the PageContext of a page's request (`signed`); for a Ledger key
+     * `options`: `{ authorization, page, expect? }`, the confirmation the
+     * core checks, the PageContext of a page's request and the signer it
+     * expects (`signed`); for a Ledger key
      * also `deviceCall`'s `beforeSign`, `hashOnlySurface` and `signal`.
      * @returns {{ raw: string, hash: string, rule?: object }} `rule`: what
      *   became of a flagged `dapp-send`'s "Always allow" (design 0012)
@@ -1699,6 +1699,29 @@ const vaultBackend = {
     /** `{}` → `{ intents }`, the held ones by account and nonce */
     held() {
       return intentsCall('intents.held', {});
+    },
+    /**
+     * The core's own bounded reads of the held intents (freedom-core #700,
+     * cored 0.48.0), each answer within one frame whatever an intent holds:
+     * `{ limit?, cursor? }` → `{ intents, next }`, a page of summaries in
+     * `held`'s order, `next` the cursor of the page after it or null.
+     */
+    heldPage(params = {}) {
+      return intentsCall('intents.held_page', params);
+    },
+    /**
+     * `{ intent_id, offset? }` → `{ fields, data, offset, next }`: the latest
+     * transaction's fields as a summary gives them, and its calldata from
+     * byte `offset`, at most 256 KiB of it, `next` the byte after it or
+     * null. `data` is arbitrary calldata (a Safe owner's signatures among
+     * it): never logged.
+     */
+    fields(params) {
+      return intentsCall('intents.fields', params);
+    },
+    /** `{ intent_id, limit?, cursor? }` → `{ hashes, count, next }`: the hash history, oldest first, a page; each `{ hash, via, at }` */
+    hashes(params) {
+      return intentsCall('intents.hashes', params);
     },
     /** `{}` → `{ intents }` */
     list() {

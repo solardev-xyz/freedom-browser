@@ -3099,6 +3099,36 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
     expect(fs.existsSync(path.join(dataDirs.radicle, 'storage', 'repo'))).toBe(true);
   });
 
+  // #1571: the one wallet Freedom asks the user to pay, read without a node's report.
+  test("the profile's public Bee wallet: derived while unlocked, the vault metadata's while locked, and locked with none kept", async () => {
+    const backend = makeVaultBackendMock({ exists: false, unlocked: false });
+    const mgr = loadIdentityManager(dataDirs, null, backend);
+    // No vault yet: no address, and not a locked vault, from one status read.
+    backend.status.mockClear?.();
+    await expect(mgr.getPublicBeeWallet()).resolves.toEqual({ address: null, locked: false });
+    if (backend.status.mock) expect(backend.status).toHaveBeenCalledTimes(1);
+    await mgr.createNewVault('password-123');
+    // Unlocked: the derived key, whatever the metadata says.
+    const STORED = '0x' + 'be'.repeat(20);
+    const metaPath = path.join(dataDirs.identity, 'vault-meta.json');
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+    meta.addresses.beeWallet = STORED;
+    writeAsCore(metaPath, JSON.stringify(meta));
+    await expect(mgr.getPublicBeeWallet()).resolves.toEqual({ address: '0xbee', locked: false });
+    // Locked: the public address the core keeps, with no derivation.
+    backend.state.unlocked = false;
+    backend.addresses.mockClear();
+    await expect(mgr.getPublicBeeWallet()).resolves.toEqual({ address: STORED, locked: false });
+    expect(backend.addresses).not.toHaveBeenCalled();
+    // Locked, and the metadata keeps none, or one that isn't an address: an unlock is needed.
+    for (const kept of [undefined, 'not-an-address']) {
+      if (kept === undefined) delete meta.addresses.beeWallet;
+      else meta.addresses.beeWallet = kept;
+      writeAsCore(metaPath, JSON.stringify(meta));
+      await expect(mgr.getPublicBeeWallet()).resolves.toEqual({ address: null, locked: true });
+    }
+  });
+
   test('status reports native IPFS ephemeral identity mode', async () => {
     seedIpfsIdentityMetadata();
 

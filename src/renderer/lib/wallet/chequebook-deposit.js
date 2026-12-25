@@ -15,10 +15,11 @@
  * same xDAI pay step and its guards run either way.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
-import { swapHeld, topUpHeld, nextHoldEnd } from './swap-check.js';
+import { openPayments, paymentNotes, landedUnread, settledPayments, describeOpenPayments, describePaymentNotes, describeSettledPayments, dismissibleNotes } from './swap-check.js';
+import { managedOutside, MANAGED_OUTSIDE_DEPOSIT } from './managed-node.js';
 import {
   DEPOSIT_PRESETS,
   DEFAULT_DEPOSIT_XBZZ,
@@ -40,7 +41,17 @@ let amountSection;
 let amountPresets;
 let amountInput;
 let amountError;
+let notesText;
+let accountText;
+let settledText;
+let dismissNotesBtn;
 let presetButtons = [];
+// The button's words beside open payments: the user's acknowledgement.
+const ACKNOWLEDGE_LABEL = 'I checked, top up anyway';
+// The open payments the button acknowledges (their ids, as drawn: the user
+// checked those, and main lets exactly those by), or null; and the notes shown.
+let acknowledging = null;
+let shownNotes = [];
 
 let isOpen = false;
 let setupState = null;
@@ -66,6 +77,10 @@ export function initChequebookDeposit() {
   amountPresets = document.getElementById('chequebook-amount-presets');
   amountInput = document.getElementById('chequebook-amount-input');
   amountError = document.getElementById('chequebook-amount-error');
+  notesText = document.getElementById('chequebook-payment-notes');
+  accountText = document.getElementById('chequebook-account');
+  settledText = document.getElementById('chequebook-payment-settled');
+  dismissNotesBtn = document.getElementById('chequebook-dismiss-notes');
 
   presetButtons = DEPOSIT_PRESETS.map((preset) => {
     const btn = document.createElement('button');
@@ -93,6 +108,10 @@ export function initChequebookDeposit() {
 
   depositBackBtn?.addEventListener('click', () => closeChequebookDeposit());
   depositBtn?.addEventListener('click', () => handleTopUp());
+  // The notes shown, dismissed: they hold nothing back already.
+  dismissNotesBtn?.addEventListener('click', () => {
+    for (const note of dismissibleNotes(shownNotes)) void window.publishSetup?.dismissPaymentNote?.(note.id);
+  });
 
   window.publishSetup?.onState((state) => {
     setupState = state;
@@ -112,7 +131,7 @@ export function initChequebookDeposit() {
 export async function openChequebookDeposit() {
   if (refuseSubscreenWhileInFlight('Chequebook deposit screen')) return;
 
-  walletState.identityView?.classList.add('hidden');
+  if (!takeSidebar()) return;
   depositScreen?.classList.remove('hidden');
   isOpen = true;
 
@@ -178,28 +197,38 @@ function readTime(at) {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
+/**
+ * The account Check Deposit's lists are filtered by: the one read now, or,
+ * after a read that failed (`lastKnown`), the last one read, said so
+ * (Codex round 30): main keeps the previous account after a timeout or 5xx.
+ */
+export function describeAccountRead(state, { lastKnown = false } = {}) {
+  const account = state?.account;
+  const wallet = typeof account?.walletAddress === 'string' ? account.walletAddress : null;
+  const book = account?.chequebook?.address ?? null;
+  const short = (address) => `${address.slice(0, 6)}…${address.slice(-4)}`;
+  if (!wallet) return 'The account these payments are listed for is unknown just now.';
+  const chequebook = book ? `chequebook ${short(book)}` : account.chequebookState === 'absent' ? 'no chequebook' : 'a chequebook Freedom couldn\'t read';
+  if (lastKnown) return `Listed for the last known account: wallet ${short(wallet)}, ${chequebook}. Freedom couldn't read it again just now.`;
+  return `Listed for the account read now: wallet ${short(wallet)}, ${chequebook}.`;
+}
+
 function render() {
   const account = freshRead ? setupState?.account : null;
   const chequebook = account?.chequebook;
   // The last read failed: what is shown is last known, not current.
   const failedNow = freshRead && (readFailed || setupState?.accountError === true);
   const stale = Boolean(account) && (failedNow || account.stale === true);
-  // A top-up whose transfer may still land: the balance may not show it yet.
-  // Past main's cutoff it holds nothing back, but stays as a caution.
-  const pendingDeposit = freshRead ? setupState?.pendingDeposit : null;
-  const pending = topUpHeld(pendingDeposit) ? pendingDeposit : null;
-  // A top-up Freedom confirmed landed that no balance read since shows: the
-  // record that speaks, or one main publishes beside a newer caution.
-  const confirmation = pendingDeposit?.landed ? pendingDeposit : confirmationOf(pendingDeposit);
-  // Past every hold, beside such a confirmation (the balance still doesn't
-  // show it, or can't be read): a deliberate new top-up may go (after a
-  // price read and the approval), with what is known said beside it, never
-  // "used up".
-  const landedLate = Boolean(confirmation) && !pending;
-  // A swap for the last purchase or top-up may still land (its warning not
-  // dismissed): unchanged balances prove nothing yet.
-  const swapPending = freshRead && swapHeld(setupState);
-  scheduleHoldEnd(freshRead ? setupState : null);
+  // Payments that may still land (#1571): while one is open the balance
+  // can't tell whether it went through, so nothing says "used up" and no
+  // plain top-up is offered: they are listed, and a top-up goes only once
+  // the user says they checked. Likewise right after a landing, until a
+  // balance read since its receipt is shown.
+  const open = freshRead ? openPayments(setupState) : [];
+  const landed = freshRead ? landedUnread(setupState) : null;
+  const notes = freshRead ? paymentNotes(setupState) : [];
+  const checkFirst = open.length > 0 || Boolean(landed);
+  shownNotes = notes;
 
   if (currentBzzEl) {
     currentBzzEl.textContent = chequebook?.deposit ? `${chequebook.deposit} xBZZ` : '--';
@@ -207,10 +236,26 @@ function render() {
   if (targetBzzEl) {
     targetBzzEl.textContent = chequebook?.target ? `${chequebook.target} xBZZ` : '--';
   }
-  // Neither offers a top-up: one could add a second deposit on top of one
-  // that landed, or is landing, meanwhile.
-  if (pending || swapPending || (stale && !landedLate) || (!account && failedNow && !landedLate)) {
-    if (depositText) depositText.textContent = holdBackText({ account, stale, failedNow, pending, swapPending });
+  // The account these lists are of, so a result's own account can be matched
+  // with it, or said unknown (Codex round 29).
+  // After a read that failed, the account shown is the last known one. A
+  // balance that only predates a confirmed top-up is of the account read
+  // now (Codex round 31): its balance is said as old, not the account.
+  const accountUnread = Boolean(account) && (failedNow || setupState?.accountError === true);
+  if (accountText) accountText.textContent = describeAccountRead(freshRead ? setupState : null, { lastKnown: accountUnread });
+  if (notesText) notesText.textContent = describePaymentNotes(notes);
+  notesText?.classList.toggle('hidden', notes.length === 0);
+  // What the chain settled, each payment once with whether it landed: the
+  // one place a purchase's "may have gone out" points to (#1571).
+  const settled = freshRead ? settledPayments(setupState) : [];
+  if (settledText) settledText.textContent = describeSettledPayments(settled);
+  settledText?.classList.toggle('hidden', settled.length === 0);
+  // Offered only for notes it can clear: one a shown result keeps says so
+  // on its line instead (Codex round 27).
+  dismissNotesBtn?.classList.toggle('hidden', dismissibleNotes(notes).length === 0);
+  // No top-up on a balance that can't be read now: it says nothing current.
+  if (stale || (!account && failedNow)) {
+    if (depositText) depositText.textContent = holdBackText({ account, open, landed, failed: failedNow || setupState?.accountError === true });
     amountSection?.classList.add('hidden');
     targetRow?.classList.remove('hidden');
     walletRow?.classList.add('hidden');
@@ -225,28 +270,53 @@ function render() {
     chequebook.managed !== false &&
     Boolean(setupState?.canBuy);
 
+  // Freedom's payments that may still land, listed whatever the account
+  // says, a node with no chequebook yet included: a swap of a first purchase
+  // goes out before there is one (#1571).
+  const known = [landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');
   let text;
   if (!account) {
-    text = 'Checking the deposit…';
+    text = ['Checking the deposit…', known].filter(Boolean).join(' ');
   } else if (!chequebook) {
-    text =
-      'Your node does not have a chequebook yet. Your first storage purchase creates it and funds the deposit.';
+    // No chequebook only on the node's word ('absent'); anything else is one
+    // Freedom couldn't read (main's chequebookState, Codex round 27). A
+    // purchase sets one up only where Freedom can buy.
+    const absent = account.chequebookState === 'absent';
+    text = [
+      absent
+        ? `Your node reports no chequebook yet.${setupState?.canBuy && !managedOutside(setupState) ? ' Buying storage normally sets one up.' : ''}`
+        : "Freedom couldn't read your node's chequebook just now.",
+      known,
+    ].filter(Boolean).join(' ');
   } else if (chequebook.managed === false) {
-    text = 'This node manages its chequebook deposit through its own configuration.';
-  } else if (chequebook.needsTopUp) {
-    text =
-      'The deposit is used up, so uploads will stall and downloads use the free tier. Top it up to keep publishing and browsing at full speed; you pay in xDAI, like for storage.';
+    // Its own configuration tops it up; what of Freedom's may still land is
+    // said all the same (#1571).
+    text = ['This node manages its chequebook deposit through its own configuration.', landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');
+  } else if (managedOutside(setupState)) {
+    // Freedom tops up only the node it runs: the figures, where to do it,
+    // and what of Freedom's own may still land (or landed past this read),
+    // so the user can tell before paying there.
+    text = [MANAGED_OUTSIDE_DEPOSIT, landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');
+  } else if (checkFirst) {
+    // What is known, never "used up".
+    text = [landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');
+  } else if (chequebook.needsTopUp === true) {
+    // The node's own figures, agreeing (main's depositNeed).
+    // What happens next is the next check, never a prediction of how it is
+    // paid (Codex round 27).
+    text = 'Your node reports the deposit below its target. Freedom reads the price of a top-up before it asks you to approve one.';
   } else if (amountMode) {
-    text =
-      'Add xBZZ to pay peers for faster downloads and for uploads. You pay in xDAI; your node swaps it for xBZZ.';
+    text = 'Add xBZZ to the deposit your node pays peers from. Freedom reads the price of the amount before it asks you to approve it.';
+  } else if (chequebook.needsTopUp === false) {
+    text = 'Your node reports the deposit at its target.';
   } else {
-    text = 'The deposit is funded. Your node tops it up by itself when you buy storage.';
+    // An absent flag, or figures that contradict each other, say nothing,
+    // and a top-up to the target, priced only on figures that agree, isn't
+    // offered on them.
+    text = "Your node's figures don't say whether the deposit needs a top-up, so no top-up to its target is offered now.";
   }
-  // Beside a confirmation the balance conflicts with, no "used up" or "top it
-  // up": only what is known (both facts, beside a newer caution).
-  if (landedLate) text = pendingDeposit.landed ? lateTopUpText(pendingDeposit, account) : bothText(confirmation, pendingDeposit, account);
-  else if (pendingDeposit && !pending && chequebook) text = `${lateTopUpText(pendingDeposit, account)} ${text}`;
   if (depositText) depositText.textContent = text;
+  acknowledging = checkFirst ? open.map((payment) => payment.id) : null;
 
   amountSection?.classList.toggle('hidden', !amountMode);
   // The node's target caps only a target top-up; an amount can go past it, so
@@ -258,7 +328,7 @@ function render() {
   const walletHolds = amountMode && walletXdaiWei(account) > 0n;
   if (amountSpend) {
     amountSpend.textContent = walletHolds
-      ? `Your node pays for this from the ${account.xdai} xDAI in its wallet first, and asks you for xDAI only if that is not enough.`
+      ? `The price Freedom reads for this counts the ${account.xdai} xDAI and any xBZZ in your node's wallet; you're asked for xDAI only for what is missing.`
       : '';
     amountSpend.classList.toggle('hidden', !walletHolds);
   }
@@ -277,107 +347,48 @@ function render() {
     }
     amountInput?.classList.toggle('error', Boolean(error));
     if (depositBtn) {
-      depositBtn.textContent = amount.plur ? `Top Up ${formatXbzz(amount.plur)} xBZZ` : 'Top Up';
+      depositBtn.textContent = checkFirst ? ACKNOWLEDGE_LABEL : amount.plur ? `Top Up ${formatXbzz(amount.plur)} xBZZ` : 'Top Up';
       depositBtn.disabled = !amount.plur;
       depositBtn.classList.remove('hidden');
     }
     return;
   }
 
+  // A top-up to the target: offered when the deposit needs one, or beside
+  // open payments once the user says they checked.
   const canTopUp =
     amountKnown &&
-    Boolean(chequebook?.needsTopUp) &&
+    Boolean(chequebook) &&
+    (chequebook.needsTopUp === true || checkFirst) &&
     chequebook.managed !== false &&
     setupState?.canBuy;
   if (depositBtn) {
-    depositBtn.textContent = 'Top Up Deposit';
+    depositBtn.textContent = checkFirst ? ACKNOWLEDGE_LABEL : 'Top Up Deposit';
     depositBtn.disabled = false;
   }
   depositBtn?.classList.toggle('hidden', !canTopUp);
 }
 
-// An open screen on a quiet node: no new state arrives when a hold ends, so
-// it looks again itself then.
-let holdTimer = null;
-function scheduleHoldEnd(state) {
-  clearTimeout(holdTimer);
-  holdTimer = null;
-  const end = isOpen ? nextHoldEnd(state) : null;
-  if (end !== null) holdTimer = setTimeout(() => isOpen && render(), end - Date.now() + 50);
-}
-
-/** Why the screen offers no top-up now, with the time of the balance shown. */
-function holdBackText({ account, stale, failedNow, pending, swapPending }) {
-  const at = account ? readTime(account.readAt) : '';
-  const unread = stale || failedNow ? "Freedom couldn't read the deposit just now. " : '';
-  if (swapPending && !pending) {
-    return `${unread}A swap of xDAI for xBZZ your node started may still be on its way, and unchanged balances can still mean it is pending. Check the node wallet's balances on the Nodes card before you top up again.`;
-  }
-  if (pending?.landed) {
-    const amount = pending.amountPlur ? ` of ${formatXbzz(pending.amountPlur)} xBZZ` : '';
-    // Within its hour; the last read failed: say so, and when Top Up returns.
-    if (failedNow) {
-      const confirmed = readTime(pending.confirmedAt);
-      const until = readTime(pending.until);
-      return `Your top-up${amount} landed${confirmed ? ` at ${confirmed}` : ''}. Freedom can't read the balance right now; Top Up comes back once a balance read shows it${until ? `, or at ${until}` : ''}.`;
-    }
-    return `Your top-up${amount} landed. Freedom is reading the balance again before it offers another.`;
-  }
-  if (pending) {
-    const amount = pending.amountPlur ? ` of ${formatXbzz(pending.amountPlur)} xBZZ` : '';
-    const shown = account ? `, so the balance shown${at ? ` (read at ${at})` : ''} may not include it yet` : '';
-    // An earlier top-up confirmed and not yet shown holds longer: said, with
-    // when the last hold ends.
-    const confirmation = confirmationOf(pending);
-    const lastHold = Number.isFinite(pending.holdUntil) && pending.holdUntil > pending.until ? readTime(pending.holdUntil) : '';
-    if (confirmation || lastHold) {
-      const landed = confirmation ? `${landedFact(confirmation, account)} ` : '';
-      return `${unread}${landed}Your last top-up${amount} may still be on its way${shown}. Top Up comes back once the balance shows ${confirmation ? 'both' : 'it'}${lastHold ? `, or at ${lastHold}` : ''}.`;
-    }
-    return `${unread}Your last top-up${amount} may still be on its way${shown}. Top Up comes back once Freedom confirms it, or after 15 minutes if it never arrives.`;
-  }
-  if (!account) return `${unread}This screen updates when the node answers again.`;
-  return `${unread}The balance shown${at ? ` is from ${at} and` : ''} may be out of date. This screen updates when the node answers again.`;
-}
-
 /**
- * A pending top-up past the cutoff: Freedom couldn't confirm it, which is not
- * the same as it never arriving (no balance can confirm some outcomes).
+ * Why the screen offers no top-up now: the balance can't be read, or the one
+ * shown was read before a top-up landed (main marks it stale).
  */
-function lateTopUpText(pendingDeposit, account) {
-  const amount = pendingDeposit.amountPlur ? ` of ${formatXbzz(pendingDeposit.amountPlur)} xBZZ` : '';
-  if (pendingDeposit.landed) return `${landedFact(pendingDeposit, account)} A new top-up adds to it.`;
-  const since = readTime(pendingDeposit.since);
-  const readAt = readTime(account?.readAt);
-  return `Freedom couldn't confirm whether your top-up${amount}${since ? ` from ${since}` : ''} arrived. Check the balance${readAt ? ` (read at ${readAt})` : ''} before you top up again: if it still lands, a new top-up adds to it.`;
+function holdBackText({ account, open, landed, failed }) {
+  const at = account ? readTime(account.readAt) : '';
+  const known = [landed ? landedText(landed) : '', describeOpenPayments(open)].filter(Boolean).join(' ');
+  const unread = failed || !landed ? "Freedom couldn't read the deposit just now." : '';
+  const when = !account
+    ? 'This screen updates when the node answers again.'
+    : `The balance shown${at ? ` is from ${at} and` : ''} may be out of date. This screen updates when the node answers again.`;
+  return [unread, known, when].filter(Boolean).join(' ');
 }
 
-/** A confirmation main publishes beside a newer caution, read like one that speaks. */
-function confirmationOf(pendingDeposit) {
-  const confirmed = pendingDeposit?.confirmed;
-  return confirmed ? { ...confirmed, landed: true, readAt: pendingDeposit.readAt } : null;
-}
-
-/** What is known of a confirmed top-up the balance doesn't show yet. */
-function landedFact(confirmation, account) {
-  const amount = confirmation.amountPlur ? ` of ${formatXbzz(confirmation.amountPlur)} xBZZ` : '';
-  const at = readTime(confirmation.confirmedAt);
-  // Confirmed, and no balance read since has answered (failing, or out).
-  if (confirmation.awaitingRead) {
-    return `Your top-up${amount} landed${at ? ` at ${at}` : ''}. Freedom can't read the balance since then, so the one shown is older.`;
-  }
-  // Confirmed, and a balance read since still doesn't show it (and maybe
-  // the read after that failed): when that balance was read.
-  const readAt = readTime(confirmation.readAt);
-  const unread = account?.stale === true;
-  return `Your top-up${amount} landed${at ? ` at ${at}` : ''}, but the balance${readAt ? ` read at ${readAt}` : ''} doesn't show it yet${unread ? ", and Freedom can't read it again right now" : ''}.`;
-}
-
-/** A confirmed top-up the balance doesn't show, beside a newer one Freedom couldn't confirm. */
-function bothText(confirmation, caution, account) {
-  const amount = caution.amountPlur ? ` of ${formatXbzz(caution.amountPlur)} xBZZ` : '';
-  const since = readTime(caution.since);
-  return `${landedFact(confirmation, account)} Freedom also couldn't confirm whether your other top-up${amount}${since ? ` from ${since}` : ''} arrived. A new top-up adds to both.`;
+/** A landing no balance read since shows. */
+function landedText(landed) {
+  const amount = landed.amountPlur ? ` of ${formatXbzz(landed.amountPlur)} xBZZ` : '';
+  // The time is when Freedom verified its receipt, not when it landed.
+  const at = readTime(landed.at);
+  return `Freedom verified a top-up${amount}${at ? ` at ${at}` : ''}. It is reading the balance again; the one shown was read before that.`;
 }
 
 /** The node wallet's xDAI in wei, 0n when unknown. */
@@ -398,16 +409,33 @@ async function handleTopUp() {
     // most the node may swap (publish-setup-service.js).
     request = { kind: 'deposit', amountPlur: amount.plur };
   }
+  // Beside open payments, the button is the user's word that they checked:
+  // main lets it go ahead and its approval names them.
+  if (acknowledging) request.acknowledged = acknowledging;
   if (depositBtn) depositBtn.disabled = true;
+  const visit = openVisit;
+  const turn = currentSidebarTurn();
   let error = null;
+  let open = null;
+  let about = null;
   try {
     const result = await window.publishSetup?.arm(request);
-    if (result && !result.ok) error = result.error || 'Could not start the top-up.';
+    // Refused on open payments: their ids, which Setup lists live.
+    if (result && !result.ok && result.blocked === true && Array.isArray(result.open)) open = result.open.map((payment) => payment.id);
+    else if (result && !result.ok) {
+      error = result.error || 'Could not start the top-up.';
+      about = result.operation ?? null;
+    }
   } catch (err) {
     error = err?.message || 'Could not start the top-up.';
   } finally {
-    if (depositBtn) depositBtn.disabled = false;
+    // The shared button is this visit's to free: a newer visit set its own.
+    if (depositBtn && visit === openVisit) depositBtn.disabled = false;
   }
+  // Only while this visit still has the sidebar: a screen that took it
+  // meanwhile (a Send) keeps it, and Setup shows the top-up when it is
+  // opened next (#1599).
+  if (visit !== openVisit || turn !== currentSidebarTurn()) return;
   closeChequebookDeposit();
-  openPublishSetup({ error });
+  openPublishSetup({ error, open, about });
 }

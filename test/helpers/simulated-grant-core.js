@@ -30,6 +30,12 @@
  * `core.file(store)` is the file's text as the core would write it.
  * `core.holdKeyReads()` holds the answers to the reads of one key (the
  * store as it stood when each was asked) until its `release()`.
+ * `core.onUserNarrowing(key, projection)`, when set, hears each Swarm flag
+ * a user's caller (the chrome, or a page) revokes on a connected site, even
+ * one already off, as the pinned core counts it (fc-approval's
+ * `SwarmStore::set_flag`, always a narrowing; a chrome or page change is the
+ * user's): a manifest store detaches that projection (D17). Main's own
+ * (`shell`) revokes are no user's change.
  *
  * `attachedCoreClient()` is a core client as core-process.js attaches it
  * to the mirrors: `client.changed(store, key)` sends `approval.changed`, as
@@ -191,6 +197,7 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
         return { grant: structuredClone(all[key]) };
       });
     },
+    onUserNarrowing: null,
     async revoke(params, caller) {
       calls.push({ method: 'approval.revoke', params: structuredClone(params), caller: callerName(caller) });
       const store = storeOf(params);
@@ -199,7 +206,10 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
         throw coreError('forbidden', 'a page revokes only its own grant');
       }
       const all = entries[store];
-      return applying('approval.revoke', true, () => {
+      // A user's flag narrowing on a connected site, applied: its manifest
+      // projection detaches (see above), whether or not its save failed.
+      let narrowedFlag = false;
+      const revoked = () => applying('approval.revoke', true, () => {
         if (what === 'grant') {
           const had = Boolean(all[key]);
           // A disconnect parks the site's batch claims.
@@ -233,10 +243,16 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
           if (!all[key]) return { revoked: false };
           all[key].autoApprove ||= store === 'swarm' ? swarmDefaults() : radicleDefaults();
           all[key].autoApprove[what.flag] = false;
+          narrowedFlag = true;
           return { revoked: true };
         }
         throw coreError('invalid_argument', 'what: unknown for this store');
       });
+      try {
+        return revoked();
+      } finally {
+        if (narrowedFlag && caller !== null && store === 'swarm') await this.onUserNarrowing?.(key, `autoApprove.${what.flag}`);
+      }
     },
     async radicleWrite(params, page) {
       calls.push({ method: 'approval.radicle_write', params: structuredClone(params), caller: callerName(page) });

@@ -157,6 +157,9 @@ const kinds = require('../../../renderer/approvals/approvals-kinds.js');
 const SAFE_INDEX = 5;
 const LEDGER_INDEX = 1000000;
 const SAFE = mockRecords[SAFE_INDEX].address;
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE, kind: 'safe' });
 const PATH = mockRecords[LEDGER_INDEX].path;
 const ZERO = '0x' + '00'.repeat(20);
 const PAGE = {
@@ -471,7 +474,7 @@ describe("main's Safe binding: a Ledger owner's SafeTx", () => {
     // The owner's Ledger signed: its record's check is kept (#1065).
     expect(mockLedgerChecks.splice(0)).toEqual([[LEDGER_INDEX, true]]);
     expect(ledgerRequests('safe.sign_owner').map((m) => [m.context.caller, m.params])).toEqual([
-      ['shell', { safe: SAFE_INDEX, owner: LEDGER_INDEX, safe_tx_hash: SAFE_TX_HASH }],
+      ['shell', { safe: SAFE_INDEX, owner: LEDGER_INDEX, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT }],
     ]);
     expect(devices.bytes()).toEqual(apdus);
     expect(world.replies.every((r) => hex(r.answer) === '9000')).toBe(true);
@@ -838,7 +841,7 @@ describe("a SafeMessage bound to the page's request", () => {
     const [sent] = ledgerRequests('safe.message_sign');
     expect([sent.context.caller, sent.params]).toEqual([
       'shell',
-      { safe: SAFE_INDEX, session: SESSION_ID, owner: LEDGER_INDEX },
+      { safe: SAFE_INDEX, session: SESSION_ID, owner: LEDGER_INDEX, expect: SAFE_EXPECT },
     ]);
     expect(devices.bytes()).toEqual(apdus);
     // The session's ID never left main.

@@ -411,9 +411,13 @@ describe('dapp-permissions — the chrome writes no grant and sets no rule (0011
     // A signing rule stored: Q9's limited one (or today's flag).
     expect(await ipcHandlers['dapp:get-signing-auto-approve']({}, SITE)).toBe(true);
     expect(getSigningAutoApprove(SITE)).toBe(true);
-    // A core that can't answer: nothing.
+    // The read that says whether it was made (#1599).
+    expect(await ipcHandlers['dapp:read-permission']({}, SITE)).toEqual({ read: true, permission: mockApprovals.dapp.entry(SITE) });
+    expect(await ipcHandlers['dapp:read-permission']({}, 'https://never.example')).toEqual({ read: true, permission: null });
+    // A core that can't answer: nothing, and a read that says so.
     jest.spyOn(mockApprovals.approval, 'grants').mockRejectedValue(new Error('down'));
     expect(await ipcHandlers['dapp:get-permission']({}, SITE)).toBeNull();
+    expect(await ipcHandlers['dapp:read-permission']({}, SITE)).toEqual({ read: false });
     expect(await ipcHandlers['dapp:get-all-permissions']({})).toEqual([]);
   });
 });

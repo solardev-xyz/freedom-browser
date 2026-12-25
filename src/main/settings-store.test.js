@@ -92,6 +92,14 @@ describe('settings-store', () => {
     expect(persisted.antPendingSwaps).toEqual([{ wallet: record.wallet, at: 2 }]);
     expect(topUps.load()).toEqual([record]);
     expect(swaps.load()).toEqual([{ wallet: record.wallet, at: 2 }]);
+    // The warning of a buy that may have paid, the same way (round 30 on #1571).
+    expect(mod.loadSettings()).toMatchObject({ antUnresolvedPurchases: [] });
+    const { createUnresolvedPurchaseSettingsStore } = require('./swarm/publish-setup-service');
+    const unresolved = createUnresolvedPurchaseSettingsStore({ loadSettings: mod.loadSettings, saveSettings: mod.saveSettings });
+    const warning = { wallet: record.wallet, id: 'run:3', at: 4 };
+    expect(unresolved.save([warning])).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(userDataDir, 'settings.json'), 'utf-8')).antUnresolvedPurchases).toEqual([warning]);
+    expect(unresolved.load()).toEqual([warning]);
   });
 
   // Strict mode (freedom-core design 0009): off unless the file holds `true`,

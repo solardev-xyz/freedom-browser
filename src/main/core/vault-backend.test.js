@@ -194,6 +194,76 @@ describe('vaultBackend', () => {
     ]);
   });
 
+  // freedom-core #702 (cored 0.48.0, the pinned core): `expect`, the signer
+  // the caller expects, goes at the top level beside the authorization, and
+  // only when one is given; a rule's send passes on the core's own.
+  test("sign.*'s expect goes beside the authorization as given, and not at all without one", async () => {
+    const core = new FakeCore(() => ({ raw: '0x', hash: '0x', signature: '0x' }));
+    const { vaultBackend } = load(core);
+    const key = { kind: 'account', index: 0 };
+    const page = { origin: 'https://app.example', top_origin: 'https://app.example', frame: 1, navigation: 1 };
+    const expect_ = { address: '0x' + 'Ab'.repeat(20), kind: 'vault' };
+    const standing = { standing: { paused: false } };
+    await vaultBackend.sign.transaction(key, { type: 2 }, { authorization: standing, page, expect: expect_ });
+    await vaultBackend.sign.message(key, Uint8Array.from([1]), { authorization: { token: 't' }, expect: expect_ });
+    await vaultBackend.sign.typedData(key, {}, '0x' + '00'.repeat(32), { expect: expect_ });
+    await vaultBackend.sign.transaction(key, { type: 2 }, { authorization: standing, page, expect: null });
+    await vaultBackend.sign.transaction(key, { type: 2 });
+    expect(core.calls.map(({ method, params }) => [method, params])).toEqual([
+      ['sign.transaction', { key, tx: { type: 2 }, authorization: standing, expect: expect_ }],
+      ['sign.message', { key, message: '0x01', authorization: { token: 't' }, expect: expect_ }],
+      ['sign.typed_data', { key, typed_data: {}, expected_hash: '0x' + '00'.repeat(32), expect: expect_ }],
+      ['sign.transaction', { key, tx: { type: 2 }, authorization: standing }],
+      ['sign.transaction', { key, tx: { type: 2 } }],
+    ]);
+  });
+
+  // freedom-core #702: the account that would sign isn't the one expected
+  // (`signer_changed`), or its index names two records (`invalid_argument`,
+  // `ACCOUNT_INDEX_SHARED`, with or without `expect`): main's words, the
+  // core's data kept, sent once and never again. A shared index is the
+  // duplicate account's refusal (`ACCOUNT_AMBIGUOUS`, wallet/account-resolve.js).
+  test("signer_changed and a shared index are refused in main's words, once, the code and data kept", async () => {
+    const refusals = [
+      Object.assign(new Error("The account that would sign isn't the one approved"), { code: 'signer_changed', data: { index: 3 } }),
+      Object.assign(new Error('More than one account has index 3; none signs'), {
+        code: 'invalid_argument',
+        data: { code: 'ACCOUNT_INDEX_SHARED' },
+      }),
+    ];
+    for (const refusal of refusals) {
+      const core = new FakeCore(() => {
+        throw refusal;
+      });
+      const { vaultBackend } = load(core);
+      const key = { kind: 'account', index: 3 };
+      const options = { authorization: { token: 't', handle: 'h' }, expect: { address: '0x' + '11'.repeat(20), kind: 'vault' } };
+      const failed = await vaultBackend.sign.transaction(key, {}, options).catch((err) => err);
+      const code = refusal.code === 'signer_changed' ? 'signer_changed' : 'ACCOUNT_AMBIGUOUS';
+      expect(failed).toMatchObject({ name: 'VaultBackendError', code, data: refusal.data });
+      expect(failed.message).toBe(
+        refusal.code === 'signer_changed'
+          ? 'The account changed while you were approving; nothing was signed. Please review it again.'
+          : "Two accounts in your wallet have this account's number, so Freedom can't tell which one this is."
+      );
+      // x402's and a phone job's refusal read the same.
+      await expect(vaultBackend.x402.authorize({ account: 3, authorization: { token: 't' } })).rejects.toMatchObject({
+        code,
+        message: failed.message,
+      });
+      expect(core.calls.map(({ method }) => method)).toEqual(['sign.transaction', 'x402.authorize']);
+    }
+    // Any other invalid_argument keeps the core's message.
+    const core = new FakeCore(() => {
+      throw Object.assign(new Error('key: expected an object'), { code: 'invalid_argument', data: { code: 'OTHER' } });
+    });
+    const { vaultBackend } = load(core);
+    await expect(vaultBackend.sign.transaction({ kind: 'account', index: 0 }, {})).rejects.toMatchObject({
+      code: 'invalid_argument',
+      message: 'key: expected an object',
+    });
+  });
+
   // freedom-core design 0016, LDG-3's PR 7: a Ledger key's sign.* goes
   // through main's relay (`deviceCall`), never through `call`.
   describe("a Ledger key's sign.* (deviceCall)", () => {
@@ -395,6 +465,10 @@ describe('vaultBackend', () => {
       ['heldNonces', { chain_id: 1, sender: '0x1' }],
       ['usage', undefined],
       ['voidRefusal', { ...id, run }],
+      // cored 0.48.0's bounded reads (freedom-core #700).
+      ['heldPage', { limit: 100, cursor: `1:0x${'ab'.repeat(20)}:0:i-0123456789` }],
+      ['fields', { ...id, offset: 0 }],
+      ['hashes', { ...id, limit: 100, cursor: 0 }],
     ];
     const answers = [];
     for (const [name, params] of calls) {
@@ -423,6 +497,9 @@ describe('vaultBackend', () => {
       'intents.held_nonces',
       'intents.usage',
       'intents.void_refusal',
+      'intents.held_page',
+      'intents.fields',
+      'intents.hashes',
     ]);
     calls.forEach(([, params], i) => {
       expect(core.calls[i].params).toEqual(params ?? {});
@@ -581,10 +658,9 @@ describe('vaultBackend', () => {
   // reference's refusals with their codes.
   // Codex's ninth look at #1566: main passes the signer the user approved
   // (`expect`, freedom-core #702) with each of the eleven requests that take
-  // it; the core takes it from freedom-cored 0.48.0. Until that is pinned,
-  // no request carries it. With the pin this becomes: every one carries the
-  // approved address and kind, exactly.
-  test('`expect` goes with none of the eleven requests until the core takes it', async () => {
+  // it; the pinned core (freedom-cored 0.48.0) takes it on every one. Each
+  // carries the approved address and kind, exactly.
+  test('`expect` goes with each of the eleven requests that take it, exactly as given', async () => {
     const core = new FakeCore(() => ({ raw: '0x', hash: '0x', signature: '0x', job: 'j', state: {}, session: 's' }));
     const { vaultBackend } = load(core);
     const account = { address: '0x1111111111111111111111111111111111111111', kind: 'vault' };
@@ -614,7 +690,19 @@ describe('vaultBackend', () => {
       'safe.message_sign',
       'safe.sign_owner',
     ]);
-    for (const { params } of core.calls) expect(params).not.toHaveProperty('expect');
+    expect(core.calls.map(({ params }) => params.expect)).toEqual([
+      account,
+      account,
+      account,
+      account,
+      account,
+      safe,
+      safe,
+      safe,
+      safe,
+      safe,
+      safe,
+    ]);
   });
 
   // freedom-core #702: the core's refusals of `expect`, in main's words. A

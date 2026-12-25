@@ -44,7 +44,7 @@ const fs = require('fs');
 const path = require('path');
 const log = require('electron-log');
 const antApi = require('./ant-storage-api');
-const { batchIdKey } = require('./swarm-service');
+const { batchIdKey, isUsableStamp, takesNewStamps, hasUnconfirmedTtl } = require('./swarm-service');
 // The publish history is the core's (design 0015, "Methods main calls").
 const { coreOps: publishHistory } = require('./publish-history');
 
@@ -354,12 +354,8 @@ function describeReadError(res, what) {
   if (res?.notSent) return 'The Swarm node is not running.';
   if (res?.timedOut) return 'The Swarm node did not answer in time.';
   if (res?.unreachable || !res?.status) return 'Cannot reach the Swarm node.';
-  // The node's own message may end in a stop of its own: drop it, so the
-  // sentence doesn't read "(HTTP 500: Internal error.)."
-  const message = typeof res.message === 'string' ? res.message.trim().replace(/[.!?]+$/, '') : '';
-  return `The Swarm node did not give ${what} (HTTP ${res.status}${
-    message ? `: ${message}` : ''
-  }). Try again.`;
+  // The node's own words are never shown on a storage screen (#1571).
+  return `The Swarm node did not give ${what} (HTTP ${res.status}). Try again.`;
 }
 
 /**
@@ -440,10 +436,10 @@ function describeMoveError(res) {
     return 'It took more than an hour. Move it again to finish; what was done is kept.';
   }
   switch (res.status) {
+    // The node's or relay's own words are never shown: they could name a
+    // payment nobody has checked (#1571).
     case 400:
-      return res.message
-        ? `The batch's relay refused it: ${res.message}`
-        : 'The Swarm node refused it.';
+      return "The batch's relay or the Swarm node refused it (HTTP 400).";
     case 402:
       return 'The batch is full, or its relay takes no more uploads.';
     case 422:
@@ -453,7 +449,15 @@ function describeMoveError(res) {
     case 503:
       return 'The Swarm node cannot stamp yet. Try again in a few minutes.';
     default:
-      return `Some of it was not stored again${res.message ? `: ${res.message}` : ` (HTTP ${res.status})`}. Try again.`;
+    {
+      // Only the counts of a partial re-upload are taken from the node's
+      // answer, as numbers it validated: never its words.
+      const partial = /\b(\d{1,9}) of (\d{1,9}) chunks not pushed\b/.exec(typeof res.message === 'string' ? res.message : '');
+      if (partial && Number(partial[1]) <= Number(partial[2])) {
+        return `${Number(partial[1])} of its ${Number(partial[2])} chunks were not stored again (HTTP ${res.status}). Try again.`;
+      }
+      return `Some of it was not stored again (HTTP ${res.status}). Try again.`;
+    }
   }
 }
 
@@ -539,7 +543,7 @@ async function runMove(current) {
  */
 const STALE_LIST = 'This list is out of date. Cancel to see which uploads still need moving.';
 
-async function startMove({ references, batchId, seenMove } = {}) {
+async function startMove({ references, batchId, seenMove, fromBatchId = null } = {}) {
   if (job && !job.finishedAt) return { ok: false, error: 'Another move is still running.' };
   const target = typeof batchId === 'string' ? batchIdKey(batchId) : '';
   if (!BATCH_ID.test(target)) return { ok: false, error: 'Pick a batch to move them to.' };
@@ -553,6 +557,8 @@ async function startMove({ references, batchId, seenMove } = {}) {
 
   // The history is read here, with the node, so nothing waits between the
   // check below and the job's start.
+  // The node's list is a boundary read (node-read-boundary.js): recorded
+  // for the setup service as it answers, before the others are awaited.
   const [stamps, pins, node, published] = await Promise.all([
     antApi.getStamps(),
     antApi.getPins(),
@@ -570,8 +576,32 @@ async function startMove({ references, batchId, seenMove } = {}) {
   const batch = (Array.isArray(stamps.data?.stamps) ? stamps.data.stamps : []).find(
     (entry) => batchIdKey(entry?.batchID) === target
   );
-  if (!batch || batch.usable !== true) {
-    return { ok: false, error: 'That batch is not usable. Pick another one.' };
+  // Either way the screen's list is out of date: it reads it again
+  // (`batchesChanged`, Codex round 28).
+  if (!batch || !isUsableStamp(batch)) {
+    return { ok: false, error: 'That batch is not usable. Pick another one.', batchesChanged: true };
+  }
+  // On this fresh read, by the picker's own rule: a full batch takes no new
+  // stamp without overwriting (swarm-service.js takesNewStamps).
+  if (!takesNewStamps(batch)) {
+    return { ok: false, error: 'That batch has no room left. Pick another one.', batchesChanged: true };
+  }
+  // Nor one whose countdown the node no longer confirms on this read (Codex
+  // round 31): the picker offers only batches that outlive their source.
+  if (hasUnconfirmedTtl(batch)) {
+    return { ok: false, error: "Your node can't confirm that batch's time remaining just now. Pick another one.", batchesChanged: true };
+  }
+  // Leaving an expiring batch: on this fresh read, the target must outlast
+  // it, both lifetimes known (Codex round 32); the source extended since the
+  // offer was drawn, it may not any more. A source no longer listed, or with
+  // no confirmed countdown, has nothing to outlast.
+  const from = typeof fromBatchId === 'string' ? batchIdKey(fromBatchId) : '';
+  if (BATCH_ID.test(from)) {
+    const source = stamps.data.stamps.find((entry) => batchIdKey(entry?.batchID) === from);
+    const known = (entry) => entry && !hasUnconfirmedTtl(entry) && Number.isFinite(entry.batchTTL);
+    if (known(source) && known(batch) && !(batch.batchTTL > source.batchTTL)) {
+      return { ok: false, error: 'That batch no longer lasts longer than the one these uploads are on. Pick another one.', batchesChanged: true };
+    }
   }
   const list = readPinList(pins);
   if (!list) return { ok: false, error: PIN_LIST_UNREADABLE };

@@ -57,6 +57,9 @@ jest.mock('../../core/core-process', () => ({
 }));
 
 const SAFE = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE, kind: 'safe' });
 const OWNERS = ['0x' + '0a'.repeat(20), '0x' + '0b'.repeat(20), '0x' + '0c'.repeat(20)];
 const TO = '0x2222222222222222222222222222222222222222';
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -427,7 +430,7 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
     expect(sent()[2]).toEqual({
       method: 'safe.propose',
       caller: 'shell',
-      params: { safe: 5, safe_tx_hash: SAFE_TX_HASH, authorization: { token: 'token-1' }, display: DISPLAY },
+      params: { safe: 5, safe_tx_hash: SAFE_TX_HASH, authorization: { token: 'token-1' }, display: DISPLAY, expect: SAFE_EXPECT },
     });
     expect(methods()).toEqual(['safe.prepare', 'approval.issue', 'safe.propose']);
     expect(pendingStore.refreshPending).toHaveBeenCalledWith(5);
@@ -632,8 +635,8 @@ describe("owners: safe.sign_owner", () => {
     await expect(transactions.signSafePending(5, 1)).rejects.toMatchObject({ code: 'SAFE_DISCARDED' });
     await expect(transactions.signSafePending(5, undefined)).rejects.toMatchObject({ code: 'SAFE_DISCARDED' });
     expect(fake.sent('safe.sign_owner').map((m) => [m.context.caller, m.params])).toEqual([
-      ['shell', { safe: 5, safe_tx_hash: SAFE_TX_HASH }],
-      ['shell', { safe: 5, owner: 1, safe_tx_hash: SAFE_TX_HASH }],
+      ['shell', { safe: 5, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT }],
+      ['shell', { safe: 5, owner: 1, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT }],
     ]);
     expect(pendingStore.refreshPending).toHaveBeenCalledTimes(2);
     expect(coreSends.cachedState(5).collected).toBe(2);
@@ -885,7 +888,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
 
     expect(steps()).toEqual(['safe.pending', 'safe.execute', 'sign.transaction', 'safe.executed', 'approval.discard']);
     expect(fake.sent('safe.execute').map((m) => [m.context.caller, m.params])).toEqual([
-      ['shell', { safe: 5, safe_tx_hash: SAFE_TX_HASH }],
+      ['shell', { safe: 5, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT }],
     ]);
     // The executor signs the prepared send, its nonce main's, with the
     // core's own token: { token, kind: "executor-send" }, under shell.
@@ -943,6 +946,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
     stop();
     dropped.mockRestore();
   });
+
 
   // The board's execution (approvals/safe-boards.js `confirmExecutorFee`):
   // a fee ask confirmed in the board's window's panel (`panel`, approving
@@ -1002,8 +1006,8 @@ describe('the execution: safe.execute (PR 4b)', () => {
 
     const state = await execute({ feeConfirmation: outcome.feeConfirmation });
     expect(fake.sent('safe.execute').map((m) => m.params)).toEqual([
-      { safe: 5, safe_tx_hash: SAFE_TX_HASH },
-      { safe: 5, safe_tx_hash: SAFE_TX_HASH, fee_ack: true },
+      { safe: 5, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT },
+      { safe: 5, safe_tx_hash: SAFE_TX_HASH, fee_ack: true, expect: SAFE_EXPECT },
     ]);
     expect(state.status).toBe('executed');
     expect(fake.sent('sign.transaction')).toHaveLength(1);
@@ -1426,7 +1430,7 @@ describe('an entry from an older version, and a changed setup (PR 9)', () => {
     await setup({ 'safe.pending': { states: [OLD_READY] } });
     const state = await execute();
     expect(state).toMatchObject({ safeTxHash: SAFE_TX_HASH, status: 'executed', executed: { hash: expect.any(String) } });
-    expect(fake.sent('safe.execute').map((m) => m.params)).toEqual([{ safe: 5, safe_tx_hash: SAFE_TX_HASH }]);
+    expect(fake.sent('safe.execute').map((m) => m.params)).toEqual([{ safe: 5, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT }]);
     expect(fake.sent('sign.transaction')[0].params.authorization).toEqual({ token: expect.stringMatching(/^exec-/), kind: 'executor-send' });
     expect(fake.sent('safe.executed')).toHaveLength(1);
     expect(fake.sent('safe.sign_owner')).toEqual([]);

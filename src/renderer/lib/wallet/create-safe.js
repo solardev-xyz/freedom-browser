@@ -15,8 +15,8 @@
  * and the name, so the user creates the account again once it matches.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
-import { loadDerivedWallets, activateAddedWallet } from './wallet-selector.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
+import { loadDerivedWallets, activateAddedWallet, selectionMark } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
 import { truncateAddress, isSafeAccount, showInlineError, hideInlineError } from './wallet-utils.js';
 import { renderDeviceAccountList } from './device-account-list.js';
@@ -79,8 +79,14 @@ export function initCreateSafe() {
   presetButtons.forEach((btn) => btn.addEventListener('click', () => selectPreset(btn)));
 }
 
+// Which visit of the screen this is: a Safe created after the user left
+// the screen, or came back for another, keeps its account and selects
+// nothing.
+let openVisit = 0;
+
 export function openCreateSafe() {
-  walletState.identityView?.classList.add('hidden');
+  openVisit += 1;
+  if (!takeSidebar()) return;
   screen?.classList.remove('hidden');
 
   resetFlowState();
@@ -107,9 +113,12 @@ function resetFlowState() {
   phoneCheckOffered = false;
   phoneChecking = false;
   phoneCheckAttempt += 1; // a check still out answers into nothing
+  creating = false; // a creation still out is the visit before's
   lastCheckedName = null;
   if (nameInput) nameInput.value = '';
   hideInlineError(errorEl);
+  // A new visit's button: never an earlier visit's "Creating…" (#1599).
+  if (submitBtn) submitBtn.textContent = 'Create Account';
   selectPreset(presetButtons[0]);
 }
 
@@ -277,8 +286,11 @@ function renderOwnerList() {
  * here, for the owners as the core's file has them now. False (the core's
  * own message shows) if none of the selected owners reads unchecked.
  */
-async function offerPhoneCheck() {
+async function offerPhoneCheck(visit = openVisit) {
   await loadDerivedWallets();
+  // Offered only on the visit the refusal came for (#1599): a reopened
+  // screen is a new visit's, and hears nothing of it.
+  if (visit !== openVisit) return true;
   if (uncheckedPhoneOwners().length === 0) return false;
   phoneCheckOffered = true;
   lastCheckedName = null;
@@ -297,17 +309,26 @@ function toggleOwner(index) {
 }
 
 function updateSubmitState() {
-  if (submitBtn) submitBtn.disabled = selectedOwners.length !== ownersNeeded || phoneChecking;
+  // Off while a creation runs: an owner or preset change can't offer a
+  // second one (#1599).
+  if (submitBtn) submitBtn.disabled = selectedOwners.length !== ownersNeeded || phoneChecking || creating;
 }
 
+// A creation pressed and not yet answered, on this visit.
+let creating = false;
+
 async function handleCreate() {
-  if (selectedOwners.length !== ownersNeeded || phoneChecking) return;
+  if (selectedOwners.length !== ownersNeeded || phoneChecking || creating) return;
+  // This visit, and no selection since: what may select the account added.
+  const visit = openVisit;
+  const since = selectionMark();
 
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.textContent = 'Creating…';
   }
   hideInlineError(errorEl);
+  creating = true;
 
   try {
     const result = await window.wallet.createSafe(
@@ -316,21 +337,31 @@ async function handleCreate() {
       threshold
     );
     if (!result.success) {
-      if (result.code === 'REMOTE_ACCOUNT_UNCHECKED' && (await offerPhoneCheck())) return;
+      if (result.code === 'REMOTE_ACCOUNT_UNCHECKED' && (await offerPhoneCheck(visit))) return;
       throw new Error(result.error);
     }
 
-    accountAdded = true;
-    if (resultName) resultName.textContent = result.wallet.name;
-    if (resultAddress) resultAddress.textContent = result.wallet.address;
+    // A reread on close for this visit's add only: an earlier visit's is
+    // listed already (activateAddedWallet keeps its record, #1599).
+    if (visit === openVisit) accountAdded = true;
+    // Its screen writes only on its own visit: a reopened screen is a new
+    // one's (#1599). The account is kept, and selected only while wanted.
+    if (visit === openVisit) {
+      if (resultName) resultName.textContent = result.wallet.name;
+      if (resultAddress) resultAddress.textContent = result.wallet.address;
+    }
 
-    await activateAddedWallet(result.wallet);
-    showStep('success');
+    await activateAddedWallet(result.wallet, {
+      since,
+      stillWanted: () => visit === openVisit && Boolean(screen) && !screen.classList.contains('hidden'),
+    });
+    if (visit === openVisit) showStep('success');
   } catch (err) {
     console.error('[CreateSafe] Failed to create account:', err);
-    showInlineError(errorEl, err.message || 'Failed to create the account');
+    if (visit === openVisit) showInlineError(errorEl, err.message || 'Failed to create the account');
   } finally {
-    if (submitBtn) {
+    if (visit === openVisit) creating = false;
+    if (submitBtn && visit === openVisit) {
       submitBtn.textContent = 'Create Account';
       updateSubmitState();
     }

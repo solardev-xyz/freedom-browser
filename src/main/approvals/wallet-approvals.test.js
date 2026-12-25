@@ -108,7 +108,9 @@ function setup({
   const approvals = createWalletApprovals({
     walletPrompt: jest.fn(async (windowId, spec) => {
       prompts.push({ windowId, ...spec });
-      return decisions.length ? decisions.shift() : { approve: true, choices: {} };
+      const next = decisions.length ? decisions.shift() : { approve: true, choices: {} };
+      // A decision may be the prompt's own behaviour, given its spec.
+      return typeof next === 'function' ? next(spec) : next;
     }),
     chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
     accounts: accountResolveFor(() => meta, {
@@ -1127,7 +1129,6 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     chainId: 100,
     cost: '420000000000000000',
     reserve: '15000000000000000',
-    toSend: null,
     price: '2500000000000000',
     size: 688_000_000,
     days: 30,
@@ -1150,14 +1151,19 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
       chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       cost: '420000000000000000',
       reserve: '15000000000000000',
-      toSend: null,
+      fundsReceived: false,
       price: '2500000000000000',
       size: 688_000_000,
       days: 30,
       immutable: true,
       batch: null,
       deposit: null,
-      earlier: null,
+      open: null,
+      unresolved: false,
+      noRoomListed: false,
+      roomUnconfirmed: false,
+      roomAt: null,
+      besideOpen: null,
     });
     expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
     expect(prompt.choices({})).toEqual({});
@@ -1166,19 +1172,67 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     // An extension and a deposit fit the template too.
     await env.approvals.confirmStorage(request({ action: 'extend', batch: BATCH, size: null, days: 90, immutable: null }));
     await env.approvals.confirmStorage(
-      request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '5000000000000000', reserve: '15000000000000000', toSend: '10000000000000000' })
+      request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '5000000000000000', reserve: '15000000000000000', fundsReceived: true })
     );
     for (const prompt of env.prompts.slice(1)) {
       expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
     }
-    expect(env.prompts[2].view).toMatchObject({ action: 'deposit', deposit: '5000000000000000', reserve: '15000000000000000', toSend: '10000000000000000' });
+    expect(env.prompts[2].view).toMatchObject({ action: 'deposit', deposit: '5000000000000000', reserve: '15000000000000000', fundsReceived: true });
+    // Funds received is a yes or no, nothing else.
+    await expect(env.approvals.confirmStorage(request({ fundsReceived: 'yes' }))).rejects.toThrow(/fundsReceived is malformed/);
 
-    // A top-up's Try Again: the earlier top-up it repeats, and how that one stands.
+    // Beside open payments (#1571): listed.
+    // The bridge's word that it was sent reaches the card, and only that (round 22).
+    const open = [
+      { kind: 'deposit', amount: '1000000000000000', at: 1797000000000, hash: '0x1111111111111111111111111111111111111111111111111111111111111111', sent: true },
+      { kind: 'swap', amount: '432000000000000000', at: 1797000000001, hash: null, sent: false },
+    ];
     await env.approvals.confirmStorage(
-      request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', earlier: { state: 'unconfirmed', deposit: '1000000000000000' } })
+      request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', open })
     );
-    expect(env.prompts[3].view.earlier).toEqual({ state: 'unconfirmed', deposit: '1000000000000000' });
+    expect(env.prompts[3].view.open).toEqual(open);
+    // All of them, past eight (round 10): 65, the newest included, and an external ceiling marked.
+    const many = Array.from({ length: 65 }, (_, i) => ({ kind: 'deposit', amount: String(i + 1), at: 1797000000000 + i, hash: null, sent: false }));
+    await env.approvals.confirmStorage(request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', open: many }));
+    expect(env.prompts.at(-1).view.open).toEqual(many);
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
     expect(kinds.checkMessage(message(env.prompts[3].kind, env.prompts[3].view)).valid).toBe(true);
+
+    // A buy beside an earlier one that may have paid (round 30): said on
+    // the card; only a buy carries it, and only as a boolean.
+    await env.approvals.confirmStorage(request({ unresolved: true }));
+    expect(env.prompts.at(-1).view).toMatchObject({ action: 'buy', unresolved: true });
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
+    await env.approvals.confirmStorage(request({ action: 'extend', batch: BATCH, size: null, days: 90, immutable: null, unresolved: true }));
+    expect(env.prompts.at(-1).view.unresolved).toBe(false);
+    await expect(env.approvals.confirmStorage(request({ unresolved: 'yes' }))).rejects.toThrow("a storage purchase's unresolved is malformed");
+    // No batch listed with room (round 31): a buy or an extension carries
+    // it, a top-up never, and only as a boolean.
+    await env.approvals.confirmStorage(request({ noRoomListed: true }));
+    expect(env.prompts.at(-1).view).toMatchObject({ action: 'buy', noRoomListed: true });
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
+    await env.approvals.confirmStorage(request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', noRoomListed: true }));
+    expect(env.prompts.at(-1).view.noRoomListed).toBe(false);
+    await expect(env.approvals.confirmStorage(request({ noRoomListed: 1 }))).rejects.toThrow("a storage purchase's noRoomListed is malformed");
+    // Room not established (round 32): carried the same way.
+    await env.approvals.confirmStorage(request({ roomUnconfirmed: true }));
+    expect(env.prompts.at(-1).view).toMatchObject({ noRoomListed: false, roomUnconfirmed: true });
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
+    await expect(env.approvals.confirmStorage(request({ roomUnconfirmed: 'no' }))).rejects.toThrow("a storage purchase's roomUnconfirmed is malformed");
+    // When that list was read (round 35): carried for the dated fact, never
+    // on a top-up, and only as a time.
+    await env.approvals.confirmStorage(request({ noRoomListed: true, roomAt: 1797000000000 }));
+    expect(env.prompts.at(-1).view).toMatchObject({ noRoomListed: true, roomAt: 1797000000000 });
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
+    await env.approvals.confirmStorage(request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '1000000000000000', roomAt: 1797000000000 }));
+    expect(env.prompts.at(-1).view.roomAt).toBeNull();
+    await expect(env.approvals.confirmStorage(request({ roomAt: 'now' }))).rejects.toThrow("a storage purchase's roomAt is malformed");
+    // Top-ups open beside a buy's deposit (round 32): a buy carries them.
+    const beside = [{ kind: 'deposit', amount: '1000000000000000', at: 1797000000000, hash: null, sent: true }];
+    await env.approvals.confirmStorage(request({ besideOpen: beside }));
+    expect(env.prompts.at(-1).view.besideOpen).toEqual(beside);
+    expect(kinds.checkMessage(message(env.prompts.at(-1).kind, env.prompts.at(-1).view)).valid).toBe(true);
+    await expect(env.approvals.confirmStorage(request({ besideOpen: [{ kind: 'nope' }] }))).rejects.toThrow("a storage purchase's besideOpen is malformed");
   });
 
   test('rejected, withdrawn or its window closed: REJECTED; the budget full: LIMITED; no window: nothing asked', async () => {
@@ -1203,8 +1257,25 @@ describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", 
     await expect(env.approvals.confirmStorage(request({ batch: 'not-a-batch' }))).rejects.toThrow("batch is malformed");
     await expect(env.approvals.confirmStorage(request({ deposit: 'lots' }))).rejects.toThrow("deposit is malformed");
     await expect(env.approvals.confirmStorage(request({ price: '0.25' }))).rejects.toThrow('price is malformed');
-    await expect(env.approvals.confirmStorage(request({ earlier: { state: 'landed', deposit: null } }))).rejects.toThrow('earlier is malformed');
-    await expect(env.approvals.confirmStorage(request({ earlier: { state: 'nothing', deposit: 'lots' } }))).rejects.toThrow('earlier is malformed');
+    await expect(env.approvals.confirmStorage(request({ open: [{ kind: 'refill', amount: null, at: 1, hash: null }] }))).rejects.toThrow('open is malformed');
+    await expect(env.approvals.confirmStorage(request({ open: [{ kind: 'deposit', amount: 'lots', at: 1, hash: null }] }))).rejects.toThrow('open is malformed');
     expect(env.prompts).toEqual([]);
+  });
+});
+
+describe('a credit permission\'s prompt (#1571)', () => {
+  test('a signal given withdraws it: the prompt, as the panel does, answers once it is aborted, and that is no approval', async () => {
+    const env = setup();
+    const controller = new AbortController();
+    // The panel's prompt: answers when the user does, or when withdrawn.
+    env.decisions.push((spec) => new Promise((resolve) => spec.signal.addEventListener('abort', () => resolve({ approve: false }), { once: true })));
+    const asking = env.approvals.confirmCredit({ sender: chrome, signal: controller.signal, action: 'pay-peers' });
+    await Promise.resolve();
+    expect(env.prompts[0]).toMatchObject({ kind: 'wallet.swarm_credit', signal: controller.signal });
+    controller.abort();
+    expect((await asking).approved).not.toBe(true);
+    // Without a signal, none is passed.
+    expect(await env.approvals.confirmCredit({ sender: chrome, action: 'refill-cap', capPlur: '10000000000000', windowSeconds: 604800 })).toEqual({ approved: true });
+    expect(env.prompts[1]).not.toHaveProperty('signal');
   });
 });

@@ -363,6 +363,36 @@ async function getBeeWalletAddress() {
 }
 
 /**
+ * The profile's Bee wallet address, as the vault's keys establish it (never
+ * a node's report, #1571): derived now while the vault is unlocked, else the
+ * public address the core keeps in the vault's metadata, readable while
+ * locked. `{ address, locked }`: no address with `locked` for a locked vault
+ * that keeps none, and with neither for a profile with no vault yet.
+ * @returns {Promise<{ address: string|null, locked: boolean }>}
+ */
+async function getPublicBeeWallet() {
+  // One snapshot of the vault, used throughout: none, unlocked, or locked.
+  // With the core down, the vault file says whether there is one, and its
+  // keys can't be derived (as hasVault reads it).
+  let status;
+  try {
+    status = await vaultBackend.status();
+  } catch (err) {
+    if (err.code !== 'core_unavailable') throw err;
+    status = { exists: fs.existsSync(path.join(getIdentityDataDir(), VAULT_FILE)), unlocked: false };
+  }
+  if (!status.exists) return { address: null, locked: false };
+  if (status.unlocked) {
+    const derived = await deriveAddresses();
+    return { address: derived?.bee_wallet ?? null, locked: false };
+  }
+  // A stored address that isn't one counts as none: an unlock is needed.
+  const stored = getVaultMeta()?.addresses?.beeWallet;
+  if (typeof stored === 'string' && /^0x[0-9a-fA-F]{40}$/.test(stored)) return { address: stored, locked: false };
+  return { address: null, locked: true };
+}
+
+/**
  * A Swarm publisher key's address (owner lookups need no private key).
  * @param {number} originIndex
  * @returns {Promise<string>}
@@ -2370,6 +2400,7 @@ module.exports = {
   // Public key data (the core signs; design 0002)
   deriveAddresses,
   getBeeWalletAddress,
+  getPublicBeeWallet,
   getPublisherAddress,
 
   // Multi-wallet operations
