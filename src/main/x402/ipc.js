@@ -81,7 +81,6 @@ const {
 const paymentHistory = require('../payment-history');
 const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError, isPayerChangedError } = require('./sign-flow');
 const { tupleFromAccept, coverageForAccept } = require('./payment-utils');
-const { getActiveWalletAddress } = require('../identity-manager');
 const {
   KINDS: CONFIRM_KINDS,
   confirmationFor,
@@ -348,6 +347,32 @@ function paymentApprovalRequest(sender, payload = {}) {
   };
 }
 
+/**
+ * The account the identity core has active, and its address, from one
+ * answer (`accounts.resolve {}`, freedom-browser #1566): `{ index, address }`
+ * (the vault's key for an unlocked vault account, the record's otherwise),
+ * or null when the core can't name one account there (two records at the
+ * index, accounts it can't read now) or names no address. A record the list
+ * lacks at the active index is asked for by that index, so the address is
+ * always that index's (Codex's review of #1566 after the 0.48.0 merge).
+ */
+async function activePayer(label) {
+  const resolve = require('../wallet/account-resolve');
+  try {
+    const { accounts, activeIndex } = await resolve.resolveAll();
+    if (!Number.isSafeInteger(activeIndex) || activeIndex < 0) return null;
+    const here = accounts.filter((entry) => entry?.index === activeIndex);
+    let account = null;
+    if (here.length === 1 && here[0].duplicate !== true && here[0].shadowed !== true) account = here[0];
+    else if (here.length === 0) ({ account } = await resolve.resolveIndex(activeIndex));
+    const address = account?.address ?? account?.recorded_address;
+    return typeof address === 'string' && address ? { index: activeIndex, address } : null;
+  } catch (err) {
+    log.warn(`[x402:${label}] active account lookup failed: ${err.message}`);
+    return null;
+  }
+}
+
 function registerX402Ipc() {
   // The tab-scoped handlers accept an explicit `webContentsId` from the
   // sidebar (which is the host webContents and doesn't know which
@@ -413,15 +438,11 @@ function registerX402Ipc() {
     const origin = originKeyForUrl(detected.url);
     // The payer the card is enriched for, said with the answer: Pay names it
     // to main, which asks for nothing on another account (#1599). The
-    // account the core has active (freedom-browser #1566); none when it
-    // can't say, and the card is read again.
-    let index = null;
-    try { index = await require('../wallet/account-resolve').resolveActiveIndex(); }
-    catch (err) { log.warn(`[x402:get-details] active account lookup failed: ${err.message}`); }
-    let address = null;
-    try { address = await getActiveWalletAddress(); }
-    catch (err) { log.warn(`[x402:get-details] active address lookup failed: ${err.message}`); }
-    const account = Number.isInteger(index) && typeof address === 'string' && address ? { index, address } : null;
+    // account the core has active and its address, from one answer
+    // (`activePayer`, freedom-browser #1566); none when the core can't name
+    // one account there, and the card is read again.
+    const account = await activePayer('get-details');
+    const address = account?.address ?? null;
 
     let balances = {};
     if (address) {
@@ -733,7 +754,8 @@ function registerX402Ipc() {
   ipcMain.handle(IPC.X402_REFRESH_BALANCES, async (event, args = {}) => {
     const id = args.webContentsId ?? event.sender.id;
     try {
-      const address = await getActiveWalletAddress();
+      // The same account the card's details name (`activePayer`).
+      const address = (await activePayer('refresh-balances'))?.address ?? null;
       if (!address) return { success: false, error: 'No active wallet' };
       clearBalanceCache(address);
       const balances = await getAllBalances(address);

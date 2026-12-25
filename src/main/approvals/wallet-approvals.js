@@ -863,7 +863,14 @@ function createWalletApprovals({
       recovery,
       path: recovery === 'path' ? String(record.path).slice(0, 64) : null,
       safe: setup,
-      held: { payments: count(held?.payments), activation: held?.activation === true, executions: count(held?.executions) },
+      // A count main can't know (a locked vault's account: whose payments
+      // they are can't be told) stays null, and the panel says so; a known
+      // one is bounded (Codex's review of #1566 after the 0.48.0 merge).
+      held: {
+        payments: held?.payments === null ? null : count(held?.payments),
+        activation: held?.activation === true,
+        executions: count(held?.executions),
+      },
     };
     let release;
     const released = new Promise((resolve) => {

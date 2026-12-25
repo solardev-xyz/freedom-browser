@@ -657,15 +657,20 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
   });
 
   // freedom-core #702: the core's refusal of the account it would sign as
-  // keeps vault-backend.js's words, with no "signing failed" before them.
+  // keeps vault-backend.js's words, with no "signing failed" before them,
+  // its code and data at the top. A shared index as vault-backend.js maps
+  // it (`ACCOUNT_AMBIGUOUS`, the core's data kept: Codex's review of #1566
+  // after the 0.48.0 merge).
   test("a signature refused signer_changed or for a shared index keeps the core's refusal as it is", async () => {
     const refusals = [
       Object.assign(new Error('The account changed while you were approving; nothing was signed. Please review it again.'), {
+        name: 'VaultBackendError',
         code: 'signer_changed',
         data: { index: 0 },
       }),
       Object.assign(new Error("Two accounts in your wallet have this account's number, so Freedom can't tell which one this is."), {
-        code: 'invalid_argument',
+        name: 'VaultBackendError',
+        code: 'ACCOUNT_AMBIGUOUS',
         data: { code: 'ACCOUNT_INDEX_SHARED' },
       }),
     ];
@@ -675,7 +680,10 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
         throw refusal;
       });
       const signer = await getSigner(0, { page: PAGE, standing: {}, chainId: 100 });
-      await expect(signer.signMessage('hello')).rejects.toBe(refusal);
+      const message = await signer.signMessage('hello').catch((err) => err);
+      expect(message).toBe(refusal);
+      expect(message).toMatchObject({ code: refusal.code, data: refusal.data });
+      expect(message.message).not.toMatch(/signing failed/i);
       await expect(signer.signTypedData(TYPED, { expectedHash: hash })).rejects.toBe(refusal);
     }
   });

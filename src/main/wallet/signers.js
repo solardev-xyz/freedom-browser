@@ -109,12 +109,16 @@ const SIGNER_CHANGED_TEXT = 'The account changed while you were approving; nothi
 
 /**
  * Whether `err` is the core's refusal of the account it would sign as
- * (freedom-core #702): `signer_changed`, or an index two records name
- * (`invalid_argument` with `data.code: ACCOUNT_INDEX_SHARED`). Nothing was
- * signed, and the request is never sent again: the user reviews it.
+ * (freedom-core #702): `signer_changed`, or an index two records name, as
+ * core/vault-backend.js maps it (`ACCOUNT_AMBIGUOUS`, the core's data kept)
+ * or as the core gives it (`invalid_argument` with `data.code:
+ * ACCOUNT_INDEX_SHARED`). Nothing was signed, and the request is never sent
+ * again: the user reviews it. It goes as it is, its code and data at the
+ * top, with no "signing failed" before its words.
  */
 function signerRefusal(err) {
   if (err?.code === 'signer_changed') return true;
+  if (err?.code === 'ACCOUNT_AMBIGUOUS' && err.data?.code === 'ACCOUNT_INDEX_SHARED') return true;
   return err?.code === 'invalid_argument' && err.data?.code === 'ACCOUNT_INDEX_SHARED';
 }
 

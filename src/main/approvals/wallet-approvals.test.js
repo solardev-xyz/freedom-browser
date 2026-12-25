@@ -1033,6 +1033,25 @@ describe("an account's removal", () => {
     expect(kinds.checkMessage(message('wallet.account_remove', env.prompts[0].view)).valid).toBe(true);
   });
 
+  // Codex's review of #1566 after the 0.48.0 merge (B1): a locked vault's
+  // account, whose waiting payments main can't tell apart, keeps its
+  // unknown count (null) in the view, which the panel's warning reads; a
+  // known zero stays zero, and says nothing.
+  test.each([
+    ['an unknown count (a locked vault)', null, null],
+    ['a known zero', 0, 0],
+  ])('the held payments: %s', async (_label, payments, shown) => {
+    const env = setup();
+    await env.approvals.confirmAccountRemoval({
+      sender: chrome,
+      index: 0,
+      account: { type: 'mnemonic', address: ACTIVE, path: null },
+      held: { payments, activation: false, executions: 0 },
+    });
+    expect(env.prompts[0].view.held).toEqual({ payments: shown, activation: false, executions: 0 });
+    expect(kinds.checkMessage(message('wallet.account_remove', env.prompts[0].view)).valid).toBe(true);
+  });
+
   test("rejected: no; no window, or a record that isn't the listed account: nothing asked", async () => {
     const rejected = setup();
     rejected.decisions.push({ approve: false, choices: {} });
