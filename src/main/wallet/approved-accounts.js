@@ -81,7 +81,7 @@ const KINDS = Object.freeze({ mnemonic: 'vault', ledger: 'ledger', remote: 'phon
  * `token`, or null for a token with none kept. The one place main builds
  * the core's `expect` (freedom-cored 0.48.0 refuses `SIGNER_CHANGED` when
  * the account resolves to another); every signing call passes it on, and
- * core/vault-backend.js sends it once the core is pinned.
+ * core/vault-backend.js sends it (the pinned core takes it).
  */
 function expectFor(token) {
   const approved = approvedFor(token);

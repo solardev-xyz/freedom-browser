@@ -540,8 +540,9 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
       throw new Error('Signing was not confirmed: no confirmation token');
     }
     params.authorization = { token: confirmation.token };
-    // The account the user approved (wallet/approved-accounts.js), which
-    // core/vault-backend.js sends once the pinned core takes it.
+    // The account the user approved (wallet/approved-accounts.js), sent as
+    // `expect` (freedom-cored 0.48.0, freedom-core #702): the core refuses
+    // `signer_changed` if it would pay as another.
     const expect = require('../wallet/approved-accounts').expectFor(confirmation.token);
     if (expect) params.expect = expect;
     params.accept_index = confirmation.payload?.accept_index;

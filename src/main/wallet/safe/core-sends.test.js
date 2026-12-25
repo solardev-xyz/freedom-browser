@@ -1019,7 +1019,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
 
   // freedom-core #702: the execution names the Safe as `expect` (its
   // address, kind `safe`), on its first safe.execute and on the fee_ack's;
-  // sent once the core is pinned at freedom-cored 0.48.0.
+  // sent to the pinned core, freedom-cored 0.48.0.
   test("each safe.execute, the fee_ack's too, passes the Safe on as `expect`", async () => {
     await setup({
       'safe.pending': { states: [READY] },

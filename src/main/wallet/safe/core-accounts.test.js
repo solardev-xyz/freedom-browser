@@ -808,7 +808,7 @@ describe('activate, on the core', () => {
 
   // freedom-core #702: the activation names the Safe as `expect` (its
   // address, kind `safe`), on its first safe.deploy and on the fee_ack's;
-  // sent once the core is pinned at freedom-cored 0.48.0.
+  // sent to the pinned core, freedom-cored 0.48.0.
   test("each safe.deploy, the fee_ack's too, passes the Safe on as `expect`", async () => {
     answers['safe.deploy'] = inTurn({ fee_check: VERDICT }, SEND);
     answers['safe.deployed'] = { deployed: true };
