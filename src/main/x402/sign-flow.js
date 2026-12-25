@@ -422,6 +422,16 @@ async function recordedAddress(walletIndex) {
  * on the same page leaves it the page's (#1599).
  */
 function pageLeft(webContentsId, detected, pageMark, opts) {
+  // A tab closed is a page gone, whatever its records say: its counters and
+  // detection go with it, and nothing could take the payment's retry
+  // (Codex's second look at #1566 after the 0.48.0 merge).
+  let tab;
+  try {
+    tab = webContents.fromId(webContentsId);
+  } catch {
+    return true;
+  }
+  if (!tab || tab.isDestroyed?.() === true) return true;
   if (navigatedAwaySince(webContentsId, detected, pageMark)) return true;
   if (detected.resourceType !== 'mainFrame') return false;
   const current = getDetectedPayment(webContentsId);
@@ -500,7 +510,7 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   const heldBack = Boolean(device && authorizedBy === AUTHORIZED_BY.CAP && !waited);
   if (heldBack) {
     const before = account?.recorded_address;
-    await waitTheHold(webContentsId, detected, pageMark, walletIndex, opts.walletIndex, typeof before === 'string' ? before.toLowerCase() : null);
+    await waitTheHold(webContentsId, detected, pageMark, walletIndex, given.walletIndex, typeof before === 'string' ? before.toLowerCase() : null);
     ({ account } = await accountResolve.resolveIndex(walletIndex));
     const after = paymentDevice(account);
     if (after?.kind !== device.kind || after?.address !== device.address) throw staleAutoPay('the account changed');
@@ -588,7 +598,11 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
     const windowId = hostWindowIdOf(webContentsId);
     while (authorizedBy === AUTHORIZED_BY.CAP && require('../approvals/approvals-document').ledgerHeldNow(windowId)) {
       const before = account?.recorded_address;
-      await waitTheHold(webContentsId, detected, pageMark, walletIndex, opts.walletIndex, typeof before === 'string' ? before.toLowerCase() : null);
+      // Pinned only by the caller's own index (`given.walletIndex`): the
+      // one inferred before the first wait is the payer to compare with,
+      // never a pin, so a switch of the active account while this hold
+      // waits stops it (Codex's second look at #1566 after the 0.48.0 merge).
+      await waitTheHold(webContentsId, detected, pageMark, walletIndex, given.walletIndex, typeof before === 'string' ? before.toLowerCase() : null);
       ({ account } = await accountResolve.resolveIndex(walletIndex));
       const after = paymentDevice(account);
       if (after?.kind !== device.kind || after?.address !== device.address) throw staleAutoPay('the account changed');

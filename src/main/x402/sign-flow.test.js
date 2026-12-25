@@ -841,6 +841,73 @@ describe('signAndQueueRetry — device accounts', () => {
     }
   });
 
+  // Codex's second look at #1566 after the 0.48.0 merge: the extra wait is
+  // pinned only by the caller's own index. A late hold for an auto-pay that
+  // names none (the detector's), and the active account switched while it
+  // blocks: nothing authorized, charged, asked of the device or reloaded.
+  // An unchanged payer still goes, after one hold or two.
+  describe('a late hold for an auto-pay that names no account', () => {
+    async function lateHold({ holds = 1, whileHeld = () => {} } = {}) {
+      mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
+      await loadCaps();
+      mockActiveIndex.value = 101; // the phone, active as the 402 comes
+      let release = null;
+      let left = holds;
+      const hold = () => {
+        mockLedgerHold.now = true;
+        mockLedgerHold.wait = () =>
+          new Promise((resolve) => {
+            release = () => {
+              release = null;
+              left -= 1;
+              // A second send takes the hold as the first lets it go.
+              if (left > 0) hold();
+              else {
+                mockLedgerHold.now = false;
+                mockLedgerHold.wait = null;
+              }
+              resolve();
+            };
+          });
+      };
+      // The lookup after the (free) first wait: the send takes the hold then.
+      mockAccounts.beforeIndex = (n) => {
+        if (n === 3) hold();
+      };
+      try {
+        const paying = signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' }).catch((e) => e);
+        for (let round = 0; round < holds; round += 1) {
+          for (let i = 0; i < 20 && !release; i += 1) await new Promise(setImmediate);
+          expect(release).not.toBeNull();
+          expect(corePayments()).toEqual([]);
+          if (round === 0) whileHeld();
+          release();
+        }
+        return await paying;
+      } finally {
+        mockAccounts.beforeIndex = null;
+        mockLedgerHold.now = false;
+        mockLedgerHold.wait = null;
+      }
+    }
+
+    test('the active account switched while it blocks: nothing authorized, charged, asked or reloaded', async () => {
+      const err = await lateHold({ whileHeld: () => (mockActiveIndex.value = 0) });
+      expect(err).toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      expect(corePayments()).toEqual([]);
+      expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+      expect(mockDevice.asked).toEqual([]);
+      expect(mockLoadURL).not.toHaveBeenCalled();
+    });
+
+    test.each([1, 2])('an unchanged payer goes after %i hold(s)', async (holds) => {
+      await lateHold({ holds });
+      expect(corePayments()).toHaveLength(1);
+      expect(corePayments()[0].params).toMatchObject({ account: 101, device: { kind: 'phone' } });
+      expect(mockDevice.asked).toHaveLength(1);
+    });
+  });
+
   // Codex's ninth look at #1566: after the hold the account is the core's
   // answer again, and the page is checked again in the very turn the core
   // is asked. A second record at the phone's index added while it waited,
@@ -1511,6 +1578,36 @@ describe('signAndQueueRetry — authorization freshness', () => {
         expect(corePayments()).toEqual([]);
         expect(discarded(confirmation.token)).toBe(true);
         if (label === "another page's 402") expect(intercept.getDetectedPayment(7)?.url).toBe('https://api.example/other');
+      } finally {
+        mockAccounts.beforeIndex = null;
+      }
+    });
+
+    // Codex's second look at #1566 after the 0.48.0 merge (A2): a tab closed
+    // while a subresource's payment, approved, reads its account (during
+    // either lookup) is a page gone: one discard, no authorization, no
+    // grant, no redirect.
+    test.each([1, 2])('the tab closed during lookup %i of an approved fetch: nothing authorized, the token burnt', async (lookup) => {
+      intercept.detectPaymentRequiredHandler({
+        id: 9301,
+        webContentsId: 7,
+        url: URL_,
+        resourceType: 'xhr',
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        responseHeaders: { 'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(requirementsFor(URL_))).toString('base64')] },
+      });
+      const first = intercept.getDetectedPayment(7);
+      expect(first.resourceType).toBe('xhr');
+      signsValidUntil(nowSeconds() + 60);
+      const confirmation = await approved(first, { grant: { capAmount: '10000000', windowSeconds: 30 * 86400 } });
+      mockAccounts.beforeIndex = (n) => {
+        if (n === lookup) mockTabs.set(7, null);
+      };
+      try {
+        await expect(signAndQueueRetry(7, { confirmation })).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+        expect(corePayments()).toEqual([]);
+        expect(mockCore.calls.filter(({ method, params }) => method === 'approval.discard' && params.token === confirmation.token)).toHaveLength(1);
+        expect(mockLoadURL).not.toHaveBeenCalled();
       } finally {
         mockAccounts.beforeIndex = null;
       }
