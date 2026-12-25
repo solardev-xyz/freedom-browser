@@ -96,6 +96,8 @@ async function load(initialState, { fresh = initialState } = {}) {
   // The real top-up (funding-actions.js), with the screens it opens stubbed.
   jest.doMock('./send.js', () => ({ openSend }));
   jest.doMock('./receive.js', () => ({ openReceive }));
+  // The wallet's balances are read (funding-actions.js checks before Receive).
+  jest.doMock('./balance-display.js', () => ({ balancesKnown: () => true }));
   const walletState = { fullAddresses: { swarm: OWN_KEY }, currentBalances: { '100:native': { formatted: '0.5' } } };
   jest.doMock('./wallet-state.js', () => ({ walletState }));
   jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit: jest.fn() }));
@@ -116,6 +118,7 @@ afterEach(() => {
     './stamp-manager.js',
     './send.js',
     './receive.js',
+    './balance-display.js',
     './wallet-state.js',
     './chequebook-deposit.js',
     './publisher-identities.js',
@@ -244,6 +247,21 @@ describe('the xDAI row', () => {
     row.click();
     // (The chain id comes from wallet-utils.js, stubbed here.)
     expect(openSend).toHaveBeenCalledWith(expect.objectContaining({ recipient: OTHER, tokenKey: '100:native', tokenSymbol: 'xDAI', ownKey: true }));
+  });
+
+  // Codex round 19 on #1599, finding 3: a Send that didn't open says why
+  // under the node wallet, rather than the click doing nothing.
+  test("a top-up whose Send didn't open says why under the node wallet; the next click clears it", async () => {
+    const { elements } = await load({ ...stateOf('bundled'), ownWallet: OTHER });
+    const reason = "Couldn't check whether this Safe has a transaction waiting for signatures. Try again.";
+    openSend.mockResolvedValueOnce({ opened: false, failed: true, reason }).mockResolvedValueOnce({ opened: true });
+    elements['swarm-topup-xdai'].click();
+    await flush();
+    expect(elements['swarm-topup-error'].classList.contains('hidden')).toBe(false);
+    expect(elements['swarm-topup-error'].textContent).toBe(reason);
+    elements['swarm-topup-xdai'].click();
+    await flush();
+    expect(elements['swarm-topup-error'].classList.contains('hidden')).toBe(true);
   });
 
   test.each([

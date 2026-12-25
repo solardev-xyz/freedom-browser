@@ -352,10 +352,36 @@ function expirePendingPayment(entry) {
 // that asked (`navigatedAwaySince`).
 const commitCounts = new Map(); // webContentsId -> count
 const lastCommits = new Map(); // webContentsId -> { url, status }
+// And each tab's main-frame navigation starts (cross-document only): a
+// commit count alone can't tell a page still idle from one whose next
+// navigation has started and not committed yet. A payment carries the
+// count from when its 402 came too (`startMark`), its own navigation's
+// start already in it (#1599).
+const startCounts = new Map(); // webContentsId -> count
 
 /** Tab `webContentsId`'s main-frame commits so far: a payment's mark. */
 function navigationMark(webContentsId) {
   return commitCounts.get(webContentsId) ?? 0;
+}
+
+/** Tab `webContentsId`'s main-frame navigation starts so far: a payment's `startMark`. */
+function navigationStarts(webContentsId) {
+  return startCounts.get(webContentsId) ?? 0;
+}
+
+/**
+ * A main-frame cross-document navigation of a tab started
+ * (`did-start-navigation`, wired in webcontents-setup.js): whatever
+ * payment the tab's page asked for before it is no longer that page's to
+ * pay, or to step back from, even before the new page commits.
+ */
+function noteNavigationStart(webContentsId) {
+  startCounts.set(webContentsId, navigationStarts(webContentsId) + 1);
+}
+
+/** Where tab `webContentsId`'s navigations stand: the marks a payment carries from its 402. */
+function pageMarks(webContentsId) {
+  return { navigationMark: navigationMark(webContentsId), startMark: navigationStarts(webContentsId) };
 }
 
 /**
@@ -368,12 +394,31 @@ function navigationMark(webContentsId) {
  * the page's. A subresource's page is left by any commit.
  */
 function navigatedAwaySince(webContentsId, detection, mark) {
+  // A navigation started since its 402, committed or not: the page is being
+  // left (a reload under way, a link followed).
+  if (Number.isInteger(detection?.startMark) && navigationStarts(webContentsId) > detection.startMark) return true;
   if (!Number.isInteger(mark)) return false;
   const since = navigationMark(webContentsId) - mark;
   if (since <= 0) return false;
   if (since > 1 || detection?.resourceType !== 'mainFrame' || typeof detection.url !== 'string') return true;
   const last = lastCommits.get(webContentsId);
   return !(last && last.url === withoutFragment(detection.url) && last.status === 402);
+}
+
+/**
+ * Whether tab `webContentsId` is no longer on the page snapshot `detection`
+ * (a page's own 402) was for: a navigation since (`navigatedAwaySince`), or
+ * another page's 402 having taken the tab's record (at its headers, before
+ * any start or commit counts). A subresource's on the same page leaves it
+ * the page's. The catches that would reload or ask after a failed auto-pay
+ * use the same test as sign-flow does before it signs (#1599).
+ */
+function pageSnapshotLeft(webContentsId, detection) {
+  if (navigatedAwaySince(webContentsId, detection, detection?.navigationMark)) return true;
+  if (detection?.resourceType !== 'mainFrame') return false;
+  const current = detectedPayments.get(webContentsId);
+  const chargeOf = (record) => record?.chargeId ?? record?.detectionId ?? null;
+  return Boolean(current) && current.resourceType === 'mainFrame' && chargeOf(current) !== chargeOf(detection);
 }
 
 function settlePendingPaymentsOnNavigation(webContentsId, url, httpResponseCode = null) {
@@ -656,12 +701,21 @@ function setPendingApproval(detectionId, ctx) {
       webContentsId: ctx.webContentsId,
       url: ctx.url,
       requirements: ctx.requirements,
+      resourceType: ctx.resourceType ?? null,
+      navigationMark: ctx.navigationMark,
+      startMark: ctx.startMark,
       // Bound while the webview is alive so the TTL message still reaches
       // the sidebar if the tab has gone in the meantime.
       notifyHost: ctx.notifyHost ?? hostSenderFor(ctx.webContentsId),
       timer,
     });
   });
+}
+
+// A held request's record on its tab, once it is refused: it goes, while it
+// is still that request's (#1599).
+function retireHeldRecord(webContentsId, detectionId) {
+  if (detectedPayments.get(webContentsId)?.detectionId === detectionId) detectedPayments.delete(webContentsId);
 }
 
 function hasPendingApproval(detectionId) {
@@ -707,6 +761,7 @@ function expirePendingApproval(detectionId) {
     detectionId,
     success: false,
     error: 'Approval expired. Reload the resource to retry.',
+    code: EXPIRED_PAYMENT,
   });
   return true;
 }
@@ -878,6 +933,7 @@ function notifyApprovalCardsCancelled(webContentsId, error) {
 
 function cleanupWebContents(webContentsId) {
   commitCounts.delete(webContentsId);
+  startCounts.delete(webContentsId);
   lastCommits.delete(webContentsId);
   notifyApprovalCardsCancelled(webContentsId, 'The tab that requested this payment was closed.');
   detectedPayments.delete(webContentsId);
@@ -1062,6 +1118,13 @@ const hostWindows = new Map();
 // tab left the page, or the account it was for is no longer the active one
 // (sign-flow.js `waitOutLedgerSend`). Nothing is paid or reloaded.
 const STALE_AUTO_PAY = 'X402_STALE_AUTO_PAY';
+// A card's payment that another 402 on its tab replaced before it was
+// signed (x402/ipc.js): refused, at the approvals panel or at Pay, so the
+// card hands over to the tab's own payment now (#1599).
+const SUPERSEDED_PAYMENT = 'X402_SUPERSEDED';
+// A held request whose wait ran out: it has ended, unpaid, and nothing can
+// pay it now, so its card offers no Pay (dapp-x402.js, #1599).
+const EXPIRED_PAYMENT = 'X402_EXPIRED';
 
 function hostWindowIdOf(webviewWebContentsId) {
   const live = resolveHost(webviewWebContentsId);
@@ -1211,6 +1274,7 @@ async function detectPaymentRequiredHandler(details) {
   // alone (subresource fetches — wc.loadURL would yank the user off the
   // page that initiated the fetch). See sign-flow.js for the gate.
   const detectionId = mintDetectionId(details);
+  const marks = pageMarks(details.webContentsId);
   // `chargeId` names this charge on the tab's record from the start; its
   // `detectionId` goes on only with its card (below), so that a charge the
   // cap pays, which no card shows, can't be approved through one.
@@ -1221,6 +1285,10 @@ async function detectPaymentRequiredHandler(details) {
     resourceType: details.resourceType,
     requestShape,
     detectedAt: Date.now(),
+    // Where the tab's navigations stood when this 402 came: a manual
+    // payment, or a cancel's Back, acts only while the tab is still on the
+    // page that asked (`navigatedAwaySince`, #1599).
+    ...marks,
   });
   log.info(
     `[x402:detect] v${requirements.x402Version} payment required for ${sanitizeUrlForLog(details.url)}`
@@ -1303,9 +1371,9 @@ async function detectPaymentRequiredHandler(details) {
       requirements,
       resourceType: details.resourceType,
       requestShape,
-      // Where the tab's navigations stood: a payment that waits learns
-      // whether its page was left meanwhile (`navigatedAwaySince`).
-      navigationMark: navigationMark(id),
+      // Where the tab's navigations stood at its 402: a payment that waits
+      // learns whether its page was left meanwhile (`navigatedAwaySince`).
+      ...marks,
     };
 
     let overCap = false;
@@ -1322,7 +1390,13 @@ async function detectPaymentRequiredHandler(details) {
       // locked-vault on same tab, TTL) bails to null.
       // Lazy require to dodge the intercept ↔ sign-flow circular dep;
       // hoisted out of the loop so we hit the module cache once.
-      const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError } = require('./sign-flow');
+      const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError, isPayerChangedError } = require('./sign-flow');
+      // This request no longer the tab's to ask about: its page left since
+      // its 402, or a newer charge (another fetch's card, another page's
+      // 402) holding the tab's record. Its fetch ends unpaid, and nothing of
+      // the newer one's is written over or aborted (#1599).
+      const obsolete = () =>
+        navigatedAwaySince(id, detection, detection.navigationMark) || getDetectedPayment(id)?.chargeId !== detectionId;
       // Each attempt is the core's: a failed one took no charge, or gave
       // it back, and a retry is charged again.
       while (true) {
@@ -1334,14 +1408,27 @@ async function detectPaymentRequiredHandler(details) {
             responseHeaders: { Location: [url] },
           };
         } catch (err) {
+          // The page that asked was left (before or while it was signed, an
+          // unlock waited on included): nothing was paid, and the request
+          // ends unpaid (#1599).
+          if (err?.code === STALE_AUTO_PAY) {
+            log.info(`[x402:auto-pay] not paid: ${err.message} (${sanitizeUrlForLog(url)})`);
+            return null;
+          }
           const custodyChanged = isCustodyChangedError(err);
-          // A newer charge has the tab's card already.
-          if (custodyChanged && getDetectedPayment(id)?.chargeId !== detectionId) return null;
-          if (custodyChanged || isCapNotCoveredError(err)) {
+          const askUser = custodyChanged || isCapNotCoveredError(err) || isPayerChangedError(err);
+          // A refusal answering after the page was left, or after a newer
+          // charge took the tab: no card for it, and no unlock asked.
+          if ((askUser || isVaultLockedError(err)) && obsolete()) {
+            log.info(`[x402:auto-pay] not paid, and no longer the tab's to ask about (${err.message}): ${sanitizeUrlForLog(url)}`);
+            return null;
+          }
+          if (askUser) {
             // The cap no longer covers it (spent while the vault was
-            // being unlocked, say), or the tab left the user's custody
-            // since the request started: nothing was signed, and it
-            // goes to the approval card below like any other charge.
+            // being unlocked, say), the tab left the user's custody since
+            // the request started, or another account is active than the
+            // one it first tried: nothing was signed, and it goes to the
+            // approval card below, a new decision, like any other charge.
             log.info(`[x402:auto-pay] not paid from the cap (${err.message}): ${sanitizeUrlForLog(url)}; asking the user`);
             overCap = true;
             break;
@@ -1368,11 +1455,11 @@ async function detectPaymentRequiredHandler(details) {
       // briefly while wc.loadURL kicks off the retry.
       setImmediate(() => {
         // Lazy require to dodge the intercept ↔ sign-flow circular dep.
-        const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError } = require('./sign-flow');
+        const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError, isPayerChangedError } = require('./sign-flow');
         signAndQueueRetry(id, { detection, authorizedBy: AUTHORIZED_BY.CAP }).catch((err) => {
           // The tab has left this page (or the payer changed) while the
           // payment waited: nothing was paid, and nothing reloads it.
-          if (err?.code === STALE_AUTO_PAY || navigatedAwaySince(id, detection, detection.navigationMark)) {
+          if (err?.code === STALE_AUTO_PAY || pageSnapshotLeft(id, detection)) {
             log.info(`[x402:auto-pay] not paid: ${err?.message || 'the tab left the page'} (${sanitizeUrlForLog(url)})`);
             return;
           }
@@ -1380,7 +1467,10 @@ async function detectPaymentRequiredHandler(details) {
           // stashed (#1044): nothing went out and the charge is back. The
           // card asks for this very charge: loading the page again could
           // pay it from the cap, once the user has the tab back.
-          if (isCustodyChangedError(err)) {
+          // So does one for which another account is active than the one it
+          // first tried: a new decision, never the cap from that account
+          // (#1599).
+          if (isCustodyChangedError(err) || isPayerChangedError(err)) {
             requestManualApprovalForAutoPay(id, detection);
             return;
           }
@@ -1413,7 +1503,7 @@ async function detectPaymentRequiredHandler(details) {
       return null;
     }
     // Over the cap after all: the tab's detection is this one, untagged,
-    // for the card below.
+    // for the card below, still marked from its 402 (#1599).
     detectedPayments.set(id, {
       chargeId: detectionId,
       url,
@@ -1421,6 +1511,7 @@ async function detectPaymentRequiredHandler(details) {
       resourceType: details.resourceType,
       requestShape,
       detectedAt: Date.now(),
+      ...marks,
     });
   }
 
@@ -1492,6 +1583,10 @@ async function detectPaymentRequiredHandler(details) {
         webContentsId: details.webContentsId,
         url: details.url,
         requirements,
+        resourceType: details.resourceType,
+        // Its 402's marks: a panel asked after the page was left asks
+        // nothing (x402/ipc.js, #1599).
+        ...marks,
         notifyHost,
       });
     } catch (err) {
@@ -1500,11 +1595,16 @@ async function detectPaymentRequiredHandler(details) {
       } else {
         log.info(`[x402:approval] subresource approval aborted: ${err?.message ?? err}`);
       }
+      // Aborted: a newer 402 holds the tab's record by now, the tab has
+      // gone, or the wait expired (which retires the record itself).
       return null;
     }
 
     if (!decision.approved) {
       log.info(`[x402:approval] subresource ${sanitizeUrlForLog(details.url)} rejected; passing 402 through`);
+      // Refused, its fetch ended: nothing of it is offered or paid again,
+      // its id matching the tab's record notwithstanding (#1599).
+      retireHeldRecord(details.webContentsId, detectionId);
       return null;
     }
 
@@ -1518,8 +1618,10 @@ async function detectPaymentRequiredHandler(details) {
       // x402:approve settles only after checking the user's confirmation
       // token against this entry, account and grant (ipc.js); the
       // account rides on the decision so the signature uses it.
+      // The snapshot keeps its 402's marks: a page left while the user
+      // decided, or while it is signed, is paid nothing (#1599).
       await signAndQueueRetry(details.webContentsId, {
-        detection: { url: details.url, requirements, detectionId, resourceType: details.resourceType, requestShape },
+        detection: { url: details.url, requirements, detectionId, resourceType: details.resourceType, requestShape, ...marks },
         authorizedBy: AUTHORIZED_BY.MANUAL,
         confirmation: decision.confirmation,
         walletIndex: decision.walletIndex,
@@ -1539,6 +1641,28 @@ async function detectPaymentRequiredHandler(details) {
       // claim on it, in this same turn as the re-arm below, so the user's
       // next Pay can approve it again.
       releaseApprovalClaim(detectionId);
+      // The page that asked was left (`navigatedAwaySince`): nothing was
+      // paid, and nothing is offered again. Its card hands over to the tab's
+      // own payment now (dapp-x402.js), and the request ends (#1599).
+      if (err?.code === STALE_AUTO_PAY) {
+        log.info(`[x402:approval] not paid: ${err.message} (${sanitizeUrlForLog(details.url)})`);
+        notifyHost('x402:approval-result', { detectionId, success: false, error: err.message, code: STALE_AUTO_PAY });
+        return null;
+      }
+      // Any other failure is offered again only while it is still the
+      // page's and the tab's: a page left while it was signed, or a newer
+      // charge on the tab since, ends it, and its card hands over (#1599).
+      const left = navigatedAwaySince(
+        details.webContentsId,
+        { resourceType: details.resourceType, url: details.url, startMark: marks.startMark },
+        marks.navigationMark
+      );
+      if (left || getDetectedPayment(details.webContentsId)?.detectionId !== detectionId) {
+        const code = left ? STALE_AUTO_PAY : SUPERSEDED_PAYMENT;
+        log.info(`[x402:approval] not paid, and not offered again (${code}): ${sanitizeUrlForLog(details.url)}`);
+        notifyHost('x402:approval-result', { detectionId, success: false, error: err.message, code });
+        return null;
+      }
       // Vault auto-locked between render and click is the expected
       // recoverable case — the retry loop re-arms pendingApproval so
       // the user can unlock + retry. Anything else is likely a real
@@ -1805,8 +1929,13 @@ module.exports = {
   setPendingPayment,
   settlePendingPaymentsOnNavigation,
   navigationMark,
+  navigationStarts,
+  noteNavigationStart,
   navigatedAwaySince,
+  pageSnapshotLeft,
   STALE_AUTO_PAY,
+  SUPERSEDED_PAYMENT,
+  EXPIRED_PAYMENT,
   getDetectedPayment,
   clearDetectedPayment,
   clearAllPendingPayments,

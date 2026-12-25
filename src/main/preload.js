@@ -154,6 +154,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   x402Cancel: (args) => ipcRenderer.invoke('x402:cancel', args),
   x402GetReceipts: (options) => ipcRenderer.invoke('x402:get-receipts', options),
   x402GetAllPermissions: () => ipcRenderer.invoke('x402:get-all-permissions'),
+  // One site's caps read from the core, said whether the read could be made
+  // (#1599).
+  x402ReadPermissions: (origin) => ipcRenderer.invoke('x402:read-permissions', { origin }),
   x402RevokePermission: (args) => ipcRenderer.invoke('x402:revoke-permission', args),
   x402RevokeAllForOrigin: (args) => ipcRenderer.invoke('x402:revoke-all-for-origin', args),
   x402UpdatePermission: (args) => ipcRenderer.invoke('x402:update-permission', args),
@@ -893,8 +896,10 @@ contextBridge.exposeInMainWorld('wallet', {
   //       (the core mints a Safe executor's token itself, design 0016).
   // Main asks in the window's approvals document, which confirms a fee above
   // the threshold itself (design 0005, A; design 0011, APS-4).
-  confirmSigning: (kind, accountIndex, payload) =>
-    ipcRenderer.invoke('wallet:confirm-signing', kind, accountIndex, payload),
+  // `options.expectAccount`: a wallet send's reviewed account, which main
+  // checks is still its own before asking (#1599).
+  confirmSigning: (kind, accountIndex, payload, options) =>
+    ipcRenderer.invoke('wallet:confirm-signing', kind, accountIndex, payload, options),
   // The fee check of a transaction about to be shown for confirmation.
   feeCheck: (tx) => ipcRenderer.invoke('wallet:fee-check', tx),
   sendTransaction: (params, context, authorization) =>
@@ -946,8 +951,10 @@ contextBridge.exposeInMainWorld('wallet', {
   safePendingList: () => ipcRenderer.invoke('wallet:safe-pending-list'),
   // Main runs the Safe's board in the window's approvals panel (0011
   // APS-3b): every owner's signature, the execution and a discard are
-  // decided there; resolves with how it ended.
+  // decided there. Answers once the board is open (or couldn't), with a
+  // boardId whose end safeBoardEnd answers (#1599).
   safeBoard: (safeIndex) => ipcRenderer.invoke('wallet:safe-board', safeIndex),
+  safeBoardEnd: (boardId) => ipcRenderer.invoke('wallet:safe-board-end', boardId),
 });
 
 contextBridge.exposeInMainWorld('ledger', {
@@ -1243,6 +1250,9 @@ contextBridge.exposeInMainWorld('pagePrompts', {
 // on itself, from its own prompts, so the chrome has no grant writes.
 contextBridge.exposeInMainWorld('dappPermissions', {
   getPermission: (origin) => ipcRenderer.invoke('dapp:get-permission', origin),
+  // Read from the core: `{ read, permission }`, `read` false when it can't
+  // be (#1599).
+  readPermission: (origin) => ipcRenderer.invoke('dapp:read-permission', origin),
   revokePermission: (origin) => ipcRenderer.invoke('dapp:revoke-permission', origin),
   getAllPermissions: () => ipcRenderer.invoke('dapp:get-all-permissions'),
   getSigningAutoApprove: (origin) => ipcRenderer.invoke('dapp:get-signing-auto-approve', origin),
@@ -1254,6 +1264,9 @@ contextBridge.exposeInMainWorld('dappPermissions', {
 
 contextBridge.exposeInMainWorld('swarmPermissions', {
   getPermission: (origin) => ipcRenderer.invoke('swarm:get-permission', origin),
+  // Read from the core: `{ read, permission }`, `read` false when it can't
+  // be (#1599).
+  readPermission: (origin) => ipcRenderer.invoke('swarm:read-permission', origin),
   revokePermission: (origin) => ipcRenderer.invoke('swarm:revoke-permission', origin),
   getAllPermissions: () => ipcRenderer.invoke('swarm:get-all-permissions'),
   setAutoApprove: (origin, type, enabled) =>
@@ -1284,6 +1297,8 @@ contextBridge.exposeInMainWorld('swarmManifest', {
 // grants, revoke them and turn its rules off.
 contextBridge.exposeInMainWorld('radiclePermissions', {
   getPermission: (origin) => ipcRenderer.invoke('radicle:get-permission', origin),
+  // The same read, said whether it could be made (#1599).
+  readPermission: (origin) => ipcRenderer.invoke('radicle:read-permission', origin),
   revokePermission: (origin) => ipcRenderer.invoke('radicle:revoke-permission', origin),
   getAllPermissions: () => ipcRenderer.invoke('radicle:get-all-permissions'),
   setAutoApprove: (origin, type, enabled) =>

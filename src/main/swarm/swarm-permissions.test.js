@@ -289,6 +289,33 @@ describe('swarm-permissions', () => {
       expect(getPermission('myapp.eth')).toBeNull();
       warn.mockRestore();
     });
+
+    // #1599: a grant the chrome revoked that the core applied but couldn't
+    // save would come back at the next start, as a rule's does
+    // (`setAutoApprove`): main rejects, saying so, so the site's screen can
+    // tell an unsaved change from a saved one. The revoke stands until then,
+    // and its listeners hear it.
+    test.each([
+      ['messaging', (origin) => grantMessaging(origin, page(origin)), (origin) => revokeMessaging(origin), hasMessagingGrant, 'Messaging access'],
+      ['storage', (origin) => grantStore('swarm').grant({ op: 'storage' }, testPage(origin)), (origin) => revokeStorage(origin), hasStorageGrant, 'Storage access'],
+    ])('a %s revoke the core could not save rejects as not saved, and stands until a restart', async (_label, grant, revoke, held, what) => {
+      const listener = jest.fn();
+      onRevoke(listener);
+      await grantPermission('myapp.eth', page('myapp.eth'));
+      await grant('myapp.eth');
+      expect(held('myapp.eth')).toBe(true);
+      core.failNext('approval.revoke', Object.assign(new Error('The permission file could not be written'), {
+        code: 'storage',
+        data: { store: 'swarm', applied: true },
+      }));
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      await expect(revoke('myapp.eth')).rejects.toThrow(
+        `${what} was turned off, but the change couldn't be saved: it would come back at the next start`
+      );
+      expect(held('myapp.eth')).toBe(false);
+      expect(listener).toHaveBeenCalledWith('myapp.eth');
+      onRevoke(null);
+    });
   });
 
   // #1416 on the core (freedom-core #674, #675): the storage grant and its
@@ -419,6 +446,103 @@ describe('swarm-permissions', () => {
       expect(await ipcHandlers['swarm:get-permission']({}, 'none.eth')).toBeNull();
     });
 
+    // #1599: a read that says whether it succeeded, so a rule is said to be
+    // off only on positive evidence, never on an empty mirror.
+    test('read-permission: the grant read from the core, a site with none included', async () => {
+      await grantPermission('read-test.eth', page('read-test.eth'));
+      expect(await ipcHandlers['swarm:read-permission']({}, 'read-test.eth')).toEqual({
+        read: true,
+        permission: expect.objectContaining({ origin: 'read-test.eth', autoApprove: expect.objectContaining({ feeds: false }) }),
+        actGrants: [],
+      });
+      expect(await ipcHandlers['swarm:read-permission']({}, 'never-connected.eth')).toEqual({ read: true, permission: null, actGrants: [] });
+    });
+
+    // Codex's seventh review of #1599, §3: a write for the site still in
+    // flight hides its key. The chrome's read waits for the site's own
+    // changes, and one it can't wait for (a page's, main's own) reads as
+    // unknown, never as no grant.
+    test("read-permission: another of the site's changes on its way: read after it, the feed rule still on", async () => {
+      await grantPermission('held-test.eth', page('held-test.eth'));
+      await setAutoApprove('held-test.eth', 'feeds', true, { source: 'manifest' });
+      await setAutoApprove('held-test.eth', 'publish', true, { source: 'manifest' });
+      const revoke = core.revoke;
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      core.revoke = async (...args) => {
+        await held;
+        return revoke.apply(core, args);
+      };
+      try {
+        const turningOff = ipcHandlers['swarm:set-auto-approve']({}, 'held-test.eth', 'publish', false);
+        const reading = ipcHandlers['swarm:read-permission']({}, 'held-test.eth');
+        await new Promise((resolve) => setImmediate(resolve));
+        release();
+        await turningOff;
+        expect(await reading).toEqual({
+          read: true,
+          permission: expect.objectContaining({ autoApprove: expect.objectContaining({ feeds: true, publish: false }) }),
+          actGrants: [],
+        });
+      } finally {
+        core.revoke = revoke;
+      }
+    });
+
+    test('read-permission: a write the read can\'t wait for still in flight: unknown, not no grant', async () => {
+      await grantPermission('hidden-test.eth', page('hidden-test.eth'));
+      await setAutoApprove('hidden-test.eth', 'feeds', true, { source: 'manifest' });
+      await setAutoApprove('hidden-test.eth', 'publish', true, { source: 'manifest' });
+      const revoke = core.revoke;
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      core.revoke = async (...args) => {
+        await held;
+        return revoke.apply(core, args);
+      };
+      try {
+        // Not through the chrome's lock: as a page's or main's own change.
+        const turningOff = setAutoApprove('hidden-test.eth', 'publish', false);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(getPermission('hidden-test.eth')).toBeNull();
+        expect(await ipcHandlers['swarm:read-permission']({}, 'hidden-test.eth')).toEqual({ read: false });
+        release();
+        await turningOff;
+      } finally {
+        core.revoke = revoke;
+      }
+    });
+
+    test('read-permission: a read the core never answers ends at the watchdog, as unknown', async () => {
+      await grantPermission('slow-test.eth', page('slow-test.eth'));
+      const grants = core.grants;
+      core.grants = (params) => (params.key !== undefined ? new Promise(() => {}) : grants(params));
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const reading = ipcHandlers['swarm:read-permission']({}, 'slow-test.eth');
+        await new Promise((resolve) => setImmediate(resolve));
+        jest.advanceTimersByTime(require('../core/core-deadlines').watchdogMs('approval.grants') + 1);
+        expect(await reading).toEqual({ read: false });
+      } finally {
+        jest.useRealTimers();
+        core.grants = grants;
+      }
+    });
+
+    test("read-permission: a read the core can't answer says so, rather than no grant", async () => {
+      await grantPermission('unread-test.eth', page('unread-test.eth'));
+      const grants = core.grants;
+      core.grants = async (params) => {
+        if (params.key !== undefined) throw new Error('the core went away');
+        return grants(params);
+      };
+      try {
+        expect(await ipcHandlers['swarm:read-permission']({}, 'unread-test.eth')).toEqual({ read: false });
+      } finally {
+        core.grants = grants;
+      }
+    });
+
     // #1416: the chrome reads and narrows the storage grant, never widens it;
     // main describes a batch for its own add prompt, so the chrome has no
     // describe channel.
@@ -513,5 +637,36 @@ describe('ACT grants per publisher (#1187)', () => {
     expect(ipcHandlers['swarm:get-act-grants']({}, SITE)).toHaveLength(1);
     expect(await ipcHandlers['swarm:revoke-act']({}, SITE, KEY)).toBe(true);
     expect(ipcHandlers['swarm:get-act-grants']({}, SITE)).toEqual([]);
+  });
+
+  // Codex's tenth review of #1599: the site's screen draws its publishers
+  // from the same read as its switches, as getActGrants lists them.
+  test("the site's read carries its publishers, normalized, from the same record", async () => {
+    registerSwarmPermissionsIpc();
+    await grantPermission(SITE, page(SITE));
+    await grantActPublisher(SITE, WHOLE, page(SITE));
+    const answer = await ipcHandlers['swarm:read-permission']({}, SITE);
+    expect(answer.read).toBe(true);
+    expect(answer.actGrants).toEqual([
+      { publicKey: KEY, address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf', grantedAt: expect.any(Number) },
+    ]);
+    expect(Object.keys(answer.permission.act)).toEqual([KEY]);
+  });
+
+  // Codex's review of #1599's merge of #1629, §5: the screen's confirmed
+  // read (swarm:get-permission) carries its publishers, normalized, from
+  // that same record, never from main's mirror; a record without any
+  // carries none.
+  test("the screen's confirmed read carries its publishers from the same record, none for a record without", async () => {
+    registerSwarmPermissionsIpc();
+    await grantPermission(SITE, page(SITE));
+    expect((await ipcHandlers['swarm:get-permission']({}, SITE)).actGrants).toEqual([]);
+    await grantActPublisher(SITE, WHOLE, page(SITE));
+    const record = await ipcHandlers['swarm:get-permission']({}, SITE);
+    expect(Object.keys(record.act)).toEqual([KEY]);
+    expect(record.actGrants).toEqual([
+      { publicKey: KEY, address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf', grantedAt: expect.any(Number) },
+    ]);
+    expect(await ipcHandlers['swarm:get-permission']({}, 'https://none.example')).toBeNull();
   });
 });

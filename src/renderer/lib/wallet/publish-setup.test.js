@@ -114,7 +114,8 @@ async function load({ state, openSendResult = { opened: true } }) {
   const identityView = new FakeElement();
   const walletState = { identityView };
   const openSend = jest.fn().mockResolvedValue(openSendResult);
-  jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn() }));
+  const takeSidebar = jest.fn(() => { identityView.classList.add('hidden'); return true; });
+  jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), takeSidebar }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
   jest.doMock('./send.js', () => ({ openSend }));
   const openChequebookDeposit = jest.fn();
@@ -138,7 +139,7 @@ async function load({ state, openSendResult = { opened: true } }) {
   const emit = (type, detail) => (windowListeners[type] || []).forEach((fn) => fn({ detail }));
   // Main pushes a new state, as its onState subscription delivers it.
   const emitState = (next) => window.publishSetup.onState.mock.calls[0][0](next);
-  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, openOrFocusInternalPage, generateThemedQr, visible, emit, emitState };
+  return { mod, elements, identityView, takeSidebar, openSend, openChequebookDeposit, openStampManager, openOrFocusInternalPage, generateThemedQr, visible, emit, emitState };
 }
 
 afterEach(() => {
@@ -816,12 +817,12 @@ describe('paying from the Freedom wallet', () => {
     return ctx;
   }
 
-  test('comes back after Send closes', async () => {
+  test('comes back at once after Back (or Done) on Send', async () => {
     const { openSend, visible } = await openPay();
     expect(visible('sidebar-publish-setup')).toBe(false);
 
-    openSend.mock.calls[0][0].onClose({ handedOff: false });
-    await jest.advanceTimersByTimeAsync(0);
+    // send.js's Back, Done and Close: the user's own way out.
+    openSend.mock.calls[0][0].onClose({ handedOff: false, back: true });
     expect(visible('sidebar-publish-setup')).toBe(true);
   });
 
@@ -829,34 +830,104 @@ describe('paying from the Freedom wallet', () => {
     const { openSend, visible } = await openPay();
 
     // send.js closes with handedOff, then the board takes the sidebar.
-    // The close alone settles it: no timer is left to race the board.
-    openSend.mock.calls[0][0].onClose({ handedOff: true });
+    openSend.mock.calls[0][0].onClose({ handedOff: true, back: false });
     await jest.advanceTimersByTimeAsync(0);
     expect(visible('sidebar-publish-setup')).toBe(false);
   });
 
-  test('stays away when another screen took the sidebar before the timer', async () => {
+  // Codex round 18 on #1571: switching tabs after Send opened closed it
+  // with no word of how, and Setup came back over the tab the user picked.
+  test('stays away when a tab the user picked (or a closed sidebar) closed Send', async () => {
     const { openSend, visible, identityView } = await openPay();
 
-    openSend.mock.calls[0][0].onClose({ handedOff: false });
-    identityView.classList.add('hidden');
+    // closeAllSubscreens' close: no Back, no handoff, and the home shows.
+    openSend.mock.calls[0][0].onClose({ handedOff: false, back: false });
     await jest.advanceTimersByTimeAsync(0);
+    expect(identityView.classList.contains('hidden')).toBe(false);
     expect(visible('sidebar-publish-setup')).toBe(false);
   });
 
-  test('does not paint over a Safe board that openSend opened instead', async () => {
+  test('stays away after Back when another screen has the sidebar', async () => {
+    const { openSend, visible, identityView } = await openPay();
+
+    identityView.classList.add('hidden');
+    openSend.mock.calls[0][0].onClose({ handedOff: false, back: true });
+    expect(visible('sidebar-publish-setup')).toBe(false);
+  });
+
+  // Codex round 18 on #1571: a Safe's waiting transaction opens its board in
+  // the approvals panel, leaving the home showing; Setup came back behind it.
+  test("doesn't reopen behind a Safe board openSend opened instead, though the home still shows", async () => {
     const ctx = await load({
       state: payState(),
-      openSendResult: { opened: false, reason: 'This Safe already has a transaction waiting.' },
+      openSendResult: { opened: false, board: true, reason: 'This Safe already has a transaction waiting.' },
     });
     await ctx.mod.openPublishSetup();
-    ctx.openSend.mockImplementation(async () => {
-      ctx.identityView.classList.add('hidden'); // the board's open
-      return { opened: false, reason: 'This Safe already has a transaction waiting.' };
-    });
     ctx.elements['publish-pay-wallet'].dispatch('click');
     await flush();
+    expect(ctx.identityView.classList.contains('hidden')).toBe(false);
     expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+    expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
+  });
+
+  // #1599 follow-up: a Safe state read that failed outright now ends the
+  // opening with `failed` rather than an exception; Setup comes back with why.
+  test('a Send open that failed (its Safe state unreadable) brings Setup back, saying why', async () => {
+    const reason = "Couldn't check whether this Safe has a transaction waiting for signatures. Try again.";
+    const ctx = await load({ state: payState(), openSendResult: { opened: false, failed: true, reason } });
+    await ctx.mod.openPublishSetup();
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(true);
+    expect(ctx.visible('publish-pay-wallet-error')).toBe(true);
+    expect(ctx.elements['publish-pay-wallet-error'].textContent).toBe(reason);
+  });
+
+  // Codex round 19 on #1599: the return and the reason belong to the
+  // operation this payment was for.
+  test("Back on Send doesn't bring Setup back for another operation than the one paid", async () => {
+    const { openSend, visible, emitState } = await openPay();
+    emitState({ ...payState(), operation: { ...payState().operation, id: 31 } });
+    openSend.mock.calls[0][0].onClose({ handedOff: false, back: true });
+    expect(visible('sidebar-publish-setup')).toBe(false);
+  });
+
+  test("a reason for a Send that didn't open is written only on the visit, and for the operation, it was meant for", async () => {
+    const reason = "Couldn't check whether this Safe has a transaction waiting for signatures. Try again.";
+    const ctx = await load({ state: payState(), openSendResult: { opened: false, failed: true, reason } });
+    await ctx.mod.openPublishSetup();
+    // Setup's read on reopening says another operation is up now.
+    window.publishSetup.getState.mockResolvedValue({ ...payState(), operation: { ...payState().operation, id: 32 } });
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(true);
+    expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
+  });
+
+  // Codex's fourth review of #1599: the same operation, but a later visit
+  // (Setup closed and opened again while the reason was on its way).
+  test("a Send that didn't open, its reason answering after Setup was closed and opened again for the same operation: said on neither", async () => {
+    const reason = "Couldn't check whether this Safe has a transaction waiting for signatures. Try again.";
+    const ctx = await load({ state: payState(), openSendResult: { opened: false, failed: true, reason } });
+    await ctx.mod.openPublishSetup();
+    let reread;
+    window.publishSetup.getState.mockImplementationOnce(() => new Promise((resolve) => (reread = resolve)));
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    // Setup, reopening for the failed Send, is closed and opened again by
+    // the user before its state read answers.
+    ctx.mod.closePublishSetup();
+    await ctx.mod.openPublishSetup();
+    reread(payState());
+    await flush();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(true);
+    expect(ctx.visible('publish-pay-wallet-error')).toBe(false);
+  });
+
+  test('Setup takes the sidebar through the one handoff, which ends a Send still opening', async () => {
+    const ctx = await load({ state: payState() });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.takeSidebar).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1243,6 +1314,112 @@ test('on a Swarm node Freedom does not run, Setup says where to buy storage, and
 // group; it says where a payment already sent shows, and leaves no request
 // behind.
 describe('the pay step, round 15', () => {
+  // Codex's fifth review of #1599: Copy confirms only its own press, on its
+  // own visit.
+  test('a Copy answering after Setup was closed and opened again confirms nothing on the new visit', async () => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    let copied;
+    window.electronAPI = { copyText: jest.fn(() => new Promise((resolve) => (copied = resolve))) };
+    ctx.elements['publish-pay-copy'].dispatch('click');
+    await flush();
+    expect(window.electronAPI.copyText).toHaveBeenCalled();
+    ctx.mod.closePublishSetup();
+    await ctx.mod.openPublishSetup();
+    await flush();
+    copied({ success: true });
+    await flush();
+    expect(ctx.elements['publish-pay-copy'].classList.contains('copied')).toBe(false);
+  });
+
+  // Codex's eighth review of #1599, §8: two presses, a failed Copy, and an
+  // older press's timer, each on their own.
+  test("two Copy presses, the second failing and the first answering last: no confirmation", async () => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const answers = [];
+    window.electronAPI = { copyText: jest.fn(() => new Promise((resolve) => answers.push(resolve))) };
+    const copy = ctx.elements['publish-pay-copy'];
+    copy.dispatch('click');
+    await flush();
+    copy.dispatch('click');
+    await flush();
+    answers[1]({ success: false, error: 'no clipboard' });
+    await flush();
+    answers[0]({ success: true });
+    await flush();
+    expect(copy.classList.contains('copied')).toBe(false);
+  });
+
+  test('two confirmed Copy presses a second apart: the first one\'s timer clears nothing of the second\'s confirmation', async () => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    window.electronAPI = { copyText: jest.fn(async () => ({ success: true })) };
+    const copy = ctx.elements['publish-pay-copy'];
+    copy.dispatch('click');
+    await flush();
+    expect(copy.classList.contains('copied')).toBe(true);
+    jest.advanceTimersByTime(1000);
+    copy.dispatch('click');
+    await flush();
+    // The first press's 2 s are up: the second's confirmation stays.
+    jest.advanceTimersByTime(1500);
+    expect(copy.classList.contains('copied')).toBe(true);
+    jest.advanceTimersByTime(600);
+    expect(copy.classList.contains('copied')).toBe(false);
+  });
+
+  test('a failed Copy confirms nothing', async () => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    for (const answer of [async () => ({ success: false, error: 'no clipboard' }), async () => { throw new Error('ipc gone'); }]) {
+      window.electronAPI = { copyText: jest.fn(answer) };
+      ctx.elements['publish-pay-copy'].dispatch('click');
+      await flush();
+      expect(ctx.elements['publish-pay-copy'].classList.contains('copied')).toBe(false);
+    }
+  });
+
+  // Codex's sixth review of #1599: a push changing the address to pay in the
+  // same visit takes down a Copy confirmed, or still on its way, for the
+  // address before.
+  test.each([
+    ['answering after the change', false],
+    ['confirmed before the change', true],
+  ])('a Copy %s: no confirmation for the new address', async (_label, answerFirst) => {
+    const state = { ...payState(), account: { walletAddress: NODE_WALLET, xdai: '0.12' } };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    await flush();
+    let copied;
+    window.electronAPI = { copyText: jest.fn(() => new Promise((resolve) => (copied = resolve))) };
+    ctx.elements['publish-pay-copy'].dispatch('click');
+    await flush();
+    if (answerFirst) {
+      copied({ success: true });
+      await flush();
+      expect(ctx.elements['publish-pay-copy'].classList.contains('copied')).toBe(true);
+    }
+    const other = '0x' + '77'.repeat(20);
+    const push = window.publishSetup.onState.mock.calls[0][0];
+    push({ ...state, operation: { ...state.operation, quote: { ...state.operation.quote, walletAddress: other } } });
+    await flush();
+    expect(ctx.elements['publish-pay-address'].textContent).toBe(other);
+    if (!answerFirst) copied({ success: true });
+    await flush();
+    expect(ctx.elements['publish-pay-copy'].classList.contains('copied')).toBe(false);
+  });
+
   test('the ways to pay show as one group for a payable figure, with the node wallet\'s balance and where to check a payment already sent', async () => {
     const priced = payState();
     priced.operation.quote.walletXdai = '0.12';
@@ -1651,4 +1828,21 @@ describe('round 23: a price read that fails for a node', () => {
     await flush();
     expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(1);
   });
+});
+
+// Codex's fourth review of #1599: Setup's opening read of the state is the
+// visit's, and never older than a state main pushed meanwhile.
+test("the opening state read answering after main pushed a newer state: the pushed one stays on screen", async () => {
+  const { mod, elements, visible, emitState } = await load({ state: { canBuy: true, readiness: readiness('ready'), plans: [] } });
+  let answer;
+  window.publishSetup.getState = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+  const opening = mod.openPublishSetup();
+  // Main pushes that storage is needed now; the opening read answers with
+  // the ready state it read before.
+  emitState({ canBuy: true, readiness: readiness('needs-storage'), plans: [] });
+  expect(visible('publish-setup-ready')).toBe(false);
+  answer({ canBuy: true, readiness: readiness('ready'), plans: [] });
+  await opening;
+  expect(visible('publish-setup-ready')).toBe(false);
+  void elements;
 });

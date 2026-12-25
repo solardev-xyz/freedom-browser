@@ -26,6 +26,7 @@ const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const { isPrivateSender } = require('../private/private-sender');
 const { grantStore, radicleWrite } = require('../core/grants');
+const { watchdogMs } = require('../core/core-deadlines');
 
 const store = () => grantStore('radicle');
 // How fresh a last use stays unwritten: the core writes none fresher
@@ -50,6 +51,33 @@ function narrowingCaller(key, { page = null, caller = 'shell' } = {}) {
 /** @returns {Object|null} Permission data or null */
 function getPermission(origin) {
   return store().get(normalizeOrigin(origin));
+}
+
+/**
+ * The origin's grant read from the core now: `{ read: true, permission }`
+ * (`permission` null for no grant) once main's mirror holds the core's
+ * answer for the key, with no write for it in flight, or `{ read: false }`
+ * when that read failed, ran past a grant read's watchdog, or a write for
+ * the site was still running (which hides the key). The mirror's own answer
+ * (getPermission) can't tell an absent grant from one it couldn't read, or
+ * one a write hides for now: a site is said to be disconnected only on a
+ * read that succeeded and found no grant (#1599).
+ * @param {string} origin
+ * @returns {Promise<{ read: true, permission: Object|null } | { read: false }>}
+ */
+async function readPermission(origin) {
+  let timer = null;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ read: false }), watchdogMs('approval.grants'));
+  });
+  try {
+    const answer = await Promise.race([store().readStable(normalizeOrigin(origin)), late]);
+    return answer?.read === true ? { read: true, permission: answer.record } : { read: false };
+  } catch {
+    return { read: false };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -208,6 +236,9 @@ function registerRadiclePermissionsIpc() {
   // answers false and writes nothing. Revoking stays open, since it removes
   // a record.
   ipcMain.handle(IPC.RADICLE_GET_PERMISSION, (_event, origin) => getPermission(origin));
+  // The grant read from the core, said whether the read succeeded
+  // (`readPermission`, #1599). It writes nothing, so any sender may ask.
+  ipcMain.handle(IPC.RADICLE_READ_PERMISSION, (_event, origin) => readPermission(origin));
   // Refused for every site and every sender (design 0011, "Grants";
   // PRQ-8a): the chrome named the site here, so a compromised chrome could
   // connect any site. Revoking stays open: it only narrows.
@@ -234,6 +265,7 @@ function registerRadiclePermissionsIpc() {
 
 module.exports = {
   getPermission,
+  readPermission,
   grantPermission,
   revokePermission,
   getAllPermissions,

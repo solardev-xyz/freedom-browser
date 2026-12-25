@@ -16,14 +16,14 @@
  * that tab is active; a challenge from a background tab waits for it.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn, sidebarClaimPending } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
   endSignatureFlight,
   onSignatureFlightChange,
 } from './signature-flight.js';
-import { open as openSidebarPanel } from '../sidebar.js';
+import { open as openSidebarPanel, isVisible as isSidebarVisible } from '../sidebar.js';
 import {
   escapeHtml,
   truncateAddress,
@@ -151,12 +151,30 @@ function onChallenge(challenge) {
     else closeCard();
   }
   waiting.set(challenge.webContentsId, challenge);
+  newestFor.set(challenge.webContentsId, challenge.id);
+  // One that can't show as it comes (its tab in the background, another
+  // tab's card up, a signature or another prompt holding the sidebar) is
+  // deferred from the start: it comes back only onto a free sidebar, never
+  // over a draft or a dismissal the user made meanwhile. One that can show
+  // is not, whatever an older challenge of its tab was (#1599).
+  if (activeGuestId() !== challenge.webContentsId || current || isSignatureInFlight() || isDappPromptShowing()) {
+    defer(challenge.webContentsId, challenge);
+  } else {
+    deferred.delete(challenge.webContentsId);
+  }
   tryShow();
 }
+
+// Each tab's newest challenge id: an older one answering late never takes
+// its place (#1599).
+const newestFor = new Map();
 
 function onChallengeClosed({ id } = {}) {
   for (const [guestId, challenge] of waiting) {
     if (challenge.id === id) waiting.delete(guestId);
+  }
+  for (const [guestId, deferredId] of deferred) {
+    if (deferredId === id) deferred.delete(guestId);
   }
   if (current?.challenge.id !== id) return;
   if (current.signing) {
@@ -198,8 +216,37 @@ function park() {
   if (!current) return;
   const tabId = current.challenge.webContentsId;
   if (!current.dead && !waiting.has(tabId)) waiting.set(tabId, current.challenge);
+  // The challenge its tab is left with is what is deferred: this card's,
+  // or a newer one queued while it signed. A dead card's own id never takes
+  // the place of that newer one's, which would let it open over a draft or
+  // a dismissal (#1599).
+  const queued = waiting.get(tabId);
+  if (queued) defer(tabId, queued);
   current = null;
   closeDropdown();
+}
+
+// The challenge of each tab that was deferred (it couldn't show as it came,
+// or was parked or put off since), by tab, as its id: it comes back only
+// onto a free sidebar, never over the screen the user opened or a
+// dismissal (#1599). Tied to the challenge: a newer one for the tab is
+// judged as it comes, and one that expires goes.
+const deferred = new Map();
+
+function defer(tabId, challenge) {
+  deferred.set(tabId, challenge.id);
+}
+
+const isDeferred = (tabId, challenge) => Boolean(challenge) && deferred.get(tabId) === challenge.id;
+
+// Whether a deferred challenge must wait: the sidebar closed (a dismissal,
+// kept until the user opens it again), or another screen, or a screen still
+// loading, has it (#1599).
+function sidebarTaken() {
+  if (typeof isSidebarVisible === 'function' && !isSidebarVisible()) return true;
+  if (sidebarClaimPending()) return true;
+  const up = document.querySelector?.('#sidebar .sidebar-subscreen:not(.hidden)');
+  return Boolean(up && up !== screen);
 }
 
 function scheduleRetry() {
@@ -215,20 +262,42 @@ async function tryShow() {
   const guestId = activeGuestId();
   const queued = guestId === null ? null : waiting.get(guestId);
   if (!queued) return;
-  if (isSignatureInFlight() || isDappPromptShowing()) {
+  if (isSignatureInFlight() || isDappPromptShowing() || (isDeferred(guestId, queued) && sidebarTaken())) {
+    // Deferred: it comes back only onto a free sidebar (#1599).
+    defer(guestId, queued);
     scheduleRetry();
     return;
   }
   waiting.delete(guestId);
+  // The sidebar's turn as it reads: a screen the user opened meanwhile (a
+  // Send), or a dismissal (the sidebar closed), keeps the sidebar (#1599).
+  const turn = currentSidebarTurn();
 
   // Main's view, freshly: the challenge may have expired while it waited.
   const challenge = await window.electronAPI.siweGetChallenge({ id: queued.id });
   if (!challenge) return;
-  if (current || isSignatureInFlight() || isDappPromptShowing() || activeGuestId() !== guestId) {
-    waiting.set(guestId, challenge);
+  const overtaken = turn !== currentSidebarTurn();
+  if (overtaken || current || isSignatureInFlight() || isDappPromptShowing() || activeGuestId() !== guestId) {
+    // Parked again, never over a newer challenge for its tab. Overtaken, it
+    // comes back at the next eligible return (its tab shown again, a
+    // signature ending, a new challenge); otherwise it is tried again soon.
+    const newest = !newestFor.has(guestId) || newestFor.get(guestId) === challenge.id;
+    if (newest && !waiting.has(guestId)) waiting.set(guestId, challenge);
+    // Deferred, for whatever reason (a screen or dismissal since, another
+    // tab, a signature, another prompt): parked until the sidebar is free
+    // again, checked every time it is tried again (#1599).
+    if (newest) defer(guestId, challenge);
     scheduleRetry();
     return;
   }
+  if (isDeferred(guestId, challenge) && sidebarTaken()) {
+    if (!waiting.has(guestId)) waiting.set(guestId, challenge);
+    scheduleRetry();
+    return;
+  }
+  if (isDeferred(guestId, challenge)) deferred.delete(guestId);
+  // A newer challenge for the tab came while this one was read: it goes.
+  if (newestFor.has(guestId) && newestFor.get(guestId) !== challenge.id) return;
   await show(challenge);
 }
 
@@ -284,7 +353,7 @@ async function show(challenge) {
   setControlsEnabled(true);
   updateApprove();
 
-  walletState.identityView?.classList.add('hidden');
+  if (!takeSidebar()) return;
   screen.classList.remove('hidden');
   openSidebarPanel();
 
@@ -404,25 +473,29 @@ function unlocked() {
   updateApprove();
 }
 
+// The unlocks answer for the card they were pressed on: a newer card is
+// never unlocked, nor shown an error, by an older one's answer (#1599).
 async function unlockWithTouchId() {
+  const card = current;
   try {
     const result = await window.quickUnlock.unlock();
     if (!result?.success) throw new Error(result?.error || 'Touch ID failed');
-    unlocked();
+    if (current === card) unlocked();
   } catch (err) {
-    if (err.message !== 'Touch ID cancelled') showUnlockError(err.message || 'Touch ID failed');
+    if (current === card && err.message !== 'Touch ID cancelled') showUnlockError(err.message || 'Touch ID failed');
   }
 }
 
 async function unlockWithPassword() {
   const password = passwordInput?.value;
   if (!password) return;
+  const card = current;
   try {
     const result = await window.identity.unlock(password);
     if (!result?.success) throw new Error(result?.error || 'Incorrect password');
-    unlocked();
+    if (current === card) unlocked();
   } catch (err) {
-    showUnlockError(err.message || 'Failed to unlock');
+    if (current === card) showUnlockError(err.message || 'Failed to unlock');
   }
 }
 

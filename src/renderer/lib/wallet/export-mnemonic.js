@@ -4,7 +4,7 @@
  * Mnemonic export with unlock flow.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { passphraseBackupNote } from './passphrase-fields.js';
 
@@ -83,7 +83,7 @@ function setupExportMnemonicListeners() {
 async function openExportMnemonic() {
   if (refuseSubscreenWhileInFlight('Recovery phrase screen')) return;
 
-  walletState.identityView?.classList.add('hidden');
+  if (!takeSidebar()) return;
   exportMnemonicScreen?.classList.remove('hidden');
 
   await configureUnlockUI();

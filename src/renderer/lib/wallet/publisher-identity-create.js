@@ -2,7 +2,8 @@
  * Shared publisher identity creation screen.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { registerScreenHider, takeSidebar } from './wallet-state.js';
+import { mainErrorMessage } from './publisher-identity-selector.js';
 
 let screen;
 let backBtn;
@@ -42,9 +43,17 @@ export function showPublisherIdentityCreate(origin) {
     pending = { origin, resolve, reject };
     if (originEl) originEl.textContent = origin;
     if (labelInput) labelInput.value = '';
+    // This request's own Save: never one an earlier request's press left
+    // disabled (#1599).
+    if (saveBtn) saveBtn.disabled = false;
     hideError();
 
-    walletState.identityView?.classList.add('hidden');
+    // Refused while a signature owns the sidebar: the request ends there.
+    if (!takeSidebar()) {
+      pending = null;
+      reject({ code: 4001, message: 'Another signature is waiting for confirmation' });
+      return;
+    }
     screen?.classList.remove('hidden');
     setTimeout(() => labelInput?.focus(), 0);
   });
@@ -64,7 +73,8 @@ export function closePublisherIdentityCreate(options = {}) {
 }
 
 async function handleSave() {
-  if (!pending) return;
+  // One save per request: Enter and the button together create one identity.
+  if (!pending || pending.saving) return;
 
   const label = labelInput?.value?.trim() || '';
   if (!label) {
@@ -72,11 +82,14 @@ async function handleSave() {
     return;
   }
 
+  // This request, taken at the press: a later one (Cancel, then another
+  // creation) is never closed or answered with this one's result (#1599).
+  const request = pending;
+  request.saving = true;
   if (saveBtn) saveBtn.disabled = true;
   // The request this save answers: the user may go Back while it's out,
   // which answers the request already (null); the caller then reads the
   // site again, as main has it by then.
-  const request = pending;
   try {
     const state = await window.swarmFeedStore.createAppScopedIdentity(request.origin, {
       label,
@@ -87,9 +100,13 @@ async function handleSave() {
     closePublisherIdentityCreate();
     request.resolve(state);
   } catch (err) {
-    if (pending === request) showError(err.message || 'Failed to create publisher identity.');
+    // Main's own words, without Electron's IPC wrapper: a creation main
+    // refused (the feed rule not confirmed off first, say) says why (#1599).
+    if (pending === request) showError(mainErrorMessage(err) || 'Failed to create publisher identity.');
   } finally {
-    if (saveBtn) saveBtn.disabled = false;
+    request.saving = false;
+    // Freed for this request (still up, or done); a newer one set its own.
+    if (saveBtn && (pending === request || pending === null)) saveBtn.disabled = false;
   }
 }
 

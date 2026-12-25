@@ -51,14 +51,18 @@ const mockDeviceKey = new MockWallet('0x59c6995e998f97a5a0044966f0945389dc9e86da
 const mockOtherKey = new MockWallet('0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a');
 // The active account: the vault's (0) unless a test picks another.
 const mockActiveIndex = { value: 0 };
+// A record a test puts at an index in place of the usual one.
+const mockRecordAt = {};
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => mockActiveIndex.value,
   getWalletRecord: (index) =>
+    mockRecordAt[index] ??
     ({
       100: { index, type: 'ledger', address: mockDeviceKey.address },
       101: { index, type: 'remote', address: mockDeviceKey.address },
       102: { index, type: 'safe', address: '0x' + '5a'.repeat(20) },
-    })[index] ?? null,
+    })[index] ??
+    null,
   isHardwareWalletIndex: (index) => index >= 100,
   hasVaultKey: (index, record) =>
     (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
@@ -770,7 +774,7 @@ describe('signAndQueueRetry — device accounts', () => {
       intercept.settlePendingPaymentsOnNavigation(7, URL_, 402);
       intercept.settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200);
       endHold();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(corePayments()).toEqual([]);
       expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
       expect(await consumePending(7, URL_)).toBeNull();
@@ -781,17 +785,34 @@ describe('signAndQueueRetry — device accounts', () => {
       const { paying, endHold } = await deferred();
       mockActiveIndex.value = 0; // the vault, picked in another window
       endHold();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(corePayments()).toEqual([]);
       expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
       expect(mockLoadURL).not.toHaveBeenCalled();
+    });
+
+    // Codex's tenth review of #1599: the wait before the first authorization
+    // checks the account as index and address, so another record at the
+    // same index is another account.
+    test('another account at the same index after the wait: nothing paid from it, unasked', async () => {
+      const { paying, endHold } = await deferred();
+      mockRecordAt[101] = { index: 101, type: 'remote', address: mockOtherKey.address };
+      try {
+        endHold();
+        await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
+        expect(corePayments()).toEqual([]);
+        expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+        expect(mockLoadURL).not.toHaveBeenCalled();
+      } finally {
+        delete mockRecordAt[101];
+      }
     });
 
     test("a subresource's page left by any commit: nothing paid", async () => {
       const { paying, endHold } = await deferred({ resourceType: 'xhr' });
       intercept.settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200);
       endHold();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(corePayments()).toEqual([]);
     });
 
@@ -802,7 +823,7 @@ describe('signAndQueueRetry — device accounts', () => {
       const second = await deferred({ detectionId: 'req-2' });
       intercept.settlePendingPaymentsOnNavigation(7, URL_, 402);
       first.endHold();
-      await expect(first.paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(first.paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       await second.paying;
       expect(corePayments()).toHaveLength(1);
       expect(corePayments()[0].params.detection.id).toBe('req-2');
@@ -813,7 +834,7 @@ describe('signAndQueueRetry — device accounts', () => {
       intercept.settlePendingPaymentsOnNavigation(7, URL_, 402);
       intercept.settlePendingPaymentsOnNavigation(7, URL_, 200);
       endHold();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(corePayments()).toEqual([]);
     });
 
@@ -829,7 +850,7 @@ describe('signAndQueueRetry — device accounts', () => {
       // B commits while the phone signs.
       intercept.settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200);
       sign();
-      await expect(paying).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
       expect(await consumePending(7, URL_)).toBeNull();
       expect(mockLoadURL).not.toHaveBeenCalled();
       await new Promise(setImmediate);
@@ -1042,6 +1063,54 @@ describe('signAndQueueRetry — authorization freshness', () => {
     expect(corePayments()).toHaveLength(1);
     expect(corePayments()[0].params.detection.id).toBe(first.detectionId);
     expect(intercept.getDetectedPayment(7)?.detectionId).not.toBe(first.detectionId);
+  });
+
+  // Codex's fourth review of #1599: a manual page payment signed slowly,
+  // the tab having moved on to a newer page (and its 402) meanwhile, loads
+  // nothing over it, stashes nothing, and leaves the newer detection.
+  test("a manual page payment whose tab moved on while it was signed: the old page isn't loaded over the new one, and the new 402 stays", async () => {
+    const requirementsFor = (payTo) => ({
+      x402Version: 2,
+      resource: { url: URL_ },
+      accepts: [{ scheme: 'exact', network: 'eip155:8453', amount: '10000', asset: BASE_USDC, payTo, maxTimeoutSeconds: 60, extra: { name: 'USD Coin', version: '2' } }],
+    });
+    const detect = (id, url, payTo) =>
+      intercept.detectPaymentRequiredHandler({
+        id,
+        webContentsId: 7,
+        url,
+        resourceType: 'mainFrame',
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        responseHeaders: { 'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify({ ...requirementsFor(payTo), resource: { url } })).toString('base64')] },
+      });
+    detect(9101, URL_, '0x209693Bc6afc0C5328bA36FaF03C514EF312287C');
+    const first = intercept.getDetectedPayment(7);
+    expect(first.resourceType).toBe('mainFrame');
+    signsValidUntil(nowSeconds() + 60);
+    const confirmation = await approved(first);
+    // The device takes its time.
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    const original = mockCore.x402.authorize;
+    const spy = jest.spyOn(mockCore.x402, 'authorize').mockImplementation(async (...args) => {
+      await held;
+      return original.apply(mockCore.x402, args);
+    });
+    try {
+      const paying = signAndQueueRetry(7, { confirmation });
+      // Meanwhile the tab commits another page, which asks for its own payment.
+      const NEWER = 'https://api.example/other';
+      intercept.settlePendingPaymentsOnNavigation(7, NEWER, 402);
+      detect(9102, NEWER, '0x' + '33'.repeat(20));
+      const newer = intercept.getDetectedPayment(7);
+      release();
+      await expect(paying).rejects.toMatchObject({ code: 'X402_STALE_AUTO_PAY' });
+      expect(mockLoadURL).not.toHaveBeenCalled();
+      expect(await consumePending(7, URL_)).toBeNull();
+      expect(intercept.getDetectedPayment(7)).toBe(newer);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   test('dispatches normally when the authorization still has runway', async () => {

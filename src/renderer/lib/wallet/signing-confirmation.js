@@ -28,8 +28,11 @@
  *   Ledger's, `cancellable`: its device step can be cancelled from the send
  *   screen. Not part of the authorization.
  */
-export async function confirmSigning(kind, accountIndex, payload) {
-  const result = await window.wallet.confirmSigning(kind, accountIndex, payload);
+export async function confirmSigning(kind, accountIndex, payload, options = undefined) {
+  const result =
+    options === undefined
+      ? await window.wallet.confirmSigning(kind, accountIndex, payload)
+      : await window.wallet.confirmSigning(kind, accountIndex, payload, options);
   if (!result?.success || !result.token) {
     const error = new Error(result?.error || 'Could not confirm this request');
     if (result?.code) error.code = result.code;

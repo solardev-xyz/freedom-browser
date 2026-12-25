@@ -15,7 +15,7 @@
  * payment arrives, main asks for the approval on a fresh price.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openSend } from './send.js';
 import { generateThemedQr } from './receive.js';
@@ -111,6 +111,9 @@ let failedRetryBtn;
 let failedCancelBtn;
 
 let isOpen = false;
+// Which opening of the screen this is: a reason written after an await
+// goes only on the visit it was meant for.
+let setupVisit = 0;
 let setupState = null;
 // The user asked for the plan list although the node can already publish.
 let showPlans = false;
@@ -300,6 +303,7 @@ export function initPublishSetup() {
   nodeActionBtn?.addEventListener('click', () => restartNode());
 
   window.publishSetup?.onState((state) => {
+    statePushes += 1;
     setupState = state;
     // Main's own state, pushed while this visit is open: as fresh as a read.
     if (isOpen && state) visitRead = visit;
@@ -330,7 +334,8 @@ export async function openPublishSetup({
 } = {}) {
   if (refuseSubscreenWhileInFlight('Publish setup screen')) return;
 
-  walletState.identityView?.classList.add('hidden');
+  if (!takeSidebar()) return;
+  setupVisit += 1;
   screen?.classList.remove('hidden');
   isOpen = true;
   requestOrigin = typeof origin === 'string' && origin ? origin : null;
@@ -366,28 +371,36 @@ export async function openPublishSetup({
   void window.publishSetup?.watch('publish-setup', true);
 
   render();
+  // This visit's read: written only on this visit, and only if main pushed
+  // no newer state while it was read (#1599).
+  const openedVisit = setupVisit;
+  const pushes = statePushes;
   const opened = visit;
   let read = false;
   try {
     const fresh = await window.publishSetup?.getState();
     if (fresh) {
-      setupState = fresh;
       read = true;
+      if (openedVisit === setupVisit && pushes === statePushes) setupState = fresh;
     }
   } catch (err) {
     console.error('[PublishSetup] Failed to read setup state:', err);
   }
-  if (opened !== visit) return;
+  if (opened !== visit || openedVisit !== setupVisit) return;
   // Main's state for this visit is in (a read that failed isn't: a refusal
   // handed over may clear only on main's own state, read or pushed since):
   // a plain one belongs to the result on screen, going when that changes.
-  if (read) visitRead = visit;
+  // A push while it read is main's own state too, and newer (#1599).
+  if (read || pushes !== statePushes) visitRead = visit;
   if (startError && !refusedOpen.tied) {
     const shown = visibleOperation(setupState);
     refusedOpen = { opId: shown?.id ?? null, ids: [], phase: shown?.phase ?? null, visit, tied: true };
   }
   if (isOpen) render();
 }
+
+// Each state main pushed (onState): a read started before one is older.
+let statePushes = 0;
 
 // What the failed view's buttons do, as last drawn: the primary 'retry'
 // (Try Again) or 'check' (Check Deposit); the second 'cancel', 'new' (Start
@@ -446,6 +459,10 @@ export function closePublishSetup() {
   clearTimeout(customTimer);
   customRequestId++;
   isOpen = false;
+  // The visit ends here: its opening read, or its Copy confirmation,
+  // writes nothing after (#1599).
+  setupVisit += 1;
+  resetPayCopy();
   requestOrigin = null;
   requestReason = null;
   // Nothing of a payment request, or of its unlock, stays behind on the
@@ -970,6 +987,12 @@ function renderPay(state, op) {
   const uri = quote ? buildPaymentUri(quote.walletAddress, quote.send.wei) : null;
   if (uri !== renderedQrUri) clearPaymentRequest();
   if (payAddress) payAddress.textContent = quote?.walletAddress || '';
+  // Another address to pay (a push in the same visit): a Copy confirmed, or
+  // still on its way, for the one before goes (#1599).
+  if ((quote?.walletAddress || '') !== payCopyAddress) {
+    payCopyAddress = quote?.walletAddress || '';
+    resetPayCopy();
+  }
   if (uri && uri !== renderedQrUri) {
     renderedQrUri = uri;
     generateThemedQr(uri).then((dataUrl) => {
@@ -1191,6 +1214,9 @@ async function payFromWallet() {
   if (!quote) return;
   show(payWalletError, false);
 
+  // The operation this payment is for: Setup comes back to it, and says why
+  // Send didn't open, only while it is still the one on screen.
+  const opId = setupState?.operation?.id ?? null;
   closePublishSetup();
   const result = await openSend({
     recipient: quote.walletAddress,
@@ -1198,7 +1224,7 @@ async function payFromWallet() {
     tokenKey: XDAI_TOKEN_KEY,
     tokenSymbol: 'xDAI',
     amount: quote.send.display,
-    onClose: returnFromSend,
+    onClose: (how) => returnFromSend(how, opId),
     // Right before it signs, Send checks this is still the identity's own
     // node key.
     ownKey: true,
@@ -1207,10 +1233,16 @@ async function payFromWallet() {
     // Another screen opened while Send was opening: that screen has the
     // sidebar, and Setup stays closed.
     if (result?.superseded) return;
-    // A Safe with a transaction already waiting opens its signing board
-    // instead; that board explains itself and keeps the sidebar.
-    if (!isWalletHomeShown()) return;
-    await openPublishSetup();
+    // A Safe with a transaction already waiting opens its signing board in
+    // the approvals panel instead, which explains itself: Setup stays
+    // closed rather than reopening behind it, as for a Safe send's board.
+    if (result?.board || !isWalletHomeShown()) return;
+    const reopening = openPublishSetup();
+    const visit = setupVisit;
+    await reopening;
+    // Another visit since, or another operation on screen: the reason is
+    // this payment's, and goes nowhere else.
+    if (!isOpen || visit !== setupVisit || (visibleOperation(setupState)?.id ?? null) !== opId) return;
     if (payWalletError) {
       payWalletError.textContent = result?.reason || 'The Send screen could not open.';
       show(payWalletError, true);
@@ -1218,16 +1250,17 @@ async function payFromWallet() {
   }
 }
 
-function returnFromSend({ handedOff = false } = {}) {
-  // A Safe send hands the sidebar to its signing board: stay away.
-  if (handedOff) return;
-  // A sidebar close also closes Send; only come back while the user is here
-  // and no other screen has taken the sidebar meanwhile.
-  setTimeout(() => {
-    if (isSidebarVisible() && isWalletHomeShown() && visibleOperation(setupState)) {
-      void openPublishSetup();
-    }
-  }, 0);
+function returnFromSend({ back = false } = {}, opId = null) {
+  // Only the user's own way out of Send (Back, Done, Close) comes back
+  // here, and at once, while nothing else can come between. A tab the user
+  // picked or a closed sidebar (closeAllSubscreens), another screen, a Safe
+  // send's board or another account closed it otherwise: stay away. And
+  // only to the operation this payment was for (#1599).
+  if (!back) return;
+  const op = visibleOperation(setupState);
+  if (isSidebarVisible() && isWalletHomeShown() && op && op.id === opId) {
+    void openPublishSetup();
+  }
 }
 
 // The wallet home is what a closed sub-screen leaves behind; any other
@@ -1236,16 +1269,39 @@ function isWalletHomeShown() {
   return !walletState.identityView?.classList.contains('hidden');
 }
 
+// Each Copy press, numbered: only the latest press, on its own visit,
+// confirms, and its timer clears only its own confirmation (#1599).
+let payCopyPress = 0;
+let payCopyTimer = null;
+// The address the pay step shows, which a Copy press confirms for.
+let payCopyAddress = '';
+
+function resetPayCopy() {
+  payCopyPress += 1;
+  clearTimeout(payCopyTimer);
+  payCopyTimer = null;
+  payCopyBtn?.classList.remove('copied');
+  const label = payCopyBtn?.querySelector?.('span');
+  if (label) label.textContent = 'Copy Address';
+}
+
 async function copyPaymentAddress() {
   // Only a figure that is still to pay (payableQuote).
   const address = payableQuote(setupState?.operation)?.walletAddress;
   if (!address) return;
+  resetPayCopy();
+  const press = payCopyPress;
+  const visit = setupVisit;
   try {
-    await window.electronAPI?.copyText?.(address);
+    const result = await window.electronAPI?.copyText?.(address);
+    if (result?.success === false) throw new Error(result.error || 'Copy failed');
+    if (press !== payCopyPress || visit !== setupVisit) return;
     const label = payCopyBtn?.querySelector('span');
     payCopyBtn?.classList.add('copied');
     if (label) label.textContent = 'Copied!';
-    setTimeout(() => {
+    payCopyTimer = setTimeout(() => {
+      if (press !== payCopyPress) return;
+      payCopyTimer = null;
       payCopyBtn?.classList.remove('copied');
       if (label) label.textContent = 'Copy Address';
     }, 2000);

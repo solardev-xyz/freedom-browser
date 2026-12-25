@@ -12,7 +12,7 @@
  * (safe-signing.js).
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn, endSendSession, startNavigation, holdSidebar } from './wallet-state.js';
 import { escapeHtml, walletRecord, timeAgo } from './wallet-utils.js';
 import { openSafeSigningBoard, summaryLine } from './safe-signing.js';
 
@@ -33,7 +33,10 @@ export function initSafePendingList() {
   backBtn = document.getElementById('safe-pending-back');
   listEl = document.getElementById('safe-pending-list');
 
-  registerScreenHider(() => screen?.classList.add('hidden'));
+  registerScreenHider(() => {
+    openRequest += 1;
+    screen?.classList.add('hidden');
+  });
   row?.addEventListener('click', openSafePendingList);
   backBtn?.addEventListener('click', closeSafePendingList);
 
@@ -47,10 +50,16 @@ export function initSafePendingList() {
   refreshSafePendingRow();
 }
 
+// Each row read, numbered: only the latest one's answer is painted, so an
+// older read finishing last never puts back a count or notice (#1599).
+let rowReads = 0;
+
 /** Update the row's visibility and count badge. */
 export async function refreshSafePendingRow() {
   if (!row) return;
+  const read = ++rowReads;
   const result = await window.wallet.safePendingList();
+  if (read !== rowReads) return;
   const count = result.success ? result.states.length : 0;
   row.classList.toggle('hidden', count === 0);
   if (countBadge) countBadge.textContent = String(count);
@@ -76,22 +85,51 @@ function showStoreNotice(message) {
   if (storeNoticeText) storeNoticeText.textContent = message || '';
 }
 
-export async function openSafePendingList() {
-  const result = await window.wallet.safePendingList();
-  if (!result.success) return;
+// Which request to open the list is current: every close (Back, a tab
+// change, the sidebar closing, even while the list is still being read) and
+// every newer request makes an earlier one open nothing (#1599).
+let openRequest = 0;
 
-  // A single pending transaction needs no overview — go straight to it.
+/**
+ * Open the pending list, or the board of the one pending transaction. The
+ * list is read first, so only if this is still the latest request, no
+ * screen took the sidebar meanwhile (even one closed again) and the wallet
+ * home is still the screen showing. Two presses ask for one board: the
+ * later one's.
+ */
+export async function openSafePendingList() {
+  const request = ++openRequest;
+  const turn = startNavigation();
+  // Held while the list is read, before anything shows: a site payment a
+  // signature held back waits for it (#1599).
+  const releaseRead = holdSidebar();
+  let result;
+  try {
+    result = await window.wallet.safePendingList();
+  } finally {
+    releaseRead();
+  }
+  if (!result.success) return;
+  if (request !== openRequest || turn !== currentSidebarTurn()) return;
+  if (walletState.identityView?.classList.contains('hidden')) return;
+
+  // A single pending transaction needs no overview — go straight to it. Its
+  // board opens in the approvals panel: a Send still opening ends, as for
+  // any other screen.
   if (result.states.length === 1) {
-    openSafeSigningBoard(result.states[0].safeIndex);
+    endSendSession();
+    const answer = await openSafeSigningBoard(result.states[0].safeIndex);
+    if (!answer?.opened) refreshSafePendingRow();
     return;
   }
 
   renderList(result.states);
-  walletState.identityView?.classList.add('hidden');
+  if (!takeSidebar()) return;
   screen?.classList.remove('hidden');
 }
 
 export function closeSafePendingList() {
+  openRequest += 1;
   if (!screen || screen.classList.contains('hidden')) return;
   screen.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
@@ -119,8 +157,13 @@ function renderList(states) {
       <span class="safe-pending-item-chevron">›</span>
     `;
     item.addEventListener('click', () => {
-      screen?.classList.add('hidden');
-      openSafeSigningBoard(state.safeIndex);
+      // The list closes as Back closes it, the wallet home back under the
+      // board in the panel (#1599); a board that couldn't open has the row
+      // read again, the transaction gone from it, say.
+      closeSafePendingList();
+      void openSafeSigningBoard(state.safeIndex).then((answer) => {
+        if (!answer?.opened) refreshSafePendingRow();
+      });
     });
     listEl.appendChild(item);
   }

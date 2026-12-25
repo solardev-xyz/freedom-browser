@@ -2538,7 +2538,7 @@
               >
                 <span class="radicle-connection-indicator"></span>
                 <span class="radicle-connection-text">
-                  <span class="radicle-connection-label">Using your Radicle node</span>
+                  <span class="radicle-connection-label" id="radicle-connection-label">Using your Radicle node</span>
                   <span class="radicle-connection-site" id="radicle-connection-site"
                     >site.eth</span
                   >
@@ -2689,7 +2689,7 @@
                     >
                       <span class="swarm-connection-indicator"></span>
                       <span class="swarm-connection-text">
-                        <span class="swarm-connection-label">Publishing via Swarm</span>
+                        <span class="swarm-connection-label" id="swarm-connection-label">Publishing via Swarm</span>
                         <span class="swarm-connection-site" id="swarm-connection-site"
                           >site.eth</span
                         >
@@ -2758,6 +2758,9 @@
                         <path d="m6 9 6 6 6-6" />
                       </svg>
                     </button>
+                    <button type="button" class="wallet-selector-retry hidden" id="wallet-accounts-retry">
+                      Try again
+                    </button>
                     <div class="wallet-selector-dropdown hidden" id="wallet-selector-dropdown">
                       <div class="wallet-selector-list" id="wallet-selector-list">
                         <!-- Wallet items inserted dynamically -->
@@ -2820,6 +2823,10 @@
                       </svg>
                       <span>Receive</span>
                     </button>
+                  </div>
+                  <!-- Why Send didn't open from here (send.js) -->
+                  <div class="balance-error hidden" id="wallet-send-error" role="alert">
+                    <span class="balance-error-text" id="wallet-send-error-text"></span>
                   </div>
 
                   <!-- Safe account status (activation / needs-funds blocking states) -->
@@ -2956,6 +2963,8 @@
                         <span class="node-balance-symbol">xDAI</span>
                         <span class="node-balance-value" id="swarm-balance-xdai">--</span>
                       </div>
+                      <!-- Why the top-up didn't open (node-status.js) -->
+                      <p class="swarm-credit-status hidden" id="swarm-topup-error" data-level="warn"></p>
                       <div class="node-balance-row">
                         <span class="node-balance-symbol">xBZZ</span>
                         <span class="node-balance-value" id="swarm-balance-xbzz">--</span>
@@ -5299,6 +5308,7 @@
               ></div>
               <div class="subscreen-content">
                 <div class="perms-site" id="dapp-perms-site">site.eth</div>
+                <div id="dapp-perms-error" class="x402-perms-error hidden" role="alert"></div>
                 <div class="perms-section">
                   <div class="perms-toggle-row">
                     <span class="perms-label">Auto-approve signatures</span>
@@ -5422,6 +5432,7 @@
               ></div>
               <div class="subscreen-content">
                 <div class="perms-site" id="radicle-perms-site">site.eth</div>
+                <div id="radicle-perms-error" class="x402-perms-error hidden" role="alert"></div>
                 <div class="perms-section">
                   <div class="perms-toggle-row">
                     <span class="perms-label"

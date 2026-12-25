@@ -349,11 +349,22 @@ async function grantMessaging(origin, options = {}) {
   return true;
 }
 
+/**
+ * Revoke the messaging tier. Rejects, as a rule's revoke does
+ * (`setAutoApprove`), when the core applied the revoke but couldn't save it
+ * (`RULE_NOT_SAVED`): the grant would come back at the next start, so the
+ * site's screen says so (#1599). The revoke listeners hear it either way,
+ * for the grant is gone until then.
+ * @param {string} origin
+ * @param {{ page?: object, source?: string }} [options]
+ * @returns {Promise<boolean>} True if revoked
+ */
 async function revokeMessaging(origin, options = {}) {
   const key = normalizeOrigin(origin);
   if (!(await confirmPermission(key))?.messaging) return false;
-  await store().revoke(key, 'messaging', callerFor(key, options));
+  const reply = await store().revoke(key, 'messaging', callerFor(key, options));
   notifyRevokeListeners(key);
+  if (reply?.saved === false) throw new Error(`Messaging access was ${RULE_NOT_SAVED}`);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'messagingGrant');
   return true;
 }
@@ -405,7 +416,8 @@ async function grantStorage(origin, options = {}) {
  * their claims stay on its record, so a later grant lists them again and
  * they still count toward its limit. The revoke listeners hear it, as on
  * main: the site's live subscriptions end (it keeps its messaging grant,
- * and subscribes again).
+ * and subscribes again). Rejects, as messaging's does, when the core
+ * applied the revoke but couldn't save it (`RULE_NOT_SAVED`, #1599).
  * @param {string} origin
  * @param {{ page?: object, source?: string }} [options]
  * @returns {Promise<boolean>} True if revoked
@@ -413,8 +425,9 @@ async function grantStorage(origin, options = {}) {
 async function revokeStorage(origin, options = {}) {
   const key = normalizeOrigin(origin);
   if (!(await confirmPermission(key))?.storage?.grantedAt) return false;
-  await store().revoke(key, 'storage', callerFor(key, options));
+  const reply = await store().revoke(key, 'storage', callerFor(key, options));
   notifyRevokeListeners(key);
+  if (reply?.saved === false) throw new Error(`Storage access was ${RULE_NOT_SAVED}`);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'storageGrant');
   console.log('[SwarmPermissions] Storage revoked for:', key);
   return true;
@@ -474,7 +487,12 @@ function hasActGrant(origin, publisher) {
  * @returns {{ publicKey: string, address: string, grantedAt: number }[]}
  */
 function getActGrants(origin) {
-  const grants = getPermission(origin)?.act;
+  return actGrantsOf(getPermission(origin));
+}
+
+// A grant record's ACT publishers, as getActGrants lists them (#1599).
+function actGrantsOf(permission) {
+  const grants = permission?.act;
   if (!grants || typeof grants !== 'object') return [];
   const out = [];
   for (const [publicKey, entry] of Object.entries(grants)) {
@@ -533,9 +551,19 @@ function registerSwarmPermissionsIpc() {
   // key at each `approval.changed` until its read lands. Rejects when the
   // core can't be asked. The connection banner reads the mirror
   // (swarm:get-all-permissions): it never waits for a site's lock.
+  // A record carries its ACT publishers as getActGrants lists them
+  // (`actGrants`), from that same record, so the screen names each
+  // publisher it allows without main's mirror (#1599).
   ipcMain.handle(IPC.SWARM_GET_PERMISSION, (_event, origin) =>
-    withOriginLock(origin, () => confirmPermission(origin))
+    withOriginLock(origin, async () => {
+      const record = await confirmPermission(origin);
+      return record ? { ...record, actGrants: actGrantsOf(record) } : null;
+    })
   );
+
+  // The grant read from the core, said whether the read succeeded
+  // (`readPermission`), after the site's own changes on their way.
+  ipcMain.handle(IPC.SWARM_READ_PERMISSION, (_event, origin) => withOriginLock(origin, () => readPermission(origin)));
 
   // Refused for every site (freedom-core design 0011, "Grants"; PRQ-7b): a
   // Swarm connection is written by main itself, for the key it attested,
@@ -623,11 +651,44 @@ function readBack(origin) {
   return store().readBack(normalizeOrigin(origin));
 }
 
+/**
+ * The origin's grant read from the core now: `{ read: true, permission,
+ * actGrants }` (`permission` null for no grant; `actGrants` its ACT
+ * publishers as getActGrants lists them, from the same record, so a screen
+ * draws every control from this one read) once main's mirror holds the core's
+ * answer for the key, with no write for it in flight, or `{ read: false }`
+ * when that read failed, ran past a grant read's watchdog, or a write for
+ * the site was still running (which hides the key). The mirror's own answer
+ * (getPermission) can't tell an absent grant from one it couldn't read, or
+ * one a write hides for now: a rule is said to be off only on a read that
+ * succeeded and saw it so (#1599). The chrome's call waits for the site's
+ * own changes first (`withOriginLock`, the IPC below).
+ * @param {string} origin
+ * @returns {Promise<{ read: true, permission: Object|null, actGrants: Object[] } | { read: false }>}
+ */
+async function readPermission(origin) {
+  let timer = null;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ read: false }), watchdogMs('approval.grants'));
+  });
+  try {
+    const answer = await Promise.race([store().readStable(normalizeOrigin(origin)), late]);
+    return answer?.read === true
+      ? { read: true, permission: answer.record, actGrants: actGrantsOf(answer.record) }
+      : { read: false };
+  } catch {
+    return { read: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 module.exports = {
   getPermission,
   confirmPermission,
   feedRuleOffFirst,
   readBack,
+  readPermission,
   grantPermission,
   revokePermission,
   getAllPermissions,

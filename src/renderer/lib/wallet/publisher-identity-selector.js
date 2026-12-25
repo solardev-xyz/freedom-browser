@@ -207,6 +207,15 @@ function closePublisherIdentityDropdowns(except = null) {
  * says only that it failed (main's message says the feed rule is off).
  */
 export function identityChangeFailedNote(err) {
-  const message = String(err?.message ?? err ?? '').replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/, '');
+  const message = mainErrorMessage(err);
   return message.startsWith('The identity was not changed') ? message : `Couldn't change the identity: ${message}`;
+}
+
+/**
+ * Main's own message for a failed call, without the IPC wrapper Electron
+ * puts around it ("Error invoking remote method '…': Error: "), so a screen
+ * shows what main said (#1599).
+ */
+export function mainErrorMessage(err) {
+  return String(err?.message ?? err ?? '').replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/, '');
 }

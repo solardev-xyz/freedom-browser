@@ -1,0 +1,28 @@
+- The wallet's Send and Receive screens no longer show slow work left over from an earlier screen or wallet ([#1599](https://github.com/solardev-xyz/freedom-browser/pull/1599))
+  - Changing the amount or pressing MAX while Continue prepares means pressing Continue again
+  - MAX is ready again as soon as you type an amount or pick another asset
+  - Another screen, or another wallet, while Send opens or before you confirm discards that payment's form; an approval already asked for runs its course, and its outcome is shown
+  - A payment reviewed on one wallet, in Send or on a site's payment card, is never asked for from another
+  - An amount typed while balances load goes only on the asset asked for, or on one you pick; changing the network clears the amount
+  - Balances, MAX and the Receive QR code no longer show the previous wallet after a switch
+  - Switching tabs after Pay from Your Freedom Wallet no longer brings Setup back over your tab
+  - A Safe opened from an `ethereum:` link for another network fills in no amount, and says why
+  - A Safe transaction saved whose signing board didn't open says where to pick it up
+  - An older payment card on a tab no longer cancels, steps back or reloads over a newer page on that tab
+  - A payment card whose request the page replaced hands over to the page's newer request instead of offering Pay again
+  - A sign-in request from a background tab waits for a free sidebar instead of opening over a draft or a closed sidebar
+  - Creating or switching a site's publisher identity says when feed auto-approve couldn't be confirmed off, and its switch stays there to try again
+  - Changing the Ledger account type while more accounts load lists only the new type's accounts
+  - A site payment held back while you confirmed another is offered once that confirmation ends and nothing else has the sidebar, newest first; a newer payment card on screen is never refused for an older one, and a payment you refused is never offered again
+  - An auto-pay waiting for an unlock asks you again if another wallet is active by then
+  - An auto-pay waiting for a busy Ledger pays nothing if the account changed meanwhile, another one at the same place in the list included
+  - A payment card whose request expired says so and offers no Pay
+  - Disconnecting a site from the dApp, Swarm, x402 or Radicle banner, from a wallet Manage screen or from Radicle Permissions, or turning off one of its rules or grants there, says so where you pressed it when Freedom can't confirm it, and keeps that control there to try again while it is up; one rule's failure stays until that rule's own outcome
+  - A site's auto-pay allowances that Manage can't read show as unknown, with Try again, never as none or as an earlier visit's list
+  - A Swarm site's permission screen shows what a read of that site finds, and none of another site's manifest decisions; Manage on a site that can't be read still opens, saying so, and the site's banner says so too until Manage can read it again
+  - A rule or grant turned off on a Swarm site's permission screen that Freedom couldn't save says it may come back after a restart
+  - The dApp, Swarm, x402 and Radicle banners act only on the site in front, and a Disconnect on one site no longer stops another site's banner updating
+  - After deleting the wallet shown, the home says it is reading your wallets, with a retry if that fails
+  - A site's payment card read while the vault was locked can be paid once you unlock
+  - Activating a Safe after unlocking the vault activates that Safe, not one selected meanwhile
+  - Deleting a wallet never picks another for you over one you or another window chose

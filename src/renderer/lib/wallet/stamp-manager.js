@@ -19,7 +19,7 @@
  * paying for (or whose delivery to a live batch Freedom couldn't confirm). Main runs the move; this screen shows its progress.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openPayments, paymentNotes, landedUnread, describeOpenPayments, describePaymentNotes, dismissibleNotes } from './swap-check.js';
@@ -264,7 +264,7 @@ export function initStampManager() {
 export async function openStampManager() {
   if (refuseSubscreenWhileInFlight('Stamp manager screen')) return;
 
-  walletState.identityView?.classList.add('hidden');
+  if (!takeSidebar()) return;
   stampManagerScreen?.classList.remove('hidden');
   isOpen = true;
   loadedKey = null;
@@ -627,12 +627,17 @@ async function loadBatchList() {
 }
 
 async function startOperation(request) {
+  const turn = currentSidebarTurn();
   const result = await window.publishSetup?.arm(request);
   // A refusal (another purchase still running, say) is shown on the setup
   // screen, over the operation that is in the way; one on open payments as
   // their ids, which Setup lists live.
   const blocked = result && !result.ok && result.blocked === true && Array.isArray(result.open);
   const error = result && !result.ok && !blocked ? result.error || 'Could not start.' : null;
+  // Only while this screen still has the sidebar: a screen that took it
+  // meanwhile (a Send) keeps it, and Setup shows the operation when it is
+  // opened next (#1599).
+  if (!isOpen || turn !== currentSidebarTurn()) return;
   closeStampManager();
   // With the result a refusal speaks of, so Setup drops it once that changes.
   openPublishSetup({ error, open: blocked ? result.open.map((payment) => payment.id) : null, about: error ? (result.operation ?? null) : null });

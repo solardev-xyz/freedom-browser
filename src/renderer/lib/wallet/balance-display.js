@@ -16,6 +16,61 @@ export function initBalanceDisplay() {
   balanceErrorEl = document.getElementById('balance-error');
 }
 
+// Balance answers, per account generation (forgetBalances starts a new one):
+// an answer shows only while its address is still the active account's and
+// its generation current. Fresh reads are numbered as they start, and only
+// the latest one's answer to arrive yet shows: an older answer never
+// replaces a newer one (#1571). A cached answer is provisional: it shows
+// only until a fresh one has, and holds back no fresh read under way
+// (#1599).
+let balanceGeneration = 0;
+let freshReads = 0;
+let freshShown = 0;
+// Whether a fresh answer has shown in this generation: a cached one doesn't then.
+let freshInGeneration = false;
+// Cached reads, numbered like the fresh ones: of two answering reversed,
+// the older one shows nothing (#1599).
+let cacheReads = 0;
+let cacheShown = 0;
+// The address whose balances are shown, or null while the active account's
+// are still to be read (loading, not zero).
+let balancesAddress = null;
+const balanceListeners = [];
+
+const sameAddress = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+
+/** Whether the balances shown are the active account's (read, not loading). */
+export function balancesKnown() {
+  return balancesAddress !== null && sameAddress(balancesAddress, walletState.fullAddresses.wallet);
+}
+
+/** Run `fn` each time the active account's balances are shown. */
+export function onBalancesShown(fn) {
+  balanceListeners.push(fn);
+}
+
+const failureListeners = [];
+/** Run `fn` each time a read of the active account's balances fails (#1599). */
+export function onBalancesFailed(fn) {
+  failureListeners.push(fn);
+}
+const balancesFailed = () => failureListeners.forEach((fn) => fn());
+
+/**
+ * Forget the balances shown: the active account changed. Until the new
+ * account's own are read, nothing (an asset list, Send's MAX or its balance
+ * check) goes by the account before's, and no read still out for it shows.
+ */
+export function forgetBalances() {
+  balanceGeneration += 1;
+  freshShown = freshReads;
+  cacheShown = cacheReads;
+  freshInGeneration = false;
+  balancesAddress = null;
+  walletState.currentBalances = {};
+  renderAssetList();
+}
+
 /**
  * Refresh the user wallet's balances. The Swarm node wallet's balances come
  * from the publish setup state (node-status.js), so the node card has one
@@ -25,8 +80,10 @@ export function initBalanceDisplay() {
 export async function refreshBalances(forceRefresh = false) {
   const userAddress = walletState.fullAddresses.wallet;
 
-  if (!userAddress) return;
+  // None for an account removed while main's is read back (#1599).
+  if (!userAddress || walletState.accountPending) return;
 
+  const read = { fresh: ++freshReads, generation: balanceGeneration };
   hideBalanceError();
 
   try {
@@ -36,12 +93,16 @@ export async function refreshBalances(forceRefresh = false) {
     const userResult = await window.wallet.getBalances(userAddress);
 
     if (userResult?.success) {
-      displayUserBalances(userResult.balances);
-    } else if (userResult) {
-      console.error('[WalletUI] Failed to fetch user balances:', userResult.error);
+      displayUserBalances(read, userAddress, userResult.balances);
+    } else {
+      console.error('[WalletUI] Failed to fetch user balances:', userResult?.error);
+      if (read.generation === balanceGeneration && sameAddress(userAddress, walletState.fullAddresses.wallet)) balancesFailed();
     }
   } catch (err) {
     console.error('[WalletUI] Failed to refresh balances:', err);
+    // Only a failure of this account's generation: one for the account
+    // before an A → B → A switch is no news for the form now (#1599).
+    if (read.generation === balanceGeneration && sameAddress(userAddress, walletState.fullAddresses.wallet)) balancesFailed();
   }
 }
 
@@ -62,6 +123,9 @@ export async function loadChainRegistry() {
     if (tokensResult.success) {
       walletState.registeredTokens = tokensResult.tokens;
     }
+    // The assets known now: what waited on them with the balances already
+    // shown (a Send form's asset) picks again (#1599).
+    if (balancesKnown()) balanceListeners.forEach((fn) => fn());
   } catch (err) {
     console.error('[WalletUI] Failed to load chain registry:', err);
   }
@@ -194,14 +258,28 @@ export function renderAssetList() {
 }
 
 /**
- * Display user wallet balances in the Wallet tab
+ * Display user wallet balances in the Wallet tab: `read`'s answer for
+ * `address`, unless the account has changed since, or a newer fresh answer
+ * shows already (for a cached answer: any fresh one).
  */
-function displayUserBalances(balances) {
+function displayUserBalances(read, address, balances) {
   if (!balances) return;
+  if (!sameAddress(address, walletState.fullAddresses.wallet) || read.generation !== balanceGeneration) return;
+  if (read.fresh === null) {
+    if (freshInGeneration) return;
+    if (read.cache < cacheShown) return;
+    cacheShown = read.cache;
+  } else {
+    if (read.fresh < freshShown) return;
+    freshShown = read.fresh;
+    freshInGeneration = true;
+  }
+  balancesAddress = address;
 
   // Store balances and re-render to show only non-zero assets
   walletState.currentBalances = balances;
   renderAssetList();
+  balanceListeners.forEach((fn) => fn());
 }
 
 /**
@@ -210,13 +288,17 @@ function displayUserBalances(balances) {
 export async function loadCachedBalances() {
   const userAddress = walletState.fullAddresses.wallet;
 
-  if (!userAddress) return;
+  // None for an account removed while main's is read back (#1599).
+  if (!userAddress || walletState.accountPending) return;
 
+  const read = { fresh: null, cache: ++cacheReads, generation: balanceGeneration };
   try {
     const userResult = await window.wallet.getBalancesCached(userAddress);
+    // Its account removed while the cache was read: nothing of it shown.
+    if (walletState.accountPending) return;
 
     if (userResult?.success && userResult.balances) {
-      displayUserBalances(userResult.balances);
+      displayUserBalances(read, userAddress, userResult.balances);
     }
     const cacheMiss = !(userResult?.success && userResult.balances);
     if (cacheMiss && walletIsVisible()) await refreshBalances();

@@ -137,6 +137,7 @@ test('the provider registers no route a private window, or any chrome, could for
     IPC.RADICLE_GET_ALIAS,
     IPC.RADICLE_GET_ALL_PERMISSIONS,
     IPC.RADICLE_GET_PERMISSION,
+    IPC.RADICLE_READ_PERMISSION,
     IPC.RADICLE_GRANT_PERMISSION,
     IPC.RADICLE_GRANT_SIGNING,
     IPC.RADICLE_REVOKE_PERMISSION,
@@ -165,6 +166,30 @@ test('grants and rules from a private window are refused; from any sender, a gra
     expect(await mockHandlers.get(IPC.RADICLE_SET_AUTO_APPROVE)(event, ORIGIN, 'signing', false)).toBe(false);
   }
   expect(storeBytes()).toBe(before);
+});
+
+// #1599: the chrome's read of a site that says whether it could be made:
+// found, confirmed absent, or unreadable (the core's read failing), never
+// the mirror's empty answer taken for absent.
+test('read-permission: a site found, a site with none, and a read the core cannot answer', async () => {
+  const read = mockHandlers.get(IPC.RADICLE_READ_PERMISSION);
+  expect(await read({ sender: mockFixture.publicSender() }, ORIGIN)).toEqual({
+    read: true,
+    permission: expect.objectContaining({ origin: ORIGIN, signing: true }),
+  });
+  expect(await read({}, 'https://never-connected.example')).toEqual({ read: true, permission: null });
+  const grants = core.grants;
+  core.grants = async (params) => {
+    if (params.key !== undefined) throw new Error('the core went away');
+    return grants(params);
+  };
+  try {
+    expect(await read({}, ORIGIN)).toEqual({ read: false });
+  } finally {
+    core.grants = grants;
+  }
+  // Read again once the core answers: found.
+  expect(await read({}, ORIGIN)).toEqual({ read: true, permission: expect.objectContaining({ origin: ORIGIN }) });
 });
 
 // Last: these write the store.

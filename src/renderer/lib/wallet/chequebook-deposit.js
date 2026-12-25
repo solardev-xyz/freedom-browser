@@ -15,7 +15,7 @@
  * same xDAI pay step and its guards run either way.
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, currentSidebarTurn } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
 import { openPayments, paymentNotes, landedUnread, settledPayments, describeOpenPayments, describePaymentNotes, describeSettledPayments, dismissibleNotes } from './swap-check.js';
@@ -131,7 +131,7 @@ export function initChequebookDeposit() {
 export async function openChequebookDeposit() {
   if (refuseSubscreenWhileInFlight('Chequebook deposit screen')) return;
 
-  walletState.identityView?.classList.add('hidden');
+  if (!takeSidebar()) return;
   depositScreen?.classList.remove('hidden');
   isOpen = true;
 
@@ -413,6 +413,8 @@ async function handleTopUp() {
   // main lets it go ahead and its approval names them.
   if (acknowledging) request.acknowledged = acknowledging;
   if (depositBtn) depositBtn.disabled = true;
+  const visit = openVisit;
+  const turn = currentSidebarTurn();
   let error = null;
   let open = null;
   let about = null;
@@ -427,8 +429,13 @@ async function handleTopUp() {
   } catch (err) {
     error = err?.message || 'Could not start the top-up.';
   } finally {
-    if (depositBtn) depositBtn.disabled = false;
+    // The shared button is this visit's to free: a newer visit set its own.
+    if (depositBtn && visit === openVisit) depositBtn.disabled = false;
   }
+  // Only while this visit still has the sidebar: a screen that took it
+  // meanwhile (a Send) keeps it, and Setup shows the top-up when it is
+  // opened next (#1599).
+  if (visit !== openVisit || turn !== currentSidebarTurn()) return;
   closeChequebookDeposit();
   openPublishSetup({ error, open, about });
 }

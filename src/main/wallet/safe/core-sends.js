@@ -904,7 +904,7 @@ function feeAsk(ask) {
  * window's execution meanwhile replaces it), it is approved. Resolves `{
  * approved: true, feeConfirmation: { feeAskId } }`, or a refusal.
  */
-async function confirmOfferedFee({ approvals, windowId, safeIndex, askId }) {
+async function confirmOfferedFee({ approvals, windowId, safeIndex, askId, onShown }) {
   const ask = asks.get(safeIndex);
   const refused = (err) => ({ approved: false, error: err.message, code: err.code });
   if (!ask || typeof askId !== 'string' || ask.id !== askId || !Number.isInteger(windowId)) return refused(notShown());
@@ -917,6 +917,7 @@ async function confirmOfferedFee({ approvals, windowId, safeIndex, askId }) {
         safe: ask.safeAddress,
         chainId: ask.chainId,
         verdict: ask.verdict,
+        onShown,
       },
       () => {
         if (asks.get(safeIndex) !== ask || ask.id !== askId) throw notShown();

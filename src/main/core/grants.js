@@ -324,6 +324,22 @@ function createMirror(store) {
       return g === gen && !g.unread.has(key);
     },
     /**
+     * The key read back (as `readBack`) and its record, as one answer:
+     * `{ read: true, record }` (`record` null for no grant) once the mirror
+     * holds the core's answer for the key and no write for it is in flight;
+     * `{ read: false }` otherwise. A write in flight makes the key read as no
+     * grant, which says nothing of what the core holds (#1599). Never
+     * rejects.
+     */
+    async readStable(key) {
+      const g = gen;
+      await refresh(key);
+      await settled(key);
+      if (g !== gen || g.unread.has(key) || !visible(key)) return { read: false };
+      const record = g.records.get(key);
+      return { read: true, record: record ? structuredClone(record) : null };
+    },
+    /**
      * The key's record as the core holds it now, for a change main makes
      * only if the site holds something (swarm-permissions.js
      * `confirmPermission`, under the site's lock): a read asked now, then

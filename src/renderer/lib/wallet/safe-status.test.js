@@ -89,8 +89,13 @@ async function loadCard({ status = READY, marked = false, owners, wallets = [] }
     sendSaw.push(unsettledSafes.get(active?.index) ?? null);
   });
 
+  // The sidebar's turn: one more each time a screen takes it.
+  const sidebar = { turn: 0 };
   jest.doMock('./wallet-state.js', () => ({
     walletState: { derivedWallets: [{ index: 0, name: 'Main Wallet' }, ...wallets] },
+    accountKeyOf: (index, address) => `${index}:${address || ''}`,
+    activeAccountKey: () => (active ? `${active.index}:${active.address || ''}` : ''),
+    currentSidebarTurn: () => sidebar.turn,
   }));
   jest.doMock('./wallet-utils.js', () => ({
     escapeHtml: (text) => String(text ?? ''),
@@ -110,7 +115,8 @@ async function loadCard({ status = READY, marked = false, owners, wallets = [] }
     },
   }));
   jest.doMock('./send.js', () => ({ updateSendAvailability }));
-  jest.doMock('./vault-unlock.js', () => ({ showVaultUnlock: jest.fn() }));
+  const showVaultUnlock = jest.fn(async () => {});
+  jest.doMock('./vault-unlock.js', () => ({ showVaultUnlock }));
 
   const mod = await import('./safe-status.js');
   await mod.refreshSafeStatusCard();
@@ -125,6 +131,8 @@ async function loadCard({ status = READY, marked = false, owners, wallets = [] }
     click,
     buttons,
     safe,
+    sidebar,
+    showVaultUnlock,
     updateSendAvailability,
     // Why Send is blocked for the Safe (null: it isn't), and what Send's
     // last re-evaluation saw.
@@ -203,6 +211,65 @@ test('Activate asks main with the account alone; rejected in the panel, the card
   // activation is a new one, with nothing riding along.
   expect(wallet.activateSafe.mock.calls.every((call) => call.length === 1 && call[0] === 7)).toBe(true);
   expect(wallet.confirmSigning).not.toHaveBeenCalled();
+});
+
+// Codex's third review of #1599, 6: a locked activation unlocks and
+// retries only for the Safe it was pressed for, still active, with the
+// sidebar as it was; never for a record read again.
+describe('a locked activation', () => {
+  const LOCKED = { success: false, code: 'VAULT_LOCKED', error: 'Vault is locked' };
+  const OTHER = { index: 8, type: 'safe', name: 'Other Safe', deployed: {} };
+
+  test.each([
+    ['another Safe selected', (ctx) => ctx.setActive(OTHER)],
+    ['a Send opened (the sidebar taken)', (ctx) => (ctx.sidebar.turn += 1)],
+  ])('answered after %s: no unlock, and nothing asked for the other Safe', async (_label, meanwhile) => {
+    const ctx = await loadCard();
+    let answer;
+    ctx.wallet.activateSafe.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const pressing = ctx.click('safe-status-activate');
+    meanwhile(ctx);
+    answer(LOCKED);
+    await pressing;
+    await flushMicrotasks();
+    expect(ctx.showVaultUnlock).not.toHaveBeenCalled();
+    expect(ctx.wallet.activateSafe.mock.calls).toEqual([[7]]);
+  });
+
+  test('answered locked after a Send took the sidebar: its Activate button is usable again, not left "Activating…"', async () => {
+    const ctx = await loadCard();
+    let answer;
+    ctx.wallet.activateSafe.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const pressing = ctx.click('safe-status-activate');
+    expect(ctx.buttons['safe-status-activate'].textContent).toBe('Activating…');
+    ctx.sidebar.turn += 1;
+    answer(LOCKED);
+    await pressing;
+    await flushMicrotasks();
+    expect(ctx.buttons['safe-status-activate'].disabled).toBe(false);
+    expect(ctx.buttons['safe-status-activate'].textContent).toBe('Activate');
+  });
+
+  test('another Safe selected during its unlock: no retry', async () => {
+    const ctx = await loadCard();
+    ctx.wallet.activateSafe.mockResolvedValueOnce(LOCKED);
+    ctx.showVaultUnlock.mockImplementationOnce(async () => {
+      ctx.setActive(OTHER);
+    });
+    await ctx.click('safe-status-activate');
+    await flushMicrotasks();
+    expect(ctx.showVaultUnlock).toHaveBeenCalledTimes(1);
+    expect(ctx.wallet.activateSafe.mock.calls).toEqual([[7]]);
+  });
+
+  test('unlocked with its Safe still active: retried for that Safe', async () => {
+    const ctx = await loadCard();
+    ctx.wallet.activateSafe.mockResolvedValueOnce(LOCKED);
+    await ctx.click('safe-status-activate');
+    await flushMicrotasks();
+    expect(ctx.showVaultUnlock).toHaveBeenCalledTimes(1);
+    expect(ctx.wallet.activateSafe.mock.calls).toEqual([[7], [7]]);
+  });
 });
 
 // #1077: an activation that was sent, but that no verified source confirms.

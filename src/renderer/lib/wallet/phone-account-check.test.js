@@ -58,7 +58,7 @@ describe('Wallet Settings phone check', () => {
       activeWalletIndex: wallet.index,
     };
     const loadDerivedWallets = jest.fn(async () => {});
-    jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), endSendSession: jest.fn() }));
+    jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), onAccountChange: jest.fn(), takeSidebar: jest.fn(() => { walletState.identityView?.classList.add('hidden'); return true; }) }));
     jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: jest.fn(() => false) }));
     jest.doMock('./wallet-selector.js', () => ({ selectWallet: jest.fn(), loadDerivedWallets }));
 
@@ -68,6 +68,7 @@ describe('Wallet Settings phone check', () => {
 
     return {
       mod,
+      elements,
       checkAccount,
       loadDerivedWallets,
       section: elements['wallet-settings-phone-check'],
@@ -128,6 +129,28 @@ describe('Wallet Settings phone check', () => {
     expect(button.disabled).toBe(false);
   });
 
+  // Codex's second review of #1599: the check's answer belongs to the visit
+  // it was pressed in.
+  test.each([
+    ['a match', { success: true, wallet: { ...PHONE, addressCheck: 'matched' } }],
+    ['a failure', { success: false, error: 'Your phone did not respond in time.' }],
+  ])('%s answered after Settings was closed and reopened writes nothing on the new visit', async (_label, reply) => {
+    const wallet = { ...PHONE, addressCheck: 'unchecked' };
+    const { mod, elements, checkAccount, text, button, error } = await loadSettings(wallet);
+    let answer;
+    checkAccount.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    button.dispatch('click');
+    await flushMicrotasks();
+    mod.closeWalletSettings();
+    elements['wallet-settings-btn'].dispatch('click');
+    const shown = text.textContent;
+    answer(reply);
+    await flushMicrotasks();
+    expect(text.textContent).toBe(shown);
+    expect(error.classList.contains('hidden')).toBe(true);
+    expect(button.classList.contains('hidden')).toBe(false);
+  });
+
   test('a matched phone account and other accounts show no check', async () => {
     const { section, button, checkAccount } = await loadSettings({ ...PHONE, addressCheck: 'matched' });
     expect(section.classList.contains('hidden')).toBe(true);
@@ -159,15 +182,19 @@ describe('the wallet list and the Safe screen', () => {
     global.window = { addEventListener: () => {} };
     global.document = createDocument({ elementsById });
     const renderDeviceAccountList = jest.fn();
-    jest.doMock('./wallet-state.js', () => ({
-      walletState: {
+    jest.doMock('./wallet-state.js', () => {
+      const walletState = {
         identityView: createElement('div'),
         derivedWallets: WALLETS,
         activeWalletIndex: 0,
         fullAddresses: {},
-      },
-      registerScreenHider: jest.fn(),
-    }));
+      };
+      return {
+        walletState,
+        registerScreenHider: jest.fn(),
+        takeSidebar: jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; }),
+      };
+    });
     jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn() }));
     jest.doMock('./safe-status.js', () => ({ refreshSafeStatusCard: jest.fn() }));
     jest.doMock('./device-account-list.js', () => ({ renderDeviceAccountList }));
@@ -214,6 +241,7 @@ describe('the wallet list and the Safe screen', () => {
     jest.doMock('./wallet-selector.js', () => ({
       loadDerivedWallets: jest.fn(),
       activateAddedWallet: jest.fn(),
+      selectionMark: jest.fn(() => 0),
     }));
     jest.doMock('./wallet-utils.js', () => ({
       truncateAddress: (address) => `${address.slice(0, 6)}…${address.slice(-4)}`,
@@ -300,8 +328,8 @@ describe("the Safe screen's Check on Phone (an unchecked phone owner, refused by
     });
     const activateAddedWallet = jest.fn(async () => {});
     const renderDeviceAccountList = jest.fn();
-    jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), endSendSession: jest.fn() }));
-    jest.doMock('./wallet-selector.js', () => ({ loadDerivedWallets, activateAddedWallet }));
+    jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn(), onAccountChange: jest.fn(), takeSidebar: jest.fn(() => { walletState.identityView?.classList.add('hidden'); return true; }) }));
+    jest.doMock('./wallet-selector.js', () => ({ loadDerivedWallets, activateAddedWallet, selectionMark: jest.fn(() => 0) }));
     jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn() }));
     jest.doMock('./device-account-list.js', () => ({ renderDeviceAccountList }));
     jest.doMock('./wallet-utils.js', () => ({
@@ -322,6 +350,29 @@ describe("the Safe screen's Check on Phone (an unchecked phone owner, refused by
     const shown = (id) => !elements[id].classList.contains('hidden');
     return { core, elements, createSafe, checkAccount, loadDerivedWallets, rows, pick, shown, openCreateSafe };
   };
+
+  // Codex's fourth review of #1599: while a creation runs, changing an
+  // owner offers no second one.
+  test('an owner changed while a creation runs: Create stays off until it answers', async () => {
+    const screen = await loadSafeScreen([MAIN, { ...PHONE, addressCheck: 'matched' }, { index: 3, name: 'Third', address: '0x' + '33'.repeat(20), type: 'mnemonic' }]);
+    const { elements, createSafe, pick } = screen;
+    pick(MAIN.index);
+    pick(PHONE.index);
+    let answer;
+    createSafe.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+    expect(elements['create-safe-submit'].disabled).toBe(true);
+    pick(PHONE.index);
+    pick(3);
+    expect(elements['create-safe-submit'].disabled).toBe(true);
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+    expect(createSafe).toHaveBeenCalledTimes(1);
+    answer({ success: false, error: 'RPC down' });
+    await flushMicrotasks();
+    expect(elements['create-safe-submit'].disabled).toBe(false);
+  });
 
   test('refused for an unchecked phone owner: Check on Phone there, then the same Safe is created', async () => {
     const screen = await loadSafeScreen([MAIN, { ...PHONE, addressCheck: 'unchecked' }]);

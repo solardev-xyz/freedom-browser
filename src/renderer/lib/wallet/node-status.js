@@ -43,6 +43,7 @@ let swarmTopUpXdaiEl;
 let swarmWalletIdEl;
 let swarmWalletCopyEl;
 let swarmWalletOtherEl;
+let swarmTopUpErrorEl;
 let swarmBalanceXbzzEl;
 let swarmWalletGroup;
 let swapPendingEl;
@@ -77,6 +78,7 @@ export function initNodeStatus() {
   swarmWalletIdEl = document.getElementById('sidebar-swarm-id');
   swarmWalletCopyEl = document.getElementById('swarm-wallet-copy');
   swarmWalletOtherEl = document.getElementById('swarm-wallet-other');
+  swarmTopUpErrorEl = document.getElementById('swarm-topup-error');
   swarmBalanceXbzzEl = document.getElementById('swarm-balance-xbzz');
   swarmWalletGroup = document.getElementById('swarm-wallet-group');
   swapPendingEl = document.getElementById('swarm-swap-pending');
@@ -110,9 +112,12 @@ export function initNodeStatus() {
   // Only the vault's own Bee wallet, on the node Freedom runs, is topped up
   // from here (#1571); another node's balances are there to read. The Send
   // checks it is still the identity's own key right before it signs.
-  swarmTopUpXdaiEl?.addEventListener('click', () => {
+  swarmTopUpXdaiEl?.addEventListener('click', async () => {
     if (!ownNodeWallet(setupState)) return;
-    topUpXdai(setupState);
+    showTopUpError(null);
+    const result = await topUpXdai(setupState);
+    // Why nothing opened (balances still loading, a Safe's state unreadable).
+    showTopUpError(result?.error);
   });
 
   document.getElementById('swarm-topup-chequebook')?.addEventListener('click', () => {
@@ -167,6 +172,13 @@ function setupNodeCards() {
  * The Swarm card opened to the node wallet's balances: where the user checks
  * a swap that may still land (publish-setup.js, Check Node Wallet).
  */
+/** Say under the node wallet why a top-up opened nothing, or nothing (null). */
+function showTopUpError(message) {
+  if (!swarmTopUpErrorEl) return;
+  swarmTopUpErrorEl.textContent = message || '';
+  swarmTopUpErrorEl.classList.toggle('hidden', !message);
+}
+
 export function revealSwarmWallet() {
   const card = document.getElementById('node-card-swarm');
   const content = document.getElementById('swarm-card-content');

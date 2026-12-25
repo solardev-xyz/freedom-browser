@@ -81,6 +81,11 @@ const CUSTODY_CHANGED = 'X402_CUSTODY_CHANGED';
 // identity core keeps (design 0013, PRF-6(c)): nothing more is signed, so
 // no money leaves without a place in the history.
 const PAYMENT_HISTORY_FULL = 'X402_PAYMENT_HISTORY_FULL';
+// An auto-pay that waited (for an unlock, say) and finds another account
+// active than the one it first tried to pay from: nothing is asked or
+// signed, and the charge goes to the approval card for a new decision, never
+// to the cap from the other account (#1599).
+const PAYER_CHANGED = 'X402_PAYER_CHANGED';
 
 function capNotCoveredError(message = "This payment is no longer within the site's auto-pay allowance") {
   const err = new Error(message);
@@ -113,6 +118,30 @@ function isCustodyChangedError(err) {
 
 function isCapNotCoveredError(err) {
   return err?.code === CAP_NOT_COVERED;
+}
+
+function isPayerChangedError(err) {
+  return err?.code === PAYER_CHANGED;
+}
+
+/**
+ * A cap's payment is for the account it first tried to pay from: the first
+ * attempt binds it on the detection's snapshot, which every later attempt
+ * (an unlock's resume, a held request retried) carries, and an attempt
+ * finding another account active, or another record at its index, is
+ * refused (#1599).
+ */
+function bindCapPayer(detection, walletIndex, record) {
+  const payer = { index: walletIndex, address: typeof record?.address === 'string' ? record.address.toLowerCase() : null };
+  if (!detection.payer) {
+    detection.payer = payer;
+    return;
+  }
+  if (detection.payer.index !== payer.index || detection.payer.address !== payer.address) {
+    throw Object.assign(new Error('Not paid: another account is active than the one this payment was for'), {
+      code: PAYER_CHANGED,
+    });
+  }
 }
 
 // The core's refusals of a cap's payment (`not_authorized`): no cap covers
@@ -339,14 +368,48 @@ function waitsForLedger(opts) {
 
 async function waitOutLedgerSend(webContentsId, opts) {
   const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
+  // The account as one value: its index and its record's address. Another
+  // record at the same index after the wait (an account removed and another
+  // added) is another account too (#1599).
+  const address = recordAddress(walletIndex);
   const detection = opts.detection ?? getDetectedPayment(webContentsId);
   const mark = Number.isInteger(detection?.navigationMark) ? detection.navigationMark : navigationMark(webContentsId);
   await require('../approvals/approvals-document').whenLedgerHoldEnds(hostWindowIdOf(webContentsId));
   const stale = (why) =>
     Object.assign(new Error(`Not paid: ${why} while the payment waited for your Ledger`), { code: STALE_AUTO_PAY });
   if (navigatedAwaySince(webContentsId, detection, mark)) throw stale('the tab left the page');
-  if ((opts.walletIndex ?? getActiveWalletIndex()) !== walletIndex) throw stale('the active account changed');
+  if ((opts.walletIndex ?? getActiveWalletIndex()) !== walletIndex || recordAddress(walletIndex) !== address) {
+    throw stale('the active account changed');
+  }
   return { ...opts, walletIndex };
+}
+
+// The address of the account at `walletIndex`, lowercased; null for none.
+function recordAddress(walletIndex) {
+  try {
+    const address = getWalletRecord(walletIndex)?.address;
+    return typeof address === 'string' ? address.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether tab `webContentsId` has left the page payment `detected` is for:
+ * a navigation started or committed since its 402 (intercept.js
+ * `navigatedAwaySince`), or, for a page's own 402, another page's 402
+ * having taken the tab's record (at its headers, before its commit counts).
+ * Read from the record, any change of it is that; from a snapshot (an
+ * auto-pay, an unlock's resume), only another page's 402 is: a subresource's
+ * on the same page leaves it the page's (#1599).
+ */
+function pageLeft(webContentsId, detected, pageMark, opts) {
+  if (navigatedAwaySince(webContentsId, detected, pageMark)) return true;
+  if (detected.resourceType !== 'mainFrame') return false;
+  const current = getDetectedPayment(webContentsId);
+  if (!opts.detection) return current !== detected;
+  const chargeOf = (record) => record?.chargeId ?? record?.detectionId ?? null;
+  return Boolean(current) && current.resourceType === 'mainFrame' && chargeOf(current) !== chargeOf(detected);
 }
 
 async function authorizeAndStash(webContentsId, given, held, presenting) {
@@ -355,6 +418,19 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   const opts = waitsForLedger(given) ? await waitOutLedgerSend(webContentsId, given) : given;
   const detected = opts.detection ?? getDetectedPayment(webContentsId);
   if (!detected) throw new Error('No pending x402 payment for this tab');
+  // The page that asked: its mark from the 402 (every record and snapshot
+  // the detector makes carries one), else the tab's commits now, read in
+  // this same turn as the Pay. A tab that moves on before or while the
+  // payment is signed gets neither the header nor the old page reloaded
+  // over the new one (#1599).
+  const pageMark = Number.isInteger(detected.navigationMark) ? detected.navigationMark : navigationMark(webContentsId);
+  // Left already (an unlock's resume, a held request decided late): nothing
+  // is asked of the core, so a cap's refusal can't reload the old page
+  // either (x402/ipc.js `x402:resume-unlock`).
+  if (pageLeft(webContentsId, detected, pageMark, opts)) {
+    if (!opts.detection && getDetectedPayment(webContentsId) === detected) clearDetectedPayment(webContentsId);
+    throw Object.assign(new Error('Not paid: the tab left the page that asked for this payment'), { code: STALE_AUTO_PAY });
+  }
   // A slot for its history record, reserved in this turn, before the core
   // is asked: with none left, nothing is charged, signed or spent.
   held.historySlot = reserveHistorySlot();
@@ -375,6 +451,8 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   const authorizedBy = opts.authorizedBy ?? AUTHORIZED_BY.MANUAL;
   const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
   const record = getWalletRecord(walletIndex);
+  // A cap's payment from its snapshot stays with its first account.
+  if (authorizedBy === AUTHORIZED_BY.CAP && opts.detection) bindCapPayer(opts.detection, walletIndex, record);
   // A Ledger's or a phone's, or null for the vault's: an account that can't
   // pay (a Safe, a device account deleted) is refused here, unasked.
   const device = paymentDevice(walletIndex, record);
@@ -486,7 +564,10 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // And whether the tab is still on the navigation that asked: one that
   // moved on while the device signed gets neither the header nor a reload
   // of the old page, and the charge goes back (withheld, by the caller).
-  if (Number.isInteger(detected.navigationMark) && navigatedAwaySince(webContentsId, detected, detected.navigationMark)) {
+  if (pageLeft(webContentsId, detected, pageMark, opts)) {
+    // The old page's detection goes with it, while it is still the tab's:
+    // it is offered to nobody again (#1599).
+    if (!opts.detection && getDetectedPayment(webContentsId) === detected) clearDetectedPayment(webContentsId);
     throw Object.assign(new Error('Not paid: the tab left the page while the payment was signed'), { code: STALE_AUTO_PAY });
   }
 
@@ -522,7 +603,9 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // our own copy and clearing here would erase whatever detection has
   // since taken its place (e.g. a second 402 that fired during our async
   // sign and is now showing in the sidebar).
-  if (!opts.detection) {
+  // And only while the tab's record is still the one signed: a newer 402
+  // that came while the device signed stays for its own card (#1599).
+  if (!opts.detection && getDetectedPayment(webContentsId) === detected) {
     clearDetectedPayment(webContentsId);
   }
 
@@ -780,8 +863,10 @@ module.exports = {
   signAndQueueRetry,
   isCapNotCoveredError,
   isCustodyChangedError,
+  isPayerChangedError,
   CAP_NOT_COVERED,
   CUSTODY_CHANGED,
+  PAYER_CHANGED,
   PAYMENT_HISTORY_FULL,
   X402_HEADERS,
 };

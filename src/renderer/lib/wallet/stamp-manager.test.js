@@ -163,10 +163,17 @@ async function load({ state, stamps = [], node = {} }) {
       ...node,
     },
   };
-  jest.doMock('./wallet-state.js', () => ({
-    walletState: { identityView: new FakeElement() },
-    registerScreenHider: jest.fn(),
-  }));
+  jest.doMock('./wallet-state.js', () => {
+    const walletState = { identityView: new FakeElement() };
+    // The sidebar's turn: one more each time a screen takes it.
+    let turn = 0;
+    return {
+      walletState,
+      registerScreenHider: jest.fn(),
+      currentSidebarTurn: jest.fn(() => turn),
+      takeSidebar: jest.fn(() => { turn += 1; walletState.identityView.classList.add('hidden'); return true; }),
+    };
+  });
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
   jest.doMock('./publish-setup.js', () => ({ openPublishSetup: jest.fn() }));
   const createTab = jest.fn();
@@ -2851,12 +2858,16 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
   // Round 26 on #1571: a refusal on open payments goes to Setup as their
   // ids, never main's prose; any other as it is.
   test("a top-up refused on open payments hands Setup their ids, never main's prose", async () => {
-    const { elements } = await load({ state: dry(), stamps: [BATCH] });
+    const { elements, mod } = await load({ state: dry(), stamps: [BATCH] });
     window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: false, blocked: true, error: 'A top-up your node started is waiting for confirmation.', open: [{ id: 'deposit|run:1|#3' }] });
     elements['stamp-deposit-topup'].listeners.click[0]();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const { openPublishSetup } = await import('./publish-setup.js');
     expect(openPublishSetup).toHaveBeenLastCalledWith({ error: null, open: ['deposit|run:1|#3'], about: null });
+    // The storage screen again (the refusal took the user to Setup), as a
+    // refusal is handed over only by the screen that still has the
+    // sidebar (#1599).
+    await mod.openStampManager();
     // With the result it speaks of (round 27).
     window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: false, error: 'Freedom is already extending storage. Wait for it to finish.', operation: { id: 3, phase: 'executing' } });
     elements['stamp-deposit-topup'].listeners.click[0]();
@@ -2916,6 +2927,27 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568; the ope
     for (const fn of elements['stamp-deposit-topup'].listeners.click) fn({ type: 'click' });
     await flush();
     expect(window.publishSetup.arm).toHaveBeenCalledWith({ kind: 'deposit', acknowledged: [openTopUp.id] });
+  });
+
+  // Codex's second review of #1599: the operation's start answers after a
+  // wait; a screen that took the sidebar meanwhile (a Send) keeps it.
+  test.each([
+    ['with the screen still up: Setup opens to follow it', false, 1],
+    ['after another screen took the sidebar: nothing closes or opens', true, 0],
+  ])('a top-up started and answered %s', async (_label, takenMeanwhile, setupOpens) => {
+    const { elements, emit } = await load({ state: dry({ payments: payments({ open: [openTopUp] }) }), stamps: [BATCH] });
+    await emit(dry({ payments: payments({ open: [openTopUp] }) }));
+    let armed;
+    window.publishSetup.arm = jest.fn(() => new Promise((resolve) => (armed = resolve)));
+    for (const fn of elements['stamp-deposit-topup'].listeners.click) fn({ type: 'click' });
+    await flush();
+    const walletState = await import('./wallet-state.js');
+    if (takenMeanwhile) walletState.takeSidebar();
+    armed({ ok: true });
+    await flush();
+    const { openPublishSetup } = await import('./publish-setup.js');
+    expect(openPublishSetup).toHaveBeenCalledTimes(setupOpens);
+    expect(elements['sidebar-stamp-manager'].classList.contains('hidden')).toBe(!takenMeanwhile);
   });
 
   test('a swap that may still land: listed too, the same acknowledgement', async () => {
