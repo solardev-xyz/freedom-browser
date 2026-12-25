@@ -60,7 +60,9 @@ const ANT_WALLET_IDENTITY_ID = 'bee-wallet';
  * that can't be confirmed off refuses the change, unsent, saying why. A
  * change that fails after the rule went off leaves it off, the safe side,
  * and its error says so (the core may have switched the signer before
- * failing). A switch answers the core's state with `feedAutoApprove:
+ * failing: an identity op can write the new identity and its detach before
+ * it derives the owners its answer lists, which a vault locked meanwhile
+ * fails; read the identities again before trying it again). A switch answers the core's state with `feedAutoApprove:
  * 'off'`; a change that kept the signer, the core's state alone.
  */
 async function switchingSigner(origin, plan) {
@@ -109,6 +111,19 @@ function shellOp(op, members) {
 }
 
 /**
+ * A change of site `key`'s feed identities or grant, `op()`, in the
+ * caller's task under the site's lock, sent once: the core may replay the
+ * site's manifest journal first, so a change it refuses for its stores, or
+ * whose store fails, may have changed the site's Swarm grant all the same
+ * (freedom-core #701, #704). Its grant is read back before the error goes
+ * on (swarm-permissions.js `readBackAfterRefusal`); a change refused on its
+ * own checks (a label too long) wrote nothing, and reads nothing back.
+ */
+function siteChange(key, op) {
+  return require('./swarm-permissions').readBackAfterRefusal(key, op);
+}
+
+/**
  * Main's own ops on the core's feed store (design 0015, D7 and D8):
  * `swarm.identities`' shell ops, each named by what it does. Each resolves
  * with the core's answer, or rejects with the core's error (its class,
@@ -122,16 +137,14 @@ const coreOps = Object.freeze({
   getOriginIdentityStateWithOwners: (key) => shellOp('getOriginIdentityStateWithOwners', { key }),
   previewAppScopedIdentity: (key, options) =>
     shellOp('previewAppScopedIdentity', { key, options }),
+  // The changes (`siteChange`): each can replay the site's manifest journal
+  // first, and its Swarm grant is read back if it fails.
   createAppScopedIdentityAt: (key, index, options) =>
-    shellOp('createAppScopedIdentityAt', { key, index, options }),
-  ensureAntWalletIdentity: (key, options) => shellOp('ensureAntWalletIdentity', { key, options }),
+    siteChange(key, () => shellOp('createAppScopedIdentityAt', { key, index, options })),
+  ensureAntWalletIdentity: (key, options) => siteChange(key, () => shellOp('ensureAntWalletIdentity', { key, options })),
   activateIdentity: (key, identityId) =>
-    shellOp('activateIdentity', { key, identity_id: identityId }),
-  // A feed grant can replay the site's manifest journal first and answer
-  // `storage` (freedom-core #701, #704): its Swarm grant is read back, in
-  // the caller's task under the site's lock, before the error goes on.
-  grantFeedAccess: (key) =>
-    require('./swarm-permissions').readBackAfterRefusal(key, () => shellOp('grantFeedAccess', { key })),
+    siteChange(key, () => shellOp('activateIdentity', { key, identity_id: identityId })),
+  grantFeedAccess: (key) => siteChange(key, () => shellOp('grantFeedAccess', { key })),
   hasFeedGrant: (key) => shellOp('hasFeedGrant', { key }),
   assertFeedGrantable: (key) => shellOp('assertFeedGrantable', { key }),
   getEthereumWalletIdentityReferences: (walletIndex) =>
@@ -149,7 +162,8 @@ const coreOps = Object.freeze({
  * (the Swarm grants, the feed prompt's choice); the core's own keeper
  * serializes it there. A change that switches the site's signer, read live
  * in the same task, first takes its feed auto-approve off, confirmed
- * (`switchingSigner`).
+ * (`switchingSigner`). Each change, the feed revoke among them, has the
+ * site's Swarm grant read back if it fails (`siteChange`).
  */
 function registerFeedStoreIpc() {
   ipcMain.handle(IPC.SWARM_GET_ALL_ORIGINS, () => chromeOp('get-all-origins'));
@@ -187,7 +201,7 @@ function registerFeedStoreIpc() {
               // A new identity: the signer, unless asked not to while the
               // site has one.
               switches: forwarded.activate !== false || !live?.activeIdentityId,
-              change: () => chromeOp('create-app-scoped-identity', { origin, options: forwarded }),
+              change: () => siteChange(origin, () => chromeOp('create-app-scoped-identity', { origin, options: forwarded })),
             }
       );
     })
@@ -199,7 +213,7 @@ function registerFeedStoreIpc() {
         switches:
           live?.activeIdentityId !== ANT_WALLET_IDENTITY_ID &&
           (options?.activate === true || !live?.activeIdentityId),
-        change: () => chromeOp('ensure-ant-wallet-identity', { origin, options }),
+        change: () => siteChange(origin, () => chromeOp('ensure-ant-wallet-identity', { origin, options })),
       }))
     )
   );
@@ -208,7 +222,7 @@ function registerFeedStoreIpc() {
     withOriginLock(origin, () =>
       switchingSigner(origin, (live) => ({
         switches: live?.activeIdentityId !== identityId,
-        change: () => chromeOp('activate-feed-identity', { origin, identity_id: identityId }),
+        change: () => siteChange(origin, () => chromeOp('activate-feed-identity', { origin, identity_id: identityId })),
       }))
     )
   );
@@ -221,7 +235,7 @@ function registerFeedStoreIpc() {
   ipcMain.handle(IPC.SWARM_SET_FEED_IDENTITY, () => chromeOp('set-feed-identity'));
 
   ipcMain.handle(IPC.SWARM_REVOKE_FEED_ACCESS, (_event, origin) =>
-    withOriginLock(origin, () => chromeOp('revoke-feed-access', { origin }))
+    withOriginLock(origin, () => siteChange(origin, () => chromeOp('revoke-feed-access', { origin })))
   );
 
   log.info('[FeedStore] IPC handlers registered');

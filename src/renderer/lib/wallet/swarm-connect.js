@@ -17,20 +17,28 @@ let swarmConnectionDisconnect;
 let swarmAutoApproveBadge;
 let swarmConnectionManage;
 let swarmConnectionLabel;
+let swarmConnectionNotice;
 let currentBannerPermissionKey = null;
 
 const BANNER_LABEL = 'Publishing via Swarm';
 const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
 // What main said of a Disconnect that didn't simply go through (cored
 // 0.48.0; core/grants.js, swarm/swarm-permissions.js), by its words in the
-// error: the core refused it for a store it can't read, or while an earlier
-// change was still being saved, and the site is still connected; main
-// couldn't tell, after the refusal, whether it was disconnected; or it was
-// disconnected, the rest unfinished or not saved yet.
+// error: the core refused it before Swarm had started, for a store it can't
+// read, or as a change Swarm couldn't apply yet, and the site is still
+// connected; main couldn't tell, after the refusal, whether it was
+// disconnected; or it was disconnected, the rest unfinished and perhaps
+// not saved, or not saved (yet). A Disconnect main couldn't confirm, after
+// which a read finds the site disconnected, can't say whether the rest
+// finished or was saved.
+const DISCONNECT_STARTING_TEXT = "Couldn't disconnect: Swarm is still starting. Try again in a moment.";
 const DISCONNECT_UNREAD_TEXT = "Couldn't disconnect: Freedom can't read the permission files right now. Try again in a moment.";
-const DISCONNECT_WAITS_TEXT = "Couldn't disconnect yet: an earlier change is still being saved. Try again in a moment.";
+const DISCONNECT_WAITS_TEXT =
+  "Couldn't disconnect: Swarm couldn't apply the change yet. Check the site's permissions and try again.";
 const DISCONNECT_UNCONFIRMED_TEXT = "Couldn't confirm the site was disconnected. Check again in a moment.";
-const DISCONNECTED_UNFINISHED_TEXT = "Disconnected, but Freedom couldn't finish removing this site's manifest permissions.";
+const DISCONNECTED_UNFINISHED_TEXT =
+  "Disconnected, but Freedom couldn't finish removing this site's manifest permissions or confirm it was saved: the connection could come back after a restart.";
+const DISCONNECTED_UNCONFIRMED_TEXT = "Disconnected. Freedom couldn't confirm that cleanup and saving finished.";
 const DISCONNECTED_FEEDS_OWED_TEXT =
   "Disconnected, but not saved yet: the site's feed access could come back after a restart until Freedom finishes.";
 const DISCONNECTED_NOT_SAVED_TEXT = 'Disconnected, but not saved: the connection may come back after a restart.';
@@ -51,10 +59,9 @@ function disconnectOutcome(err) {
   if (message.includes("couldn't confirm whether the site was disconnected")) {
     return { disconnected: false, note: DISCONNECT_UNCONFIRMED_TEXT };
   }
+  if (message.includes('Swarm is still starting')) return { disconnected: false, note: DISCONNECT_STARTING_TEXT };
   if (message.includes("Freedom can't read the permission files right now")) return { disconnected: false, note: DISCONNECT_UNREAD_TEXT };
-  if (message.includes("earlier change to this site's permissions is still being saved")) {
-    return { disconnected: false, note: DISCONNECT_WAITS_TEXT };
-  }
+  if (message.includes("Swarm couldn't apply this change yet")) return { disconnected: false, note: DISCONNECT_WAITS_TEXT };
   return { disconnected: false, note: null };
 }
 const MANAGE_UNREAD_TEXT = "Couldn't read this site's permissions. Try again.";
@@ -63,9 +70,18 @@ const MANAGE_UNREAD_TEXT = "Couldn't read this site's permissions. Try again.";
 // when it happened: the banner says the most recent in place of its label
 // while it stands (#1599).
 const failedDisconnects = new Map();
-// What the latest Disconnect of each site came to beyond yes or no
-// (`disconnectOutcome`'s note), for the banner and the site's screen.
-const disconnectNotes = new Map();
+// Each site's latest Disconnect that failed, what main said of it, for the
+// banner's label; and each site's latest Disconnect that disconnected it
+// with a warning (unfinished or unsaved), for the notice under where the
+// banner was, which stays until the site connects again or a Disconnect of
+// it goes through cleanly (`disconnectOutcome`'s note).
+const failureNotes = new Map();
+const disconnectedNotes = new Map();
+// Sites whose latest Disconnect main couldn't confirm either way: kept apart
+// from the banner's failure, which a later read that finds the site
+// disconnected clears, so that read leaves the notice
+// (`DISCONNECTED_UNCONFIRMED_TEXT`) in its place.
+const unconfirmedDisconnects = new Set();
 const unreadManages = new Map();
 let failures = 0;
 
@@ -76,13 +92,16 @@ export function initSwarmConnect() {
   swarmAutoApproveBadge = document.getElementById('swarm-auto-approve-badge');
   swarmConnectionManage = document.getElementById('swarm-connection-manage');
   swarmConnectionLabel = document.getElementById('swarm-connection-label');
+  swarmConnectionNotice = document.getElementById('swarm-connection-notice');
 
   // The banner's buttons act on the site it shows only while that site is
-  // still the one in front (#1599).
+  // still the one in front (#1599). Each Disconnect shows its own outcome
+  // (`showOutcome`).
   if (swarmConnectionDisconnect) {
-    swarmConnectionDisconnect.addEventListener('click', () => {
+    swarmConnectionDisconnect.addEventListener('click', async () => {
       const key = bannerKeyInFront();
-      if (key) void disconnectSwarmApp(key);
+      if (!key) return;
+      showOutcome(key, await runDisconnect(key));
     });
   }
 
@@ -134,7 +153,35 @@ function paintLabel(key) {
   const disconnect = failedDisconnects.get(key) ?? 0;
   const manage = unreadManages.get(key) ?? 0;
   if (!disconnect && !manage) swarmConnectionLabel.textContent = BANNER_LABEL;
-  else swarmConnectionLabel.textContent = disconnect > manage ? (disconnectNotes.get(key) ?? DISCONNECT_FAILED_TEXT) : MANAGE_UNREAD_TEXT;
+  else swarmConnectionLabel.textContent = disconnect > manage ? (failureNotes.get(key) ?? DISCONNECT_FAILED_TEXT) : MANAGE_UNREAD_TEXT;
+}
+
+// The notice for the site in front: what its latest Disconnect left
+// unfinished or unsaved, while the banner is gone; none for any other site.
+function paintNotice() {
+  if (!swarmConnectionNotice) return;
+  const key = getPermissionKey(getActivePageUrl());
+  const note = key ? (disconnectedNotes.get(key) ?? null) : null;
+  swarmConnectionNotice.textContent = note ?? '';
+  swarmConnectionNotice.classList.toggle('hidden', !note);
+}
+
+/**
+ * What one Disconnect of `key` came to, shown for that click: the site
+ * disconnected, its banner gone and its warning (if any) in the notice; or
+ * still connected (or not known), said on its banner, and one main couldn't
+ * confirm either way read again, with no second Disconnect.
+ */
+function showOutcome(key, outcome) {
+  if (outcome.disconnected) {
+    if (key === currentBannerPermissionKey) hideBanner();
+    paintNotice();
+    return;
+  }
+  if (key === currentBannerPermissionKey) {
+    paintLabel(key);
+    if (outcome.note === DISCONNECT_UNCONFIRMED_TEXT) void updateSwarmConnectionBanner();
+  } else if (key === getPermissionKey(getActivePageUrl())) void updateSwarmConnectionBanner();
 }
 
 /**
@@ -172,6 +219,10 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
   const activeKey = getPermissionKey(getActivePageUrl());
   if (permissionKey && permissionKey !== activeKey) return;
   permissionKey = activeKey;
+  // The notice is the site in front's, at once: none on a page with no
+  // key, the other site's own on another site, whatever its read finds.
+  // Each site keeps its own for when it is in front again.
+  paintNotice();
   const update = ++bannerUpdate;
   const disconnects = disconnectsOf(permissionKey);
   const current = () =>
@@ -203,11 +254,21 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
   const permission = answer.permission;
   if (!permission) {
     failedDisconnects.delete(permissionKey);
-    disconnectNotes.delete(permissionKey);
+    failureNotes.delete(permissionKey);
     unreadManages.delete(permissionKey);
+    // A Disconnect main couldn't confirm did take the site away: whether
+    // its cleanup and its save finished is still unknown, said under where
+    // the banner was.
+    if (unconfirmedDisconnects.delete(permissionKey)) disconnectedNotes.set(permissionKey, DISCONNECTED_UNCONFIRMED_TEXT);
     hideBanner();
+    // A warning its Disconnect left stays, under where the banner was.
+    paintNotice();
     return;
   }
+  // Connected: no warning of an earlier Disconnect stands.
+  disconnectedNotes.delete(permissionKey);
+  unconfirmedDisconnects.delete(permissionKey);
+  paintNotice();
   if (swarmConnectionSite) {
     swarmConnectionSite.textContent = permissionKey;
   }
@@ -225,28 +286,22 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
 
 /**
  * What the latest Disconnect of `key` came to beyond yes or no, as a
- * sentence (`disconnectOutcome`): disconnected with the rest unfinished or
- * not saved, still connected and why, or not known; null for a clean one,
- * or a failure main said no more of.
+ * sentence (`disconnectOutcome`): why it is still connected, or that it
+ * couldn't be told; disconnected with the rest unfinished or not saved;
+ * null for a clean one, or a failure main said no more of.
  */
 export function swarmDisconnectNote(key) {
-  return disconnectNotes.get(key) ?? null;
+  return failureNotes.get(key) ?? disconnectedNotes.get(key) ?? null;
 }
 
 /**
- * Disconnect a site from Swarm (or the banner's). Resolves true once main
- * confirms the site is disconnected, its note (`swarmDisconnectNote`)
- * saying what else came of it where main said: a refused or failed
- * disconnect leaves the banner and its screen up, saying so (#1599), and
- * one main couldn't confirm either way reads the site again, never sending
- * a second Disconnect.
+ * One Disconnect of `key`, sent once: `{ disconnected, note }`, the site
+ * disconnected once main confirms it, `note` what else main said came of
+ * it (`disconnectOutcome`), kept for the banner, its notice and the site's
+ * screen. A banner read of the site from before it answers paints nothing
+ * over it (#1599).
  */
-export async function disconnectSwarmApp(permissionKey = null) {
-  const key = permissionKey || currentBannerPermissionKey;
-  if (!key) return false;
-
-  // A banner read of this site from before this answer paints nothing over
-  // it (#1599).
+async function runDisconnect(key) {
   noteDisconnect(key);
   let outcome;
   try {
@@ -261,28 +316,41 @@ export async function disconnectSwarmApp(permissionKey = null) {
     outcome = disconnectOutcome(err);
   }
   noteDisconnect(key);
-  if (outcome.note) disconnectNotes.set(key, outcome.note);
-  else disconnectNotes.delete(key);
+  if (outcome.note === DISCONNECT_UNCONFIRMED_TEXT) unconfirmedDisconnects.add(key);
+  else unconfirmedDisconnects.delete(key);
   if (outcome.disconnected) {
     failedDisconnects.delete(key);
+    failureNotes.delete(key);
     unreadManages.delete(key);
+    if (outcome.note) disconnectedNotes.set(key, outcome.note);
+    else disconnectedNotes.delete(key);
     console.log('[SwarmConnect] Disconnected:', key);
     // Main tells every open page of the site (freedom-core design 0011,
     // "Events"; PRQ-7b).
-
-    // Only the banner of the site that was revoked: a key from the
-    // permissions list can name a site in another tab.
-    if (key === currentBannerPermissionKey) hideBanner();
-    return true;
+  } else {
+    // Said on the site's banner, its Disconnect there to try again (#1599).
+    failedDisconnects.set(key, ++failures);
+    if (outcome.note) failureNotes.set(key, outcome.note);
+    else failureNotes.delete(key);
+    disconnectedNotes.delete(key);
   }
-  // Said on the site's banner, its Disconnect there to try again. The site
-  // in front with no banner up (gone back to it while the Disconnect ran,
-  // its read set aside by this answer) is read again, and shows it (#1599);
-  // so is one main couldn't confirm either way, from main's own read.
-  failedDisconnects.set(key, ++failures);
-  if (key === currentBannerPermissionKey) {
-    paintLabel(key);
-    if (outcome.note === DISCONNECT_UNCONFIRMED_TEXT) void updateSwarmConnectionBanner();
-  } else if (key === getPermissionKey(getActivePageUrl())) void updateSwarmConnectionBanner();
-  return false;
+  return outcome;
+}
+
+/**
+ * Disconnect a site from Swarm (or the banner's), as its screen does.
+ * Resolves true once main confirms the site is disconnected, its note
+ * (`swarmDisconnectNote`) saying what else came of it where main said: a
+ * refused or failed disconnect leaves the banner and its screen up, saying
+ * so (#1599); one main couldn't confirm either way reads the site again,
+ * never sending a second Disconnect. Only the banner of the site that was
+ * revoked goes: a key from the permissions list can name a site in another
+ * tab.
+ */
+export async function disconnectSwarmApp(permissionKey = null) {
+  const key = permissionKey || currentBannerPermissionKey;
+  if (!key) return false;
+  const outcome = await runDisconnect(key);
+  showOutcome(key, outcome);
+  return outcome.disconnected;
 }

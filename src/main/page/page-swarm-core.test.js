@@ -214,11 +214,18 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     // stood then.
     identities: { identities: [], activeIdentityId: null },
     signerSteps: [],
+    // An identity op the core refuses (feed-store.js's `siteChange` reads the
+    // grant back and throws), and each feed grant main sent.
+    identityFails: null,
+    feedGrants: 0,
     custody,
     agent: false,
   };
   const feedsOf = (key) => state.grants.get(key)?.autoApprove?.feeds === true;
-  const switched = (key) => state.signerSteps.push(['identity op', feedsOf(key)]);
+  const switched = (key) => {
+    if (state.identityFails) throw state.identityFails;
+    return state.signerSteps.push(['identity op', feedsOf(key)]);
+  };
   const documents = createPageDocuments({
     isPrivateWebContents: () => false,
     isChromeIndexUrl: (url) => url === CHROME_URL,
@@ -325,7 +332,9 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     ensureAntWalletIdentity: (key) => switched(key),
     activateIdentity: (key) => switched(key),
     assertFeedGrantable: () => {},
-    grantFeedAccess: () => {},
+    grantFeedAccess: () => {
+      state.feedGrants += 1;
+    },
     routeToSetup,
     ...swarmCoreDependencies(coreDeps),
   });
@@ -1456,6 +1465,34 @@ describe("main's own refusals and prompt views, before the core (#1157, #647, #9
     env.core().respond(request.id, typedResult({ address: '0x00' }));
     await asked;
     expect({ steps: env.state.signerSteps, feeds: env.state.grants.get(KEY).autoApprove.feeds }).toEqual({ steps, feeds: feedsAfter });
+  });
+
+  // Codex's second look: the identity op before a feed grant can replay the
+  // site's journal and fail (cored 0.48.0, freedom-core #704). The page hears
+  // it, the feed grant is never sent, and nothing reaches the core's swarm.
+  test("a feed prompt's identity op the core refuses: the page hears it, and no feed grant is sent", async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false, signing: false } });
+    env.state.feedGrant = false;
+    env.state.identities = {
+      activeIdentityId: 'app-scoped:a',
+      identities: [
+        { id: 'app-scoped:a', mode: 'app-scoped', label: 'A', owner: '0xA' },
+        { id: 'app-scoped:b', mode: 'app-scoped', label: 'B', owner: '0xB' },
+      ],
+    };
+    env.state.identityFails = Object.assign(
+      new Error("Swarm couldn't apply this change yet. Check the site's permissions and try again."),
+      { code: 'storage', data: { refusal: 'waits' } }
+    );
+    const page = env.tab();
+    const asked = page.ask('swarm_getSigningIdentity', {});
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:b' });
+    expect(await asked).toEqual({
+      error: { code: -32603, message: "Swarm couldn't apply this change yet. Check the site's permissions and try again." },
+    });
+    expect(env.state.feedGrants).toBe(0);
+    expect(env.core().requests('swarm.request')).toHaveLength(0);
   });
 });
 
