@@ -285,6 +285,13 @@ const METHOD_CLASSES = Object.freeze({
   'intents.held_nonces': IMMEDIATE,
   'intents.usage': IMMEDIATE,
   'intents.void_refusal': IMMEDIATE,
+  // cored-v0.48.0 (freedom-core #700): the core's own bounded reads of the
+  // held intents, a page of summaries and one intent's calldata and hash
+  // history in pages, so no one intent's whole view keeps the others from
+  // being listed (wallet/intent-store.js).
+  'intents.held_page': IMMEDIATE,
+  'intents.fields': IMMEDIATE,
+  'intents.hashes': IMMEDIATE,
   'eip1193.request': SESSION,
   'dweb.open': SESSION,
   'dweb.verify': HEAD,
@@ -330,6 +337,24 @@ const PROTOCOL_2_METHODS = Object.freeze([
   'dweb.forget',
   'swarm.body',
   'swarm.publish',
+]);
+
+/** The methods that take `expect: { address, kind }`, the signer the caller
+ * approved, and refuse `signer_changed` for another (freedom-core #702,
+ * design 0013, "The expected signer"; cored 0.48.0): the rows its file marks
+ * `"expect": true`, in the table's order. */
+const EXPECT_METHODS = Object.freeze([
+  'sign.transaction',
+  'sign.message',
+  'sign.typed_data',
+  'phone.job',
+  'x402.authorize',
+  'safe.deploy',
+  'safe.propose',
+  'safe.execute',
+  'safe.message_start',
+  'safe.message_sign',
+  'safe.sign_owner',
 ]);
 
 /** The core's own bounds on an idle request's asks of main (design 0015,
@@ -567,6 +592,7 @@ module.exports = {
   ASK_REPLY_MS,
   METHOD_CLASSES,
   PROTOCOL_2_METHODS,
+  EXPECT_METHODS,
   IDLE_WATCHDOGS,
   DEVICE_ONLY,
   LANE_QUEUE_MS,
