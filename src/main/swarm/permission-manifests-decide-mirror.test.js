@@ -666,73 +666,165 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
   });
 });
 
-// cored 0.48.0 (freedom-core #701): a manifest op the core answers
+// cored 0.48.0 (freedom-core #701, #704): a manifest op the core answers
 // `storage`, with or without `data.store`, may still have changed the
-// site's grant (a Disconnect already waiting can revoke access before it
-// answers). Main reads the grant back into its mirror before the error goes
-// on, sends nothing again, and says a refusal that wrote nothing in its own
-// words.
+// site's grant (a Disconnect already waiting takes access away first). Main
+// reads the grant back into its mirror, under the site's lock, before the
+// error goes on, and sends nothing again. A Disconnect's refusal says what
+// that read saw: removed, still there, or not known (the key then unread,
+// never its old record). The core's refusals for an unread store or a
+// waiting change, structured or typed, read in main's words.
 describe("a manifest op answered storage: the site's grant read back first, nothing sent again", () => {
+  const UNREAD = "Freedom can't read the permission files right now. Try again in a moment.";
+  const WAITS = "An earlier change to this site's permissions is still being saved. Try again in a moment.";
+  const UNFINISHED =
+    "The site was disconnected, but Freedom couldn't finish removing its manifest permissions. Try again in a moment.";
+  const UNCONFIRMED = "Freedom couldn't confirm whether the site was disconnected. Check again in a moment.";
+
   beforeAll(() => {
     permissions.registerSwarmPermissionsIpc();
     require('./permission-manifests').registerPermissionManifestIpc();
   });
+  afterEach(() => jest.useRealTimers());
 
-  /** The core's `swarm.manifest`: `disconnect` revokes the grant, then fails as `fail` says; every op counted. */
-  function failingCore(fail) {
+  /**
+   * The core's `swarm.manifest`: each op counted; `disconnect` takes the
+   * grant away first when `removes`, then answers as `answer` says (a throw,
+   * or an `error_typed` reply).
+   */
+  function refusingCore(answer, { removes = false } = {}) {
     const ops = [];
     return {
       ops,
       async request(method, params) {
         if (method !== 'swarm.manifest') throw new Error(`no ${method} here`);
         ops.push(params.op);
-        const key = readPlain(params.origin);
-        if (params.op === 'disconnect') await grants.revoke({ store: 'swarm', key, what: 'grant' }, 'chrome');
-        return fail();
+        const key = readPlain(params.origin ?? params.key);
+        if (params.op === 'disconnect' && removes) await grants.revoke({ store: 'swarm', key, what: 'grant' }, 'chrome');
+        return answer();
       },
     };
   }
+  const structured = (message, data) => () => {
+    throw Object.assign(new Error(message), { code: 'storage', data });
+  };
+  const typed = (code, message) => () => ({ error_typed: writeTyped({ name: 'Error', message, code }) });
 
-  test.each([
-    [
-      'the protocol error naming a store it can\'t read',
-      () => {
-        throw Object.assign(new Error('The Swarm feed store could not be read'), { code: 'storage', data: { store: 'swarm_feeds' } });
-      },
-      require('../core/grants').STORE_UNREAD,
-    ],
-    [
-      "a manifest step's own error, with no store named",
-      () => ({ error_typed: writeTyped({ name: 'Error', message: "The Swarm permissions can't be read yet; try again", code: 'storage' }) }),
-      "The Swarm permissions can't be read yet; try again",
-    ],
-  ])('%s', async (_what, fail, words) => {
+  async function connected() {
     await grants.grant({ store: 'swarm', change: { op: 'connect', key: SITE } }, null);
-    await permissions.readBack(SITE);
+    expect(await permissions.readBack(SITE)).toBe(true);
     expect(permissions.getPermission(SITE)).not.toBeNull();
-    const core = failingCore(fail);
+  }
+  const disconnect = () => mockHandlers.get(IPC.SWARM_MANIFEST_DISCONNECT)({}, SITE).catch((err) => err);
+
+  test("a Disconnect refused at admission, for a store the core can't read: still connected, said so", async () => {
+    await connected();
+    const core = refusingCore(structured('The Swarm feed store could not be read', { store: 'swarm_feeds' }));
     mockCore.client = core;
-    const reads = [];
-    const read = grants.grants.bind(grants);
-    grants.grants = async (params) => {
-      reads.push(params.key);
-      return read(params);
-    };
-    try {
-      const failed = await mockHandlers.get(IPC.SWARM_MANIFEST_DISCONNECT)({}, SITE).catch((err) => err);
-      expect(failed).toMatchObject({ code: 'storage', message: words });
-      // Read back before it answered: the mirror holds the core's revoke.
-      expect(reads).toContain(SITE);
-      expect(permissions.getPermission(SITE)).toBeNull();
-      expect(core.ops).toEqual(['disconnect']);
-    } finally {
-      grants.grants = read;
-    }
+    const failed = await disconnect();
+    expect(failed).toMatchObject({ code: 'storage', connection: 'present', message: `The site is still connected: ${UNREAD}` });
+    expect(permissions.getPermission(SITE)).not.toBeNull();
+    expect(core.ops).toEqual(['disconnect']);
   });
 
-  test('another error reads nothing back', async () => {
-    await grants.grant({ store: 'swarm', change: { op: 'connect', key: SITE } }, null);
-    await permissions.readBack(SITE);
+  test.each([
+    ['the protocol error naming the store', structured('The Swarm manifest store could not be read', { store: 'swarm_manifests' })],
+    ["a manifest step's own error, naming none", typed('storage', "The Swarm permissions can't be read yet; try again")],
+  ])('a Disconnect that took access away, then failed (%s): disconnected, the rest unfinished', async (_what, answer) => {
+    await connected();
+    const core = refusingCore(answer, { removes: true });
+    mockCore.client = core;
+    const failed = await disconnect();
+    expect(failed).toMatchObject({ code: 'storage', connection: 'removed', message: UNFINISHED });
+    // Read back before it answered: the mirror holds the core's revoke.
+    expect(permissions.getPermission(SITE)).toBeNull();
+    expect(core.ops).toEqual(['disconnect']);
+  });
+
+  test('a read back that stalls: not known, and the key left unread until a later read, never its old record', async () => {
+    await connected();
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const reads = grants.holdKeyReads();
+    mockCore.client = refusingCore(structured('The Swarm feed store could not be read', { store: 'swarm_feeds' }));
+    const pending = disconnect();
+    await jest.advanceTimersByTimeAsync(15_000);
+    const failed = await pending;
+    expect(failed).toMatchObject({ code: 'storage', connection: 'unknown', message: UNCONFIRMED });
+    expect(permissions.getPermission(SITE)).toBeNull();
+    // The held read lands late: it can't bring the old record back.
+    reads.release();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(permissions.getPermission(SITE)).toBeNull();
+    // A later read does.
+    expect(await permissions.readBack(SITE)).toBe(true);
+    expect(permissions.getPermission(SITE)).not.toBeNull();
+  });
+
+  test("a change queued behind the refused Disconnect reads what the read back found, under the site's lock", async () => {
+    await connected();
+    mockCore.client = refusingCore(typed('storage', "The Swarm permissions can't be read yet; try again"), { removes: true });
+    const seen = [];
+    const refused = disconnect();
+    const queued = withOriginLock(SITE, async () => seen.push(permissions.getPermission(SITE)));
+    expect(await refused).toMatchObject({ connection: 'removed' });
+    await queued;
+    expect(seen).toEqual([null]);
+  });
+
+  test.each([
+    ['busy', "Another change of this site's Swarm feed access waits for a signature; try again", WAITS],
+    ['storage', "This site's last Swarm permission change waits to be written; try again", WAITS],
+    ['storage', "The Swarm permissions can't be read yet; try again", UNREAD],
+  ])('"Ask each time" refused with the typed %s "%s": main\'s words, through IPC', async (code, message, words) => {
+    await connected();
+    const core = refusingCore(typed(code, message));
+    mockCore.client = core;
+    const failed = await mockHandlers
+      .get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)({}, { origin: SITE, capability: 'publish' })
+      .catch((err) => err);
+    expect(failed).toMatchObject({ code, message: words, data: { refusal: words === UNREAD ? 'unread' : 'waits' } });
+    expect(failed.cause.message).toBe(message);
+    expect(core.ops).toEqual(['use-individual']);
+  });
+
+  // A page's check can replay a journal or prune the site's record before
+  // the core refuses it; a user's feed grant can replay the journal first.
+  test("a page's check answered storage: the grant read back before the check's error, under the site's lock", async () => {
+    await connected();
+    const core = refusingCore(() => {
+      // The check pruned the record's projection, the connection with it.
+      return grants.revoke({ store: 'swarm', key: SITE, what: 'grant' }, 'chrome').then(() => {
+        throw Object.assign(new Error("The Swarm permissions can't be read yet; try again"), { code: 'storage' });
+      });
+    });
+    mockCore.client = core;
+    const guest = { isDestroyed: () => false };
+    const failed = await require('./permission-manifests')
+      .checkPageManifest({ key: SITE, url: `${SITE}/`, guest })
+      .catch((err) => err);
+    expect(failed).toMatchObject({ code: 'storage', message: "The Swarm permissions can't be read yet; try again" });
+    expect(permissions.getPermission(SITE)).toBeNull();
+    expect(core.ops).toEqual(['check']);
+  });
+
+  test("a user's feed grant answered storage: the site's grant read back first, sent once", async () => {
+    await connected();
+    const calls = [];
+    mockCore.client = {
+      async request(method, params) {
+        calls.push([method, params.op]);
+        await grants.revoke({ store: 'swarm', key: SITE, what: 'grant' }, 'chrome');
+        return { error_typed: writeTyped({ name: 'Error', message: "This site's last Swarm permission change waits to be written; try again", code: 'storage' }) };
+      },
+    };
+    const failed = await require('./feed-store').coreOps.grantFeedAccess(SITE).catch((err) => err);
+    expect(failed).toMatchObject({ code: 'storage', message: WAITS, data: { refusal: 'waits' } });
+    expect(permissions.getPermission(SITE)).toBeNull();
+    expect(calls).toEqual([['swarm.identities', 'grantFeedAccess']]);
+  });
+
+  test('another error reads nothing back, and keeps its words', async () => {
+    await connected();
     mockCore.client = {
       async request() {
         throw Object.assign(new Error('Too many requests in flight'), { code: 'busy' });
@@ -745,10 +837,9 @@ describe("a manifest op answered storage: the site's grant read back first, noth
       return read(params);
     };
     try {
-      await expect(mockHandlers.get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)({}, { origin: SITE, capability: 'publish' })).rejects.toMatchObject({
-        code: 'busy',
-        message: 'Too many requests in flight',
-      });
+      await expect(
+        mockHandlers.get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)({}, { origin: SITE, capability: 'publish' })
+      ).rejects.toMatchObject({ code: 'busy', message: 'Too many requests in flight' });
       expect(reads).toEqual([]);
     } finally {
       grants.grants = read;

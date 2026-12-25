@@ -127,7 +127,11 @@ const coreOps = Object.freeze({
   ensureAntWalletIdentity: (key, options) => shellOp('ensureAntWalletIdentity', { key, options }),
   activateIdentity: (key, identityId) =>
     shellOp('activateIdentity', { key, identity_id: identityId }),
-  grantFeedAccess: (key) => shellOp('grantFeedAccess', { key }),
+  // A feed grant can replay the site's manifest journal first and answer
+  // `storage` (freedom-core #701, #704): its Swarm grant is read back, in
+  // the caller's task under the site's lock, before the error goes on.
+  grantFeedAccess: (key) =>
+    require('./swarm-permissions').readBackAfterRefusal(key, () => shellOp('grantFeedAccess', { key })),
   hasFeedGrant: (key) => shellOp('hasFeedGrant', { key }),
   assertFeedGrantable: (key) => shellOp('assertFeedGrantable', { key }),
   getEthereumWalletIdentityReferences: (walletIndex) =>

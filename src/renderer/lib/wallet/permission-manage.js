@@ -9,7 +9,7 @@ import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar, curre
 import { isSignatureInFlight } from './signature-flight.js';
 import { open as openSidebarPanel } from '../sidebar.js';
 import { updateConnectionBanner, disconnectDapp } from './dapp-connect.js';
-import { updateSwarmConnectionBanner, disconnectSwarmApp, noteSwarmManageRead } from './swarm-connect.js';
+import { updateSwarmConnectionBanner, disconnectSwarmApp, noteSwarmManageRead, swarmDisconnectNote } from './swarm-connect.js';
 import { showVaultUnlock } from './vault-unlock.js';
 import { showPublisherIdentityCreate } from './publisher-identity-create.js';
 import {
@@ -903,14 +903,16 @@ function renderManifestGrant(view, record, reading, unknown = null) {
         // A row of an opening the screen no longer shows is no choice made.
         // Once sent, it goes to main whatever the screen shows by then.
         if (!swarmViewIs(view)) return;
+        let why = null;
         const change = beginSwarmChange(view, `manifest ${capability}`, (done, read) =>
-          sayManifestOutcome(capability, asksEachTime, done, read)
+          sayManifestOutcome(capability, asksEachTime, done, read, why)
         );
         let done = false;
         try {
           done = (await window.swarmManifest.useIndividual(view.key, capability)) !== false;
         } catch (err) {
           console.error('[PermissionManage] Asking each time failed:', err);
+          why = refusedWhy(err);
         }
         answerSwarmChange(change, done);
         if (!swarmViewIs(view)) return;
@@ -944,18 +946,18 @@ function renderManifestGrant(view, record, reading, unknown = null) {
  * (`refreshSwarmPermissionControls`). Its own error, by the capability
  * (#1599).
  */
-function sayManifestOutcome(capability, asksEachTime, done, read) {
+function sayManifestOutcome(capability, asksEachTime, done, read, why = null) {
   const errorKey = `manifest ${capability}`;
   const action = asksEachTime ? `switch ${capability} to asking each time` : `remove the manifest's allow for ${capability}`;
   if (read.manifestRead) {
     const still = read.manifest?.acknowledged?.[capability]?.decision === 'managed';
-    setSwarmControlError(errorKey, still ? `Couldn't ${action}: the manifest still allows it. Try again.` : '');
+    setSwarmControlError(errorKey, still ? couldntSay(action, why, `Couldn't ${action}: the manifest still allows it. Try again.`) : '');
   } else {
     setSwarmControlError(
       errorKey,
       done
         ? `The manifest no longer allows ${capability}, but its decisions couldn't be read again.`
-        : `Couldn't ${action}: the manifest may still allow it. Try again.`
+        : couldntSay(action, why, `Couldn't ${action}: the manifest may still allow it. Try again.`)
     );
   }
 }
@@ -979,17 +981,25 @@ const SWARM_SWITCHES = {
 const RULE_NOT_SAVED = "turned off, but the change couldn't be saved: it would come back at the next start";
 const turnedOffUnsaved = (err) => String(err?.message ?? err ?? '').includes(RULE_NOT_SAVED);
 
-// Main's words for a change the core refused with nothing written
-// (core/grants.js `STORE_UNREAD`, `CHANGE_WAITS`; cored 0.48.0): a store it
-// can't read, or an earlier change of the site still being saved. Told
-// apart on the switch's error line, inside Electron's IPC wrapper too.
+// Main's words for a change the core refused (core/grants.js
+// `STORE_UNREAD`, `CHANGE_WAITS`; cored 0.48.0): a store it can't read, or
+// an earlier change of the site still being saved, from the grants' replies
+// and the Swarm ops' own alike. Told apart on the error lines, inside
+// Electron's IPC wrapper too.
 const STORE_UNREAD_WORDS = "Freedom can't read the permission files right now";
-const CHANGE_WAITS_WORDS = "an earlier change to this site's permissions is still being saved";
+const CHANGE_WAITS_WORDS = "earlier change to this site's permissions is still being saved";
 function refusedWhy(err) {
   const message = String(err?.message ?? err ?? '');
   if (message.includes(STORE_UNREAD_WORDS)) return 'unread';
   if (message.includes(CHANGE_WAITS_WORDS)) return 'waits';
   return null;
+}
+
+/** "Couldn't `action`", with why where main said (`refusedWhy`), else `fallback`. */
+function couldntSay(action, why, fallback) {
+  if (why === 'unread') return `Couldn't ${action}: Freedom can't read the permission files right now. Try again in a moment.`;
+  if (why === 'waits') return `Couldn't ${action} yet: an earlier change is still being saved. Try again in a moment.`;
+  return fallback;
 }
 
 // A switch's own outcome note (its title), by what came of turning it off.
@@ -1069,9 +1079,7 @@ function saySwitchOutcome(view, toggle, type, answer, read, sync, why = null) {
  * earlier change still being saved; else that it is still on.
  */
 function stillOnError(name, why) {
-  if (why === 'unread') return `Couldn't turn off ${name}: Freedom can't read the permission files right now. Try again in a moment.`;
-  if (why === 'waits') return `Couldn't turn off ${name} yet: an earlier change is still being saved. Try again in a moment.`;
-  return `Couldn't turn off ${name}: it is still on. Try again.`;
+  return couldntSay(`turn off ${name}`, why, `Couldn't turn off ${name}: it is still on. Try again.`);
 }
 
 /**
@@ -1307,10 +1315,21 @@ async function handleSwarmDisconnect() {
   // form. A card's read that took the turn and failed left it up, and the
   // answer is still its own (#1599).
   if (!swarmViewIs(view) || !disconnectAnswerIsOurs(turn, () => swarmViewIs(view), swarmPermsScreen)) return;
+  // What main said came of it beyond yes or no (cored 0.48.0): why it is
+  // still connected, that it couldn't tell, or that it was disconnected
+  // with the rest unfinished or not saved.
+  const note = swarmDisconnectNote(view.key);
   if (!disconnected) {
     // Not confirmed: the site may still be connected; its screen stays, and
     // says so (#1599).
-    setSwarmControlError('disconnect', "Couldn't disconnect this site: it may still be connected. Try again.");
+    setSwarmControlError('disconnect', note ?? "Couldn't disconnect this site: it may still be connected. Try again.");
+    return;
+  }
+  if (note) {
+    // Disconnected, not all of it done: the screen stays to say so, its
+    // controls read again.
+    setSwarmControlError('disconnect', note);
+    await refreshSwarmPermissionControls(view);
     return;
   }
   closeSwarmPerms();

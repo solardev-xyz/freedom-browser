@@ -347,6 +347,40 @@ describe('answers', () => {
     expect(Object.hasOwn(err, 'code')).toBe(code !== undefined);
   });
 
+  // cored 0.48.0 (freedom-core #701, #704): the core's typed refusals of a
+  // user's Swarm change carry no data of their own; main reads them by
+  // code and message (core/grants.js `refusalOf`).
+  test.each([
+    ['busy', "Another change of this site's Swarm feed access waits for a signature; try again", 'waits'],
+    ['busy', "This site's Swarm access changed while the change waited; try again", 'waits'],
+    ['storage', "This site's last Swarm permission change waits to be written; try again", 'waits'],
+    ['storage', "This site's last Swarm disconnect isn't written yet; try again", 'waits'],
+    ['storage', "The Swarm permissions can't be read yet; try again", 'unread'],
+    ['storage', "The Swarm feed store can't be read yet; try again", 'unread'],
+    // The same words under another code, another message, a prototype's key.
+    ['busy', "The Swarm permissions can't be read yet; try again", undefined],
+    ['storage', 'swarm-manifest-grants.json could not be written', undefined],
+    ['storage', 'constructor', undefined],
+    ['identity_taken', "Another change of this site's Swarm feed access waits for a signature; try again", undefined],
+  ])('a typed %s "%s" is read as refusal %s', (code, message, refusal) => {
+    const value = {
+      object: [
+        ['name', { string: 'Error' }],
+        ['message', { string: message }],
+        ['code', { string: code }],
+      ],
+    };
+    let err;
+    try {
+      readStoreAnswer('swarm.manifest', { error_typed: value });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toMatchObject({ code, message });
+    if (refusal) expect(err.data).toEqual({ refusal });
+    else expect(err).not.toHaveProperty('data');
+  });
+
   const str = (s) => ({ string: s });
   test.each([
     ['null', null],

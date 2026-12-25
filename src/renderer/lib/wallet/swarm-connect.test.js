@@ -370,34 +370,92 @@ describe('the Swarm banner', () => {
     expect(ctx.manage.showSwarmPermissions).not.toHaveBeenCalledWith('bzz://aaaa');
   });
 
-  // cored 0.48.0 (freedom-core #701, #704): a Disconnect the core refused
-  // with nothing written says why, by main's words (core/grants.js
-  // STORE_UNREAD, CHANGE_WAITS), the two told apart.
+  // cored 0.48.0 (freedom-core #701, #704): a Disconnect that didn't simply
+  // go through says what main said came of it: still connected and why
+  // (an unread store, an earlier change still being saved), not known (the
+  // site read again, no second Disconnect), or disconnected with the rest
+  // unfinished or not saved (the banner goes, the note kept for the screen).
+  const wrapped = (message) => new Error(`Error invoking remote method 'swarm:manifest-disconnect': Error: ${message}`);
   test.each([
     [
-      "Nothing was changed: Freedom can't read the permission files right now. Try again in a moment.",
+      "The site is still connected: Freedom can't read the permission files right now. Try again in a moment.",
       "Couldn't disconnect: Freedom can't read the permission files right now. Try again in a moment.",
     ],
     [
-      "Nothing was changed: an earlier change to this site's permissions is still being saved. Try again in a moment.",
+      "The site is still connected: An earlier change to this site's permissions is still being saved. Try again in a moment.",
       "Couldn't disconnect yet: an earlier change is still being saved. Try again in a moment.",
     ],
-  ])('a Disconnect refused (%s): the banner says why', async (refused, label) => {
+  ])('a Disconnect refused, still connected (%s): the banner says why', async (refused, label) => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     jest.spyOn(console, 'log').mockImplementation(() => {});
     const ctx = await onSite();
-    global.window.swarmManifest = {
-      disconnect: jest.fn().mockRejectedValue(new Error(`Error invoking remote method 'swarm:manifest-disconnect': Error: ${refused}`)),
-    };
+    global.window.swarmManifest = { disconnect: jest.fn().mockRejectedValue(wrapped(refused)) };
     await ctx.elements['swarm-connection-disconnect'].fire('click');
     await flush();
     expect(ctx.banner.classList.contains('hidden')).toBe(false);
     expect(ctx.label.textContent).toBe(label);
-    // Any other failure after it says the plain note.
+    expect(ctx.mod.swarmDisconnectNote('bzz://visible')).toBe(label);
+    // Any other failure after it says the plain note, and no note of its own.
     global.window.swarmManifest.disconnect.mockRejectedValue(new Error('core away'));
     await ctx.elements['swarm-connection-disconnect'].fire('click');
     await flush();
     expect(ctx.label.textContent).toBe("Couldn't disconnect. Try again.");
+    expect(ctx.mod.swarmDisconnectNote('bzz://visible')).toBeNull();
+  });
+
+  test("a Disconnect main couldn't confirm either way: said, and the site read again, with no second Disconnect", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const ctx = await onSite();
+    global.window.swarmManifest = {
+      disconnect: jest.fn().mockRejectedValue(wrapped("Freedom couldn't confirm whether the site was disconnected. Check again in a moment.")),
+    };
+    const reads = global.window.swarmPermissions.getPermission.mock.calls.length + (global.window.swarmPermissions.readPermission?.mock?.calls.length ?? 0);
+    await ctx.elements['swarm-connection-disconnect'].fire('click');
+    await flush();
+    expect(ctx.mod.swarmDisconnectNote('bzz://visible')).toBe("Couldn't confirm the site was disconnected. Check again in a moment.");
+    const after = global.window.swarmPermissions.getPermission.mock.calls.length + (global.window.swarmPermissions.readPermission?.mock?.calls.length ?? 0);
+    expect(after).toBeGreaterThan(reads);
+    expect(global.window.swarmManifest.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    [
+      wrapped("The site was disconnected, but Freedom couldn't finish removing its manifest permissions. Try again in a moment."),
+      "Disconnected, but Freedom couldn't finish removing this site's manifest permissions.",
+    ],
+  ])('a Disconnect that took effect, the rest unfinished: the banner goes, the note kept', async (refused, note) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const ctx = await onSite();
+    global.window.swarmManifest = { disconnect: jest.fn().mockRejectedValue(refused) };
+    expect(await ctx.mod.disconnectSwarmApp()).toBe(true);
+    expect(ctx.banner.classList.contains('hidden')).toBe(true);
+    expect(ctx.mod.swarmDisconnectNote('bzz://visible')).toBe(note);
+  });
+
+  // The grants' own Disconnect (no manifest route), made but not saved: its
+  // owed feed revoke (#704) said, the site disconnected.
+  test.each([
+    [
+      "The site was disconnected, but Freedom couldn't save it yet: its feed access could come back after a restart until Freedom finishes the disconnect",
+      "Disconnected, but not saved yet: the site's feed access could come back after a restart until Freedom finishes.",
+    ],
+    [
+      "The site was disconnected, but the change couldn't be saved: it would come back at the next start",
+      'Disconnected, but not saved: the connection may come back after a restart.',
+    ],
+  ])('a Disconnect made but not saved (%s): disconnected, said so', async (refused, note) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const ctx = await onSite();
+    global.window.swarmManifest = undefined;
+    global.window.swarmPermissions.revokePermission = jest
+      .fn()
+      .mockRejectedValue(new Error(`Error invoking remote method 'swarm:revoke-permission': Error: ${refused}`));
+    expect(await ctx.mod.disconnectSwarmApp()).toBe(true);
+    expect(ctx.banner.classList.contains('hidden')).toBe(true);
+    expect(ctx.mod.swarmDisconnectNote('bzz://visible')).toBe(note);
   });
 
   // Codex's eleventh review of #1599: back on A before A's Disconnect fails,

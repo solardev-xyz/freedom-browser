@@ -29,10 +29,14 @@
  * - an op the core answers `storage` (cored 0.48.0, freedom-core #701: a
  *   store it can't read, with `data.store` or, from a manifest step's own
  *   error, without) may still have changed the site's grant (a Disconnect
- *   already waiting can revoke access before it answers), so the grant is
- *   read back into main's mirror before the error goes on, and nothing is
- *   sent again (`readBackAfterStorage`); a refusal that wrote nothing
- *   rejects in main's words (core/grants.js `refusedChange`).
+ *   already waiting can revoke access before it answers; a check can replay
+ *   a journal or prune a record), so every op of a site's (`check`,
+ *   `decide`, the chrome's three) has the grant read back into main's
+ *   mirror, under the site's lock, before the error goes on, and is never
+ *   sent again (swarm-permissions.js `readBackAfterRefusal`); the core's
+ *   refusals for an unread store or a waiting change reject in main's words
+ *   (core/grants.js `refusedChange`), and a Disconnect's says what the read
+ *   back saw of the connection.
  */
 
 const { ipcMain } = require('electron');
@@ -191,15 +195,17 @@ const askKey = (generation, id) => `${generation}:${id}`;
 async function checkThroughCore({ key, url, eager }, { guest, fetchContext }) {
   let sent = null;
   try {
-    return await coreManifest(
-      'check',
-      { key: normalizeOrigin(key), url, eager: Boolean(eager) },
-      {
-        onSent: (id, generation) => {
-          sent = askKey(generation, id);
-          manifestAsks.set(sent, { guest, fetchContext, url });
-        },
-      }
+    return await permissions.readBackAfterRefusal(key, () =>
+      coreManifest(
+        'check',
+        { key: normalizeOrigin(key), url, eager: Boolean(eager) },
+        {
+          onSent: (id, generation) => {
+            sent = askKey(generation, id);
+            manifestAsks.set(sent, { guest, fetchContext, url });
+          },
+        }
+      )
     );
   } finally {
     if (sent !== null) manifestAsks.delete(sent);
@@ -381,40 +387,12 @@ async function decideThroughCore(key, token, outcome, { recheck, holds }) {
   const origin = normalizeOrigin(key);
   return withOriginLock(key, async () => {
     const live = Boolean(await recheck()) && Boolean(holds());
-    const decided = await readBackAfterStorage(origin, () =>
+    const decided = await permissions.readBackAfterRefusal(origin, () =>
       coreManifest('decide', { key: origin, token, outcome, live })
     );
     if (decided?.allowed) await grantReadBack(origin);
     return decided;
   });
-}
-
-/**
- * `op()`, a manifest op for `origin`'s record, under the site's lock: one
- * the core answers `storage` (freedom-core #701), with or without
- * `data.store`, has the site's grant read back into main's mirror
- * (`permissions.readBack`, bounded as `grantReadBack` is) before its error
- * goes on, for the op may have changed the grant before the core refused
- * it; nothing is sent again. A refusal that wrote nothing goes on in main's
- * words (core/grants.js `refusedChange`).
- */
-async function readBackAfterStorage(origin, op) {
-  try {
-    return await op();
-  } catch (err) {
-    if (err?.code === 'storage') {
-      let timer = null;
-      const late = new Promise((resolve) => {
-        timer = setTimeout(() => resolve(false), GRANT_READ_BACK_MS);
-      });
-      try {
-        await Promise.race([permissions.readBack(origin).catch(() => false), late]);
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    throw require('../core/grants').refusedChange(err) ?? err;
-  }
 }
 
 /**
@@ -446,12 +424,15 @@ async function grantReadBack(origin) {
 
 /**
  * The chrome's request on the manifest store: the core's op `op` with the
- * site's key normalized, its grant read back after a `storage` answer
- * (`readBackAfterStorage`).
+ * site's key normalized, its grant read back after a `storage` answer, a
+ * Disconnect's refusal saying what that read saw
+ * (swarm-permissions.js `readBackAfterRefusal`).
  */
 function chromeRequest(op, origin, members) {
   const key = normalizeOrigin(origin);
-  return readBackAfterStorage(key, () => coreManifest(op, { origin: key, ...members }));
+  return permissions.readBackAfterRefusal(key, () => coreManifest(op, { origin: key, ...members }), {
+    disconnect: op === 'disconnect',
+  });
 }
 
 function registerPermissionManifestIpc() {

@@ -214,8 +214,32 @@ function malformed(method, why) {
 }
 
 /**
+ * The core's typed refusals of a user's Swarm change by its own words
+ * (fc-swarm-provider's constants; design 0015, D17, and freedom-core #701,
+ * cored 0.48.0), which carry no data of their own: code, then message, to
+ * what they are. `waits`: the site's earlier change waits (a feed identity
+ * change for its signature, its manifest journal, a disconnect's owed
+ * revoke, or its changes' order while it waited). `unread`: the Swarm
+ * grants or the feed store can't be read yet.
+ */
+const TYPED_REFUSALS = Object.freeze({
+  busy: Object.freeze({
+    "Another change of this site's Swarm feed access waits for a signature; try again": 'waits',
+    "This site's Swarm access changed while the change waited; try again": 'waits',
+  }),
+  storage: Object.freeze({
+    "This site's last Swarm permission change waits to be written; try again": 'waits',
+    "This site's last Swarm disconnect isn't written yet; try again": 'waits',
+    "The Swarm permissions can't be read yet; try again": 'unread',
+    "The Swarm feed store can't be read yet; try again": 'unread',
+  }),
+});
+
+/**
  * What a store op threw (`{ name, message, code? }`, typed), as an Error of
  * its class, with its code where it had one; anything else is malformed.
+ * One of the core's typed refusals (`TYPED_REFUSALS`) says which, as
+ * `data: { refusal }` (core/grants.js `refusalOf`).
  */
 function thrownError(method, value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -234,6 +258,8 @@ function thrownError(method, value) {
   }
   const err = new ERROR_CLASSES[name](message);
   if (Object.hasOwn(value, 'code')) err.code = code;
+  const refusals = Object.hasOwn(TYPED_REFUSALS, code) ? TYPED_REFUSALS[code] : null;
+  if (refusals && Object.hasOwn(refusals, message)) err.data = { refusal: refusals[message] };
   return err;
 }
 

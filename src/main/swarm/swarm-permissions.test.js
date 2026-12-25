@@ -278,16 +278,34 @@ describe('swarm-permissions', () => {
       expect(getPermission('myapp.eth')).toBeNull();
     });
 
-    test('a narrowing the core could not save stands', async () => {
+    // A Disconnect the core made but couldn't save stands, and says so with
+    // the core's reason: a disconnect whose owed feed revoke isn't on disk
+    // yet (`feed_revoke_owed`, freedom-core #704) could give the site its
+    // feed access back after a restart until the core makes it.
+    test.each([
+      [{}, "The site was disconnected, but the change couldn't be saved: it would come back at the next start", null],
+      [
+        { reason: 'feed_revoke_owed' },
+        "The site was disconnected, but Freedom couldn't save it yet: its feed access could come back after a restart until Freedom finishes the disconnect",
+        'feed_revoke_owed',
+      ],
+    ])('a Disconnect the core could not save stands, and says so (%o)', async (extra, message, reason) => {
       await grantPermission('myapp.eth', page('myapp.eth'));
       core.failNext('approval.revoke', Object.assign(new Error('The permission file could not be written'), {
         code: 'storage',
-        data: { store: 'swarm', applied: true },
+        data: { store: 'swarm', applied: true, ...extra },
       }));
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      expect(await revokePermission('myapp.eth')).toBe(true);
-      expect(getPermission('myapp.eth')).toBeNull();
-      warn.mockRestore();
+      const revoked = jest.fn();
+      const stop = onRevoke(revoked);
+      try {
+        await expect(revokePermission('myapp.eth')).rejects.toMatchObject({ message, saved: false, reason });
+        expect(getPermission('myapp.eth')).toBeNull();
+        expect(revoked).toHaveBeenCalledWith('myapp.eth');
+      } finally {
+        stop();
+        warn.mockRestore();
+      }
     });
 
     // #1599: a grant the chrome revoked that the core applied but couldn't

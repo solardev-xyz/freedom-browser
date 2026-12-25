@@ -133,10 +133,15 @@ test("a write's outcome as the core reports it: a widening not applied rejects, 
       data: { store: 'swarm', applied },
     });
   core.failNext('approval.grant', storage(false));
-  await expect(store.grant({ op: 'flag', flag: 'feeds' }, testPage(SITE))).rejects.toMatchObject({ code: 'storage' });
+  // A write that failed keeps the core's words: no file went unread.
+  await expect(store.grant({ op: 'flag', flag: 'feeds' }, testPage(SITE))).rejects.toMatchObject({
+    code: 'storage',
+    message: 'The permission file could not be written',
+    data: { store: 'swarm', applied: false },
+  });
   expect(store.get(SITE).autoApprove.feeds).toBe(false);
   core.failNext('approval.revoke', storage(true));
-  expect(await store.revoke(SITE, 'messaging', 'chrome')).toEqual({ saved: false });
+  expect(await store.revoke(SITE, 'messaging', 'chrome')).toEqual({ saved: false, reason: null });
   expect(store.get(SITE).messaging).toBeUndefined();
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be saved'));
   const revoke = core.revoke;
@@ -146,38 +151,47 @@ test("a write's outcome as the core reports it: a widening not applied rejects, 
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('may not survive a power loss'));
 });
 
-// cored 0.48.0 (freedom-core #701, #704): a change refused with nothing
-// written, for a store the core can't read (with or without the Swarm store
-// it names) or while the site's earlier change waits, rejects in main's
-// words, the two told apart, its code and data kept; the key is read again
-// before it does, and the write isn't sent again. A disconnect whose feed
-// revoke couldn't be saved stands, as a narrowing not saved does.
-test("a change refused with nothing written: main's words for an unread store and for a waiting change, the key read again, nothing sent again", async () => {
+// cored 0.48.0 (freedom-core #701, #704): a change the core refused for a
+// store it can't read (with `reason: "unread"`, or naming the Swarm store
+// at admission, nothing else said), or while the site's earlier change
+// waits, rejects in main's words, the two told apart, its code and data
+// kept; a write that failed (`applied: false`) keeps the core's. The key is
+// read again before it rejects, and the write isn't sent again. A
+// disconnect whose owed feed revoke couldn't be saved stands, its reason
+// told.
+test("a refused change: main's words for an unread store and for a waiting change, the core's for a failed write, the key read again, nothing sent again", async () => {
   const core = simulatedGrantCore();
   core.entries.swarm[SITE] = entry(SITE, { messaging: { grantedAt: 1 } });
   await grants._useBackendForTests(core);
   const store = grants.grantStore('swarm');
   const refusal = (code, message, data) => Object.assign(new Error(message), { code, data });
+  const UNREAD = "Freedom can't read the permission files right now. Try again in a moment.";
+  const WAITS = "An earlier change to this site's permissions is still being saved. Try again in a moment.";
+  expect([grants.STORE_UNREAD, grants.CHANGE_WAITS]).toEqual([UNREAD, WAITS]);
   const cases = [
-    [refusal('storage', "The permission file can't be read yet; try again", { store: 'swarm', reason: 'unread' }), grants.STORE_UNREAD],
-    [refusal('storage', 'The Swarm feed store could not be read', { store: 'swarm_feeds' }), grants.STORE_UNREAD],
-    [refusal('storage', 'The Swarm manifest store could not be read', { store: 'swarm_manifests' }), grants.STORE_UNREAD],
+    [refusal('storage', "The permission file can't be read yet; try again", { store: 'swarm', reason: 'unread' }), UNREAD],
+    [refusal('storage', 'The Swarm feed store could not be read', { store: 'swarm_feeds' }), UNREAD],
+    [refusal('storage', 'The Swarm manifest store could not be read', { store: 'swarm_manifests' }), UNREAD],
+    [refusal('storage', "The Swarm stores aren't read yet", { store: 'swarm' }), UNREAD],
     [
       refusal('busy', "This site's last Swarm permission change waits to be written; try again", {
         store: 'swarm',
         reason: 'manifest_journal',
       }),
-      grants.CHANGE_WAITS,
+      WAITS,
     ],
     [
       refusal('busy', "Another change of this site's Swarm feed access waits for a signature; try again", {
         store: 'swarm',
         reason: 'feed_identity',
       }),
-      grants.CHANGE_WAITS,
+      WAITS,
     ],
+    // A write that failed, and a busy of any other kind: the core's words.
+    [refusal('storage', 'The permission file could not be written', { store: 'swarm', applied: false }), null],
+    [refusal('storage', 'The permission file could not be written', { store: 'radicle', applied: false }), null],
+    [refusal('busy', 'Too many requests in flight', undefined), null],
   ];
-  expect(grants.STORE_UNREAD).not.toBe(grants.CHANGE_WAITS);
   const reads = [];
   const grantsOf = core.grants;
   core.grants = (params) => {
@@ -190,24 +204,37 @@ test("a change refused with nothing written: main's words for an unread store an
     revoke.mockClear();
     core.failNext('approval.revoke', refused);
     const failed = await store.revoke(SITE, 'messaging', 'chrome').catch((err) => err);
-    expect(failed).toMatchObject({ message: words, code: refused.code, data: refused.data });
-    expect(failed.cause).toBe(refused);
+    if (words === null) {
+      expect(failed).toBe(refused);
+    } else {
+      expect(failed).toMatchObject({ message: words, code: refused.code, data: refused.data });
+      expect(failed.cause).toBe(refused);
+    }
     expect(reads).toEqual([SITE]);
     expect(revoke).toHaveBeenCalledTimes(1);
     expect(store.get(SITE).messaging).toEqual({ grantedAt: 1 });
   }
-  // Any other refusal keeps the core's words.
-  const other = refusal('busy', 'Too many requests in flight', undefined);
-  core.failNext('approval.revoke', other);
-  await expect(store.revoke(SITE, 'messaging', 'chrome')).rejects.toBe(other);
-  // A disconnect made, its feed revoke owed and not on disk: it stands.
+  // A disconnect made, its feed revoke owed and not on disk: it stands, and
+  // the reason goes to the caller.
   core.failNext(
     'approval.revoke',
     refusal('storage', 'The permission file could not be written', { store: 'swarm', applied: true, reason: 'feed_revoke_owed' })
   );
-  expect(await store.revoke(SITE, 'grant', 'chrome')).toEqual({ saved: false });
+  expect(await store.revoke(SITE, 'grant', 'chrome')).toEqual({ saved: false, reason: 'feed_revoke_owed' });
   expect(store.get(SITE)).toBeNull();
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('the revoke of its feed access could not be saved'));
+});
+
+test('refusalOf reads the typed refusals swarm-stores.js marks, and nothing else', () => {
+  const typed = (code, refusal) => Object.assign(new Error('x'), { code, data: { refusal } });
+  expect(grants.refusalOf(typed('busy', 'waits'))).toBe('waits');
+  expect(grants.refusalOf(typed('storage', 'unread'))).toBe('unread');
+  expect(grants.refusalOf(typed('storage', 'other'))).toBeNull();
+  // `reason: "unread"` with `applied` set is a write's report, not a read's.
+  expect(grants.refusalOf(Object.assign(new Error('x'), { code: 'storage', data: { reason: 'unread', applied: true } }))).toBeNull();
+  // A store name with a reason of another kind is no admission refusal.
+  expect(grants.refusalOf(Object.assign(new Error('x'), { code: 'storage', data: { store: 'swarm', reason: 'feed_revoke_owed' } }))).toBeNull();
+  expect(grants.refusalOf(null)).toBeNull();
 });
 
 test('a load that fails holds nothing, and reports none loaded', async () => {
