@@ -2278,6 +2278,9 @@ describe('the Swarm screen from one read of the site, and outcomes by rule', () 
       (finish) => finish.resolve(held().permission),
       [false],
     ],
+    // An account change moves the sidebar's turn alone, the opening number
+    // left as it was.
+    ['whose turn an account change took, its read then failing', (ctx) => { ctx.sidebar.turn += 1; }, (finish) => finish.reject(new Error(SWARM_READ_FAILED)), []],
   ])('an opening %s: its read says nothing on the banner', async (_label, supersede, settle, said) => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const ctx = await loadPermissionManage();
@@ -2393,7 +2396,10 @@ describe('the Swarm screen from one read of the site, and outcomes by rule', () 
       expect(label).toBe('publish · individual approvals');
       return;
     }
-    expect(label).toBe('publish · allowed by manifest');
+    // Unread: a decision main said it changed isn't claimed either way; one
+    // main didn't change stays as read (Codex's second look, #1599).
+    const wrote = await Promise.resolve().then(write).then((answer) => answer !== false, () => false);
+    expect(label).toBe(wrote ? 'publish · manifest decision unknown' : 'publish · allowed by manifest');
     // Try again, the write and the read now going through: it asks each time.
     after = async () => 'individual';
     global.window.swarmManifest.useIndividual = jest.fn(async () => true);
@@ -3413,6 +3419,31 @@ describe('permission-manage: an identity change shows the site as main reads it 
     });
   });
 
+  // Codex's second look at #1599's merge of #1629: main turned the feed
+  // rule off (saved or not), and the read after it failed. The note's feed
+  // sentence says it off, never the earlier reading's "on" beside an off
+  // switch.
+  test.each([
+    ['gone through', (setAutoApprove) => setAutoApprove.mockResolvedValue(true)],
+    [
+      'turned off but not saved',
+      (setAutoApprove) =>
+        setAutoApprove.mockRejectedValue(new Error("Auto-approve feeds was turned off, but the change couldn't be saved: it would come back at the next start")),
+    ],
+  ])("a refusal's note, then feeds turned off (%s) and the next read failing: the note says the rule is off, never on", async (_label, answer) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { ctx, note } = await change({ activation: Promise.reject(new Error(REFUSED)), reread: READS_ON });
+    expect(note()).toMatch(/ Feed auto-approve is on\.$/);
+    answer(global.window.swarmPermissions.setAutoApprove);
+    global.window.swarmPermissions.getPermission.mockRejectedValue(new Error(SWARM_READ_FAILED));
+    const toggle = ctx.elements['swarm-perms-feeds-toggle'];
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect(toggle.checked).toBe(false);
+    expect(note()).not.toMatch(/Feed auto-approve is on/);
+    expect(note()).toMatch(/ Feed auto-approve is off\.$/);
+  });
+
   // Main takes the rule off before it makes an identity; if the making then
   // fails, the switches are read again all the same.
   test('the screen making an identity, refused after main took the rule off: the switch as main reads it', async () => {
@@ -3977,15 +4008,18 @@ describe('permission-manage: a step begun for one site never shows on another', 
   // user's own "Always allow" stays on; and the row stays, its button there
   // to try again within the opening.
   test.each([
-    ['gone through', async () => true, "The manifest no longer allows publish, but its decisions couldn't be read again."],
+    // Gone through: the manifest's decision unknown till a read says it,
+    // never "allowed by manifest" beside main saying it no longer is.
+    ['gone through', async () => true, "The manifest no longer allows publish, but its decisions couldn't be read again.", 'publish · manifest decision unknown · always allowed by you'],
     [
       'failing',
       async () => {
         throw new Error('core away');
       },
       "Couldn't remove the manifest's allow for publish: the manifest may still allow it. Try again.",
+      'publish · allowed by manifest · always allowed by you',
     ],
-  ])("Remove manifest allow %s, the manifest then unreadable: said of the manifest's allow alone, the user's own stays on, and a retry works", async (_label, write, said) => {
+  ])("Remove manifest allow %s, the manifest then unreadable: said of the manifest's allow alone, the user's own stays on, and a retry works", async (_label, write, said, label) => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const reading = { [A]: { origin: A, autoApprove: { publish: true } } };
     const managed = {
@@ -4016,12 +4050,7 @@ describe('permission-manage: a step begun for one site never shows on another', 
       publish: [publish.checked, publish.disabled],
     }).toEqual({
       section: true,
-      rows: [
-        [
-          'publish · allowed by manifest · always allowed by you',
-          ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: “Always allow”."],
-        ],
-      ],
+      rows: [[label, ['Remove manifest allow', "Removes only the manifest's allow. Your own stays on: “Always allow”."]]],
       publish: [true, false],
     });
     expect(error.textContent).toBe(`${SWARM_UNREADABLE} ${said}`);
@@ -4043,6 +4072,37 @@ describe('permission-manage: a step begun for one site never shows on another', 
       publish: [true, false],
       error: true,
     });
+  });
+
+  // Codex's second look at #1599's merge of #1629: the user's own Publish
+  // rule turned off, confirmed by the permission reading, while the
+  // manifest's record can't be read. The row drawn again from the opening's
+  // record claims no "always allowed by you" the reading contradicts.
+  test("the user's own Publish rule turned off, the manifest then unreadable: the row no longer says always allowed by you", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const reading = { [A]: { origin: A, autoApprove: { publish: true } } };
+    const manifests = {
+      [A]: {
+        managed: { connection: ['publish'] },
+        acknowledged: { publish: { decision: 'managed', source: 'sheet', decidedAt: 1 } },
+        detached: { 'autoApprove.publish': true },
+        revision: 2,
+      },
+    };
+    const { ctx } = await twoSites({ reading, manifests });
+    await ctx.mod.showSwarmPermissions(A);
+    expect(manifestRows(ctx)[0][0]).toBe('publish · allowed by manifest · always allowed by you');
+    global.window.swarmPermissions.setAutoApprove = jest.fn(async () => {
+      reading[A] = { origin: A, autoApprove: { publish: false } };
+      return true;
+    });
+    manifests[A] = new Error("Couldn't read the manifest record");
+    const publish = ctx.elements['swarm-perms-publish-toggle'];
+    publish.checked = false;
+    await publish.fire('change');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect([publish.checked, ctx.elements['swarm-perms-manifest-section'].classList.contains('hidden')]).toEqual([false, false]);
+    expect(manifestRows(ctx)[0][0]).toBe('publish · allowed by manifest');
   });
 
   // A's screen, Back, then B's, whose first read answers and whose second

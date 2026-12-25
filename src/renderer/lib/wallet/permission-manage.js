@@ -561,10 +561,11 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
       read = false;
       console.error('[PermissionManage] Reading the Swarm permission failed:', err);
     }
-    // Said on the site's banner only for the latest opening: one a newer
-    // opening, or the user leaving, superseded neither sets nor clears its
+    // Said on the site's banner only for the latest opening still on its
+    // turn: one a newer opening, the user leaving or anything that took the
+    // turn (an account change) superseded neither sets nor clears its
     // warning (#1599).
-    if (opening !== swarmOpenings) return;
+    if (opening !== swarmOpenings || turn !== currentSidebarTurn()) return;
     noteSwarmManageRead(permissionKey, read);
     if (permission === null) return;
 
@@ -855,13 +856,25 @@ function ownStandingAllow(capability, record, reading) {
  * "Remove manifest allow", saying what stays. Each button is bound to its
  * opening: one the screen no longer shows sends nothing.
  */
-function renderManifestGrant(view, record, reading) {
+function renderManifestGrant(view, record, reading, unknown = null) {
   if (!swarmPermsManifestSection || !swarmPermsManifestList) return;
+  // A record read now is the opening's own: what a later failed reread
+  // draws from, every decision known again (#1599).
+  if (!unknown) {
+    view.manifestRecord = record;
+    view.manifestUnknown = new Set();
+  }
   const entries = Object.entries(record?.acknowledged || {});
   swarmPermsManifestSection.classList.toggle('hidden', entries.length === 0);
   swarmPermsManifestList.innerHTML = '';
   for (const [capability, decision] of entries) {
-    const managed = decision.decision === 'managed';
+    // A decision main changed since the record was read, the reread
+    // failing: not known, so not claimed; its button stays to try again
+    // (#1599).
+    const changed = Boolean(unknown?.has(capability));
+    const managed = changed || decision.decision === 'managed';
+    // The user's own allow from the reading now, so a rule since confirmed
+    // off isn't claimed (#1599).
     const yours = ownStandingAllow(capability, record, reading);
     const row = document.createElement('div');
     row.className = 'perms-toggle-row';
@@ -869,7 +882,7 @@ function renderManifestGrant(view, record, reading) {
     label.className = 'perms-label';
     label.textContent = [
       capability,
-      managed ? 'allowed by manifest' : 'individual approvals',
+      changed ? 'manifest decision unknown' : managed ? 'allowed by manifest' : 'individual approvals',
       ...(yours?.all ? ['always allowed by you'] : []),
     ].join(' · ');
     row.appendChild(label);
@@ -901,6 +914,9 @@ function renderManifestGrant(view, record, reading) {
         }
         answerSwarmChange(change, done);
         if (!swarmViewIs(view)) return;
+        // Main says the manifest no longer has it: until a read says what it
+        // holds, its decision isn't claimed (#1599).
+        if (done) (view.manifestUnknown ??= new Set()).add(capability);
         await refreshSwarmPermissionControls(view);
       });
       row.appendChild(button);
@@ -981,7 +997,7 @@ const SWITCH_NOT_SAVED = 'Turned off, but not saved: it may come back after a re
  */
 async function turnSwarmSwitchOff(view, toggle, turnOff, type, sync) {
   if (!swarmViewIs(view)) return;
-  const change = beginSwarmChange(view, `switch ${type}`, (answer, read) => saySwitchOutcome(toggle, type, answer, read, sync));
+  const change = beginSwarmChange(view, `switch ${type}`, (answer, read) => saySwitchOutcome(view, toggle, type, answer, read, sync));
   let answer = 'refused';
   try {
     if ((await turnOff(view.key)) === true) answer = 'off';
@@ -1005,11 +1021,19 @@ async function turnSwarmSwitchOff(view, toggle, turnOff, type, sync) {
  * that the screen's error line says too, for an off switch can't be tried
  * again. Kept till the switch's own next outcome (#1599).
  */
-function saySwitchOutcome(toggle, type, answer, read, sync) {
+function saySwitchOutcome(view, toggle, type, answer, read, sync) {
   if (!toggle) return;
   const turnedOff = answer === 'off' || answer === 'unsaved';
   const on = read.permissionRead ? SWARM_SWITCHES[type].on(read.permission) : !turnedOff;
   if (!read.permissionRead) toggle.checked = on;
+  // The identity note's feed sentence follows the feed switch: unread, it
+  // says the rule off once main turned it off (saved or not), and nothing
+  // of it otherwise, never an earlier reading's "on" beside an off switch
+  // (#1599).
+  if (type === 'feeds' && !read.permissionRead) {
+    view.feedsRead = turnedOff ? false : undefined;
+    setIdentityNote(identityNoteText(view));
+  }
   let note = null;
   if (on) note = read.permissionRead ? SWITCH_STILL_ON : SWITCH_MAY_BE_ON;
   else if (answer === 'unsaved') note = SWITCH_NOT_SAVED;
@@ -1104,6 +1128,16 @@ async function refreshSwarmPermissionControls(view) {
     // never read the record shows none (#1599).
     console.error('[PermissionManage] Reading the Swarm manifest record failed:', manifestRead.reason);
     setSwarmPermsError(SWARM_UNREADABLE);
+    // Drawn again from the record this opening read, with nothing claimed
+    // that main's answer or this permission reading contradicts (#1599).
+    if (view.manifestRecord) {
+      renderManifestGrant(
+        view,
+        view.manifestRecord,
+        { permission, identities: identitiesRead.status === 'fulfilled' ? identitiesRead.value : undefined },
+        view.manifestUnknown ?? new Set()
+      );
+    }
   } else {
     renderManifestGrant(view, manifestRead.value, {
       permission,
