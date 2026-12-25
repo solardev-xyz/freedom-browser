@@ -5,12 +5,14 @@
  * check and decide, with the core's manifest store scripted (freedom-core
  * design 0011, "Events"; design 0015, D6).
  *
- * Codex's review of #1636 (A1): a connection the core confirms is told once,
- * in the key's order, by a job queued when a request claims it, which no
- * document's end cancels. Once main has answered that request, the job tells
- * the document that asked if it got a result, then every other live document
- * of the site. A removal of the connection since supersedes it, so nothing
- * tells a connection that is gone.
+ * Codex's reviews of #1636 (A1, A3): a connection the core confirms is told
+ * once, for the request that claims it. The claim waits for main's answer
+ * to that request outside the key's event queue (no document's end cancels
+ * it, and the site's other events don't wait on it), then queues the
+ * delivery in the key's order: to the document that asked if the answer
+ * reached it, a result or an error, then to every other live document of
+ * the site. A removal confirmed before the delivery starts supersedes it,
+ * so nothing tells a connection that is gone.
  */
 
 const mockHandlers = new Map();

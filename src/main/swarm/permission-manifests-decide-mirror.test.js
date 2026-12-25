@@ -1135,6 +1135,9 @@ describe("a page's requests while the chrome changes the site", () => {
       const answer = (async () => {
         const out = await dispatchers[`swarm:${method}`](context);
         life.answered(out);
+        // The answer's waiters run first (a claimed `connect` queues its
+        // delivery once its answer is in), then the queue is read.
+        await Promise.resolve();
         await life.drained();
         return out;
       })();

@@ -753,6 +753,9 @@ async function runCase(kase, env) {
       const { context, after, answered, drained } = pageContext(world, { method: step.method, params, key, id: k + 1 });
       const value = await dispatch(context);
       answered(value);
+      // The answer's waiters run first (a claimed `connect` queues its
+      // delivery once its answer is in), then the queue is read.
+      await Promise.resolve();
       await drained();
       if (after()) await after()();
       const recorded = step.result?.subscriptionId;
