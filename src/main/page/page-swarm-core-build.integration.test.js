@@ -247,6 +247,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     node: null,
     ipc: new Map(),
     events: [],
+    jobs: [],
     workers: [],
     client: null,
     swarmShell: null,
@@ -300,6 +301,10 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       pageContext: () => ({ origin: KEY, top_origin: KEY, frame: 1, navigation: 1, agent: false }),
       afterAnswer: () => {},
       whenAnswered: async () => ({ delivered: true }),
+      // The key's event queue, run once `ask` has the dispatcher's answer.
+      inGrantOrder: (_key, job) => {
+        world.jobs.push(job);
+      },
       liveDocuments: () => [requester],
       sendEvent: async (_target, event, data) => {
         world.events.push({ event, data });
@@ -314,6 +319,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
   async function ask(method, params) {
     const before = world.sent.length;
     const answer = await dispatchers[`swarm:${method}`](contextOf(method, params));
+    for (const job of world.jobs.splice(0)) await job();
     return { answer, requests: world.sent.slice(before).filter((name) => name === 'swarm.request').length };
   }
 
@@ -563,6 +569,9 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(access.answer).toEqual({ result: { connected: true, origin: KEY, capabilities: expect.any(Array) } });
     expect(access.requests).toBe(1);
     expect(world.events).toContainEqual({ prompt: 'swarm.connect' });
+    // The new connection, told once (the queue drained here for the
+    // assertion; main sends it after the answer without waiting).
+    expect(world.events.filter((entry) => entry.event === 'connect')).toEqual([{ event: 'connect', data: { origin: KEY } }]);
     const capabilities = await ask('swarm_getCapabilities', undefined);
     expect(capabilities.answer.result).toMatchObject({ specVersion: '1.0', canPublish: true, reason: null });
     expect(capabilities.requests).toBe(1);

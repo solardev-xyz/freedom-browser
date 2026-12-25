@@ -664,19 +664,25 @@ function defaultDependencies() {
     // PageContext.
     grantsLoaded: () => permissions().whenLoaded(),
     getPermission: (key) => permissions().getPermission(key),
+    // Whether the core last confirmed the site connected: a miss then is
+    // uncertain, and asked of the core.
+    wasConnected: (key) => permissions().wasConnected(key),
+    // `connect` once per connection the core confirms, to the request that
+    // claims it.
+    connectionMark: () => permissions().connectionMark(),
+    claimConnection: (key, mark) => permissions().claimConnection(key, mark),
+    connectionStands: (key, arrival) => permissions().connectionStands(key, arrival),
     // The core's answer, for a write made only if the site holds something.
     confirmPermission: (key) => permissions().confirmPermission(key),
     // Before the site's signer can change: its feed rule off, confirmed.
     feedRuleOffFirst: (key, page) => permissions().feedRuleOffFirst(key, { page }),
     grantPermission: (key, page) => permissions().grantPermission(key, { page }),
     updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
-    hasMessagingGrant: (key) => permissions().hasMessagingGrant(key),
     grantMessaging: (key, page) => permissions().grantMessaging(key, { page }),
-    describeActRequest: (key, params) => permissions().describeActRequest(key, params),
+    describeActRequest: (key, params, record) => permissions().describeActRequest(key, params, record),
     hasActGrant: (key, publisher) => permissions().hasActGrant(key, publisher),
     grantActPublisher: (key, publisher, page) => permissions().grantActPublisher(key, publisher, { page }),
     revokeActPublisher: (key, publisher, page) => permissions().revokeActPublisher(key, publisher, { page }),
-    hasStorageGrant: (key) => permissions().hasStorageGrant(key),
     grantStorage: (key, page) => permissions().grantStorage(key, { page }),
     // The core's `swarm.describe` of an add (page-swarm-core.js, freedom-core
     // #681), under the request's PageContext.
@@ -729,17 +735,19 @@ function createSwarmDispatchers(deps = {}) {
     execute,
     grantsLoaded,
     getPermission,
+    wasConnected,
+    connectionMark,
+    claimConnection,
+    connectionStands,
     confirmPermission,
     feedRuleOffFirst,
     grantPermission,
     updateLastUsed,
-    hasMessagingGrant,
     grantMessaging,
     describeActRequest,
     hasActGrant,
     grantActPublisher,
     revokeActPublisher,
-    hasStorageGrant,
     grantStorage,
     describeAddBatch,
     getAutoApprove,
@@ -829,9 +837,39 @@ function createSwarmDispatchers(deps = {}) {
     });
   }
 
+  /**
+   * The site's grant before a method that needs the connection: the
+   * mirror's record when it holds one, read in this turn. A miss for a site
+   * the core last confirmed connected is uncertain: a narrowing write (a
+   * switch turned off) hides the record while it is out, an
+   * `approval.changed` forgets it until its read lands, a read that failed
+   * leaves it unread. That miss is asked of the core under the site's lock,
+   * which waits for the change of the site in flight, then the name is
+   * checked again. The caller decides the connection, and whether a tier's
+   * prompt is needed, from that one record; rules and effects are still
+   * checked live later. The grant is never hidden for this. Resolves `{
+   * record }` (null: not connected) or `{ refused }`: the core couldn't be
+   * asked (nothing opened), or the name moved.
+   */
+  async function observeGrant(context, nameCheck) {
+    const key = context.requester.key;
+    const mirrored = getPermission(key);
+    if (mirrored || !wasConnected(key)) return { record: mirrored };
+    let record;
+    try {
+      record = await lockOrigin(key, () => confirmPermission(key));
+    } catch {
+      return { refused: error(GRANTS_UNAVAILABLE) };
+    }
+    if (!(await context.nameHolds(nameCheck))) return { refused: error(NO_ADDRESS) };
+    return { record };
+  }
+
   /** `eager`: a requestAccess's check (connecting), else another call's. */
   async function refreshManifest(context, keyless, eager) {
     const { requester } = context;
+    // Before the check: a connection the sheet makes comes after it.
+    const mark = connectionMark();
     let result;
     try {
       result = await checkManifest({ key: requester.key, url: requester.url, guest: guestContents(requester.guest), eager });
@@ -853,15 +891,14 @@ function createSwarmDispatchers(deps = {}) {
     };
     const signal = context.signal;
     signal?.addEventListener?.('abort', release, { once: true });
-    const connectedBefore = Boolean(getPermission(requester.key));
     try {
       const outcome = await decideConsent(context, keyless, result);
       // The sheet connected the site ("Allow all" or "ask each time") on
       // another call than a requestAccess, which tells its pages itself: told
-      // here, as the connect prompt's are (#1158).
-      if (outcome.ok && !eager && !connectedBefore && getPermission(requester.key)) {
-        context.afterAnswer(() => announce(context, 'connect'));
-      }
+      // here, as the connect prompt's are (#1158), once per connection the
+      // core confirmed (`claimConnection`), never for one another tab made.
+      const arrival = outcome.ok && !eager ? claimConnection(requester.key, mark) : 0;
+      if (arrival) announceConnect(context, arrival);
       return outcome;
     } finally {
       signal?.removeEventListener?.('abort', release);
@@ -916,16 +953,39 @@ function createSwarmDispatchers(deps = {}) {
     return outcome;
   }
 
-  // Swarm's connect and disconnect: to every live document of the key, the
-  // one that asked first.
-  async function announce(context, event) {
+  /**
+   * A connection the request claimed (`claimConnection`, its number
+   * `arrival`), told as `connect` once main has answered the request
+   * (`whenAnswered`, which no document's end cancels: a request whose
+   * document goes is answered too). The wait is outside the key's event
+   * queue (page-requests.js `inGrantOrder`), which the site's wallet and
+   * Radicle events share with `disconnect` (registerSwarmPageEvents): a
+   * prompt left open in a background tab holds none of them. Then, in that
+   * queue, the job tells the document that asked if the answer reached it
+   * (a result or an error: the connection exists once the core holds it),
+   * then every other live document of the key, however the request ended.
+   * A removal confirmed before the delivery starts supersedes it
+   * (`connectionStands`), so it tells nothing of a connection already gone;
+   * one confirmed once the delivery has started is told after it.
+   */
+  function announceConnect(context, arrival) {
     const { requester } = context;
     const key = requester.key;
-    await context.sendEvent(requester, event, { origin: key });
+    Promise.resolve(context.whenAnswered())
+      .then((answered) => context.inGrantOrder(key, () => deliverConnect(context, arrival, answered)))
+      .catch(() => {});
+  }
+
+  // `announceConnect`'s delivery, in the key's event queue.
+  async function deliverConnect(context, arrival, answered) {
+    const { requester } = context;
+    const key = requester.key;
+    if (!connectionStands(key, arrival)) return;
     const others = context
       .liveDocuments()
       .filter((doc) => doc.key === key && !(doc.guest === requester.guest && doc.navigation === requester.navigation));
-    for (const doc of others) await context.sendEvent(doc, event, { origin: key });
+    if (answered?.delivered === true) await context.sendEvent(requester, 'connect', { origin: key });
+    for (const doc of others) await context.sendEvent(doc, 'connect', { origin: key });
   }
 
   // Permission-free: the document's key as it stands, resolving nothing.
@@ -955,11 +1015,17 @@ function createSwarmDispatchers(deps = {}) {
     if (!key) return error(NO_ADDRESS);
     const keyless = { keyless: error(NO_ADDRESS) };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    const connectedBefore = Boolean(getPermission(key));
+    // `connect` is told for a connection the core confirms after this mark,
+    // once, by the request that claims it (`claimConnection`): its own
+    // grant, or its own check's sheet. A site connected already, its record
+    // hidden or forgotten for a moment, is asked nothing and told nothing.
+    const mark = connectionMark();
     const manifest = await manifestFresh(context, keyless, true);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    if (getPermission(key)) {
+    const grant = await observeGrant(context, keyless);
+    if (grant.refused) return grant.refused;
+    if (grant.record) {
       const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
       if (refused) return refused;
     } else {
@@ -984,9 +1050,11 @@ function createSwarmDispatchers(deps = {}) {
       }
       if (refused) return refused;
     }
-    const out = await executeFor(context, null, 'swarm_requestAccess', {}, key);
-    if (!out.error && !connectedBefore) context.afterAnswer(() => announce(context, 'connect'));
-    return out;
+    // Claimed before the core's answer, so the connection is told whatever
+    // comes of the request: to this document if it gets a result.
+    const arrival = claimConnection(key, mark);
+    if (arrival) announceConnect(context, arrival);
+    return executeFor(context, null, 'swarm_requestAccess', {}, key);
   }
 
   /**
@@ -1063,8 +1131,11 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
-    if (!getPermission(key)) return error(NOT_CONNECTED);
-    const granted = hasMessagingGrant(key) === true;
+    const grant = await observeGrant(context, nameCheck);
+    if (grant.refused) return grant.refused;
+    if (!grant.record) return error(NOT_CONNECTED);
+    // The tier from the same record as the connection.
+    const granted = Boolean(grant.record.messaging);
     // A standing rule is chosen only outside Agent custody, read live now.
     // A request that goes to its prompt keeps it, whatever custody does
     // next; one the rule answers reads custody again just before its send.
@@ -1148,7 +1219,9 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    if (!getPermission(key)) return error(NOT_CONNECTED);
+    const grant = await observeGrant(context, keyless);
+    if (grant.refused) return grant.refused;
+    if (!grant.record) return error(NOT_CONNECTED);
     const previous = actConsents.get(key) || Promise.resolve();
     let release;
     const tail = previous.then(
@@ -1162,9 +1235,17 @@ function createSwarmDispatchers(deps = {}) {
     let publisher;
     try {
       await previous;
+      // The site's grant now, after the queue's wait: the mirror's record,
+      // or, for an uncertain miss (a switch's revoke hiding it), the core's
+      // under the site's lock, the name checked again. Whether the
+      // publisher is allowed comes from that record, never from a mirror
+      // emptied for a moment.
+      const current = await observeGrant(context, keyless);
+      if (current.refused) return current.refused;
+      if (!current.record) return error(NOT_CONNECTED);
       // Main's own check, before any prompt: a request main would refuse
       // gets main's -32602.
-      const described = describeActRequest(key, params);
+      const described = describeActRequest(key, params, current.record);
       if (!described.valid) {
         return {
           error: {
@@ -1270,7 +1351,9 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
-    const permission = getPermission(key);
+    const grant = await observeGrant(context, nameCheck);
+    if (grant.refused) return grant.refused;
+    const permission = grant.record;
     if (!permission) return error(NOT_CONNECTED);
     // A standing rule is chosen only outside Agent custody, read live now.
     // A request that goes to its prompt keeps it, whatever custody does
@@ -1331,7 +1414,9 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    if (!getPermission(key)) return error(NOT_CONNECTED);
+    const grant = await observeGrant(context, keyless);
+    if (grant.refused) return grant.refused;
+    if (!grant.record) return error(NOT_CONNECTED);
     try {
       const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
       if (refused) return refused;
@@ -1363,12 +1448,14 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    if (!getPermission(key)) return error(NOT_CONNECTED);
+    const grant = await observeGrant(context, keyless);
+    if (grant.refused) return grant.refused;
+    if (!grant.record) return error(NOT_CONNECTED);
     const perCall = STORAGE_PER_CALL.has(method);
     // A grant held before this request is the only one a rule may answer
     // under, as main's renderer had it: a fresh grant always asks, and the
     // grant's prompt grants access alone.
-    const heldBefore = hasStorageGrant(key) === true;
+    const heldBefore = Boolean(grant.record.storage?.grantedAt);
     if (!heldBefore) {
       const decision = await context.prompt({
         kind: 'swarm.storage',
@@ -1510,7 +1597,9 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
-    if (!getPermission(key)) return error(NOT_CONNECTED);
+    const grant = await observeGrant(context, nameCheck);
+    if (grant.refused) return grant.refused;
+    if (!grant.record) return error(NOT_CONNECTED);
     // A shared-secrets request main would refuse gets its -32602 and no
     // prompt: the user is never asked to approve one that can't succeed.
     let promptParams = params;
@@ -1674,31 +1763,35 @@ function createSwarmDispatchers(deps = {}) {
 }
 
 /**
- * Swarm's `disconnect` from main (design 0011, "Events"): a Swarm grant
- * revoked, by the user or by a manifest, is told to every live document of
- * its key. A messaging grant revoked alone leaves the site connected, and
- * tells nothing.
+ * Swarm's `disconnect` from main (design 0011, "Events"): once for each
+ * connection the core confirms gone (swarm-permissions.js `onDisconnected`),
+ * told to every live document of its key, whichever route removed it: the
+ * user's direct revoke, a manifest Disconnect (the banner's, Manage's) or a
+ * check's prune. The last state the core confirmed stands while main's
+ * mirror reads the key again, so a change event after a direct revoke tells
+ * nothing more. A tier revoked alone leaves the site connected, and tells
+ * nothing.
  *
  * @param {{ liveDocuments: Function, sendEvent: Function }} requests the
  *   page-requests instance.
- * @param {object} [deps] `onRevoke` and `getPermission`, the permission
- *   store's.
+ * @param {object} [deps] `onDisconnected`, the permission store's.
  */
 function registerSwarmPageEvents(requests, deps = {}) {
   const permissions = () => require('../swarm/swarm-permissions');
-  const onRevoke = deps.onRevoke || ((listener) => permissions().onRevoke(listener));
-  const getPermission = deps.getPermission || ((key) => permissions().getPermission(key));
-  return onRevoke((key) => {
-    if (typeof key !== 'string' || !key || getPermission(key)) return;
+  const onDisconnected = deps.onDisconnected || ((listener) => permissions().onDisconnected(listener));
+  return onDisconnected((key) => {
+    if (typeof key !== 'string' || !key) return;
     let docs;
     try {
       docs = requests.liveDocuments().filter((doc) => doc.key === key);
     } catch {
       return;
     }
-    (async () => {
+    // In the key's order, queued at once: a `connect` whose delivery hasn't
+    // started yet is superseded by it (`announceConnect`).
+    requests.inGrantOrder(key, async () => {
       for (const doc of docs) await requests.sendEvent(doc, 'swarm', 'disconnect', { origin: key });
-    })().catch(() => {});
+    });
   });
 }
 

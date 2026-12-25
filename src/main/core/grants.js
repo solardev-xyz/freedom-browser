@@ -182,6 +182,35 @@ function createMirror(store) {
   // key -> every write in flight for it that can change its record (all
   // but a last use): no answer for the key is confirmed while one is out.
   const changing = new Map();
+  // What the core last confirmed of each key, whatever the mirror shows
+  // meanwhile: present while the latest load or keyed read the mirror
+  // applied found a record (absent keys aren't kept). A forget, a write
+  // that hides the key, a read that failed or a core restart leaves it as
+  // it was. After the first load that succeeds, each change is a
+  // transition: `onPresence` listeners hear it, and each arrival (absent to
+  // present) is numbered, across keys, for one caller to claim
+  // (`claimArrival`). The first load sets it silently.
+  const presence = new Set();
+  let presenceKnown = false;
+  let arrivalCount = 0;
+  const arrivals = new Map();
+  const presenceListeners = new Set();
+
+  function confirmPresence(key, present) {
+    const before = presence.has(key);
+    if (present) presence.add(key);
+    else presence.delete(key);
+    if (!presenceKnown || before === present) return;
+    if (present) arrivals.set(key, { seq: ++arrivalCount, claimed: false });
+    else arrivals.delete(key);
+    for (const listener of presenceListeners) {
+      try {
+        listener(key, present);
+      } catch (err) {
+        log.warn(`${label} a presence listener failed:`, err?.message ?? err);
+      }
+    }
+  }
 
   function settleWaiters(ok) {
     const pending = waiters;
@@ -224,6 +253,12 @@ function createMirror(store) {
         if (!listed) next.set(record.origin, record);
         else next.set(record.origin, [...(next.get(record.origin) || []), record]);
       }
+      // What this load confirms, for every key it answers for: one read or
+      // dropped after it asked keeps its newer state, and its presence.
+      for (const key of new Set([...presence, ...next.keys()])) {
+        if ((g.keyAt.get(key) || 0) < n) confirmPresence(key, next.has(key));
+      }
+      presenceKnown = true;
       // A key read or dropped after this load asked keeps its newer state.
       for (const [key, at] of g.keyAt) {
         if (at < n) continue;
@@ -250,6 +285,7 @@ function createMirror(store) {
       else g.unread.add(key);
       if (record) g.records.set(key, record);
       else g.records.delete(key);
+      if (ok) confirmPresence(key, Boolean(record));
     };
     const read = Promise.resolve()
       .then(() => backend().grants({ store, key }))
@@ -370,6 +406,52 @@ function createMirror(store) {
   }
 
   return {
+    /**
+     * Whether the core last confirmed a record for the key (`presence`),
+     * whatever the mirror shows now: a miss for a key confirmed present
+     * (hidden by a write, forgotten by a change event, unread after a read
+     * that failed) says nothing of what the core holds.
+     */
+    confirmedPresent(key) {
+      return presence.has(key);
+    },
+    /**
+     * `listener(key, present)` at each transition the core confirms (after
+     * the first load): a key's record arrived, or went. Returns the
+     * unsubscribe.
+     */
+    onPresence(listener) {
+      presenceListeners.add(listener);
+      return () => presenceListeners.delete(listener);
+    },
+    /** Tests: a fresh world, nothing confirmed of any key (the listeners stay). */
+    forgetPresence() {
+      presence.clear();
+      arrivals.clear();
+      presenceKnown = false;
+    },
+    /** The latest arrival's number, across keys: a caller's mark for `claimArrival`. */
+    arrivalMark() {
+      return arrivalCount;
+    },
+    /**
+     * Claims the key's latest arrival, once, for the caller that marked
+     * before it (`arrivalMark`): its number while the key is still present
+     * and no one claimed that arrival yet; else 0.
+     */
+    claimArrival(key, since) {
+      const arrival = arrivals.get(key);
+      if (!arrival || arrival.claimed || arrival.seq <= since || !presence.has(key)) return 0;
+      arrival.claimed = true;
+      return arrival.seq;
+    },
+    /**
+     * Whether arrival `seq` still stands: the key present since, with no
+     * removal (and no later arrival) in between.
+     */
+    arrivalStands(key, seq) {
+      return presence.has(key) && arrivals.get(key)?.seq === seq;
+    },
     /** The key's record (a copy), or null. */
     get(key) {
       const record = visible(key) ? gen.records.get(key) : null;
@@ -579,7 +661,10 @@ function detachGrants() {
  */
 async function useBackendForTests(fake) {
   backendOverride = fake;
-  for (const mirror of mirrors.values()) mirror.restart();
+  for (const mirror of mirrors.values()) {
+    mirror.restart();
+    mirror.forgetPresence();
+  }
   if (fake) await loadAll();
 }
 

@@ -181,7 +181,13 @@ function pageContext(world, { method, params, key, id }) {
     transportKey: key,
     topKey: key,
   });
-  const state = { after: null };
+  // page-requests.js's lifecycle: the answer's gate, open once the
+  // dispatcher has answered (`whenAnswered`), and the key's event queue
+  // (`inGrantOrder`), drained after it.
+  const state = { after: null, queue: Promise.resolve(), open: null };
+  const answeredGate = new Promise((resolve) => {
+    state.open = resolve;
+  });
   const context = Object.freeze({
     id,
     requester,
@@ -200,6 +206,11 @@ function pageContext(world, { method, params, key, id }) {
     afterAnswer: (fn) => {
       if (typeof fn === 'function') state.after = fn;
     },
+    whenAnswered: () => answeredGate,
+    inGrantOrder: (_key, job) => {
+      state.queue = state.queue.then(job).catch(() => undefined);
+      return state.queue;
+    },
     liveDocuments: () => [requester],
     sendEvent: async (_target, event, data) => {
       world.events.push(event === 'message' ? { delivered: data } : { page_event: { event, data } });
@@ -208,7 +219,12 @@ function pageContext(world, { method, params, key, id }) {
     onDocumentEnded: () => () => {},
     copied: () => {},
   });
-  return { context, after: () => state.after };
+  return {
+    context,
+    after: () => state.after,
+    answered: (value) => state.open({ delivered: true, ok: Boolean(value && !value.error) }),
+    drained: () => state.queue,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -734,8 +750,13 @@ async function runCase(kase, env) {
       const dispatch = loaded.dispatchers[`swarm:${step.method}`];
       if (!dispatch) return { error: { code: -32601, message: 'no dispatcher' } };
       const key = kase.keyless ? null : (step.origin ?? kase.origin);
-      const { context, after } = pageContext(world, { method: step.method, params, key, id: k + 1 });
+      const { context, after, answered, drained } = pageContext(world, { method: step.method, params, key, id: k + 1 });
       const value = await dispatch(context);
+      answered(value);
+      // The answer's waiters run first (a claimed `connect` queues its
+      // delivery once its answer is in), then the queue is read.
+      await Promise.resolve();
+      await drained();
       if (after()) await after()();
       const recorded = step.result?.subscriptionId;
       if (recorded && typeof value?.result?.subscriptionId === 'string') ids.set(recorded, value.result.subscriptionId);

@@ -151,6 +151,72 @@ function getPermission(origin) {
 }
 
 /**
+ * Whether the core last confirmed the origin connected (core/grants.js
+ * `confirmedPresent`), whatever main's mirror shows now. A miss in the
+ * mirror for such an origin is uncertain: a narrowing write hides the
+ * record while it is out, an `approval.changed` forgets it until its read
+ * lands, a read that failed leaves it unread. A caller that must know asks
+ * the core under the site's lock (`confirmPermission`).
+ * @param {string} origin
+ * @returns {boolean}
+ */
+function wasConnected(origin) {
+  return store().confirmedPresent(normalizeOrigin(origin));
+}
+
+/**
+ * A mark taken before a request that may connect a site, for
+ * `claimConnection`.
+ * @returns {number}
+ */
+function connectionMark() {
+  return store().arrivalMark();
+}
+
+/**
+ * Whether the caller tells the site's pages `connect`: once per
+ * connection the core confirmed after `mark` (core/grants.js
+ * `claimArrival`), to the first caller that claims it, while the site is
+ * still connected. Resolves the connection's number to tell it by
+ * (`connectionStands`), or 0: a request that found the site connected, or
+ * shared a check whose sheet another request's claim already told.
+ * @param {string} origin
+ * @param {number} mark - `connectionMark()` from before the request's change
+ * @returns {number}
+ */
+function claimConnection(origin, mark) {
+  return store().claimArrival(normalizeOrigin(origin), mark);
+}
+
+/**
+ * Whether connection `seq` (`claimConnection`) still stands: the site
+ * connected since, with no removal in between. A removal confirmed before
+ * the `connect`'s delivery starts suppresses it; one confirmed once the
+ * delivery has started is told after it, in the key's event order.
+ * @param {string} origin
+ * @param {number} seq
+ * @returns {boolean}
+ */
+function connectionStands(origin, seq) {
+  return store().arrivalStands(normalizeOrigin(origin), seq);
+}
+
+/**
+ * `listener(origin)` once for each connection the core confirms gone
+ * (core/grants.js `onPresence`), whichever route removed it: a direct
+ * revoke, a manifest Disconnect (the banner's, Manage's) or a check's
+ * prune. A tier revoked alone leaves the site connected and tells nothing.
+ * Returns the unsubscribe.
+ * @param {(origin: string) => void} listener
+ * @returns {() => void}
+ */
+function onDisconnected(listener) {
+  return store().onPresence((key, present) => {
+    if (!present) listener(key);
+  });
+}
+
+/**
  * The origin's grant as the core holds it now, or null (core/grants.js
  * `confirm`), for a change main makes only if the site holds something.
  * Each such change runs under the site's lock (page-swarm.js
@@ -367,6 +433,13 @@ function notifyRevokeListeners(origin) {
   }
 }
 
+// A connection the core confirms gone tears down what the site held live
+// (its messaging subscriptions, swarm-provider-ipc.js), whichever route
+// removed it: a manifest Disconnect or prune reaches main only through its
+// change event. A direct revoke also tells the listeners itself, which
+// covers one whose read back failed; teardown runs again harmlessly.
+onDisconnected(notifyRevokeListeners);
+
 /**
  * Get all granted Swarm permissions.
  * @returns {Object[]} Array of permission objects, sorted by lastUsed desc
@@ -416,9 +489,14 @@ function getAutoApprove(origin, type) {
 async function setAutoApprove(origin, type, enabled, options = {}) {
   if (!VALID_AUTO_APPROVE_TYPES.has(type)) return false;
   const key = normalizeOrigin(origin);
-  if (!(await confirmPermission(key))) return false;
+  const record = await confirmPermission(key);
+  if (!record) return false;
   const on = enabled === true;
   const caller = callerFor(key, options, on);
+  // A rule the core holds on already, and saved, is left alone: written
+  // again it would count as the user's widening, the rule taken out of
+  // the site's manifest (a prompt a mirror emptied for a moment showed).
+  if (on && record.autoApprove?.[type] === true && !unsavedNarrowings.has(narrowingKey(key, type))) return true;
   if (on) {
     await store().grant(withKey({ op: 'flag', flag: type }, caller, key), caller);
     unsavedNarrowings.delete(narrowingKey(key, type));
@@ -442,8 +520,12 @@ async function setAutoApprove(origin, type, enabled, options = {}) {
  */
 async function grantMessaging(origin, options = {}) {
   const key = normalizeOrigin(origin);
-  if (!(await confirmPermission(key))) return false;
+  const record = await confirmPermission(key);
+  if (!record) return false;
   const caller = callerFor(key, options, true);
+  // Held already, as the core holds it: no second grant (its time reset, a
+  // widening counted).
+  if (record.messaging) return true;
   await store().grant(withKey({ op: 'messaging' }, caller, key), caller);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'messagingGrant');
 
@@ -503,9 +585,12 @@ function hasStorageGrant(origin) {
  */
 async function grantStorage(origin, options = {}) {
   const key = normalizeOrigin(origin);
-  if (!(await confirmPermission(key))) return false;
+  const record = await confirmPermission(key);
+  if (!record) return false;
   if (!options.page) throw new Error(STORAGE_GRANT_REFUSED);
   const caller = callerFor(key, options, true);
+  // Held already, as the core holds it: no second grant.
+  if (record.storage?.grantedAt) return true;
   await store().grant({ op: 'storage' }, caller);
   notifyManifestMutation(key, 'storageGrant');
   console.log('[SwarmPermissions] Storage granted for:', key);
@@ -549,9 +634,14 @@ async function grantActPublisher(origin, publisher, options = {}) {
   const normalized = normalizeActPublisher(publisher);
   if (!normalized) return false;
   const key = normalizeOrigin(origin);
-  if (!(await confirmPermission(key))) return false;
+  const record = await confirmPermission(key);
+  if (!record) return false;
   if (!options.page) throw new Error(ACT_GRANT_REFUSED);
   const caller = callerFor(key, options, true);
+  // Allowed already, as the core holds it (another prompt's grant, or one a
+  // mirror emptied for a moment didn't show): written again it would reset
+  // its time and count as the user's widening.
+  if (actGrantedIn(record, normalized.publicKey)) return true;
   await store().grant({ op: 'act', publisher: normalized.publicKey }, caller);
   console.log('[SwarmPermissions] ACT publisher allowed for:', key);
   return true;
@@ -615,7 +705,7 @@ function actGrantsOf(permission) {
  * @returns {{ valid: false, reason: string, message: string }
  *   | { valid: true, request: Object, publicKey: string, address: string, granted: boolean }}
  */
-function describeActRequest(origin, params) {
+function describeActRequest(origin, params, record = undefined) {
   const checked = validateActRequest(params);
   if (!checked.ok) {
     return {
@@ -631,8 +721,16 @@ function describeActRequest(origin, params) {
     request,
     publicKey: request.publisher,
     address: request.address,
-    granted: hasActGrant(origin, request.publisher),
+    granted: record === undefined ? hasActGrant(origin, request.publisher) : actGrantedIn(record, request.publisher),
   };
+}
+
+// Whether `record` (a site's grant) allows `publisher`'s ACT shares.
+function actGrantedIn(record, publisher) {
+  const normalized = normalizeActPublisher(publisher);
+  if (!normalized) return false;
+  const grants = record?.act;
+  return !!grants && typeof grants === 'object' && Object.hasOwn(grants, normalized.publicKey);
 }
 
 /**
@@ -787,6 +885,11 @@ async function readPermission(origin) {
 
 module.exports = {
   getPermission,
+  wasConnected,
+  connectionMark,
+  claimConnection,
+  connectionStands,
+  onDisconnected,
   confirmPermission,
   feedRuleOffFirst,
   readBack,

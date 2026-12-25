@@ -261,7 +261,19 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
   const dispatchers = createSwarmDispatchers({
     identityWalletEnabled: () => true,
     grantsLoaded: async () => true,
-    getPermission: (key) => state.grants.get(key) || null,
+    // The site's record, its messaging and storage tiers in it as the core's
+    // are: main decides a tier's prompt from the record it checked the
+    // connection with.
+    getPermission: (key) => {
+      const grant = state.grants.get(key);
+      if (!grant) return null;
+      return {
+        ...grant,
+        ...(state.messaging ? { messaging: { grantedAt: 1 } } : {}),
+        ...(state.storage ? { storage: { grantedAt: 1 } } : {}),
+      };
+    },
+    wasConnected: () => false,
     grantPermission: async (key) => state.grants.set(key, { autoApprove: {} }),
     // Each grant write answers as swarm-permissions.js's: false, with
     // nothing written, for a site without a connection.

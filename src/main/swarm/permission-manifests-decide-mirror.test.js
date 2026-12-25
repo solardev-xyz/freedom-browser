@@ -53,7 +53,7 @@ jest.mock('../core/core-process', () => ({ getCoreClient: () => mockCore.client 
 
 const { useSimulatedGrantCore, attachedCoreClient } = require('../../../test/helpers/simulated-grant-core');
 const { readPlain, writeTyped } = require('../core/swarm-typed');
-const { createSwarmDispatchers } = require('../page/page-swarm');
+const { createSwarmDispatchers, registerSwarmPageEvents } = require('../page/page-swarm');
 const permissions = require('./swarm-permissions');
 const { withOriginLock } = require('./origin-mutation-lock');
 const IPC = require('../../shared/ipc-channels');
@@ -112,12 +112,15 @@ async function requestAccess({ outcome = 'allow' } = {}) {
     transportKey: SITE,
     topKey: SITE,
   });
+  const life = lifecycle();
   const context = {
     id: 1,
     requester,
     provider: 'swarm',
     method: 'swarm_requestAccess',
     params: {},
+    whenAnswered: life.whenAnswered,
+    inGrantOrder: life.inGrantOrder,
     isCurrent: () => true,
     nameHolds: async () => true,
     keylessOnceUnheld: () => {},
@@ -136,7 +139,29 @@ async function requestAccess({ outcome = 'allow' } = {}) {
     copied: () => {},
   };
   const answer = await dispatchers['swarm:swarm_requestAccess'](context);
+  life.answered(answer);
   return { prompts, answer };
+}
+
+/**
+ * page-requests.js's lifecycle for one fake request: `whenAnswered` opens
+ * once `answered(out)` is called, with `{ delivered, ok }`; `inGrantOrder`
+ * runs each job after the last, in one queue for the whole file, as main's
+ * per-key event queue does.
+ */
+let grantQueue = Promise.resolve();
+function lifecycle() {
+  let open;
+  const gate = new Promise((resolve) => (open = resolve));
+  return {
+    whenAnswered: () => gate,
+    inGrantOrder: (_key, job) => {
+      grantQueue = grantQueue.then(job).catch(() => undefined);
+      return grantQueue;
+    },
+    answered: (out, delivered = true) => open({ delivered, ok: Boolean(delivered && out && !out.error) }),
+    drained: () => grantQueue,
+  };
 }
 
 /** The grant writes main made itself (a page's connect, after a second prompt). */
@@ -365,12 +390,15 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
       });
     const ask = (requester, { connect = null } = {}) => {
       const prompts = [];
+      const life = lifecycle();
       const context = {
         id: requester.navigation,
         requester,
         provider: 'swarm',
         method: 'swarm_requestAccess',
         params: {},
+        whenAnswered: life.whenAnswered,
+        inGrantOrder: life.inGrantOrder,
         isCurrent: () => true,
         nameHolds: async () => true,
         keylessOnceUnheld: () => {},
@@ -387,7 +415,9 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
         onDocumentEnded: () => () => {},
         copied: () => {},
       };
-      return { prompts, answer: dispatchers['swarm:swarm_requestAccess'](context) };
+      const answer = dispatchers['swarm:swarm_requestAccess'](context);
+      answer.then((out) => life.answered(out), () => life.answered(null));
+      return { prompts, answer };
     };
     return { ask, l: documentOf('l', 1), m: documentOf('m', 2), c: documentOf('c', 3) };
   }
@@ -998,8 +1028,10 @@ describe("a manifest op answered storage: the site's grant read back first, noth
 //   cached, and a cached check's poll answers.
 // - A `busy` refused at the store's admission gate (SITE_WAITS) reads
 //   nothing back; CHANGED_WAITS, which can follow a replay, does.
-// - A read back that fails leaves the key unread, failing closed: a poll
-//   answers 4100 until a read lands.
+// - A read back that fails leaves the key unread, failing closed: for a site
+//   the core last confirmed connected, a poll asks the core under the lock
+//   and answers 4900 while it can't be asked; a site never confirmed
+//   connected answers 4100.
 // - A redeploy whose check drops the connection in one tab while the other
 //   tab connects tells each document `connect` once; a Publish switch while
 //   a messaging or storage read waits for its name never prompts for, or
@@ -1068,7 +1100,7 @@ describe("a page's requests while the chrome changes the site", () => {
       });
     const ask = (navigation, method = 'swarm_requestAccess', params = {}, options = {}) => {
       const prompts = [];
-      const afterAnswer = [];
+      const life = lifecycle();
       const requester = documentOf(navigation);
       const context = {
         id: navigation,
@@ -1076,6 +1108,8 @@ describe("a page's requests while the chrome changes the site", () => {
         provider: 'swarm',
         method,
         params,
+        whenAnswered: life.whenAnswered,
+        inGrantOrder: life.inGrantOrder,
         isCurrent: () => true,
         nameHolds: options.nameHolds ?? (async () => true),
         keylessOnceUnheld: () => {},
@@ -1083,13 +1117,13 @@ describe("a page's requests while the chrome changes the site", () => {
         prompt: (spec) => {
           if (!options.manual) {
             prompts.push(spec.kind);
-            return Promise.resolve({ approve: true, choices: {} });
+            return Promise.resolve({ approve: true, choices: options.choices ?? {} });
           }
           return new Promise((decide) => prompts.push({ kind: spec.kind, decide }));
         },
         pageContext: () => ({ origin: SITE, top_origin: SITE, frame: 1, navigation, agent: false }),
         signal: new AbortController().signal,
-        afterAnswer: (fn) => afterAnswer.push(fn),
+        afterAnswer: () => {},
         liveDocuments: () => [documentOf(1), documentOf(2)],
         sendEvent: async (target, event, data) => {
           sent.push([target.navigation, event, data]);
@@ -1100,7 +1134,11 @@ describe("a page's requests while the chrome changes the site", () => {
       };
       const answer = (async () => {
         const out = await dispatchers[`swarm:${method}`](context);
-        for (const fn of afterAnswer) await fn();
+        life.answered(out);
+        // The answer's waiters run first (a claimed `connect` queues its
+        // delivery once its answer is in), then the queue is read.
+        await Promise.resolve();
+        await life.drained();
         return out;
       })();
       return { answer, prompts };
@@ -1116,6 +1154,9 @@ describe("a page's requests while the chrome changes the site", () => {
     await grants.grant({ store: 'swarm', change: { op: 'connect', key: SITE } }, null);
     expect(await permissions.readBack(SITE)).toBe(true);
   }
+
+  // A page of the site, as a grant write's PageContext.
+  const pageOf = () => ({ origin: SITE, top_origin: SITE, frame: 1, navigation: 1, agent: false });
 
   /**
    * The chrome's identity change, refused while the test holds it, under the
@@ -1231,7 +1272,11 @@ describe("a page's requests while the chrome changes the site", () => {
     ]);
   });
 
-  test('a read back that fails leaves the key unread: a poll answers 4100 until a read lands', async () => {
+  // The events follow-up to #1634: a key left unread after a read back
+  // that failed was last confirmed connected, so a page's request asks the
+  // core under the site's lock: unavailable (4900) while it can't answer,
+  // nothing opened, and answered again once it can.
+  test('a read back that fails leaves the key unread: a poll says the permissions are unavailable until the core answers again', async () => {
     await connected();
     const { run, executed } = world();
     expect((await run(1, 'swarm_getUploadStatus', { tagUid: 1 })).answer).toEqual(RESULT);
@@ -1244,15 +1289,20 @@ describe("a page's requests while the chrome changes the site", () => {
     try {
       const change = await refusedChange('store', { failReads });
       expect(await change.changing).toMatchObject({ code: 'storage' });
-      // Failing closed: no grant, and nothing opened for it.
+      // Failing closed: no grant in the mirror, and nothing opened for it.
       expect(permissions.getPermission(SITE)).toBeNull();
+      expect(permissions.wasConnected(SITE)).toBe(true);
       const { answer } = await run(1, 'swarm_getUploadStatus', { tagUid: 1 });
-      expect(answer.error).toMatchObject({ code: 4100, message: 'Origin not authorized. Call swarm_requestAccess first.' });
+      expect(answer.error).toMatchObject({ code: 4900, data: { reason: 'grants_unavailable' } });
       expect(executed).toEqual(['swarm_getUploadStatus']);
-      // A read that lands (the banner's, the screen's, a change event) brings it back.
+      // A Connect asks nothing and grants nothing either.
+      const connecting = await run(2);
+      expect(connecting.answer.error).toMatchObject({ code: 4900, data: { reason: 'grants_unavailable' } });
+      expect(connecting.prompts).toEqual([]);
+      // Once the core answers again, the next poll reads the grant back itself.
       failReads.on = false;
-      expect(await permissions.readPermission(SITE)).toMatchObject({ read: true, permission: { origin: SITE } });
       expect((await run(1, 'swarm_getUploadStatus', { tagUid: 1 })).answer).toEqual(RESULT);
+      expect(permissions.getPermission(SITE)).not.toBeNull();
     } finally {
       grants.grants = read;
     }
@@ -1456,5 +1506,322 @@ describe("a page's requests while the chrome changes the site", () => {
     } finally {
       grants.revoke = revoke;
     }
+  });
+
+  // The events follow-up to #1634: a page's grant-dependent request, and a
+  // Connect, while the site's record is missing from the mirror for a
+  // moment but the core still holds it: a Publish switch's revoke held, or
+  // an `approval.changed` whose read is held. The request waits for the
+  // core's answer under the site's lock: the poll answers, the Connect asks
+  // nothing, writes nothing and tells nothing.
+  test.each(['a Publish switch whose revoke is held', "an approval.changed whose read is held"])(
+    'while %s: a cached poll answers, and a Connect asks, writes and tells nothing',
+    async (what) => {
+      await connected();
+      await grants.grant({ store: 'swarm', change: { op: 'flag', flag: 'publish', key: SITE } }, null);
+      expect(await permissions.readBack(SITE)).toBe(true);
+      const { ask, run, executed, sent } = world();
+      expect((await run(1, 'swarm_getUploadStatus', { tagUid: 1 })).answer).toEqual(RESULT);
+      expect((await run(1)).answer).toEqual(RESULT);
+      const before = grantWrites().length;
+      let release;
+      const revoke = grants.revoke.bind(grants);
+      if (what.startsWith('a Publish')) {
+        let letRevoke;
+        const held = new Promise((resolve) => (letRevoke = resolve));
+        grants.revoke = async (params, caller) => {
+          if (params.what?.flag === 'publish') await held;
+          return revoke(params, caller);
+        };
+        const switching = mockHandlers.get(IPC.SWARM_SET_AUTO_APPROVE)({}, SITE, 'publish', false);
+        release = async () => {
+          letRevoke();
+          await switching;
+        };
+      } else {
+        const reads = grants.holdKeyReads();
+        events.changed('swarm', SITE);
+        release = async () => reads.release();
+      }
+      try {
+        await flush();
+        // The record is missing from the mirror, but the core still holds it.
+        expect(permissions.getPermission(SITE)).toBeNull();
+        expect(permissions.wasConnected(SITE)).toBe(true);
+        const polling = ask(1, 'swarm_getUploadStatus', { tagUid: 1 });
+        const connecting = ask(1);
+        await flush();
+        expect(executed).toEqual(['swarm_getUploadStatus', 'swarm_requestAccess']);
+        await release();
+        expect(await polling.answer).toEqual(RESULT);
+        expect(await connecting.answer).toEqual(RESULT);
+        expect(polling.prompts).toEqual([]);
+        expect(connecting.prompts).toEqual([]);
+        expect(grantWrites().length).toBe(before);
+        expect(sent).toEqual([]);
+      } finally {
+        grants.revoke = revoke;
+      }
+    }
+  );
+
+  /** Swarm `disconnect` as main dispatches it to the site's two live documents (page-swarm.js `registerSwarmPageEvents`). */
+  function pageEvents() {
+    const told = [];
+    const documentOf = (navigation) => ({ navigation, key: SITE });
+    const stop = registerSwarmPageEvents({
+      inGrantOrder: lifecycle().inGrantOrder,
+      liveDocuments: () => [documentOf(1), documentOf(2), { navigation: 3, key: 'https://other.example' }],
+      sendEvent: async (doc, provider, event, data) => {
+        told.push([doc.navigation, provider, event, data]);
+        return { ok: true };
+      },
+    });
+    return { told, stop };
+  }
+  const DISCONNECTED = [
+    [1, 'swarm', 'disconnect', { origin: SITE }],
+    [2, 'swarm', 'disconnect', { origin: SITE }],
+  ];
+
+  // The events follow-up to #1634: `disconnect` once per connection the core
+  // confirms gone, whichever route removed it, through main's own handlers.
+  test.each([
+    ['the banner\'s manifest Disconnect', 'manifest'],
+    ["a direct revoke, the core's change event after it", 'direct'],
+    ["a check's prune", 'prune'],
+  ])('%s: one disconnect to each live document of the site', async (_what, route) => {
+    await connected();
+    const { told, stop } = pageEvents();
+    try {
+      mockCore.client = {
+        async request(method, params) {
+          if (method !== 'swarm.manifest') throw new Error(`no ${method} here`);
+          const key = readPlain(params.origin ?? params.key);
+          await grants.revoke({ store: 'swarm', key, what: 'grant' }, null);
+          // The core's change event, queued after its answer.
+          setImmediate(() => events.changed('swarm', key));
+          return { result_typed: writeTyped(params.op === 'check' ? { kind: 'ready' } : { origin: key }) };
+        },
+      };
+      if (route === 'manifest') await mockHandlers.get(IPC.SWARM_MANIFEST_DISCONNECT)({}, SITE);
+      else if (route === 'prune') {
+        await require('./permission-manifests').checkPageManifest({ key: SITE, url: `${SITE}/`, guest: { isDestroyed: () => false } });
+      } else {
+        await mockHandlers.get(IPC.SWARM_REVOKE_PERMISSION)({}, SITE);
+        events.changed('swarm', SITE);
+      }
+      await flush();
+      await flush();
+      expect(permissions.getPermission(SITE)).toBeNull();
+      expect(told).toEqual(DISCONNECTED);
+    } finally {
+      stop();
+    }
+  });
+
+  test('a tier revoked alone, or the site read again, tells nothing', async () => {
+    await connected();
+    await grants.grant({ store: 'swarm', change: { op: 'messaging', key: SITE } }, null);
+    expect(await permissions.readBack(SITE)).toBe(true);
+    const { told, stop } = pageEvents();
+    try {
+      await mockHandlers.get(IPC.SWARM_REVOKE_MESSAGING)({}, SITE);
+      const reads = grants.holdKeyReads();
+      events.changed('swarm', SITE);
+      await flush();
+      expect(permissions.getPermission(SITE)).toBeNull();
+      reads.release();
+      await flush();
+      expect(permissions.getPermission(SITE)).not.toBeNull();
+      expect(told).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  // Codex's fifth look at #1634: SITE_WAITS where the release raises it. A
+  // same-site identity activation holds the site's lock; "Ask each time"
+  // queues behind it, and once the activation answers (its signature still
+  // pending in the core) the core refuses it at its admission gate: nothing
+  // read back.
+  test('"Ask each time" queued behind a same-site identity activation, refused SITE_WAITS: nothing read back', async () => {
+    await connected();
+    const ops = [];
+    let letActivation;
+    const activationHeld = new Promise((resolve) => (letActivation = resolve));
+    mockCore.client = {
+      async request(method, params) {
+        ops.push(params.op);
+        if (params.op === 'get-origin-identities') {
+          return {
+            result_typed: writeTyped({
+              activeIdentityId: 'a',
+              identities: [
+                { id: 'a', mode: 'app-scoped' },
+                { id: 'b', mode: 'app-scoped' },
+              ],
+            }),
+          };
+        }
+        if (params.op === 'activate-feed-identity') {
+          await activationHeld;
+          return { result_typed: writeTyped({ activeIdentityId: 'b', identities: [] }) };
+        }
+        return {
+          error_typed: writeTyped({
+            name: 'Error',
+            message: "Another change of this site's Swarm feed access waits for a signature; try again",
+            code: 'busy',
+          }),
+        };
+      },
+    };
+    const activating = mockHandlers.get(IPC.SWARM_ACTIVATE_FEED_IDENTITY)({}, SITE, 'b');
+    await until(() => ops.includes('activate-feed-identity'));
+    const individual = mockHandlers
+      .get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)({}, { origin: SITE, capability: 'publish' })
+      .catch((err) => err);
+    await flush();
+    // Queued behind the activation, in the site's lock.
+    expect(ops).not.toContain('use-individual');
+    const keys = [];
+    const read = grants.grants.bind(grants);
+    grants.grants = async (params) => {
+      keys.push(params.key);
+      return read(params);
+    };
+    try {
+      letActivation();
+      await activating;
+      const failed = await individual;
+      expect(ops.slice(-1)).toEqual(['use-individual']);
+      expect(failed).toMatchObject({ code: 'busy', message: "Swarm couldn't apply this change yet. Check the site's permissions and try again." });
+      expect(keys).toEqual([]);
+      expect(permissions.getPermission(SITE)).not.toBeNull();
+    } finally {
+      grants.grants = read;
+    }
+  });
+
+  // Codex's fifth look at #1634: CHANGED_WAITS where the release raises it,
+  // the feed grant's ordering check after a possible replay: read back once.
+  test("the feed grant refused CHANGED_WAITS, under the site's lock: its grant read back once, in main's words", async () => {
+    await connected();
+    mockCore.client = {
+      async request() {
+        return {
+          error_typed: writeTyped({ name: 'Error', message: "This site's Swarm access changed while the change waited; try again", code: 'busy' }),
+        };
+      },
+    };
+    const keys = [];
+    const read = grants.grants.bind(grants);
+    grants.grants = async (params) => {
+      keys.push(params.key);
+      return read(params);
+    };
+    try {
+      const { coreOps } = require('./feed-store');
+      const failed = await withOriginLock(SITE, () => coreOps.grantFeedAccess(SITE)).catch((err) => err);
+      expect(failed).toMatchObject({
+        code: 'busy',
+        message: "Swarm couldn't apply this change yet. Check the site's permissions and try again.",
+        data: { refusal: 'waits' },
+      });
+      expect(keys).toEqual([SITE]);
+    } finally {
+      grants.grants = read;
+    }
+  });
+
+  // Codex's review of #1636 (A2): the site allows an ACT publisher, holds
+  // messaging, and both switches are on; the document's check is cached.
+  // Turning Messaging off overlaps swarm_openAct, whose uncertain miss waits
+  // for it under the lock; its name check after that is held while Publish
+  // is turned off, which hides the record again. The ACT decision comes from
+  // the core's current record, and a write under the lock skips a publisher
+  // the core holds: no prompt, and no second `approval.grant { op: "act" }`.
+  test('an ACT publisher allowed already, while two switches turn off around openAct: no prompt, no second ACT grant', async () => {
+    const PUBLISHER = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+    const ACT = { reference: 'a1'.repeat(32), publisher: `0x${PUBLISHER}`, historyAddress: 'b2'.repeat(32) };
+    await connected();
+    await grants.grant({ store: 'swarm', change: { op: 'messaging', key: SITE } }, null);
+    for (const flag of ['messaging', 'publish']) await grants.grant({ store: 'swarm', change: { op: 'flag', flag, key: SITE } }, null);
+    grants.entries.swarm[SITE].act = { [PUBLISHER]: { grantedAt: 1 } };
+    expect(await permissions.readBack(SITE)).toBe(true);
+    const { ask, run } = world();
+    expect((await run(1, 'swarm_getUploadStatus', { tagUid: 1 })).answer).toEqual(RESULT);
+    const actGrants = () => grants.calls.filter((call) => call.method === 'approval.grant' && call.params.change?.op === 'act');
+    const before = actGrants().length;
+    // Each switch's revoke, held until let go.
+    const held = new Map();
+    const revoke = grants.revoke.bind(grants);
+    grants.revoke = async (params, caller) => {
+      const flag = params.what?.flag;
+      if (flag === 'messaging' || flag === 'publish') {
+        await new Promise((resolve) => held.set(flag, resolve));
+      }
+      return revoke(params, caller);
+    };
+    // The third check of the name (after the locked confirmation), held.
+    let names = 0;
+    let letName;
+    const nameHeld = new Promise((resolve) => (letName = resolve));
+    const nameHolds = async () => {
+      names += 1;
+      if (names === 3) await nameHeld;
+      return true;
+    };
+    try {
+      const messagingOff = mockHandlers.get(IPC.SWARM_SET_AUTO_APPROVE)({}, SITE, 'messaging', false);
+      await until(() => held.has('messaging'));
+      const opening = ask(1, 'swarm_openAct', ACT, { nameHolds, choices: { alwaysAllow: true } });
+      await flush();
+      held.get('messaging')();
+      await messagingOff;
+      await until(() => names >= 3);
+      const publishOff = mockHandlers.get(IPC.SWARM_SET_AUTO_APPROVE)({}, SITE, 'publish', false);
+      await until(() => held.has('publish'));
+      expect(permissions.getPermission(SITE)).toBeNull();
+      letName();
+      await flush();
+      held.get('publish')();
+      await publishOff;
+      const { answer, prompts } = { answer: await opening.answer, prompts: opening.prompts };
+      expect(answer).toEqual(RESULT);
+      expect(prompts).toEqual([]);
+      expect(actGrants().length).toBe(before);
+      expect(permissions.getPermission(SITE).act).toEqual({ [PUBLISHER]: { grantedAt: 1 } });
+    } finally {
+      grants.revoke = revoke;
+    }
+  });
+
+  // Every tier write checks the core's record under the site's lock: one the
+  // site holds already is not written again (its time reset, a widening
+  // counted), whatever prompt led to it.
+  test.each([
+    ['The messaging grant', () => permissions.grantMessaging(SITE, { page: pageOf() }), (r) => r.messaging],
+    ['The storage grant', () => permissions.grantStorage(SITE, { page: pageOf() }), (r) => r.storage?.grantedAt],
+    ['The feed rule', () => permissions.setAutoApprove(SITE, 'feeds', true, { page: pageOf() }), (r) => r.autoApprove?.feeds],
+    [
+      'An ACT publisher',
+      () => permissions.grantActPublisher(SITE, '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', { page: pageOf() }),
+      (r) => r.act,
+    ],
+  ])('%s, written for a site that holds it already, under the lock: nothing written', async (_what, write, held) => {
+    await connected();
+    Object.assign(grants.entries.swarm[SITE], {
+      messaging: { grantedAt: 1 },
+      storage: { grantedAt: 1, batches: {} },
+      act: { '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798': { grantedAt: 1 } },
+    });
+    grants.entries.swarm[SITE].autoApprove.feeds = true;
+    expect(await permissions.readBack(SITE)).toBe(true);
+    const writes = grants.calls.length;
+    expect(await withOriginLock(SITE, write)).toBe(true);
+    expect(grants.calls.slice(writes).filter((call) => call.method === 'approval.grant')).toEqual([]);
+    expect(held(permissions.getPermission(SITE))).toBeTruthy();
   });
 });
