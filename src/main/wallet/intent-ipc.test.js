@@ -69,15 +69,20 @@ const mockApprovals = require('../../../test/helpers/simulated-approvals').simul
 // The core's intent journal (PRF-6(b2)) and payment history (PRF-6(c)),
 // simulated on the reference modules over this run's userData: a fresh one
 // for each fresh run of main.
-jest.mock('../core/vault-backend', () => ({
-  vaultBackend: {
-    get approval() {
-      return mockApprovals.approval;
+jest.mock('../core/vault-backend', () => {
+  const intents = require('../../../test/helpers/simulated-intents-core').simulatedIntents();
+  return {
+    vaultBackend: {
+      get approval() {
+        return mockApprovals.approval;
+      },
+      intents: intents.intents,
+      payments: require('../../../test/helpers/simulated-payments-core').simulatedPayments().payments,
     },
-    intents: require('../../../test/helpers/simulated-intents-core').simulatedIntents().intents,
-    payments: require('../../../test/helpers/simulated-payments-core').simulatedPayments().payments,
-  },
-}));
+    // The sim's controls and calls (test/helpers/simulated-intents-core.js).
+    simulatedIntents: intents,
+  };
+});
 jest.mock('./signers', () => ({
   getSigner: (index, authorized) =>
     mockSigners[index] &&
@@ -1023,6 +1028,66 @@ describe("a Safe's held deployment on the core's Safe backend (SAFE-3's PR 7)", 
     } finally {
       mockSafeRecord = null;
       mockAddressRows = [];
+    }
+  });
+
+  // freedom-core #700 (cored 0.48.0): the list reads the held intents in
+  // pages, as summaries, and a contract call's calldata after them, so a
+  // held intent whose whole view is too large for one frame is listed too.
+  test('the list comes from the bounded reads: its calldata read in pages, a view too large for a frame listed, intents.held never asked', async () => {
+    const running = start();
+    require('./intent-ipc').registerIntentIpc({ windows: () => [] });
+    const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
+    await uncertainDeployment(running);
+    const sim = require('../core/vault-backend').simulatedIntents;
+    const [held] = await running.store.held();
+    sim.tooLarge.add(held.intentId);
+    sim.fieldsPage = 2;
+    sim.calls.length = 0;
+    const [intent] = (await handlers['wallet:intents-list']({})).intents;
+    // The whole view's fields, as before: the calldata whole, no dataBytes.
+    expect(intent.fields).toEqual({
+      type: 0,
+      to: ('0x' + '4e'.repeat(20)).toLowerCase(),
+      value: '0',
+      data: '0x1688f0b9',
+      gasLimit: '300000',
+      maxFeePerGas: null,
+      maxPriorityFeePerGas: null,
+      gasPrice: '1000000000',
+    });
+    const methods = sim.calls.map(([method]) => method);
+    expect(methods).not.toContain('intents.held');
+    expect(methods).not.toContain('intents.get');
+    expect(methods.filter((method) => method === 'intents.fields')).toHaveLength(2);
+  });
+
+  // Codex's review: a held contract call closed between its summary and its
+  // calldata read (the core clears a closed intent's fields), before the
+  // first page or between pages, isn't listed, never with empty or partial
+  // calldata.
+  test.each([
+    ['before the first page', 1],
+    ['between pages', 2],
+  ])('a contract call closed %s is not listed', async (_when, closeAt) => {
+    const running = start();
+    require('./intent-ipc').registerIntentIpc({ windows: () => [] });
+    const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
+    await uncertainDeployment(running);
+    const sim = require('../core/vault-backend').simulatedIntents;
+    const [held] = await running.store.held();
+    sim.fieldsPage = 2;
+    const fields = sim.intents.fields;
+    let pages = 0;
+    sim.intents.fields = async (params) => {
+      pages += 1;
+      if (pages === closeAt) await running.store.settle({ intentId: held.intentId, label: 'paid', hash: held.hash, block: 1 });
+      return fields(params);
+    };
+    try {
+      expect((await handlers['wallet:intents-list']({})).intents).toEqual([]);
+    } finally {
+      sim.intents.fields = fields;
     }
   });
 
@@ -1998,6 +2063,54 @@ describe('the finality tracker settles held payments (7)', () => {
     expect(running.tracker.nextPassAt()).toBeNull();
   });
 
+  // Codex's review of the bounded listing: the tracker lists summaries,
+  // which carry no calldata. A token payment whose history row its send
+  // never wrote is recorded from its calldata, read while it is held, never
+  // as a native transfer to the token's contract; and it settles through
+  // the core's conditional settle with no whole view, one too large for a
+  // frame included.
+  test.each([
+    ['its whole view readable', false],
+    ['its whole view too large for a frame', true],
+  ])('a token payment with no history row settles and is recorded as the token, recipient and amount (%s)', async (_what, tooLarge) => {
+    const running = startTracking();
+    const TOKEN = '0x' + 'a1'.repeat(20);
+    const RECIPIENT = '0x' + 'b2'.repeat(20);
+    const data = '0xa9059cbb' + '00'.repeat(12) + RECIPIENT.slice(2) + (123456789n).toString(16).padStart(64, '0');
+    const TRANSFER = { chainId: 100, to: TOKEN, value: '0', data, gasLimit: '60000', gasPrice: '1000000000' };
+    // Refused at its broadcast: no history row was written for it.
+    mockBroadcast.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('insufficient funds for gas'), { outcome: 'rejected' });
+    });
+    const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
+    const { token } = await handlers['wallet:confirm-signing']({}, 'wallet-send', null, {
+      ...TRANSFER,
+      maxFeePerGas: undefined,
+      maxPriorityFeePerGas: undefined,
+    });
+    const refused = await running.walletSend({}, TRANSFER, {}, { confirmation: token });
+    expect(refused).toMatchObject({ success: false, outcome: 'rejected' });
+    expect(await running.history.getRecent({})).toEqual([]);
+    const sim = require('../core/vault-backend').simulatedIntents;
+    if (tooLarge) sim.tooLarge.add(refused.intentId);
+    const [held] = await running.store.held();
+    finality({ mined: { [held.hash]: 1 } });
+
+    await running.tracker.pass();
+
+    expect(await running.history.getRecent({})).toEqual([
+      expect.objectContaining({
+        txHash: held.hash,
+        status: 'confirmed',
+        asset: TOKEN.toLowerCase(),
+        toAddress: RECIPIENT,
+        amount: '123456789',
+      }),
+    ]);
+    sim.tooLarge.clear();
+    expect(await running.store.get(refused.intentId)).toMatchObject({ state: 'settled', settlement: { label: 'paid' } });
+  });
+
   test('a payment included with status 0 settles failed', async () => {
     const running = startTracking();
     const sent = await running.send();
@@ -2400,6 +2513,104 @@ describe("Couldn't confirm, and closing by hand (#94)", () => {
     const [now] = await running.list();
     await expect(closeConfirmed(running, now)).resolves.toMatchObject({ success: true });
     expect((await running.store.get(sent.intentId)).state).toBe('retired');
+  });
+
+  // Codex's review of #1637: the list reads a contract call's summary,
+  // then its calldata and its hashes. A replacement committed between the
+  // summary and those reads isn't mixed into the row: it is the summary's
+  // revision whole (its hash, its fees, and as Couldn't confirm the hashes
+  // up to its own), and the next list shows the replacement.
+  test("a replacement committed between a contract call's summary and its detail reads: listed as the summary's revision, the replacement the next time", async () => {
+    const running = startClosing();
+    const CALL = { chainId: 100, to: CONTRACT, value: '0', data: '0xabcdef12', gasLimit: '60000', gasPrice: '1000000000' };
+    const { token } = await running.confirm('wallet-send', { ...CALL, maxFeePerGas: undefined, maxPriorityFeePerGas: undefined });
+    const sent = await running.walletSend({}, CALL, {}, { confirmation: token });
+    expect(sent).toMatchObject({ success: true, nonce: 7 });
+    chainOf();
+    await aDayLater(running);
+    const raw = await ALICE.signTransaction({
+      type: 0,
+      chainId: 100,
+      nonce: 7,
+      to: CONTRACT,
+      value: 0n,
+      data: CALL.data,
+      gasLimit: 60000n,
+      gasPrice: 2_000_000_000n,
+    });
+    const replacement = keccak256(raw);
+    const sim = require('../core/vault-backend').simulatedIntents;
+    // Two pages of calldata: the replacement commits before the first.
+    sim.fieldsPage = 2;
+    const fields = sim.intents.fields;
+    let committed = false;
+    sim.intents.fields = async (params) => {
+      if (!committed) {
+        committed = true;
+        await running.store.commit({
+          intentId: sent.intentId,
+          chainId: 100,
+          sender: ALICE.address,
+          nonce: 7,
+          hash: replacement,
+          raw,
+          via: 'replacement',
+        });
+      }
+      return fields(params);
+    };
+    let listed;
+    try {
+      listed = await running.list();
+    } finally {
+      sim.intents.fields = fields;
+    }
+    expect(committed).toBe(true);
+    expect(listed).toEqual([
+      expect.objectContaining({
+        intentId: sent.intentId,
+        hash: sent.hash,
+        fields: expect.objectContaining({ to: CONTRACT, data: CALL.data, gasPrice: '1000000000' }),
+        couldntConfirm: expect.objectContaining({
+          hashes: [{ hash: sent.hash, explorerUrl: `https://explorer.test/100/${sent.hash}` }],
+        }),
+      }),
+    ]);
+
+    const [now] = await running.list();
+    expect(now).toMatchObject({
+      intentId: sent.intentId,
+      hash: replacement,
+      fields: { data: CALL.data, gasPrice: '2000000000' },
+    });
+    expect(now.couldntConfirm.hashes.map(({ hash }) => hash)).toEqual([sent.hash, replacement]);
+  });
+
+  // A history whose part up to the summary's `hashCount` doesn't end at the
+  // summary's hash is not the summary's: the intent isn't listed with it,
+  // and the next list reads it again.
+  test("hashes that don't end at the summary's hash aren't listed with it", async () => {
+    const running = startClosing();
+    const sent = await running.send();
+    chainOf();
+    await aDayLater(running);
+    const sim = require('../core/vault-backend').simulatedIntents;
+    const hashes = sim.intents.hashes;
+    sim.intents.hashes = async (params) => {
+      const page = await hashes(params);
+      return { ...page, hashes: page.hashes.map((entry) => ({ ...entry, hash: OTHER })) };
+    };
+    try {
+      expect(await running.list()).toEqual([]);
+    } finally {
+      sim.intents.hashes = hashes;
+    }
+    expect(await running.list()).toEqual([
+      expect.objectContaining({
+        intentId: sent.intentId,
+        couldntConfirm: expect.objectContaining({ hashes: [expect.objectContaining({ hash: sent.hash })] }),
+      }),
+    ]);
   });
 
   test('closing needs a confirmation of this payment', async () => {

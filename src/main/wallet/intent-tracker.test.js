@@ -30,16 +30,32 @@ function intent(n, overrides = {}) {
 }
 
 // The store's surface the tracker uses, over a map. Reads answer promises,
-// as the real store's do.
+// as the real store's do: its listing gives summaries (freedom-core #700),
+// with no hash history, which `hashes` reads (`failHashes` to fail it).
 function fakeStore(intents = []) {
   const map = new Map(intents.map((i) => [i.intentId, i]));
   const listeners = new Set();
   // Resolves once every listener has done with the change.
   const changed = (id) => Promise.all([...listeners].map((listener) => listener(id)));
+  const summary = ({ hashes, handoffs, raw: _raw, ...rest }) => ({
+    ...rest,
+    hashCount: hashes.length,
+    lastHandoff: handoffs[handoffs.length - 1] ?? null,
+  });
   return {
     ready: Promise.resolve(),
+    failHashes: null,
     held: async () =>
-      [...map.values()].filter((i) => i.state === 'held').sort((a, b) => a.nonce - b.nonce),
+      [...map.values()]
+        .filter((i) => i.state === 'held')
+        .sort((a, b) => a.nonce - b.nonce)
+        .map(summary),
+    hashes: jest.fn(async function hashes(id) {
+      if (this.failHashes) throw this.failHashes;
+      const found = map.get(id);
+      if (!found) throw Object.assign(new Error('unknown'), { code: 'INTENT_UNKNOWN' });
+      return found.hashes.map(({ hash, via, at }) => ({ hash, via, at }));
+    }),
     get: async (id) => map.get(id) ?? null,
     // As the real store: conditional on the hashes the label was read for.
     settle: jest.fn(async ({ intentId, label, hash, block, hashes }) => {
@@ -272,6 +288,51 @@ describe('the bounds', () => {
     await jest.advanceTimersByTimeAsync(SCHEDULE.fastMs);
     expect(finalizedReads(request)).toBe(1);
     expect(instance.nextPassAt()).toBe(Date.now() + SCHEDULE.fastMs);
+    instance.stop();
+  });
+
+  // freedom-core #700 (cored 0.48.0): the listing's summaries carry no hash
+  // history; each intent's is read in pages for its label and its settle.
+  // One that can't be read is an unread label, as a failed chain read is.
+  test("a summary's hashes are read for its label and its settle; hashes that can't be read leave it held", async () => {
+    const store = fakeStore([intent(5)]);
+    store.failHashes = Object.assign(new Error('The identity core is not running'), { code: 'core_unavailable' });
+    const { instance, request } = tracker({ store, request: chainReads({ count: 6, mined: { 5: 1 } }) });
+    instance.start();
+    await jest.advanceTimersByTimeAsync(SCHEDULE.startupMs);
+    expect(store.hashes).toHaveBeenCalledWith('intent-0005');
+    expect(request).not.toHaveBeenCalled();
+    expect(store.settle).not.toHaveBeenCalled();
+    expect(instance.observation('intent-0005')).toMatchObject({ reason: 'The identity core is not running' });
+    store.failHashes = null;
+    await jest.advanceTimersByTimeAsync(SCHEDULE.fastMs);
+    expect(store.settle).toHaveBeenCalledWith(expect.objectContaining({ intentId: 'intent-0005', hashes: [hashOf(5)] }));
+    instance.stop();
+  });
+
+  // The settle is the core's conditional write, with no whole view read
+  // first (freedom-core #700): a closed, unknown or changed intent is a
+  // stale read, recorded nowhere; a settle whose answer is lost may have
+  // been made, and the label, a fact of the chain, is recorded all the same.
+  test.each([
+    ['INTENT_NOT_HELD', false],
+    ['INTENT_UNKNOWN', false],
+    ['INTENT_CHANGED', false],
+    ['state_unknown', true],
+  ])('a settle answered %s: recorded %s', async (code, recorded) => {
+    const store = fakeStore([intent(5)]);
+    store.get = jest.fn(async () => {
+      throw Object.assign(new Error('Too large'), { code: 'too_large' });
+    });
+    store.settle.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('no'), { code });
+    });
+    const { instance, recordSettlement } = tracker({ store, request: chainReads({ count: 6, mined: { 5: 1 } }) });
+    instance.start();
+    await jest.advanceTimersByTimeAsync(SCHEDULE.startupMs);
+    expect(store.settle).toHaveBeenCalledWith(expect.objectContaining({ intentId: 'intent-0005', hashes: [hashOf(5)] }));
+    expect(store.get).not.toHaveBeenCalled();
+    expect(recordSettlement).toHaveBeenCalledTimes(recorded ? 1 : 0);
     instance.stop();
   });
 

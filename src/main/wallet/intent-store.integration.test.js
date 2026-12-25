@@ -406,6 +406,58 @@ describeIfCurrent('the intent journal through freedom-cored (0013, PRF-6(b2))', 
     expect(types.filter((type) => type === 'tombstone')).toHaveLength(3);
   });
 
+  // freedom-core #700 (cored 0.48.0): main lists the held intents with the
+  // core's bounded reads, as summaries page by page, and reads an intent's
+  // calldata and hashes in pages: each answer as main's store reads it.
+  test("the held intents' bounded reads (held_page, fields, hashes), as main's store reads them", async () => {
+    core = makeCore();
+    const main = loadMain(core);
+    const signer = signerOf(ALICE);
+    chain.onBroadcast = async () => {
+      throw Object.assign(new Error('refused before sending'), { outcome: 'not_sent' });
+    };
+    await asMain(async () => {
+      await core.start();
+      const data = '0xa9059cbb' + '00'.repeat(12) + '22'.repeat(20) + '00'.repeat(31) + '07';
+      await errorOf(main.tx.signAndSendTransaction(PARAMS, signer));
+      await errorOf(main.tx.signAndSendTransaction({ ...PARAMS, data, gasLimit: '90000' }, signer));
+      const held = await main.store.held();
+      expect(held.map((intent) => intent.nonce)).toEqual([7, 8]);
+      expect(held[1]).toMatchObject({
+        sender: ALICE.address.toLowerCase(),
+        state: 'held',
+        hashCount: 1,
+        fields: { dataBytes: (data.length - 2) / 2, gasLimit: '90000' },
+        lastHandoff: { outcome: { outcome: 'not_sent' } },
+      });
+      expect(held[1]).not.toHaveProperty('raw');
+      expect(held[1]).not.toHaveProperty('hashes');
+      // Its calldata and hashes, whole, and an unknown intent refused.
+      // As a whole view gives the fields: the calldata whole, no dataBytes.
+      const { dataBytes, ...summaryFields } = held[1].fields;
+      expect(await main.store.fields(held[1].intentId, { expectedBytes: dataBytes })).toEqual({ ...summaryFields, data });
+      expect(await main.store.hashes(held[1].intentId)).toEqual([
+        { hash: held[1].hash, via: 'original', at: expect.any(Number) },
+      ]);
+      expect(await errorOf(main.store.fields('nobody-here'))).toMatchObject({ code: 'INTENT_UNKNOWN' });
+      // Page by page: each strictly after the cursor the page before gave.
+      const first = await main.vault.intents.heldPage({ limit: 1 });
+      expect(first.intents.map((intent) => intent.intentId)).toEqual([held[0].intentId]);
+      expect(first.next).toBe(`${CHAIN}:${ALICE.address.toLowerCase()}:7:${held[0].intentId}`);
+      const second = await main.vault.intents.heldPage({ limit: 1, cursor: first.next });
+      expect(second).toEqual({ intents: [held[1]], next: null });
+      // What the simulated core mirrors (test/helpers/simulated-intents-core.js):
+      // an offset past the data is answered as its end, and a cursor whose
+      // chain or nonce is past a safe integer is refused.
+      const past = await main.vault.intents.fields({ intent_id: held[1].intentId, offset: dataBytes + 10 });
+      expect(past).toMatchObject({ data: '0x', offset: dataBytes, next: null });
+      const sender = ALICE.address.toLowerCase();
+      for (const cursor of [`9007199254740992:${sender}:7:${held[0].intentId}`, `${CHAIN}:${sender}:9007199254740992:${held[0].intentId}`]) {
+        expect(await errorOf(main.vault.intents.heldPage({ limit: 1, cursor }))).toMatchObject({ code: 'invalid_argument' });
+      }
+    });
+  });
+
   test('a core restart within one run of main makes a held intent recovered (G10)', async () => {
     core = makeCore();
     const main = loadMain(core);

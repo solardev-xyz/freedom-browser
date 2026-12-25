@@ -267,10 +267,12 @@ describe('a new intent', () => {
     const [held] = await store.held();
     expect(held).toMatchObject({ nonce: 7, possiblySent: true });
     expect(await store.voidRefusal(held.intentId)).toMatch(/no recorded outcome/);
-    // The user sends it again: the same bytes, at its one nonce.
+    // The user sends it again: the same bytes, at its one nonce. (The
+    // listing's summaries carry no bytes, freedom-core #700: its view does.)
+    const { raw } = await store.get(held.intentId);
     const resent = await tx.resendIntent(held.intentId);
     expect(resent).toMatchObject({ nonce: 7, resent: true });
-    expect(broadcastRaws()).toEqual([held.raw]);
+    expect(broadcastRaws()).toEqual([raw]);
   });
 
   // design 0013, `intents-core-restart` (coordinator call G10): the core
@@ -309,7 +311,8 @@ describe('a new intent', () => {
     jest.spyOn(main.store, 'handoff').mockImplementationOnce(() => new Promise(() => {}));
     main.tx.signAndSendTransaction(PARAMS, signer);
     await until(async () => (await main.store.held()).length === 1);
-    const [committed] = await main.store.held();
+    const [listed] = await main.store.held();
+    const committed = await main.store.get(listed.intentId);
     expect(mockBroadcast).not.toHaveBeenCalled();
 
     main = start();
