@@ -1684,6 +1684,29 @@ const vaultBackend = {
     held() {
       return intentsCall('intents.held', {});
     },
+    /**
+     * The core's own bounded reads of the held intents (freedom-core #700,
+     * cored 0.48.0), each answer within one frame whatever an intent holds:
+     * `{ limit?, cursor? }` → `{ intents, next }`, a page of summaries in
+     * `held`'s order, `next` the cursor of the page after it or null.
+     */
+    heldPage(params = {}) {
+      return intentsCall('intents.held_page', params);
+    },
+    /**
+     * `{ intent_id, offset? }` → `{ fields, data, offset, next }`: the latest
+     * transaction's fields as a summary gives them, and its calldata from
+     * byte `offset`, at most 256 KiB of it, `next` the byte after it or
+     * null. `data` is arbitrary calldata (a Safe owner's signatures among
+     * it): never logged.
+     */
+    fields(params) {
+      return intentsCall('intents.fields', params);
+    },
+    /** `{ intent_id, limit?, cursor? }` → `{ hashes, count, next }`: the hash history, oldest first, a page; each `{ hash, via, at }` */
+    hashes(params) {
+      return intentsCall('intents.hashes', params);
+    },
     /** `{}` → `{ intents }` */
     list() {
       return intentsCall('intents.list', {});
