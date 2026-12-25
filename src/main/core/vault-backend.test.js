@@ -464,7 +464,7 @@ describe('vaultBackend', () => {
       ['usage', undefined],
       ['voidRefusal', { ...id, run }],
       // cored 0.48.0's bounded reads (freedom-core #700).
-      ['heldPage', { limit: 100, cursor: '1:0x1:0:i-0123456789' }],
+      ['heldPage', { limit: 100, cursor: `1:0x${'ab'.repeat(20)}:0:i-0123456789` }],
       ['fields', { ...id, offset: 0 }],
       ['hashes', { ...id, limit: 100, cursor: 0 }],
     ];
