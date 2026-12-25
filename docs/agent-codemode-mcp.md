@@ -1,7 +1,7 @@
 # Codemode and connected MCP services
 
 Developed on `experiment/agent-codemode-mcp`, integrated into
-`feature/freedom-automation-kernel`, qualified with Pi 1.5.0 and requalified with Pi 1.10.0 and 1.11.0. These are capabilities of the
+`feature/freedom-automation-kernel`, qualified with Pi 1.5.0 and requalified with Pi 1.10.0, 1.11.0 and 1.12.0. These are capabilities of the
 embedded Freedom Agent runtime, without another model-provider requirement.
 
 ## Using it
