@@ -433,10 +433,9 @@ describeIfCurrent('the intent journal through freedom-cored (0013, PRF-6(b2))', 
       expect(held[1]).not.toHaveProperty('raw');
       expect(held[1]).not.toHaveProperty('hashes');
       // Its calldata and hashes, whole, and an unknown intent refused.
-      expect(await main.store.fields(held[1].intentId)).toEqual({
-        fields: held[1].fields,
-        data,
-      });
+      // As a whole view gives the fields: the calldata whole, no dataBytes.
+      const { dataBytes, ...summaryFields } = held[1].fields;
+      expect(await main.store.fields(held[1].intentId, { expectedBytes: dataBytes })).toEqual({ ...summaryFields, data });
       expect(await main.store.hashes(held[1].intentId)).toEqual([
         { hash: held[1].hash, via: 'original', at: expect.any(Number) },
       ]);
