@@ -2110,7 +2110,7 @@ describe('the Swarm screen: Disconnect, ACT Remove and Ask each time say what ha
   // that it couldn't tell, on the error line; disconnected with the rest
   // unfinished or unsaved, said with the screen kept, never closed as done.
   test.each([
-    [false, "Couldn't disconnect yet: an earlier change is still being saved. Try again in a moment.", false],
+    [false, "Couldn't disconnect: Swarm couldn't apply the change yet. Check the site's permissions and try again.", false],
     [false, "Couldn't confirm the site was disconnected. Check again in a moment.", false],
     [true, "Disconnected, but Freedom couldn't finish removing this site's manifest permissions.", false],
     [true, null, true],
@@ -2133,8 +2133,8 @@ describe('the Swarm screen: Disconnect, ACT Remove and Ask each time say what ha
   // which, the manifest read still allowing it.
   test.each([
     [
-      "Error invoking remote method 'swarm:manifest-use-individual': Error: An earlier change to this site's permissions is still being saved. Try again in a moment.",
-      "Couldn't switch publish to asking each time yet: an earlier change is still being saved. Try again in a moment.",
+      "Error invoking remote method 'swarm:manifest-use-individual': Error: Swarm couldn't apply this change yet. Check the site's permissions and try again.",
+      "Couldn't switch publish to asking each time: Swarm couldn't apply the change yet. Check the site's permissions and try again.",
     ],
     [
       "Error invoking remote method 'swarm:manifest-use-individual': Error: Freedom can't read the permission files right now. Try again in a moment.",
@@ -3071,8 +3071,12 @@ describe('the Swarm auto-approve toggles, as main reads them after each change (
       "Couldn't turn off Publish auto-approve: Freedom can't read the permission files right now. Try again in a moment.",
     ],
     [
-      "An earlier change to this site's permissions is still being saved. Try again in a moment.",
-      "Couldn't turn off Publish auto-approve yet: an earlier change is still being saved. Try again in a moment.",
+      "Swarm couldn't apply this change yet. Check the site's permissions and try again.",
+      "Couldn't turn off Publish auto-approve: Swarm couldn't apply the change yet. Check the site's permissions and try again.",
+    ],
+    [
+      'Swarm is still starting. Try again in a moment.',
+      "Couldn't turn off Publish auto-approve: Swarm is still starting. Try again in a moment.",
     ],
   ])('a turn-off refused, read still on: the error line says why (%s)', async (refused, line) => {
     const ctx = await loadPermissionManage();

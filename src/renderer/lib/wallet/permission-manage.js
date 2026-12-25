@@ -982,14 +982,16 @@ const RULE_NOT_SAVED = "turned off, but the change couldn't be saved: it would c
 const turnedOffUnsaved = (err) => String(err?.message ?? err ?? '').includes(RULE_NOT_SAVED);
 
 // Main's words for a change the core refused (core/grants.js
-// `STORE_UNREAD`, `CHANGE_WAITS`; cored 0.48.0): a store it can't read, or
-// an earlier change of the site still being saved, from the grants' replies
-// and the Swarm ops' own alike. Told apart on the error lines, inside
-// Electron's IPC wrapper too.
+// `SWARM_STARTING`, `STORE_UNREAD`, `CHANGE_WAITS`; cored 0.48.0): Swarm
+// still starting, a store it can't read, or a change Swarm couldn't apply
+// yet, from the grants' replies and the Swarm ops' own alike. Told apart on
+// the error lines, inside Electron's IPC wrapper too.
+const SWARM_STARTING_WORDS = 'Swarm is still starting';
 const STORE_UNREAD_WORDS = "Freedom can't read the permission files right now";
-const CHANGE_WAITS_WORDS = "earlier change to this site's permissions is still being saved";
+const CHANGE_WAITS_WORDS = "Swarm couldn't apply this change yet";
 function refusedWhy(err) {
   const message = String(err?.message ?? err ?? '');
+  if (message.includes(SWARM_STARTING_WORDS)) return 'starting';
   if (message.includes(STORE_UNREAD_WORDS)) return 'unread';
   if (message.includes(CHANGE_WAITS_WORDS)) return 'waits';
   return null;
@@ -997,8 +999,9 @@ function refusedWhy(err) {
 
 /** "Couldn't `action`", with why where main said (`refusedWhy`), else `fallback`. */
 function couldntSay(action, why, fallback) {
+  if (why === 'starting') return `Couldn't ${action}: Swarm is still starting. Try again in a moment.`;
   if (why === 'unread') return `Couldn't ${action}: Freedom can't read the permission files right now. Try again in a moment.`;
-  if (why === 'waits') return `Couldn't ${action} yet: an earlier change is still being saved. Try again in a moment.`;
+  if (why === 'waits') return `Couldn't ${action}: Swarm couldn't apply the change yet. Check the site's permissions and try again.`;
   return fallback;
 }
 
