@@ -446,6 +446,15 @@ describeIfCurrent('the intent journal through freedom-cored (0013, PRF-6(b2))', 
       expect(first.next).toBe(`${CHAIN}:${ALICE.address.toLowerCase()}:7:${held[0].intentId}`);
       const second = await main.vault.intents.heldPage({ limit: 1, cursor: first.next });
       expect(second).toEqual({ intents: [held[1]], next: null });
+      // What the simulated core mirrors (test/helpers/simulated-intents-core.js):
+      // an offset past the data is answered as its end, and a cursor whose
+      // chain or nonce is past a safe integer is refused.
+      const past = await main.vault.intents.fields({ intent_id: held[1].intentId, offset: dataBytes + 10 });
+      expect(past).toMatchObject({ data: '0x', offset: dataBytes, next: null });
+      const sender = ALICE.address.toLowerCase();
+      for (const cursor of [`9007199254740992:${sender}:7:${held[0].intentId}`, `${CHAIN}:${sender}:9007199254740992:${held[0].intentId}`]) {
+        expect(await errorOf(main.vault.intents.heldPage({ limit: 1, cursor }))).toMatchObject({ code: 'invalid_argument' });
+      }
     });
   });
 

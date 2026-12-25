@@ -2420,6 +2420,26 @@ describe("the held intents' bounded reads (intents.held_page, fields, hashes)", 
     await expect(store.hashes('nobody-here')).rejects.toMatchObject({ code: 'INTENT_UNKNOWN' });
   });
 
+  // Codex's review of #1637: the simulated core answers these as the core
+  // does (intent-store.integration.test.js checks the same on the binary).
+  test('the simulated core: an offset past the data is its end; a cursor past a safe integer is refused', async () => {
+    const { store, sim } = await started();
+    const { intent } = await commitWithData(store, { nonce: 3, bytes: 600 });
+    await expect(sim.intents.fields({ intent_id: intent.intentId, offset: 610 })).resolves.toMatchObject({
+      data: '0x',
+      offset: 600,
+      next: null,
+    });
+    const sender = ALICE.address.toLowerCase();
+    for (const cursor of [`9007199254740992:${sender}:3:${intent.intentId}`, `${CHAIN}:${sender}:9007199254740992:${intent.intentId}`]) {
+      await expect(sim.intents.heldPage({ limit: 1, cursor })).rejects.toMatchObject({ code: 'invalid_argument' });
+    }
+    // The largest safe ones are a place like any other.
+    await expect(
+      sim.intents.heldPage({ limit: 1, cursor: `${CHAIN}:${sender}:9007199254740991:${intent.intentId}` })
+    ).resolves.toEqual({ intents: [], next: null });
+  });
+
   // Codex's review: a close between the summary and the fields read clears
   // the fields (the core keeps the closed record): before the first page or
   // between pages, the read gives none, never empty or partial calldata.

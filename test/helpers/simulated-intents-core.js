@@ -339,7 +339,13 @@ function simulatedIntents({ filePath = null, limits = {}, now, moved = true } = 
       if (p.cursor !== undefined && p.cursor !== null) {
         const match = CURSOR.exec(p.cursor);
         if (!match) throw invalidParameters();
-        after = [Number(match[1]), match[2], Number(match[3]), match[4]];
+        // As the core reads a cursor back: its chain and nonce safe integers.
+        const chain = Number(match[1]);
+        const nonce = Number(match[3]);
+        if (!bounded(chain, 1, Number.MAX_SAFE_INTEGER) || !bounded(nonce, 0, Number.MAX_SAFE_INTEGER)) {
+          throw invalidParameters();
+        }
+        after = [chain, match[2], nonce, match[4]];
       }
       const held = (await s.held())
         .filter((view) => after === null || before(after, placeOf(view)))
@@ -359,7 +365,9 @@ function simulatedIntents({ filePath = null, limits = {}, now, moved = true } = 
       const hex = view.fields && typeof view.fields.data === 'string' ? view.fields.data.slice(2) : '';
       const from = Math.min(offset * 2, hex.length);
       const to = Math.min(from + sim.fieldsPage * 2, hex.length);
-      return { fields, data: `0x${hex.slice(from, to)}`, offset, next: to < hex.length ? to / 2 : null };
+      // As the core does: an offset past the data is answered as its end,
+      // but for a transaction it couldn't decode, whose offset it echoes.
+      return { fields, data: `0x${hex.slice(from, to)}`, offset: fields ? from / 2 : offset, next: to < hex.length ? to / 2 : null };
     },
     'intents.hashes': async (s, p) => {
       const limit = p.limit ?? 50;
