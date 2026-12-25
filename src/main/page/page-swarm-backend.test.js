@@ -43,7 +43,10 @@ function dispatchers(world) {
   return createSwarmDispatchers({
     identityWalletEnabled: () => true,
     grantsLoaded: async () => true,
-    getPermission: () => ({ autoApprove: { publish: false, feeds: false, signing: false, messaging: false } }),
+    getPermission: () => ({
+      autoApprove: { publish: false, feeds: false, signing: false, messaging: false },
+      messaging: { grantedAt: 1 },
+    }),
     grantPermission: async () => {},
     updateLastUsed: async () => {},
     hasMessagingGrant: () => true,

@@ -490,15 +490,26 @@ describe('connect after a permission manifest sheet (#1158)', () => {
     });
 
   /** One call of `method` whose manifest check asks, the user picking `outcome`. */
-  async function call(method, { outcome = 'individual', connected = false } = {}) {
+  async function call(method, { outcome = 'individual', connected = false, times = 1 } = {}) {
     let grant = connected ? { origin: SITE } : null;
+    // A connection the core confirmed, once claimed (swarm-permissions.js
+    // `claimConnection`): the decide's own, after any request's mark.
+    let arrival = null;
     const sent = [];
     const afterAnswer = [];
     const dispatchers = createSwarmDispatchers({
       identityWalletEnabled: () => true,
       getPermission: () => grant,
+      wasConnected: () => grant !== null,
+      connectionMark: () => 0,
+      claimConnection: () => {
+        if (!arrival || arrival.claimed) return false;
+        arrival.claimed = true;
+        return true;
+      },
       checkManifest: async () => ({ kind: 'consent', token: 't', model: { origin: SITE } }),
       decideManifest: async (_key, _token, picked) => {
+        if (picked !== 'deny' && grant === null) arrival = { claimed: false };
         if (picked !== 'deny') grant = { origin: SITE };
         return { allowed: picked !== 'deny' };
       },
@@ -537,7 +548,8 @@ describe('connect after a permission manifest sheet (#1158)', () => {
       onDocumentEnded: () => () => {},
       copied: () => {},
     };
-    await dispatchers[`swarm:${method}`](context);
+    // `times` requests of the document at once share its one check.
+    await Promise.all(Array.from({ length: times }, (_, i) => dispatchers[`swarm:${method}`]({ ...context, id: i + 1 })));
     for (const fn of afterAnswer) await fn();
     return sent;
   }
@@ -552,6 +564,16 @@ describe('connect after a permission manifest sheet (#1158)', () => {
     async (method) => {
       expect(await call(method)).toEqual(CONNECTED);
       expect(await call(method, { outcome: 'allow' })).toEqual(CONNECTED);
+    }
+  );
+
+  // Codex's fourth and fifth looks at #1634: a connection is told once, by
+  // the request that claims it, not by every request that shares the check
+  // whose sheet made it.
+  test.each(['swarm_requestAccess', 'swarm_publishData'])(
+    'a sheet %s opened, shared by two requests of the document, tells its pages once',
+    async (method) => {
+      expect(await call(method, { times: 2 })).toEqual(CONNECTED);
     }
   );
 

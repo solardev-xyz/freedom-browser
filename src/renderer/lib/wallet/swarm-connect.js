@@ -325,8 +325,9 @@ async function runDisconnect(key) {
     if (outcome.note) disconnectedNotes.set(key, outcome.note);
     else disconnectedNotes.delete(key);
     console.log('[SwarmConnect] Disconnected:', key);
-    // Main tells every open page of the site (freedom-core design 0011,
-    // "Events"; PRQ-7b).
+    // Main tells every open page of the site once it confirms the
+    // connection gone, whichever route removed it (page-swarm.js
+    // `registerSwarmPageEvents`; freedom-core design 0011, "Events").
   } else {
     // Said on the site's banner, its Disconnect there to try again (#1599).
     failedDisconnects.set(key, ++failures);

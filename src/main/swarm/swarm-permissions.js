@@ -151,6 +151,58 @@ function getPermission(origin) {
 }
 
 /**
+ * Whether the core last confirmed the origin connected (core/grants.js
+ * `confirmedPresent`), whatever main's mirror shows now. A miss in the
+ * mirror for such an origin is uncertain: a narrowing write hides the
+ * record while it is out, an `approval.changed` forgets it until its read
+ * lands, a read that failed leaves it unread. A caller that must know asks
+ * the core under the site's lock (`confirmPermission`).
+ * @param {string} origin
+ * @returns {boolean}
+ */
+function wasConnected(origin) {
+  return store().confirmedPresent(normalizeOrigin(origin));
+}
+
+/**
+ * A mark taken before a request that may connect a site, for
+ * `claimConnection`.
+ * @returns {number}
+ */
+function connectionMark() {
+  return store().arrivalMark();
+}
+
+/**
+ * Whether the caller tells the site's pages `connect`: true once per
+ * connection the core confirmed after `mark` (core/grants.js
+ * `claimArrival`), to the first caller that claims it, while the site is
+ * still connected. A request that found the site connected, or shared a
+ * check whose sheet another request's claim already told, gets false.
+ * @param {string} origin
+ * @param {number} mark - `connectionMark()` from before the request's change
+ * @returns {boolean}
+ */
+function claimConnection(origin, mark) {
+  return store().claimArrival(normalizeOrigin(origin), mark);
+}
+
+/**
+ * `listener(origin)` once for each connection the core confirms gone
+ * (core/grants.js `onPresence`), whichever route removed it: a direct
+ * revoke, a manifest Disconnect (the banner's, Manage's) or a check's
+ * prune. A tier revoked alone leaves the site connected and tells nothing.
+ * Returns the unsubscribe.
+ * @param {(origin: string) => void} listener
+ * @returns {() => void}
+ */
+function onDisconnected(listener) {
+  return store().onPresence((key, present) => {
+    if (!present) listener(key);
+  });
+}
+
+/**
  * The origin's grant as the core holds it now, or null (core/grants.js
  * `confirm`), for a change main makes only if the site holds something.
  * Each such change runs under the site's lock (page-swarm.js
@@ -366,6 +418,13 @@ function notifyRevokeListeners(origin) {
     }
   }
 }
+
+// A connection the core confirms gone tears down what the site held live
+// (its messaging subscriptions, swarm-provider-ipc.js), whichever route
+// removed it: a manifest Disconnect or prune reaches main only through its
+// change event. A direct revoke also tells the listeners itself, which
+// covers one whose read back failed; teardown runs again harmlessly.
+onDisconnected(notifyRevokeListeners);
 
 /**
  * Get all granted Swarm permissions.
@@ -787,6 +846,10 @@ async function readPermission(origin) {
 
 module.exports = {
   getPermission,
+  wasConnected,
+  connectionMark,
+  claimConnection,
+  onDisconnected,
   confirmPermission,
   feedRuleOffFirst,
   readBack,
