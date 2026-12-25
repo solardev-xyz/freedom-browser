@@ -16,6 +16,11 @@
  *   - `list`, `meta`, `active` are `getDerivedWallets` (its first-list
  *     default written), `getVaultMeta` (`referenceMeta`, which the
  *     reference doesn't export) and `getActiveWalletIndex`;
+ *   - `resolve(query)` is the core's `accounts.resolve` over the file
+ *     (accounts-resolve-core.js `resolveAnswer`): one that doesn't parse,
+ *     or isn't an object, the core moves aside (`set_aside`); the lock
+ *     state and a vault key's address are the suite's vault-backend
+ *     mock's (`status()`, `addresses()`);
  *   - `addMnemonic`, `addLedger`, `addRemote`, `recordAddressCheck`,
  *     `addSafe`, `markSafeDeployed`, `setActive`, `rename` are the
  *     reference's own changes, a device or phone record being the one main
@@ -83,6 +88,19 @@ function referenceMeta() {
   }
 }
 
+/** The file as the core reads it for `accounts.resolve`: undefined for none, `SET_ASIDE` for a damaged one. */
+function fileMeta() {
+  const { SET_ASIDE } = require('./accounts-resolve-core');
+  const file = metaFile();
+  if (!fs.existsSync(file)) return fs.existsSync(`${file}.unreadable`) ? SET_ASIDE : undefined;
+  try {
+    const meta = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    return meta !== null && typeof meta === 'object' && !Array.isArray(meta) ? meta : SET_ASIDE;
+  } catch {
+    return SET_ASIDE;
+  }
+}
+
 function simulatedAccounts({ moved = true, forget = null, pending = null } = {}) {
   const sim = { moved, forget, pending, calls: [], endedSafes: [], forgotten: [] };
   const reference = () => require('./reference-vault-meta');
@@ -100,6 +118,35 @@ function simulatedAccounts({ moved = true, forget = null, pending = null } = {})
   }
 
   sim.accounts = {
+    resolve: (query = {}, caller = null) =>
+      run('accounts.resolve', caller, async () => {
+        const backend = require('../../src/main/core/vault-backend').vaultBackend;
+        const unlocked = (await backend.status())?.unlocked === true;
+        const derived = new Map();
+        if (unlocked) {
+          const file = fileMeta();
+          const indexes = Array.isArray(file?.derivedWallets)
+            ? file.derivedWallets
+                .filter((w) => w && typeof w === 'object' && (w.type || 'mnemonic') === 'mnemonic' && !w.path && Number.isInteger(w.index))
+                .map((w) => w.index)
+            : [0];
+          const answer = indexes.length ? await backend.addresses({ accounts: indexes }) : null;
+          for (const wallet of answer?.user_wallets || []) derived.set(wallet.account, wallet.address);
+        }
+        const { resolveAnswer, checksummed, derivedAddress } = require('./accounts-resolve-core');
+        try {
+          return resolveAnswer(fileMeta(), query, {
+            unlocked,
+            // The key's address: the suite's derivation by index, else one
+            // of the index's and path's own, never the record's stored one.
+            derive: (index, keyPath) => checksummed(derived.get(index)) ?? derivedAddress(index, keyPath),
+          });
+        } catch (err) {
+          // The core's own refusal of the question.
+          err.code = err.code || 'invalid_argument';
+          throw err;
+        }
+      }),
     list: (caller = null) => run('accounts.list', caller, (ref) => ref.getDerivedWallets()),
     meta: (caller = null) => run('accounts.meta', caller, () => referenceMeta()),
     active: (caller = null) => run('accounts.active', caller, (ref) => ref.getActiveWalletIndex()),

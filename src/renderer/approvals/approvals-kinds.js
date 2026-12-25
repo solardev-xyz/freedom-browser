@@ -1316,7 +1316,9 @@
       recovery: oneOf('phrase', 'path', 'ledger', 'phone', 'safe'),
       path: nullable(text(64)),
       safe: nullable(record({ chain: SEND_CHAIN, owners: list(64, WALLET_ACCOUNT), threshold: integer({ min: 1, max: 256 }) })),
-      held: record({ payments: integer({ min: 0, max: 1000 }), activation: boolean(), executions: integer({ min: 0, max: 1000 }) }),
+      // `payments` null: which waiting payments are this account's can't be
+      // told now (its signing key isn't known while the wallet is locked).
+      held: record({ payments: nullable(integer({ min: 0, max: 1000 })), activation: boolean(), executions: integer({ min: 0, max: 1000 }) }),
     }),
     heading: (view) => (view.recovery === 'safe' ? 'Remove multi-owner account?' : 'Remove account?'),
     approve: () => 'Remove',
@@ -1346,7 +1348,13 @@
       }
       const { payments, activation, executions } = view.held;
       // Recorded, sent or not (Codex round 5 on #1563): never "was sent".
-      if (payments > 0) {
+      if (payments === null) {
+        body.append(
+          ui.warning(
+            "Freedom can't tell right now which payments in Payments waiting are from this account (unlock your wallet to see them). Removing the account doesn't cancel any of them."
+          )
+        );
+      } else if (payments > 0) {
         body.append(
           ui.warning(
             `${payments === 1 ? 'A payment from this account is' : `${payments} payments from this account are`} still in Payments waiting. Removing the account doesn't cancel ${payments === 1 ? 'it' : 'them'}; to replace one, add this account again first.`

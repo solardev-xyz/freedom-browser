@@ -61,15 +61,13 @@ jest.mock('../core/vault-backend', () => ({
   },
 }));
 jest.mock('./signers', () => ({
-  getSigner: (index, authorized) =>
+  getSigner: async (index, authorized) =>
     mockSigners[index] &&
     require('../../../test/helpers/simulated-approvals').coreCheckedSigner(mockApprovals, mockSigners[index], index, authorized),
 }));
 const pageOf = (site) => ({ origin: site, top_origin: site, frame: 1, navigation: 1, agent: false });
 jest.mock('../identity-manager', () => ({
   getWalletRecord: () => null,
-  findWalletRecordByAddress: () => null,
-  findWalletRecordByAddressStrict: () => null,
   getActiveWalletIndex: () => 0,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
@@ -520,7 +518,7 @@ describe('"Always allow" while a payment of the site is in Payments waiting (D12
     const { getSigner } = require('./signers');
     const { buildTransaction } = require('./signing-utils');
     await expect(
-      getSigner(0, { confirmation: { ...confirmation, page: pageOf(PLAIN) } }).signTransaction(
+      (await getSigner(0, { confirmation: { ...confirmation, page: pageOf(PLAIN) } })).signTransaction(
         buildTransaction({ ...running.tx, nonce: 0 })
       )
     ).rejects.toThrow('Signing was not confirmed');

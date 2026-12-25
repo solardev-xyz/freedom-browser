@@ -154,8 +154,8 @@ function createDeviceSigning(deps = {}) {
       context.deviceWait?.();
       authorized.signal = context.signal;
     }
-    return withHashOnlyTarget({ handle: device.handle }, () => {
-      const signer = getSigner(device.account, authorized);
+    return withHashOnlyTarget({ handle: device.handle }, async () => {
+      const signer = await getSigner(device.account, authorized);
       if (device.kind === 'sign-message') return signer.signMessage(device.payload.message);
       // The page's typed data, which the core hashes again: it must hash to
       // what the token bound, or nothing is spent or signed.
@@ -204,7 +204,16 @@ function createDeviceSigning(deps = {}) {
     });
     try {
       if (!state?.complete) {
-        const board = await safeBoards().runMessageBoard(context, { safeIndex, token: sessionToken });
+        let board;
+        try {
+          board = await safeBoards().runMessageBoard(context, { safeIndex, token: sessionToken });
+        } catch (err) {
+          // The board refused: the Safe or an owner no longer one account
+          // (wallet/safe/safe-accounts.js; Codex's eighth look at #1566), as
+          // the start and the completion refuse. The page's error, in its
+          // words; the session is cancelled below.
+          return failure(err);
+        }
         if (board.error) return { error: board.error };
         if (board.outcome !== 'complete') return error(USER_REJECTED);
       }

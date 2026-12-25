@@ -157,6 +157,10 @@ function setup({ deviceDeps = {}, coreSendDeps = {}, coreClient = null, chainSer
     chainHold: null,
     chainWaits: 0,
     chainGen: null,
+    // The Safe indexes main checked before a Safe's send prompt
+    // (safe-accounts.js `checkRecord`), and, while set, its refusal.
+    safeChecks: [],
+    safeRefusal: null,
   };
   const networks = {
     1: { name: 'Ethereum', nativeSymbol: 'ETH' },
@@ -201,6 +205,10 @@ function setup({ deviceDeps = {}, coreSendDeps = {}, coreClient = null, chainSer
         return state.chainGen;
       }),
     // The core's Safe backend, whose hello declares `safe3` (SAFE-3's PR 7).
+    checkSafeAccounts: async (safeIndex) => {
+      state.safeChecks.push(safeIndex);
+      if (state.safeRefusal) throw state.safeRefusal;
+    },
   });
   const sent = [];
   const requests = createPageRequests({
@@ -2230,6 +2238,8 @@ describe('sends through the relay (0012 APB-4c)', () => {
           handle: expect.stringMatching(/^[0-9a-f]{64}$/),
           page: pc,
           display,
+          // The page's checks, again right before safe.propose (core-sends.js).
+          siteHolds: expect.any(Function),
         });
         expect(Object.keys(safe.started.at(-1).display)).toEqual(Object.keys(display));
         expect(board.view).toMatchObject({ safeIndex: SAFE, state: { safeTxHash: SAFE_TX_HASH } });
@@ -3118,6 +3128,7 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
         handle: shown.handle,
         page: pc,
         display: { site: KEY_A, asset: null, toAddress: getAddress(CALL.to), amount: '0', label: expect.stringMatching(/^a contract call to /) },
+        siteHolds: expect.any(Function),
       },
     ]);
     const board = env.prompts().at(-1);
@@ -3128,6 +3139,57 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
     await guard(async () => safe.settle({ safeIndex: SAFE, safeTxHash: SAFE_TX_HASH, outcome: 'executed', hash: EXEC_HASH }));
     expect(await asked).toEqual({ result: EXEC_HASH });
     expect(decided).toBeInstanceOf(Promise);
+  });
+
+  // Codex's ninth look at #1566: the core builds the SafeTx and asks its
+  // prompt before main's own check before `safe.propose`. The Safe and the
+  // owners main's record lists are checked before that prompt opens: a
+  // refusal shows nothing, the core hears a closed prompt and mints nothing,
+  // and the page gets the refusal.
+  test("a Safe whose index, or an owner's, two records name: no prompt, the core's closed, nothing proposed; the page gets the refusal", async () => {
+    const { env, safe } = coreSetup();
+    env.state.safeRefusal = Object.assign(
+      new Error("Two accounts in your wallet have this Safe's number, so Freedom can't tell which one it is. Nothing was signed or sent."),
+      { code: 'ACCOUNT_UNKNOWN', reason: 'safe' }
+    );
+    const page = env.tab();
+    const answers = asking(env, builtAsk(), (answer) => builtDevice(answer));
+    const asked = await page.ask('eth_sendTransaction', [CALL]);
+    expect(asked).toEqual({ error: { code: -32603, message: env.state.safeRefusal.message } });
+    expect(env.state.safeChecks).toEqual([SAFE]);
+    expect(answers).toEqual([{ prompt: PROMPT, closed: 'cancelled' }]);
+    expect(env.prompts()).toEqual([]);
+    expect(safe.proposed).toEqual([]);
+
+    // Its accounts holding again: the prompt shows.
+    env.state.safeRefusal = null;
+    const again = page.ask('eth_sendTransaction', [CALL]);
+    await flush();
+    expect(env.state.safeChecks).toEqual([SAFE, SAFE]);
+    expect(env.prompts().map((shown) => shown.kind)).toEqual(['eth.send']);
+    env.decide(env.prompts()[0].handle, false, {});
+    expect(await again).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+  });
+
+  test("a vault account's send, or a Safe's signature, checks no Safe before its prompt", async () => {
+    const { env } = coreSetup();
+    env.state.safeRefusal = Object.assign(new Error('refused'), { code: 'ACCOUNT_UNKNOWN' });
+    env.state.grants.set('*', { walletIndex: 0 });
+    const page = env.tab();
+    asking(env, (id, pc) => sendAsk(id, pc), () => ({ error: { code: 4001, message: 'User rejected the request' } }));
+    const sent = page.ask('eth_sendTransaction', [CALL]);
+    await flush();
+    expect(env.prompts().map((shown) => shown.kind)).toEqual(['eth.send']);
+    env.decide(env.prompts()[0].handle, false, {});
+    await sent;
+    env.state.grants.set('*', { walletIndex: SAFE });
+    asking(env, (id, pc) => signAsk(id, pc, { account: SAFE, offered: [false] }), () => ({ result: '0x' }));
+    const signed = page.ask('personal_sign', [MESSAGE, SAFE_ADDRESS]);
+    await flush();
+    expect(env.prompts().map((shown) => shown.kind)).toEqual(['eth.send', 'eth.sign']);
+    env.decide(env.prompts()[1].handle, false, {});
+    await signed;
+    expect(env.state.safeChecks).toEqual([]);
   });
 
   // freedom-core #697: the core's propose answered too large for one frame

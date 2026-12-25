@@ -34,17 +34,25 @@ const mockWallets = [
   { index: 0, name: 'Main Wallet', address: signer.address, type: 'mnemonic' },
   { index: 1, name: 'Team', address: '0x1111111111111111111111111111111111111111', type: 'safe' },
 ];
-jest.mock('../identity-manager', () => ({
-  getDerivedWallets: async () => mockWallets,
-}));
+// Which account signs in, as the identity core answers it over the
+// suite's wallets (test/helpers/accounts-resolve-core.js); `mockFile`, when
+// a test sets it, is the file the core reads instead.
+let mockFile = null;
+jest.mock('../wallet/account-resolve', () =>
+  require('../../../test/helpers/accounts-resolve-core').accountResolveFor(() => mockFile ?? { derivedWallets: mockWallets })
+);
 
 // The account's signer, as the core signs under the sign-in token: by
 // default the account's own signature over the message; a test may answer
 // otherwise.
 let mockSign = null;
 const mockSigned = [];
+// The address the account's signer signs as: its record's, unless a test
+// says the key is another (`mockKey.address`).
+const mockKey = { address: null };
 jest.mock('../wallet/signers', () => ({
   getSigner: (walletIndex, authorized) => ({
+    getAddress: async () => mockKey.address ?? mockWallets.find((wallet) => wallet.index === walletIndex)?.address,
     signMessage: async (message) => {
       await authorized.beforeSign?.();
       mockSigned.push({ walletIndex, message, confirmation: authorized.confirmation });
@@ -250,6 +258,30 @@ describe('prepare and complete', () => {
       success: false,
       code: 'no_account',
     });
+  });
+
+  // Codex's eighth look at #1566: the message is prepared from the core's
+  // answer for the account, as the token for it is checked: two records at
+  // its index, or a path the vault refuses, prepare nothing.
+  test("prepares from the core's answer: two records or a refused path prepare nothing", async () => {
+    siwe.detectHandler(response());
+    const { id } = sentChallenge(tab);
+    try {
+      mockFile = { derivedWallets: [mockWallets[0], { ...mockWallets[0], name: 'Again' }] };
+      expect(await siwe.prepare({ id, walletIndex: 0 })).toMatchObject({
+        success: false,
+        code: 'no_account',
+        error: expect.stringMatching(/^Two accounts in your wallet/),
+      });
+      mockFile = { derivedWallets: [{ ...mockWallets[0], path: 7 }] };
+      expect(await siwe.prepare({ id, walletIndex: 0 })).toMatchObject({
+        success: false,
+        code: 'no_account',
+        error: expect.stringMatching(/derivation path/),
+      });
+    } finally {
+      mockFile = null;
+    }
   });
 
   test('a good signature reloads the page and the header goes on that request once', async () => {
@@ -545,6 +577,20 @@ describe('signing under the sign-in token', () => {
     const result = await siwe.prepare({ id, walletIndex });
     return { id, ...result };
   }
+
+  // Codex's ninth look at #1566: a vault account unlocked after the message
+  // was prepared may be another key than the address the message names
+  // (the one the card showed): nothing is signed.
+  test('an account that now signs as another address than the message names signs nothing', async () => {
+    const { id } = await prepared();
+    mockKey.address = otherSigner.address;
+    try {
+      expect(await complete(0, id)).toMatchObject({ success: false, code: 'bad_signature', error: expect.stringMatching(/^This account signs as another address/) });
+      expect(mockSigned).toEqual([]);
+    } finally {
+      mockKey.address = null;
+    }
+  });
 
   test('the account signs the prepared message with the token, once', async () => {
     const { id, message } = await prepared();

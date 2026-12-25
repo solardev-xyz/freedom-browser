@@ -32,6 +32,9 @@ const { ownerWallet } = require('./__tests__/helpers/test-owners');
 const { startSafeCore } = require('../../../../test/helpers/fake-safe-core');
 
 const SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE_ADDRESS, kind: 'safe' });
 const FACTORY = '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67';
 const EXECUTOR = ownerWallet(0).address;
 const TOKEN = 'executor-token-' + '5e'.repeat(16);
@@ -75,12 +78,22 @@ jest.mock('../../core/core-process', () => ({
 
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
-  isHardwareWalletIndex: () => false,
-  hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
   recordLedgerAddressCheck: () => {},
   recordRemoteAddressCheck: () => {},
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// Which account signs and how the panel names it, as the identity core
+// answers `accounts.resolve` over these records (freedom-browser #1566). The
+// vault's key at the executor's index is the one the scripted core signs
+// with (`ownerWallet(0)`): the vault signer checks its signatures against it.
+jest.mock('../account-resolve', () => {
+  const core = require('../../../../test/helpers/accounts-resolve-core');
+  const { ownerWallet } = require('./__tests__/helpers/test-owners');
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), {
+    unlocked: true,
+    derive: (index, path) => (index === 0 ? ownerWallet(0).address : core.derivedAddress(index, path)),
+  });
+});
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
 jest.mock('../remote/signer', () => ({ createRemoteBackend: () => ({}) }));
 
@@ -572,7 +585,10 @@ describe("a held activation's speed-up, on the core (SAFE-3's PR 7)", () => {
     answers['safe.deploy'] = inTurn({ fee_check: FASTER_VERDICT }, FASTER);
     answers['safe.deployed'] = { deployed: true };
     await service.activateSafe(5, { speedUp: true, sender: CHROME });
-    expect(sent('safe.deploy').map(({ params }) => params)).toEqual([{ safe: 5 }, { safe: 5, fee_ack: true }]);
+    expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
+      { safe: 5, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
+    ]);
     expect(prompts.map((p) => [p.kind, p.view.speedUp, p.view.feeCheck?.maxCost])).toEqual([
       ['wallet.safe_activate', true, FASTER_VERDICT.maxCost],
     ]);
@@ -643,7 +659,7 @@ describe('activate, on the core', () => {
       speedUp: false,
     });
     expect(fits(prompts[0])).toBe(true);
-    expect(sent('safe.deploy')).toEqual([{ context: SHELL, params: { safe: 5 } }]);
+    expect(sent('safe.deploy')).toEqual([{ context: SHELL, params: { safe: 5, expect: SAFE_EXPECT } }]);
     // Exactly the core's transaction, the nonce the one field main added,
     // under its token, as main's own.
     expect(sent('sign.transaction')).toEqual([
@@ -753,8 +769,8 @@ describe('activate, on the core', () => {
     const result = await service.activateSafe(5, { sender: CHROME });
 
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
-      { safe: 5 },
-      { safe: 5, fee_ack: true },
+      { safe: 5, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
     ]);
     expect(prompts).toHaveLength(1);
     const [prompt] = prompts;
@@ -790,6 +806,25 @@ describe('activate, on the core', () => {
     expect(sent('approval.discard')).toEqual([{ context: SHELL, params: { token: TOKEN } }]);
   });
 
+  // freedom-core #702: the activation names the Safe as `expect` (its
+  // address, kind `safe`), on its first safe.deploy and on the fee_ack's;
+  // sent to the pinned core, freedom-cored 0.48.0.
+  test("each safe.deploy, the fee_ack's too, passes the Safe on as `expect`", async () => {
+    answers['safe.deploy'] = inTurn({ fee_check: VERDICT }, SEND);
+    answers['safe.deployed'] = { deployed: true };
+    const deploy = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'deploy');
+    try {
+      await service.activateSafe(5, { sender: CHROME });
+      const expected = { address: SAFE_ADDRESS, kind: 'safe' };
+      expect(deploy.mock.calls.map(([params]) => params)).toEqual([
+        { safe: 5, expect: expected },
+        { safe: 5, fee_ack: true, expect: expected },
+      ]);
+    } finally {
+      deploy.mockRestore();
+    }
+  });
+
   test('a fee above the threshold is asked twice; a rejection sends no fee_ack and signs nothing', async () => {
     const above = {
       ...VERDICT,
@@ -804,8 +839,8 @@ describe('activate, on the core', () => {
     await service.activateSafe(5, { sender: CHROME });
     expect(prompts.map((prompt) => prompt.view.feeAskAgain)).toEqual([false, true]);
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
-      { safe: 5 },
-      { safe: 5, fee_ack: true },
+      { safe: 5, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
     ]);
 
     events.length = 0;
@@ -818,7 +853,7 @@ describe('activate, on the core', () => {
       code: 'USER_REJECTED',
       message: 'User rejected the request',
     });
-    expect(sent('safe.deploy').map(({ params }) => params)).toEqual([{ safe: 5 }]);
+    expect(sent('safe.deploy').map(({ params }) => params)).toEqual([{ safe: 5, expect: SAFE_EXPECT }]);
     expect(events).toEqual(['safe.deploy', 'prompt']);
     expect(journal).toEqual([]);
   });
@@ -865,10 +900,10 @@ describe('activate, on the core', () => {
     await expect(service.activateSafe(5, { sender: CHROME })).rejects.toThrow(/kept changing/);
     expect(prompts).toHaveLength(3);
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
-      { safe: 5 },
-      { safe: 5, fee_ack: true },
-      { safe: 5, fee_ack: true },
-      { safe: 5, fee_ack: true },
+      { safe: 5, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
+      { safe: 5, fee_ack: true, expect: SAFE_EXPECT },
     ]);
     expect(core.sent('sign.transaction')).toEqual([]);
   });
@@ -1013,6 +1048,79 @@ describe('activate, on the core', () => {
     expect(core.sent('sign.transaction')).toEqual([]);
     expect(core.sent('approval.discard')).toHaveLength(4);
     expect(mockSignAndRecord).not.toHaveBeenCalled();
+  });
+});
+
+// Codex's eighth look at #1566: the core deploys the first record at the
+// Safe's index, and the panel and the signer resolve only the executor. A
+// second record at the Safe's index (the Safe's first, its executor's
+// index unique) asks, deploys and sends nothing.
+describe("the Safe's index two records name (safe-accounts.js)", () => {
+  const twin = { index: 5, name: 'Other Safe', address: '0x' + '77'.repeat(20), type: 'safe', owners: [0], threshold: 1 };
+  afterEach(() => {
+    delete mockRecords.twin;
+  });
+
+  const held = () => journal.push({ key: INTENT_KEY, raw: '0x02', hash: '0x' + 'cd'.repeat(32), intentId: 'intent-held', nonce: 7, context: {} });
+  test.each([
+    ['an activation', {}, () => {}],
+    ["a held activation's speed-up", { speedUp: true }, held],
+    // Codex's ninth look at #1566 (Round 8's #14): a deployment journaled
+    // before, which an activation sends again on its resend prompt.
+    ["a held activation's resend", {}, held],
+  ])('%s: no deploy, no prompt, no send', async (_label, options, before) => {
+    before();
+    answers['safe.deploy'] = SEND;
+    mockRecords.twin = twin;
+    await expect(service.activateSafe(5, { sender: CHROME, ...options })).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^Two accounts in your wallet have this Safe's number/),
+    });
+    expect(events).toEqual([]);
+    expect(prompts).toEqual([]);
+    expect(core.sent('safe.deploy')).toEqual([]);
+    expect(core.sent('sign.transaction')).toEqual([]);
+    expect(mockSignAndRecord).not.toHaveBeenCalled();
+    expect(mockReplaceWithAndRecord).not.toHaveBeenCalled();
+    expect(mockResendWithApproval).not.toHaveBeenCalled();
+    expect(mockResendAndRecord).not.toHaveBeenCalled();
+    expect(mockBroadcast).not.toHaveBeenCalled();
+  });
+
+  // Codex's ninth look at #1566: while the fee's prompt waits, another
+  // window's activation commits its deployment and a second record takes
+  // the Safe's index. The next fee asked finds that deployment held: its
+  // resend is asked only once the Safe's index is checked again.
+  test("named twice while the fee's prompt waited, a deployment journaled meanwhile: no resend asked, nothing sent", async () => {
+    answers['safe.deploy'] = { fee_check: VERDICT };
+    whilePrompted.run = async () => {
+      const { raw, hash } = signAsCore({ key: { index: 0 }, tx: { ...DEPLOY_TX, nonce: 7 } });
+      journal.push({ key: INTENT_KEY, raw, hash, intentId: 'intent-other', nonce: 7, context: { kind: 'safe-deploy' } });
+      mockRecords.twin = twin;
+    };
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^Two accounts in your wallet have this Safe's number/),
+    });
+    expect(prompts.map((prompt) => prompt.kind)).toEqual(['wallet.safe_activate']);
+    expect(events).toEqual(['safe.deploy', 'prompt', 'safe.deploy']);
+    expect(mockResendWithApproval).not.toHaveBeenCalled();
+    expect(mockResendAndRecord).not.toHaveBeenCalled();
+    expect(core.sent('sign.transaction')).toEqual([]);
+    expect(mockBroadcast).not.toHaveBeenCalled();
+  });
+
+  test("named twice while the panel's prompt waited: nothing signed or sent, the core's token burnt", async () => {
+    answers['safe.deploy'] = SEND;
+    whilePrompted.run = async () => {
+      mockRecords.twin = twin;
+    };
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
+    await new Promise(setImmediate);
+    expect(events).toEqual(['safe.deploy', 'prompt']);
+    expect(core.sent('sign.transaction')).toEqual([]);
+    expect(mockSignAndRecord).not.toHaveBeenCalled();
+    expect(sent('approval.discard')).toEqual([{ context: SHELL, params: { token: TOKEN } }]);
   });
 });
 

@@ -428,7 +428,7 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
     await expect(coreAddsLedger(client, undefined, LEDGER, LEDGER_PATH)).rejects.toThrow(
       'This account is already in your wallet list as "Ledger 1"'
     );
-    expect(mod.findWalletRecordByAddress(PHONE.toLowerCase())).toMatchObject({ index: HW + 1 });
+    await expect(require('./wallet/account-resolve').resolveAddress(PHONE.toLowerCase())).resolves.toMatchObject({ index: HW + 1, kind: 'phone' });
     for (const method of ['accounts.add_remote', 'accounts.record_address_check']) {
       expect(
         calls
@@ -908,3 +908,250 @@ describeIfPrevious(
     });
   }
 );
+
+/**
+ * `accounts.resolve` on the pinned core (freedom-core design 0013,
+ * "`accounts.resolve`"; freedom-browser #1566, option B): main asks the
+ * core which account signs, sends, mints, removes or labels, and reads no
+ * vault-meta.json of its own to decide. Each of the core's answers, as
+ * main maps it (wallet/account-resolve.js), over files the core reads as
+ * they stand; and the unit tests' fake core (accounts-resolve-core.js)
+ * answers each question here as the real one does.
+ */
+describeIfCurrent('accounts.resolve on the pinned freedom-cored (freedom-browser #1566)', () => {
+  let p;
+  const swarm = { references: () => [] };
+  let core;
+  let client;
+  let mod;
+  let vaultBackend;
+  let resolve;
+  const envBefore = process.env.FREEDOM_IDENTITY_DATA;
+  const SENDER = '0x5555555555555555555555555555555555555555';
+  const BOB = '0x4444444444444444444444444444444444444444';
+  let derived;
+
+  const addressOf = async (index) =>
+    (await vaultBackend.addresses({ accounts: [index] })).user_wallets[0].address;
+  const errorOf = (promise) => promise.then(() => null, (err) => err);
+
+  beforeAll(async () => {
+    p = profile('accounts-resolve-core-');
+    process.env.FREEDOM_IDENTITY_DATA = p.identity;
+    core = await startCore({
+      binary: current,
+      root: p.root,
+      beforeStart: (started) => {
+        client = started;
+        ({ mod } = loadMain(client, p.root, swarm));
+        ({ vaultBackend } = require('./core/vault-backend'));
+        resolve = require('./wallet/account-resolve');
+      },
+    });
+    await mod.importExistingMnemonic(PASSWORD, ABANDON, false);
+    derived = new Map();
+    for (const index of [0, 1, 2, 3]) derived.set(index, await addressOf(index));
+  });
+
+  afterAll(async () => {
+    await core?.stop();
+    if (p) fs.rmSync(p.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (envBefore === undefined) delete process.env.FREEDOM_IDENTITY_DATA;
+    else process.env.FREEDOM_IDENTITY_DATA = envBefore;
+  });
+
+  afterEach(async () => {
+    if (!(await vaultBackend.status()).unlocked) await mod.unlockVault(PASSWORD);
+  });
+
+  const seed = (records, extra = {}) => p.seed({ userKnowsPassword: false, derivedWallets: records, activeWalletIndex: 0, ...extra });
+
+  test('by index: the vault account it signs as, a device gone, two records, a Safe, a Ledger record no Ledger signs with', async () => {
+    seed([
+      { index: 0, name: 'Main Wallet', address: derived.get(0) },
+      { index: 1, name: 'One', address: derived.get(1) },
+      { index: 2, name: 'Two', address: BOB },
+      { index: 2, name: 'Also two', address: SENDER },
+      { index: HW, name: 'Safe', type: 'safe', address: SAFE, owners: [0], threshold: 1 },
+      { index: HW + 1, name: 'Stax', type: 'ledger', address: LEDGER, path: 'nope' },
+    ]);
+    await expect(resolve.resolveIndex(1)).resolves.toEqual({
+      unlocked: true,
+      account: expect.objectContaining({ index: 1, kind: 'vault', address: derived.get(1), recorded_address: derived.get(1), can_sign: true, reason: null }),
+    });
+    expect(await errorOf(resolve.resolveIndex(2))).toMatchObject({ code: 'ACCOUNT_AMBIGUOUS' });
+    expect(await errorOf(resolve.resolveIndex(HW + 9))).toMatchObject({ code: 'ACCOUNT_ABSENT' });
+    const { account: safe } = await resolve.resolveIndex(HW);
+    expect(resolve.signingRefusal(safe)?.message).toMatch(/Safe accounts cannot sign directly/);
+    const { account: ledger } = await resolve.resolveIndex(HW + 1);
+    expect(ledger).toMatchObject({ kind: 'ledger', can_sign: false, reason: 'ledger_record' });
+    // The signing gates refuse each before anything is asked.
+    const { getSigner } = require('./wallet/signers');
+    expect(await errorOf(getSigner(2))).toMatchObject({ code: 'ACCOUNT_AMBIGUOUS' });
+    expect(await errorOf(getSigner(HW))).toMatchObject({ message: expect.stringMatching(/Safe accounts cannot sign/) });
+    expect(await errorOf(mod.assertPrivateKeyExportable(HW + 1))).toMatchObject({ message: expect.stringMatching(/no exportable private key/) });
+    // Locked: a vault account goes on, the lock its only reason.
+    await mod.lockVault();
+    const { account: locked } = await resolve.resolveIndex(1);
+    expect(locked).toMatchObject({ kind: 'vault', can_sign: false, reason: 'locked' });
+    expect(resolve.signingRefusal(locked)).toBeNull();
+  });
+
+  test('by address: the recorded index preferred, two that may sign ambiguous, a legacy row while locked unavailable, none absent', async () => {
+    seed([
+      { index: 0, name: 'Main Wallet', address: derived.get(0) },
+      { index: 1, name: 'One', address: derived.get(1) },
+      { index: 2, name: 'Legacy' },
+      { index: HW, name: 'Phone', type: 'remote', address: SENDER },
+      { index: HW + 1, name: 'Phone again', type: 'remote', address: SENDER },
+    ]);
+    expect(await resolve.resolveAddress(derived.get(1))).toMatchObject({ index: 1, kind: 'vault' });
+    expect(await resolve.resolveAddress(SENDER, { preferIndex: HW + 1 })).toMatchObject({ index: HW + 1, kind: 'phone' });
+    expect(await errorOf(resolve.resolveAddress(SENDER))).toMatchObject({ code: 'ACCOUNT_AMBIGUOUS' });
+    // Unlocked, the legacy row's address is its key's.
+    expect(await resolve.resolveAddress(derived.get(2))).toMatchObject({ index: 2, recorded_address: null });
+    expect(await resolve.resolveAddress(BOB)).toBeNull();
+    // Locked, it may be any address: unlock first.
+    await mod.lockVault();
+    expect(await errorOf(resolve.resolveAddress(BOB))).toMatchObject({ code: 'ACCOUNTS_LOCKED' });
+  });
+
+  test("every record: shadowed and duplicate, each record's own address; a torn file the core sets aside is unreadable", async () => {
+    seed([
+      { index: 0, name: 'Main Wallet', address: derived.get(0) },
+      { index: 1, name: 'Phone', type: 'remote', address: SENDER },
+      { index: 1, name: 'Spare' },
+    ]);
+    const { accounts } = await resolve.resolveAll();
+    expect(accounts).toEqual([
+      expect.objectContaining({ index: 0, shadowed: false, duplicate: false, recorded_address: derived.get(0) }),
+      expect.objectContaining({ index: 1, kind: 'phone', shadowed: false, duplicate: true, recorded_address: SENDER }),
+      expect.objectContaining({ index: 1, kind: 'vault', shadowed: true, duplicate: true, reason: 'shadowed' }),
+    ]);
+    // The removal refuses two records at the index, nothing sent to remove.
+    const removes = [];
+    const request = client.request.bind(client);
+    client.request = (method, ...rest) => {
+      if (method === 'accounts.remove') removes.push(method);
+      return request(method, ...rest);
+    };
+    try {
+      expect(await errorOf(mod.deleteDerivedWallet(1, null))).toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: expect.stringMatching(/^Two accounts/) });
+      expect(removes).toEqual([]);
+    } finally {
+      client.request = request;
+    }
+    writeAsOlderBuild(p.metaFile, '{ torn');
+    expect(await errorOf(resolve.resolveIndex(0))).toMatchObject({ code: 'ACCOUNTS_UNAVAILABLE' });
+    expect(fs.existsSync(`${p.metaFile}.unreadable`)).toBe(true);
+    fs.rmSync(`${p.metaFile}.unreadable`);
+  });
+
+  // The unit tests' fake core answers as this one does, over the shapes
+  // Codex raised on #1566 and the cases above, locked and unlocked.
+  test('the fake core of the unit tests answers each question as the core does', async () => {
+    const { resolveAnswer } = require('../../test/helpers/accounts-resolve-core');
+    const { malformedShapes } = require('../../test/helpers/malformed-vault-meta');
+    const shapes = [
+      ...malformedShapes(SENDER).map(([label, text]) => [label, JSON.parse(text)]),
+      ['a legacy row', { derivedWallets: [{ index: 0, name: 'Main Wallet', address: derived.get(0) }, { index: 2, name: 'Legacy' }] }],
+      ['phones sharing an address', { derivedWallets: [{ index: HW, type: 'remote', address: SENDER }, { index: HW + 1, type: 'remote', address: SENDER }] }],
+      ['a bare-hex phone', { derivedWallets: [{ index: HW, type: 'remote', address: SENDER.slice(2) }] }],
+      ['an ICAP phone', { derivedWallets: [{ index: HW, type: 'remote', address: require('ethers').getIcapAddress(SENDER) }] }],
+      ['a phone written with 0X', { derivedWallets: [{ index: HW, type: 'remote', address: `0X${SENDER.slice(2)}` }] }],
+      ['a Safe and a device gone', { derivedWallets: [{ index: HW, type: 'safe', name: 'Safe', address: SAFE, owners: [0], threshold: 1 }] }],
+      // Codex's eighth look at #1566: paths the vault signs at and ones it
+      // refuses, Ledger paths at and past the element limit, and a vault
+      // record whose stored address is stale (its key is another).
+      [
+        'paths the vault takes and refuses',
+        {
+          derivedWallets: [
+            { index: 0, name: 'Main Wallet', address: derived.get(0) },
+            { index: 1, name: 'Short path', path: 'm/44/60' },
+            { index: 2, name: 'Not a path', path: 7 },
+            { index: HW, name: 'Swarm node', path: "m/44'/60'/0'/0/1" },
+            { index: HW + 1, name: 'Reserved', path: "m/44'/73404'/0'" },
+            { index: HW + 2, name: 'Past the limit', path: 'm/2147483648' },
+            { index: HW + 3, name: 'At a custom path', path: "m/44'/60'/7'/0/3" },
+          ],
+        },
+      ],
+      [
+        'Ledger paths at and past the limit',
+        {
+          derivedWallets: [
+            { index: HW, type: 'ledger', address: LEDGER, path: "44'/60'/2147483647'/0/0" },
+            { index: HW + 1, type: 'ledger', address: SENDER, path: "44'/60'/2147483648'/0/0" },
+            { index: HW + 2, type: 'ledger', address: BOB, path: "44'/60'/0'/2147483647" },
+          ],
+        },
+      ],
+      ['a stale stored address', { derivedWallets: [{ index: 0, name: 'Main Wallet', address: derived.get(0) }, { index: 1, name: 'Stale', address: BOB }] }],
+      // Codex's ninth look at #1566: a falsy path is no path (the index's
+      // own key below the hardware range, none above), and one key path
+      // written two ways is one key, so its address is held twice.
+      [
+        'falsy paths',
+        {
+          derivedWallets: [
+            { index: 0, name: 'Main Wallet', address: derived.get(0) },
+            { index: 1, name: 'Empty', path: '' },
+            { index: 2, name: 'False', path: false },
+            { index: 3, name: 'Zero', path: 0 },
+            { index: HW, name: 'Empty above', path: '' },
+            { index: HW + 1, name: 'Zero above', path: 0 },
+          ],
+        },
+      ],
+      [
+        'one key path written two ways',
+        {
+          derivedWallets: [
+            { index: 0, name: 'Main Wallet', address: derived.get(0) },
+            { index: HW, name: 'Short', path: 'm/44/60' },
+            { index: HW + 1, name: 'Leading zero', path: '44/060' },
+          ],
+        },
+      ],
+    ];
+    // Each valid path's key, as the core derives it: the fake gets it
+    // independently of what the record stores.
+    const VALID_PATHS = ['m/44/60', '44/060', "m/44'/60'/7'/0/3"];
+    const atPath = new Map();
+    seed([{ index: 0, name: 'Main Wallet', address: derived.get(0) }]);
+    for (const path of VALID_PATHS) atPath.set(path, (await vaultBackend.accounts.previewPath(path)).address);
+    const queries = [
+      {},
+      { index: 0 },
+      { index: 1 },
+      { index: 2 },
+      { index: HW },
+      { index: HW + 1 },
+      { index: HW + 2 },
+      { index: HW + 3 },
+      { address: SENDER },
+      { address: SENDER, prefer_index: HW + 1 },
+      { address: derived.get(1) },
+      { address: derived.get(2) },
+      { address: derived.get(3) },
+      { address: atPath.get('m/44/60') },
+      { address: BOB },
+      { address: LEDGER },
+    ];
+    for (const unlocked of [true, false]) {
+      if (!unlocked) await mod.lockVault();
+      for (const [label, meta] of shapes) {
+        p.seed({ userKnowsPassword: false, ...meta });
+        for (const query of queries) {
+          const real = await vaultBackend.accounts.resolve(query);
+          const fake = resolveAnswer({ userKnowsPassword: false, ...meta }, query, {
+            unlocked,
+            derive: (index, path) => (path ? atPath.get(path) : derived.get(index)) ?? null,
+          });
+          expect({ label, query, unlocked, answer: fake }).toEqual({ label, query, unlocked, answer: real });
+        }
+      }
+    }
+  });
+});

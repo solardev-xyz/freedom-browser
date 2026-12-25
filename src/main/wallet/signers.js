@@ -24,9 +24,9 @@
 const { Transaction, getAddress, verifyMessage, recoverAddress } = require('ethers');
 
 const { withVaultAccount, isValidWalletIndex } = require('./vault-access');
+const { VAULT_LOCKED_MESSAGE } = require('./vault-errors');
 const {
   getWalletRecord,
-  isHardwareWalletIndex,
   recordLedgerAddressCheck,
   recordRemoteAddressCheck,
   WALLET_TYPES,
@@ -80,8 +80,9 @@ const { assertSignableMessage } = require('../../shared/personal-message');
  * here.
  */
 function signOptions({ confirmation = null, page = null, standing = null, expect = null } = {}) {
-  // The signer the request expects, passed on as the caller gave it (a
-  // rule's send: the core's own `send.expect`, page-core-sends.js);
+  // The signer the request expects (wallet/approved-accounts.js `expectFor`
+  // for an approval, a rule's own `send.expect` for a standing send,
+  // page-core-sends.js), passed on as the caller gave it;
   // core/vault-backend.js sends it beside the authorization.
   const expecting = expect ? { expect } : {};
   if (confirmation) return { ...signingAuthorization(confirmation), ...expecting };
@@ -108,12 +109,16 @@ const SIGNER_CHANGED_TEXT = 'The account changed while you were approving; nothi
 
 /**
  * Whether `err` is the core's refusal of the account it would sign as
- * (freedom-core #702): `signer_changed`, or an index two records name
- * (`invalid_argument` with `data.code: ACCOUNT_INDEX_SHARED`). Nothing was
- * signed, and the request is never sent again: the user reviews it.
+ * (freedom-core #702): `signer_changed`, or an index two records name, as
+ * core/vault-backend.js maps it (`ACCOUNT_AMBIGUOUS`, the core's data kept)
+ * or as the core gives it (`invalid_argument` with `data.code:
+ * ACCOUNT_INDEX_SHARED`). Nothing was signed, and the request is never sent
+ * again: the user reviews it. It goes as it is, its code and data at the
+ * top, with no "signing failed" before its words.
  */
 function signerRefusal(err) {
   if (err?.code === 'signer_changed') return true;
+  if (err?.code === 'ACCOUNT_AMBIGUOUS' && err.data?.code === 'ACCOUNT_INDEX_SHARED') return true;
   return err?.code === 'invalid_argument' && err.data?.code === 'ACCOUNT_INDEX_SHARED';
 }
 
@@ -124,22 +129,18 @@ function refusal(err) {
 }
 
 function createVaultBackend(walletIndex, authorized = {}) {
-  // Public and immutable for the index; resolved through the core.
+  // Public and immutable for the index: the address the core answered for
+  // the account it signs as, from the vault gate's own lookup
+  // (withVaultAccount, `accounts.resolve`): the key's, at its index or its
+  // path, never what the file stores (Codex's eighth look at #1566).
+  // Locked, the vault refuses, as before.
   let address = null;
-  const ownAddress = async () => {
+  const ownAddress = async (account) => {
     if (address === null) {
-      if (getWalletRecord(walletIndex)?.path) {
-        // An account at a path of its own: the core's list derives it
-        // there, where `keys.addresses` knows the index's path alone.
-        const listed = (await vaultBackend.accounts.list()).find(
-          (wallet) => wallet.index === walletIndex
-        );
-        if (!listed?.address) throw new Error('This account has no address');
-        address = listed.address;
-      } else {
-        const derived = await vaultBackend.addresses({ accounts: [walletIndex] });
-        address = derived.user_wallets[0].address;
+      if (account?.can_sign !== true || typeof account.address !== 'string') {
+        throw Object.assign(new Error(VAULT_LOCKED_MESSAGE), { code: 'vault_locked' });
       }
+      address = account.address;
     }
     return address;
   };
@@ -162,13 +163,13 @@ function createVaultBackend(walletIndex, authorized = {}) {
   // again here, last.
   const lastCheck = authorized.beforeSign || null;
   return {
-    getAddress: () => withVaultAccount(walletIndex, () => ownAddress()),
+    getAddress: () => withVaultAccount(walletIndex, (_key, account) => ownAddress(account)),
     // The expected address is resolved before signing: a lock right after
     // the core signs must not turn a good signature into a failure.
     signTransaction: (request) =>
-      withVaultAccount(walletIndex, async (key) => {
+      withVaultAccount(walletIndex, async (key, account) => {
         const { tx, unsigned, from } = toCoreTransaction(request);
-        const expected = await ownAddress();
+        const expected = await ownAddress(account);
         // Wallet.signTransaction's check.
         if (from != null && getAddress(from) !== expected) {
           throw new Error('transaction from address mismatch');
@@ -192,11 +193,11 @@ function createVaultBackend(walletIndex, authorized = {}) {
         return raw;
       }),
     signMessage: (message) =>
-      withVaultAccount(walletIndex, async (key) => {
+      withVaultAccount(walletIndex, async (key, account) => {
         // Strings sign as UTF-8, as ethers' signMessage does.
         const bytes =
           typeof message === 'string' ? Buffer.from(message, 'utf8') : Buffer.from(message);
-        const expected = await ownAddress();
+        const expected = await ownAddress(account);
         if (lastCheck) await lastCheck();
         let signature;
         try {
@@ -208,9 +209,9 @@ function createVaultBackend(walletIndex, authorized = {}) {
         return signature;
       }),
     signTypedData: (typedData, { expectedHash } = {}) =>
-      withVaultAccount(walletIndex, async (key) => {
+      withVaultAccount(walletIndex, async (key, account) => {
         const data = toCoreTypedData(typedData);
-        const expected = await ownAddress();
+        const expected = await ownAddress(account);
         let digest;
         try {
           // The digest the core signs only if the data hashes to it
@@ -520,44 +521,43 @@ function keepAddressCheck(record, walletIndex, matched) {
   }
 }
 
-function getSigner(walletIndex, authorized = {}) {
+async function getSigner(walletIndex, authorized = {}) {
   if (!isValidWalletIndex(walletIndex)) {
     throw new Error('Invalid wallet index');
   }
 
-  // Unknown mnemonic-range indexes fall through to the vault backend,
-  // which fails with its own vault-derivation errors — the
-  // pre-hardware-wallet behaviour. An unknown index in the *hardware*
-  // range is different: it is a stale reference to a device account that
-  // was deleted (dApp permission, publisher identity, an index replayed
-  // by a dApp), and the vault backend would happily derive a mnemonic key
-  // there. Fail loudly instead.
-  const record = getWalletRecord(walletIndex);
-  if (!record && isHardwareWalletIndex(walletIndex)) {
-    // "Device", not "hardware wallet": remote (phone) accounts share the
-    // same index range as Ledger accounts, so a deleted phone account
-    // lands here too.
-    throw new Error('Device account no longer exists; reconnect the device');
-  }
-  if (record && record.type === WALLET_TYPES.SAFE) {
-    // A Safe is a smart-contract account whose owners are other wallet
-    // records — it has no key of its own. Its steps are the core's
-    // (./safe/core-sends.js), which its owners and executor sign.
-    throw new Error('Safe accounts cannot sign directly — execute through the Safe flow');
-  }
+  // The account the core signs as at this index (`accounts.resolve`,
+  // freedom-browser #1566, option B): main reads no metadata to decide.
+  // Two records at the index, a device account gone, a Safe, or any other
+  // record signing would refuse is refused here, before a backend is
+  // chosen; a vault account the lock alone stops goes on, so the flow
+  // offers the unlock when the core asks for it.
   // A Safe's owners sign only through the core's own Safe steps
   // (`safe.sign_owner`, `safe.message_sign`; design 0016): no signer here
-  // takes a Safe approval, so none signs a SafeTx or SafeMessage as one.
+  // takes a Safe approval, so none signs a SafeTx or SafeMessage as one,
+  // whatever the account.
   if (authorized?.safe !== undefined) {
     throw new Error("A Safe's owners sign through the Safe's own steps");
   }
+  const resolve = require('./account-resolve');
+  const { account } = await resolve.resolveIndex(walletIndex);
+  const refused = resolve.signingRefusal(account);
+  if (refused) throw refused;
+  const type = resolve.typeOf(account);
   // A vault signer expected (a rule's `send.expect`, freedom-core #702) is
-  // signed by the vault or not at all: an index main's record now gives a
-  // device (its route changed since the request was checked) is the
-  // account changed, refused as the core refuses it, nothing asked.
-  if (authorized?.expect?.kind === 'vault' && record && record.type !== WALLET_TYPES.MNEMONIC) {
+  // signed by the vault or not at all: an index the core now answers with a
+  // device (its route changed since the request was checked) is the account
+  // changed, refused as the core refuses it, nothing asked of the device.
+  if (authorized?.expect?.kind === 'vault' && type !== WALLET_TYPES.MNEMONIC) {
     throw Object.assign(new Error(SIGNER_CHANGED_TEXT), { code: 'signer_changed', data: { index: walletIndex } });
   }
+  // A device's own details (a Ledger's path, a phone's check) as the list
+  // shows them, its address the core's: the core checks both again as it
+  // signs (`ledger_record`, `address`).
+  const record =
+    type === WALLET_TYPES.LEDGER || type === WALLET_TYPES.REMOTE
+      ? { ...(getWalletRecord(walletIndex) || {}), index: walletIndex, type, address: account.recorded_address ?? account.address }
+      : null;
   let backend;
   // The core signs, and checks and spends the authorization as it does: a
   // vault account's signature, and a Ledger's (design 0016), whose last
@@ -567,10 +567,10 @@ function getSigner(walletIndex, authorized = {}) {
   // as it opens the job, as `sign.*` would, and runs nothing here first.
   let coreSigned = false;
   let phoneJob = false;
-  if (record && record.type === WALLET_TYPES.LEDGER) {
+  if (type === WALLET_TYPES.LEDGER) {
     backend = createCoreLedgerBackend(walletIndex, record, authorized || {});
     coreSigned = true;
-  } else if (record && record.type === WALLET_TYPES.REMOTE) {
+  } else if (type === WALLET_TYPES.REMOTE) {
     backend = createRemoteBackend(record, {
       // What the phone's answer showed about the record (#1078): kept on
       // it, so a record added before the phone check gets checked.
@@ -596,6 +596,9 @@ function getSigner(walletIndex, authorized = {}) {
 
   let address = null;
   const signer = {
+    // The backend chosen: main's record type for the account the core
+    // answered (`mnemonic`, `ledger`, `remote`).
+    kind: type ?? WALLET_TYPES.MNEMONIC,
     getAddress: async () => {
       if (address === null) {
         address = await backend.getAddress();

@@ -99,13 +99,21 @@ const mockLedgerChecks = [];
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
   getDerivedWallets: async () => Object.values(mockRecords),
-  isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
   recordLedgerAddressCheck: (...args) => mockLedgerChecks.push(args),
   recordRemoteAddressCheck: () => {},
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// The wallet's accounts, as the identity core answers `accounts.resolve`
+// over these records (freedom-browser #1566): the Ledger that signs, the
+// panel's labels and a board's owners.
+jest.mock('../account-resolve', () => {
+  const core = require('../../../../test/helpers/accounts-resolve-core');
+  // The vault's keys are the addresses its records store (this suite's vault).
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), {
+    unlocked: true,
+    derive: (index) => Object.values(mockRecords).find((r) => r.index === index)?.address ?? core.derivedAddress(index),
+  });
+});
 const mockPanel = { approvals: null, documents: null };
 jest.mock('../../approvals/wallet-approvals', () => ({
   ...jest.requireActual('../../approvals/wallet-approvals'),
@@ -149,6 +157,9 @@ const kinds = require('../../../renderer/approvals/approvals-kinds.js');
 const SAFE_INDEX = 5;
 const LEDGER_INDEX = 1000000;
 const SAFE = mockRecords[SAFE_INDEX].address;
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE, kind: 'safe' });
 const PATH = mockRecords[LEDGER_INDEX].path;
 const ZERO = '0x' + '00'.repeat(20);
 const PAGE = {
@@ -389,7 +400,6 @@ function panel(decisions = []) {
       return decisions.length ? decisions.shift() : { approve: true, choices: {} };
     }),
     chromeWindowOf: () => null,
-    getDerivedWallets: async () => Object.values(mockRecords),
     chainName: () => 'Gnosis Chain',
     nativeSymbol: () => 'xDAI',
     checkFees: jest.fn(async () => null),
@@ -414,7 +424,6 @@ function walletBoard(decide) {
     cancelSafeSend: (i, options) => coreSends.discard(i, options),
   });
   const boards = createSafeBoards({
-    getDerivedWallets: async () => Object.values(mockRecords),
     sends: boardSends(transactions),
     messages: {},
     walletPrompt: async (_windowId, { view, choices }) => {
@@ -465,7 +474,7 @@ describe("main's Safe binding: a Ledger owner's SafeTx", () => {
     // The owner's Ledger signed: its record's check is kept (#1065).
     expect(mockLedgerChecks.splice(0)).toEqual([[LEDGER_INDEX, true]]);
     expect(ledgerRequests('safe.sign_owner').map((m) => [m.context.caller, m.params])).toEqual([
-      ['shell', { safe: SAFE_INDEX, owner: LEDGER_INDEX, safe_tx_hash: SAFE_TX_HASH }],
+      ['shell', { safe: SAFE_INDEX, owner: LEDGER_INDEX, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT }],
     ]);
     expect(devices.bytes()).toEqual(apdus);
     expect(world.replies.every((r) => hex(r.answer) === '9000')).toBe(true);
@@ -475,6 +484,25 @@ describe("main's Safe binding: a Ledger owner's SafeTx", () => {
       core().methods().indexOf('safe.sign_owner')
     );
     expect(made.relay.stats()).toEqual({ parents: 0, open: false });
+  });
+
+  // freedom-core #702: a Ledger owner's signature names the Safe as
+  // `expect` (its address, kind `safe`), which covers its owners; sent once
+  // the core is pinned at freedom-cored 0.48.0.
+  test("the Ledger owner's safe.sign_owner passes the Safe on as `expect`, with the device", async () => {
+    await setup();
+    recordApproval();
+    world.lane = lane(txStream().apdus, { done: () => (world.board = board(true)) });
+    const signOwner = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'signOwner');
+    try {
+      await coreSends.signOwner(SAFE_INDEX, LEDGER_INDEX, { safeTxHash: SAFE_TX_HASH });
+      expect(signOwner).toHaveBeenCalledTimes(1);
+      const [params, options] = signOwner.mock.calls[0];
+      expect(params.expect).toEqual({ address: SAFE, kind: 'safe' });
+      expect(options.device).toMatchObject({ path: PATH, expectedHash: SAFE_TX_HASH });
+    } finally {
+      signOwner.mockRestore();
+    }
   });
 
   const FIELD_CHANGES = [
@@ -680,7 +708,6 @@ describe("confirm again with no record (the plan's point 6)", () => {
         return new Promise((resolve) => (answer = resolve));
       }),
       chromeWindowOf: () => null,
-      getDerivedWallets: async () => Object.values(mockRecords),
       chainName: () => 'Gnosis Chain',
       nativeSymbol: () => 'xDAI',
       checkFees: jest.fn(async () => null),
@@ -814,11 +841,28 @@ describe("a SafeMessage bound to the page's request", () => {
     const [sent] = ledgerRequests('safe.message_sign');
     expect([sent.context.caller, sent.params]).toEqual([
       'shell',
-      { safe: SAFE_INDEX, session: SESSION_ID, owner: LEDGER_INDEX },
+      { safe: SAFE_INDEX, session: SESSION_ID, owner: LEDGER_INDEX, expect: SAFE_EXPECT },
     ]);
     expect(devices.bytes()).toEqual(apdus);
     // The session's ID never left main.
     expect(JSON.stringify(signed)).not.toContain(SESSION_ID);
+  });
+
+  // freedom-core #702, as for its SafeTx above.
+  test("the Ledger owner's safe.message_sign passes the Safe on as `expect`, with the device", async () => {
+    await setup();
+    const state = await startSession();
+    world.lane = lane(messageStream().apdus, { done: () => ((world.messageCollected = 1), messageState()) });
+    const messageSign = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'messageSign');
+    try {
+      await coreMessages.sign(SAFE_INDEX, LEDGER_INDEX, state.token);
+      expect(messageSign).toHaveBeenCalledTimes(1);
+      const [params, options] = messageSign.mock.calls[0];
+      expect(params.expect).toEqual({ address: SAFE, kind: 'safe' });
+      expect(options.device).toMatchObject({ path: PATH, expectedHash: MESSAGE.hash });
+    } finally {
+      messageSign.mockRestore();
+    }
   });
 
   test("a session whose hash isn't main's SafeMessage for the page's request: refused, nothing sent", async () => {
@@ -855,15 +899,15 @@ describe("the Ledger owner's route (the plan's point 4)", () => {
     }
   });
 
-  test("LDG-3's point-11 path is gone: no signer takes a Safe approval, a Ledger's or a vault account's", () => {
+  test("LDG-3's point-11 path is gone: no signer takes a Safe approval, a Ledger's or a vault account's", async () => {
     const { getSigner } = require('../signers');
     for (const index of [LEDGER_INDEX, 0]) {
-      expect(() => getSigner(index, { safe: { id: 'f'.repeat(32), page: null } })).toThrow(
+      await expect(getSigner(index, { safe: { id: 'f'.repeat(32), page: null } })).rejects.toThrow(
         "A Safe's owners sign through the Safe's own steps"
       );
     }
     // A Ledger account's own signature is as before.
-    expect(() => getSigner(LEDGER_INDEX, {})).not.toThrow();
+    await expect(getSigner(LEDGER_INDEX, {})).resolves.toBeDefined();
   });
 });
 

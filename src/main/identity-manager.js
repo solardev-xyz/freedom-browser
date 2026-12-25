@@ -326,7 +326,7 @@ async function quickExportRecoveryPhrase() {
  * @returns {Promise<string>}
  */
 async function quickExportPrivateKeyForAccount(accountIndex) {
-  assertPrivateKeyExportable(accountIndex);
+  await assertPrivateKeyExportable(accountIndex);
   const privateKey = await vaultBackend.quickExportPrivateKey(accountIndex);
   afterUnlock();
   return privateKey;
@@ -1238,13 +1238,28 @@ async function exportRecoveryPhrase(password) {
 
 /**
  * Throw unless `accountIndex` holds a vault-derived key that can be
- * exported. Same guard as withVaultPrivateKey, so a deleted device account
- * (no record) cannot export a phantom mnemonic key derived at its index.
+ * exported, as the core answers which account signs there
+ * (wallet/account-resolve.js, `accounts.resolve`): a vault account the core
+ * signs as, or would once unlocked. So a deleted device account (no record)
+ * cannot export a phantom mnemonic key derived at its index, and two
+ * records at the index, a path the vault refuses, or accounts the core
+ * can't read now export nothing.
  */
-function assertPrivateKeyExportable(accountIndex) {
-  if (!hasVaultKey(accountIndex, getWalletRecord(accountIndex))) {
+async function assertPrivateKeyExportable(accountIndex) {
+  if (!Number.isSafeInteger(accountIndex) || accountIndex < 0) throw new Error('Invalid wallet index');
+  const resolve = require('./wallet/account-resolve');
+  let account;
+  try {
+    ({ account } = await resolve.resolveIndex(accountIndex));
+  } catch (err) {
+    // A device account gone has no key here either.
+    if (err?.code !== 'ACCOUNT_ABSENT') throw err;
+  }
+  if (account?.kind !== 'vault') {
     throw new Error('This account has no exportable private key — the key never leaves its device');
   }
+  const refused = resolve.signingRefusal(account);
+  if (refused) throw refused;
 }
 
 /**
@@ -1252,7 +1267,7 @@ function assertPrivateKeyExportable(accountIndex) {
  * verifies `password` (typed, or unsealed by Touch ID) first.
  */
 async function exportPrivateKeyForAccount(accountIndex, password) {
-  assertPrivateKeyExportable(accountIndex);
+  await assertPrivateKeyExportable(accountIndex);
   return vaultBackend.exportPrivateKey(password, accountIndex);
 }
 
@@ -1332,51 +1347,6 @@ function extraRecordFields(record) {
 }
 
 /**
- * Hardware accounts are allocated from a disjoint, never-reused slice of
- * the wallet index space, starting here.
- *
- * A wallet's `index` is two things at once: the account id every
- * persisted reference stores (dApp permissions, Swarm publisher
- * identities, `activeWalletIndex`) and — for mnemonic accounts — the
- * BIP-44 account index its key is derived at. Letting hardware accounts
- * take ids from that same pool breaks both roles: the mnemonic account
- * at the squatted derivation index can never be re-created (the hardware
- * guards block derivation at that index), stranding any funds it holds,
- * and every persisted reference to that index silently rebinds to a
- * different address and signing backend. The core allocates hardware
- * indices, monotonic and never reused (`accounts.add_ledger`, …).
- *
- * Mnemonic accounts at an explicit path share this slice for the same
- * reason: their index is only an account id, so it must not take a slot
- * from the default scheme or ever be reused.
- */
-const HARDWARE_INDEX_BASE = 1000000;
-
-function isHardwareWalletIndex(index) {
-  return Number.isInteger(index) && index >= HARDWARE_INDEX_BASE;
-}
-
-/**
- * Whether the vault holds the key for this index, the check every key
- * derivation for signing or export goes through.
- *
- * The high range is refused unless a mnemonic record there names its path:
- * a deleted device account has no record, and a stale reference to it (dApp
- * permission, publisher identity, an index from untrusted renderer code)
- * would otherwise derive a phantom key at m/44'/60'/<index>'/0/0.
- *
- * @param {number} walletIndex
- * @param {Object|null} record - The index's record from getWalletRecord
- * @returns {boolean}
- */
-function hasVaultKey(walletIndex, record) {
-  if (record && record.type !== WALLET_TYPES.MNEMONIC) {
-    return false;
-  }
-  return !isHardwareWalletIndex(walletIndex) || Boolean(record?.path);
-}
-
-/**
  * The wallet list stored in vault-meta, with the implicit pre-multi-wallet
  * default (just the main wallet) when `derivedWallets` was never written.
  *
@@ -1394,10 +1364,12 @@ function getWalletList(meta) {
 /**
  * Look up a single wallet account record by index, normalized: `type`
  * always present, address falling back to the stored main-wallet address
- * for index 0. Returns null when the index is unknown.
+ * for index 0. Returns null when the index is unknown, or the list is no
+ * list.
  *
- * Used by the signer factory and the vault-access guard to decide which
- * signing backend an index resolves to — must stay synchronous and cheap.
+ * For display and a device's own details (a Ledger's path) only: which
+ * account signs is the core's answer (wallet/account-resolve.js). Must
+ * stay synchronous and cheap.
  *
  * @param {number} walletIndex
  * @param {Object} [meta] - Already-loaded vault-meta, to skip the disk read
@@ -1407,7 +1379,10 @@ function getWalletRecord(walletIndex, meta = getVaultMeta()) {
   if (!meta) {
     return null;
   }
-  const record = getWalletList(meta).find((wallet) => wallet?.index === walletIndex);
+  const list = getWalletList(meta);
+  // A list that isn't one (the core sets such a file aside) is no record
+  // here, never a throw before the core's own refusal can be said.
+  const record = Array.isArray(list) ? list.find((wallet) => wallet?.index === walletIndex) : null;
   return record ? normalizedRecord(record, meta) : null;
 }
 
@@ -1424,68 +1399,6 @@ function normalizedRecord(record, meta) {
     type: record.type || WALLET_TYPES.MNEMONIC,
     ...extraRecordFields(record),
   };
-}
-
-/**
- * The wallet-list record stored with `address` (case-insensitive), as
- * getWalletRecord normalizes it, or null. An address names one record at
- * most: a second account at an address in the list is refused. Only stored
- * addresses count (a Safe's, a device's); synchronous and cheap.
- *
- * @param {string} address
- * @param {Object} [meta] - Already-loaded vault-meta, to skip the disk read
- * @returns {Object|null}
- */
-/**
- * As `findWalletRecordByAddress`, but a vault-meta.json that is there and
- * can't be read throws rather than answering none: a caller that would take
- * "none" as "removed" must not take a failed read for it.
- */
-function findWalletRecordByAddressStrict(address) {
-  const meta = readVaultMetaStrict();
-  return meta ? findWalletRecordByAddress(address, meta) : null;
-}
-
-/**
- * vault-meta.json as the core wrote it, read directly (Codex rounds 6 and 7
- * on #1563): null only when there is no such file and no vault (no
- * accounts). A file, or a directory, that can't be read throws, so "no
- * account" is never a failed read's answer (`existsSync` answers false for
- * both). So does a missing file while the vault exists, or beside a
- * `.unreadable` copy: the core moves a damaged file aside and lists no
- * accounts, which is metadata unavailable, not accounts removed.
- */
-function readVaultMetaStrict() {
-  const metaPath = getVaultMetaPath();
-  let text;
-  try {
-    text = fs.readFileSync(metaPath, 'utf-8');
-  } catch (err) {
-    if (err?.code !== 'ENOENT') throw err;
-    const movedAside = fs.existsSync(`${metaPath}.unreadable`);
-    const vault = fs.existsSync(path.join(getIdentityDataDir(), VAULT_FILE));
-    if (movedAside || vault) {
-      throw Object.assign(new Error("The wallet's account list is unavailable"), { code: 'ACCOUNTS_UNAVAILABLE' });
-    }
-    return null;
-  }
-  return JSON.parse(text);
-}
-
-function findWalletRecordByAddress(address, meta = getVaultMeta()) {
-  if (!meta || typeof address !== 'string' || !address) return null;
-  const wanted = address.toLowerCase();
-  // The very row with that address, normalized (the main wallet's address
-  // from `addresses.userWallet`), never another row looked up again by its
-  // index (Codex on #1564): two rows sharing an index keep their own names.
-  // One row at a time, the first match returned: a malformed row elsewhere
-  // in the list can't fail the lookup.
-  for (const row of getWalletList(meta)) {
-    if (!row || typeof row !== 'object') continue;
-    const wallet = normalizedRecord(row, meta);
-    if (typeof wallet.address === 'string' && wallet.address.toLowerCase() === wanted) return wallet;
-  }
-  return null;
 }
 
 /**
@@ -1670,8 +1583,36 @@ function recordRemoteAddressCheck(index, matched) {
  * @returns {number}
  */
 function getActiveWalletIndex() {
-  const meta = getVaultMeta();
-  return meta?.activeWalletIndex ?? 0;
+  // A hint for main's synchronous reads (a page's world, whether an
+  // auto-pay waits for a Ledger): the account that acts is the core's
+  // (`resolveActiveWalletIndex`).
+  // No file is the default, 0; a file main can't read, or an index that
+  // isn't one, throws: a failed read is never account 0 (Codex's eighth
+  // look at #1566).
+  const metaPath = getVaultMetaPath();
+  let meta;
+  try {
+    meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+  } catch (err) {
+    if (err?.code === 'ENOENT') return 0;
+    throw Object.assign(new Error("Freedom couldn't read the active account right now. Try again."), { code: 'ACCOUNTS_UNAVAILABLE' });
+  }
+  const active = meta?.activeWalletIndex;
+  if (active === undefined || active === null) return 0;
+  if (!Number.isSafeInteger(active) || active < 0) {
+    throw Object.assign(new Error("Freedom couldn't read the active account right now. Try again."), { code: 'ACCOUNTS_UNAVAILABLE' });
+  }
+  return active;
+}
+
+/**
+ * The active account's index as the core has it (`accounts.resolve`,
+ * wallet/account-resolve.js `resolveActiveIndex`): the account the Agent's
+ * and the domain flows' sends act as. Accounts the core can't read now
+ * throw ACCOUNTS_UNAVAILABLE, never answer 0.
+ */
+function resolveActiveWalletIndex(caller = null) {
+  return require('./wallet/account-resolve').resolveActiveIndex({ caller });
 }
 
 /**
@@ -1792,6 +1733,8 @@ const PENDING_SAFE_UNKNOWN_TEXT =
 const REMOVAL_UNREADABLE_TEXT =
   "Freedom couldn't read this account's details, so nothing was removed. Try again.";
 const REMOVAL_UNKNOWN_TEXT = "This account isn't in your wallet.";
+const REMOVAL_DUPLICATE_TEXT =
+  "Two accounts in your wallet have this account's number, so nothing was removed. Removing it would remove both.";
 const REMOVAL_HELD_UNKNOWN_TEXT =
   "Freedom couldn't check this account's payments that haven't gone through, so nothing was removed. Try again.";
 /** The code of a removal refused because main couldn't be sure which account it is. */
@@ -1806,15 +1749,10 @@ const ACCOUNT_UNKNOWN = 'ACCOUNT_UNKNOWN';
  * own board may do. An activation or execution held in the intent journal
  * doesn't block it: the panel says what stays possible (`heldWorkOf`).
  */
-async function pendingSafeWork(index, record) {
+async function pendingSafeWork(index, record, wallets) {
   if (!record) return null;
-  const meta = getVaultMeta();
   const safes =
-    record.type === WALLET_TYPES.SAFE
-      ? [index]
-      : (meta ? getWalletList(meta) : [])
-          .filter((wallet) => wallet.type === WALLET_TYPES.SAFE && Array.isArray(wallet.owners) && wallet.owners.includes(index))
-          .map((wallet) => wallet.index);
+    record.type === WALLET_TYPES.SAFE ? [index] : safesOwning(index, wallets).map((wallet) => wallet.index);
   const pendingStore = require('./wallet/safe/pending-store');
   for (const safeIndex of safes) {
     // A live request blocks the removal; an ended one whose cleanup failed
@@ -1840,28 +1778,62 @@ async function pendingSafeWork(index, record) {
 }
 
 /**
- * Main's record of account `index`, read from vault-meta.json, which the
- * core writes: null when the file has no such account (or there is no
- * file). A file that is there and can't be read throws ACCOUNT_UNKNOWN: a
- * removal never goes ahead on a guess at what the account is.
+ * Account `index` as the core reads it for its removal (`accounts.resolve`,
+ * wallet/account-resolve.js; freedom-browser #1566): `{ record, wallets }`,
+ * or null when no record names the index. `record` is its type, name, the
+ * address its record holds and, from the core's list (`wallets`, whose
+ * Safes' owners the checks read), its path and a Safe's setup. Main reads
+ * no metadata of its own to decide: accounts the core can't read now, or
+ * two records at the index (the core would remove both), refuse with
+ * ACCOUNT_UNKNOWN; a refusal the core answers itself (an older core's
+ * `requirement_unmet`) stands.
  */
-function removalRecordOf(index) {
-  let meta;
+async function removalAccountOf(index, caller) {
+  const resolve = require('./wallet/account-resolve');
+  let accounts;
+  let wallets;
   try {
-    meta = readVaultMetaStrict();
-  } catch {
-    throw Object.assign(new Error(REMOVAL_UNREADABLE_TEXT), { code: ACCOUNT_UNKNOWN });
+    ({ accounts } = await resolve.resolveAll({ caller }));
+    const here = accounts.filter((account) => account?.index === index);
+    if (here.some((account) => account.duplicate === true)) {
+      throw Object.assign(new Error(REMOVAL_DUPLICATE_TEXT), { code: ACCOUNT_UNKNOWN });
+    }
+    if (here.length === 0) return null;
+    wallets = await getDerivedWallets(caller);
+    const account = here[0];
+    const listed = (Array.isArray(wallets) ? wallets : []).find((wallet) => wallet?.index === index) ?? {};
+    return {
+      wallets: Array.isArray(wallets) ? wallets : [],
+      record: {
+        ...listed,
+        index,
+        type: resolve.typeOf(account) ?? account.kind,
+        name: typeof account.name === 'string' ? account.name : listed.name,
+        // The address that signs as the account, the one the panel shows and
+        // whose waiting payments it counts (Codex's eighth look at #1566);
+        // a Safe's is its own. An unlocked vault's key may differ from what
+        // its record stores.
+        address: (account.kind === 'safe' ? account.recorded_address : account.address ?? account.recorded_address) ?? null,
+        // Whether `address` is the one that signs: a vault account's key is
+        // known only while the core derives it (unlocked, at a path it
+        // takes). Otherwise its waiting payments can't be counted: the
+        // panel says so, never a count of the stored address's (Codex's
+        // ninth look at #1566).
+        signsKnown: account.kind !== 'vault' || account.can_sign === true,
+      },
+    };
+  } catch (err) {
+    if (err?.code === 'ACCOUNTS_UNAVAILABLE' || err?.code === 'storage' || isStateUnknown(err)) {
+      throw Object.assign(new Error(REMOVAL_UNREADABLE_TEXT), { code: ACCOUNT_UNKNOWN });
+    }
+    throw err;
   }
-  return meta ? getWalletRecord(index, meta) : null;
 }
 
-/** The Safe in main's records that names account `index` as an owner, or null. */
-function safeOwning(index) {
-  const meta = getVaultMeta();
-  return (
-    (meta ? getWalletList(meta) : []).find(
-      (wallet) => wallet.type === WALLET_TYPES.SAFE && Array.isArray(wallet.owners) && wallet.owners.includes(index)
-    ) ?? null
+/** The Safes in the core's list (`wallets`) that name account `index` as an owner. */
+function safesOwning(index, wallets) {
+  return (Array.isArray(wallets) ? wallets : []).filter(
+    (wallet) => wallet?.type === WALLET_TYPES.SAFE && Array.isArray(wallet.owners) && wallet.owners.includes(index)
   );
 }
 
@@ -1956,17 +1928,16 @@ async function deleteInTurn(index, caller, { sender = null } = {}) {
   // The core's feed store answers with a promise.
   const references =
     Number.isInteger(index) && index >= 0 ? await getSwarmPublisherIdentityReferences(index) : [];
-  // Main's record of the account, read once (Codex round 4 on #1563): the
-  // one identity the exclusion, the checks and the panel use. None in the
-  // file: the core's list says whether there is one (and an older core
-  // refuses that read as it refuses the removal); either way nothing is
-  // removed on main's guess.
-  const record = removalRecordOf(index);
-  if (!record) {
-    const listed = await getDerivedWallets(caller);
-    const there = Array.isArray(listed) && listed.some((wallet) => wallet?.index === index);
-    throw Object.assign(new Error(there ? REMOVAL_UNREADABLE_TEXT : REMOVAL_UNKNOWN_TEXT), { code: ACCOUNT_UNKNOWN });
+  // The account as the core reads it, once (Codex round 4 on #1563): the
+  // one identity the exclusion, the checks and the panel use. None at the
+  // index: nothing is removed, but for the main wallet, which the core
+  // refuses itself.
+  const found = await removalAccountOf(index, caller);
+  if (!found && index !== 0) {
+    throw Object.assign(new Error(REMOVAL_UNKNOWN_TEXT), { code: ACCOUNT_UNKNOWN });
   }
+  if (!found) return vaultBackend.accounts.remove(index, references, caller);
+  const { record, wallets } = found;
   const isSafe = record.type === WALLET_TYPES.SAFE;
   // Lazy requires (the Safe modules are dependency-light) keep the Safe
   // stack out of ordinary wallet operations.
@@ -1974,14 +1945,14 @@ async function deleteInTurn(index, caller, { sender = null } = {}) {
   const deletion = safeApprovals ? safeApprovals.beginDeletion(index, record.address) : null;
   try {
     // Under the exclusion, still the same account.
-    if (isSafe && !sameAccount(record, removalRecordOf(index))) {
+    if (isSafe && !sameAccount(record, (await removalAccountOf(index, caller))?.record)) {
       throw Object.assign(new Error(REMOVAL_UNREADABLE_TEXT), { code: ACCOUNT_UNKNOWN });
     }
-    const waiting = await pendingSafeWork(index, record);
+    const waiting = await pendingSafeWork(index, record, wallets);
     if (waiting) throw Object.assign(new Error(waiting), { code: SAFE_PENDING_WORK });
     // A Safe's owner is refused here, never sent to the core on a check it
     // might no longer hold (Codex round 5 on #1563).
-    const owner = index === 0 ? null : safeOwning(index);
+    const owner = index === 0 ? null : (safesOwning(index, wallets)[0] ?? null);
     if (owner) {
       throw Object.assign(new Error(`This account is an owner of "${owner.name}" — delete that Safe account first`), {
         code: 'SAFE_OWNER',
@@ -2434,15 +2405,10 @@ module.exports = {
 
   // Multi-wallet operations
   WALLET_TYPES,
-  HARDWARE_INDEX_BASE,
-  isHardwareWalletIndex,
-  hasVaultKey,
   getWalletRecord,
-  findWalletRecordByAddress,
-  findWalletRecordByAddressStrict,
-  readVaultMetaStrict,
   getDerivedWallets,
   getActiveWalletIndex,
+  resolveActiveWalletIndex,
   setActiveWalletIndex,
   createDerivedWallet,
   addWalletAtPath,

@@ -7,7 +7,7 @@
  * executions, recorded whether or not any was sent yet. None of
  * it blocks the removal, and none of it goes with it: Held payments still
  * sends each again by its bytes, and replaces a payment once its account is
- * added again (intent-ipc.js `signerIndexOf`, by its address). A journal
+ * added again (intent-ipc.js `replacementAccountOf`, by its address). A journal
  * that can't answer throws.
  */
 async function heldWorkOf(record) {
@@ -18,6 +18,11 @@ async function heldWorkOf(record) {
   const waiting = new Set(((await require('./intent-ipc').waitingIntents()) || []).map((intent) => intent.intentId));
   const held = ((await store.held()) || []).filter((intent) => waiting.has(intent?.intentId));
   if (record.type !== 'safe') {
+    // A vault account whose signing key isn't known now (locked, or a path
+    // the vault refuses): its payments can't be told apart, so their count
+    // is unknown (null), never the stored address's (Codex's ninth look at
+    // #1566).
+    if (record.signsKnown === false) return { payments: null, activation: false, executions: 0 };
     return { payments: held.filter((intent) => sameAddress(intent?.sender, record.address)).length, activation: false, executions: 0 };
   }
   const { deployIntentKey, DEPLOY_CHAIN_ID } = require('./safe/core-accounts');

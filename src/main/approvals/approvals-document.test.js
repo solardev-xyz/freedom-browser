@@ -12,6 +12,7 @@ const nativeDialogs = require('../windows/native-dialogs');
 const { createPageDocuments } = require('../page/page-documents');
 const { createPageRequests } = require('../page/page-requests');
 const { createWalletApprovals, REJECTED, LIMITED } = require('./wallet-approvals');
+const { accountResolveFor, metaOf } = require('../../../test/helpers/accounts-resolve-core');
 
 // The identity core's approval tokens (design 0012, APB-1), simulated: main's
 // issuer mints through it.
@@ -1653,17 +1654,20 @@ describe('APS-3: the wallet\'s own approvals, through walletPrompt to the docume
   const TO = '0x2222222222222222222222222222222222222222';
   const WALLETS = [
     { index: 0, name: 'Main Wallet', address: ACCOUNT, type: 'mnemonic' },
-    { index: 1, name: 'Ledger', address: TO, type: 'ledger' },
+    { index: 1, name: 'Ledger', address: TO, type: 'ledger', path: "44'/60'/0'/0/0" },
   ];
   const SEND = { chainId: 100, to: TO, value: '1', data: '0x', gasLimit: '21000', gasPrice: '1000000000' };
   const BELOW = { maxCost: '21000000000000', comparable: true, ratio: '1.0', above: false, oneEndpoint: false, basis: 'header', autoApprove: true };
   const chrome = { id: 501 };
+  // The accounts the panel labels: the identity core's answer over WALLETS
+  // (`accounts.resolve`, freedom-browser #1566).
+  const accounts = () => accountResolveFor(() => metaOf(WALLETS), { unlocked: true });
 
   function walletApprovals(env, { checkFees = async () => BELOW, atPress = [] } = {}) {
     return createWalletApprovals({
       walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
       chromeWindowOf: (contents) => (contents?.id >= 500 && contents.id < 600 ? contents.id - 500 : null),
-      getDerivedWallets: async () => WALLETS,
+      accounts: accounts(),
       checkFees,
       checkAtApproval: async () => (atPress.length ? atPress.shift() : { ...BELOW, askAgain: false }),
     });
@@ -1729,7 +1733,7 @@ describe('APS-3: the wallet\'s own approvals, through walletPrompt to the docume
     const approvals = createWalletApprovals({
       walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
       chromeWindowOf: (sent) => (sent?.id === 501 ? 1 : null),
-      getDerivedWallets: async () => WALLETS,
+      accounts: accounts(),
       checkFees: async () => BELOW,
       checkAtApproval: async () => ({ ...BELOW, askAgain: false }),
     });
@@ -1815,7 +1819,8 @@ describe('the prompt budget, through wallet:confirm-signing and a page\'s prompt
     createWalletApprovals({
       walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
       chromeWindowOf: (contents) => (contents?.id >= 500 && contents.id < 600 ? contents.id - 500 : null),
-      getDerivedWallets: async () => WALLETS,
+      // The identity core's answer over WALLETS (`accounts.resolve`).
+      accounts: accountResolveFor(() => metaOf(WALLETS), { unlocked: true }),
     });
 
   test('many concurrent confirmations from one window: past its 64 open prompts each is refused, nothing asked or minted', async () => {
@@ -2948,9 +2953,22 @@ describe("the wallet board opens when the panel reports its prompt on screen", (
     createdAt: 1,
     status: 'awaiting',
   };
+  // The board's Safe and owners as the identity core answers them
+  // (`accounts.resolve`, freedom-browser #1566), the vault's keys the
+  // addresses its records store.
+  const boardRecords = [
+    { index: 0, name: 'Owner A', address: boardOwner(0).address, type: 'mnemonic' },
+    { index: 1, name: 'Owner B', address: boardOwner(1).address, type: 'mnemonic' },
+    { index: 5, name: 'Joint', address: '0x' + '5a'.repeat(20), type: 'safe', owners: [0, 1], threshold: 2, deployed: { 100: { verified: true } } },
+  ];
+  const boardAccounts = accountResolveFor(() => metaOf(boardRecords), {
+    unlocked: true,
+    derive: (index) => boardRecords.find((record) => record.index === index)?.address,
+  });
   function boardsOn(env) {
     const { createSafeBoards } = require('./safe-boards');
     return createSafeBoards({
+      resolveAccounts: () => boardAccounts.resolveAll(),
       getDerivedWallets: async () => [],
       sends: {
         refresh: async () => {},

@@ -53,7 +53,7 @@ jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn
 // Every signature a Safe executor makes, by wallet index and nonce.
 const mockSignatures = [];
 jest.mock('./signers', () => ({
-  getSigner: (index) => {
+  getSigner: async (index) => {
     const signer = require('./safe/__tests__/helpers/test-owners').createTestSigner(index);
     return {
       ...signer,
@@ -761,13 +761,13 @@ describe('Safe', () => {
   const DEPLOY = { to: '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67', value: '0', data: '0x1688f0b9', gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000', chainId: CHAIN };
 
   /** One execution attempt, as core-sends.js makes one: signAndRecord under execIntentKey. */
-  function execute(executorIndex = 0) {
+  async function execute(executorIndex = 0) {
     const { signAndRecord } = require('./tx-recorder');
     const { execIntentKey } = require('./safe/core-sends');
     const { getSigner } = require('./signers');
     return signAndRecord(
       EXEC,
-      getSigner(executorIndex),
+      await getSigner(executorIndex),
       {
         kind: 'safe-send',
         fromAddress: SAFE_ADDRESS,
@@ -780,13 +780,13 @@ describe('Safe', () => {
   }
 
   /** One activation attempt, as core-accounts.js makes one: signAndRecord under deployIntentKey. */
-  function deploy(executorIndex = 0, { freshOnly = false } = {}) {
+  async function deploy(executorIndex = 0, { freshOnly = false } = {}) {
     const { signAndRecord } = require('./tx-recorder');
     const { deployIntentKey } = require('./safe/core-accounts');
     const { getSigner } = require('./signers');
     return signAndRecord(
       DEPLOY,
-      getSigner(executorIndex),
+      await getSigner(executorIndex),
       { kind: 'safe-deploy', toAddress: SAFE_ADDRESS, amount: '0', metadata: { safeAddress: SAFE_ADDRESS } },
       { intentKey: deployIntentKey(CHAIN, SAFE_ADDRESS), freshOnly }
     );

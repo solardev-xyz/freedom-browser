@@ -31,20 +31,42 @@ const mockFromWebContents = jest.fn(() => null);
 // `approval.revoke`.
 const mockCore = require('../../../test/helpers/simulated-approvals').simulatedApprovals();
 jest.mock('../core/vault-backend', () => ({ vaultBackend: { approval: mockCore.approval, x402: mockCore.x402 } }));
+// The vault's lock is one for the core's x402 signing and for its account
+// answers below, as the real core's is: a test sets it on the core.
+const { getAddress } = require('ethers');
+const mockVault = { locked: false };
+const setX402Locked = mockCore.setX402Locked;
+mockCore.setX402Locked = (locked) => {
+  mockVault.locked = locked === true;
+  setX402Locked(locked);
+};
 
 const mockGetActiveWalletIndex = jest.fn(() => 0);
+const mockCoreActive = { value: null };
 const mockGetWalletRecord = jest.fn(() => null);
 const mockGetActiveWalletAddress = jest.fn(async () => '0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
+// The vault's key at an index, as the core derives it unlocked: account 0's
+// is the address this suite pays from; a test may give another index one.
+const mockVaultAddress = { 0: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' };
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => mockGetActiveWalletIndex(),
   getActiveWalletAddress: () => mockGetActiveWalletAddress(),
   // Every account here is the vault's own (a device account's index is 100+).
   getWalletRecord: (index) => mockGetWalletRecord(index),
-  isHardwareWalletIndex: (index) => index >= 100,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic' },
 }));
+// Which account pays, as the identity core answers it (`accounts.resolve`,
+// freedom-browser #1566) over the record mockGetWalletRecord gives at the
+// index: every account here is the vault's own, with no record of its own
+// unless a test gives one.
+jest.mock('../wallet/account-resolve', () =>
+  require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex((index) => mockGetWalletRecord(index), {
+    unlocked: () => !mockVault.locked,
+    derive: (index, path) => mockVaultAddress[index] ?? require('../../../test/helpers/accounts-resolve-core').derivedAddress(index, path),
+    // The core's active account: main's read's unless a test says another.
+    active: () => mockCoreActive.value ?? mockGetActiveWalletIndex(),
+  })
+);
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));
 
 // balance-service is dragged in via x402:get-details enrichment +
@@ -166,6 +188,7 @@ beforeEach(async () => {
   intercept.clearAllPendingUnlockResume();
   intercept.clearAllPendingUnlockWaits();
   mockCore.reset();
+  mockVault.locked = false;
   mockCore.x402.authorize = coreAuthorize;
   signed.length = 0;
   mockCore.setX402Signer(signPayment);
@@ -359,13 +382,47 @@ describe('x402:get-details', () => {
       });
     detect();
     mockGetActiveWalletIndex.mockReturnValue(3);
-    mockGetActiveWalletAddress.mockResolvedValueOnce('0x' + '3c'.repeat(20));
-    const read = await ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42 });
-    expect(read.account).toEqual({ index: 3, address: '0x' + '3c'.repeat(20) });
-    mockGetActiveWalletAddress.mockResolvedValueOnce(null);
-    const locked = await ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42 });
-    expect(locked.account).toBeNull();
+    mockVaultAddress[3] = '0x' + '3c'.repeat(20);
+    try {
+      const read = await ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42 });
+      expect(read.account).toEqual({ index: 3, address: getAddress('0x' + '3c'.repeat(20)) });
+      // Locked, the vault's key isn't known, and the account has no record
+      // whose address could stand for it: no payer named.
+      mockVault.locked = true;
+      const locked = await ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42 });
+      expect(locked.account).toBeNull();
+    } finally {
+      mockVault.locked = false;
+      delete mockVaultAddress[3];
+      mockGetActiveWalletIndex.mockReturnValue(0);
+    }
+  });
+
+  // Codex's review of #1566 after the 0.48.0 merge (B2): the card's payer,
+  // its address and its balances are one account's, from the core's one
+  // answer, even when another window switches the account while the card
+  // loads (main's own read of the file then names another).
+  test('an account switched while the card loads: its index, address and balance request are one account\'s', async () => {
+    require('./intercept').detectPaymentRequiredHandler({
+      webContentsId: 42,
+      url: 'https://api.example/article',
+      statusLine: 'HTTP/1.1 402 Payment Required',
+      responseHeaders: { 'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(v2Detected().requirements)).toString('base64')] },
+    });
+    mockCoreActive.value = 2;
+    mockVaultAddress[2] = '0x' + '2b'.repeat(20);
     mockGetActiveWalletIndex.mockReturnValue(0);
+    mockGetActiveWalletAddress.mockResolvedValue('0x' + '0a'.repeat(20));
+    mockGetBalancesWithCache.mockClear();
+    try {
+      const read = await ipcHandlers['x402:get-details'](fromChrome, { webContentsId: 42 });
+      expect(read.account).toEqual({ index: 2, address: getAddress('0x' + '2b'.repeat(20)) });
+      expect(mockGetBalancesWithCache).toHaveBeenCalledWith(getAddress('0x' + '2b'.repeat(20)), false);
+    } finally {
+      mockCoreActive.value = null;
+      delete mockVaultAddress[2];
+      mockGetActiveWalletAddress.mockResolvedValue('0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
+    }
   });
 
   test('returns null asset when the token is not in the allowlist', async () => {
@@ -557,6 +614,31 @@ describe('x402:approve', () => {
     requirements: v2Detected().requirements,
     resourceType: 'mainFrame',
     custodyVersion: userPageCustodyVersion(42),
+  });
+
+  // Codex's eighth look at #1566: the account that pays is the one the core
+  // has active, never main's own reading of the file: the card's token for
+  // it pays from it, and one minted for main's reading is refused.
+  test("pays from the core's active account, not main's reading", async () => {
+    mockCoreActive.value = 2;
+    mockGetActiveWalletIndex.mockReturnValue(0);
+    try {
+      seedDetection(42);
+      webContents.fromId.mockReturnValue(hostedTab({ loadURL: jest.fn().mockResolvedValue() }));
+      // A token minted for main's reading (0) binds no payment from 2: the
+      // core refuses it, and nothing is paid from 0.
+      const refused = await approveAsCard(42, { walletIndex: 0 });
+      expect(refused).toMatchObject({ success: false });
+      seedDetection(42);
+      const paid = await approveAsCard(42, { walletIndex: 2 });
+      expect(paid).toMatchObject({ success: true });
+      const accounts = mockCore.calls.filter((call) => call.method === 'x402.authorize').map((call) => call.params.account);
+      expect(accounts.length).toBeGreaterThan(0);
+      expect(accounts.every((account) => account === 2)).toBe(true);
+    } finally {
+      mockCoreActive.value = null;
+      mockGetActiveWalletIndex.mockReturnValue(0);
+    }
   });
 
   // Codex's fifth review of #1599: a page's own payment acts only while the
@@ -2864,12 +2946,16 @@ describe('x402:refresh-balances', () => {
   });
 
   test('returns an error when the active wallet address can\'t be resolved (vault locked / no wallet)', async () => {
-    // `mockResolvedValueOnce` queues a one-shot override; the default
-    // (set at jest.mock time) stays intact for later tests.
-    mockGetActiveWalletAddress.mockResolvedValueOnce(null);
-    const result = await ipcHandlers['x402:refresh-balances'](senderEvent(42));
-    expect(result.success).toBe(false);
-    expect(result.error).toMatch(/no active wallet/i);
+    // The core's active account, locked and with no record whose address
+    // could stand for its key: no address.
+    mockVault.locked = true;
+    try {
+      const result = await ipcHandlers['x402:refresh-balances'](senderEvent(42));
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/no active wallet/i);
+    } finally {
+      mockVault.locked = false;
+    }
   });
 
   test('surfaces fetch errors instead of broadcasting stale state', async () => {

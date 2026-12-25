@@ -7,6 +7,7 @@
 
 const { createWalletApprovals, PROMPT_KINDS, REJECTED, NO_ACCOUNT, transferOf } = require('./wallet-approvals');
 const kinds = require('../../renderer/approvals/approvals-kinds.js');
+const { accountResolveFor, derivedAddress, metaOf, SET_ASIDE } = require('../../../test/helpers/accounts-resolve-core');
 
 const ACTIVE = '0x1111111111111111111111111111111111111111';
 const SAFE = '0x3333333333333333333333333333333333333333';
@@ -14,9 +15,17 @@ const TO = '0x2222222222222222222222222222222222222222';
 const HASH = `0x${'ab'.repeat(32)}`;
 const WALLETS = [
   { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
-  { index: 1, name: 'Ledger', address: TO, type: 'ledger' },
+  { index: 1, name: 'Ledger', address: TO, type: 'ledger', path: "44'/60'/0'/0/0" },
   { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' },
 ];
+// The vault's own keys, by index, as the core derives them while unlocked:
+// the main wallet's is the address its record holds. Any other index's is
+// one of its own (accounts-resolve-core.js `derivedAddress`), never what a
+// record stores, so a stale stored address shows as stale.
+const VAULT_KEYS = { 0: ACTIVE };
+// A device account's index with no record there: the core has no account
+// at it (a vault index with no record is the key the vault derives there).
+const GONE = 1000007;
 const BELOW = { maxCost: '21000000000000', comparable: true, ratio: '1.0', above: false, oneEndpoint: false, basis: 'header', autoApprove: true };
 const ABOVE = { ...BELOW, ratio: '4.5', above: true, autoApprove: false };
 
@@ -73,14 +82,21 @@ const echoEntry = async (intentId, payload) => ({
   fields: { gasLimit: '21000', gasPrice: '1000000000' },
 });
 
-// Main's own metadata, read strictly: by default it lists no such address.
+// Which account the panel labels is the identity core's answer
+// (`accounts.resolve`, freedom-browser #1566, option B): account-resolve.js
+// over the core's fake (test/helpers/accounts-resolve-core.js), reading
+// `meta`, the vault-meta.json value (`SET_ASIDE` for one the core set
+// aside), the vault unlocked or not; `fail`, a code every request fails with.
 function setup({
   verdict = BELOW,
   atPress = [],
-  wallets = async () => WALLETS,
+  meta = metaOf(WALLETS),
+  unlocked = true,
+  fail = null,
+  vault = true,
+  keys = VAULT_KEYS,
   now = () => 0,
   heldIntent = echoEntry,
-  localAccountByAddress = () => null,
 } = {}) {
   const prompts = [];
   const decisions = [];
@@ -97,12 +113,16 @@ function setup({
       return typeof next === 'function' ? next(spec) : next;
     }),
     chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
-    getDerivedWallets: wallets,
+    accounts: accountResolveFor(() => meta, {
+      unlocked,
+      fail,
+      vault,
+      derive: (index, path) => (path ? null : keys[index]) ?? require('../../../test/helpers/accounts-resolve-core').derivedAddress(index, path),
+    }),
     ...X402_DEPS,
     checkFees: jest.fn(async () => verdict),
     checkAtApproval,
     heldIntent,
-    localAccountByAddress,
     now: () => now(),
   });
   return { approvals, prompts, decisions, checkAtApproval };
@@ -112,6 +132,64 @@ const chrome = { id: 501 };
 const message = (kind, view) => ({ handle: 'c'.repeat(64), revision: 1, guest: null, kind, site: { key: 'freedom:wallet', label: 'Your wallet' }, view });
 
 describe('the wallet kinds ask in the window\'s panel', () => {
+  // Codex's eighth look at #1566: a send's token signs as its account, so
+  // the panel takes the core's latest answer for it, at its view and again
+  // right before the token is minted. An account that stopped being one the
+  // core signs as (here its record gains a path the vault refuses, its
+  // stored address still the right one) is refused, and nothing is minted.
+  // Codex's ninth look at #1566: shown locked by the address its record
+  // stores, the account is unlocked while the prompt is up and its key is
+  // another: nothing is minted, and the user asks again. Otherwise the
+  // account the user saw goes with the token, for the send to check.
+  test('an account unlocked to another key while the prompt is up mints nothing; the token carries the account shown', async () => {
+    const [, payload] = PAYLOADS['wallet-send'];
+    const vault = { unlocked: false };
+    const env = setup({ unlocked: () => vault.unlocked, keys: {} });
+    const push = env.prompts.push.bind(env.prompts);
+    env.prompts.push = (prompt) => {
+      vault.unlocked = true;
+      return push(prompt);
+    };
+    const onApproved = jest.fn(async () => ({ token: 't' }));
+    await expect(env.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false }, onApproved)).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^This account now signs as another address than the one shown/),
+    });
+    expect(env.prompts[0].view.account).toMatchObject({ index: 0, address: ACTIVE });
+    expect(onApproved).not.toHaveBeenCalled();
+
+    const steady = setup({ unlocked: false });
+    const outcome = await steady.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false }, onApproved);
+    expect(outcome).toEqual({ token: 't', approved: true });
+    expect(outcome.account).toEqual({ index: 0, address: ACTIVE, type: 'mnemonic' });
+  });
+
+  test("an account the core no longer signs as: refused at the view, and again right before the mint", async () => {
+    const [, payload] = PAYLOADS['wallet-send'];
+    const refusedAtView = setup({ meta: metaOf([{ ...WALLETS[0], path: 7 }, ...WALLETS.slice(1)]) });
+    const onApproved = jest.fn(async () => ({ token: 't' }));
+    await expect(refusedAtView.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false }, onApproved)).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/derivation path can't be used to sign\. Nothing was asked\.$/),
+    });
+    expect(refusedAtView.prompts).toHaveLength(0);
+
+    const meta = metaOf(WALLETS.map((wallet) => ({ ...wallet })));
+    const env = setup({ meta });
+    // The record gains the path while the prompt is up.
+    const push = env.prompts.push.bind(env.prompts);
+    env.prompts.push = (prompt) => {
+      meta.derivedWallets[0].path = 7;
+      return push(prompt);
+    };
+    await expect(env.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 0, payload, feeChecked: false }, onApproved)).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/derivation path/),
+    });
+    expect(env.prompts).toHaveLength(1);
+    expect(onApproved).not.toHaveBeenCalled();
+  });
+
   test.each(Object.keys(PAYLOADS))('%s: main\'s view fits its template\'s schema, and an approval says yes', async (kind) => {
     const env = setup();
     const [index, payload] = PAYLOADS[kind];
@@ -224,22 +302,32 @@ describe('each decision is released once what it started is done', () => {
 });
 
 // Codex, #1210: a token that binds an account's index is asked for only
-// with that account, as main's wallet list has it, in the panel.
+// with that account, as the identity core answers it (`accounts.resolve`,
+// freedom-browser #1566, option B), in the panel.
 describe('an index-bound kind whose account main can\'t show asks nothing', () => {
-  test.each(['wallet-send', 'safe-send'])('%s: the wallet list unreadable, or no account at its index', async (kind) => {
+  const UNREADABLE = "Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again.";
+
+  test.each(['wallet-send', 'safe-send'])('%s: accounts the core can\'t read, two records at its index, or no account there', async (kind) => {
     const [index, payload] = PAYLOADS[kind];
     const bound = kind === 'wallet-send' ? 0 : index;
     const feeChecked = kind !== 'safe-send';
-    const unreadable = setup({
-      wallets: async () => {
-        throw new Error('vault meta unreadable');
-      },
+    // The core can't read the accounts now, or set a damaged file aside: no
+    // answer, said as such, nothing asked.
+    for (const env of [setup({ fail: 'storage' }), setup({ meta: SET_ASIDE })]) {
+      await expect(env.approvals.confirm({ sender: chrome, kind, index: bound, payload, feeChecked })).rejects.toMatchObject({
+        code: 'ACCOUNT_UNKNOWN',
+        message: UNREADABLE,
+      });
+      expect(env.prompts).toHaveLength(0);
+    }
+    // Two records at the index: no one account to show.
+    const twice = setup({ meta: metaOf([...WALLETS, { ...WALLETS.find((wallet) => wallet.index === bound), name: 'Other' }]) });
+    await expect(twice.approvals.confirm({ sender: chrome, kind, index: bound, payload, feeChecked })).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^Two accounts in your wallet have this account's number/),
     });
-    expect(await unreadable.approvals.confirm({ sender: chrome, kind, index: bound, payload, feeChecked })).toEqual(NO_ACCOUNT);
-    expect(unreadable.prompts).toHaveLength(0);
-    const notAList = setup({ wallets: async () => null });
-    expect(await notAList.approvals.confirm({ sender: chrome, kind, index: bound, payload, feeChecked })).toEqual(NO_ACCOUNT);
-    for (const missing of [7, null, '0', 1.5]) {
+    expect(twice.prompts).toHaveLength(0);
+    for (const missing of [GONE, null, '0', 1.5]) {
       const env = setup();
       expect(await env.approvals.confirm({ sender: chrome, kind, index: missing, payload, feeChecked })).toEqual(NO_ACCOUNT);
       expect(env.prompts).toHaveLength(0);
@@ -247,20 +335,18 @@ describe('an index-bound kind whose account main can\'t show asks nothing', () =
     expect(NO_ACCOUNT).toMatchObject({ approved: false, code: 'ACCOUNT_UNKNOWN' });
   });
 
-  // Codex round 8 on #1563: a list the core couldn't give is no answer.
-  // Main's own metadata, read strictly, says whether the sender is an
-  // account (labelled), has left the wallet (its address alone), or can't
-  // be read (nothing asked).
-  const rejected = async () => {
-    throw new Error('the core is not running');
-  };
+  // Codex round 8 on #1563, and #1566's option B: a held payment's sender is
+  // labelled as the core answers its address: the account that signs for
+  // it, or, when no record holds it, the address alone, as not in this
+  // wallet. Main reads no metadata of its own for it.
   const MAIN_RECORD = { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' };
+  const NOT_IN_WALLET = { index: null, name: '', address: ACTIVE, type: 'unknown' };
 
-  test("an intent's sender that has left the wallet: its metadata read and listing none, its address shows, as not in this wallet", async () => {
-    const env = setup({ wallets: rejected, localAccountByAddress: () => null });
+  test("an intent's sender that has left the wallet: no record holds its address, so its address shows, as not in this wallet", async () => {
+    const env = setup({ meta: metaOf(WALLETS.filter((wallet) => wallet.address !== ACTIVE)) });
     const [, payload] = PAYLOADS['intent-close'];
     expect(await env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload })).toEqual({ approved: true });
-    expect(env.prompts[0].view.account).toEqual({ index: null, name: '', address: ACTIVE, type: 'unknown' });
+    expect(env.prompts[0].view.account).toEqual(NOT_IN_WALLET);
     expect(kinds.checkMessage(message('wallet.intent_close', env.prompts[0].view)).valid).toBe(true);
   });
 
@@ -268,74 +354,244 @@ describe('an index-bound kind whose account main can\'t show asks nothing', () =
     ['Send again', 'intent-resend'],
     ['Raise the fee', 'intent-replace'],
     ['Close payment', 'intent-close'],
-  ])('%s with the core\'s list refused: the sender labelled from main\'s own metadata', async (_label, kind) => {
-    const env = setup({ wallets: rejected, localAccountByAddress: (address) => (address.toLowerCase() === ACTIVE.toLowerCase() ? MAIN_RECORD : null) });
+  ])('%s: the sender labelled as the core answers it', async (_label, kind) => {
+    const env = setup();
     const [, payload] = PAYLOADS[kind];
     await env.approvals.confirm({ sender: chrome, kind, index: null, payload, feeChecked: false }, () => ({}));
     expect(env.prompts[0].view.account).toEqual(MAIN_RECORD);
   });
 
-  // Codex on #1564: the real lookup over main's metadata. Two rows sharing
-  // an index keep their own names; the main wallet's address comes from
-  // `addresses.userWallet`; a record of another address asks nothing.
-  const realLookup = (meta) => (address) => jest.requireActual('../identity-manager').findWalletRecordByAddress(address, meta);
+  // Codex on #1564, now as the core reads the file. Two rows sharing an
+  // index never show the other's name. Under the core's reading (#1566,
+  // option B) neither is one account: Alice's address is held at an index
+  // another record names, and Bob's row is one signing never reads there
+  // (`shadowed`). Neither payment asks anything. The
+  // main wallet's address comes from `addresses.userWallet`; a malformed
+  // row is passed over.
   const BOB = '0x4444444444444444444444444444444444444444';
 
-  test("two rows at one index: Bob's payment shows Bob, never Alice", async () => {
+  test("two rows at one index: neither Bob's payment nor Alice's is labelled; nothing asked", async () => {
     const meta = {
       derivedWallets: [
         { index: 1, name: 'Alice', address: ACTIVE },
         { index: 1, name: 'Bob', address: BOB },
       ],
     };
-    const env = setup({ wallets: rejected, localAccountByAddress: realLookup(meta) });
+    // The vault's key at 1 is Alice's.
+    const env = setup({ meta, keys: { 1: ACTIVE } });
     const [, payload] = PAYLOADS['intent-resend'];
-    await env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: { ...payload, sender: BOB } }, () => ({}));
-    expect(env.prompts[0].view.account).toEqual({ index: 1, name: 'Bob', address: BOB, type: 'mnemonic' });
+    await expect(
+      env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: { ...payload, sender: BOB } }, () => ({}))
+    ).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: expect.stringMatching(/^Two accounts in your wallet have this account's number/) });
+    await expect(env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload }, () => ({}))).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^More than one account in your wallet has this address/),
+    });
+    expect(env.prompts).toHaveLength(0);
+  });
+
+  // Codex's sixth look at #1566: Raise the fee's label is the account the
+  // replacement signs with, the index main resolved for it (wallet-ipc.js
+  // `intentAccount`) preferred among the sender's accounts. An answer at
+  // another index than that one asks nothing.
+  test("Raise the fee's label is the account at the replacement's index; another index asks nothing", async () => {
+    const [, payload] = PAYLOADS['intent-replace'];
+    // The vault's keys at 0 and 3 both sign as the sender (3 at a path of its own, say).
+    const twice = setup({ meta: metaOf([WALLETS[0], { index: 3, name: 'Again', address: ACTIVE, type: 'mnemonic' }]), keys: { 0: ACTIVE, 3: ACTIVE } });
+    for (const index of [3, 0]) {
+      await twice.approvals.confirm({ sender: chrome, kind: 'intent-replace', index, payload, feeChecked: false }, () => ({}));
+    }
+    expect(twice.prompts.map((prompt) => [prompt.view.account.index, prompt.view.account.name])).toEqual([
+      [3, 'Again'],
+      [0, 'Main Wallet'],
+    ]);
+    const once = setup();
+    await expect(
+      once.approvals.confirm({ sender: chrome, kind: 'intent-replace', index: 3, payload, feeChecked: false }, () => ({}))
+    ).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: UNREADABLE });
+    expect(once.prompts).toEqual([]);
   });
 
   test("the main wallet's address kept in addresses.userWallet: Close payment names it", async () => {
     const meta = { addresses: { userWallet: ACTIVE }, derivedWallets: [{ index: 0, name: 'Main Wallet' }] };
-    const env = setup({ wallets: rejected, localAccountByAddress: realLookup(meta) });
+    const env = setup({ meta });
     const [, payload] = PAYLOADS['intent-close'];
     await env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
-    expect(env.prompts[0].view.account).toEqual({ index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' });
+    expect(env.prompts[0].view.account).toEqual(MAIN_RECORD);
   });
 
-  test('a malformed row after the matching one: the sender is still found', async () => {
+  // A record that isn't one anywhere in the list, even after the sender's:
+  // the core sets the whole file aside, so nothing is asked.
+  test('a malformed row after the matching one: the file is set aside, nothing asked', async () => {
     const meta = { derivedWallets: [{ index: 1, name: 'Alice', address: ACTIVE }, null] };
-    const env = setup({ wallets: rejected, localAccountByAddress: realLookup(meta) });
+    const env = setup({ meta });
     const [, payload] = PAYLOADS['intent-close'];
-    await env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
-    expect(env.prompts[0].view.account).toEqual({ index: 1, name: 'Alice', address: ACTIVE, type: 'mnemonic' });
+    await expect(env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload })).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: UNREADABLE,
+    });
+    expect(env.prompts).toHaveLength(0);
   });
 
-  test('a local record of another address than the sender: nothing asked', async () => {
-    const env = setup({ wallets: rejected, localAccountByAddress: () => ({ index: 1, name: 'Alice', address: BOB, type: 'mnemonic' }) });
-    const [, payload] = PAYLOADS['intent-resend'];
-    await expect(env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload }, () => ({}))).rejects.toThrow(
-      "Freedom couldn't read the wallet's accounts right now"
-    );
-    expect(env.prompts).toEqual([]);
+  // Codex's second and fourth looks at #1566: the sender's label over every
+  // malformed vault-meta.json shape, as the core reads it. A shape the core
+  // doesn't read it sets aside: nothing is asked. In the others but
+  // duplicate indexes no record holds the sender's address, so it shows as
+  // not in this wallet. With duplicate indexes the record that holds it is
+  // the second at its index, which signing never reads (the core's
+  // `shadowed`): nothing is asked.
+  test.each(require('../../../test/helpers/malformed-vault-meta').malformedShapes(ACTIVE))(
+    'the sender label over %s: the core\'s answer',
+    async (_label, text, duplicate, setAside) => {
+      // The vault's keys are none of the sender's.
+      const env = setup({ meta: JSON.parse(text), keys: {} });
+      const [, payload] = PAYLOADS['intent-close'];
+      const asked = env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+      if (setAside) {
+        await expect(asked).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: UNREADABLE });
+        expect(env.prompts).toHaveLength(0);
+        return;
+      }
+      if (duplicate) {
+        await expect(asked).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: expect.stringMatching(/^Two accounts in your wallet/) });
+        expect(env.prompts).toHaveLength(0);
+        return;
+      }
+      expect(await asked).toEqual({ approved: true });
+      expect(env.prompts[0].view.account).toEqual(NOT_IN_WALLET);
+      expect(kinds.checkMessage(message('wallet.intent_close', env.prompts[0].view)).valid).toBe(true);
+    }
+  );
+
+  test("a row whose address only stringifies to the sender's: no match, the sender's own row labels it", async () => {
+    const env = setup({
+      meta: metaOf([
+        { index: 7, name: 'Phone', address: [ACTIVE], type: 'remote' },
+        { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
+      ]),
+    });
+    const [, payload] = PAYLOADS['intent-close'];
+    await env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+    expect(env.prompts[0].view.account).toEqual(MAIN_RECORD);
+  });
+
+  // Codex's sixth look at #1566: a phone address kept without `0x` is that
+  // address, as the core reads it: it labels the sender checksummed (so the
+  // view fits its template and can be approved), and a removal's record
+  // matches it. One with a bad checksum holds no address.
+  test('a bare-hex phone address: matched, shown checksummed, approvable; a removal matches it; a bad checksum holds none', async () => {
+    const PHONE = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
+    const phoneMeta = (address) => metaOf([{ index: 1000001, name: 'Phone', address, type: 'remote' }]);
+    const env = setup({ meta: phoneMeta(PHONE.slice(2).toLowerCase()) });
+    const [, close] = PAYLOADS['intent-close'];
+    const payload = { ...close, sender: PHONE.toLowerCase() };
+    await env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+    expect(env.prompts[0].view.account).toEqual({ index: 1000001, name: 'Phone', address: PHONE, type: 'remote' });
+    expect(kinds.checkMessage(message('wallet.intent_close', env.prompts[0].view)).valid).toBe(true);
+    const removal = { sender: chrome, index: 1000001, account: { type: 'remote', address: PHONE, path: null }, held: { payments: 0, activation: false, executions: 0 } };
+    expect(await env.approvals.confirmAccountRemoval(removal)).toEqual({ approved: true });
+
+    const badChecksum = setup({ meta: phoneMeta('8Ba1f109551bd432803012645ac136ddd64dba72') });
+    await badChecksum.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+    expect(badChecksum.prompts[0].view.account).toEqual({ index: null, name: '', address: PHONE.toLowerCase(), type: 'unknown' });
+    expect(await badChecksum.approvals.confirmAccountRemoval(removal)).toEqual(NO_ACCOUNT);
+  });
+
+  // Codex's eighth look at #1566: the other forms the core reads an address
+  // in. An ICAP one is the address, shown checksummed and approvable, and a
+  // removal matches it; one written with `0X` holds no address.
+  test('an ICAP phone address is the address; one written with 0X holds none', async () => {
+    const PHONE = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
+    const ICAP = require('ethers').getIcapAddress(PHONE);
+    const phoneMeta = (address) => metaOf([{ index: 1000001, name: 'Phone', address, type: 'remote' }]);
+    const [, close] = PAYLOADS['intent-close'];
+    const payload = { ...close, sender: PHONE.toLowerCase() };
+    const removal = { sender: chrome, index: 1000001, account: { type: 'remote', address: PHONE, path: null }, held: { payments: 0, activation: false, executions: 0 } };
+
+    const icap = setup({ meta: phoneMeta(ICAP) });
+    await icap.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+    expect(icap.prompts[0].view.account).toEqual({ index: 1000001, name: 'Phone', address: PHONE, type: 'remote' });
+    expect(kinds.checkMessage(message('wallet.intent_close', icap.prompts[0].view)).valid).toBe(true);
+    expect(await icap.approvals.confirmAccountRemoval(removal)).toEqual({ approved: true });
+
+    const upper = setup({ meta: phoneMeta(`0X${PHONE.slice(2)}`) });
+    await upper.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+    expect(upper.prompts[0].view.account).toEqual({ index: null, name: '', address: PHONE.toLowerCase(), type: 'unknown' });
+    expect(await upper.approvals.confirmAccountRemoval(removal)).toEqual(NO_ACCOUNT);
+  });
+
+  // Codex's fifth look at #1566: a phone row and a row with no address at
+  // one index, in either order, as the core reads them. The phone row first:
+  // two records may sign for its address, so nothing is asked. The row with
+  // no address first: the vault's key signs at the index, and the phone's
+  // row, the one record that holds the address, is one signing never reads
+  // there (`shadowed`), so nothing is asked either; locked, the core can't
+  // tell whose the index's key is, so the wallet is unlocked first.
+  test('a phone row and a row with no address at one index, in either order: the core\'s answer', async () => {
+    const phone = { index: 1, name: 'Phone', type: 'remote', address: ACTIVE };
+    const spare = { index: 1, name: 'Spare' };
+    const [, payload] = PAYLOADS['intent-close'];
+    const ask = (env) => env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+
+    const phoneFirst = setup({ meta: metaOf([phone, spare]) });
+    await expect(ask(phoneFirst)).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: expect.stringMatching(/^More than one account/) });
+    expect(phoneFirst.prompts).toEqual([]);
+
+    const spareFirst = setup({ meta: metaOf([spare, phone]) });
+    await expect(ask(spareFirst)).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: expect.stringMatching(/^Two accounts in your wallet/) });
+    expect(spareFirst.prompts).toEqual([]);
+
+    const locked = setup({ meta: metaOf([spare, phone]), unlocked: false });
+    await expect(ask(locked)).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: expect.stringMatching(/^Unlock your wallet/) });
+    expect(locked.prompts).toEqual([]);
+  });
+
+  // Codex's sixth look at #1566: a legacy mnemonic row, before addresses
+  // were stored ({ index, name }), is an account the core still reads. By
+  // its index it shows the address the vault derives while unlocked, none
+  // while locked; by that address it is found while unlocked, and while
+  // locked the wallet is unlocked first.
+  test('a legacy mnemonic row: its derived address unlocked, none locked; found by that address only unlocked', async () => {
+    const meta = metaOf([WALLETS[0], { index: 2, name: 'Third' }]);
+    const derived = derivedAddress(2);
+    const [, close] = PAYLOADS['intent-close'];
+    const payload = { ...close, sender: derived.toLowerCase() };
+    const third = { index: 2, name: 'Third', type: 'mnemonic' };
+
+    const unlocked = setup({ meta });
+    await unlocked.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 2, payload: SEND, feeChecked: true });
+    await unlocked.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+    expect(unlocked.prompts.map((prompt) => prompt.view.account)).toEqual([
+      { ...third, address: derived },
+      { ...third, address: derived },
+    ]);
+
+    const locked = setup({ meta, unlocked: false });
+    await locked.approvals.confirm({ sender: chrome, kind: 'wallet-send', index: 2, payload: SEND, feeChecked: true });
+    expect(locked.prompts[0].view.account).toEqual({ ...third, address: null });
+    expect(kinds.checkMessage(message(locked.prompts[0].kind, locked.prompts[0].view)).valid).toBe(true);
+    await expect(locked.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload })).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: expect.stringMatching(/^Unlock your wallet/),
+    });
+    expect(locked.prompts).toHaveLength(1);
   });
 
   test.each([
     ['Send again', 'intent-resend'],
     ['Raise the fee', 'intent-replace'],
-  ])("%s with the core's list refused and metadata main can't read: nothing asked", async (_label, kind) => {
-    const env = setup({
-      wallets: rejected,
-      localAccountByAddress: () => {
-        throw new Error('vault-meta.json is torn');
-      },
-    });
-    const [, payload] = PAYLOADS[kind];
-    const onApproved = jest.fn();
-    await expect(env.approvals.confirm({ sender: chrome, kind, index: null, payload, feeChecked: false }, onApproved)).rejects.toThrow(
-      "Freedom couldn't read the wallet's accounts right now"
-    );
-    expect(env.prompts).toEqual([]);
-    expect(onApproved).not.toHaveBeenCalled();
+    ['Close payment', 'intent-close'],
+  ])("%s with accounts the core can't read, or a file it set aside: nothing asked", async (_label, kind) => {
+    for (const env of [setup({ fail: 'storage' }), setup({ meta: SET_ASIDE })]) {
+      const [, payload] = PAYLOADS[kind];
+      const onApproved = jest.fn();
+      await expect(env.approvals.confirm({ sender: chrome, kind, index: null, payload, feeChecked: false }, onApproved)).rejects.toMatchObject({
+        code: 'ACCOUNT_UNKNOWN',
+        message: UNREADABLE,
+      });
+      expect(env.prompts).toEqual([]);
+      expect(onApproved).not.toHaveBeenCalled();
+    }
   });
 });
 
@@ -478,7 +734,7 @@ describe("the core's executor fee (SAFE-3)", () => {
     const env = setup();
     // The board's window only: a chrome's word names none.
     expect((await env.approvals.confirmCoreFee(request({ windowId: undefined, sender: chrome }), ack)).code).toBe('NO_WINDOW');
-    expect(await env.approvals.confirmCoreFee(request({ index: 7 }), ack)).toEqual(NO_ACCOUNT);
+    expect(await env.approvals.confirmCoreFee(request({ index: GONE }), ack)).toEqual(NO_ACCOUNT);
     expect(env.prompts).toHaveLength(0);
     // Each board's own window.
     await env.approvals.confirmCoreFee(request({ windowId: 4 }), async () => ({}));
@@ -598,7 +854,7 @@ describe('x402\'s payment asks in the window\'s panel', () => {
     env.decisions.push({ approve: false, choices: {} });
     const onApproved = jest.fn(() => ({ token: 't' }));
     expect(await env.approvals.confirm({ sender: chrome, kind: 'x402-payment', index: 0, payload: PAYMENT }, onApproved)).toEqual(REJECTED);
-    expect(await env.approvals.confirm({ sender: chrome, kind: 'x402-payment', index: 77, payload: PAYMENT }, onApproved)).toEqual(NO_ACCOUNT);
+    expect(await env.approvals.confirm({ sender: chrome, kind: 'x402-payment', index: GONE, payload: PAYMENT }, onApproved)).toEqual(NO_ACCOUNT);
     expect(env.prompts).toHaveLength(1);
     expect(onApproved).not.toHaveBeenCalled();
   });
@@ -621,12 +877,23 @@ describe('a sign-in asks in the window\'s panel', () => {
     expect(PROMPT_KINDS['sign-in']).toBe('wallet.sign_in');
   });
 
+  // A vault index no record names: the core would sign with the vault's key
+  // there (`recorded: false`), but the wallet doesn't list that account, so
+  // the panel shows none and asks nothing.
+  test('an account at a vault index no record names: no account, nothing asked', async () => {
+    const env = setup();
+    const onApproved = jest.fn();
+    expect(await env.approvals.confirm({ sender: chrome, kind: 'sign-in', index: 77, payload: REQUEST, feeChecked: false }, onApproved)).toEqual(NO_ACCOUNT);
+    expect(env.prompts).toHaveLength(0);
+    expect(onApproved).not.toHaveBeenCalled();
+  });
+
   test('a rejection says no, and an account main can\'t show asks nothing', async () => {
     const env = setup();
     env.decisions.push({ approve: false, choices: {} });
     const onApproved = jest.fn(() => ({ token: 't' }));
     expect(await env.approvals.confirm({ sender: chrome, kind: 'sign-in', index: 0, payload: REQUEST }, onApproved)).toEqual(REJECTED);
-    expect(await env.approvals.confirm({ sender: chrome, kind: 'sign-in', index: 77, payload: REQUEST }, onApproved)).toEqual(NO_ACCOUNT);
+    expect(await env.approvals.confirm({ sender: chrome, kind: 'sign-in', index: GONE, payload: REQUEST }, onApproved)).toEqual(NO_ACCOUNT);
     expect(env.prompts).toHaveLength(1);
     expect(onApproved).not.toHaveBeenCalled();
   });
@@ -689,7 +956,7 @@ describe('a Safe activation (SAFE-3)', () => {
     const env = setup();
     const none = jest.fn();
     expect((await env.approvals.confirmActivation(request({ sender: { id: 7 } }), none)).code).toBe('NO_WINDOW');
-    expect(await env.approvals.confirmActivation(request({ index: 7 }), none)).toEqual(NO_ACCOUNT);
+    expect(await env.approvals.confirmActivation(request({ index: GONE }), none)).toEqual(NO_ACCOUNT);
     await expect(env.approvals.confirmActivation(request({ fee: null }), none)).rejects.toThrow('no fee to show');
     await expect(env.approvals.confirmActivation(request({ fee: { gasLimit: '1' } }), none)).rejects.toThrow('no fee to show');
     await expect(env.approvals.confirmActivation(request({ safe: 'Team Safe' }), none)).rejects.toThrow('no Safe address');
@@ -711,6 +978,22 @@ describe("an account's removal", () => {
     safe: { address: SAFE, owners: [0, 1], threshold: 2 },
     held: NONE,
     ...overrides,
+  });
+
+  // Codex's ninth look at #1566, through the panel itself (no mock): the
+  // vault's key at 0 is another than the address its record stores. The
+  // removal of 0 matches only the address that signs, the one it shows; a
+  // Safe's setup shows each owner by the address its record holds, the one
+  // the Safe knows it by, never the key derived there now.
+  test('stale stored addresses: the removal matches the signing address; a Safe setup shows owners as recorded', async () => {
+    const env = setup({ keys: {} });
+    const signer = derivedAddress(0);
+    const removal = (address) => ({ sender: chrome, index: 0, account: { type: 'mnemonic', address, path: null }, held: NONE });
+    expect(await env.approvals.confirmAccountRemoval(removal(ACTIVE))).toEqual(NO_ACCOUNT);
+    expect(await env.approvals.confirmAccountRemoval(removal(signer))).toEqual({ approved: true });
+    expect(env.prompts.at(-1).view.account).toMatchObject({ index: 0, address: signer });
+    expect(await env.approvals.confirmAccountRemoval(safeRequest())).toEqual({ approved: true });
+    expect(env.prompts.at(-1).view.safe.owners[0]).toMatchObject({ index: 0, address: ACTIVE });
   });
 
   test("a Safe: shown from main's record, fitting the template; approved, it says so", async () => {
@@ -750,6 +1033,25 @@ describe("an account's removal", () => {
     expect(kinds.checkMessage(message('wallet.account_remove', env.prompts[0].view)).valid).toBe(true);
   });
 
+  // Codex's review of #1566 after the 0.48.0 merge (B1): a locked vault's
+  // account, whose waiting payments main can't tell apart, keeps its
+  // unknown count (null) in the view, which the panel's warning reads; a
+  // known zero stays zero, and says nothing.
+  test.each([
+    ['an unknown count (a locked vault)', null, null],
+    ['a known zero', 0, 0],
+  ])('the held payments: %s', async (_label, payments, shown) => {
+    const env = setup();
+    await env.approvals.confirmAccountRemoval({
+      sender: chrome,
+      index: 0,
+      account: { type: 'mnemonic', address: ACTIVE, path: null },
+      held: { payments, activation: false, executions: 0 },
+    });
+    expect(env.prompts[0].view.held).toEqual({ payments: shown, activation: false, executions: 0 });
+    expect(kinds.checkMessage(message('wallet.account_remove', env.prompts[0].view)).valid).toBe(true);
+  });
+
   test("rejected: no; no window, or a record that isn't the listed account: nothing asked", async () => {
     const rejected = setup();
     rejected.decisions.push({ approve: false, choices: {} });
@@ -764,9 +1066,10 @@ describe("an account's removal", () => {
     expect(env.prompts).toEqual([]);
   });
 
-  test('an owner main no longer lists shows as one not in this wallet', async () => {
+  // A device account gone: the core has no account at its index.
+  test('an owner the core has no account for shows as one not in this wallet', async () => {
     const env = setup();
-    await env.approvals.confirmAccountRemoval(safeRequest({ safe: { address: SAFE, owners: [0, 9], threshold: 1 } }));
+    await env.approvals.confirmAccountRemoval(safeRequest({ safe: { address: SAFE, owners: [0, GONE], threshold: 1 } }));
     expect(env.prompts[0].view.safe.owners[1]).toEqual({ index: null, name: '', address: null, type: 'unknown' });
     expect(kinds.checkMessage(message('wallet.account_remove', env.prompts[0].view)).valid).toBe(true);
   });

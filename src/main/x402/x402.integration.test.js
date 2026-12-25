@@ -163,9 +163,6 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
       getActiveWalletIndex: () => activeIndex,
       getActiveWalletAddress: async () => ACCOUNTS[activeIndex],
       getWalletRecord: (index) => DEVICE_RECORDS[index] ?? null,
-      isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-      hasVaultKey: (index, record) =>
-        (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
       recordLedgerAddressCheck: () => {},
       recordRemoteAddressCheck: () => {},
       WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
@@ -209,9 +206,16 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  beforeEach(() => {
+  // The active account, as the core has it (the account a payment acts as,
+  // Codex's eighth look at #1566) and as main's own read says it.
+  async function activate(index) {
+    activeIndex = index;
+    await vaultBackend.accounts.setActive(index);
+  }
+
+  beforeEach(async () => {
+    await activate(0);
     calls.length = 0;
-    activeIndex = 0;
     hostSend.mockReset();
     tabs.clear();
     for (const id of [41, 42, 43]) {
@@ -383,7 +387,7 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
     test('a token is refused after an account switch', async () => {
       const stored = await card(41);
       const token = await approveToken(stored, { tabId: 41, account: 0 });
-      activeIndex = 1;
+      await activate(1);
       const result = await approve(41, stored, token);
       expect(result.success).toBe(false);
       expect(result.code).toBe('SIGNING_NOT_CONFIRMED');
@@ -611,7 +615,7 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
 
   describe('X402-2b: a phone pays through the core\'s device path', () => {
     test("a phone's payment: the core's phone job relays the core's typed data to the phone panel, and the phone's signature pays", async () => {
-      activeIndex = PHONE_INDEX;
+      await activate(PHONE_INDEX);
       const stored = await card(41);
       const token = await approveToken(stored, { tabId: 41, account: PHONE_INDEX });
       const paying = approve(41, stored, token);
@@ -626,6 +630,10 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
       expect(authorize.params).toMatchObject({ account: PHONE_INDEX, device: { kind: 'phone', address: PHONE_KEY.address } });
       const phoneJob = calls.find(({ method }) => method === 'phone.job');
       expect(phoneJob.params).toMatchObject({ account: PHONE_INDEX, address: PHONE_KEY.address, method: 'typed_data' });
+      // The phone the payment was authorized for goes with the job as
+      // `expect` (freedom-cored 0.48.0, freedom-core #702), the pair the
+      // authorization carried where it carried one.
+      expect(phoneJob.params.expect).toEqual(authorize.params.expect ?? { address: PHONE_KEY.address, kind: 'phone' });
       // The phone signs what it was shown.
       const view = JSON.parse(job.params[1]);
       const types = { ...view.types };

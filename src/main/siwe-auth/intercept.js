@@ -47,7 +47,6 @@ const { forSenderWindow } = require('../windows/request-window');
 const { KINDS, confirmationFor, withConfirmation } = require('../wallet/signing-confirmation');
 const { registerWebRequestHandler } = require('../webrequest-dispatcher');
 const { isGatewayTransportRequest } = require('../ipfs/gateway-transport');
-const { getDerivedWallets } = require('../identity-manager');
 const { isAgentPageId } = require('../wallet/agent-tab-custody');
 const { parseSocksEndpoint } = require('../../shared/socks-endpoint');
 const { findSiweChallenge, bindChallenge, needsTorRoute } = require('./challenge');
@@ -399,19 +398,33 @@ async function prepare({ id, walletIndex } = {}) {
     dropDetection(detection);
     return { success: false, error: 'The Agent is using this tab.', code: 'stale' };
   }
-  const wallets = await getDerivedWallets();
-  const wallet = wallets.find((w) => w.index === walletIndex);
-  if (!wallet || !wallet.address) {
-    return { success: false, error: 'That account is not available.', code: 'no_account' };
+  // The account as the core signs as it (`accounts.resolve`; Codex's
+  // eighth look at #1566): the message names the address its key signs
+  // with, and an account the core wouldn't sign as gets no message, as the
+  // token for it is refused.
+  const resolve = require('../wallet/account-resolve');
+  const unavailable = { success: false, error: 'That account is not available.', code: 'no_account' };
+  let account;
+  try {
+    ({ account } = await resolve.resolveIndex(walletIndex));
+  } catch (err) {
+    if (err?.code === 'ACCOUNT_ABSENT') return unavailable;
+    if (!resolve.isAccountRefusal(err)) throw err;
+    return { success: false, error: err.message, code: 'no_account' };
   }
-  if (wallet.type === 'safe') {
+  if (account.recorded === false) return unavailable;
+  if (account.kind === 'safe') {
     return {
       success: false,
       error: "Multi-owner (Safe) accounts can't sign in yet.",
       code: 'unsupported_account',
     };
   }
-  const address = getAddress(wallet.address);
+  const refused = resolve.signingRefusal(account);
+  if (refused) return { success: false, error: refused.message, code: 'no_account' };
+  const signsAs = account.address ?? account.recorded_address;
+  if (!signsAs) return unavailable;
+  const address = getAddress(signsAs);
   const message = buildSiweMessage({
     ...detection.challenge,
     address,
@@ -518,9 +531,19 @@ async function complete(sender, { id, walletIndex, confirmation } = {}) {
         const closed = stillOpen(detection);
         if (closed) throw Object.assign(new Error(closed.error), { siwe: closed });
       };
-      signature = await getSigner(walletIndex, { confirmation: held, beforeSign }).signMessage(
-        prepared.message
-      );
+      const expect = require('../wallet/approved-accounts').expectFor(confirmation);
+      const accountSigner = await getSigner(walletIndex, { confirmation: held, beforeSign, expect });
+      // The account signs as the address the message names (the one the
+      // card showed), asked right before it signs: a vault account unlocked
+      // since may be another key (Codex's ninth look at #1566).
+      if (getAddress(await accountSigner.getAddress()) !== getAddress(prepared.address)) {
+        return {
+          success: false,
+          error: 'This account signs as another address than the one the sign-in names, so nothing was signed. Choose the account again.',
+          code: 'bad_signature',
+        };
+      }
+      signature = await accountSigner.signMessage(prepared.message);
     } catch (err) {
       if (err?.siwe) return err.siwe;
       return {

@@ -85,7 +85,11 @@ jest.mock('./identity-manager', () => {
     },
     exportRecoveryPhrase: (password) => vaultBackend.exportRecoveryPhrase(password),
     quickExportRecoveryPhrase: () => vaultBackend.quickExportRecoveryPhrase(),
-    assertPrivateKeyExportable() {},
+    // The export guard asks the core which account it is, so it answers
+    // with a promise: a device account's is refused.
+    assertPrivateKeyExportable: async (index) => {
+      if (index >= 1000000) throw new Error('This account has no exportable private key — the key never leaves its device');
+    },
     exportPrivateKeyForAccount: (index, password) => vaultBackend.exportPrivateKey(password, index),
     quickExportPrivateKeyForAccount: (index) => vaultBackend.quickExportPrivateKey(index),
     importExistingMnemonic: async (password, mnemonic, _knows, { quickUnlock = false } = {}) => {
@@ -428,6 +432,18 @@ describeIfBinary('quick unlock through the real freedom-cored (0013, PRF-2b, PRF
         });
         expect(runs.at(-1)).toEqual(expect.arrayContaining(['--reason', 'export']));
         expect(mockState.decrypts).toBe(1);
+
+        // A key export the guard refuses (Codex's eighth look at #1566):
+        // its refusal is awaited, so no Touch ID prompt, no key store run,
+        // no export.
+        mockState.prompts = [];
+        const runsBefore = runs.length;
+        await expect(quickUnlock.exportPrivateKeyWithTouchId(1000000)).resolves.toEqual({
+          success: false,
+          error: 'This account has no exportable private key — the key never leaves its device',
+        });
+        expect(mockState.prompts).toEqual([]);
+        expect(runs.length).toBe(runsBefore);
 
         // Downgrade: an older build reads only the file, finds none, and
         // asks for the password (the accepted cost, PRF-2d).

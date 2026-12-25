@@ -70,8 +70,6 @@ const RECORDS = {
 const identityMock = () => ({
   getActiveWalletIndex: () => 0,
   getWalletRecord: (index) => RECORDS[index] ?? null,
-  isHardwareWalletIndex: () => false,
-  hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
   isVaultUnlocked: () => true,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 });

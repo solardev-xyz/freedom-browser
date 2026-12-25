@@ -16,13 +16,22 @@ jest.mock('electron', () => ({
 jest.mock('../networks/network-registry', () => ({
   getAllNetworks: () => ({ 100: { name: 'Gnosis Chain', nativeSymbol: 'xDAI' } }),
 }));
-jest.mock('../identity-manager', () => ({
-  getDerivedWallets: async () => [
-    { index: 0, name: 'Main Wallet', address: '0x' + '0a'.repeat(20), type: 'mnemonic' },
-    { index: 1, name: 'Second', address: '0x' + '0b'.repeat(20), type: 'mnemonic' },
-    { index: 5, name: 'Joint', address: '0x' + '55'.repeat(20), type: 'safe' },
-  ],
-}));
+// The wallet's accounts, as the identity core answers `accounts.resolve`
+// over them (freedom-browser #1566): the board checks the Safe's owners
+// against these records.
+const mockRecords = [
+  { index: 0, name: 'Main Wallet', address: '0x' + '0a'.repeat(20), type: 'mnemonic' },
+  { index: 1, name: 'Second', address: '0x' + '0b'.repeat(20), type: 'mnemonic' },
+  { index: 5, name: 'Joint', address: '0x' + '55'.repeat(20), type: 'safe' },
+];
+jest.mock('../wallet/account-resolve', () => {
+  const core = require('../../../test/helpers/accounts-resolve-core');
+  // The vault's keys are the addresses its records store (this suite's vault).
+  return core.accountResolveFor(() => core.metaOf(mockRecords), {
+    unlocked: true,
+    derive: (index) => mockRecords.find((r) => r.index === index)?.address ?? core.derivedAddress(index),
+  });
+});
 const mockBoard = { state: null };
 jest.mock('../wallet/safe/core-sends', () => ({
   cachedState: () => mockBoard.state,
@@ -114,8 +123,8 @@ test("each turn reads the core's board again before it reads the state", async (
     call: () => null,
   };
   const shown = [];
+  // Its accounts: the core's answer over the records above (the default).
   const boards = createSafeBoards({
-    getDerivedWallets: async () => [],
     sends,
     messages: {},
     walletPrompt: async (_windowId, spec) => {

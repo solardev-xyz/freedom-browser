@@ -48,11 +48,16 @@ jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords.get(index) ?? null,
   recordLedgerAddressCheck: (...args) => mockRecordLedgerAddressCheck(...args),
   recordRemoteAddressCheck: () => {},
-  isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// Which account signs at an index, as the identity core answers
+// `accounts.resolve` over the record there (freedom-browser #1566).
+jest.mock('../account-resolve', () =>
+  require('../../../../test/helpers/accounts-resolve-core').accountResolveByIndex((index) => mockRecords.get(index) ?? null, {
+    records: () => [...mockRecords.values()],
+    unlocked: true,
+  })
+);
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
 jest.mock('../remote/signer', () => ({
   createRemoteBackend: () => {
@@ -372,7 +377,7 @@ describe("a Ledger's signatures", () => {
     ['type 2', TX_1559],
     ['legacy', TX_LEGACY],
   ])('%s: the device signs the transaction, and the signed bytes recover to the account', async (_label, tx) => {
-    const raw = await getSigner(LEDGER_INDEX).signTransaction(tx);
+    const raw = await (await getSigner(LEDGER_INDEX)).signTransaction(tx);
     const parsed = Transaction.from(raw);
     expect(parsed.from).toBe(deviceWallet.address);
     expect(parsed.unsignedHash).toBe(Transaction.from(tx).unsignedHash);
@@ -383,23 +388,23 @@ describe("a Ledger's signatures", () => {
   });
 
   test('signs UTF-8 string messages (EIP-191)', async () => {
-    const signature = await getSigner(LEDGER_INDEX).signMessage('hello freedom');
+    const signature = await (await getSigner(LEDGER_INDEX)).signMessage('hello freedom');
     expect(verifyMessage('hello freedom', signature)).toBe(deviceWallet.address);
   });
 
   test('signs raw bytes (pre-normalized 0x-hex dApp messages)', async () => {
-    const signature = await getSigner(LEDGER_INDEX).signMessage('0xfffefd00010203deadbeef');
+    const signature = await (await getSigner(LEDGER_INDEX)).signMessage('0xfffefd00010203deadbeef');
     expect(verifyMessage(Buffer.from('fffefd00010203deadbeef', 'hex'), signature)).toBe(deviceWallet.address);
   });
 
   test('typed data field by field, recovered over the confirmed digest', async () => {
-    const signature = await getSigner(LEDGER_INDEX).signTypedData(MAIL, { expectedHash: MAIL_HASH });
+    const signature = await (await getSigner(LEDGER_INDEX)).signTypedData(MAIL, { expectedHash: MAIL_HASH });
     expect(verifyTypedData(MAIL.domain, MAIL.types, MAIL.message, signature)).toBe(deviceWallet.address);
   });
 
   test('a device that holds another address: LEDGER_WRONG_DEVICE, nothing signed, the check kept as mismatched', async () => {
     device.holder = otherWallet;
-    await expect(getSigner(LEDGER_INDEX).signMessage('hi')).rejects.toMatchObject({
+    await expect((await getSigner(LEDGER_INDEX)).signMessage('hi')).rejects.toMatchObject({
       code: 'LEDGER_WRONG_DEVICE',
       message: 'This Ledger does not hold the selected account. Connect the device this account was added from.',
     });
@@ -408,7 +413,7 @@ describe("a Ledger's signatures", () => {
   });
 
   test('a device that holds it: the check kept as matched', async () => {
-    const signature = await getSigner(LEDGER_INDEX).signMessage('hi');
+    const signature = await (await getSigner(LEDGER_INDEX)).signMessage('hi');
     expect(verifyMessage('hi', signature)).toBe(deviceWallet.address);
     expect(mockRecordLedgerAddressCheck.mock.calls).toEqual([[LEDGER_INDEX, true]]);
   });
@@ -418,7 +423,7 @@ describe("a Ledger's signatures", () => {
     mockRecordLedgerAddressCheck.mockImplementation(() => {
       throw new Error('disk full');
     });
-    const signature = await getSigner(LEDGER_INDEX).signMessage('hi');
+    const signature = await (await getSigner(LEDGER_INDEX)).signMessage('hi');
     expect(verifyMessage('hi', signature)).toBe(deviceWallet.address);
     console.warn.mockRestore();
   });
@@ -429,7 +434,7 @@ describe("a Ledger's signatures", () => {
     ['typed data', (signer) => signer.signTypedData(MAIL, { expectedHash: MAIL_HASH })],
   ])('%s refused on the device: LEDGER_USER_REJECTED, with its text', async (_label, sign) => {
     device.status = 0x6985;
-    await expect(sign(getSigner(LEDGER_INDEX))).rejects.toMatchObject({
+    await expect(sign(await getSigner(LEDGER_INDEX))).rejects.toMatchObject({
       code: 'LEDGER_USER_REJECTED',
       message: 'Request rejected on the Ledger device.',
     });
@@ -452,17 +457,17 @@ describe("a Ledger's signatures", () => {
 
     test.each(kinds)('%s: a signature from another key is refused', async (_label, sign) => {
       device.signer = otherWallet;
-      await expect(sign(getSigner(LEDGER_INDEX))).rejects.toMatchObject(BAD);
+      await expect(sign(await getSigner(LEDGER_INDEX))).rejects.toMatchObject(BAD);
     });
 
     test.each(kinds)('%s: the wrong v is refused', async (_label, sign) => {
       device.flipV = true;
-      await expect(sign(getSigner(LEDGER_INDEX))).rejects.toMatchObject(BAD);
+      await expect(sign(await getSigner(LEDGER_INDEX))).rejects.toMatchObject(BAD);
     });
 
     test.each(kinds)("%s: the account's signature over another request is refused", async (_label, sign, other) => {
       device.over = other.tx ?? (other.message !== undefined ? Buffer.from(other.message, 'utf8') : other.typed);
-      await expect(sign(getSigner(LEDGER_INDEX))).rejects.toMatchObject(BAD);
+      await expect(sign(await getSigner(LEDGER_INDEX))).rejects.toMatchObject(BAD);
     });
   });
 
@@ -471,7 +476,7 @@ describe("a Ledger's signatures", () => {
     const beforeSign = jest.fn(async () => {
       throw refusal;
     });
-    await expect(getSigner(LEDGER_INDEX, { beforeSign }).signMessage('hi')).rejects.toBe(refusal);
+    await expect((await getSigner(LEDGER_INDEX, { beforeSign })).signMessage('hi')).rejects.toBe(refusal);
     expect(beforeSign).toHaveBeenCalledTimes(1);
     expect(asked()).toBe(false);
   });
@@ -488,7 +493,7 @@ describe('on the core', () => {
 
   test('sent with the device watchdog and requires vault_meta; the relay opens it and closes it at its end', async () => {
     const request = jest.spyOn(mockRuntime.started.client, 'request');
-    await getSigner(LEDGER_INDEX).signMessage('hi');
+    await (await getSigner(LEDGER_INDEX)).signMessage('hi');
     const sent = request.mock.calls.find(([method]) => method === 'sign.message');
     expect(sent[2]).toEqual({ caller: 'shell' });
     expect(sent[3]).toMatchObject({ deviceWatchdogMs: 315_000 });
@@ -551,7 +556,7 @@ describe('on the core', () => {
     const onRule = jest.fn();
     const { tx: coreTx } = require('../signing-utils').toCoreTransaction(TX_1559);
     const confirmation = { token: TOKEN, kind: 'dapp-send', account: LEDGER_INDEX, payload: { tx: coreTx, remember: true }, handle: 'h-3', page: PAGE };
-    const raw = await getSigner(LEDGER_INDEX, { confirmation, onRule }).signTransaction(TX_1559);
+    const raw = await (await getSigner(LEDGER_INDEX, { confirmation, onRule })).signTransaction(TX_1559);
     expect(Transaction.from(raw).from).toBe(deviceWallet.address);
     expect(signRequests()).toEqual([
       expect.objectContaining({
@@ -565,7 +570,7 @@ describe('on the core', () => {
   });
 
   test("a standing rule's request: { standing } under page, the page's view beside typed data", async () => {
-    await getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 }).signTypedData(MAIL);
+    await (await getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 })).signTypedData(MAIL);
     const [request] = core().requests('sign.typed_data');
     expect(request.context).toEqual({ caller: 'page', page: PAGE });
     expect(request.params).toMatchObject({
@@ -578,7 +583,7 @@ describe('on the core', () => {
 
   test("a Safe's Ledger owner (point 11's JS path) is gone: a Safe approval is refused, nothing sent", async () => {
     const id = 'f'.repeat(32);
-    expect(() => getSigner(LEDGER_INDEX, { safe: { id, page: null } })).toThrow("A Safe's owners sign through the Safe's own steps");
+    await expect(getSigner(LEDGER_INDEX, { safe: { id, page: null } })).rejects.toThrow("A Safe's owners sign through the Safe's own steps");
     expect(core().requests('sign.typed_data')).toEqual([]);
   });
 
@@ -587,20 +592,19 @@ describe('on the core', () => {
     const beforeSign = jest.fn(async () => {
       events.push({ type: 'beforeSign' });
     });
-    await getSigner(LEDGER_INDEX, { beforeSign }).signTransaction(TX_1559);
+    await (await getSigner(LEDGER_INDEX, { beforeSign })).signTransaction(TX_1559);
     const order = events.filter((e) => e.type === 'exchange' || e.type === 'beforeSign').map((e) => e.apdu?.slice(0, 4) ?? e.type);
     expect(order.slice(0, 4)).toEqual(['e002', 'b001', 'beforeSign', 'e004']);
   });
 
   test("its refusal: main's own cancel, the caller's own error, nothing after B0 01 reaches the device", async () => {
     const refusal = Object.assign(new Error('The site no longer holds the send'), { code: 'SIGNING_NOT_CONFIRMED', answer: { error: { code: 4100 } } });
-    await expect(
-      getSigner(LEDGER_INDEX, {
-        beforeSign: async () => {
-          throw refusal;
-        },
-      }).signTypedData(MAIL, { expectedHash: MAIL_HASH })
-    ).rejects.toBe(refusal);
+    const signer = await getSigner(LEDGER_INDEX, {
+      beforeSign: async () => {
+        throw refusal;
+      },
+    });
+    await expect(signer.signTypedData(MAIL, { expectedHash: MAIL_HASH })).rejects.toBe(refusal);
     expect(reached().map((apdu) => apdu.slice(0, 4))).toEqual(['e002', 'b001']);
     const [request] = core().requests('sign.typed_data');
     expect(core().cancels()).toEqual([request.id]);
@@ -610,15 +614,15 @@ describe('on the core', () => {
 
   test('the address check is kept only after a good signature, or as mismatched on LEDGER_WRONG_DEVICE (point 8)', async () => {
     device.status = 0x6985;
-    await expect(getSigner(LEDGER_INDEX).signMessage('hi')).rejects.toMatchObject({ code: 'LEDGER_USER_REJECTED' });
+    await expect((await getSigner(LEDGER_INDEX)).signMessage('hi')).rejects.toMatchObject({ code: 'LEDGER_USER_REJECTED' });
     device.status = null;
     device.signer = otherWallet;
-    await expect(getSigner(LEDGER_INDEX).signMessage('hi')).rejects.toMatchObject(BAD);
+    await expect((await getSigner(LEDGER_INDEX)).signMessage('hi')).rejects.toMatchObject(BAD);
     expect(mockRecordLedgerAddressCheck).not.toHaveBeenCalled();
     device.signer = deviceWallet;
-    await getSigner(LEDGER_INDEX).signMessage('hi');
+    await (await getSigner(LEDGER_INDEX)).signMessage('hi');
     device.holder = otherWallet;
-    await expect(getSigner(LEDGER_INDEX).signMessage('hi')).rejects.toMatchObject({ code: 'LEDGER_WRONG_DEVICE' });
+    await expect((await getSigner(LEDGER_INDEX)).signMessage('hi')).rejects.toMatchObject({ code: 'LEDGER_WRONG_DEVICE' });
     expect(mockRecordLedgerAddressCheck.mock.calls).toEqual([
       [LEDGER_INDEX, true],
       [LEDGER_INDEX, false],
@@ -649,14 +653,14 @@ describe('on the core', () => {
     ],
   ])('%s: refused unsent, %s', async (_label, code, message, sign) => {
     const confirmation = { token: TOKEN, kind: 'sign-message', account: LEDGER_INDEX, payload: {}, page: PAGE };
-    await expect(sign(getSigner(LEDGER_INDEX, { confirmation }))).rejects.toMatchObject({ code, message });
+    await expect(sign(await getSigner(LEDGER_INDEX, { confirmation }))).rejects.toMatchObject({ code, message });
     expect(signRequests()).toEqual([]);
     expect(reached()).toEqual([]);
   });
 
   test("typed data that isn't the confirmed hash's: refused unsent", async () => {
     const other = TypedDataEncoder.hash(MAIL.domain, MAIL.types, { ...MAIL.message, contents: 'other' });
-    await expect(getSigner(LEDGER_INDEX).signTypedData(MAIL, { expectedHash: other })).rejects.toMatchObject({
+    await expect((await getSigner(LEDGER_INDEX)).signTypedData(MAIL, { expectedHash: other })).rejects.toMatchObject({
       message: 'The typed data changed after it was confirmed',
     });
     expect(signRequests()).toEqual([]);
@@ -675,17 +679,17 @@ describe('on the core', () => {
   ])("%s: the core's %s, with its text", async (_label, prefix, failure, code, message) => {
     const devices = mockRuntime.started.devices;
     devices.respond = (apdu) => (hex(apdu).startsWith(prefix) ? { fail: failure } : answerer.current(apdu));
-    await expect(getSigner(LEDGER_INDEX).signMessage('hi')).rejects.toMatchObject({ code, message });
+    await expect((await getSigner(LEDGER_INDEX)).signMessage('hi')).rejects.toMatchObject({ code, message });
   });
 
   test("the core's own LEDGER_BAD_SIGNATURE: today's text", async () => {
     script.endWith = 'LEDGER_BAD_SIGNATURE';
-    await expect(getSigner(LEDGER_INDEX).signMessage('hi')).rejects.toMatchObject(BAD);
+    await expect((await getSigner(LEDGER_INDEX)).signMessage('hi')).rejects.toMatchObject(BAD);
   });
 
   test("hash-only (Q23): without the warning on screen the 6D00 goes bare and nothing is signed; with it, the two hashes are", async () => {
     device.typedStatus = '6d00';
-    await expect(getSigner(LEDGER_INDEX).signTypedData(MAIL, { expectedHash: MAIL_HASH })).rejects.toMatchObject({
+    await expect((await getSigner(LEDGER_INDEX)).signTypedData(MAIL, { expectedHash: MAIL_HASH })).rejects.toMatchObject({
       code: 'LEDGER_UNKNOWN',
     });
     expect(reached().some((apdu) => apdu.startsWith('e00c'))).toBe(false);
@@ -694,7 +698,7 @@ describe('on the core', () => {
       shown.push({ domainSeparator, structHash });
       return true;
     });
-    const signature = await getSigner(LEDGER_INDEX, { hashOnlySurface }).signTypedData(MAIL, { expectedHash: MAIL_HASH });
+    const signature = await (await getSigner(LEDGER_INDEX, { hashOnlySurface })).signTypedData(MAIL, { expectedHash: MAIL_HASH });
     expect(verifyTypedData(MAIL.domain, MAIL.types, MAIL.message, signature)).toBe(deviceWallet.address);
     expect(shown).toEqual([
       { domainSeparator: TypedDataEncoder.hashDomain(MAIL.domain), structHash: TypedDataEncoder.from(MAIL.types).hash(MAIL.message) },
@@ -706,7 +710,7 @@ describe('on the core', () => {
     const devices = mockRuntime.started.devices;
     devices.respond = (apdu) => (hex(apdu).startsWith('e008') ? { hold: true } : answerer.current(apdu));
     const controller = new AbortController();
-    const pending = getSigner(LEDGER_INDEX, { signal: controller.signal }).signMessage('hi');
+    const pending = (await getSigner(LEDGER_INDEX, { signal: controller.signal })).signMessage('hi');
     await until(() => devices.held.length === 1, 'the device waiting');
     const sent = reached().length;
     controller.abort();
@@ -737,7 +741,7 @@ describe('on the core', () => {
       return signature;
     });
     try {
-      await expect(getSigner(LEDGER_INDEX, { signal: controller.signal }).signMessage('hi')).rejects.toMatchObject({
+      await expect((await getSigner(LEDGER_INDEX, { signal: controller.signal })).signMessage('hi')).rejects.toMatchObject({
         code: 'LEDGER_CANCELLED',
       });
       expect(signingReached()).toBe(true);
@@ -755,7 +759,7 @@ describe('on the core', () => {
     fake.ledger.respond = (apdu) => ({ answer: hex(answerer.current(apdu)) });
     try {
       await startCore(() => new HidDevice({ host }));
-      const signature = await getSigner(LEDGER_INDEX).signMessage('hello freedom');
+      const signature = await (await getSigner(LEDGER_INDEX)).signMessage('hello freedom');
       expect(verifyMessage('hello freedom', signature)).toBe(deviceWallet.address);
       await until(() => fake.events.some((e) => e.type === 'close'), 'the handle closed');
       expect(fake.events.filter((e) => e.type === 'open' || e.type === 'close').map((e) => e.type)).toEqual(['open', 'close']);

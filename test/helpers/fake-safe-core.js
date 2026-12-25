@@ -171,6 +171,21 @@ const mismatch = () =>
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+/**
+ * accounts.rs `Expect::parse` (cored 0.48.0, freedom-core #702): a
+ * request's optional `expect`, exactly `{ address, kind }`, the address 0x
+ * and 40 hex digits, the kind `vault`, `ledger`, `phone` or `safe`.
+ */
+function expectMember(p) {
+  if (p.expect === undefined) return;
+  const e = p.expect;
+  if (!isObject(e) || Object.keys(e).length !== 2) throw invalid('expect: expected { address, kind }');
+  if (typeof e.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(e.address)) {
+    throw invalid('expect: address: expected 0x and 40 hex digits');
+  }
+  if (!['vault', 'ledger', 'phone', 'safe'].includes(e.kind)) throw invalid('expect: kind: expected vault, ledger, phone or safe');
+}
+
 /** methods.rs `members`: an object holding only `allowed`. */
 function members(params, allowed) {
   if (!isObject(params) || !Object.keys(params).every((key) => allowed.includes(key))) {
@@ -348,7 +363,8 @@ function readSafe(method, params, context, moved) {
       index(members(params, ['safe']), 'safe');
       return;
     case 'safe.deploy': {
-      const p = members(params, ['safe', 'fee_ack']);
+      const p = members(params, ['safe', 'fee_ack', 'expect']);
+      expectMember(p);
       feeAck(p);
       index(p, 'safe');
       return;
@@ -381,7 +397,8 @@ function readSafe(method, params, context, moved) {
     case 'safe.propose': {
       pageContext(context);
       pendingMoved();
-      const p = members(params, ['safe', 'safe_tx_hash', 'authorization', 'display']);
+      const p = members(params, ['safe', 'safe_tx_hash', 'authorization', 'display', 'expect']);
+      expectMember(p);
       index(p, 'safe');
       hash(p, 'safe_tx_hash');
       if (p.authorization === undefined) throw invalid();
@@ -389,7 +406,8 @@ function readSafe(method, params, context, moved) {
       return;
     }
     case 'safe.execute': {
-      const p = members(params, ['safe', 'fee_ack', 'safe_tx_hash']);
+      const p = members(params, ['safe', 'fee_ack', 'safe_tx_hash', 'expect']);
+      expectMember(p);
       index(p, 'safe');
       feeAck(p);
       optionalHash(p, 'safe_tx_hash');
@@ -404,7 +422,8 @@ function readSafe(method, params, context, moved) {
     }
     case 'safe.message_start': {
       if (!pageContext(context)) throw new Refused('forbidden', "a Safe message is a page's");
-      const p = members(params, ['safe', 'request', 'display', 'authorization']);
+      const p = members(params, ['safe', 'request', 'display', 'authorization', 'expect']);
+      expectMember(p);
       index(p, 'safe');
       const { request } = p;
       if (!isObject(request) || Object.keys(request).length !== 2) throw invalid();
@@ -414,7 +433,8 @@ function readSafe(method, params, context, moved) {
       return;
     }
     case 'safe.message_sign': {
-      const p = board(params, ['safe', 'session', 'owner', 'target']);
+      const p = board(params, ['safe', 'session', 'owner', 'target', 'expect']);
+      expectMember(p);
       optionalIndex(p, 'owner');
       optionalTarget(p);
       return;
@@ -425,7 +445,8 @@ function readSafe(method, params, context, moved) {
       board(params, ['safe', 'session']);
       return;
     case 'safe.sign_owner': {
-      const p = members(params, ['safe', 'owner', 'safe_tx_hash', 'target']);
+      const p = members(params, ['safe', 'owner', 'safe_tx_hash', 'target', 'expect']);
+      expectMember(p);
       index(p, 'safe');
       optionalIndex(p, 'owner');
       optionalHash(p, 'safe_tx_hash');

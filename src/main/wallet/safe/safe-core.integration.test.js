@@ -525,6 +525,8 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         owner: PHONE_INDEX,
         safe_tx_hash: safeTxHash,
         target: panel.id,
+        // The Safe main expects to sign (freedom-core #702), which 0.48.0 checks.
+        expect: { address: getAddress(safeC.address), kind: 'safe' },
       });
       // The core's request as it gave it: the owner's address and the SafeTx.
       expect(request).toMatchObject({
@@ -799,6 +801,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
           session: expect.any(String),
           owner: PHONE_INDEX,
           target: panel.id,
+          expect: { address: getAddress(safeC.address), kind: 'safe' },
         });
         expect(request).toMatchObject({ method: 'eth_signTypedData_v4', address: PHONE.address, chain: { chainId: '0x64' } });
         expect(getAddress(request.params[0])).toBe(PHONE.address);

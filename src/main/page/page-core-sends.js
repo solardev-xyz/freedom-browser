@@ -347,10 +347,10 @@ async function sendDappPayment(
       throw silent && err?.code === 'SITE_TURN_BUSY' ? paused() : err;
     }
     if (silent && (await sitePaymentWaiting(site))) throw paused();
-    const send = () =>
+    const send = async () =>
       signAndRecord(
         tx,
-        getSigner(walletIndex, authorized ? authorized() : undefined),
+        await getSigner(walletIndex, authorized ? authorized() : undefined),
         { kind: 'dapp-send', origin: site, ...paymentContext(tx) },
         { walletIndex, onCommitted: release, guardCommit: afterSignature }
       );
@@ -705,9 +705,11 @@ function createCoreSends(shared, deps = {}) {
    * name, the grant and the document checked; then main records the user's
    * decision for exactly that SafeTx and presents the token with its handle
    * to `safe.propose` under the page's PageContext (`proposeSiteSafeSend`,
-   * core-sends.js), which spends it; then its board. The page gets the
-   * execution's hash. Nothing is spent through `approval.spend`, and main
-   * builds no SafeTx.
+   * core-sends.js), which spends it; then its board. The same checks run
+   * again right before `safe.propose`, after main's lookup of the Safe's
+   * accounts there (`siteHolds`; Codex's ninth look at #1566). The page
+   * gets the execution's hash. Nothing is spent through `approval.spend`,
+   * and main builds no SafeTx.
    */
   async function safeSend(context, device, page) {
     const { requester } = context;
@@ -716,11 +718,18 @@ function createCoreSends(shared, deps = {}) {
     // Its shape is core-sends.js's to check; the board's text is read from it.
     const safeTx = payload?.safe_tx !== null && typeof payload?.safe_tx === 'object' ? payload.safe_tx : {};
     const call = { to: String(safeTx.to ?? ''), value: String(safeTx.value ?? '0'), data: String(safeTx.data ?? '0x') };
+    // The name, the grant and the document: the page's error once one no
+    // longer holds (`lost`).
+    let lost = null;
+    const siteHolds = async () => {
+      if (!(await context.nameHolds())) lost = NO_ADDRESS;
+      else if (!grantExposes(requester.key, safeIndex)) lost = NOT_CONNECTED;
+      else if (!context.holdsKey()) lost = NO_ADDRESS;
+      return lost === null;
+    };
     let started;
     try {
-      if (!(await context.nameHolds())) return error(NO_ADDRESS);
-      if (!grantExposes(requester.key, safeIndex)) return error(NOT_CONNECTED);
-      if (!context.holdsKey()) return error(NO_ADDRESS);
+      if (!(await siteHolds())) return error(lost);
       context.traceCoreToken?.('spent', device.kind);
       started = await d.proposeSiteSafeSend({
         safeIndex,
@@ -729,9 +738,10 @@ function createCoreSends(shared, deps = {}) {
         handle: device.handle,
         page,
         display: safeDisplay(call, requester.key),
+        siteHolds,
       });
     } catch (err) {
-      return failure(err);
+      return lost ? error(lost) : failure(err);
     } finally {
       // Spent at its presentation, or burnt.
       discard(device.token);

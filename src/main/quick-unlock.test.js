@@ -112,7 +112,7 @@ function makeIdentityManager(core = makeCore()) {
       core.throughCredential();
       return PHRASE;
     }),
-    assertPrivateKeyExportable: jest.fn(),
+    assertPrivateKeyExportable: jest.fn(async () => {}),
     exportPrivateKeyForAccount: jest.fn().mockResolvedValue('0x' + '11'.repeat(32)),
     quickExportPrivateKeyForAccount: jest.fn(async () => {
       core.throughCredential();
@@ -771,18 +771,22 @@ describe('quick-unlock', () => {
       }
     });
 
+    // The guard asks the core which account it is, so it answers with a
+    // promise (Codex's eighth look at #1566): its refusal is awaited before
+    // Touch ID is asked, the vault unlocked or anything exported.
     test('export-private-key refuses a device account before prompting Touch ID', async () => {
       const core = makeCore();
       const identityManager = makeIdentityManager(core);
-      identityManager.assertPrivateKeyExportable.mockImplementation(() => {
-        throw new Error('This account has no exportable private key');
-      });
+      identityManager.assertPrivateKeyExportable.mockRejectedValue(new Error('This account has no exportable private key'));
       const { ipcHandlers, systemPreferences } = await enabled({ core, identityManager });
+      identityManager.unlockVault.mockClear();
 
       const result = await ipcHandlers.get('quick-unlock:export-private-key')({}, 1000000);
 
       expect(result).toEqual({ success: false, error: 'This account has no exportable private key' });
       expect(systemPreferences.promptTouchID).not.toHaveBeenCalled();
+      expect(identityManager.unlockVault).not.toHaveBeenCalled();
+      expect(identityManager.quickUnlockVault).not.toHaveBeenCalled();
       expect(identityManager.exportPrivateKeyForAccount).not.toHaveBeenCalled();
       expect(identityManager.quickExportPrivateKeyForAccount).not.toHaveBeenCalled();
     });

@@ -221,7 +221,8 @@ describe('vaultBackend', () => {
   // freedom-core #702: the account that would sign isn't the one expected
   // (`signer_changed`), or its index names two records (`invalid_argument`,
   // `ACCOUNT_INDEX_SHARED`, with or without `expect`): main's words, the
-  // core's code and data kept, sent once and never again.
+  // core's data kept, sent once and never again. A shared index is the
+  // duplicate account's refusal (`ACCOUNT_AMBIGUOUS`, wallet/account-resolve.js).
   test("signer_changed and a shared index are refused in main's words, once, the code and data kept", async () => {
     const refusals = [
       Object.assign(new Error("The account that would sign isn't the one approved"), { code: 'signer_changed', data: { index: 3 } }),
@@ -238,7 +239,8 @@ describe('vaultBackend', () => {
       const key = { kind: 'account', index: 3 };
       const options = { authorization: { token: 't', handle: 'h' }, expect: { address: '0x' + '11'.repeat(20), kind: 'vault' } };
       const failed = await vaultBackend.sign.transaction(key, {}, options).catch((err) => err);
-      expect(failed).toMatchObject({ name: 'VaultBackendError', code: refusal.code, data: refusal.data });
+      const code = refusal.code === 'signer_changed' ? 'signer_changed' : 'ACCOUNT_AMBIGUOUS';
+      expect(failed).toMatchObject({ name: 'VaultBackendError', code, data: refusal.data });
       expect(failed.message).toBe(
         refusal.code === 'signer_changed'
           ? 'The account changed while you were approving; nothing was signed. Please review it again.'
@@ -246,7 +248,7 @@ describe('vaultBackend', () => {
       );
       // x402's and a phone job's refusal read the same.
       await expect(vaultBackend.x402.authorize({ account: 3, authorization: { token: 't' } })).rejects.toMatchObject({
-        code: refusal.code,
+        code,
         message: failed.message,
       });
       expect(core.calls.map(({ method }) => method)).toEqual(['sign.transaction', 'x402.authorize']);
@@ -654,6 +656,78 @@ describe('vaultBackend', () => {
   // vault-meta.json's methods (design 0013, PRF-6(a)): each with
   // `requires: requiresStore('vault_meta')`, as the chrome or as main, the
   // reference's refusals with their codes.
+  // Codex's ninth look at #1566: main passes the signer the user approved
+  // (`expect`, freedom-core #702) with each of the eleven requests that take
+  // it; the pinned core (freedom-cored 0.48.0) takes it on every one. Each
+  // carries the approved address and kind, exactly.
+  test('`expect` goes with each of the eleven requests that take it, exactly as given', async () => {
+    const core = new FakeCore(() => ({ raw: '0x', hash: '0x', signature: '0x', job: 'j', state: {}, session: 's' }));
+    const { vaultBackend } = load(core);
+    const account = { address: '0x1111111111111111111111111111111111111111', kind: 'vault' };
+    const safe = { address: '0x2222222222222222222222222222222222222222', kind: 'safe' };
+    const page = { origin: 'https://app.example', top_origin: 'https://app.example', frame: 1, navigation: 2, agent: false };
+    await vaultBackend.sign.transaction({ kind: 'account', index: 0 }, { chain_id: '1' }, { expect: account });
+    await vaultBackend.sign.message({ kind: 'account', index: 0 }, Buffer.from('hi'), { expect: account });
+    await vaultBackend.sign.typedData({ kind: 'account', index: 0 }, { domain: {}, types: {}, message: {} }, '0x' + '00'.repeat(32), { expect: account });
+    await vaultBackend.x402.authorize({ account: 0, expect: account });
+    await vaultBackend.phone.job({ account: 4, expect: account });
+    await vaultBackend.safe.deploy({ safe: 7, expect: safe });
+    await vaultBackend.safe.propose({ safe: 7, safe_tx_hash: '0x' + '11'.repeat(32), authorization: { token: 't' }, expect: safe });
+    await vaultBackend.safe.execute({ safe: 7, expect: safe });
+    await vaultBackend.safe.messageStart({ safe: 7, request: { method: 'personal_sign', params: [] }, authorization: { token: 't' }, expect: safe }, page);
+    await vaultBackend.safe.messageSign({ safe: 7, session: 's', expect: safe });
+    await vaultBackend.safe.signOwner({ safe: 7, expect: safe });
+    expect(core.calls.map(({ method }) => method)).toEqual([
+      'sign.transaction',
+      'sign.message',
+      'sign.typed_data',
+      'x402.authorize',
+      'phone.job',
+      'safe.deploy',
+      'safe.propose',
+      'safe.execute',
+      'safe.message_start',
+      'safe.message_sign',
+      'safe.sign_owner',
+    ]);
+    expect(core.calls.map(({ params }) => params.expect)).toEqual([
+      account,
+      account,
+      account,
+      account,
+      account,
+      safe,
+      safe,
+      safe,
+      safe,
+      safe,
+      safe,
+    ]);
+  });
+
+  // freedom-core #702: the core's refusals of `expect`, in main's words. A
+  // signer that changed asks the user to review it again (nothing retried);
+  // a shared index is the duplicate account's refusal.
+  test("the core's `signer_changed` and a shared index, in main's words", async () => {
+    const core = new FakeCore((method) => {
+      if (method === 'sign.message') {
+        throw Object.assign(new Error("The account that would sign isn't the one approved"), { code: 'signer_changed', data: { index: 3 } });
+      }
+      throw Object.assign(new Error('shared'), { code: 'invalid_argument', data: { code: 'ACCOUNT_INDEX_SHARED' } });
+    });
+    const { vaultBackend } = load(core);
+    await expect(vaultBackend.sign.message({ kind: 'account', index: 3 }, Buffer.from('hi'))).rejects.toMatchObject({
+      code: 'signer_changed',
+      message: 'The account changed while you were approving; nothing was signed. Please review it again.',
+      data: { index: 3 },
+    });
+    expect(core.calls.filter(({ method }) => method === 'sign.message')).toHaveLength(1);
+    await expect(vaultBackend.x402.authorize({ account: 3 })).rejects.toMatchObject({
+      code: 'ACCOUNT_AMBIGUOUS',
+      message: expect.stringMatching(/^Two accounts in your wallet have this account's number/),
+    });
+  });
+
   test('accounts.*: wire shapes, callers and requires', async () => {
     const core = new FakeCore((method) => {
       switch (method) {
@@ -663,6 +737,8 @@ describe('vaultBackend', () => {
           return { meta: { userKnowsPassword: true } };
         case 'accounts.active':
           return { index: 2 };
+        case 'accounts.resolve':
+          return { metadata: 'ok', unlocked: true, status: 'ok', account: { index: 2, kind: 'vault' } };
         case 'accounts.record_address_check':
           return { address_check: 'matched' };
         case 'accounts.add_mnemonic':
@@ -684,6 +760,16 @@ describe('vaultBackend', () => {
     await expect(accounts.list()).resolves.toEqual([{ index: 0 }]);
     await expect(accounts.meta('chrome')).resolves.toEqual({ userKnowsPassword: true });
     await expect(accounts.active()).resolves.toBe(2);
+    // `accounts.resolve` (freedom-browser #1566): the question as asked, the
+    // core's whole answer back (wallet/account-resolve.js reads it).
+    await expect(accounts.resolve({ index: 2 }, 'chrome')).resolves.toEqual({
+      metadata: 'ok',
+      unlocked: true,
+      status: 'ok',
+      account: { index: 2, kind: 'vault' },
+    });
+    await accounts.resolve({ address: '0xB', prefer_index: 2 });
+    await accounts.resolve();
     await expect(accounts.addMnemonic('Spare', 'chrome')).resolves.toEqual({ index: 7 });
     await expect(accounts.addMnemonic(undefined)).resolves.toEqual({ index: 7 });
     await expect(accounts.previewPath("m/44'/60'/0'/0/02", 'chrome')).resolves.toEqual({
@@ -717,6 +803,9 @@ describe('vaultBackend', () => {
       ['accounts.list', {}, 'shell'],
       ['accounts.meta', {}, 'chrome'],
       ['accounts.active', {}, 'shell'],
+      ['accounts.resolve', { index: 2 }, 'chrome'],
+      ['accounts.resolve', { address: '0xB', prefer_index: 2 }, 'shell'],
+      ['accounts.resolve', {}, 'shell'],
       ['accounts.add_mnemonic', { name: 'Spare' }, 'chrome'],
       ['accounts.add_mnemonic', {}, 'shell'],
       ['accounts.preview_path', { path: "m/44'/60'/0'/0/02" }, 'chrome'],
@@ -1576,6 +1665,7 @@ describe('vaultBackend', () => {
       'accounts.list',
       'accounts.meta',
       'accounts.active',
+      'accounts.resolve',
       'accounts.add_mnemonic',
       'accounts.preview_path',
       'accounts.add_at_path',
@@ -1687,6 +1777,7 @@ describe('vaultBackend', () => {
     await accounts.list();
     await accounts.meta();
     await accounts.active();
+    await accounts.resolve({ index: 0 });
     await accounts.addMnemonic('n');
     await accounts.previewPath("m/44'/60'/0'/0/2");
     await accounts.addAtPath('n', "m/44'/60'/0'/0/2");
