@@ -124,6 +124,11 @@ An update covers all three, not only npm:
   parent's own pin catches up, drop the override in the bump that does it:
   a leftover caret range re-resolves to the newest release and moves the
   package without review.
+- **Trace advisories, don't only count them.** "Same number as before" hides
+  fixable ones: a parent that pins an old version keeps it through every
+  refresh. For each advisory name the package it starts from, whether that
+  package ships, and whether a fix exists; take the fixes that exist, with an
+  override if a parent holds them back, and list the rest with the reason.
 - **Resolve with the npm CI uses** (Node 24, npm 11.19), as `release-process.md`
   § 2 explains (`nvm install 24` if the host's differs).
 - **npm rewrites `package.json`.** `npm install` reflows short arrays such as
