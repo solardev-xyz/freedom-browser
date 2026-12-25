@@ -11,11 +11,14 @@ const mockHostSend = jest.fn();
 const mockTabs = new Map();
 const { userPageCustodyVersion, setAgentPageCustody } = require('../wallet/agent-tab-custody');
 // A wallet send's Ledger holding the tab's window (approvals-document.js
-// `whenLedgerHoldEnds`): none by default; a test holds it with `wait`.
-const mockLedgerHold = { wait: null };
+// `whenLedgerHoldEnds`, and `ledgerHeldNow` read in the turn of the
+// authorization): none by default; a test holds it with `wait`, and says
+// it is held now with `now`.
+const mockLedgerHold = { wait: null, now: false };
 jest.mock('../approvals/approvals-document', () => ({
   ...jest.requireActual('../approvals/approvals-document'),
   whenLedgerHoldEnds: (windowId) => (mockLedgerHold.wait ? mockLedgerHold.wait(windowId) : Promise.resolve()),
+  ledgerHeldNow: () => mockLedgerHold.now === true,
 }));
 
 jest.mock('electron', () => ({
@@ -112,9 +115,9 @@ jest.mock('../wallet/account-resolve', () => {
 // (sign-flow-ledger.test.js).
 const mockDevice = { asked: [], sign: null };
 jest.mock('../wallet/signers', () => ({
-  getSigner: (index) => ({
+  getSigner: (index, authorized = {}) => ({
     signTypedData: async (typedData, options) => {
-      mockDevice.asked.push({ index, typedData, options });
+      mockDevice.asked.push({ index, typedData, options, expect: authorized.expect ?? null });
       return mockDevice.sign(typedData, options);
     },
   }),
@@ -697,6 +700,11 @@ describe('signAndQueueRetry — device accounts', () => {
     expect(mockDevice.asked[0].index).toBe(101);
     expect(mockDevice.asked[0].typedData.message).toMatchObject({ from: mockDeviceKey.address, value: baseAccept.amount });
     expect(mockDevice.asked[0].options.expectedHash).toMatch(/^0x[0-9a-f]{64}$/);
+    // The phone the payment was authorized for goes with the job as
+    // `expect`: the approved pair where the token has one, as with the
+    // authorization, else the device the core answered for (Codex's review
+    // of #1566 after the 0.48.0 merge).
+    expect(mockDevice.asked[0].expect).toEqual(params.expect ?? { address: mockDeviceKey.address, kind: 'phone' });
     const [settled] = deviceSettles();
     expect(settled).toEqual({ reservation: expect.stringMatching(/^[0-9a-f]{32}$/), signature: expect.any(String) });
     // The header is the core's payment, with the device's signature in it.
@@ -796,6 +804,39 @@ describe('signAndQueueRetry — device accounts', () => {
       expect(corePayments()).toHaveLength(1);
     } finally {
       mockLocal.miss = false;
+      mockLedgerHold.wait = null;
+    }
+  });
+
+  // Codex's review of #1566 after the 0.48.0 merge (A3): a wallet send's
+  // Ledger that takes the window's hold while the auto-pay reads its account
+  // after the wait: nothing authorized until the hold is released, then the
+  // payer read again and the payment authorized.
+  test("a wallet send's Ledger taking the hold during the post-wait lookup: nothing authorized until it ends", async () => {
+    mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
+    await loadCaps();
+    mockDevice.sign = (_typedData, { expectedHash }) => mockDeviceKey.signingKey.sign(expectedHash).serialized;
+    let endHold = null;
+    // The lookup after the (free) wait: the send takes the hold then.
+    mockAccounts.beforeIndex = (n) => {
+      if (n !== 3) return;
+      mockLedgerHold.now = true;
+      mockLedgerHold.wait = () => new Promise((resolve) => (endHold = resolve));
+    };
+    try {
+      const paying = signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap', walletIndex: 101 });
+      for (let i = 0; i < 20 && !endHold; i += 1) await new Promise(setImmediate);
+      expect(endHold).not.toBeNull();
+      for (let i = 0; i < 5; i += 1) await new Promise(setImmediate);
+      expect(corePayments()).toEqual([]);
+      expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('0');
+      mockLedgerHold.now = false;
+      endHold();
+      await paying;
+      expect(corePayments()).toHaveLength(1);
+    } finally {
+      mockAccounts.beforeIndex = null;
+      mockLedgerHold.now = false;
       mockLedgerHold.wait = null;
     }
   });
@@ -1428,6 +1469,52 @@ describe('signAndQueueRetry — authorization freshness', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  // Codex's review of #1566 after the 0.48.0 merge (A2): the page is checked
+  // again in the very turn the core is asked, for every payment. A manual
+  // payment with a new auto-pay allowance, whose tab reloads, navigates or
+  // gets another page's 402 while its account is read: nothing authorized
+  // (so no allowance installed), its token burnt, a replacement 402 kept.
+  describe('a manual payment whose page goes while its account is read', () => {
+    const requirementsFor = (url) => ({
+      x402Version: 2,
+      resource: { url },
+      accepts: [{ scheme: 'exact', network: 'eip155:8453', amount: '10000', asset: BASE_USDC, payTo: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C', maxTimeoutSeconds: 60, extra: { name: 'USD Coin', version: '2' } }],
+    });
+    const detect = (id, url) =>
+      intercept.detectPaymentRequiredHandler({
+        id,
+        webContentsId: 7,
+        url,
+        resourceType: 'mainFrame',
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        responseHeaders: { 'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(requirementsFor(url))).toString('base64')] },
+      });
+    const discarded = (token) => mockCore.calls.some(({ method, params }) => method === 'approval.discard' && params.token === token);
+
+    test.each([
+      ['a reload', () => intercept.settlePendingPaymentsOnNavigation(7, URL_, 200)],
+      ['a navigation', () => intercept.settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200)],
+      ["another page's 402", () => detect(9202, 'https://api.example/other')],
+    ])('%s: nothing authorized, the token burnt', async (label, leave) => {
+      detect(9201, URL_);
+      const first = intercept.getDetectedPayment(7);
+      signsValidUntil(nowSeconds() + 60);
+      const grant = { capAmount: '50000', windowSeconds: 86400 };
+      const confirmation = await approved(first, { grant });
+      mockAccounts.beforeIndex = (n) => {
+        if (n === 1) leave();
+      };
+      try {
+        await expect(signAndQueueRetry(7, { confirmation })).rejects.toMatchObject({ code: intercept.STALE_AUTO_PAY });
+        expect(corePayments()).toEqual([]);
+        expect(discarded(confirmation.token)).toBe(true);
+        if (label === "another page's 402") expect(intercept.getDetectedPayment(7)?.url).toBe('https://api.example/other');
+      } finally {
+        mockAccounts.beforeIndex = null;
+      }
+    });
   });
 
   test('dispatches normally when the authorization still has runway', async () => {

@@ -929,6 +929,12 @@ function createApprovalsDocuments({
     });
   }
 
+  /** Whether a wallet send's Ledger holds window `windowId`'s panel now (`holdForDeviceWait`). */
+  function isHeld(windowId) {
+    const record = Number.isInteger(windowId) ? byWindow.get(windowId) : null;
+    return Boolean(record && record.deviceWaits.size > 0);
+  }
+
   /**
    * `approvals:ledger-cancel` from a window's own document: the Cancel on
    * its line for the wallet send whose Ledger signs, through main, as the
@@ -1463,6 +1469,7 @@ function createApprovalsDocuments({
     hashOnlyShown,
     holdForDeviceWait,
     whenUnheld,
+    isHeld,
     ledgerCancel: ledgerCancelFrom,
     rearm,
   };
@@ -1544,6 +1551,20 @@ function whenLedgerHoldEnds(windowId) {
   }
 }
 
+/**
+ * Whether a wallet send's Ledger holds window `windowId` now (`isHeld`),
+ * read in the caller's turn: an x402 auto-payment from a device account
+ * checks it again in the very turn it is authorized (x402/sign-flow.js).
+ */
+function ledgerHeldNow(windowId) {
+  if (!shared) return false;
+  try {
+    return shared.isHeld(windowId) === true;
+  } catch {
+    return false;
+  }
+}
+
 /** The `approvals:*` handlers and the chrome's anchor. */
 function registerApprovalsIpc(ipcMain = require('electron').ipcMain) {
   getApprovalsDocuments().register(ipcMain);
@@ -1605,5 +1626,6 @@ module.exports = {
   registerApprovalsIpc,
   holdApprovalsForDeviceWait,
   whenLedgerHoldEnds,
+  ledgerHeldNow,
   enableApprovalsTestHooks,
 };

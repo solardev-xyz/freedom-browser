@@ -630,6 +630,10 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
       expect(authorize.params).toMatchObject({ account: PHONE_INDEX, device: { kind: 'phone', address: PHONE_KEY.address } });
       const phoneJob = calls.find(({ method }) => method === 'phone.job');
       expect(phoneJob.params).toMatchObject({ account: PHONE_INDEX, address: PHONE_KEY.address, method: 'typed_data' });
+      // The phone the payment was authorized for goes with the job as
+      // `expect` (freedom-cored 0.48.0, freedom-core #702), the pair the
+      // authorization carried where it carried one.
+      expect(phoneJob.params.expect).toEqual(authorize.params.expect ?? { address: PHONE_KEY.address, kind: 'phone' });
       // The phone signs what it was shown.
       const view = JSON.parse(job.params[1]);
       const types = { ...view.types };

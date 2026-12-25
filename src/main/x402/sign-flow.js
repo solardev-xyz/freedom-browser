@@ -190,12 +190,14 @@ function paymentDevice(account) {
  * recover over it (wallet/signers.js). It goes through the phone's core
  * job (`phone.job`, main's own), relayed to the window's chrome. No token
  * goes with it: the core already checked the payment's
- * (`x402.authorize`). A Ledger's payment never comes here
- * (`settledByLedger`).
+ * (`x402.authorize`). The phone the payment was authorized for goes with
+ * it as `expect` (freedom-core #702): a manual payment's, the account the
+ * user approved; an auto-pay's, the device the core answered for. A
+ * Ledger's payment never comes here (`settledByLedger`).
  */
-async function signOnPhone(walletIndex, device) {
+async function signOnPhone(walletIndex, device, expect) {
   const { getSigner } = require('../wallet/signers');
-  return (await getSigner(walletIndex)).signTypedData(device?.typed_data, { expectedHash: device?.hash });
+  return (await getSigner(walletIndex, expect ? { expect } : {})).signTypedData(device?.typed_data, { expectedHash: device?.hash });
 }
 
 
@@ -561,14 +563,44 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
     // on the core, and the tab may change hands meanwhile (Codex's eighth
     // look at #1566).
     if (authorizedBy === AUTHORIZED_BY.CAP) params.authorization = capAuthorization();
-    // A payment that waited out a Ledger: its page, checked again in the
-    // very turn the core is asked, as the lookups after the hold awaited
-    // (Codex's ninth look at #1566).
-    if ((waited || heldBack) && navigatedAwaySince(webContentsId, detected, pageMark)) throw staleAutoPay('the tab left the page');
+    // The page, checked again in the very turn the core is asked, for every
+    // payment: the account lookups awaited, and a page left meanwhile (a
+    // reload, a navigation, another page's 402) gets no authorization, and
+    // no allowance installed with it. As the first check: a replacement
+    // detection stays, and the token, unpresented, is burnt
+    // (`signAndStash`). Codex's review of #1566 after the 0.48.0 merge.
+    if (pageLeft(webContentsId, detected, pageMark, opts)) {
+      if (!opts.detection && getDetectedPayment(webContentsId) === detected) clearDetectedPayment(webContentsId);
+      throw Object.assign(new Error('Not paid: the tab left the page that asked for this payment'), { code: STALE_AUTO_PAY });
+    }
     // Only a token sent to the core is spent there: one the payment
     // doesn't present (a cap's) is burnt here, as one never asked.
     if (params.authorization.token) presenting();
     return authorizePayment(params);
+  };
+  // A device's auto-pay, at its dispatch: a wallet send's Ledger that took
+  // the window's hold while the account was read (after any earlier wait)
+  // is waited out again, then the payer is read again and the page and
+  // custody checked again (`ask`), with a fresh clock reading for a
+  // Ledger's authorization. The last check of the hold and the request are
+  // in one turn (Codex's review of #1566 after the 0.48.0 merge).
+  const dispatchDevice = async () => {
+    const windowId = hostWindowIdOf(webContentsId);
+    while (authorizedBy === AUTHORIZED_BY.CAP && require('../approvals/approvals-document').ledgerHeldNow(windowId)) {
+      const before = account?.recorded_address;
+      await waitTheHold(webContentsId, detected, pageMark, walletIndex, opts.walletIndex, typeof before === 'string' ? before.toLowerCase() : null);
+      ({ account } = await accountResolve.resolveIndex(walletIndex));
+      const after = paymentDevice(account);
+      if (after?.kind !== device.kind || after?.address !== device.address) throw staleAutoPay('the account changed');
+      device = after;
+      params.device = device;
+      if (ledger) {
+        ledger.address = device.address;
+        ledger.nowS = Math.floor(Date.now() / 1000);
+        params.now_s = ledger.nowS;
+      }
+    }
+    return ask();
   };
   let reply;
   try {
@@ -576,7 +608,7 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
     // A vault account's runs through withVaultAccount, which refuses a
     // device's index before the core is asked: the core would sign with the
     // vault's key at it, an address the user never saw.
-    reply = device ? await ask() : await withVaultAccount(walletIndex, ask);
+    reply = device ? await dispatchDevice() : await withVaultAccount(walletIndex, ask);
   } catch (err) {
     if (authorizedBy === AUTHORIZED_BY.CAP && err?.code === 'not_authorized' && CAP_REFUSALS.has(err.data?.reason)) {
       throw err.data.reason === 'custody' ? custodyChangedError() : capNotCoveredError();
@@ -591,7 +623,9 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   held.origin = origin;
   if (reply?.charged) sendToHost(webContentsId, 'x402:cap-consumed', { origin });
   if (ledger) reply = await settledByLedger(webContentsId, detected, reply, held, ledger);
-  else if (device) reply = await signedByPhone(webContentsId, walletIndex, reply, held);
+  else if (device) {
+    reply = await signedByPhone(webContentsId, walletIndex, reply, held, params.expect ?? { address: device.address, kind: 'phone' });
+  }
   if (reply?.grant && reply.grant.added === false) {
     log.warn(`[x402:sign] grant not added (${reply.grant.reason ?? 'unknown'})`);
   }
@@ -738,12 +772,12 @@ function settledReply(reply, settled, held) {
  * given its charge back already (`data.refunded`), so nothing is left to
  * settle.
  */
-async function signedByPhone(webContentsId, walletIndex, reply, held) {
+async function signedByPhone(webContentsId, walletIndex, reply, held, expect) {
   const typed = reply?.device;
   if (!typed || typeof typed.hash !== 'string' || !typed.typed_data || !held.reservation) {
     throw new Error('The identity core gave no payment for the device to sign');
   }
-  const signature = await signOnPhone(walletIndex, typed);
+  const signature = await signOnPhone(walletIndex, typed, expect);
   let settled;
   try {
     settled = await settleSignature(held.reservation, signature, held.origin);
