@@ -251,8 +251,16 @@ const TYPED_REFUSALS = Object.freeze({
 // changed something before it threw (a Disconnect's revoke, a manifest's
 // removals, a journal replayed). Anything else, a TypeError, a RangeError,
 // an argument's own refusal (a label too long), an `identity_taken`, is
-// refused before the store changes anything.
+// refused before the store changes anything. So is a coded refusal the
+// store makes at its admission gate, before any journal replay or change
+// (`REFUSED_FIRST`): SITE_WAITS, which fc-swarm-provider's `unsettled`
+// (ops/identities.rs) and the manifest decide's D17 gate (ops/manifest.rs)
+// each return first. CHANGED_WAITS can follow a journal replay, and stays
+// a failure.
 const STORE_FAILURE_CODES = new Set(['storage', 'busy', 'store_full']);
+const REFUSED_FIRST = Object.freeze({
+  busy: new Set(["Another change of this site's Swarm feed access waits for a signature; try again"]),
+});
 const STORE_FAILURE_TEXTS = new Set([
   'swarm-manifest-grants.json could not be read',
   'swarm-manifest-grants.json and its backup are unreadable',
@@ -302,7 +310,7 @@ function thrownError(method, value) {
     err.data = { refusal: TYPED_REFUSALS[table][message] };
   }
   const failed = Object.hasOwn(value, 'code')
-    ? STORE_FAILURE_CODES.has(code)
+    ? STORE_FAILURE_CODES.has(code) && !(Object.hasOwn(REFUSED_FIRST, code) && REFUSED_FIRST[code].has(message))
     : name === 'Error' && STORE_FAILURE_TEXTS.has(message);
   if (failed) failedInStores.add(err);
   return err;

@@ -389,6 +389,25 @@ describe('answers', () => {
   // (a label too long, a TypeError, `identity_taken`) wrote nothing, and
   // the protocol's own error is no store's.
   test('an uncoded "could not be read" of the manifest file is an unread store; only the store\'s failures are marked as such', () => {
+    // SITE_WAITS: a wait, but no failure of the store's.
+    const first = (() => {
+      try {
+        readStoreAnswer('swarm.manifest', {
+          error_typed: {
+            object: [
+              ['name', { string: 'Error' }],
+              ['message', { string: "Another change of this site's Swarm feed access waits for a signature; try again" }],
+              ['code', { string: 'busy' }],
+            ],
+          },
+        });
+      } catch (e) {
+        return e;
+      }
+      return null;
+    })();
+    expect(first).toMatchObject({ code: 'busy', data: { refusal: 'waits' } });
+    expect(swarmStores.storeFailed(first)).toBe(false);
     const thrown = (fields) => {
       try {
         readStoreAnswer('swarm.manifest', { error_typed: { object: fields } });
@@ -421,7 +440,7 @@ describe('answers', () => {
     }
     for (const [code, message] of [
       ['store_full', 'Swarm manifest store is full'],
-      ['busy', "Another change of this site's Swarm feed access waits for a signature; try again"],
+      ['busy', "This site's Swarm access changed while the change waited; try again"],
       ['storage', "This site's last Swarm disconnect isn't written yet; try again"],
     ]) {
       const failed = thrown([
@@ -450,6 +469,13 @@ describe('answers', () => {
         ['name', { string: 'Error' }],
         ['message', { string: 'The publisher identity this prompt showed was taken by another one' }],
         ['code', { string: 'identity_taken' }],
+      ],
+      // Refused at the store's admission gate, before any replay or change
+      // (Codex's fourth look at #1634): still a wait in main's words.
+      [
+        ['name', { string: 'Error' }],
+        ['message', { string: "Another change of this site's Swarm feed access waits for a signature; try again" }],
+        ['code', { string: 'busy' }],
       ],
     ]) {
       const refused = thrown(fields);

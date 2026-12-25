@@ -1002,6 +1002,7 @@ describe("a page's request while a refused change's read back hides the site's g
 
   beforeAll(() => {
     require('./feed-store').registerFeedStoreIpc();
+    require('./permission-manifests').registerPermissionManifestIpc();
   });
 
   /**
@@ -1204,6 +1205,92 @@ describe("a page's request while a refused change's read back hides the site's g
       // Once the core answers again, the next poll reads the grant back.
       failReads.on = false;
       expect((await ask(1, 'swarm_getUploadStatus', { tagUid: 1 })).answer).toEqual(RESULT);
+    } finally {
+      grants.grants = read;
+    }
+  });
+
+  // Codex's fourth look at #1634: a `busy` the core returns at an admission
+  // gate, before any journal replay or change, can't have moved the grant:
+  // nothing is read back, and the grant is never hidden. A typed SITE_WAITS
+  // ("Ask each time" while a feed identity change waits for its signature),
+  // and the grant writes' `busy` with `manifest_journal` or `feed_identity`.
+  const SITE_WAITS = "Another change of this site's Swarm feed access waits for a signature; try again";
+  test.each([
+    ['a typed SITE_WAITS', () => ({ error_typed: writeTyped({ name: 'Error', message: SITE_WAITS, code: 'busy' }) })],
+    [
+      'busy with manifest_journal',
+      () => {
+        throw Object.assign(new Error("This site's last Swarm permission change waits to be written; try again"), {
+          code: 'busy',
+          data: { store: 'swarm', reason: 'manifest_journal' },
+        });
+      },
+    ],
+    [
+      'busy with feed_identity',
+      () => {
+        throw Object.assign(new Error(SITE_WAITS), { code: 'busy', data: { store: 'swarm', reason: 'feed_identity' } });
+      },
+    ],
+  ])('"Ask each time" refused at admission (%s): nothing read back, and a page request meanwhile sees the grant throughout', async (_what, refusal) => {
+    await connected();
+    const { ask } = world();
+    expect((await ask(1, 'swarm_getUploadStatus', { tagUid: 1 })).answer).toEqual(RESULT);
+    let reads = null;
+    let answer;
+    const answered = new Promise((resolve) => (answer = resolve));
+    const seen = [];
+    mockCore.client = {
+      async request() {
+        await answered;
+        // Any read back would be held here, and the grant hidden meanwhile.
+        reads = grants.holdKeyReads();
+        return refusal();
+      },
+    };
+    const refusing = mockHandlers
+      .get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)({}, { origin: SITE, capability: 'publish' })
+      .then(
+        () => null,
+        (err) => err
+      );
+    // A page's poll while the refusal is out: its gate reads the grant.
+    const polling = ask(1, 'swarm_getUploadStatus', { tagUid: 1 });
+    await flush();
+    seen.push(permissions.getPermission(SITE) !== null);
+    answer();
+    const failed = await refusing;
+    seen.push(permissions.getPermission(SITE) !== null, permissions.knownPermission(SITE).known);
+    expect(reads.count).toBe(0);
+    reads.release();
+    expect(failed).toMatchObject({ code: 'busy', message: "Swarm couldn't apply this change yet. Check the site's permissions and try again." });
+    expect(failed).not.toHaveProperty('connection');
+    expect((await polling).answer).toEqual(RESULT);
+    expect(seen).toEqual([true, true, true]);
+  });
+
+  test('a typed CHANGED_WAITS, which can follow a journal replay, is still read back', async () => {
+    await connected();
+    const keys = [];
+    const read = grants.grants.bind(grants);
+    grants.grants = async (params) => {
+      keys.push(params.key);
+      return read(params);
+    };
+    mockCore.client = {
+      async request() {
+        return {
+          error_typed: writeTyped({ name: 'Error', message: "This site's Swarm access changed while the change waited; try again", code: 'busy' }),
+        };
+      },
+    };
+    try {
+      const failed = await mockHandlers
+        .get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)({}, { origin: SITE, capability: 'publish' })
+        .catch((err) => err);
+      expect(failed).toMatchObject({ code: 'busy', data: { refusal: 'waits' } });
+      expect(keys).toEqual([SITE]);
     } finally {
       grants.grants = read;
     }

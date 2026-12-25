@@ -66,7 +66,9 @@
  *   that failed (`applied: false`) keeps the core's words. None claims
  *   nothing changed: a Swarm op's typed refusal can come after part of it
  *   was made, which the caller reads back (swarm-permissions.js
- *   `readBackAfterRefusal`). No refusal is sent again.
+ *   `readBackAfterRefusal`), unless the core returns it at an admission
+ *   gate, before any replay or change (a `busy` that isn't the store's
+ *   failure). No refusal is sent again.
  * - **A narrowing that stands, not saved,** resolves `{ saved: false,
  *   reason }`, the core's reason with it (`feed_revoke_owed`: a disconnect
  *   whose owed feed revoke isn't on disk yet), for the caller to tell.

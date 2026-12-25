@@ -305,7 +305,13 @@ async function observedGrant(key) {
  * before the error goes on (`observedGrant`), and nothing is sent again.
  * An op its own checks refused (a TypeError, a label too long, a protocol
  * error but `storage`) changed nothing: its error goes on as it is, the
- * grant never hidden. Rejects with the core's
+ * grant never hidden. Nor does a `busy` the core returns at an admission
+ * gate, before any journal replay or change: a Swarm op's typed SITE_WAITS
+ * (core/swarm-stores.js `REFUSED_FIRST`), and the grant writes' `busy`
+ * with `manifest_journal` or `feed_identity` (freedom-cored grants.rs
+ * `write_change`, which checks the site's ledger first under the store's
+ * lock, the file unchanged). Only a `busy` the store counts as its failure
+ * (CHANGED_WAITS, which can follow a replay) is read back. Rejects with the core's
  * error in main's words where main has them (core/grants.js
  * `refusedChange`). For a Disconnect (`disconnect`), its message and its
  * `connection` say what the read back saw: `removed` (disconnected, the
@@ -322,8 +328,11 @@ async function readBackAfterRefusal(origin, op, { disconnect = false } = {}) {
     // `storage` answer, a refusal main reads (core/grants.js `refusalOf`),
     // or a failure of the store or its files, coded or not (a manifest's
     // backup copy that couldn't be read, a feed write that failed after a
-    // revoke). Not a refusal of what it was asked, which wrote nothing.
-    const reached = err?.code === 'storage' || refusalOf(err) !== null || storeFailed(err);
+    // revoke). Not a refusal of what it was asked, which wrote nothing, nor
+    // a `busy` from an admission gate, which comes before any replay or
+    // change.
+    const admitted = err?.code !== 'busy' || storeFailed(err);
+    const reached = admitted && (err?.code === 'storage' || refusalOf(err) !== null || storeFailed(err));
     const connection = reached ? await observedGrant(key) : null;
     const told = refusedChange(err) ?? err;
     if (!disconnect || connection === null) throw told;
