@@ -88,6 +88,16 @@ const OUTCOME_ATTENTION = Object.freeze({
 });
 
 /**
+ * A view's last handoff this run, or null: a summary's `lastHandoff` (the
+ * store's paged listing, intent-store.js `held`), or the last of a whole
+ * view's `handoffs` (`get`).
+ */
+function lastHandoffOf(view) {
+  if (Object.hasOwn(view, 'lastHandoff')) return view.lastHandoff ?? null;
+  return view.handoffs?.[view.handoffs.length - 1] ?? null;
+}
+
+/**
  * Where a held intent stands, for display: `sending` (a handoff is under
  * way), the last outcome of this run (`sent`, `uncertain`, `refused`,
  * `not-sent`), `not-sent` for one never handed off, or, for one recovered
@@ -97,7 +107,7 @@ const OUTCOME_ATTENTION = Object.freeze({
  * see `receipt`.)
  */
 function attentionOf(view, observation = null) {
-  const last = view.handoffs[view.handoffs.length - 1];
+  const last = lastHandoffOf(view);
   if (last) return last.outcome ? OUTCOME_ATTENTION[last.outcome.outcome] : 'sending';
   if (view.handoffCount === 0) return 'not-sent';
   if (!view.possiblySent) return 'not-sent';
@@ -121,7 +131,7 @@ function replacementOffer(view, attention) {
   // execution with no recorded index included; a deployment by its Safe.
   if (signerIndexOf(view) === null && safeActivationOf(view) === null) return null;
   if (attention === 'refused') {
-    const reason = view.handoffs[view.handoffs.length - 1]?.outcome?.reasonClass;
+    const reason = lastHandoffOf(view)?.outcome?.reasonClass;
     return FEE_REFUSALS.has(reason) ? 'replace' : null;
   }
   return ['uncertain', 'pending', 'absent'].includes(attention) ? 'speed-up' : null;
@@ -147,7 +157,7 @@ function safeActivationOf(view) {
  * what the finality tracker last saw of it (`observation`), if anything.
  */
 function intentSummary(view, observation = null) {
-  const last = view.handoffs[view.handoffs.length - 1];
+  const last = lastHandoffOf(view);
   const attention = attentionOf(view, observation);
   return {
     intentId: view.intentId,
@@ -245,19 +255,57 @@ async function currentIntent(intentId) {
 /**
  * What Couldn't confirm shows of a held intent, or null when it isn't
  * shown: its hashes, each with a block-explorer link, and whether it may
- * be closed by hand.
+ * be closed by hand. A summary's hashes are read in pages (intent-store.js
+ * `hashes`), only for one shown.
  */
-function couldntConfirmOf(view, tracker) {
+async function couldntConfirmOf(view, tracker, store) {
   const state = tracker.couldntConfirm(view);
   if (!state) return null;
+  const hashes = view.hashes ?? (await store.hashes(view.intentId));
   return {
     since: state.since,
     closable: state.closable,
-    hashes: view.hashes.map(({ hash }) => ({
+    hashes: hashes.map(({ hash }) => ({
       hash,
       explorerUrl: getTxExplorerUrl(view.chainId, hash) ?? null,
     })),
   };
+}
+
+/**
+ * A summary's fields as a whole view gives them (`{ type, to, value, data,
+ * gasLimit, maxFeePerGas, maxPriorityFeePerGas, gasPrice }`), its calldata
+ * read in pages (intent-store.js `fields`) where it has any; null where the
+ * core couldn't decode its transaction.
+ */
+async function wholeFieldsOf(view, store) {
+  const fields = view.fields;
+  if (!fields) return null;
+  const data = fields.dataBytes > 0 ? (await store.fields(view.intentId)).data : '0x';
+  return {
+    type: fields.type,
+    to: fields.to,
+    value: fields.value,
+    data,
+    gasLimit: fields.gasLimit,
+    maxFeePerGas: fields.maxFeePerGas,
+    maxPriorityFeePerGas: fields.maxPriorityFeePerGas,
+    gasPrice: fields.gasPrice,
+  };
+}
+
+/**
+ * A held intent's summary (intent-store.js `held`) with what the listing
+ * shows of it read in pages, or null for one no longer held by then
+ * (`INTENT_UNKNOWN`: closed between the listing's pages and these reads).
+ */
+async function listedView(summary, store) {
+  try {
+    return { ...summary, fields: await wholeFieldsOf(summary, store) };
+  } catch (err) {
+    if (err?.code === 'INTENT_UNKNOWN') return null;
+    throw err;
+  }
 }
 
 /**
@@ -273,20 +321,33 @@ async function listHeldIntents() {
   await store.ready;
   const receipts = await receiptsByIntent();
   const tracker = getIntentTracker();
-  return (await store.held()).map((view) => {
+  const listed = [];
+  // The listing's pages hold summaries (freedom-core #700): each intent's
+  // calldata and, for one shown as Couldn't confirm, its hashes are read
+  // after them, one intent at a time.
+  for (const held of await store.held()) {
+    const view = await listedView(held, store);
+    if (!view) continue;
     const observation = tracker.observation(view.intentId);
     const mined = observation?.observed === OBSERVED.INCLUDED ? 'mined' : null;
-    const couldntConfirm = couldntConfirmOf(view, tracker);
+    let couldntConfirm;
+    try {
+      couldntConfirm = await couldntConfirmOf(view, tracker, store);
+    } catch (err) {
+      if (err?.code === 'INTENT_UNKNOWN') continue;
+      throw err;
+    }
     const summary = intentSummary(view, observation);
-    return {
+    listed.push({
       ...summary,
       observed: observation?.observed ?? null,
       // On chain, though not final yet: it no longer waits on the user.
       receipt: couldntConfirm ? null : (receipts.get(view.intentId) ?? mined),
       couldntConfirm,
       replacement: couldntConfirm?.closable ? null : summary.replacement,
-    };
-  });
+    });
+  }
+  return listed;
 }
 
 /**

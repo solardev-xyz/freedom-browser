@@ -2326,3 +2326,131 @@ describe('through the identity core', () => {
     await expect(store.ready).resolves.toBeUndefined();
   });
 });
+
+// freedom-core #700 (cored 0.48.0): the held intents are listed with the
+// core's bounded reads, page by page, so one intent whose whole view is too
+// large for one frame no longer keeps the others from being listed.
+describe("the held intents' bounded reads (intents.held_page, fields, hashes)", () => {
+  const methods = (sim) => sim.calls.map(([method]) => method);
+
+  // An original whose transaction carries `bytes` of calldata.
+  async function commitWithData(store, { nonce, bytes, maxFeePerGas = 2_000_000_000n, intentId } = {}) {
+    const data = '0x' + 'ab'.repeat(bytes);
+    const raw = await ALICE.signTransaction({
+      type: 2,
+      chainId: CHAIN,
+      nonce,
+      to: RECIPIENT,
+      value: 0n,
+      data,
+      gasLimit: 900000n,
+      maxFeePerGas,
+      maxPriorityFeePerGas: 1_000_000_000n,
+    });
+    const hash = keccak256(raw);
+    const intent = await store.commit({
+      ...(intentId ? { intentId } : {}),
+      chainId: CHAIN,
+      sender: ALICE.address,
+      nonce,
+      hash,
+      raw,
+      via: intentId ? 'replacement' : 'original',
+      ...(intentId ? {} : { context: { kind: 'wallet-send', origin: null, key: null, walletIndex: 0 } }),
+    });
+    return { intent, data, hash };
+  }
+
+  test('the listing follows held_page page by page, as summaries, never asking intents.held; one too large for a frame is listed', async () => {
+    const { store, sim } = await started();
+    const committed = [];
+    for (const nonce of [4, 5, 6, 7, 8]) committed.push(await commitNew(store, { nonce }));
+    sim.heldPage = 2;
+    sim.tooLarge.add(committed[2].intentId);
+    // The whole listing, or the whole view, is past a frame...
+    await expect(sim.intents.held()).rejects.toMatchObject({ code: 'too_large' });
+    await expect(store.get(committed[2].intentId)).rejects.toMatchObject({ code: 'too_large' });
+    sim.calls.length = 0;
+    // ...and the listing answers every held intent, in held's order.
+    const held = await store.held();
+    expect(held.map((intent) => intent.nonce)).toEqual([4, 5, 6, 7, 8]);
+    expect(methods(sim)).toEqual(['intents.held_page', 'intents.held_page', 'intents.held_page']);
+    expect(sim.calls.map(([, params]) => params)).toEqual([
+      { limit: 100 },
+      { limit: 100, cursor: `${CHAIN}:${ALICE.address.toLowerCase()}:5:${committed[1].intentId}` },
+      { limit: 100, cursor: `${CHAIN}:${ALICE.address.toLowerCase()}:7:${committed[3].intentId}` },
+    ]);
+    // A summary: the latest hash and fields, the data's length, no signed bytes.
+    expect(held[0]).toMatchObject({
+      intentId: committed[0].intentId,
+      hash: committed[0].hash,
+      hashCount: 1,
+      fields: { to: RECIPIENT.toLowerCase(), dataBytes: 0 },
+      lastHandoff: null,
+    });
+    expect(held[0]).not.toHaveProperty('raw');
+    expect(held[0]).not.toHaveProperty('hashes');
+  });
+
+  test("an intent's calldata and hashes come in pages, whole", async () => {
+    const { store, sim } = await started();
+    const { intent, data } = await commitWithData(store, { nonce: 3, bytes: 600 });
+    const bump = await commitWithData(store, { nonce: 3, bytes: 600, maxFeePerGas: 3_000_000_000n, intentId: intent.intentId });
+    sim.fieldsPage = 256;
+    sim.hashesPage = 1;
+    sim.calls.length = 0;
+    const read = await store.fields(intent.intentId);
+    expect(read.data).toBe(data);
+    expect(read.fields).toMatchObject({ to: RECIPIENT.toLowerCase(), dataBytes: 600 });
+    expect(sim.calls.map(([, params]) => params.offset ?? 0)).toEqual([0, 256, 512]);
+    sim.calls.length = 0;
+    const hashes = await store.hashes(intent.intentId);
+    expect(hashes.map((entry) => entry.hash)).toEqual([intent.hash, bump.hash]);
+    expect(hashes.map((entry) => entry.via)).toEqual(['original', 'replacement']);
+    expect(hashes[0]).not.toHaveProperty('raw');
+    expect(sim.calls.map(([method, params]) => [method, params.cursor ?? 0])).toEqual([
+      ['intents.hashes', 0],
+      ['intents.hashes', 1],
+    ]);
+    // An unknown intent is the core's INTENT_UNKNOWN.
+    await expect(store.fields('nobody-here')).rejects.toMatchObject({ code: 'INTENT_UNKNOWN' });
+    await expect(store.hashes('nobody-here')).rejects.toMatchObject({ code: 'INTENT_UNKNOWN' });
+  });
+
+  test("a lost original's commit is found among the listing's pages by its account, nonce and hash", async () => {
+    const { store, sim } = await started();
+    await commitNew(store, { nonce: 6 });
+    const heard = [];
+    store.onChange((id) => heard.push(id));
+    sim.heldPage = 1;
+    sim.loseReply('intents.commit');
+    await expect(commitNew(store, { nonce: 7 })).rejects.toMatchObject({ code: 'core_unavailable' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const landed = (await store.held()).find((intent) => intent.nonce === 7);
+    expect(heard).toEqual([landed.intentId]);
+    expect(methods(sim)).not.toContain('intents.held');
+  });
+
+  test("a paged read whose place doesn't move on, or whose page can't be read, is refused, not followed", async () => {
+    const { createIntentStore } = require('./intent-store');
+    const page = { intents: [], next: 'stuck' };
+    const backend = {
+      usage: async () => ({ usage: {} }),
+      heldPage: jest.fn(async () => page),
+      fields: async () => ({ fields: null, data: '0x', offset: 0, next: 0 }),
+      hashes: async () => ({ hashes: [], count: 0, next: 5 }),
+    };
+    const store = createIntentStore({ backend });
+    await expect(store.held()).rejects.toThrow("The identity core's intents.held_page answer can't be read");
+    expect(backend.heldPage).toHaveBeenCalledTimes(2);
+    page.next = 7;
+    await expect(store.held()).rejects.toThrow(/intents.held_page/);
+    page.next = null;
+    page.intents = 'none';
+    await expect(store.held()).rejects.toThrow(/intents.held_page/);
+    // The calldata's place stays at 0: refused.
+    await expect(store.fields('intent-0001')).rejects.toThrow(/intents.fields/);
+    // Past what its count allows: refused.
+    await expect(store.hashes('intent-0001')).rejects.toThrow(/intents.hashes/);
+  });
+});

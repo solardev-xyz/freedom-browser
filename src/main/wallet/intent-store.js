@@ -114,6 +114,12 @@
  *   `intents.get`, or found among the held ones for a lost original's
  *   commit), so a commit that did land shows as held, for the user to send
  *   again.
+ * - **The held intents are listed in pages** (`intents.held_page`,
+ *   freedom-core #700, cored 0.48.0), followed by each page's `next`, as
+ *   summaries: so one held intent whose whole view is too large for one
+ *   frame no longer keeps the others from being listed. A view that needs
+ *   an intent's calldata or its hash history reads them in pages too
+ *   (`fields`, `hashes`), never its whole view.
  */
 
 const log = require('../logger');
@@ -145,6 +151,9 @@ const LIMITS = Object.freeze({
 const { RUN_ID } = require('../main-run');
 
 const CORE_UNAVAILABLE = 'core_unavailable';
+// A page of the core's bounded reads (freedom-core #700): the most each
+// takes, 1 to 100 intents or hashes; its calldata pages are its own 256 KiB.
+const PAGE_LIMIT = 100;
 // A success too large for one frame, whose state is unknown (freedom-core
 // #697): read again as a lost reply is.
 const { isStateUnknown } = require('../core/core-client');
@@ -170,6 +179,31 @@ function wireContext(context) {
 
 /** A cosmetic text the core keeps if it is one, null otherwise: never a refusal. */
 const textOrNull = (value) => (typeof value === 'string' ? value : null);
+
+/** The core's paged read gave what no page gives: refused, as a read that failed. */
+function pagedReadError(method) {
+  return new Error(`The identity core's ${method} answer can't be read`);
+}
+
+/**
+ * Every page of one of the core's bounded reads (freedom-core #700),
+ * following each page's `next` from `first`: `read(at)` asks for the page
+ * at `at`, and `take(page)` keeps it and gives the place after it (`next`,
+ * null at the end). The place must move on, and the pages stay within
+ * `most` (a number, or a function read before each page), else the read is
+ * refused rather than followed for ever.
+ */
+async function everyPage(method, first, read, take, most) {
+  const limit = typeof most === 'function' ? most : () => most;
+  let at = first;
+  for (let pages = 0; pages < limit(); pages += 1) {
+    const next = take(await read(at));
+    if (next === null) return;
+    if (next === undefined || next === at || (typeof next === 'number' && next < at)) throw pagedReadError(method);
+    at = next;
+  }
+  throw pagedReadError(method);
+}
 
 /**
  * @param {object} [options]
@@ -224,6 +258,82 @@ function createIntentStore({
   }
 
   /**
+   * The held intents as summaries, in `held`'s order (chain, sender, nonce,
+   * then id), from `intents.held_page` page by page (freedom-core #700). A
+   * page holds at least one intent while any remain, so the held bound
+   * (LIMITS.held) bounds the pages; an intent closed between pages is
+   * simply not listed, and one committed before the cursor waits for the
+   * next listing.
+   */
+  async function heldSummaries() {
+    const intents = [];
+    await everyPage(
+      'intents.held_page',
+      null,
+      (cursor) => backend.heldPage(cursor === null ? { limit: PAGE_LIMIT } : { limit: PAGE_LIMIT, cursor }),
+      (page) => {
+        if (!Array.isArray(page?.intents) || (page.next !== null && typeof page.next !== 'string')) {
+          throw pagedReadError('intents.held_page');
+        }
+        intents.push(...page.intents);
+        return page.next;
+      },
+      LIMITS.held + 1
+    );
+    return intents;
+  }
+
+  /**
+   * Intent `intentId`'s latest transaction: `{ fields, data }`, its fields
+   * as a summary gives them (`dataBytes` for its data's length) and its
+   * whole calldata, read from `intents.fields` 256 KiB at a time. `fields`
+   * is null (and `data` `0x`) for a transaction the core couldn't decode.
+   * The calldata is never logged.
+   */
+  async function fieldsOf(intentId) {
+    let fields = null;
+    const parts = [];
+    await everyPage(
+      'intents.fields',
+      0,
+      (offset) => backend.fields(offset === 0 ? { intent_id: intentId } : { intent_id: intentId, offset }),
+      (page) => {
+        if (typeof page?.data !== 'string' || !/^0x[0-9a-f]*$/i.test(page.data)) throw pagedReadError('intents.fields');
+        if (page.next !== null && !Number.isSafeInteger(page.next)) throw pagedReadError('intents.fields');
+        fields = page.fields ?? null;
+        parts.push(page.data.slice(2));
+        return page.next;
+      },
+      Math.ceil(LIMITS.readBytes / (256 * 1024)) + 1
+    );
+    return { fields, data: `0x${parts.join('')}` };
+  }
+
+  /** Intent `intentId`'s hashes, oldest first, each `{ hash, via, at }`, from `intents.hashes` page by page. */
+  async function hashesOf(intentId) {
+    const hashes = [];
+    // Its count bounds its pages, each holding one hash at least: a live
+    // intent keeps eight, a loaded one may hold more.
+    let most = 2;
+    await everyPage(
+      'intents.hashes',
+      0,
+      (cursor) =>
+        backend.hashes(cursor === 0 ? { intent_id: intentId, limit: PAGE_LIMIT } : { intent_id: intentId, limit: PAGE_LIMIT, cursor }),
+      (page) => {
+        if (!Array.isArray(page?.hashes) || (page.next !== null && !Number.isSafeInteger(page.next))) {
+          throw pagedReadError('intents.hashes');
+        }
+        if (Number.isSafeInteger(page.count)) most = Math.max(most, page.count + 1);
+        hashes.push(...page.hashes);
+        return page.next;
+      },
+      () => most
+    );
+    return hashes;
+  }
+
+  /**
    * After a lost reply: once a core answers again, the intent the write
    * named (or, for an original's commit, the held intent at its account
    * and nonce with its hash, if it landed) is announced, so the listeners
@@ -235,15 +345,17 @@ function createIntentStore({
       await backend.usage();
       let intentId = params.intent_id ?? null;
       if (!intentId && method === 'commit') {
-        const { intents } = await backend.held();
-        intentId =
-          intents.find(
-            (intent) =>
-              intent.chainId === params.chain_id &&
-              intent.sender === String(params.sender).toLowerCase() &&
-              intent.nonce === params.nonce &&
-              intent.hashes.some((entry) => entry.hash === String(params.hash).toLowerCase())
-          )?.intentId ?? null;
+        const sender = String(params.sender).toLowerCase();
+        const hash = String(params.hash).toLowerCase();
+        const atNonce = (await heldSummaries()).filter(
+          (intent) => intent.chainId === params.chain_id && intent.sender === sender && intent.nonce === params.nonce
+        );
+        for (const intent of atNonce) {
+          if ((await hashesOf(intent.intentId)).some((entry) => entry.hash === hash)) {
+            intentId = intent.intentId;
+            break;
+          }
+        }
       }
       if (intentId) notify(intentId);
     } catch (error) {
@@ -517,9 +629,25 @@ function createIntentStore({
       return (await backend.byKey({ key })).intent;
     },
 
-    /** Held intents, by account and nonce. */
-    async held() {
-      return (await backend.held()).intents;
+    /**
+     * Held intents, by account and nonce, as summaries: each intent's
+     * `hash` and `fields` its latest transaction's (`dataBytes` for its
+     * data), `hashCount`, and `lastHandoff`, the last of its handoffs this
+     * run (`heldSummaries`). Its calldata and hashes come from `fields` and
+     * `hashes`.
+     */
+    held() {
+      return heldSummaries();
+    },
+
+    /** Intent `intentId`'s latest transaction: `{ fields, data }` (`fieldsOf`). */
+    fields(intentId) {
+      return fieldsOf(intentId);
+    },
+
+    /** Intent `intentId`'s hashes, oldest first, each `{ hash, via, at }` (`hashesOf`). */
+    hashes(intentId) {
+      return hashesOf(intentId);
     },
 
     /** Every intent the core's store knows: held ones, and the kept closed ones. */

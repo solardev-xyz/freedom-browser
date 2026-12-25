@@ -41,7 +41,25 @@
  *     #697); `failBefore(method,
  *     code)`: the next one fails before the store sees it;
  *   - `calls` records `[method, params]`; `store()` is the reference store,
- *     `reference()` its module.
+ *     `reference()` its module;
+ *   - `tooLarge`: intent ids whose whole view is past one frame (freedom-core
+ *     #697, #700): `intents.held` and `intents.list` while one is among the
+ *     intents they'd answer, and `intents.get` of one, fail `too_large`;
+ *     the bounded reads answer them all the same;
+ *   - `fieldsPage`: the most calldata bytes an `intents.fields` page holds
+ *     (256 KiB, as the core's); `heldPage` and `hashesPage`, the most
+ *     intents or hashes a page holds below its `limit` (as the core's 512
+ *     KiB bound shortens a page), none by default.
+ *
+ * The core's own bounded reads (freedom-core #700, cored 0.48.0) have no
+ * reference counterpart: they are built here from the reference's views as
+ * design 0013 words them. `intents.held_page` answers `held`'s intents as
+ * summaries in pages (at most `limit`, 1 to 100, 50 by default), each page
+ * strictly after its cursor (`<chain>:<sender>:<nonce>:<id>`);
+ * `intents.fields` a view's latest transaction's fields and its calldata
+ * from `offset`; `intents.hashes` its hash history from index `cursor`,
+ * without signed bytes. An unknown intent is `INTENT_UNKNOWN`, an argument
+ * out of range `invalid_argument`.
  *
  * `mockVaultBackend(options)` is the module a suite's
  * `jest.mock('…/core/vault-backend', …)` factory returns: the real module
@@ -115,7 +133,66 @@ const MEMBERS = {
   ],
   'intents.usage': [],
   'intents.void_refusal': [ID, RUN],
+  'intents.held_page': [
+    ['limit', TYPES.num, false],
+    ['cursor', orNull(TYPES.str), false],
+  ],
+  'intents.fields': [ID, ['offset', TYPES.num, false]],
+  'intents.hashes': [ID, ['limit', TYPES.num, false], ['cursor', TYPES.num, false]],
 };
+
+const CURSOR = /^([1-9][0-9]*):(0x[0-9a-f]{40}):(0|[1-9][0-9]*):([A-Za-z0-9_-]{8,64})$/;
+
+/** A held intent's place in `held`'s order: chain, sender, nonce, then id. */
+const placeOf = (intent) => [intent.chainId, intent.sender, intent.nonce, intent.intentId];
+function before(a, b) {
+  for (let i = 0; i < 4; i += 1) {
+    if (a[i] < b[i]) return true;
+    if (a[i] > b[i]) return false;
+  }
+  return false;
+}
+
+/** A whole view's summary (design 0013, `held_page`): the latest transaction's hash and fields, its data's length. */
+function summaryOf(view) {
+  const fields = view.fields
+    ? {
+        type: view.fields.type,
+        to: view.fields.to,
+        value: view.fields.value,
+        dataBytes: typeof view.fields.data === 'string' ? (view.fields.data.length - 2) / 2 : null,
+        gasLimit: view.fields.gasLimit,
+        maxFeePerGas: view.fields.maxFeePerGas,
+        maxPriorityFeePerGas: view.fields.maxPriorityFeePerGas,
+        gasPrice: view.fields.gasPrice,
+      }
+    : null;
+  const last = view.handoffs[view.handoffs.length - 1] ?? null;
+  return {
+    intentId: view.intentId,
+    chainId: view.chainId,
+    sender: view.sender,
+    nonce: view.nonce,
+    state: view.state,
+    recovered: view.recovered,
+    context: view.context ?? null,
+    hash: view.hash ?? null,
+    hashCount: view.hashes.length,
+    createdAt: view.createdAt,
+    updatedAt: view.updatedAt,
+    fields,
+    handoffCount: view.handoffCount,
+    possiblySent: view.possiblySent,
+    lastHandoff: last ? { handoffId: last.handoffId, hash: last.hash, at: last.at, outcome: last.outcome ?? null } : null,
+    bracket: view.bracket ?? null,
+    unreadSince: view.unreadSince ?? null,
+    settlement: view.settlement ?? null,
+    voidedAt: view.voidedAt ?? null,
+    retirement: view.retirement ?? null,
+  };
+}
+
+const bounded = (value, low, high) => Number.isSafeInteger(value) && value >= low && value <= high;
 
 function coded(code, message, data) {
   return Object.assign(new Error(message), { code, ...(data ? { data } : {}) });
@@ -137,7 +214,35 @@ function checkMembers(method, params) {
 }
 
 function simulatedIntents({ filePath = null, limits = {}, now, moved = true } = {}) {
-  const sim = { moved, calls: [], foreignRuns: [], lost: new Map(), failing: new Map() };
+  const sim = {
+    moved,
+    calls: [],
+    foreignRuns: [],
+    lost: new Map(),
+    failing: new Map(),
+    tooLarge: new Set(),
+    fieldsPage: 256 * 1024,
+    heldPage: Infinity,
+    hashesPage: Infinity,
+  };
+  const tooLarge = () => coded('too_large', 'Too large');
+  // A whole view the frame can't hold, or the view.
+  const whole = (view) => {
+    if (view && sim.tooLarge.has(view.intentId)) throw tooLarge();
+    return view;
+  };
+  const wholeList = (views) => {
+    if (views.some((view) => sim.tooLarge.has(view.intentId))) throw tooLarge();
+    return views;
+  };
+  // An intent the bounded reads name, or INTENT_UNKNOWN as the core words it.
+  const named = async (s, id) => {
+    const view = await s.get(id);
+    if (!view) {
+      throw Object.assign(new Error(`Unknown intent: ${String(id).slice(0, 64)}`), { code: 'INTENT_UNKNOWN' });
+    }
+    return view;
+  };
   let reference = null;
   let store = null;
 
@@ -223,10 +328,50 @@ function simulatedIntents({ filePath = null, limits = {}, now, moved = true } = 
     'intents.withdraw_origin': (s, p) =>
       s.withdrawOrigin(p.intent_id).then((withdrawn) => ({ withdrawn })),
     'intents.compact': (s) => s.compact().then(() => ({})),
-    'intents.get': async (s, p) => ({ intent: await s.get(p.intent_id) }),
+    'intents.get': async (s, p) => ({ intent: whole(await s.get(p.intent_id)) }),
     'intents.by_key': async (s, p) => ({ intent: await s.byKey(p.key) }),
-    'intents.held': async (s) => ({ intents: await s.held() }),
-    'intents.list': async (s) => ({ intents: await s.list() }),
+    'intents.held': async (s) => ({ intents: wholeList(await s.held()) }),
+    'intents.list': async (s) => ({ intents: wholeList(await s.list()) }),
+    'intents.held_page': async (s, p) => {
+      const limit = p.limit ?? 50;
+      if (!bounded(limit, 1, 100)) throw invalidParameters();
+      let after = null;
+      if (p.cursor !== undefined && p.cursor !== null) {
+        const match = CURSOR.exec(p.cursor);
+        if (!match) throw invalidParameters();
+        after = [Number(match[1]), match[2], Number(match[3]), match[4]];
+      }
+      const held = (await s.held())
+        .filter((view) => after === null || before(after, placeOf(view)))
+        .sort((a, b) => (before(placeOf(a), placeOf(b)) ? -1 : 1));
+      const page = held.slice(0, Math.min(limit, sim.heldPage));
+      const last = page[page.length - 1];
+      return {
+        intents: page.map(summaryOf),
+        next: held.length > page.length ? placeOf(last).join(':') : null,
+      };
+    },
+    'intents.fields': async (s, p) => {
+      const offset = p.offset ?? 0;
+      if (!bounded(offset, 0, Number.MAX_SAFE_INTEGER)) throw invalidParameters();
+      const view = await named(s, p.intent_id);
+      const fields = view.fields ? summaryOf(view).fields : null;
+      const hex = view.fields && typeof view.fields.data === 'string' ? view.fields.data.slice(2) : '';
+      const from = Math.min(offset * 2, hex.length);
+      const to = Math.min(from + sim.fieldsPage * 2, hex.length);
+      return { fields, data: `0x${hex.slice(from, to)}`, offset, next: to < hex.length ? to / 2 : null };
+    },
+    'intents.hashes': async (s, p) => {
+      const limit = p.limit ?? 50;
+      const cursor = p.cursor ?? 0;
+      if (!bounded(limit, 1, 100) || !bounded(cursor, 0, Number.MAX_SAFE_INTEGER)) throw invalidParameters();
+      const view = await named(s, p.intent_id);
+      const page = view.hashes
+        .slice(cursor, cursor + Math.min(limit, sim.hashesPage))
+        .map(({ hash, via, at }) => ({ hash, via, at: at ?? null }));
+      const next = cursor + page.length < view.hashes.length ? cursor + page.length : null;
+      return { hashes: page, count: view.hashes.length, next };
+    },
     'intents.held_nonces': async (s, p) => ({ nonces: await s.heldNonces(p.chain_id, p.sender) }),
     'intents.usage': async (s) => ({ usage: await s.usage() }),
     'intents.void_refusal': async (s, p) => ({ refusal: await s.voidRefusal(p.intent_id) }),
@@ -255,6 +400,7 @@ function simulatedIntents({ filePath = null, limits = {}, now, moved = true } = 
       if (typeof err.code === 'string' && err.code.startsWith('INTENT_')) {
         throw coded(err.code, err.message, { code: err.code });
       }
+      if (err.code === 'too_large' || err.message === 'Invalid parameters') throw err;
       if (JOURNAL_ERRORS_ARE_STORAGE.has(method)) throw coded('storage', err.message);
       throw invalidParameters();
     }
@@ -289,6 +435,9 @@ function simulatedIntents({ filePath = null, limits = {}, now, moved = true } = 
     heldNonces: 'intents.held_nonces',
     usage: 'intents.usage',
     voidRefusal: 'intents.void_refusal',
+    heldPage: 'intents.held_page',
+    fields: 'intents.fields',
+    hashes: 'intents.hashes',
   };
   sim.intents = Object.fromEntries(
     Object.entries(wire).map(([name, method]) => [name, (params) => request(method, params)])

@@ -179,8 +179,8 @@ function createIntentTracker({
     timer?.unref?.();
   }
 
-  // The held intents, or null when they can't be read (the identity core's
-  // answer too large for one frame, freedom-core #697; the core gone). That
+  // The held intents as summaries, listed in pages (intent-store.js `held`,
+  // freedom-core #700), or null when they can't be read (the core gone). That
   // is not "nothing held": what the tracker keeps stays, and it looks again.
   async function heldNow() {
     try {
@@ -311,9 +311,15 @@ function createIntentTracker({
     }
   }
 
-  async function check(intent, read) {
+  async function check(listed, read) {
     let result;
+    // The listing's summaries carry no hash history (intent-store.js
+    // `held`, freedom-core #700): it is read in pages for the label's read
+    // and the settle, which names every hash read. A failed read is an
+    // unread label, as a failed chain read is.
+    let intent = listed;
     try {
+      if (!Array.isArray(intent.hashes)) intent = { ...listed, hashes: await store.hashes(listed.intentId) };
       if (!segments.has(intent.chainId)) segments.set(intent.chainId, createChainSegment());
       result = await readLabel(intent, {
         request: read,

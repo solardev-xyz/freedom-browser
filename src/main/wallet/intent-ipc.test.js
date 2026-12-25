@@ -69,15 +69,20 @@ const mockApprovals = require('../../../test/helpers/simulated-approvals').simul
 // The core's intent journal (PRF-6(b2)) and payment history (PRF-6(c)),
 // simulated on the reference modules over this run's userData: a fresh one
 // for each fresh run of main.
-jest.mock('../core/vault-backend', () => ({
-  vaultBackend: {
-    get approval() {
-      return mockApprovals.approval;
+jest.mock('../core/vault-backend', () => {
+  const intents = require('../../../test/helpers/simulated-intents-core').simulatedIntents();
+  return {
+    vaultBackend: {
+      get approval() {
+        return mockApprovals.approval;
+      },
+      intents: intents.intents,
+      payments: require('../../../test/helpers/simulated-payments-core').simulatedPayments().payments,
     },
-    intents: require('../../../test/helpers/simulated-intents-core').simulatedIntents().intents,
-    payments: require('../../../test/helpers/simulated-payments-core').simulatedPayments().payments,
-  },
-}));
+    // The sim's controls and calls (test/helpers/simulated-intents-core.js).
+    simulatedIntents: intents,
+  };
+});
 jest.mock('./signers', () => ({
   getSigner: (index, authorized) =>
     mockSigners[index] &&
@@ -949,6 +954,37 @@ describe("a Safe's held deployment on the core's Safe backend (SAFE-3's PR 7)", 
     } finally {
       mockSafeRecord = null;
     }
+  });
+
+  // freedom-core #700 (cored 0.48.0): the list reads the held intents in
+  // pages, as summaries, and a contract call's calldata after them, so a
+  // held intent whose whole view is too large for one frame is listed too.
+  test('the list comes from the bounded reads: its calldata read in pages, a view too large for a frame listed, intents.held never asked', async () => {
+    const running = start();
+    require('./intent-ipc').registerIntentIpc({ windows: () => [] });
+    const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
+    await uncertainDeployment(running);
+    const sim = require('../core/vault-backend').simulatedIntents;
+    const [held] = await running.store.held();
+    sim.tooLarge.add(held.intentId);
+    sim.fieldsPage = 2;
+    sim.calls.length = 0;
+    const [intent] = (await handlers['wallet:intents-list']({})).intents;
+    // The whole view's fields, as before: the calldata whole, no dataBytes.
+    expect(intent.fields).toEqual({
+      type: 0,
+      to: ('0x' + '4e'.repeat(20)).toLowerCase(),
+      value: '0',
+      data: '0x1688f0b9',
+      gasLimit: '300000',
+      maxFeePerGas: null,
+      maxPriorityFeePerGas: null,
+      gasPrice: '1000000000',
+    });
+    const methods = sim.calls.map(([method]) => method);
+    expect(methods).not.toContain('intents.held');
+    expect(methods).not.toContain('intents.get');
+    expect(methods.filter((method) => method === 'intents.fields')).toHaveLength(2);
   });
 
   test('a deployment key for no Safe in the wallet names none', async () => {
