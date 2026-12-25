@@ -9,21 +9,22 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_CORE_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'cored-v0.47.0';
+const PINNED_RELEASE_TAG = 'cored-v0.48.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// cored-v0.47.0: published as an immutable release (run 50761244140, from
-// freedom-core a1585461, its tag's commit); this digest matches the one its
-// publish job printed, the release API's asset digest and the subject of its
-// provenance attestation 84485611 (release.yml at refs/tags/cored-v0.47.0).
-// It wasn't re-checked here against downloaded assets: the fetch verifies
-// every archive against it, in CI and on every install. It carries
-// `accounts.resolve`, which answers which account the core signs as (#696),
-// and bounded replies: an oversized reply no longer ends the core, and a change
-// whose answer is too large comes back as `state: "unknown"` (#697). Its
-// archives also hold `LICENSE` (MPL-2.0), which this fetcher doesn't extract.
-const PINNED_SHA256SUMS_DIGEST = '59f8b8891c7e702449dc9cc2c3fd16eaa17a947f5f50f0ce3ff53dc63375026a';
+// cored-v0.48.0: published as an immutable release (run 51807424174, its
+// second attempt, from freedom-core ca044a6f, its tag's commit); this digest
+// matches the one its publish job printed, the file rebuilt from that job's
+// log, the release API's asset digest and the subject of its provenance
+// attestation 86814302 (release.yml at refs/tags/cored-v0.48.0). It wasn't
+// re-checked here against downloaded assets: the fetch verifies every
+// archive against it, in CI and on every install. It carries the expected
+// signer (`expect`, `signer_changed`, a rule's `send.expect`: #702), unread
+// stores that fail closed (#701), D17's ordering of Swarm permission changes
+// (#704) and bounded reads of held intents (#700). Its archives also hold
+// `LICENSE` (MPL-2.0), which this fetcher doesn't extract.
+const PINNED_SHA256SUMS_DIGEST = '2016e4bd11cb1bb6b93b00ed6812a019cec887740a3b455568533c5e76626225';
 
 // freedom-core tags the core's releases `cored-vX.Y.Z` from 0.6.0 on (its
 // service binaries get tags of their own, `ipfsd-v*`, `radicled-v*` and
