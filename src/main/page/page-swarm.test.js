@@ -503,10 +503,11 @@ describe('connect after a permission manifest sheet (#1158)', () => {
       wasConnected: () => grant !== null,
       connectionMark: () => 0,
       claimConnection: () => {
-        if (!arrival || arrival.claimed) return false;
+        if (!arrival || arrival.claimed) return 0;
         arrival.claimed = true;
-        return true;
+        return 1;
       },
+      connectionStands: () => grant !== null,
       checkManifest: async () => ({ kind: 'consent', token: 't', model: { origin: SITE } }),
       decideManifest: async (_key, _token, picked) => {
         if (picked !== 'deny' && grant === null) arrival = { claimed: false };
@@ -540,6 +541,10 @@ describe('connect after a permission manifest sheet (#1158)', () => {
       pageContext: () => ({ origin: SITE, top_origin: SITE, frame: 1, navigation: 1, agent: false }),
       signal: new AbortController().signal,
       afterAnswer: (fn) => afterAnswer.push(fn),
+      // page-requests.js's: the key's event queue, run once every request
+      // here has its answer, and each request answered with a result.
+      inGrantOrder: (_key, job) => afterAnswer.push(job),
+      whenAnswered: async () => ({ delivered: true, ok: true }),
       liveDocuments: () => [requester, doc(2), { ...doc(3), key: 'https://other.example' }],
       sendEvent: async (target, event, data) => {
         sent.push([target.navigation, event, data]);

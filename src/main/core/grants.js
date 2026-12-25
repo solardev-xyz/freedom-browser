@@ -436,14 +436,21 @@ function createMirror(store) {
     },
     /**
      * Claims the key's latest arrival, once, for the caller that marked
-     * before it (`arrivalMark`): true while the key is still present and no
-     * one claimed that arrival yet; else false.
+     * before it (`arrivalMark`): its number while the key is still present
+     * and no one claimed that arrival yet; else 0.
      */
     claimArrival(key, since) {
       const arrival = arrivals.get(key);
-      if (!arrival || arrival.claimed || arrival.seq <= since || !presence.has(key)) return false;
+      if (!arrival || arrival.claimed || arrival.seq <= since || !presence.has(key)) return 0;
       arrival.claimed = true;
-      return true;
+      return arrival.seq;
+    },
+    /**
+     * Whether arrival `seq` still stands: the key present since, with no
+     * removal (and no later arrival) in between.
+     */
+    arrivalStands(key, seq) {
+      return presence.has(key) && arrivals.get(key)?.seq === seq;
     },
     /** The key's record (a copy), or null. */
     get(key) {

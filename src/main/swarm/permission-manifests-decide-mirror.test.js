@@ -112,12 +112,15 @@ async function requestAccess({ outcome = 'allow' } = {}) {
     transportKey: SITE,
     topKey: SITE,
   });
+  const life = lifecycle();
   const context = {
     id: 1,
     requester,
     provider: 'swarm',
     method: 'swarm_requestAccess',
     params: {},
+    whenAnswered: life.whenAnswered,
+    inGrantOrder: life.inGrantOrder,
     isCurrent: () => true,
     nameHolds: async () => true,
     keylessOnceUnheld: () => {},
@@ -136,7 +139,29 @@ async function requestAccess({ outcome = 'allow' } = {}) {
     copied: () => {},
   };
   const answer = await dispatchers['swarm:swarm_requestAccess'](context);
+  life.answered(answer);
   return { prompts, answer };
+}
+
+/**
+ * page-requests.js's lifecycle for one fake request: `whenAnswered` opens
+ * once `answered(out)` is called, with `{ delivered, ok }`; `inGrantOrder`
+ * runs each job after the last, in one queue for the whole file, as main's
+ * per-key event queue does.
+ */
+let grantQueue = Promise.resolve();
+function lifecycle() {
+  let open;
+  const gate = new Promise((resolve) => (open = resolve));
+  return {
+    whenAnswered: () => gate,
+    inGrantOrder: (_key, job) => {
+      grantQueue = grantQueue.then(job).catch(() => undefined);
+      return grantQueue;
+    },
+    answered: (out, delivered = true) => open({ delivered, ok: Boolean(delivered && out && !out.error) }),
+    drained: () => grantQueue,
+  };
 }
 
 /** The grant writes main made itself (a page's connect, after a second prompt). */
@@ -365,12 +390,15 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
       });
     const ask = (requester, { connect = null } = {}) => {
       const prompts = [];
+      const life = lifecycle();
       const context = {
         id: requester.navigation,
         requester,
         provider: 'swarm',
         method: 'swarm_requestAccess',
         params: {},
+        whenAnswered: life.whenAnswered,
+        inGrantOrder: life.inGrantOrder,
         isCurrent: () => true,
         nameHolds: async () => true,
         keylessOnceUnheld: () => {},
@@ -387,7 +415,9 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
         onDocumentEnded: () => () => {},
         copied: () => {},
       };
-      return { prompts, answer: dispatchers['swarm:swarm_requestAccess'](context) };
+      const answer = dispatchers['swarm:swarm_requestAccess'](context);
+      answer.then((out) => life.answered(out), () => life.answered(null));
+      return { prompts, answer };
     };
     return { ask, l: documentOf('l', 1), m: documentOf('m', 2), c: documentOf('c', 3) };
   }
@@ -998,8 +1028,10 @@ describe("a manifest op answered storage: the site's grant read back first, noth
 //   cached, and a cached check's poll answers.
 // - A `busy` refused at the store's admission gate (SITE_WAITS) reads
 //   nothing back; CHANGED_WAITS, which can follow a replay, does.
-// - A read back that fails leaves the key unread, failing closed: a poll
-//   answers 4100 until a read lands.
+// - A read back that fails leaves the key unread, failing closed: for a site
+//   the core last confirmed connected, a poll asks the core under the lock
+//   and answers 4900 while it can't be asked; a site never confirmed
+//   connected answers 4100.
 // - A redeploy whose check drops the connection in one tab while the other
 //   tab connects tells each document `connect` once; a Publish switch while
 //   a messaging or storage read waits for its name never prompts for, or
@@ -1068,7 +1100,7 @@ describe("a page's requests while the chrome changes the site", () => {
       });
     const ask = (navigation, method = 'swarm_requestAccess', params = {}, options = {}) => {
       const prompts = [];
-      const afterAnswer = [];
+      const life = lifecycle();
       const requester = documentOf(navigation);
       const context = {
         id: navigation,
@@ -1076,6 +1108,8 @@ describe("a page's requests while the chrome changes the site", () => {
         provider: 'swarm',
         method,
         params,
+        whenAnswered: life.whenAnswered,
+        inGrantOrder: life.inGrantOrder,
         isCurrent: () => true,
         nameHolds: options.nameHolds ?? (async () => true),
         keylessOnceUnheld: () => {},
@@ -1083,13 +1117,13 @@ describe("a page's requests while the chrome changes the site", () => {
         prompt: (spec) => {
           if (!options.manual) {
             prompts.push(spec.kind);
-            return Promise.resolve({ approve: true, choices: {} });
+            return Promise.resolve({ approve: true, choices: options.choices ?? {} });
           }
           return new Promise((decide) => prompts.push({ kind: spec.kind, decide }));
         },
         pageContext: () => ({ origin: SITE, top_origin: SITE, frame: 1, navigation, agent: false }),
         signal: new AbortController().signal,
-        afterAnswer: (fn) => afterAnswer.push(fn),
+        afterAnswer: () => {},
         liveDocuments: () => [documentOf(1), documentOf(2)],
         sendEvent: async (target, event, data) => {
           sent.push([target.navigation, event, data]);
@@ -1100,7 +1134,8 @@ describe("a page's requests while the chrome changes the site", () => {
       };
       const answer = (async () => {
         const out = await dispatchers[`swarm:${method}`](context);
-        for (const fn of afterAnswer) await fn();
+        life.answered(out);
+        await life.drained();
         return out;
       })();
       return { answer, prompts };
@@ -1116,6 +1151,9 @@ describe("a page's requests while the chrome changes the site", () => {
     await grants.grant({ store: 'swarm', change: { op: 'connect', key: SITE } }, null);
     expect(await permissions.readBack(SITE)).toBe(true);
   }
+
+  // A page of the site, as a grant write's PageContext.
+  const pageOf = () => ({ origin: SITE, top_origin: SITE, frame: 1, navigation: 1, agent: false });
 
   /**
    * The chrome's identity change, refused while the test holds it, under the
@@ -1529,6 +1567,7 @@ describe("a page's requests while the chrome changes the site", () => {
     const told = [];
     const documentOf = (navigation) => ({ navigation, key: SITE });
     const stop = registerSwarmPageEvents({
+      inGrantOrder: lifecycle().inGrantOrder,
       liveDocuments: () => [documentOf(1), documentOf(2), { navigation: 3, key: 'https://other.example' }],
       sendEvent: async (doc, provider, event, data) => {
         told.push([doc.navigation, provider, event, data]);
@@ -1691,5 +1730,95 @@ describe("a page's requests while the chrome changes the site", () => {
     } finally {
       grants.grants = read;
     }
+  });
+
+  // Codex's review of #1636 (A2): the site allows an ACT publisher, holds
+  // messaging, and both switches are on; the document's check is cached.
+  // Turning Messaging off overlaps swarm_openAct, whose uncertain miss waits
+  // for it under the lock; its name check after that is held while Publish
+  // is turned off, which hides the record again. The ACT decision comes from
+  // the core's current record, and a write under the lock skips a publisher
+  // the core holds: no prompt, and no second `approval.grant { op: "act" }`.
+  test('an ACT publisher allowed already, while two switches turn off around openAct: no prompt, no second ACT grant', async () => {
+    const PUBLISHER = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+    const ACT = { reference: 'a1'.repeat(32), publisher: `0x${PUBLISHER}`, historyAddress: 'b2'.repeat(32) };
+    await connected();
+    await grants.grant({ store: 'swarm', change: { op: 'messaging', key: SITE } }, null);
+    for (const flag of ['messaging', 'publish']) await grants.grant({ store: 'swarm', change: { op: 'flag', flag, key: SITE } }, null);
+    grants.entries.swarm[SITE].act = { [PUBLISHER]: { grantedAt: 1 } };
+    expect(await permissions.readBack(SITE)).toBe(true);
+    const { ask, run } = world();
+    expect((await run(1, 'swarm_getUploadStatus', { tagUid: 1 })).answer).toEqual(RESULT);
+    const actGrants = () => grants.calls.filter((call) => call.method === 'approval.grant' && call.params.change?.op === 'act');
+    const before = actGrants().length;
+    // Each switch's revoke, held until let go.
+    const held = new Map();
+    const revoke = grants.revoke.bind(grants);
+    grants.revoke = async (params, caller) => {
+      const flag = params.what?.flag;
+      if (flag === 'messaging' || flag === 'publish') {
+        await new Promise((resolve) => held.set(flag, resolve));
+      }
+      return revoke(params, caller);
+    };
+    // The third check of the name (after the locked confirmation), held.
+    let names = 0;
+    let letName;
+    const nameHeld = new Promise((resolve) => (letName = resolve));
+    const nameHolds = async () => {
+      names += 1;
+      if (names === 3) await nameHeld;
+      return true;
+    };
+    try {
+      const messagingOff = mockHandlers.get(IPC.SWARM_SET_AUTO_APPROVE)({}, SITE, 'messaging', false);
+      await until(() => held.has('messaging'));
+      const opening = ask(1, 'swarm_openAct', ACT, { nameHolds, choices: { alwaysAllow: true } });
+      await flush();
+      held.get('messaging')();
+      await messagingOff;
+      await until(() => names >= 3);
+      const publishOff = mockHandlers.get(IPC.SWARM_SET_AUTO_APPROVE)({}, SITE, 'publish', false);
+      await until(() => held.has('publish'));
+      expect(permissions.getPermission(SITE)).toBeNull();
+      letName();
+      await flush();
+      held.get('publish')();
+      await publishOff;
+      const { answer, prompts } = { answer: await opening.answer, prompts: opening.prompts };
+      expect(answer).toEqual(RESULT);
+      expect(prompts).toEqual([]);
+      expect(actGrants().length).toBe(before);
+      expect(permissions.getPermission(SITE).act).toEqual({ [PUBLISHER]: { grantedAt: 1 } });
+    } finally {
+      grants.revoke = revoke;
+    }
+  });
+
+  // Every tier write checks the core's record under the site's lock: one the
+  // site holds already is not written again (its time reset, a widening
+  // counted), whatever prompt led to it.
+  test.each([
+    ['The messaging grant', () => permissions.grantMessaging(SITE, { page: pageOf() }), (r) => r.messaging],
+    ['The storage grant', () => permissions.grantStorage(SITE, { page: pageOf() }), (r) => r.storage?.grantedAt],
+    ['The feed rule', () => permissions.setAutoApprove(SITE, 'feeds', true, { page: pageOf() }), (r) => r.autoApprove?.feeds],
+    [
+      'An ACT publisher',
+      () => permissions.grantActPublisher(SITE, '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', { page: pageOf() }),
+      (r) => r.act,
+    ],
+  ])('%s, written for a site that holds it already, under the lock: nothing written', async (_what, write, held) => {
+    await connected();
+    Object.assign(grants.entries.swarm[SITE], {
+      messaging: { grantedAt: 1 },
+      storage: { grantedAt: 1, batches: {} },
+      act: { '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798': { grantedAt: 1 } },
+    });
+    grants.entries.swarm[SITE].autoApprove.feeds = true;
+    expect(await permissions.readBack(SITE)).toBe(true);
+    const writes = grants.calls.length;
+    expect(await withOriginLock(SITE, write)).toBe(true);
+    expect(grants.calls.slice(writes).filter((call) => call.method === 'approval.grant')).toEqual([]);
+    expect(held(permissions.getPermission(SITE))).toBeTruthy();
   });
 });

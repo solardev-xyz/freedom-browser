@@ -671,6 +671,7 @@ function defaultDependencies() {
     // claims it.
     connectionMark: () => permissions().connectionMark(),
     claimConnection: (key, mark) => permissions().claimConnection(key, mark),
+    connectionStands: (key, arrival) => permissions().connectionStands(key, arrival),
     // The core's answer, for a write made only if the site holds something.
     confirmPermission: (key) => permissions().confirmPermission(key),
     // Before the site's signer can change: its feed rule off, confirmed.
@@ -678,7 +679,7 @@ function defaultDependencies() {
     grantPermission: (key, page) => permissions().grantPermission(key, { page }),
     updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
     grantMessaging: (key, page) => permissions().grantMessaging(key, { page }),
-    describeActRequest: (key, params) => permissions().describeActRequest(key, params),
+    describeActRequest: (key, params, record) => permissions().describeActRequest(key, params, record),
     hasActGrant: (key, publisher) => permissions().hasActGrant(key, publisher),
     grantActPublisher: (key, publisher, page) => permissions().grantActPublisher(key, publisher, { page }),
     revokeActPublisher: (key, publisher, page) => permissions().revokeActPublisher(key, publisher, { page }),
@@ -737,6 +738,7 @@ function createSwarmDispatchers(deps = {}) {
     wasConnected,
     connectionMark,
     claimConnection,
+    connectionStands,
     confirmPermission,
     feedRuleOffFirst,
     grantPermission,
@@ -895,9 +897,8 @@ function createSwarmDispatchers(deps = {}) {
       // another call than a requestAccess, which tells its pages itself: told
       // here, as the connect prompt's are (#1158), once per connection the
       // core confirmed (`claimConnection`), never for one another tab made.
-      if (outcome.ok && !eager && claimConnection(requester.key, mark)) {
-        context.afterAnswer(() => announce(context, 'connect'));
-      }
+      const arrival = outcome.ok && !eager ? claimConnection(requester.key, mark) : 0;
+      if (arrival) announceConnect(context, arrival);
       return outcome;
     } finally {
       signal?.removeEventListener?.('abort', release);
@@ -952,16 +953,30 @@ function createSwarmDispatchers(deps = {}) {
     return outcome;
   }
 
-  // Swarm's connect and disconnect: to every live document of the key, the
-  // one that asked first.
-  async function announce(context, event) {
+  /**
+   * A connection the request claimed (`claimConnection`, its number
+   * `arrival`), told as `connect` in the key's order (page-requests.js
+   * `inGrantOrder`, which `disconnect` shares: registerSwarmPageEvents), as
+   * a job queued at the claim itself that no document's end cancels. Once
+   * main has answered the request, it goes to the document that asked if
+   * the answer reached it (a result or an error: the connection exists once
+   * the core holds it), then to every other live document of the key,
+   * however the request ended, the asking document gone included. A
+   * removal of it since supersedes it, so nothing tells a connection that
+   * is gone (`connectionStands`).
+   */
+  function announceConnect(context, arrival) {
     const { requester } = context;
     const key = requester.key;
-    await context.sendEvent(requester, event, { origin: key });
-    const others = context
-      .liveDocuments()
-      .filter((doc) => doc.key === key && !(doc.guest === requester.guest && doc.navigation === requester.navigation));
-    for (const doc of others) await context.sendEvent(doc, event, { origin: key });
+    context.inGrantOrder(key, async () => {
+      const answered = await context.whenAnswered();
+      if (!connectionStands(key, arrival)) return;
+      const others = context
+        .liveDocuments()
+        .filter((doc) => doc.key === key && !(doc.guest === requester.guest && doc.navigation === requester.navigation));
+      if (answered?.delivered === true) await context.sendEvent(requester, 'connect', { origin: key });
+      for (const doc of others) await context.sendEvent(doc, 'connect', { origin: key });
+    });
   }
 
   // Permission-free: the document's key as it stands, resolving nothing.
@@ -1026,9 +1041,11 @@ function createSwarmDispatchers(deps = {}) {
       }
       if (refused) return refused;
     }
-    const out = await executeFor(context, null, 'swarm_requestAccess', {}, key);
-    if (!out.error && claimConnection(key, mark)) context.afterAnswer(() => announce(context, 'connect'));
-    return out;
+    // Claimed before the core's answer, so the connection is told whatever
+    // comes of the request: to this document if it gets a result.
+    const arrival = claimConnection(key, mark);
+    if (arrival) announceConnect(context, arrival);
+    return executeFor(context, null, 'swarm_requestAccess', {}, key);
   }
 
   /**
@@ -1209,9 +1226,17 @@ function createSwarmDispatchers(deps = {}) {
     let publisher;
     try {
       await previous;
+      // The site's grant now, after the queue's wait: the mirror's record,
+      // or, for an uncertain miss (a switch's revoke hiding it), the core's
+      // under the site's lock, the name checked again. Whether the
+      // publisher is allowed comes from that record, never from a mirror
+      // emptied for a moment.
+      const current = await observeGrant(context, keyless);
+      if (current.refused) return current.refused;
+      if (!current.record) return error(NOT_CONNECTED);
       // Main's own check, before any prompt: a request main would refuse
       // gets main's -32602.
-      const described = describeActRequest(key, params);
+      const described = describeActRequest(key, params, current.record);
       if (!described.valid) {
         return {
           error: {
@@ -1753,9 +1778,11 @@ function registerSwarmPageEvents(requests, deps = {}) {
     } catch {
       return;
     }
-    (async () => {
+    // In the key's order, after any `connect` still waiting on its request
+    // (`announceConnect`), which this removal supersedes.
+    requests.inGrantOrder(key, async () => {
       for (const doc of docs) await requests.sendEvent(doc, 'swarm', 'disconnect', { origin: key });
-    })().catch(() => {});
+    });
   });
 }
 
