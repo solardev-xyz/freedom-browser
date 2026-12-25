@@ -1,1 +1,1 @@
-- Payments waiting lists every held payment, and Freedom settles each once final, even when one of them is too large for the identity core to send in one piece ([freedom-core #751](https://github.com/solardev-xyz/freedom-core/pull/751))
+- Payments waiting lists every held payment, and Freedom settles each once final, even when one of them is too large for the identity core to send in one piece ([#1637](https://github.com/solardev-xyz/freedom-browser/pull/1637))
