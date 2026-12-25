@@ -166,8 +166,12 @@ describeIfCurrent(
       }
     };
 
-    const seeded = (dir, kase) => {
-      for (const [file, text] of Object.entries(kase.seed?.files ?? {})) {
+    // The reference's files are the case's, less those its
+    // `referenceFiles` give for a rule of the real core's own (a journal its
+    // load found, cored 0.48.0: permission-manifest-cases.js `loadedJournal`).
+    const seeded = (dir, kase, { reference = false } = {}) => {
+      const files = { ...(kase.seed?.files ?? {}), ...(reference ? (kase.seed?.referenceFiles ?? {}) : {}) };
+      for (const [file, text] of Object.entries(files)) {
         fs.writeFileSync(path.join(dir, file), text);
       }
     };
@@ -191,7 +195,7 @@ describeIfCurrent(
             }
           );
         }
-        seeded(referenceDir, kase);
+        seeded(referenceDir, kase, { reference: true });
 
         // Main's run, watched: the core is another process, so any touch of a
         // manifest-store file in this one is main's.

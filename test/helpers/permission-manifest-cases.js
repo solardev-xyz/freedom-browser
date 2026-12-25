@@ -19,7 +19,10 @@
  *
  * A case: `{ name, seed?, steps }`. `seed` gives `grants` (the Swarm
  * grants' entries, as swarm-permissions.json holds them) and `files` (name
- * to text, written to the store's root before anything runs). A step is
+ * to text, written to the store's root before anything runs), and
+ * `referenceFiles`, files the real core's suites give the reference in
+ * place of those (the rest of `files` kept), where the core runs a seed by
+ * a rule of its own the reference doesn't have (`loadedJournal`). A step is
  * one of:
  * - `{ check: key, url?, serve?, eager? }`: a page's check for `key` at its
  *   committed `url` (`bzz://<key>/` by default), eager unless `eager:
@@ -139,6 +142,19 @@ function journaled(origin, operations, record) {
   );
 }
 
+/**
+ * A journal's file as the real core runs it once its load found it
+ * (cored 0.48.0, freedom-core #704; design 0015, "A journal is never
+ * replaced"): a journal this run didn't decide makes no enable, and its
+ * record lets each projection and its decisions go, its revision kept. The
+ * reference, which replays every enable, answers as the core does from it,
+ * so the real core's suites seed it with this (`referenceFiles`); the
+ * simulated core replays as the reference does, and keeps `files`.
+ */
+function loadedJournal(origin, record) {
+  return journaled(origin, [], { managed: {}, acknowledged: {}, revision: record.revision });
+}
+
 const MANAGED_PUBLISH_RECORD = {
   managed: { connection: ['publish'], 'autoApprove.publish': ['publish'] },
   acknowledged: {
@@ -146,6 +162,23 @@ const MANAGED_PUBLISH_RECORD = {
       decision: 'managed',
       source: 'sheet',
       whyShown: 'Publish releases',
+      decidedAt: 1700000000000,
+    },
+  },
+  revision: 1,
+};
+
+const ETHEREUM_WALLET_FEEDS_RECORD = {
+  managed: {
+    connection: ['feeds'],
+    feedGrant: ['feeds'],
+    'autoApprove.feeds': ['feeds'],
+  },
+  acknowledged: {
+    feeds: {
+      decision: 'managed',
+      source: 'sheet',
+      whyShown: 'Feeds',
       decidedAt: 1700000000000,
     },
   },
@@ -393,23 +426,11 @@ const PERMISSION_MANIFEST_CASES = [
             { projection: 'feedGrant', enabled: true },
             { projection: 'autoApprove.feeds', enabled: true },
           ],
-          {
-            managed: {
-              connection: ['feeds'],
-              feedGrant: ['feeds'],
-              'autoApprove.feeds': ['feeds'],
-            },
-            acknowledged: {
-              feeds: {
-                decision: 'managed',
-                source: 'sheet',
-                whyShown: 'Feeds',
-                decidedAt: 1700000000000,
-              },
-            },
-            revision: 1,
-          }
+          ETHEREUM_WALLET_FEEDS_RECORD
         ),
+      },
+      referenceFiles: {
+        'swarm-manifest-grants.json': loadedJournal(SITE, ETHEREUM_WALLET_FEEDS_RECORD),
       },
     },
     steps: [{ get: SITE }, { get: OTHER }],
@@ -426,6 +447,9 @@ const PERMISSION_MANIFEST_CASES = [
           ],
           MANAGED_PUBLISH_RECORD
         ),
+      },
+      referenceFiles: {
+        'swarm-manifest-grants.json': loadedJournal(SITE, MANAGED_PUBLISH_RECORD),
       },
     },
     steps: [{ disconnect: OTHER }, { get: SITE }],

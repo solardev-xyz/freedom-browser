@@ -547,8 +547,12 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       }
     };
 
-    const seeded = (dir, kase) => {
-      for (const [file, text] of Object.entries(kase.seed?.files ?? {})) {
+    // The reference's files are the case's, less those its
+    // `referenceFiles` give for a rule of the real core's own (a journal its
+    // load found, cored 0.48.0: permission-manifest-cases.js `loadedJournal`).
+    const seeded = (dir, kase, { reference = false } = {}) => {
+      const files = { ...(kase.seed?.files ?? {}), ...(reference ? (kase.seed?.referenceFiles ?? {}) : {}) };
+      for (const [file, text] of Object.entries(files)) {
         fs.writeFileSync(path.join(dir, file), text);
       }
     };
@@ -580,7 +584,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
             mode: 0o600,
           });
         }
-        seeded(referenceDir, kase);
+        seeded(referenceDir, kase, { reference: true });
 
         const world = loadWorld({ userDataDir: referenceDir, owners: OWNERS });
         const core = await startNamed(root, world, { swarm: true });
@@ -615,9 +619,20 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
         );
         expect(mainFetched).toEqual(world.fetched);
         // The core's files end as the reference's (its grants as the
-        // simulated grant core writes them; none where it holds none).
+        // simulated grant core writes them; none where it holds none). A
+        // `.bak` the reference still holds as the seed its `referenceFiles`
+        // gave is the case's own seed in the core's, as the core loaded it.
         for (const file of MANIFEST_FILES) {
-          const expected = fileOf(referenceDir, file);
+          let expected = fileOf(referenceDir, file);
+          const base = file.replace(/\.bak$/, '');
+          const referenceSeed = kase.seed?.referenceFiles?.[base];
+          if (
+            file !== base &&
+            referenceSeed !== undefined &&
+            JSON.stringify(expected) === JSON.stringify(manifestCases.normalized(JSON.parse(referenceSeed)))
+          ) {
+            expected = manifestCases.normalized(JSON.parse(kase.seed.files[base]));
+          }
           const empty = file === GRANTS_FILE && expected && Object.keys(expected).length === 0;
           expect([file, fileOf(root, file) ?? (empty ? {} : null)]).toEqual([file, expected]);
         }
