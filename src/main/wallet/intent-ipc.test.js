@@ -987,6 +987,35 @@ describe("a Safe's held deployment on the core's Safe backend (SAFE-3's PR 7)", 
     expect(methods.filter((method) => method === 'intents.fields')).toHaveLength(2);
   });
 
+  // Codex's review: a held contract call closed between its summary and its
+  // calldata read (the core clears a closed intent's fields), before the
+  // first page or between pages, isn't listed, never with empty or partial
+  // calldata.
+  test.each([
+    ['before the first page', 1],
+    ['between pages', 2],
+  ])('a contract call closed %s is not listed', async (_when, closeAt) => {
+    const running = start();
+    require('./intent-ipc').registerIntentIpc({ windows: () => [] });
+    const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
+    await uncertainDeployment(running);
+    const sim = require('../core/vault-backend').simulatedIntents;
+    const [held] = await running.store.held();
+    sim.fieldsPage = 2;
+    const fields = sim.intents.fields;
+    let pages = 0;
+    sim.intents.fields = async (params) => {
+      pages += 1;
+      if (pages === closeAt) await running.store.settle({ intentId: held.intentId, label: 'paid', hash: held.hash, block: 1 });
+      return fields(params);
+    };
+    try {
+      expect((await handlers['wallet:intents-list']({})).intents).toEqual([]);
+    } finally {
+      sim.intents.fields = fields;
+    }
+  });
+
   test('a deployment key for no Safe in the wallet names none', async () => {
     mockSafeRecord = null;
     {
@@ -1723,6 +1752,54 @@ describe('the finality tracker settles held payments (7)', () => {
     await expect(running.list()).resolves.toEqual([]);
     // Nothing held: the tracker has nothing scheduled.
     expect(running.tracker.nextPassAt()).toBeNull();
+  });
+
+  // Codex's review of the bounded listing: the tracker lists summaries,
+  // which carry no calldata. A token payment whose history row its send
+  // never wrote is recorded from its calldata, read while it is held, never
+  // as a native transfer to the token's contract; and it settles through
+  // the core's conditional settle with no whole view, one too large for a
+  // frame included.
+  test.each([
+    ['its whole view readable', false],
+    ['its whole view too large for a frame', true],
+  ])('a token payment with no history row settles and is recorded as the token, recipient and amount (%s)', async (_what, tooLarge) => {
+    const running = startTracking();
+    const TOKEN = '0x' + 'a1'.repeat(20);
+    const RECIPIENT = '0x' + 'b2'.repeat(20);
+    const data = '0xa9059cbb' + '00'.repeat(12) + RECIPIENT.slice(2) + (123456789n).toString(16).padStart(64, '0');
+    const TRANSFER = { chainId: 100, to: TOKEN, value: '0', data, gasLimit: '60000', gasPrice: '1000000000' };
+    // Refused at its broadcast: no history row was written for it.
+    mockBroadcast.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('insufficient funds for gas'), { outcome: 'rejected' });
+    });
+    const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
+    const { token } = await handlers['wallet:confirm-signing']({}, 'wallet-send', null, {
+      ...TRANSFER,
+      maxFeePerGas: undefined,
+      maxPriorityFeePerGas: undefined,
+    });
+    const refused = await running.walletSend({}, TRANSFER, {}, { confirmation: token });
+    expect(refused).toMatchObject({ success: false, outcome: 'rejected' });
+    expect(await running.history.getRecent({})).toEqual([]);
+    const sim = require('../core/vault-backend').simulatedIntents;
+    if (tooLarge) sim.tooLarge.add(refused.intentId);
+    const [held] = await running.store.held();
+    finality({ mined: { [held.hash]: 1 } });
+
+    await running.tracker.pass();
+
+    expect(await running.history.getRecent({})).toEqual([
+      expect.objectContaining({
+        txHash: held.hash,
+        status: 'confirmed',
+        asset: TOKEN.toLowerCase(),
+        toAddress: RECIPIENT,
+        amount: '123456789',
+      }),
+    ]);
+    sim.tooLarge.clear();
+    expect(await running.store.get(refused.intentId)).toMatchObject({ state: 'settled', settlement: { label: 'paid' } });
   });
 
   test('a payment included with status 0 settles failed', async () => {

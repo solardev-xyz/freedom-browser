@@ -310,6 +310,32 @@ describe('the bounds', () => {
     instance.stop();
   });
 
+  // The settle is the core's conditional write, with no whole view read
+  // first (freedom-core #700): a closed, unknown or changed intent is a
+  // stale read, recorded nowhere; a settle whose answer is lost may have
+  // been made, and the label, a fact of the chain, is recorded all the same.
+  test.each([
+    ['INTENT_NOT_HELD', false],
+    ['INTENT_UNKNOWN', false],
+    ['INTENT_CHANGED', false],
+    ['state_unknown', true],
+  ])('a settle answered %s: recorded %s', async (code, recorded) => {
+    const store = fakeStore([intent(5)]);
+    store.get = jest.fn(async () => {
+      throw Object.assign(new Error('Too large'), { code: 'too_large' });
+    });
+    store.settle.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('no'), { code });
+    });
+    const { instance, recordSettlement } = tracker({ store, request: chainReads({ count: 6, mined: { 5: 1 } }) });
+    instance.start();
+    await jest.advanceTimersByTimeAsync(SCHEDULE.startupMs);
+    expect(store.settle).toHaveBeenCalledWith(expect.objectContaining({ intentId: 'intent-0005', hashes: [hashOf(5)] }));
+    expect(store.get).not.toHaveBeenCalled();
+    expect(recordSettlement).toHaveBeenCalledTimes(recorded ? 1 : 0);
+    instance.stop();
+  });
+
   test('no reads while the core is down; it retries soon', async () => {
     const store = fakeStore([intent(5)]);
     let up = false;

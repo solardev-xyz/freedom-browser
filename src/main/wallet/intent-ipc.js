@@ -273,39 +273,40 @@ async function couldntConfirmOf(view, tracker, store) {
 }
 
 /**
- * A summary's fields as a whole view gives them (`{ type, to, value, data,
- * gasLimit, maxFeePerGas, maxPriorityFeePerGas, gasPrice }`), its calldata
- * read in pages (intent-store.js `fields`) where it has any; null where the
- * core couldn't decode its transaction.
- */
-async function wholeFieldsOf(view, store) {
-  const fields = view.fields;
-  if (!fields) return null;
-  const data = fields.dataBytes > 0 ? (await store.fields(view.intentId)).data : '0x';
-  return {
-    type: fields.type,
-    to: fields.to,
-    value: fields.value,
-    data,
-    gasLimit: fields.gasLimit,
-    maxFeePerGas: fields.maxFeePerGas,
-    maxPriorityFeePerGas: fields.maxPriorityFeePerGas,
-    gasPrice: fields.gasPrice,
-  };
-}
-
-/**
- * A held intent's summary (intent-store.js `held`) with what the listing
- * shows of it read in pages, or null for one no longer held by then
- * (`INTENT_UNKNOWN`: closed between the listing's pages and these reads).
+ * A held intent's summary (intent-store.js `held`) with its fields as a
+ * whole view gives them, its calldata read in pages where it has any
+ * (intent-store.js `fields`); or null for one whose fields went or whose
+ * pages didn't add up to the summary's `dataBytes` (it closed between the
+ * listing and these reads, its fields cleared), or that the core no longer
+ * knows (`INTENT_UNKNOWN`): it isn't listed.
  */
 async function listedView(summary, store) {
+  const fields = summary.fields;
+  if (!fields) return { ...summary, fields: null };
+  if (!(fields.dataBytes > 0)) {
+    const { dataBytes: _dataBytes, ...rest } = fields;
+    return {
+      ...summary,
+      fields: {
+        type: rest.type,
+        to: rest.to,
+        value: rest.value,
+        data: '0x',
+        gasLimit: rest.gasLimit,
+        maxFeePerGas: rest.maxFeePerGas,
+        maxPriorityFeePerGas: rest.maxPriorityFeePerGas,
+        gasPrice: rest.gasPrice,
+      },
+    };
+  }
+  let whole;
   try {
-    return { ...summary, fields: await wholeFieldsOf(summary, store) };
+    whole = await store.fields(summary.intentId, { expectedBytes: fields.dataBytes });
   } catch (err) {
     if (err?.code === 'INTENT_UNKNOWN') return null;
     throw err;
   }
+  return whole ? { ...summary, fields: whole } : null;
 }
 
 /**
@@ -324,7 +325,9 @@ async function listHeldIntents() {
   const listed = [];
   // The listing's pages hold summaries (freedom-core #700): each intent's
   // calldata and, for one shown as Couldn't confirm, its hashes are read
-  // after them, one intent at a time.
+  // after them, one intent at a time. The list is a snapshot: an intent
+  // that needs no such read and closes meanwhile is listed held until the
+  // next list (`wallet:intents-changed` asks for one).
   for (const held of await store.held()) {
     const view = await listedView(held, store);
     if (!view) continue;

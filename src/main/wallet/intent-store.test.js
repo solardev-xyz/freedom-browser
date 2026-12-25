@@ -2399,10 +2399,13 @@ describe("the held intents' bounded reads (intents.held_page, fields, hashes)", 
     sim.fieldsPage = 256;
     sim.hashesPage = 1;
     sim.calls.length = 0;
-    const read = await store.fields(intent.intentId);
-    expect(read.data).toBe(data);
-    expect(read.fields).toMatchObject({ to: RECIPIENT.toLowerCase(), dataBytes: 600 });
+    // The whole view's fields: the calldata whole, no dataBytes.
+    const read = await store.fields(intent.intentId, { expectedBytes: 600 });
+    expect(read).toMatchObject({ to: RECIPIENT.toLowerCase(), value: '0', data, gasLimit: '900000' });
+    expect(read).not.toHaveProperty('dataBytes');
     expect(sim.calls.map(([, params]) => params.offset ?? 0)).toEqual([0, 256, 512]);
+    // A summary's length the pages don't come to: none.
+    expect(await store.fields(intent.intentId, { expectedBytes: 599 })).toBeNull();
     sim.calls.length = 0;
     const hashes = await store.hashes(intent.intentId);
     expect(hashes.map((entry) => entry.hash)).toEqual([intent.hash, bump.hash]);
@@ -2415,6 +2418,32 @@ describe("the held intents' bounded reads (intents.held_page, fields, hashes)", 
     // An unknown intent is the core's INTENT_UNKNOWN.
     await expect(store.fields('nobody-here')).rejects.toMatchObject({ code: 'INTENT_UNKNOWN' });
     await expect(store.hashes('nobody-here')).rejects.toMatchObject({ code: 'INTENT_UNKNOWN' });
+  });
+
+  // Codex's review: a close between the summary and the fields read clears
+  // the fields (the core keeps the closed record): before the first page or
+  // between pages, the read gives none, never empty or partial calldata.
+  test('fields that go before the first page, or between pages, give none', async () => {
+    const { store, sim, reservations } = await started();
+    const { intent } = await commitWithData(store, { nonce: 3, bytes: 600 });
+    sim.fieldsPage = 256;
+    const fields = sim.intents.fields;
+    // Closed before the first page.
+    await underLock(reservations, intent, (lock) => store.void(intent.intentId, lock));
+    expect(await store.fields(intent.intentId, { expectedBytes: 600 })).toBeNull();
+    // Closed between the second and the third.
+    const second = await commitWithData(store, { nonce: 4, bytes: 600 });
+    let pages = 0;
+    sim.intents.fields = async (params) => {
+      pages += 1;
+      if (pages === 2) await underLock(reservations, second.intent, (lock) => store.void(second.intent.intentId, lock));
+      return fields(params);
+    };
+    try {
+      expect(await store.fields(second.intent.intentId, { expectedBytes: 600 })).toBeNull();
+    } finally {
+      sim.intents.fields = fields;
+    }
   });
 
   test("a lost original's commit is found among the listing's pages by its account, nonce and hash", async () => {
@@ -2431,26 +2460,60 @@ describe("the held intents' bounded reads (intents.held_page, fields, hashes)", 
     expect(methods(sim)).not.toContain('intents.held');
   });
 
-  test("a paged read whose place doesn't move on, or whose page can't be read, is refused, not followed", async () => {
+  test("a paged read whose place comes back, doesn't add up, or pages emptily is refused, not followed", async () => {
     const { createIntentStore } = require('./intent-store');
-    const page = { intents: [], next: 'stuck' };
+    const pages = [];
     const backend = {
       usage: async () => ({ usage: {} }),
-      heldPage: jest.fn(async () => page),
-      fields: async () => ({ fields: null, data: '0x', offset: 0, next: 0 }),
-      hashes: async () => ({ hashes: [], count: 0, next: 5 }),
+      heldPage: jest.fn(async () => pages.shift()),
+      fields: jest.fn(async () => pages.shift()),
+      hashes: jest.fn(async () => pages.shift()),
     };
     const store = createIntentStore({ backend });
-    await expect(store.held()).rejects.toThrow("The identity core's intents.held_page answer can't be read");
-    expect(backend.heldPage).toHaveBeenCalledTimes(2);
-    page.next = 7;
-    await expect(store.held()).rejects.toThrow(/intents.held_page/);
-    page.next = null;
-    page.intents = 'none';
-    await expect(store.held()).rejects.toThrow(/intents.held_page/);
-    // The calldata's place stays at 0: refused.
-    await expect(store.fields('intent-0001')).rejects.toThrow(/intents.fields/);
-    // Past what its count allows: refused.
-    await expect(store.hashes('intent-0001')).rejects.toThrow(/intents.hashes/);
+    const summary = (id) => ({ intentId: id });
+    const refused = /The identity core's intents\.(held_page|fields|hashes) answer can't be read/;
+    // A cursor that comes back, not next to the first: A, B, A.
+    pages.push(
+      { intents: [summary('a')], next: 'A' },
+      { intents: [summary('b')], next: 'B' },
+      { intents: [summary('c')], next: 'A' }
+    );
+    await expect(store.held()).rejects.toThrow(refused);
+    // An empty page that isn't the last.
+    pages.length = 0;
+    pages.push({ intents: [], next: 'A' });
+    await expect(store.held()).rejects.toThrow(refused);
+    // A hash history whose count grows, or whose cursor skips.
+    pages.length = 0;
+    pages.push({ hashes: [{ hash: '0x1' }], count: 2, next: 1 }, { hashes: [{ hash: '0x2' }], count: 3, next: 2 });
+    await expect(store.hashes('intent-0001')).rejects.toThrow(refused);
+    pages.length = 0;
+    pages.push({ hashes: [{ hash: '0x1' }], count: 3, next: 2 });
+    await expect(store.hashes('intent-0001')).rejects.toThrow(refused);
+    // One that ends short of its count.
+    pages.length = 0;
+    pages.push({ hashes: [{ hash: '0x1' }], count: 2, next: null });
+    await expect(store.hashes('intent-0001')).rejects.toThrow(refused);
+    // Calldata whose place doesn't move on, or that skips: none, the pages
+    // not adding up.
+    const fields = { type: 2, to: '0x1', value: '0', dataBytes: 4 };
+    pages.length = 0;
+    pages.push({ fields, data: '0x', offset: 0, next: 0 });
+    expect(await store.fields('intent-0001')).toBeNull();
+    pages.length = 0;
+    pages.push({ fields, data: '0xabab', offset: 0, next: 3 });
+    expect(await store.fields('intent-0001')).toBeNull();
+    // A page at another offset than asked.
+    pages.length = 0;
+    pages.push({ fields, data: '0xabab', offset: 0, next: 2 }, { fields, data: '0xabab', offset: 1, next: null });
+    expect(await store.fields('intent-0001')).toBeNull();
+    // Malformed: refused.
+    pages.length = 0;
+    pages.push({ fields, data: '0xabc', offset: 0, next: null });
+    await expect(store.fields('intent-0001')).rejects.toThrow(refused);
+    // And one that adds up is read whole.
+    pages.length = 0;
+    pages.push({ fields, data: '0xabab', offset: 0, next: 2 }, { fields, data: '0xcdcd', offset: 2, next: null });
+    expect(await store.fields('intent-0001')).toEqual(expect.objectContaining({ to: '0x1', data: '0xababcdcd' }));
   });
 });

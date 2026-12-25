@@ -52,6 +52,9 @@
  */
 
 const log = require('../logger');
+// A change whose answer was too large for one frame (freedom-core #697):
+// it may have been made.
+const { isStateUnknown } = require('../core/core-client');
 const {
   LABELS,
   OBSERVED,
@@ -251,13 +254,31 @@ function createIntentTracker({
     return before?.observed !== observed;
   }
 
+  // A settle the core refused because what was read is stale: the intent
+  // changed (a replacement), closed, or is no longer known.
+  const STALE_SETTLE = new Set(['INTENT_CHANGED', 'INTENT_NOT_HELD', 'INTENT_UNKNOWN']);
+
   // Settle `intent` as `result` says, if its hashes are still the ones
-  // read: the store checks that in line with its other writes, so a
-  // replacement committed meanwhile, even one still being written, keeps
-  // it held until the next pass reads it.
+  // read: the store checks that, and that it is still held, in line with
+  // its other writes, so a replacement committed meanwhile, even one still
+  // being written, keeps it held until the next pass reads it, and no whole
+  // view is read for it (freedom-core #700: one may be too large for a
+  // frame). Its calldata is read first, while it is held (the core lets a
+  // closed intent's fields go): the history row a first send never wrote
+  // decodes a token payment's token, recipient and amount from it. Fields
+  // that went, or whose pages don't add up, are a stale read too. A settle
+  // whose answer is lost or too large (`state_unknown`) may have been made:
+  // the label is a fact of the chain, so the history hears it all the same,
+  // and a next pass that finds it held settles it again.
   async function settle(intent, result) {
-    const current = await store.get(intent.intentId);
-    if (!current || current.state !== 'held') return false;
+    let fields = intent.fields ?? null;
+    if (fields && fields.dataBytes !== undefined) {
+      fields = fields.dataBytes > 0 ? await store.fields(intent.intentId, { expectedBytes: fields.dataBytes }) : wholeOf(fields);
+      if (!fields) {
+        log.info(`[IntentTracker] Intent ${intent.intentId}'s transaction changed while read; read again next pass`);
+        return false;
+      }
+    }
     try {
       await store.settle({
         intentId: intent.intentId,
@@ -267,17 +288,32 @@ function createIntentTracker({
         hashes: intent.hashes.map((entry) => entry.hash),
       });
     } catch (err) {
-      if (err.code !== 'INTENT_CHANGED') throw err;
-      log.info(
-        `[IntentTracker] Intent ${intent.intentId} changed while read; read again next pass`
-      );
-      return false;
+      if (STALE_SETTLE.has(err.code)) {
+        log.info(`[IntentTracker] Intent ${intent.intentId} changed while read; read again next pass`);
+        return false;
+      }
+      if (!isStateUnknown(err)) throw err;
+      log.warn(`[IntentTracker] Intent ${intent.intentId}'s settle may not have been recorded; its history row is written all the same`);
     }
     log.info(
       `[IntentTracker] Intent ${intent.intentId} is ${result.label} at finalized block ${result.block}`
     );
-    await recordSettlement(intent, { label: result.label, hash: result.hash, block: result.block });
+    await recordSettlement({ ...intent, fields }, { label: result.label, hash: result.hash, block: result.block });
     return true;
+  }
+
+  // A summary's fields of a transaction with no calldata, as a whole view gives them.
+  function wholeOf(fields) {
+    return {
+      type: fields.type,
+      to: fields.to,
+      value: fields.value,
+      data: '0x',
+      gasLimit: fields.gasLimit,
+      maxFeePerGas: fields.maxFeePerGas,
+      maxPriorityFeePerGas: fields.maxPriorityFeePerGas,
+      gasPrice: fields.gasPrice,
+    };
   }
 
   const sameBracket = (a, b) =>

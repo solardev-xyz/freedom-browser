@@ -188,22 +188,31 @@ function pagedReadError(method) {
 /**
  * Every page of one of the core's bounded reads (freedom-core #700),
  * following each page's `next` from `first`: `read(at)` asks for the page
- * at `at`, and `take(page)` keeps it and gives the place after it (`next`,
- * null at the end). The place must move on, and the pages stay within
- * `most` (a number, or a function read before each page), else the read is
- * refused rather than followed for ever.
+ * at `at`, and `take(page, at)` checks and keeps it and gives the place
+ * after it (`next`, null at the end). No place is asked twice (an opaque
+ * cursor that comes back, a number that doesn't move on), and the pages
+ * stay within `most`, else the read is refused rather than followed for
+ * ever.
  */
 async function everyPage(method, first, read, take, most) {
-  const limit = typeof most === 'function' ? most : () => most;
+  const seen = new Set([first]);
   let at = first;
-  for (let pages = 0; pages < limit(); pages += 1) {
-    const next = take(await read(at));
+  for (let pages = 0; pages < most; pages += 1) {
+    const next = take(await read(at), at);
     if (next === null) return;
-    if (next === undefined || next === at || (typeof next === 'number' && next < at)) throw pagedReadError(method);
+    if (next === undefined || seen.has(next) || (typeof next === 'number' && next <= at)) throw pagedReadError(method);
+    seen.add(next);
     at = next;
   }
   throw pagedReadError(method);
 }
+
+// The fewest bytes a held intent takes of the journal: its commit line
+// holds its signed transaction, which no legal transaction makes shorter.
+// With the journal read bound (LIMITS.readBytes), it bounds how many held
+// intents a loaded store can have, and so the listing's pages, each of
+// which holds one at least: whatever replay admitted past the live bound.
+const LEAST_INTENT_BYTES = 100;
 
 /**
  * @param {object} [options]
@@ -259,11 +268,12 @@ function createIntentStore({
 
   /**
    * The held intents as summaries, in `held`'s order (chain, sender, nonce,
-   * then id), from `intents.held_page` page by page (freedom-core #700). A
-   * page holds at least one intent while any remain, so the held bound
-   * (LIMITS.held) bounds the pages; an intent closed between pages is
-   * simply not listed, and one committed before the cursor waits for the
-   * next listing.
+   * then id), from `intents.held_page` page by page (freedom-core #700),
+   * each page strictly after the cursor the last one gave. Every page but
+   * the last holds one intent at least, and no cursor comes back, so the
+   * journal read bound bounds the pages (`LEAST_INTENT_BYTES`). It is a
+   * snapshot: an intent closed between pages may still be listed, and one
+   * committed before the cursor waits for the next listing.
    */
   async function heldSummaries() {
     const intents = [];
@@ -272,63 +282,102 @@ function createIntentStore({
       null,
       (cursor) => backend.heldPage(cursor === null ? { limit: PAGE_LIMIT } : { limit: PAGE_LIMIT, cursor }),
       (page) => {
-        if (!Array.isArray(page?.intents) || (page.next !== null && typeof page.next !== 'string')) {
-          throw pagedReadError('intents.held_page');
-        }
+        const { next } = page ?? {};
+        if (!Array.isArray(page?.intents) || (next !== null && typeof next !== 'string')) throw pagedReadError('intents.held_page');
+        if (next !== null && page.intents.length === 0) throw pagedReadError('intents.held_page');
         intents.push(...page.intents);
-        return page.next;
+        return next;
       },
-      LIMITS.held + 1
+      Math.ceil(LIMITS.readBytes / LEAST_INTENT_BYTES) + 1
     );
     return intents;
   }
 
   /**
-   * Intent `intentId`'s latest transaction: `{ fields, data }`, its fields
-   * as a summary gives them (`dataBytes` for its data's length) and its
-   * whole calldata, read from `intents.fields` 256 KiB at a time. `fields`
-   * is null (and `data` `0x`) for a transaction the core couldn't decode.
-   * The calldata is never logged.
+   * Intent `intentId`'s latest transaction as a whole view gives its fields
+   * (`{ type, to, value, data, gasLimit, maxFeePerGas,
+   * maxPriorityFeePerGas, gasPrice }`), its calldata read from
+   * `intents.fields` 256 KiB at a time; or null where the core gives none
+   * (a transaction it couldn't decode, or one whose fields went as it
+   * closed between pages), or where the pages don't add up: one's fields
+   * not the first's, its offset not the one asked, its data not `dataBytes`
+   * long in all (and not `expectedBytes`, a summary's, when given). The
+   * calldata is never logged.
    */
-  async function fieldsOf(intentId) {
-    let fields = null;
+  async function fieldsOf(intentId, { expectedBytes = null } = {}) {
+    let fields;
+    let gone = false;
     const parts = [];
+    let bytes = 0;
     await everyPage(
       'intents.fields',
       0,
       (offset) => backend.fields(offset === 0 ? { intent_id: intentId } : { intent_id: intentId, offset }),
-      (page) => {
-        if (typeof page?.data !== 'string' || !/^0x[0-9a-f]*$/i.test(page.data)) throw pagedReadError('intents.fields');
-        if (page.next !== null && !Number.isSafeInteger(page.next)) throw pagedReadError('intents.fields');
-        fields = page.fields ?? null;
-        parts.push(page.data.slice(2));
-        return page.next;
+      (page, offset) => {
+        const { data, next } = page ?? {};
+        if (typeof data !== 'string' || !/^0x(?:[0-9a-f]{2})*$/i.test(data)) throw pagedReadError('intents.fields');
+        if (next !== null && !Number.isSafeInteger(next)) throw pagedReadError('intents.fields');
+        const pageFields = page.fields && typeof page.fields === 'object' ? page.fields : null;
+        const length = (data.length - 2) / 2;
+        const same = fields === undefined || (pageFields !== null && fields !== null && pageFields.dataBytes === fields.dataBytes);
+        if (page.offset !== offset || !same || (next !== null && (length === 0 || next !== offset + length))) {
+          gone = true;
+          return null;
+        }
+        if (fields === undefined) fields = pageFields;
+        if (fields === null) return null;
+        parts.push(data.slice(2));
+        bytes += length;
+        if (!Number.isSafeInteger(fields.dataBytes) || bytes > fields.dataBytes) {
+          gone = true;
+          return null;
+        }
+        return next;
       },
       Math.ceil(LIMITS.readBytes / (256 * 1024)) + 1
     );
-    return { fields, data: `0x${parts.join('')}` };
+    if (gone || !fields || bytes !== fields.dataBytes) return null;
+    if (expectedBytes !== null && bytes !== expectedBytes) return null;
+    return {
+      type: fields.type,
+      to: fields.to,
+      value: fields.value,
+      data: `0x${parts.join('')}`,
+      gasLimit: fields.gasLimit,
+      maxFeePerGas: fields.maxFeePerGas,
+      maxPriorityFeePerGas: fields.maxPriorityFeePerGas,
+      gasPrice: fields.gasPrice,
+    };
   }
 
-  /** Intent `intentId`'s hashes, oldest first, each `{ hash, via, at }`, from `intents.hashes` page by page. */
+  /**
+   * Intent `intentId`'s hashes, oldest first, each `{ hash, via, at }`,
+   * from `intents.hashes` page by page: every page gives the same `count`,
+   * starts where the last ended and, but the last, holds one hash at least,
+   * and all of them come to `count`, else the read is refused.
+   */
   async function hashesOf(intentId) {
     const hashes = [];
-    // Its count bounds its pages, each holding one hash at least: a live
-    // intent keeps eight, a loaded one may hold more.
-    let most = 2;
+    let count = null;
     await everyPage(
       'intents.hashes',
       0,
       (cursor) =>
         backend.hashes(cursor === 0 ? { intent_id: intentId, limit: PAGE_LIMIT } : { intent_id: intentId, limit: PAGE_LIMIT, cursor }),
-      (page) => {
-        if (!Array.isArray(page?.hashes) || (page.next !== null && !Number.isSafeInteger(page.next))) {
+      (page, cursor) => {
+        const { next } = page ?? {};
+        if (!Array.isArray(page?.hashes) || !Number.isSafeInteger(page.count) || (next !== null && !Number.isSafeInteger(next))) {
           throw pagedReadError('intents.hashes');
         }
-        if (Number.isSafeInteger(page.count)) most = Math.max(most, page.count + 1);
+        if (count === null) count = page.count;
+        const end = cursor + page.hashes.length;
+        const fits = page.count === count && end <= count && (next === null ? end === count : page.hashes.length > 0 && next === end);
+        if (!fits) throw pagedReadError('intents.hashes');
         hashes.push(...page.hashes);
-        return page.next;
+        return next;
       },
-      () => most
+      // Each page but the last holds one at least: no more pages than hashes.
+      Math.floor(LIMITS.readBytes / LEAST_INTENT_BYTES) + 1
     );
     return hashes;
   }
@@ -640,9 +689,12 @@ function createIntentStore({
       return heldSummaries();
     },
 
-    /** Intent `intentId`'s latest transaction: `{ fields, data }` (`fieldsOf`). */
-    fields(intentId) {
-      return fieldsOf(intentId);
+    /**
+     * Intent `intentId`'s latest transaction's fields, its calldata whole,
+     * or null for none or for pages that don't add up (`fieldsOf`).
+     */
+    fields(intentId, options) {
+      return fieldsOf(intentId, options);
     },
 
     /** Intent `intentId`'s hashes, oldest first, each `{ hash, via, at }` (`hashesOf`). */
