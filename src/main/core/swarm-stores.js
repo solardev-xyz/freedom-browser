@@ -215,13 +215,17 @@ function malformed(method, why) {
 
 /**
  * The core's typed refusals of a user's Swarm change by its own words
- * (fc-swarm-provider's constants; design 0015, D17, and freedom-core #701,
- * cored 0.48.0), which carry no data of their own: code, then message, to
- * what they are. `waits`: the site's earlier change waits (a feed identity
- * change for its signature, its manifest journal, a disconnect's owed
- * revoke, or its changes' order while it waited). `unread`: the Swarm
- * grants or the feed store can't be read yet.
+ * (fc-swarm-provider's and freedom-cored's constants; design 0015, D17, and
+ * freedom-core #701, cored 0.48.0), which carry no data of their own: code
+ * (none for an uncoded one), then message, to what they are. `waits`: a
+ * change Swarm couldn't apply yet (a signature pending for the site's feed
+ * access, the order of its changes uncertain, a manifest journal or a
+ * revoke's debt still to be written). `unread`: the Swarm grants, the feed
+ * store or the manifest file can't be read (the last uncoded, as a manifest
+ * read or its backup's copy throws it). Any other, a failed write and
+ * `store_full` among them, keeps its own meaning.
  */
+const UNCODED = '';
 const TYPED_REFUSALS = Object.freeze({
   busy: Object.freeze({
     "Another change of this site's Swarm feed access waits for a signature; try again": 'waits',
@@ -233,7 +237,19 @@ const TYPED_REFUSALS = Object.freeze({
     "The Swarm permissions can't be read yet; try again": 'unread',
     "The Swarm feed store can't be read yet; try again": 'unread',
   }),
+  [UNCODED]: Object.freeze({
+    'swarm-manifest-grants.json could not be read': 'unread',
+  }),
 });
+
+// The errors a store op threw (`thrownError`): the op ran in the core's
+// store, which may have changed something before it threw.
+const thrownByStores = new WeakSet();
+
+/** Whether `err` is what a Swarm store op threw (`thrownError`), as opposed to the protocol's error. */
+function storeThrew(err) {
+  return err !== null && typeof err === 'object' && thrownByStores.has(err);
+}
 
 /**
  * What a store op threw (`{ name, message, code? }`, typed), as an Error of
@@ -258,8 +274,11 @@ function thrownError(method, value) {
   }
   const err = new ERROR_CLASSES[name](message);
   if (Object.hasOwn(value, 'code')) err.code = code;
-  const refusals = Object.hasOwn(TYPED_REFUSALS, code) ? TYPED_REFUSALS[code] : null;
-  if (refusals && Object.hasOwn(refusals, message)) err.data = { refusal: refusals[message] };
+  const table = Object.hasOwn(value, 'code') ? code : UNCODED;
+  if (Object.hasOwn(TYPED_REFUSALS, table) && Object.hasOwn(TYPED_REFUSALS[table], message)) {
+    err.data = { refusal: TYPED_REFUSALS[table][message] };
+  }
+  thrownByStores.add(err);
   return err;
 }
 
@@ -343,6 +362,7 @@ module.exports = {
   history: stores.history,
   manifest: stores.manifest,
   createSwarmStores,
+  storeThrew,
   storeParams,
   storeWatchdogMs,
   readStoreAnswer,

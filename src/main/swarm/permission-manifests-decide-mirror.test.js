@@ -676,7 +676,7 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
 // waiting change, structured or typed, read in main's words.
 describe("a manifest op answered storage: the site's grant read back first, nothing sent again", () => {
   const UNREAD = "Freedom can't read the permission files right now. Try again in a moment.";
-  const WAITS = "An earlier change to this site's permissions is still being saved. Try again in a moment.";
+  const WAITS = "Swarm couldn't apply this change yet. Check the site's permissions and try again.";
   const UNFINISHED =
     "The site was disconnected, but Freedom couldn't finish removing its manifest permissions. Try again in a moment.";
   const UNCONFIRMED = "Freedom couldn't confirm whether the site was disconnected. Check again in a moment.";
@@ -708,7 +708,9 @@ describe("a manifest op answered storage: the site's grant read back first, noth
   const structured = (message, data) => () => {
     throw Object.assign(new Error(message), { code: 'storage', data });
   };
-  const typed = (code, message) => () => ({ error_typed: writeTyped({ name: 'Error', message, code }) });
+  const typed = (code, message) => () => ({
+    error_typed: writeTyped(code === undefined ? { name: 'Error', message } : { name: 'Error', message, code }),
+  });
 
   async function connected() {
     await grants.grant({ store: 'swarm', change: { op: 'connect', key: SITE } }, null);
@@ -738,6 +740,30 @@ describe("a manifest op answered storage: the site's grant read back first, noth
     expect(failed).toMatchObject({ code: 'storage', connection: 'removed', message: UNFINISHED });
     // Read back before it answered: the mirror holds the core's revoke.
     expect(permissions.getPermission(SITE)).toBeNull();
+    expect(core.ops).toEqual(['disconnect']);
+  });
+
+  // Codex's second look: what a Disconnect's store throws after the revoke
+  // can carry no code: its backup copy that couldn't be read (freedom-cored's
+  // MANIFESTS_COPY_UNREAD), or a feed write that failed. The grant is read
+  // back all the same, the connection said apart from the unfinished rest; a
+  // change queued behind it reads the new state; nothing is sent again.
+  test.each([
+    ['its backup copy unread', typed(undefined, 'swarm-manifest-grants.json could not be read'), { refusal: 'unread' }],
+    ['a feed write that failed', typed(undefined, 'swarm-feeds.json could not be written'), undefined],
+  ])("a Disconnect that took access away, then threw with no code (%s): read back, disconnected, the rest unfinished", async (_what, answer, data) => {
+    await connected();
+    const core = refusingCore(answer, { removes: true });
+    mockCore.client = core;
+    const seen = [];
+    const refused = disconnect();
+    const queued = withOriginLock(SITE, async () => seen.push(permissions.getPermission(SITE)));
+    const failed = await refused;
+    expect(failed).toMatchObject({ connection: 'removed', message: UNFINISHED });
+    expect(failed.code).toBeUndefined();
+    expect(failed.data).toEqual(data);
+    await queued;
+    expect(seen).toEqual([null]);
     expect(core.ops).toEqual(['disconnect']);
   });
 
@@ -821,6 +847,55 @@ describe("a manifest op answered storage: the site's grant read back first, noth
     expect(failed).toMatchObject({ code: 'storage', message: WAITS, data: { refusal: 'waits' } });
     expect(permissions.getPermission(SITE)).toBeNull();
     expect(calls).toEqual([['swarm.identities', 'grantFeedAccess']]);
+  });
+
+  // Codex's second look: the identity changes before a feed grant (and the
+  // chrome's own, its feed revoke among them) can replay the site's journal
+  // and fail: the grant is read back before the next task under the lock.
+  test("the chrome's identity change answered storage on its first step: the grant read back before the queued task, no grant sent", async () => {
+    await connected();
+    const calls = [];
+    mockCore.client = {
+      async request(method, params) {
+        calls.push([method, params.op]);
+        if (params.op === 'get-origin-identities') {
+          return { result_typed: writeTyped({ activeIdentityId: 'a', identities: [{ id: 'a', mode: 'app-scoped' }] }) };
+        }
+        // The journal's replay took the connection, then its save failed.
+        await grants.revoke({ store: 'swarm', key: SITE, what: 'grant' }, 'chrome');
+        return { error_typed: writeTyped({ name: 'Error', message: "This site's last Swarm permission change waits to be written; try again", code: 'storage' }) };
+      },
+    };
+    require('./feed-store').registerFeedStoreIpc();
+    const seen = [];
+    const changing = mockHandlers.get(IPC.SWARM_ACTIVATE_FEED_IDENTITY)({}, SITE, 'a').catch((err) => err);
+    const queued = withOriginLock(SITE, async () => seen.push(permissions.getPermission(SITE)));
+    expect(await changing).toMatchObject({ code: 'storage', message: WAITS });
+    await queued;
+    expect(seen).toEqual([null]);
+    expect(calls.filter(([method]) => method === 'swarm.identities').map(([, op]) => op)).toEqual(['get-origin-identities', 'activate-feed-identity']);
+  });
+
+  test("the feed prompt's identity op answered storage: read back, and the feed grant never sent", async () => {
+    await connected();
+    const ops = [];
+    mockCore.client = {
+      async request(_method, params) {
+        ops.push(params.op);
+        await grants.revoke({ store: 'swarm', key: SITE, what: 'grant' }, 'chrome');
+        return { error_typed: writeTyped({ name: 'Error', message: "The Swarm feed store can't be read yet; try again", code: 'storage' }) };
+      },
+    };
+    const { coreOps } = require('./feed-store');
+    const seen = [];
+    // As page-swarm.js's feed prompt runs it, under the site's lock: the
+    // identity op, then the grant only if it went.
+    const prompt = withOriginLock(SITE, () => Promise.resolve(coreOps.activateIdentity(SITE, 'a')).then(() => coreOps.grantFeedAccess(SITE))).catch((err) => err);
+    const queued = withOriginLock(SITE, async () => seen.push(permissions.getPermission(SITE)));
+    expect(await prompt).toMatchObject({ code: 'storage', message: UNREAD, data: { refusal: 'unread' } });
+    await queued;
+    expect(seen).toEqual([null]);
+    expect(ops).toEqual(['activateIdentity']);
   });
 
   test('another error reads nothing back, and keeps its words', async () => {

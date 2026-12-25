@@ -49,7 +49,8 @@ const { ipcMain } = require('electron');
 const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const { withOriginLock } = require('./origin-mutation-lock');
-const { grantStore, refusedChange } = require('../core/grants');
+const { grantStore, refusalOf, refusedChange } = require('../core/grants');
+const { storeThrew } = require('../core/swarm-stores');
 const { watchdogMs } = require('../core/core-deadlines');
 const { normalizeActPublisher } = require('./act-publisher');
 const { validateActRequest } = require('./act-request');
@@ -254,36 +255,28 @@ async function revokePermission(origin, options = {}) {
 
 /**
  * The site's grant read back after the core refused a change of it
- * (`readBackAfterRefusal`): `present` or `removed` once main's mirror
- * holds the core's answer for the key, with no write for it out; else
- * `unknown` (the read failed, ran past a grant read's watchdog, or the core
- * restarted), and the key is left unread, reading as no grant until a later
- * read lands, never as its old record.
+ * (`readBackAfterRefusal`; core/grants.js `observe`): `present` or
+ * `removed` once main's mirror holds the core's answer for the key, with no
+ * write for it out; else `unknown` (the read failed, ran past a grant
+ * read's watchdog, or the core restarted), the key left unread, reading as
+ * no grant until a later read lands, never as its old record. While it
+ * reads, the key reads as no grant to anyone outside the site's lock.
  */
 async function observedGrant(key) {
-  let timer = null;
-  const late = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), CONFIRM_MS);
-  });
-  try {
-    const answer = await Promise.race([store().confirm(key).catch(() => null), late]);
-    if (!answer?.ok) {
-      store().markUnread(key);
-      return 'unknown';
-    }
-    return answer.record ? 'present' : 'removed';
-  } finally {
-    clearTimeout(timer);
-  }
+  const answer = await store().observe(key, CONFIRM_MS);
+  if (!answer.ok) return 'unknown';
+  return answer.record ? 'present' : 'removed';
 }
 
 /**
  * `op()`, a change of `origin`'s Swarm permissions the core makes on its
  * swarm thread (a manifest op, a feed grant), in the caller's task under the
  * site's lock, and sent once. If the core answers `storage` (cored 0.48.0,
- * freedom-core #701), with or without `data.store`, the op may have changed
- * the grant before the core refused it (a Disconnect already waiting takes
- * access away first; a check may replay a journal or prune), so the site's
+ * freedom-core #701), with or without `data.store`, refuses it in a way main
+ * reads (`refusalOf`), or the store throws, coded or not, the op may have
+ * changed the grant before it failed (a Disconnect already waiting takes
+ * access away first; a check may replay a journal or prune; a Disconnect's
+ * backup copy or a feed write may fail after the revoke), so the site's
  * grant is read back into main's mirror before the error goes on
  * (`observedGrant`), and nothing is sent again. Rejects with the core's
  * error in main's words where main has them (core/grants.js
@@ -296,7 +289,12 @@ async function readBackAfterRefusal(origin, op, { disconnect = false } = {}) {
   try {
     return await op();
   } catch (err) {
-    const connection = err?.code === 'storage' ? await observedGrant(key) : null;
+    // The op may have changed the grant before the core refused it: a
+    // `storage` answer, a refusal main reads (core/grants.js `refusalOf`),
+    // or anything the store itself threw, coded or not (a manifest's backup
+    // copy that couldn't be read, a feed write that failed after a revoke).
+    const reached = err?.code === 'storage' || refusalOf(err) !== null || storeThrew(err);
+    const connection = reached ? await observedGrant(key) : null;
     const told = refusedChange(err) ?? err;
     if (!disconnect || connection === null) throw told;
     let message;

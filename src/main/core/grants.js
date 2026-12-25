@@ -50,28 +50,43 @@
  *   warning, as main's own saves did. Whatever the outcome, the key is read
  *   again before the write answers, so nothing is retried on a stale
  *   record.
- * - **A change the core refused for a store it can't read, or while the
- *   site's earlier change waits** (cored 0.48.0, freedom-core #701 and
- *   #704) rejects in main's words, its code and data kept, the two read
- *   apart (`refusedChange`): STORE_UNREAD for `storage` with `reason:
- *   "unread"`, the admission refusal naming a Swarm store it hasn't read
- *   (`data.store` alone: `swarm_feeds`, `swarm_manifests`, `swarm`), or a
+ * - **A change the core refused before Swarm had started, for a store it
+ *   can't read, or that Swarm couldn't apply yet** (cored 0.48.0,
+ *   freedom-core #701 and #704) rejects in main's words, its code and data
+ *   kept, the three read apart (`refusalOf`): SWARM_STARTING for the
+ *   admission refusal "The Swarm stores aren't read yet" (`storage`,
+ *   `data.store: "swarm_feeds"`, the swarm thread's first load still to
+ *   come); STORE_UNREAD for `storage` with `reason: "unread"`, the admission
+ *   refusal naming a Swarm store it can't read (`data.store` alone), or a
  *   Swarm op's own unread refusal (swarm-stores.js reads it as `data:
  *   { refusal: "unread" }`); CHANGE_WAITS for `busy` with `reason:
  *   "manifest_journal"` or `"feed_identity"`, or a Swarm op's own wait
- *   (`refusal: "waits"`). A write that failed (`applied: false`) keeps the
- *   core's words. Neither claims nothing changed: a Swarm op's typed
- *   refusal can come after part of it was made, which the caller reads
- *   back (swarm-permissions.js `readBackAfterRefusal`).
+ *   (`refusal: "waits"`: a signature pending, the order of the site's changes
+ *   uncertain, a journal or a revoke's debt still to be written). A write
+ *   that failed (`applied: false`) keeps the core's words. None claims
+ *   nothing changed: a Swarm op's typed refusal can come after part of it
+ *   was made, which the caller reads back (swarm-permissions.js
+ *   `readBackAfterRefusal`). No refusal is sent again.
  * - **A narrowing that stands, not saved,** resolves `{ saved: false,
  *   reason }`, the core's reason with it (`feed_revoke_owed`: a disconnect
  *   whose owed feed revoke isn't on disk yet), for the caller to tell.
  */
 
+/** A change the core refused before its swarm thread had read the Swarm stores (freedom-core #701). */
+const SWARM_STARTING = 'Swarm is still starting. Try again in a moment.';
+// The core's admission refusal while its swarm thread's first load is to
+// come (freedom-cored's `STORES_PENDING`), which names the feed store as
+// its unread one does.
+const STORES_PENDING = "The Swarm stores aren't read yet";
 /** A change the core refused because a store it needs can't be read (freedom-core #701). */
 const STORE_UNREAD = "Freedom can't read the permission files right now. Try again in a moment.";
-/** A site's change the core refused while its earlier one waits to be written (freedom-core #704, D17). */
-const CHANGE_WAITS = "An earlier change to this site's permissions is still being saved. Try again in a moment.";
+/**
+ * A change the core refused as one Swarm couldn't apply yet (freedom-core
+ * #704, D17): a signature pending for the site's feed access, the order of
+ * its changes uncertain, a manifest journal (its own or another site's) or
+ * a revoke's debt still to be written.
+ */
+const CHANGE_WAITS = "Swarm couldn't apply this change yet. Check the site's permissions and try again.";
 // The core's reasons a site's change waits (design 0015, D17).
 const WAIT_REASONS = new Set(['manifest_journal', 'feed_identity']);
 // The Swarm stores the core names when it refuses a user's change at
@@ -79,15 +94,16 @@ const WAIT_REASONS = new Set(['manifest_journal', 'feed_identity']);
 const UNREAD_STORES = new Set(['swarm_feeds', 'swarm_manifests', 'swarm']);
 
 /**
- * Why the core refused a permission change, where main says so: `unread`
- * (a store it can't read) or `waits` (the site's earlier change still being
- * saved), else null. A `storage` that applied (`applied: true`) is a
- * narrowing that stands, and one with `applied: false` a write that failed:
- * neither is either.
+ * Why the core refused a permission change, where main says so: `starting`
+ * (its swarm thread hasn't read the Swarm stores yet), `unread` (a store it
+ * can't read) or `waits` (a change Swarm couldn't apply yet), else null. A
+ * `storage` that applied (`applied: true`) is a narrowing that stands, and
+ * one with `applied: false` a write that failed: neither is any of these.
  */
 function refusalOf(err) {
   const data = err?.data && typeof err.data === 'object' ? err.data : {};
   if (data.refusal === 'unread' || data.refusal === 'waits') return data.refusal;
+  if (err?.code === 'storage' && data.store === 'swarm_feeds' && err.message === STORES_PENDING) return 'starting';
   if (err?.code === 'storage') {
     if (data.reason === 'unread' && data.applied === undefined) return 'unread';
     const admission = UNREAD_STORES.has(data.store) && data.applied === undefined && data.reason === undefined;
@@ -98,14 +114,15 @@ function refusalOf(err) {
 }
 
 /**
- * The core's refusal of a permission change in main's words (STORE_UNREAD,
- * CHANGE_WAITS: `refusalOf`), with its code and data kept and the core's
- * error as its cause, or null for any other error.
+ * The core's refusal of a permission change in main's words
+ * (SWARM_STARTING, STORE_UNREAD, CHANGE_WAITS: `refusalOf`), with its code
+ * and data kept and the core's error as its cause, or null for any other
+ * error.
  */
 function refusedChange(err) {
   const refusal = refusalOf(err);
   if (refusal === null) return null;
-  const message = refusal === 'unread' ? STORE_UNREAD : CHANGE_WAITS;
+  const message = { starting: SWARM_STARTING, unread: STORE_UNREAD, waits: CHANGE_WAITS }[refusal];
   return Object.assign(new Error(message, { cause: err }), { code: err.code, ...(err.data ? { data: err.data } : {}) });
 }
 
@@ -333,6 +350,23 @@ function createMirror(store) {
 
   const visible = (key) => !writing.has(key);
 
+  /**
+   * The key read again (`refresh`), then every read of it in flight landed:
+   * `{ ok: true, record }` (`record` a copy, or null for no grant) once the
+   * mirror holds the core's answer for the key and no write that can change
+   * the record is in flight for it; else `{ ok: false, record: null }`:
+   * the read that landed last failed, the core process changed meanwhile,
+   * or a write that can change the record is still out. Never rejects.
+   */
+  async function confirm(key) {
+    const g = gen;
+    await refresh(key);
+    await settled(key);
+    if (g !== gen || g.unread.has(key) || changing.has(key)) return { ok: false, record: null };
+    const record = g.records.get(key);
+    return { ok: true, record: record ? structuredClone(record) : null };
+  }
+
   return {
     /** The key's record (a copy), or null. */
     get(key) {
@@ -415,23 +449,38 @@ function createMirror(store) {
      * that landed last failed, the core process changed meanwhile, or a
      * write that can change the record is still out. Never rejects.
      */
-    async confirm(key) {
-      const g = gen;
-      await refresh(key);
-      await settled(key);
-      if (g !== gen || g.unread.has(key) || changing.has(key)) return { ok: false, record: null };
-      const record = g.records.get(key);
-      return { ok: true, record: record ? structuredClone(record) : null };
-    },
+    confirm,
     /**
-     * The key dropped as unread, as a read that failed leaves it: no grant
-     * until a read asked after this lands, and one already in flight can't
-     * bring the old record back. For a refresh that came to nothing
-     * (swarm-permissions.js `readBackAfterRefusal`).
+     * The key's record read back after the core refused a change of it
+     * (swarm-permissions.js `readBackAfterRefusal`), as `confirm` reads it,
+     * within `timeoutMs`. Meanwhile the key reads as no grant to anyone not
+     * holding the site's lock (`get`, `all`), so nothing answers from a
+     * record the refused change may have altered. A read that comes to
+     * nothing (it failed, ran past `timeoutMs`, or the core restarted) leaves
+     * the key unread, as a failed read does: no grant until a read asked
+     * after this lands, one in flight unable to bring the old record back;
+     * but only in the core process it was asked of, so a later process's
+     * fresh grant stays. Resolves `{ ok, record }`; never rejects.
      */
-    markUnread(key) {
-      forget(key);
-      gen.unread.add(key);
+    async observe(key, timeoutMs) {
+      const g = gen;
+      count(writing, key, 1);
+      let timer = null;
+      try {
+        const late = new Promise((resolve) => {
+          timer = setTimeout(() => resolve(null), timeoutMs);
+        });
+        const answer = await Promise.race([confirm(key).catch(() => null), late]);
+        if (answer?.ok) return answer;
+        if (g === gen) {
+          forget(key);
+          g.unread.add(key);
+        }
+        return { ok: false, record: null };
+      } finally {
+        clearTimeout(timer);
+        count(writing, key, -1);
+      }
     },
     /**
      * `approval.grant { store, change }`: a page's for its own key, or main's
@@ -552,6 +601,7 @@ function radicleWrite(page) {
 
 module.exports = {
   GRANT_STORES: STORES,
+  SWARM_STARTING,
   STORE_UNREAD,
   CHANGE_WAITS,
   refusalOf,
