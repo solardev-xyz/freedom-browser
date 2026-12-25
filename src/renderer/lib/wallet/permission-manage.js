@@ -1078,8 +1078,9 @@ function saySwitchOutcome(view, toggle, type, answer, read, sync, why = null) {
 
 /**
  * The error line for a switch a confirmed read shows still on, saying why
- * where main said (`refusedWhy`): a store the core can't read, or an
- * earlier change still being saved; else that it is still on.
+ * where main said (`refusedWhy`): Swarm still starting, the permission
+ * files unreadable, or a change Swarm couldn't apply yet; else that it is
+ * still on.
  */
 function stillOnError(name, why) {
   return couldntSay(`turn off ${name}`, why, `Couldn't turn off ${name}: it is still on. Try again.`);

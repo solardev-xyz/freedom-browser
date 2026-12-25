@@ -27,14 +27,18 @@ const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
 // error: the core refused it before Swarm had started, for a store it can't
 // read, or as a change Swarm couldn't apply yet, and the site is still
 // connected; main couldn't tell, after the refusal, whether it was
-// disconnected; or it was disconnected, the rest unfinished or not saved
-// yet.
+// disconnected; or it was disconnected, the rest unfinished and perhaps
+// not saved, or not saved (yet). A Disconnect main couldn't confirm, after
+// which a read finds the site disconnected, can't say whether the rest
+// finished or was saved.
 const DISCONNECT_STARTING_TEXT = "Couldn't disconnect: Swarm is still starting. Try again in a moment.";
 const DISCONNECT_UNREAD_TEXT = "Couldn't disconnect: Freedom can't read the permission files right now. Try again in a moment.";
 const DISCONNECT_WAITS_TEXT =
   "Couldn't disconnect: Swarm couldn't apply the change yet. Check the site's permissions and try again.";
 const DISCONNECT_UNCONFIRMED_TEXT = "Couldn't confirm the site was disconnected. Check again in a moment.";
-const DISCONNECTED_UNFINISHED_TEXT = "Disconnected, but Freedom couldn't finish removing this site's manifest permissions.";
+const DISCONNECTED_UNFINISHED_TEXT =
+  "Disconnected, but Freedom couldn't finish removing this site's manifest permissions or confirm it was saved: the connection could come back after a restart.";
+const DISCONNECTED_UNCONFIRMED_TEXT = "Disconnected. Freedom couldn't confirm that cleanup and saving finished.";
 const DISCONNECTED_FEEDS_OWED_TEXT =
   "Disconnected, but not saved yet: the site's feed access could come back after a restart until Freedom finishes.";
 const DISCONNECTED_NOT_SAVED_TEXT = 'Disconnected, but not saved: the connection may come back after a restart.';
@@ -73,6 +77,11 @@ const failedDisconnects = new Map();
 // it goes through cleanly (`disconnectOutcome`'s note).
 const failureNotes = new Map();
 const disconnectedNotes = new Map();
+// Sites whose latest Disconnect main couldn't confirm either way: kept apart
+// from the banner's failure, which a later read that finds the site
+// disconnected clears, so that read leaves the notice
+// (`DISCONNECTED_UNCONFIRMED_TEXT`) in its place.
+const unconfirmedDisconnects = new Set();
 const unreadManages = new Map();
 let failures = 0;
 
@@ -210,6 +219,10 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
   const activeKey = getPermissionKey(getActivePageUrl());
   if (permissionKey && permissionKey !== activeKey) return;
   permissionKey = activeKey;
+  // The notice is the site in front's, at once: none on a page with no
+  // key, the other site's own on another site, whatever its read finds.
+  // Each site keeps its own for when it is in front again.
+  paintNotice();
   const update = ++bannerUpdate;
   const disconnects = disconnectsOf(permissionKey);
   const current = () =>
@@ -243,13 +256,18 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
     failedDisconnects.delete(permissionKey);
     failureNotes.delete(permissionKey);
     unreadManages.delete(permissionKey);
+    // A Disconnect main couldn't confirm did take the site away: whether
+    // its cleanup and its save finished is still unknown, said under where
+    // the banner was.
+    if (unconfirmedDisconnects.delete(permissionKey)) disconnectedNotes.set(permissionKey, DISCONNECTED_UNCONFIRMED_TEXT);
     hideBanner();
     // A warning its Disconnect left stays, under where the banner was.
     paintNotice();
     return;
   }
-  // Connected again: no warning of an earlier Disconnect stands.
+  // Connected: no warning of an earlier Disconnect stands.
   disconnectedNotes.delete(permissionKey);
+  unconfirmedDisconnects.delete(permissionKey);
   paintNotice();
   if (swarmConnectionSite) {
     swarmConnectionSite.textContent = permissionKey;
@@ -298,6 +316,8 @@ async function runDisconnect(key) {
     outcome = disconnectOutcome(err);
   }
   noteDisconnect(key);
+  if (outcome.note === DISCONNECT_UNCONFIRMED_TEXT) unconfirmedDisconnects.add(key);
+  else unconfirmedDisconnects.delete(key);
   if (outcome.disconnected) {
     failedDisconnects.delete(key);
     failureNotes.delete(key);

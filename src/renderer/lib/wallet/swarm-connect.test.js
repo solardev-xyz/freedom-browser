@@ -373,7 +373,7 @@ describe('the Swarm banner', () => {
 
   // cored 0.48.0 (freedom-core #701, #704): a Disconnect that didn't simply
   // go through says what main said came of it: still connected and why
-  // (an unread store, an earlier change still being saved), not known (the
+  // (Swarm starting, an unread store, a change that must wait), not known (the
   // site read again, no second Disconnect), or disconnected with the rest
   // unfinished or not saved (the banner goes, the note kept for the screen).
   const wrapped = (message) => new Error(`Error invoking remote method 'swarm:manifest-disconnect': Error: ${message}`);
@@ -433,8 +433,14 @@ describe('the Swarm banner', () => {
   test.each([
     [
       'manifest',
-      "The site was disconnected, but Freedom couldn't finish removing its manifest permissions. Try again in a moment.",
-      "Disconnected, but Freedom couldn't finish removing this site's manifest permissions.",
+      "The site was disconnected, but Freedom couldn't finish removing its manifest permissions or confirm the disconnect was saved: the connection could come back after a restart. Try again in a moment.",
+      "Disconnected, but Freedom couldn't finish removing this site's manifest permissions or confirm it was saved: the connection could come back after a restart.",
+    ],
+    // The Swarm grants' own write failing: known not saved (main's words).
+    [
+      'manifest',
+      "The site was disconnected, but the change couldn't be saved: it would come back at the next start",
+      'Disconnected, but not saved: the connection may come back after a restart.',
     ],
     [
       'grants',
@@ -472,6 +478,93 @@ describe('the Swarm banner', () => {
     await ctx.mod.updateSwarmConnectionBanner();
     expect(notice.classList.contains('hidden')).toBe(true);
     expect(change).toHaveBeenCalledTimes(1);
+  });
+
+  // Codex's third look at #1634 (C): the notice is the site in front's,
+  // painted before the banner's read: a page with no key, or another site
+  // whose read waits or fails, shows none of A's; A shows it again on
+  // return.
+  test("A's notice after a Disconnect with a warning: gone on a keyless page and on B, whatever B's read does, back on A", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const ctx = await onSite('bzz://aaaa');
+    global.window.swarmManifest = {
+      disconnect: jest.fn().mockRejectedValue(wrapped("The site was disconnected, but the change couldn't be saved: it would come back at the next start")),
+    };
+    const notice = ctx.elements['swarm-connection-notice'];
+    const shown = () => (notice.classList.contains('hidden') ? null : notice.textContent);
+    const NOTE = 'Disconnected, but not saved: the connection may come back after a restart.';
+    await ctx.elements['swarm-connection-disconnect'].fire('click');
+    await flush();
+    expect(shown()).toBe(NOTE);
+    // A page with no key.
+    ctx.provider.getActivePageUrl.mockReturnValue('');
+    await ctx.mod.updateSwarmConnectionBanner();
+    expect(shown()).toBeNull();
+    // B, its read still out: nothing of A's meanwhile.
+    ctx.provider.getActivePageUrl.mockReturnValue('bzz://bbbb');
+    let readB;
+    global.window.swarmPermissions.readPermission = jest.fn(() => new Promise((resolve) => (readB = resolve)));
+    const reading = ctx.mod.updateSwarmConnectionBanner();
+    expect(shown()).toBeNull();
+    await flush();
+    expect(shown()).toBeNull();
+    // B's read couldn't be made: still nothing of A's.
+    readB({ read: false });
+    await reading;
+    expect(shown()).toBeNull();
+    // Back on A: A's own notice again.
+    ctx.provider.getActivePageUrl.mockReturnValue('bzz://aaaa');
+    global.window.swarmPermissions.readPermission = jest.fn(async () => ({ read: true, permission: null }));
+    await ctx.mod.updateSwarmConnectionBanner();
+    expect(shown()).toBe(NOTE);
+    expect(ctx.mod.swarmDisconnectNote('bzz://aaaa')).toBe(NOTE);
+  });
+
+  // Codex's third look at #1634 (C): a Disconnect main couldn't confirm, and
+  // the banner's read after it finds the site gone: it did disconnect, its
+  // cleanup and save unknown, said in the notice until a clean Disconnect
+  // or the site connects again.
+  test("a Disconnect main couldn't confirm, then a read that finds no grant: the notice says cleanup and saving aren't confirmed, until a clean Disconnect or reconnection", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const ctx = await onSite();
+    const UNCONFIRMED = "Disconnected. Freedom couldn't confirm that cleanup and saving finished.";
+    const notice = ctx.elements['swarm-connection-notice'];
+    const shown = () => (notice.classList.contains('hidden') ? null : notice.textContent);
+    global.window.swarmManifest = {
+      disconnect: jest.fn().mockRejectedValue(wrapped("Freedom couldn't confirm whether the site was disconnected. Check again in a moment.")),
+    };
+    // The removal took effect: the read the outcome asks finds no grant.
+    global.window.swarmPermissions.getPermission.mockResolvedValue(null);
+    await ctx.elements['swarm-connection-disconnect'].fire('click');
+    await flush();
+    await flush();
+    expect(global.window.swarmManifest.disconnect).toHaveBeenCalledTimes(1);
+    expect(ctx.banner.classList.contains('hidden')).toBe(true);
+    expect(shown()).toBe(UNCONFIRMED);
+    expect(ctx.mod.swarmDisconnectNote('bzz://visible')).toBe(UNCONFIRMED);
+    // Read again, still no grant: it stays.
+    await ctx.mod.updateSwarmConnectionBanner();
+    expect(shown()).toBe(UNCONFIRMED);
+    // Connected again: gone, and a later read with no grant brings it back no more.
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ autoApprove: {} });
+    await ctx.mod.updateSwarmConnectionBanner();
+    expect(shown()).toBeNull();
+    global.window.swarmPermissions.getPermission.mockResolvedValue(null);
+    await ctx.mod.updateSwarmConnectionBanner();
+    expect(shown()).toBeNull();
+    // Unconfirmed again, then a clean Disconnect clears it.
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ autoApprove: {} });
+    await ctx.mod.updateSwarmConnectionBanner();
+    global.window.swarmPermissions.getPermission.mockResolvedValue(null);
+    await ctx.mod.disconnectSwarmApp('bzz://visible');
+    await flush();
+    expect(shown()).toBe(UNCONFIRMED);
+    global.window.swarmManifest.disconnect.mockResolvedValue(undefined);
+    await ctx.mod.disconnectSwarmApp('bzz://visible');
+    expect(shown()).toBeNull();
+    expect(ctx.mod.swarmDisconnectNote('bzz://visible')).toBeNull();
   });
 
   // Codex's eleventh review of #1599: back on A before A's Disconnect fails,

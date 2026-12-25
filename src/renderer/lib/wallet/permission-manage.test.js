@@ -2112,7 +2112,8 @@ describe('the Swarm screen: Disconnect, ACT Remove and Ask each time say what ha
   test.each([
     [false, "Couldn't disconnect: Swarm couldn't apply the change yet. Check the site's permissions and try again.", false],
     [false, "Couldn't confirm the site was disconnected. Check again in a moment.", false],
-    [true, "Disconnected, but Freedom couldn't finish removing this site's manifest permissions.", false],
+    [true, "Disconnected, but Freedom couldn't finish removing this site's manifest permissions or confirm it was saved: the connection could come back after a restart.", false],
+    [true, "Disconnected. Freedom couldn't confirm that cleanup and saving finished.", false],
     [true, null, true],
   ])('a Disconnect answering %s with its note "%s": said on the screen; closed only when it is all done', async (disconnected, note, closes) => {
     const ctx = await loadPermissionManage();
