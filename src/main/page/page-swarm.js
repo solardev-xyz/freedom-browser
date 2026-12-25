@@ -955,28 +955,37 @@ function createSwarmDispatchers(deps = {}) {
 
   /**
    * A connection the request claimed (`claimConnection`, its number
-   * `arrival`), told as `connect` in the key's order (page-requests.js
-   * `inGrantOrder`, which `disconnect` shares: registerSwarmPageEvents), as
-   * a job queued at the claim itself that no document's end cancels. Once
-   * main has answered the request, it goes to the document that asked if
-   * the answer reached it (a result or an error: the connection exists once
-   * the core holds it), then to every other live document of the key,
-   * however the request ended, the asking document gone included. A
-   * removal of it since supersedes it, so nothing tells a connection that
-   * is gone (`connectionStands`).
+   * `arrival`), told as `connect` once main has answered the request
+   * (`whenAnswered`, which no document's end cancels: a request whose
+   * document goes is answered too). The wait is outside the key's event
+   * queue (page-requests.js `inGrantOrder`), which the site's wallet and
+   * Radicle events share with `disconnect` (registerSwarmPageEvents): a
+   * prompt left open in a background tab holds none of them. Then, in that
+   * queue, the job tells the document that asked if the answer reached it
+   * (a result or an error: the connection exists once the core holds it),
+   * then every other live document of the key, however the request ended.
+   * A removal confirmed before the delivery starts supersedes it
+   * (`connectionStands`), so it tells nothing of a connection already gone;
+   * one confirmed once the delivery has started is told after it.
    */
   function announceConnect(context, arrival) {
     const { requester } = context;
     const key = requester.key;
-    context.inGrantOrder(key, async () => {
-      const answered = await context.whenAnswered();
-      if (!connectionStands(key, arrival)) return;
-      const others = context
-        .liveDocuments()
-        .filter((doc) => doc.key === key && !(doc.guest === requester.guest && doc.navigation === requester.navigation));
-      if (answered?.delivered === true) await context.sendEvent(requester, 'connect', { origin: key });
-      for (const doc of others) await context.sendEvent(doc, 'connect', { origin: key });
-    });
+    Promise.resolve(context.whenAnswered())
+      .then((answered) => context.inGrantOrder(key, () => deliverConnect(context, arrival, answered)))
+      .catch(() => {});
+  }
+
+  // `announceConnect`'s delivery, in the key's event queue.
+  async function deliverConnect(context, arrival, answered) {
+    const { requester } = context;
+    const key = requester.key;
+    if (!connectionStands(key, arrival)) return;
+    const others = context
+      .liveDocuments()
+      .filter((doc) => doc.key === key && !(doc.guest === requester.guest && doc.navigation === requester.navigation));
+    if (answered?.delivered === true) await context.sendEvent(requester, 'connect', { origin: key });
+    for (const doc of others) await context.sendEvent(doc, 'connect', { origin: key });
   }
 
   // Permission-free: the document's key as it stands, resolving nothing.
@@ -1778,8 +1787,8 @@ function registerSwarmPageEvents(requests, deps = {}) {
     } catch {
       return;
     }
-    // In the key's order, after any `connect` still waiting on its request
-    // (`announceConnect`), which this removal supersedes.
+    // In the key's order, queued at once: a `connect` whose delivery hasn't
+    // started yet is superseded by it (`announceConnect`).
     requests.inGrantOrder(key, async () => {
       for (const doc of docs) await requests.sendEvent(doc, 'swarm', 'disconnect', { origin: key });
     });

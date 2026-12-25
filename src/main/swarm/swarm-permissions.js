@@ -190,8 +190,9 @@ function claimConnection(origin, mark) {
 
 /**
  * Whether connection `seq` (`claimConnection`) still stands: the site
- * connected since, with no removal in between. A `connect` told later than
- * a removal of it is never sent.
+ * connected since, with no removal in between. A removal confirmed before
+ * the `connect`'s delivery starts suppresses it; one confirmed once the
+ * delivery has started is told after it, in the key's event order.
  * @param {string} origin
  * @param {number} seq
  * @returns {boolean}

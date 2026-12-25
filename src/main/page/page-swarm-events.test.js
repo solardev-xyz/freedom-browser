@@ -314,3 +314,50 @@ test('a manifest Disconnect in A before B answers supersedes the connection B cl
     env.stopEvents();
   }
 });
+
+// Codex's second look at #1636 (A3): the key's event queue is shared with
+// the site's wallet and Radicle events, so a `connect` waiting on a
+// request's answer waits outside it. While B's messaging prompt is left open
+// (B's claim still waiting), A's wallet disconnect and a fresh Swarm grant
+// in A reach A at once; once B answers, nothing more comes, B's claim
+// superseded by A's removal.
+test("A's wallet disconnect and a fresh Swarm grant reach A at once while B's prompt waits; nothing more once B answers", async () => {
+  const env = setup();
+  const { createPageEvents } = require('./page-events');
+  const wallet = createPageEvents({ requests: () => env.requests, getDerivedWallets: async () => [], normalizeKey: (key) => key });
+  try {
+    const { a, b, bAsks, messaging } = await reconnectedByB(env);
+    // The site's wallet disconnected in A: its pages hear it now.
+    await wallet.grantChanged({ key: KEY, walletIndex: null });
+    await flush();
+    expect(a.heard()).toEqual([
+      ['disconnect', EVENT],
+      ['accountsChanged', []],
+    ]);
+    // A's banner Disconnect, then a fresh Connect in A, approved.
+    await mockHandlers.get(IPC.SWARM_MANIFEST_DISCONNECT)({}, KEY);
+    await flush();
+    const again = a.ask('swarm_requestAccess');
+    const connect = await env.shown('swarm.connect', 1);
+    env.decide(1, connect.handle, true);
+    expect(await again).toEqual({ result: { method: 'swarm_requestAccess' } });
+    await flush();
+    const told = [
+      ['disconnect', EVENT],
+      ['accountsChanged', []],
+      ['disconnect', EVENT],
+      ['connect', EVENT],
+    ];
+    expect(a.heard()).toEqual(told);
+    expect(b.heard()).toEqual(told);
+    // B answers at last: its claim was superseded, and nothing is told twice.
+    env.decide(2, messaging.handle, false);
+    await bAsks;
+    await flush();
+    expect(a.heard()).toEqual(told);
+    expect(b.heard()).toEqual(told);
+    expect(permissions.getPermission(KEY)).not.toBeNull();
+  } finally {
+    env.stopEvents();
+  }
+});
