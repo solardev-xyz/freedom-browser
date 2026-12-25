@@ -477,10 +477,23 @@
       "axios": "^1.20.0"
     },
     "@ledgerhq/hw-app-eth": {
-      "axios": "^1.20.0"
+      "axios": "^1.20.0",
+      "semver": "^7.8.6"
+    },
+    "@ledgerhq/hw-transport-node-hid": {
+      "semver": "^7.8.6"
+    },
+    "@ledgerhq/hw-transport-node-hid-noevents": {
+      "semver": "^7.8.6"
     },
     "@metamask/utils": {
       "uuid": "^14.0.0"
+    },
+    "app-builder-lib": {
+      "semver@7": "^7.8.6"
+    },
+    "electron-updater": {
+      "semver": "^7.8.6"
     },
     "ethers": {
       "ws": "^8.22.0"
