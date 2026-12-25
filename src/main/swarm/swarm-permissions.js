@@ -151,23 +151,6 @@ function getPermission(origin) {
 }
 
 /**
- * The origin's grant as main's mirror can vouch for it without asking the
- * core (core/grants.js `known`): `{ known: true, permission }`
- * (`permission` null for none), or `{ known: false }` while the grant is
- * hidden (a write, or a refused change's read back, out for the site),
- * forgotten until a read lands, or unread. getPermission's null alone
- * can't tell an absent grant from one of those; a caller that must, and
- * finds it not known, asks the core under the site's lock
- * (`confirmPermission`).
- * @param {string} origin
- * @returns {{ known: true, permission: Object|null } | { known: false }}
- */
-function knownPermission(origin) {
-  const answer = store().known(normalizeOrigin(origin));
-  return answer.known ? { known: true, permission: answer.record } : { known: false };
-}
-
-/**
  * The origin's grant as the core holds it now, or null (core/grants.js
  * `confirm`), for a change main makes only if the site holds something.
  * Each such change runs under the site's lock (page-swarm.js
@@ -283,7 +266,7 @@ async function revokePermission(origin, options = {}) {
  * write for it out; else `unknown` (the read failed, ran past a grant
  * read's watchdog, or the core restarted), the key left unread, reading as
  * no grant until a later read lands, never as its old record. While it
- * reads, the key reads as no grant to anyone outside the site's lock.
+ * reads, the record reads as it was, for anyone outside the site's lock.
  */
 async function observedGrant(key) {
   const answer = await store().observe(key, CONFIRM_MS);
@@ -303,16 +286,19 @@ async function observedGrant(key) {
  * journal or prune; a Disconnect's backup copy or a feed write may fail
  * after the revoke), so the site's grant is read back into main's mirror
  * before the error goes on (`observedGrant`), and nothing is sent again.
- * An op its own checks refused (a TypeError, a label too long, a protocol
- * error but `storage`) changed nothing: its error goes on as it is, the
- * grant never hidden. Nor does a `busy` the core returns at an admission
- * gate, before any journal replay or change: a Swarm op's typed SITE_WAITS
- * (core/swarm-stores.js `REFUSED_FIRST`), and the grant writes' `busy`
- * with `manifest_journal` or `feed_identity` (freedom-cored grants.rs
- * `write_change`, which checks the site's ledger first under the store's
- * lock, the file unchanged). Only a `busy` the store counts as its failure
- * (CHANGED_WAITS, which can follow a replay) is read back. Rejects with the core's
- * error in main's words where main has them (core/grants.js
+ * Nothing extra is read back after an op's own refusal of what it was asked
+ * (a TypeError, a label too long), a protocol error but `storage`, or a
+ * `busy` that isn't the store's failure: a Swarm op's typed SITE_WAITS
+ * (core/swarm-stores.js `REFUSED_FIRST`), which the core returns at its
+ * admission gate, before any journal replay or change. Only a `busy` the
+ * store counts as its failure (CHANGED_WAITS, which can follow a replay) is
+ * read back. A refusal read nothing back for may still have replayed older
+ * work first (a journal another op left pending, a check that recovered
+ * before its fetch ran out of time): the site's grant then follows the
+ * core's `approval.changed`, which it sends after the answer, or the next
+ * read. Main's direct grant writes (core/grants.js `write`) aren't this:
+ * each reads its key back after any answer, a refusal among them. Rejects
+ * with the core's error in main's words where main has them (core/grants.js
  * `refusedChange`). For a Disconnect (`disconnect`), its message and its
  * `connection` say what the read back saw: `removed` (disconnected, the
  * rest unfinished and the disconnect perhaps unsaved, or, when the Swarm
@@ -328,9 +314,8 @@ async function readBackAfterRefusal(origin, op, { disconnect = false } = {}) {
     // `storage` answer, a refusal main reads (core/grants.js `refusalOf`),
     // or a failure of the store or its files, coded or not (a manifest's
     // backup copy that couldn't be read, a feed write that failed after a
-    // revoke). Not a refusal of what it was asked, which wrote nothing, nor
-    // a `busy` from an admission gate, which comes before any replay or
-    // change.
+    // revoke). Not a refusal of what it was asked, nor a `busy` that isn't
+    // the store's failure (SITE_WAITS, from the admission gate).
     const admitted = err?.code !== 'busy' || storeFailed(err);
     const reached = admitted && (err?.code === 'storage' || refusalOf(err) !== null || storeFailed(err));
     const connection = reached ? await observedGrant(key) : null;
@@ -802,7 +787,6 @@ async function readPermission(origin) {
 
 module.exports = {
   getPermission,
-  knownPermission,
   confirmPermission,
   feedRuleOffFirst,
   readBack,

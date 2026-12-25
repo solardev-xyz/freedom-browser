@@ -44,7 +44,6 @@ function dispatchers(world) {
     identityWalletEnabled: () => true,
     grantsLoaded: async () => true,
     getPermission: () => ({ autoApprove: { publish: false, feeds: false, signing: false, messaging: false } }),
-    knownPermission: () => ({ known: true, permission: { autoApprove: { publish: false, feeds: false, signing: false, messaging: false } } }),
     grantPermission: async () => {},
     updateLastUsed: async () => {},
     hasMessagingGrant: () => true,

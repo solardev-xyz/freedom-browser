@@ -375,24 +375,6 @@ function createMirror(store) {
       const record = visible(key) ? gen.records.get(key) : null;
       return record ? structuredClone(record) : null;
     },
-    /**
-     * The key's record as far as the mirror can vouch for it without asking
-     * the core: `{ known: true, record }` (a copy, or null for no grant)
-     * when it holds the core's last answer for the key (loaded, the latest
-     * read of the key landed, none in flight, no write of it out, not
-     * hidden); else `{ known: false }`: hidden while a write or a refused
-     * change's read back is out (`observe`), forgotten until a read lands,
-     * left unread by one that failed, or not loaded. A null from `get`
-     * says no more than that; `confirm` asks the core.
-     */
-    known(key) {
-      const g = gen;
-      if (g.state !== 'loaded' || g.unread.has(key) || g.reading.has(key) || changing.has(key) || !visible(key)) {
-        return { known: false };
-      }
-      const record = g.records.get(key);
-      return { known: true, record: record ? structuredClone(record) : null };
-    },
     /** Every record (copies), most recently used first; x402's caps in the core's order. */
     all() {
       if (listed) {
@@ -473,18 +455,16 @@ function createMirror(store) {
     /**
      * The key's record read back after the core refused a change of it
      * (swarm-permissions.js `readBackAfterRefusal`), as `confirm` reads it,
-     * within `timeoutMs`. Meanwhile the key reads as no grant to anyone not
-     * holding the site's lock (`get`, `all`), so nothing answers from a
-     * record the refused change may have altered. A read that comes to
-     * nothing (it failed, ran past `timeoutMs`, or the core restarted) leaves
-     * the key unread, as a failed read does: no grant until a read asked
-     * after this lands, one in flight unable to bring the old record back;
-     * but only in the core process it was asked of, so a later process's
-     * fresh grant stays. Resolves `{ ok, record }`; never rejects.
+     * within `timeoutMs`. The mirror takes the core's answer when it lands;
+     * until then, the record reads as it was. A read that comes to nothing
+     * (it failed, ran past `timeoutMs`, or the core restarted) leaves the key
+     * unread, as a failed read does, which fails closed: no grant until a
+     * read asked after this lands, one in flight unable to bring the old
+     * record back; but only in the core process it was asked of, so a later
+     * process's fresh grant stays. Resolves `{ ok, record }`; never rejects.
      */
     async observe(key, timeoutMs) {
       const g = gen;
-      count(writing, key, 1);
       let timer = null;
       try {
         const late = new Promise((resolve) => {
@@ -499,7 +479,6 @@ function createMirror(store) {
         return { ok: false, record: null };
       } finally {
         clearTimeout(timer);
-        count(writing, key, -1);
       }
     },
     /**

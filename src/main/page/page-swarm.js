@@ -664,9 +664,6 @@ function defaultDependencies() {
     // PageContext.
     grantsLoaded: () => permissions().whenLoaded(),
     getPermission: (key) => permissions().getPermission(key),
-    // The mirror's grant where it can vouch for it, a miss told apart from a
-    // grant it can't see for now.
-    knownPermission: (key) => permissions().knownPermission(key),
     // The core's answer, for a write made only if the site holds something.
     confirmPermission: (key) => permissions().confirmPermission(key),
     // Before the site's signer can change: its feed rule off, confirmed.
@@ -732,7 +729,6 @@ function createSwarmDispatchers(deps = {}) {
     execute,
     grantsLoaded,
     getPermission,
-    knownPermission,
     confirmPermission,
     feedRuleOffFirst,
     grantPermission,
@@ -833,44 +829,6 @@ function createSwarmDispatchers(deps = {}) {
     });
   }
 
-  /**
-   * Whether the key's site is connected: main's mirror where it can vouch
-   * for the answer (swarm-permissions.js `knownPermission`); for a grant it
-   * can't see for now, the core's answer under the site's lock. Such a miss
-   * proves nothing: a refused change's read back hides the grant until it
-   * lands (swarm-permissions.js `readBackAfterRefusal`, under that lock),
-   * and an `approval.changed` forgets it at once. Taking the lock waits for
-   * the change of the site in flight; it is freed before the caller goes
-   * on, so a manifest check, which takes it itself, never waits on it.
-   * Rejects when the core can't be asked (swarm-permissions.js
-   * `confirmPermission`). The caller checks the name again after the wait.
-   */
-  async function connectedNow(key) {
-    if (getPermission(key)) return true;
-    const mirrored = knownPermission(key);
-    if (mirrored.known) return Boolean(mirrored.permission);
-    return Boolean(await lockOrigin(key, () => confirmPermission(key)));
-  }
-
-  /**
-   * A method that needs the connection, before it goes on: null while the
-   * site is connected (`connectedNow`), else its refusal: NOT_CONNECTED
-   * once the core answers it has no grant, GRANTS_UNAVAILABLE (nothing
-   * opened) when the core can't be asked, keyless if the name moved during
-   * the wait. A rule is still read from the mirror alone, which answers no
-   * grant while one is hidden.
-   */
-  async function notConnected(context, nameCheck) {
-    let connected;
-    try {
-      connected = await connectedNow(context.requester.key);
-    } catch {
-      return error(GRANTS_UNAVAILABLE);
-    }
-    if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
-    return connected ? null : error(NOT_CONNECTED);
-  }
-
   /** `eager`: a requestAccess's check (connecting), else another call's. */
   async function refreshManifest(context, keyless, eager) {
     const { requester } = context;
@@ -895,23 +853,16 @@ function createSwarmDispatchers(deps = {}) {
     };
     const signal = context.signal;
     signal?.addEventListener?.('abort', release, { once: true });
+    const connectedBefore = Boolean(getPermission(requester.key));
     try {
-      // Whether the site was connected before the sheet, as the core holds
-      // it; unknown (the core couldn't be asked) counts as connected, so no
-      // connection the sheet didn't make is told.
-      let connectedBefore = true;
-      try {
-        connectedBefore = await connectedNow(requester.key);
-      } catch {
-        // Unknown.
-      }
       const outcome = await decideConsent(context, keyless, result);
-      // `connected`: the sheet connected the site ("Allow all" or "ask each
-      // time"). On another call than a requestAccess, which tells its pages
-      // itself, told here, as the connect prompt's are (#1158).
-      const connected = Boolean(outcome.ok && !connectedBefore && getPermission(requester.key));
-      if (connected && !eager) context.afterAnswer(() => announce(context, 'connect'));
-      return connected ? { ...outcome, connected } : outcome;
+      // The sheet connected the site ("Allow all" or "ask each time") on
+      // another call than a requestAccess, which tells its pages itself: told
+      // here, as the connect prompt's are (#1158).
+      if (outcome.ok && !eager && !connectedBefore && getPermission(requester.key)) {
+        context.afterAnswer(() => announce(context, 'connect'));
+      }
+      return outcome;
     } finally {
       signal?.removeEventListener?.('abort', release);
       release();
@@ -952,21 +903,17 @@ function createSwarmDispatchers(deps = {}) {
   // The manifest check, once per document, as the chrome's was per
   // navigation; an eager one (connecting) once more if only a lazy one ran.
   // One that failed is tried again by the next request.
-  // `connected` (a consent that connected the site) only for the call whose
-  // check asked it: a check another call reuses connects nothing for it.
   async function manifestFresh(context, keyless, eager) {
     const document = documentKeyOf(context.requester);
     armDocument(context);
     let cached = manifestChecks.get(document);
-    let asked = false;
     if (!cached || (eager && !cached.eager)) {
       cached = { eager, promise: refreshManifest(context, keyless, eager) };
       manifestChecks.set(document, cached);
-      asked = true;
     }
     const outcome = await cached.promise;
     if (outcome.error && !outcome.keep && manifestChecks.get(document) === cached) manifestChecks.delete(document);
-    return { ...outcome, connected: asked && outcome.connected === true };
+    return outcome;
   }
 
   // Swarm's connect and disconnect: to every live document of the key, the
@@ -1008,22 +955,11 @@ function createSwarmDispatchers(deps = {}) {
     if (!key) return error(NO_ADDRESS);
     const keyless = { keyless: error(NO_ADDRESS) };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    const connectedBefore = Boolean(getPermission(key));
     const manifest = await manifestFresh(context, keyless, true);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    // `connect` is told only for a connection this request made: its own
-    // check's consent, or its own grant below. A site connected already,
-    // its grant hidden or forgotten in the mirror for a moment, is asked
-    // nothing and told nothing (`connectedNow`).
-    let established = manifest.connected;
-    let connected;
-    try {
-      connected = await connectedNow(key);
-    } catch {
-      return error(GRANTS_UNAVAILABLE);
-    }
-    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    if (connected) {
+    if (getPermission(key)) {
       const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
       if (refused) return refused;
     } else {
@@ -1041,9 +977,7 @@ function createSwarmDispatchers(deps = {}) {
         // answers the site has none. The mirror can't say: a check that just
         // freed the lock may have had it forget the key.
         refused = await writeUnderKey(context, keyless, async (page) => {
-          if (await confirmPermission(key)) return;
-          await grantPermission(key, page);
-          established = true;
+          if (!(await confirmPermission(key))) await grantPermission(key, page);
         });
       } catch (err) {
         return { error: failure(err, 'Failed to save the connection') };
@@ -1051,7 +985,7 @@ function createSwarmDispatchers(deps = {}) {
       if (refused) return refused;
     }
     const out = await executeFor(context, null, 'swarm_requestAccess', {}, key);
-    if (!out.error && established) context.afterAnswer(() => announce(context, 'connect'));
+    if (!out.error && !connectedBefore) context.afterAnswer(() => announce(context, 'connect'));
     return out;
   }
 
@@ -1129,8 +1063,7 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
-    const unconnected = await notConnected(context, nameCheck);
-    if (unconnected) return unconnected;
+    if (!getPermission(key)) return error(NOT_CONNECTED);
     const granted = hasMessagingGrant(key) === true;
     // A standing rule is chosen only outside Agent custody, read live now.
     // A request that goes to its prompt keeps it, whatever custody does
@@ -1215,8 +1148,7 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    const unconnected = await notConnected(context, keyless);
-    if (unconnected) return unconnected;
+    if (!getPermission(key)) return error(NOT_CONNECTED);
     const previous = actConsents.get(key) || Promise.resolve();
     let release;
     const tail = previous.then(
@@ -1338,14 +1270,12 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
-    const unconnected = await notConnected(context, nameCheck);
-    if (unconnected) return unconnected;
-    // The rule from the mirror: none while the grant is hidden.
     const permission = getPermission(key);
+    if (!permission) return error(NOT_CONNECTED);
     // A standing rule is chosen only outside Agent custody, read live now.
     // A request that goes to its prompt keeps it, whatever custody does
     // next; one the rule answers reads custody again just before its upload.
-    const ruled = permission?.autoApprove?.publish === true && !custody(requester.guest);
+    const ruled = permission.autoApprove?.publish === true && !custody(requester.guest);
     if (!ruled) {
       const decision = await context.prompt({
         kind: 'swarm.publish',
@@ -1401,8 +1331,7 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    const unconnected = await notConnected(context, keyless);
-    if (unconnected) return unconnected;
+    if (!getPermission(key)) return error(NOT_CONNECTED);
     try {
       const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
       if (refused) return refused;
@@ -1434,8 +1363,7 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    const unconnected = await notConnected(context, keyless);
-    if (unconnected) return unconnected;
+    if (!getPermission(key)) return error(NOT_CONNECTED);
     const perCall = STORAGE_PER_CALL.has(method);
     // A grant held before this request is the only one a rule may answer
     // under, as main's renderer had it: a fresh grant always asks, and the
@@ -1582,8 +1510,7 @@ function createSwarmDispatchers(deps = {}) {
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
-    const unconnected = await notConnected(context, nameCheck);
-    if (unconnected) return unconnected;
+    if (!getPermission(key)) return error(NOT_CONNECTED);
     // A shared-secrets request main would refuse gets its -32602 and no
     // prompt: the user is never asked to approve one that can't succeed.
     let promptParams = params;

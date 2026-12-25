@@ -419,7 +419,6 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
       execute,
       grantsLoaded: async () => true,
       getPermission: () => ({ origin: KEY }),
-      knownPermission: () => ({ known: true, permission: { origin: KEY } }),
       updateLastUsed: async () => {},
       getAutoApprove: (key, rule) => state.rules.has(`${key} ${rule}`),
       setAutoApprove: async (key, rule, enabled) => {

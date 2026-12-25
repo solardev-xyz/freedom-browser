@@ -229,11 +229,12 @@ test("a refused change: main's words for Swarm starting, an unread store and a c
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('the revoke of its feed access could not be saved'));
 });
 
-// Codex's second look: while a refused change's key is read back
-// (`observe`), anyone outside the site's lock reads no grant for it, failing
-// closed; a read back that comes to nothing leaves the key unread in the
-// core process it was asked of only, so a later process's fresh grant stays.
-test('observe: the key hidden while it reads, left unread on a read that comes to nothing, only in its own process', async () => {
+// Codex's second look: a read back that comes to nothing leaves the key
+// unread (failing closed) in the core process it was asked of only, so a
+// later process's fresh grant stays. Codex's fourth look at #1634: while it
+// reads, the record reads as it was; the mirror takes the core's answer
+// when it lands.
+test('observe: the record as it was while it reads, the answer once it lands, left unread on a read that comes to nothing, only in its own process', async () => {
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
   try {
     const core = simulatedGrantCore();
@@ -241,14 +242,19 @@ test('observe: the key hidden while it reads, left unread on a read that comes t
     await grants._useBackendForTests(core);
     const store = grants.grantStore('swarm');
     expect(store.get(SITE)).not.toBeNull();
-    // A read that lands: the key hidden meanwhile, its record after.
+    // A read that lands: the record as it was meanwhile, the core's answer
+    // after (here the grant gone).
     const reads = core.holdKeyReads();
+    delete core.entries.swarm[SITE];
     const observing = store.observe(SITE, 15_000);
     await settle();
-    expect(store.get(SITE)).toBeNull();
-    expect(store.all()).toEqual([]);
+    expect(store.get(SITE)).toEqual(entry(SITE));
+    expect(store.all()).toEqual([entry(SITE)]);
     reads.release();
-    expect(await observing).toEqual({ ok: true, record: entry(SITE) });
+    expect(await observing).toEqual({ ok: true, record: null });
+    expect(store.get(SITE)).toBeNull();
+    core.entries.swarm[SITE] = entry(SITE);
+    expect(await store.readBack(SITE)).toBe(true);
     expect(store.get(SITE)).toEqual(entry(SITE));
     // A read that never lands, in a process that restarts and loads a fresh
     // grant before the watchdog: that grant stays.
@@ -259,8 +265,8 @@ test('observe: the key hidden while it reads, left unread on a read that comes t
     grants.attachGrants(client);
     client.emit('ready');
     await settle();
-    // Still hidden while its read back is out.
-    expect(store.get(SITE)).toBeNull();
+    // The fresh process's record, while the old read back is out.
+    expect(store.get(SITE)).toEqual(entry(SITE));
     await jest.advanceTimersByTimeAsync(15_000);
     expect(await late).toEqual({ ok: false, record: null });
     expect(store.get(SITE)).toEqual(entry(SITE));
@@ -281,45 +287,32 @@ test('observe: the key hidden while it reads, left unread on a read that comes t
   }
 });
 
-// Codex's third look (A): a miss in the mirror is told apart from a grant
-// it can't see for now (`known`): known only once the core's last answer
-// for the key is held, with no read or write of it out.
-test('known: an absent or present grant once the mirror holds the core\'s answer; not known while hidden, read, unread or unloaded', async () => {
+// Codex's fourth look at #1634: main's direct grant writes aren't Swarm
+// ops, and keep their own read back after any answer. A widening the core
+// refuses `busy` while the site's manifest journal or a feed identity
+// change waits (freedom-cored grants.rs `write_change`, the file unchanged)
+// still has its key forgotten, read again once, and answered from that
+// read: here the site's grant as it was, in main's words.
+test.each([
+  ['manifest_journal', "This site's last Swarm permission change waits to be written; try again"],
+  ['feed_identity', "Another change of this site's Swarm feed access waits for a signature; try again"],
+])('a grant write refused busy (%s) reads its key back once, the grant as the core holds it', async (reason, message) => {
   const core = simulatedGrantCore();
   core.entries.swarm[SITE] = entry(SITE);
-  await grants._useBackendForTests(null);
-  const store = grants.grantStore('swarm');
-  expect(store.known(SITE)).toEqual({ known: false });
   await grants._useBackendForTests(core);
-  expect(store.known(SITE)).toEqual({ known: true, record: entry(SITE) });
-  expect(store.known('https://other.example')).toEqual({ known: true, record: null });
-  // Hidden while a refused change's read back is out.
-  const reads = core.holdKeyReads();
-  const observing = store.observe(SITE, 15_000);
-  await settle();
-  expect(store.known(SITE)).toEqual({ known: false });
-  reads.release();
-  await observing;
-  expect(store.known(SITE)).toEqual({ known: true, record: entry(SITE) });
-  // Forgotten at a change event until its read lands.
-  const held = core.holdKeyReads();
-  store.changed(SITE);
-  expect(store.get(SITE)).toBeNull();
-  expect(store.known(SITE)).toEqual({ known: false });
-  held.release();
-  await settle();
-  expect(store.known(SITE)).toEqual({ known: true, record: entry(SITE) });
-  // Left unread by a read that failed.
+  const store = grants.grantStore('swarm');
+  const reads = [];
   const grantsOf = core.grants;
-  core.grants = async (params) => {
-    if (params.key !== undefined) throw Object.assign(new Error('unreadable'), { code: 'storage' });
+  core.grants = (params) => {
+    reads.push(params.key);
     return grantsOf(params);
   };
-  await store.readBack(SITE);
-  expect(store.known(SITE)).toEqual({ known: false });
-  core.grants = grantsOf;
-  await store.readBack(SITE);
-  expect(store.known(SITE)).toEqual({ known: true, record: entry(SITE) });
+  core.failNext('approval.grant', Object.assign(new Error(message), { code: 'busy', data: { store: 'swarm', reason } }));
+  const failed = await store.grant({ op: 'flag', flag: 'publish', key: SITE }, null).catch((err) => err);
+  expect(failed).toMatchObject({ code: 'busy', message: grants.CHANGE_WAITS, data: { store: 'swarm', reason } });
+  expect(failed.cause.message).toBe(message);
+  expect(reads).toEqual([SITE]);
+  expect(store.get(SITE)).toEqual(entry(SITE));
 });
 
 test('refusalOf reads the typed refusals swarm-stores.js marks, and nothing else', () => {
