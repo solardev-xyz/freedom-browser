@@ -530,7 +530,13 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   if (reply?.grant && reply.grant.added === false) {
     log.warn(`[x402:sign] grant not added (${reply.grant.reason ?? 'unknown'})`);
   }
-  if (reply?.durable === false) {
+  // A token's payment whose caps file the core couldn't read (freedom-core
+  // #701, cored 0.48.0): paid, its cap not charged (`caps_unread: true`,
+  // `charged: false`, `durable: false`). Said as such, never as a failed
+  // flush of a charge that was never made.
+  if (reply?.caps_unread === true) {
+    log.warn("[x402:sign] paid without charging the site's auto-pay cap: the identity core couldn't read the caps file");
+  } else if (reply?.durable === false) {
     log.warn('[x402:sign] the cap change may not survive a power loss yet (the flush after the rename failed)');
   }
 
@@ -635,6 +641,26 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
 }
 
 /**
+ * A device's payment as the authorize reply gives it once its settle
+ * answered (`signedByPhone`, `settledByLedger`): the settle's payment with
+ * the reservation kept, charged if either reply charged, its grant, and
+ * `durable: false` and `caps_unread: true` (a token's payment whose caps
+ * file the core couldn't read, freedom-core #701: its cap not charged) if
+ * either reply said so.
+ */
+function settledReply(reply, settled, held) {
+  return {
+    payload: settled?.payload,
+    reservation: held.reservation,
+    accept_index: reply.accept_index,
+    charged: reply.charged === true || settled?.charged === true,
+    ...(settled?.grant ? { grant: settled.grant } : {}),
+    ...(settled?.durable === false || reply.durable === false ? { durable: false } : {}),
+    ...(settled?.caps_unread === true || reply.caps_unread === true ? { caps_unread: true } : {}),
+  };
+}
+
+/**
  * A phone's payment, after `x402.authorize { device }` answered: the phone
  * signs the core's typed data, and `x402.settle { reservation, signature
  * }` checks the signature and gives the payment, `{ payload, charged,
@@ -671,14 +697,7 @@ async function signedByPhone(webContentsId, walletIndex, reply, held) {
   }
   // A token's payment writes its grant and charges a cap only now.
   if (settled?.charged && !reply.charged) sendToHost(webContentsId, 'x402:cap-consumed', { origin: held.origin });
-  return {
-    payload: settled?.payload,
-    reservation: held.reservation,
-    accept_index: reply.accept_index,
-    charged: reply.charged === true || settled?.charged === true,
-    ...(settled?.grant ? { grant: settled.grant } : {}),
-    ...(settled?.durable === false || reply.durable === false ? { durable: false } : {}),
-  };
+  return settledReply(reply, settled, held);
 }
 
 /**
@@ -849,14 +868,7 @@ async function settleLedgerEntry(webContentsId, detected, reply, held, ledger, a
   keepLedgerAddressCheck(ledger.walletIndex, true);
   // A token's payment writes its grant and charges a cap only now.
   if (settled?.charged && !reply.charged) sendToHost(webContentsId, 'x402:cap-consumed', { origin: held.origin });
-  return {
-    payload: settled?.payload,
-    reservation: held.reservation,
-    accept_index: reply.accept_index,
-    charged: reply.charged === true || settled?.charged === true,
-    ...(settled?.grant ? { grant: settled.grant } : {}),
-    ...(settled?.durable === false || reply.durable === false ? { durable: false } : {}),
-  };
+  return settledReply(reply, settled, held);
 }
 
 module.exports = {
