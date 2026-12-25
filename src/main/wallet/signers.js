@@ -103,6 +103,9 @@ function standingView(typedData, { standing = null, chainId } = {}) {
   };
 }
 
+// The core's `signer_changed` in main's words (core/vault-backend.js).
+const SIGNER_CHANGED_TEXT = 'The account changed while you were approving; nothing was signed. Please review it again.';
+
 /**
  * Whether `err` is the core's refusal of the account it would sign as
  * (freedom-core #702): `signer_changed`, or an index two records name
@@ -547,6 +550,13 @@ function getSigner(walletIndex, authorized = {}) {
   // takes a Safe approval, so none signs a SafeTx or SafeMessage as one.
   if (authorized?.safe !== undefined) {
     throw new Error("A Safe's owners sign through the Safe's own steps");
+  }
+  // A vault signer expected (a rule's `send.expect`, freedom-core #702) is
+  // signed by the vault or not at all: an index main's record now gives a
+  // device (its route changed since the request was checked) is the
+  // account changed, refused as the core refuses it, nothing asked.
+  if (authorized?.expect?.kind === 'vault' && record && record.type !== WALLET_TYPES.MNEMONIC) {
+    throw Object.assign(new Error(SIGNER_CHANGED_TEXT), { code: 'signer_changed', data: { index: walletIndex } });
   }
   let backend;
   // The core signs, and checks and spends the authorization as it does: a

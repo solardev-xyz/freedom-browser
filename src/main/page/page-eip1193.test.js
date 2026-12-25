@@ -1664,6 +1664,29 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(paid.signed).toHaveLength(2);
   });
 
+  // With `vault_meta` moved (every build's hello names it), the core names
+  // the sender of every rule's send: one that carries none is no answer of
+  // that core's, told apart from one whose `expect` lacks a member. Before
+  // the move (a hello taking no store), a rule's send carries none.
+  test("a rule's send with no send.expect, from a core that took vault_meta: sends nothing; before the move it goes", async () => {
+    const { env, paid } = sendSetup();
+    const page = env.tab();
+    const ruled = (extra = {}) => async () => ({ send: { kind: 'dapp-send', account: 0, tx: CORE_TX, standing: true, ...extra } });
+    env.core.hello = { core_version: '0.48.0', store_moved: ['vault_meta', 'intents'] };
+    env.core.script = ruled();
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ error: SEND_MISMATCH });
+    env.core.script = ruled({ expect: { address: ACCOUNT } });
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ error: SEND_MISMATCH });
+    expect(paid.signed).toEqual([]);
+    env.core.script = ruled({ expect: { address: ACCOUNT, kind: 'vault' } });
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: SEND_HASH });
+    // A core that took no store: none to name.
+    env.core.hello = { core_version: '0.48.0', store_moved: [] };
+    env.core.script = ruled();
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: SEND_HASH });
+    expect(paid.signed).toHaveLength(2);
+  });
+
   // freedom-core #702: the core refuses a signature as another account than
   // the one approved (`signer_changed`, a token's bound address or a rule's
   // `expect`), or at an index two records name (`ACCOUNT_INDEX_SHARED`):

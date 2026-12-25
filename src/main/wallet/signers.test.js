@@ -655,6 +655,23 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
     }
   });
 
+  // A rule's send expecting the vault's signer (freedom-core #702) whose
+  // index main's record gives a device by the time the signer is made (its
+  // route changed after page-core-sends listed it): refused, nothing asked
+  // of the device or the core.
+  test.each(['remote', 'ledger'])('a vault signer expected, the index now a %s: refused signer_changed, nothing asked', (type) => {
+    mockGetWalletRecord.mockReturnValue({ index: 0, name: 'Moved', type, address: testWallet.address, path: "44'/60'/0'/0/0" });
+    mockCreateRemoteBackend.mockClear();
+    const sender = { address: testWallet.address, kind: 'vault' };
+    expect(() => getSigner(0, { page: PAGE, standing: { paused: false }, expect: sender })).toThrow(
+      expect.objectContaining({ code: 'signer_changed', data: { index: 0 } })
+    );
+    expect(mockCreateRemoteBackend).not.toHaveBeenCalled();
+    expect(approvals().calls).toEqual([]);
+    // With no expectation, the device's own route stands.
+    expect(() => getSigner(0, { page: PAGE, standing: { paused: false } })).not.toThrow();
+  });
+
   test('a rule the core refuses is a confirmation refused, with its reason; no page, no rule', async () => {
     approvals().setStanding(() => ({ covered: false, reason: 'custody' }));
     const refused = await getSigner(0, { page: PAGE, standing: {} })

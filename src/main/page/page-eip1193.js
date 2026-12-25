@@ -137,7 +137,7 @@
  */
 
 const { ShellError, REQUIREMENT_UNMET } = require('../core/service-client');
-const { isStateUnknown } = require('../core/core-client');
+const { isStateUnknown, requiresStore } = require('../core/core-client');
 const { bindingOf, pageContextOf, createCoreRequests, getCoreRequests } = require('./page-core-requests');
 const { txOf, selectorOf } = require('./page-core-sends');
 const { feeCheckError, FEE_CHECK_ASK_AGAIN } = require('../wallet/fee-check');
@@ -176,6 +176,10 @@ const SEND_KEYS = new Set(['kind', 'account', 'tx', 'handle', 'token', 'standing
 // 0013, "The expected signer"): the sender the vault confirmed, in
 // `sign.transaction`'s own `expect` shape, which main passes on unchanged.
 const SEND_EXPECT_KEYS = new Set(['address', 'kind']);
+// Whether a process's hello took `vault_meta` (every build's names it, and
+// takes no hello without its echo): then a rule's `{ send }` carries
+// `expect` always (cored 0.48.0).
+const vaultMetaMoved = requiresStore('vault_meta');
 const SEND_VIEW_KEYS = new Set(['account', 'chain', 'tx', 'fee', 'feeCheck', 'feeAskAgain', 'alwaysAllow']);
 // A Safe's send under the hello's `safe3` (freedom-core design 0016, C1):
 // the core's view adds the SafeTx it built before the prompt and its hash.
@@ -808,8 +812,9 @@ function createEip1193Relay(deps = {}) {
    * prepared transaction with the token the core minted for the handle main
    * approved the core's prompt on for this request, or a rule's
    * (`standing: true`) with no token, for a request no prompt of main's
-   * approved. A rule's may carry `expect` (`standingExpect`), and only a
-   * rule's. Null for anything else.
+   * approved. A rule's carries `expect` (`standingExpect`) once the
+   * process main sent it to took `vault_meta`, and may before; no other
+   * does. Null for anything else.
    */
   function sendOf(entry, send) {
     if (entry.method !== SEND_METHOD || !isPlainObject(send) || !hasOnlyKeys(send, SEND_KEYS)) return null;
@@ -826,6 +831,11 @@ function createEip1193Relay(deps = {}) {
     }
     const expect = send.expect === undefined ? null : standingExpect(send, wallet);
     if (send.expect !== undefined && !expect) return null;
+    // With `vault_meta` moved, the core names the sender of every rule's
+    // send: one with none is no answer of that core's.
+    if (send.standing === true && send.expect === undefined && read(() => vaultMetaMoved(entry.client?.hello), false)) {
+      return null;
+    }
     const tx = preparedTx(entry, send.tx);
     if (!tx) return null;
     if (send.standing === true) return Object.freeze({ kind, account, tx, standing: true, ...(expect ? { expect } : {}) });
