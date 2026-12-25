@@ -1,0 +1,1 @@
+- A Swarm switch or Disconnect that didn't go through says whether Freedom couldn't read its permission files or an earlier change was still being saved ([freedom-core #751](https://github.com/solardev-xyz/freedom-core/pull/751))

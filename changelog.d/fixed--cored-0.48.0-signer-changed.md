@@ -1,0 +1,1 @@
+- A signature or payment whose account changed while you approved it is refused, with nothing signed, and asks you to review it again ([freedom-core #751](https://github.com/solardev-xyz/freedom-core/pull/751))
