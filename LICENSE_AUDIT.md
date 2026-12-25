@@ -34,6 +34,16 @@ The **optional local dictation notices** in
 CLI. Selecting local dictation downloads only the checksum-pinned multilingual
 Whisper Base model (MIT), with the same notices. No npm dependency was added.
 
+## Pi 1.12.0 and semver addendum (2026-12-25, after rc.6)
+
+`@earendil-works/pi-coding-agent` and its siblings move 1.11.0 → 1.12.0 (MIT,
+no licence or third-party notice text changed) and
+`@isaacs/nonrecursive-glob-match` 1.1.0 → 1.1.13 (BlueOak-1.0.0, licence file
+identical). The shipped `semver` copies 7.7.3, 7.7.4, 7.8.5 and 7.8.6 become one
+7.8.6 (ISC, licence file identical), so the production tree goes from 380 to 377
+unique `name@version` entries and `ISC` from 25 to 22. No package name is new or
+gone and the bundled binaries did not move. The tables below carry these counts.
+
 ## Dependency refresh addendum (2026-12-23, after rc.4)
 
 The refresh before the next 0.8.9 candidate moves these shipped packages, all
@@ -47,7 +57,7 @@ siblings 1.10.0 → 1.11.0, `@ensdomains/content-hash` 3.2.0 → 3.2.1,
 (Apache-2.0). `multiformats` 13.4.2 and 14.0.5 become one 14.0.8
 (`Apache-2.0 OR MIT`), so re-walking the production tree gives 380 unique
 `name@version` entries instead of 381. No package name is new or gone. The
-bundled binaries did not move. The tables below carry these counts.
+bundled binaries did not move.
 
 ## Pi 1.10.0 addendum (2026-12-17)
 
@@ -99,7 +109,7 @@ place; the new PDF renderer is unused by Freedom.
 
 | Category                                                    | Count       | Status                                                                           |
 | ----------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------- |
-| Production npm packages (unique name@version)               | 380         | See distribution below                                                           |
+| Production npm packages (unique name@version)               | 377         | See distribution below                                                           |
 | Dev npm dependencies                                        | not bundled | Do not affect the distributed product                                            |
 | External binaries / native addons shipped in `resources/`   | 7           | Ant, freedom-ipfs, libradicle, Myotis, Arti, Codex Windows sandbox, whisper.cpp  |
 | Vendored renderer bundles in `src/renderer/vendor/`         | 4           | OpenLV, highlight.js, marked, DOMPurify                                          |
@@ -322,7 +332,7 @@ Walk of `package.json` `dependencies` and `optionalDependencies` plus their tran
 | --------------------------------- | ------- |
 | MIT                               | 247     |
 | Apache-2.0                        | 59      |
-| ISC                               | 25      |
+| ISC                               | 22      |
 | BSD-3-Clause                      | 17      |
 | MPL-2.0                           | 13      |
 | BlueOak-1.0.0                     | 4       |
@@ -335,7 +345,7 @@ Walk of `package.json` `dependencies` and `optionalDependencies` plus their tran
 | BSD-2-Clause OR MIT OR Apache-2.0 | 1       |
 | Zlib OR MIT OR Apache-2.0         | 1       |
 | Python-2.0                        | 1       |
-| **Total**                         | **380** |
+| **Total**                         | **377** |
 
 ---
 
