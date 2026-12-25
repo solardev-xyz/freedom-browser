@@ -102,6 +102,9 @@ let mockNoFile = false;
 let mockVaultExists = true;
 // The code every request to the core fails with (`storage`, `not_moved`), or null.
 let mockCoreFail = null;
+// Runs once as the core is asked for every record (`resolveAll`), before it
+// answers: another window's step begun while the accounts are read.
+let mockBeforeResolveAll = null;
 // Whether the vault is unlocked, as the core reads it.
 let mockUnlocked = true;
 // The file the identity core reads: the suite's records in the order main's
@@ -127,6 +130,11 @@ jest.mock('./account-resolve', () => {
     ...actual,
     ...actual.createAccountResolve((query, caller) => {
       const everyRecord = !('index' in query) && !('address' in query);
+      if (everyRecord && mockBeforeResolveAll) {
+        const before = mockBeforeResolveAll;
+        mockBeforeResolveAll = null;
+        before();
+      }
       const fail = mockCoreFail ?? (mockSafeLookupFails && everyRecord ? 'storage' : null);
       // The vault's key at an index is the suite's signer there (`mockSigners`),
       // else one of the index's own: never what a record stores.
@@ -178,6 +186,7 @@ beforeEach(() => {
   mockNoFile = false;
   mockVaultExists = true;
   mockCoreFail = null;
+  mockBeforeResolveAll = null;
   mockUnlocked = true;
   mockAddressRows = [];
   mockRequest.mockReset().mockImplementation(async (_chainId, method) => {
@@ -2601,17 +2610,24 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
   });
 
   // Each action, confirmed by the user as it is asked.
+  // The token the last action presented, to check it was burnt.
+  let lastToken = null;
   const ACTIONS = {
     resend: async (running, view) => {
       const { token } = await running.confirm('intent-resend', null, resendBindingOf(view));
+      lastToken = token;
       return running.resend(view.intentId, { confirmation: token });
     },
     replace: async (running, view) => {
       const minted = await running.confirm('intent-replace', null, replaceBindingOf(view));
       expect(minted.success).toBe(true);
+      lastToken = minted.token;
       return running.replace(view.intentId, FEES, { confirmation: minted.token });
     },
   };
+  // Whether the core was told to burn `token` (`approval.discard`).
+  const discarded = (token) =>
+    mockApprovals.calls.some((call) => call.method === 'approval.discard' && call.params.token === token);
 
   const waitForBroadcasts = async (count) => {
     for (let i = 0; i < 400 && mockBroadcast.mock.calls.length < count; i += 1) {
@@ -2708,6 +2724,8 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
         intent: { intentId: view.intentId, state: 'held' },
       });
       expect(mockBroadcast).toHaveBeenCalledTimes(before);
+      // Its token is burnt, nothing of it left outstanding.
+      expect(discarded(lastToken)).toBe(true);
       expect((await running.store.get(view.intentId)).hashes).toEqual(view.hashes);
       // The record goes, then the exclusion: it goes again.
       mockSafeRecord = null;
@@ -2751,6 +2769,23 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
       running.safeApprovals.beginStep(SAFE_INDEX);
       await expect(ACTIONS[action](running, view)).resolves.toMatchObject({ success: false, code: 'SAFE_BUSY' });
       expect(mockBroadcast).toHaveBeenCalledTimes(before);
+      expect(discarded(lastToken)).toBe(true);
+      running.safeApprovals.endStep(SAFE_INDEX);
+    });
+
+    // Codex's review of #1566 after the 0.48.0 merge (A1): another window's
+    // step of the Safe begins while the accounts are read: refused
+    // (SAFE_BUSY), nothing sent, its token burnt, and the other step's hold
+    // left as it was.
+    test('a step of the Safe begun while the accounts are read: refused, nothing sent, its token burnt', async () => {
+      const running = startHeld();
+      const view = await heldExecution(running);
+      const before = mockBroadcast.mock.calls.length;
+      mockBeforeResolveAll = () => running.safeApprovals.beginStep(SAFE_INDEX);
+      await expect(ACTIONS[action](running, view)).resolves.toMatchObject({ success: false, code: 'SAFE_BUSY' });
+      expect(mockBroadcast).toHaveBeenCalledTimes(before);
+      expect(discarded(lastToken)).toBe(true);
+      expect(running.safeApprovals.stepRunning(SAFE_INDEX)).toBe(true);
       running.safeApprovals.endStep(SAFE_INDEX);
     });
 

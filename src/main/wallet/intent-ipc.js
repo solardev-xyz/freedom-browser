@@ -458,24 +458,30 @@ async function refuseAmbiguousDeployment(view) {
 }
 
 async function resendHeldIntent(intentId, authorization) {
-  const store = getIntentStore();
-  await store.ready;
-  const view = await heldView(store, intentId);
-  await refuseAmbiguousDeployment(view);
-  // A Safe's execution: its Safe's step, through the broadcast.
-  const endSafeStep = await takeSafeStep(view);
-  try {
-    // The user confirmed this intent as main records it; nothing the caller
-    // submits takes part.
-    // Nothing is signed: the identity core spends the token (design 0012,
-    // `approval.spend`, advised).
-    await spendConfirmation(
-      confirmationFor(authorization?.confirmation, CONFIRM_KINDS.INTENT_RESEND, null, resendBinding(view))
-    );
-    return await resendAndRecord(view.intentId, { hash: view.hash });
-  } finally {
-    endSafeStep();
-  }
+  const token = authorization?.confirmation;
+  // The token is burnt however the resend ends, from the moment it arrives:
+  // a read of the intent or of the accounts that fails, a deployment no one
+  // Safe holds, or a Safe whose step another window took meanwhile
+  // (SAFE_BUSY) leaves no confirmation outstanding (Codex's review of
+  // #1566 after the 0.48.0 merge). A spent one is burnt harmlessly.
+  return withConfirmation(token, async () => {
+    const store = getIntentStore();
+    await store.ready;
+    const view = await heldView(store, intentId);
+    await refuseAmbiguousDeployment(view);
+    // A Safe's execution: its Safe's step, through the broadcast.
+    const endSafeStep = await takeSafeStep(view);
+    try {
+      // The user confirmed this intent as main records it; nothing the caller
+      // submits takes part.
+      // Nothing is signed: the identity core spends the token (design 0012,
+      // `approval.spend`, advised).
+      await spendConfirmation(confirmationFor(token, CONFIRM_KINDS.INTENT_RESEND, null, resendBinding(view)));
+      return await resendAndRecord(view.intentId, { hash: view.hash });
+    } finally {
+      endSafeStep();
+    }
+  });
 }
 
 /**
@@ -496,7 +502,11 @@ async function resendWithApproval(intentId, { sender = null } = {}) {
     .confirm({ sender, kind: CONFIRM_KINDS.INTENT_RESEND, index: null, payload, feeChecked: false }, () =>
       issueConfirmation(CONFIRM_KINDS.INTENT_RESEND, null, payload)
     );
-  if (!outcome?.approved) throw codedError(outcome?.error ?? 'User rejected the request', outcome?.code);
+  if (!outcome?.approved) {
+    // A token minted for an approval that didn't stand is burnt too.
+    if (outcome?.token) await require('./signing-confirmation').discardConfirmation(outcome.token);
+    throw codedError(outcome?.error ?? 'User rejected the request', outcome?.code);
+  }
   return resendHeldIntent(intentId, { confirmation: outcome.token });
 }
 
@@ -519,45 +529,50 @@ function replaceBinding(view, fees) {
 }
 
 async function replaceHeldIntent(intentId, fees, authorization) {
-  const store = getIntentStore();
-  await store.ready;
-  const view = await heldView(store, intentId);
-  const walletIndex = await replacementSignerOf(view);
-  if (!Number.isSafeInteger(walletIndex)) {
-    const error = new Error("This payment's account isn't in your wallet: add it again to replace the payment.");
-    error.code = 'INTENT_SIGNER_UNKNOWN';
-    throw error;
-  }
-  const submitted = {
-    maxFeePerGas: fees?.maxFeePerGas,
-    maxPriorityFeePerGas: fees?.maxPriorityFeePerGas,
-    gasPrice: fees?.gasPrice,
-  };
+  const token = authorization?.confirmation;
   // The account that signs it again, the intent and its new transaction, as
   // the identity core binds them: the signature presents the token with the
   // intent's id, and the core spends it there (design 0012, "Replacing an
-  // intent"). Burnt once the replacement has ended, whatever became of it.
-  const confirmation = {
-    ...confirmationFor(authorization?.confirmation, CONFIRM_KINDS.INTENT_REPLACE, walletIndex, replaceBinding(view, submitted)),
-    intent: { id: view.intentId },
-  };
-  const confirmed = Object.fromEntries(
-    Object.entries(submitted).filter(([, value]) => value !== undefined && value !== null)
-  );
-  // A Safe's execution: its Safe's step, through the replacement's
-  // broadcast.
-  const endSafeStep = await takeSafeStep(view);
-  try {
-    return await withConfirmation(confirmation.token, async () =>
-      replaceAndRecord(
+  // intent"). Burnt once the replacement has ended, whatever became of it,
+  // from the moment it arrives: a read that fails, a signer the wallet
+  // can't name, or a Safe whose step another window took meanwhile
+  // (SAFE_BUSY) leaves no confirmation outstanding (Codex's review of
+  // #1566 after the 0.48.0 merge).
+  return withConfirmation(token, async () => {
+    const store = getIntentStore();
+    await store.ready;
+    const view = await heldView(store, intentId);
+    const walletIndex = await replacementSignerOf(view);
+    if (!Number.isSafeInteger(walletIndex)) {
+      const error = new Error("This payment's account isn't in your wallet: add it again to replace the payment.");
+      error.code = 'INTENT_SIGNER_UNKNOWN';
+      throw error;
+    }
+    const submitted = {
+      maxFeePerGas: fees?.maxFeePerGas,
+      maxPriorityFeePerGas: fees?.maxPriorityFeePerGas,
+      gasPrice: fees?.gasPrice,
+    };
+    const confirmation = {
+      ...confirmationFor(token, CONFIRM_KINDS.INTENT_REPLACE, walletIndex, replaceBinding(view, submitted)),
+      intent: { id: view.intentId },
+    };
+    const confirmed = Object.fromEntries(
+      Object.entries(submitted).filter(([, value]) => value !== undefined && value !== null)
+    );
+    // A Safe's execution: its Safe's step, through the replacement's
+    // broadcast, ended in its own `finally`.
+    const endSafeStep = await takeSafeStep(view);
+    try {
+      return await replaceAndRecord(
         view.intentId,
         confirmed,
         await getSigner(walletIndex, { confirmation, expect: require('./approved-accounts').expectFor(confirmation.token) })
-      )
-    );
-  } finally {
-    endSafeStep();
-  }
+      );
+    } finally {
+      endSafeStep();
+    }
+  });
 }
 
 // What an intent-close confirmation of `view` binds: the intent, and every
