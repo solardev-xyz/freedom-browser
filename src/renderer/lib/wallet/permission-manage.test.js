@@ -314,10 +314,12 @@ async function loadPermissionManage(options = {}) {
     disconnectDapp,
   }));
   const noteSwarmManageRead = jest.fn();
+  const swarmDisconnectNote = jest.fn(() => null);
   jest.doMock('./swarm-connect.js', () => ({
     updateSwarmConnectionBanner,
     disconnectSwarmApp,
     noteSwarmManageRead,
+    swarmDisconnectNote,
   }));
   jest.doMock('./dapp-x402.js', () => ({
     updateX402ConnectionBanner,
@@ -351,6 +353,7 @@ async function loadPermissionManage(options = {}) {
     disconnectDapp,
     disconnectSwarmApp,
     noteSwarmManageRead,
+    swarmDisconnectNote,
     electronAPI: global.window.electronAPI,
     wallet: global.window.wallet,
   };
@@ -2102,6 +2105,66 @@ describe('the Swarm screen: Disconnect, ACT Remove and Ask each time say what ha
     expect(ctx.elements['swarm-perms-error'].textContent).toMatch(/Couldn't disconnect this site/);
   });
 
+  // cored 0.48.0: what main said came of a Disconnect beyond yes or no
+  // (swarm-connect.js `swarmDisconnectNote`): why it is still connected or
+  // that it couldn't tell, on the error line; disconnected with the rest
+  // unfinished or unsaved, said with the screen kept, never closed as done.
+  test.each([
+    [false, "Couldn't disconnect: Swarm couldn't apply the change yet. Check the site's permissions and try again.", false],
+    [false, "Couldn't confirm the site was disconnected. Check again in a moment.", false],
+    [true, "Disconnected, but Freedom couldn't finish removing this site's manifest permissions or confirm it was saved: the connection could come back after a restart.", false],
+    [true, "Disconnected. Freedom couldn't confirm that cleanup and saving finished.", false],
+    [true, null, true],
+  ])('a Disconnect answering %s with its note "%s": said on the screen; closed only when it is all done', async (disconnected, note, closes) => {
+    const ctx = await loadPermissionManage();
+    await showSwarm(ctx);
+    ctx.disconnectSwarmApp.mockResolvedValueOnce(disconnected);
+    ctx.swarmDisconnectNote.mockReturnValue(note);
+    await ctx.elements['swarm-perms-disconnect'].fire('click');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ctx.swarmDisconnectNote).toHaveBeenCalledWith('bzz://aaaa');
+    expect(ctx.elements['sidebar-swarm-permissions'].classList.contains('hidden')).toBe(closes);
+    if (note) expect(ctx.elements['swarm-perms-error'].textContent).toBe(note);
+    // Pressed once: no second Disconnect.
+    expect(ctx.disconnectSwarmApp).toHaveBeenCalledTimes(1);
+  });
+
+  // cored 0.48.0 (freedom-core #701, #704): "Ask each time" and "Remove
+  // manifest allow" refused for an unread store or a waiting change say
+  // which, the manifest read still allowing it.
+  test.each([
+    [
+      "Error invoking remote method 'swarm:manifest-use-individual': Error: Swarm couldn't apply this change yet. Check the site's permissions and try again.",
+      "Couldn't switch publish to asking each time: Swarm couldn't apply the change yet. Check the site's permissions and try again.",
+    ],
+    [
+      "Error invoking remote method 'swarm:manifest-use-individual': Error: Freedom can't read the permission files right now. Try again in a moment.",
+      "Couldn't switch publish to asking each time: Freedom can't read the permission files right now. Try again in a moment.",
+    ],
+    ['Error: the identity core went away', "Couldn't switch publish to asking each time: the manifest still allows it. Try again."],
+  ])('"Ask each time" refused (%s): the error line says why', async (refused, line) => {
+    const ctx = await loadPermissionManage();
+    const record = {
+      origin: 'bzz://aaaa',
+      managed: { connection: ['publish'], 'autoApprove.publish': ['publish'] },
+      acknowledged: { publish: { decision: 'managed', source: 'sheet', whyShown: 'Publish', decidedAt: 1 } },
+      revision: 1,
+    };
+    global.window.swarmManifest = {
+      get: jest.fn().mockResolvedValue(record),
+      useIndividual: jest.fn().mockRejectedValue(new Error(refused)),
+    };
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await showSwarm(ctx);
+    const button = ctx.elements['swarm-perms-manifest-list'].children
+      .flatMap((row) => row.children ?? [])
+      .find((child) => child.textContent === 'Ask each time');
+    await button.fire('click');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(global.window.swarmManifest.useIndividual).toHaveBeenCalledTimes(1);
+    expect(ctx.elements['swarm-perms-error'].textContent).toBe(line);
+  });
+
   // The read after the Remove is the site's confirmed read (#1629). One that
   // fails leaves the list as drawn, but for a publisher main confirmed
   // removed, whose row goes (#1599); one it didn't confirm keeps its row, its
@@ -2998,6 +3061,37 @@ describe('the Swarm auto-approve toggles, as main reads them after each change (
       "Couldn't turn off Publish auto-approve: it is still on. Try again.",
     ]);
     expect([toggle.checked, toggle.title]).toEqual([true, "Couldn't turn this off: it is still on. Try again."]);
+  });
+
+  // cored 0.48.0 (freedom-core #701, #704): a turn-off the core refused for
+  // an unread store or a waiting change says why on the error line, in main's words
+  // (core/grants.js STORE_UNREAD, CHANGE_WAITS), the two told apart.
+  test.each([
+    [
+      "Freedom can't read the permission files right now. Try again in a moment.",
+      "Couldn't turn off Publish auto-approve: Freedom can't read the permission files right now. Try again in a moment.",
+    ],
+    [
+      "Swarm couldn't apply this change yet. Check the site's permissions and try again.",
+      "Couldn't turn off Publish auto-approve: Swarm couldn't apply the change yet. Check the site's permissions and try again.",
+    ],
+    [
+      'Swarm is still starting. Try again in a moment.',
+      "Couldn't turn off Publish auto-approve: Swarm is still starting. Try again in a moment.",
+    ],
+  ])('a turn-off refused, read still on: the error line says why (%s)', async (refused, line) => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true);
+    const { getPermission, setAutoApprove } = global.window.swarmPermissions;
+    getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: true } });
+    // As Electron hands main's rejection to the renderer.
+    setAutoApprove.mockRejectedValue(new Error(`Error invoking remote method 'swarm:set-auto-approve': Error: ${refused}`));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect([toggle.checked, toggle.title]).toEqual([true, "Couldn't turn this off: it is still on. Try again."]);
+    const error = ctx.elements['swarm-perms-error'];
+    expect([error.classList.contains('hidden'), error.textContent]).toEqual([false, line]);
   });
 
   // #1599 on #1629: a turn-off a confirmed read shows still on is said on

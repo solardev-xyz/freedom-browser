@@ -885,10 +885,15 @@ function simulatedApprovals() {
    * `sign.*`'s check of its `authorization`, before the key: `method` is
    * `sign.transaction`, `sign.message` or `sign.typed_data`, `request` the
    * key's account and what it signs (`{ tx }`, `{ message }`, or
-   * `{ typed_data, primary_type?, chain_id?, expected_hash }`).
+   * `{ typed_data, primary_type?, chain_id?, expected_hash }`). An
+   * `expect` main sends beside it (freedom-core #702) is recorded as sent.
    */
-  function authorize(method, account, request, { authorization = null, page = null } = {}) {
-    calls.push({ method, params: { account, ...request, ...(authorization ? { authorization } : {}) }, page });
+  function authorize(method, account, request, { authorization = null, page = null, expect = null } = {}) {
+    calls.push({
+      method,
+      params: { account, ...request, ...(authorization ? { authorization } : {}), ...(expect ? { expect } : {}) },
+      page,
+    });
     const caller = callerOf(page);
     const safeSignature = isSafes(method, request);
     if (!authorization) {

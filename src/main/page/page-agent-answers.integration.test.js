@@ -143,7 +143,9 @@ describeIfBinary("the Agent's sheet answers the real freedom-cored's prompts (00
   const devices = { spends: [], signed: [] };
   const wallets = [
     { index: 0, name: 'Main Wallet', address: VAULT_ACCOUNT, type: 'mnemonic' },
-    { index: LEDGER_INDEX, name: 'Ledger', address: DEVICE.address, type: 'ledger' },
+    // A Ledger's record has its path, as ledger.add writes it: from cored
+    // 0.48.0 (freedom-core #702) the core signs as no Ledger record without one.
+    { index: LEDGER_INDEX, name: 'Ledger', address: DEVICE.address, type: 'ledger', path: "44'/60'/0'/0/0" },
   ];
 
   const grants = () => {

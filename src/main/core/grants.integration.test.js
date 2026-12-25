@@ -138,6 +138,11 @@ describeIfBinary('the Swarm and Radicle files with the real freedom-cored (APB-3
     await core.start();
     expect(await swarm.whenLoaded()).toBe(true);
     expect(await radicle.whenLoaded()).toBe(true);
+    // From cored 0.48.0 (freedom-core #701) a user's Swarm change is refused
+    // until the core's swarm thread has read the Swarm stores ("The Swarm
+    // stores aren't read yet"): one of its own ops answered says it has.
+    await require('./swarm-stores').manifest('get', { origin: 'https://warm-up.example' });
+    calls.length = 0;
   });
 
   afterAll(async () => {

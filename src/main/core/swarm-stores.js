@@ -45,7 +45,7 @@
  *   and `getEthereumWalletIdentityReferences` for `accounts.remove` (D8).
  * - `swarm.history` (`ops/history.rs`): `list`, `clear` and `remove`, the
  *   chrome's and main's; `add` and `update`, main's own (core PR K1, from
- *   cored 0.33.0, so the pinned 0.47.0 too: a core before it answers
+ *   cored 0.33.0, so the pinned 0.48.0 too: a core before it answers
  *   `invalid_argument`).
  * - `swarm.manifest` (`ops/manifest.rs`): main's only (the schema's
  *   callers), the page path's `check`, `decide` and `release`, and the
@@ -214,8 +214,92 @@ function malformed(method, why) {
 }
 
 /**
+ * The core's typed refusals of a user's Swarm change by its own words
+ * (fc-swarm-provider's and freedom-cored's constants; design 0015, D17, and
+ * freedom-core #701, cored 0.48.0), which carry no data of their own: code
+ * (none for an uncoded one), then message, to what they are. `waits`: a
+ * change Swarm couldn't apply yet (a signature pending for the site's feed
+ * access, the order of its changes uncertain, a manifest journal or a
+ * revoke's debt still to be written). `unread`: the Swarm grants, the feed
+ * store or the manifest file can't be read (the last uncoded, as a manifest
+ * read or its backup's copy throws it). Any other, a failed write and
+ * `store_full` among them, keeps its own meaning.
+ */
+const UNCODED = '';
+const TYPED_REFUSALS = Object.freeze({
+  busy: Object.freeze({
+    "Another change of this site's Swarm feed access waits for a signature; try again": 'waits',
+    "This site's Swarm access changed while the change waited; try again": 'waits',
+  }),
+  storage: Object.freeze({
+    "This site's last Swarm permission change waits to be written; try again": 'waits',
+    "This site's last Swarm disconnect isn't written yet; try again": 'waits',
+    "The Swarm permissions can't be read yet; try again": 'unread',
+    "The Swarm feed store can't be read yet; try again": 'unread',
+  }),
+  [UNCODED]: Object.freeze({
+    'swarm-manifest-grants.json could not be read': 'unread',
+  }),
+});
+
+// What a store op throws when its store or its files failed, or its change
+// must wait, rather than its own checks of what it was asked: by code (the
+// typed refusals above, a store past its bound), then, uncoded, by message
+// (fc-swarm-provider's and freedom-cored's constants, cored 0.48.0: a
+// file that couldn't be read or written, the feed store's settlement
+// before a manifest save, which prefixes its write's text (keeper.rs
+// `ChangeError::Write`) or says the store would pass its bound, a feed
+// store write not yet on disk, the manifest world's own internal failure).
+// Such an op may have changed the site's grant before it threw (a
+// Disconnect's revoke, a manifest's removals, a journal replayed).
+//
+// Anything else is no failure of the store's files. Most of it comes before
+// the op changes anything: a TypeError, a RangeError, an argument's own
+// refusal (a label too long), an `identity_taken`. Not all: an identity op
+// can write the new identity and its detach before it derives the owners
+// its answer lists, and a vault locked by then fails that derivation. Such
+// an op changed no connection, so no grant is read back, but the site's
+// signer may have changed (feed-store.js `switchingSigner` turns feed
+// auto-approve off first, and its warning says so): read the identities
+// again before trying it again. A pending journal another op left can also
+// be replayed first, then the op refused on its own checks: the grant then
+// follows the core's `approval.changed`. A coded refusal the store makes at
+// its admission gate (`REFUSED_FIRST`) comes before any replay or change:
+// SITE_WAITS, which fc-swarm-provider's `unsettled` (ops/identities.rs) and
+// the manifest decide's D17 gate (ops/manifest.rs) each return first.
+// CHANGED_WAITS can follow a journal replay, and stays a failure.
+const STORE_FAILURE_CODES = new Set(['storage', 'busy', 'store_full']);
+const REFUSED_FIRST = Object.freeze({
+  busy: new Set(["Another change of this site's Swarm feed access waits for a signature; try again"]),
+});
+const STORE_FAILURE_TEXTS = new Set([
+  'swarm-manifest-grants.json could not be read',
+  'swarm-manifest-grants.json and its backup are unreadable',
+  'The Swarm feed store could not be written',
+  "the feed store's write failed: The Swarm feed store could not be written",
+  "the store's file would pass its bound",
+  'The Swarm manifest store could not be written',
+  'The Swarm grants could not be written',
+  'The Swarm grants could not be read',
+  "The Swarm feed store's last write isn't on disk yet; try again",
+  'Internal error',
+]);
+const failedInStores = new WeakSet();
+
+/**
+ * Whether `err` is a failure a Swarm store op threw from its store or its
+ * files (`STORE_FAILURE_CODES`, `STORE_FAILURE_TEXTS`), as opposed to its
+ * own validation's refusal or the protocol's error.
+ */
+function storeFailed(err) {
+  return err !== null && typeof err === 'object' && failedInStores.has(err);
+}
+
+/**
  * What a store op threw (`{ name, message, code? }`, typed), as an Error of
  * its class, with its code where it had one; anything else is malformed.
+ * One of the core's typed refusals (`TYPED_REFUSALS`) says which, as
+ * `data: { refusal }` (core/grants.js `refusalOf`).
  */
 function thrownError(method, value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -234,6 +318,14 @@ function thrownError(method, value) {
   }
   const err = new ERROR_CLASSES[name](message);
   if (Object.hasOwn(value, 'code')) err.code = code;
+  const table = Object.hasOwn(value, 'code') ? code : UNCODED;
+  if (Object.hasOwn(TYPED_REFUSALS, table) && Object.hasOwn(TYPED_REFUSALS[table], message)) {
+    err.data = { refusal: TYPED_REFUSALS[table][message] };
+  }
+  const failed = Object.hasOwn(value, 'code')
+    ? STORE_FAILURE_CODES.has(code) && !(Object.hasOwn(REFUSED_FIRST, code) && REFUSED_FIRST[code].has(message))
+    : name === 'Error' && STORE_FAILURE_TEXTS.has(message);
+  if (failed) failedInStores.add(err);
   return err;
 }
 
@@ -317,6 +409,7 @@ module.exports = {
   history: stores.history,
   manifest: stores.manifest,
   createSwarmStores,
+  storeFailed,
   storeParams,
   storeWatchdogMs,
   readStoreAnswer,

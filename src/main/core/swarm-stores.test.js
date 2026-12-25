@@ -347,6 +347,151 @@ describe('answers', () => {
     expect(Object.hasOwn(err, 'code')).toBe(code !== undefined);
   });
 
+  // cored 0.48.0 (freedom-core #701, #704): the core's typed refusals of a
+  // user's Swarm change carry no data of their own; main reads them by
+  // code and message (core/grants.js `refusalOf`).
+  test.each([
+    ['busy', "Another change of this site's Swarm feed access waits for a signature; try again", 'waits'],
+    ['busy', "This site's Swarm access changed while the change waited; try again", 'waits'],
+    ['storage', "This site's last Swarm permission change waits to be written; try again", 'waits'],
+    ['storage', "This site's last Swarm disconnect isn't written yet; try again", 'waits'],
+    ['storage', "The Swarm permissions can't be read yet; try again", 'unread'],
+    ['storage', "The Swarm feed store can't be read yet; try again", 'unread'],
+    // The same words under another code, another message, a prototype's key.
+    ['busy', "The Swarm permissions can't be read yet; try again", undefined],
+    ['storage', 'swarm-manifest-grants.json could not be written', undefined],
+    ['storage', 'constructor', undefined],
+    ['identity_taken', "Another change of this site's Swarm feed access waits for a signature; try again", undefined],
+  ])('a typed %s "%s" is read as refusal %s', (code, message, refusal) => {
+    const value = {
+      object: [
+        ['name', { string: 'Error' }],
+        ['message', { string: message }],
+        ['code', { string: code }],
+      ],
+    };
+    let err;
+    try {
+      readStoreAnswer('swarm.manifest', { error_typed: value });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toMatchObject({ code, message });
+    if (refusal) expect(err.data).toEqual({ refusal });
+    else expect(err).not.toHaveProperty('data');
+  });
+
+  // Codex's second look: the manifest's read, or its backup's copy after a
+  // Disconnect's revoke, throws with no code; main reads it as an unread
+  // store, the error as it was. Codex's third look: only a failure of the
+  // store or its files is marked as one (`storeFailed`), which can have
+  // changed the grant before it threw; a refusal of what the op was asked
+  // (a label too long, a TypeError, `identity_taken`) wrote nothing, and
+  // the protocol's own error is no store's.
+  test('an uncoded "could not be read" of the manifest file is an unread store; only the store\'s failures are marked as such', () => {
+    // SITE_WAITS: a wait, but no failure of the store's.
+    const first = (() => {
+      try {
+        readStoreAnswer('swarm.manifest', {
+          error_typed: {
+            object: [
+              ['name', { string: 'Error' }],
+              ['message', { string: "Another change of this site's Swarm feed access waits for a signature; try again" }],
+              ['code', { string: 'busy' }],
+            ],
+          },
+        });
+      } catch (e) {
+        return e;
+      }
+      return null;
+    })();
+    expect(first).toMatchObject({ code: 'busy', data: { refusal: 'waits' } });
+    expect(swarmStores.storeFailed(first)).toBe(false);
+    const thrown = (fields) => {
+      try {
+        readStoreAnswer('swarm.manifest', { error_typed: { object: fields } });
+      } catch (e) {
+        return e;
+      }
+      return null;
+    };
+    const unread = thrown([
+      ['name', { string: 'Error' }],
+      ['message', { string: 'swarm-manifest-grants.json could not be read' }],
+    ]);
+    expect(unread).toMatchObject({ message: 'swarm-manifest-grants.json could not be read', data: { refusal: 'unread' } });
+    expect(Object.hasOwn(unread, 'code')).toBe(false);
+    expect(swarmStores.storeFailed(unread)).toBe(true);
+    for (const message of [
+      'The Swarm feed store could not be written',
+      // The feed store's settlement before a manifest save, as the release
+      // words it (fc-swarm-provider keeper.rs `ChangeError`): Codex's fourth
+      // look at #1634.
+      "the feed store's write failed: The Swarm feed store could not be written",
+      "the store's file would pass its bound",
+      'The Swarm manifest store could not be written',
+      'The Swarm grants could not be written',
+      'The Swarm grants could not be read',
+      "The Swarm feed store's last write isn't on disk yet; try again",
+      'Internal error',
+    ]) {
+      const written = thrown([
+        ['name', { string: 'Error' }],
+        ['message', { string: message }],
+      ]);
+      expect(written).not.toHaveProperty('data');
+      expect(swarmStores.storeFailed(written)).toBe(true);
+    }
+    for (const [code, message] of [
+      ['store_full', 'Swarm manifest store is full'],
+      ['busy', "This site's Swarm access changed while the change waited; try again"],
+      ['storage', "This site's last Swarm disconnect isn't written yet; try again"],
+    ]) {
+      const failed = thrown([
+        ['name', { string: 'Error' }],
+        ['message', { string: message }],
+        ['code', { string: code }],
+      ]);
+      expect(failed).toMatchObject({ code });
+      expect(swarmStores.storeFailed(failed)).toBe(true);
+    }
+    for (const fields of [
+      [
+        ['name', { string: 'Error' }],
+        ['message', { string: 'Publisher identity label must be 80 bytes or less' }],
+      ],
+      [
+        ['name', { string: 'TypeError' }],
+        ['message', { string: 'Cannot convert object to primitive value' }],
+      ],
+      // A store failure's words under another class are no store's.
+      [
+        ['name', { string: 'RangeError' }],
+        ['message', { string: 'The Swarm grants could not be written' }],
+      ],
+      [
+        ['name', { string: 'Error' }],
+        ['message', { string: 'The publisher identity this prompt showed was taken by another one' }],
+        ['code', { string: 'identity_taken' }],
+      ],
+      // Refused at the store's admission gate, before any replay or change
+      // (Codex's fourth look at #1634): still a wait in main's words.
+      [
+        ['name', { string: 'Error' }],
+        ['message', { string: "Another change of this site's Swarm feed access waits for a signature; try again" }],
+        ['code', { string: 'busy' }],
+      ],
+    ]) {
+      const refused = thrown(fields);
+      expect(refused).toBeInstanceOf(Error);
+      expect(swarmStores.storeFailed(refused)).toBe(false);
+    }
+    expect(swarmStores.storeFailed(new Error('protocol'))).toBe(false);
+    expect(swarmStores.storeFailed(Object.assign(new Error('x'), { code: 'storage' }))).toBe(false);
+    expect(swarmStores.storeFailed(null)).toBe(false);
+  });
+
   const str = (s) => ({ string: s });
   test.each([
     ['null', null],

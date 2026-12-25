@@ -278,7 +278,7 @@ async function settleSent(reservation, origin = null) {
 /**
  * `x402.settle { reservation, signature }`: a device's signature over the
  * typed data `x402.authorize { device }` gave. Resolves the core's reply,
- * `{ payload, charged, grant?, durable? }` (the reservation then waits for
+ * `{ payload, charged, grant?, durable?, caps_unread? }` (the reservation then waits for
  * `sent` or `withheld`); rejects with the core's refusal (`not_authorized`,
  * `wrong_account` or `bad_response`, with `data.refunded`: the reservation
  * is spent). The mirror reads the seller's caps again either way.
@@ -320,7 +320,7 @@ function refusal(code, message, data) {
  * the settle ends), and `track.signed` once it ends, the relay's
  * `handle.signed` (whether the device's signature may have left main).
  * Resolves
- * `{ payload, charged, grant?, durable? }` (the reservation then waits for
+ * `{ payload, charged, grant?, durable?, caps_unread? }` (the reservation then waits for
  * `sent` or `withheld`); rejects with the core's error, whose `data.refunded`
  * says whether the charge's room is back on its cap (`cancelled` carries
  * none). The mirror reads the seller's caps again either way.

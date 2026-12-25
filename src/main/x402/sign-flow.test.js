@@ -1123,3 +1123,61 @@ describe('signAndQueueRetry — authorization freshness', () => {
     expect(mockLoadURL).toHaveBeenCalledWith(URL_);
   });
 });
+
+// freedom-core #701 (cored 0.48.0): a token's payment whose caps file the
+// core can't read still pays, its cap uncharged (`caps_unread: true`,
+// `charged: false`, `durable: false`). Main keeps the flag through a
+// device's settle and says so, never as a failed flush of a charge.
+describe("signAndQueueRetry — a caps file the core can't read", () => {
+  const log = require('../logger');
+  const UNCHARGED = "[x402:sign] paid without charging the site's auto-pay cap: the identity core couldn't read the caps file";
+  const FLUSH = '[x402:sign] the cap change may not survive a power loss yet (the flush after the rename failed)';
+  const capConsumed = () => mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:cap-consumed');
+  const unread = (reply) => ({ ...reply, charged: false, durable: false, caps_unread: true });
+
+  beforeEach(() => log.warn.mockClear());
+  afterEach(() => jest.restoreAllMocks());
+
+  test("a vault account's token payment answered caps_unread: stashed, no cap consumed, and said as an uncharged cap", async () => {
+    const authorize = mockCore.x402.authorize;
+    jest.spyOn(mockCore.x402, 'authorize').mockImplementation(async (...args) => unread(await authorize(...args)));
+    const detection = detectionFor();
+    const confirmation = await approved(detection);
+
+    await signAndQueueRetry(7, { detection, confirmation });
+
+    expect(decodedHeader(await consumePending(7, URL_))).not.toBeNull();
+    expect(capConsumed()).toEqual([]);
+    expect(log.warn).toHaveBeenCalledWith(UNCHARGED);
+    expect(log.warn).not.toHaveBeenCalledWith(FLUSH);
+  });
+
+  test("a phone's token payment whose settle answers caps_unread keeps the flag through the settle", async () => {
+    const settle = mockCore.x402.settle;
+    jest.spyOn(mockCore.x402, 'settle').mockImplementation(async (params, ...rest) => {
+      const reply = await settle(params, ...rest);
+      return params.signature === undefined ? reply : unread(reply);
+    });
+    const detection = detectionFor();
+    const confirmation = await approved(detection, { account: 101 });
+
+    await signAndQueueRetry(7, { detection, confirmation, walletIndex: 101 });
+
+    expect(decodedHeader(await consumePending(7, URL_))).not.toBeNull();
+    expect(capConsumed()).toEqual([]);
+    expect(log.warn).toHaveBeenCalledWith(UNCHARGED);
+    expect(log.warn).not.toHaveBeenCalledWith(FLUSH);
+  });
+
+  test('a failed flush alone is still said as one', async () => {
+    const authorize = mockCore.x402.authorize;
+    jest.spyOn(mockCore.x402, 'authorize').mockImplementation(async (...args) => ({ ...(await authorize(...args)), durable: false }));
+    const detection = detectionFor();
+    const confirmation = await approved(detection);
+
+    await signAndQueueRetry(7, { detection, confirmation });
+
+    expect(log.warn).toHaveBeenCalledWith(FLUSH);
+    expect(log.warn).not.toHaveBeenCalledWith(UNCHARGED);
+  });
+});

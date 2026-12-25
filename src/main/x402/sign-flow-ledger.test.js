@@ -909,6 +909,32 @@ describeIfVectors('a Ledger payment on the core: settled', () => {
     expect(outcomeSettles()).toEqual([]);
   });
 
+  // freedom-core #701 (cored 0.48.0): a token's payment whose caps file the
+  // core can't read pays uncharged; the flag is kept through the settle.
+  test("a token's payment whose settle answers caps_unread: stashed uncharged, and said so, not as a failed flush", async () => {
+    const [, c] = FORMS[0];
+    recordFor(c);
+    started.devices.respond = answersOf(c);
+    const fc = serveX402({
+      authorize: () => authorizeReply(c),
+      settle: (message) => {
+        playLane(fc, message.id, honest.get(c.id)).then(() =>
+          fc.respond(message.id, { payload: JSON.parse(c.result.payload), charged: false, durable: false, caps_unread: true })
+        );
+      },
+    });
+
+    const { error } = await pay(c);
+
+    expect(error).toBeUndefined();
+    expect(setPendingPayment.mock.calls[0][2]).toMatchObject({ reservation: reservations[0], charged: false });
+    expect(sendToHost.mock.calls.filter(([, channel]) => channel === 'x402:cap-consumed')).toEqual([]);
+    expect(log.warn).toHaveBeenCalledWith(
+      "[x402:sign] paid without charging the site's auto-pay cap: the identity core couldn't read the caps file"
+    );
+    expect(log.warn.mock.calls.flat().some((line) => String(line).includes('flush after the rename failed'))).toBe(false);
+  });
+
   test('a signed payment keeps its reservation: a payment past its runway when it comes back is withheld', async () => {
     const [, c] = FORMS[0];
     recordFor(c);

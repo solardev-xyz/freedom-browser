@@ -133,10 +133,15 @@ test("a write's outcome as the core reports it: a widening not applied rejects, 
       data: { store: 'swarm', applied },
     });
   core.failNext('approval.grant', storage(false));
-  await expect(store.grant({ op: 'flag', flag: 'feeds' }, testPage(SITE))).rejects.toMatchObject({ code: 'storage' });
+  // A write that failed keeps the core's words: no file went unread.
+  await expect(store.grant({ op: 'flag', flag: 'feeds' }, testPage(SITE))).rejects.toMatchObject({
+    code: 'storage',
+    message: 'The permission file could not be written',
+    data: { store: 'swarm', applied: false },
+  });
   expect(store.get(SITE).autoApprove.feeds).toBe(false);
   core.failNext('approval.revoke', storage(true));
-  expect(await store.revoke(SITE, 'messaging', 'chrome')).toEqual({ saved: false });
+  expect(await store.revoke(SITE, 'messaging', 'chrome')).toEqual({ saved: false, reason: null });
   expect(store.get(SITE).messaging).toBeUndefined();
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be saved'));
   const revoke = core.revoke;
@@ -144,6 +149,182 @@ test("a write's outcome as the core reports it: a widening not applied rejects, 
   await store.revoke(SITE, 'grant', 'chrome');
   expect(store.get(SITE)).toBeNull();
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('may not survive a power loss'));
+});
+
+// cored 0.48.0 (freedom-core #701, #704): a change the core refused before
+// its swarm thread read the Swarm stores, for a store it can't read (with
+// `reason: "unread"`, or naming the Swarm store at admission, nothing else
+// said), or as one Swarm couldn't apply yet, rejects in main's words, the
+// three told apart, its code and data
+// kept; a write that failed (`applied: false`) keeps the core's. The key is
+// read again before it rejects, and the write isn't sent again. A
+// disconnect whose owed feed revoke couldn't be saved stands, its reason
+// told.
+test("a refused change: main's words for Swarm starting, an unread store and a change Swarm couldn't apply yet, the core's for a failed write, the key read again, nothing sent again", async () => {
+  const core = simulatedGrantCore();
+  core.entries.swarm[SITE] = entry(SITE, { messaging: { grantedAt: 1 } });
+  await grants._useBackendForTests(core);
+  const store = grants.grantStore('swarm');
+  const refusal = (code, message, data) => Object.assign(new Error(message), { code, data });
+  const UNREAD = "Freedom can't read the permission files right now. Try again in a moment.";
+  const WAITS = "Swarm couldn't apply this change yet. Check the site's permissions and try again.";
+  const STARTING = 'Swarm is still starting. Try again in a moment.';
+  expect([grants.STORE_UNREAD, grants.CHANGE_WAITS, grants.SWARM_STARTING]).toEqual([UNREAD, WAITS, STARTING]);
+  const cases = [
+    [refusal('storage', "The permission file can't be read yet; try again", { store: 'swarm', reason: 'unread' }), UNREAD],
+    // The swarm thread's first load still to come, and the feed file it
+    // can't read: both name the feed store, told apart by the core's words.
+    [refusal('storage', "The Swarm stores aren't read yet", { store: 'swarm_feeds' }), STARTING],
+    [refusal('storage', 'The Swarm feed store could not be read', { store: 'swarm_feeds' }), UNREAD],
+    [refusal('storage', 'The Swarm manifest store could not be read', { store: 'swarm_manifests' }), UNREAD],
+    [
+      refusal('busy', "This site's last Swarm permission change waits to be written; try again", {
+        store: 'swarm',
+        reason: 'manifest_journal',
+      }),
+      WAITS,
+    ],
+    [
+      refusal('busy', "Another change of this site's Swarm feed access waits for a signature; try again", {
+        store: 'swarm',
+        reason: 'feed_identity',
+      }),
+      WAITS,
+    ],
+    // A write that failed, and a busy of any other kind: the core's words.
+    [refusal('storage', 'The permission file could not be written', { store: 'swarm', applied: false }), null],
+    [refusal('storage', 'The permission file could not be written', { store: 'radicle', applied: false }), null],
+    [refusal('busy', 'Too many requests in flight', undefined), null],
+  ];
+  const reads = [];
+  const grantsOf = core.grants;
+  core.grants = (params) => {
+    reads.push(params.key);
+    return grantsOf(params);
+  };
+  const revoke = jest.spyOn(core, 'revoke');
+  for (const [refused, words] of cases) {
+    reads.length = 0;
+    revoke.mockClear();
+    core.failNext('approval.revoke', refused);
+    const failed = await store.revoke(SITE, 'messaging', 'chrome').catch((err) => err);
+    if (words === null) {
+      expect(failed).toBe(refused);
+    } else {
+      expect(failed).toMatchObject({ message: words, code: refused.code, data: refused.data });
+      expect(failed.cause).toBe(refused);
+    }
+    expect(reads).toEqual([SITE]);
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(store.get(SITE).messaging).toEqual({ grantedAt: 1 });
+  }
+  // A disconnect made, its feed revoke owed and not on disk: it stands, and
+  // the reason goes to the caller.
+  core.failNext(
+    'approval.revoke',
+    refusal('storage', 'The permission file could not be written', { store: 'swarm', applied: true, reason: 'feed_revoke_owed' })
+  );
+  expect(await store.revoke(SITE, 'grant', 'chrome')).toEqual({ saved: false, reason: 'feed_revoke_owed' });
+  expect(store.get(SITE)).toBeNull();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('the revoke of its feed access could not be saved'));
+});
+
+// Codex's second look: a read back that comes to nothing leaves the key
+// unread (failing closed) in the core process it was asked of only, so a
+// later process's fresh grant stays. Codex's fourth look at #1634: while it
+// reads, the record reads as it was; the mirror takes the core's answer
+// when it lands.
+test('observe: the record as it was while it reads, the answer once it lands, left unread on a read that comes to nothing, only in its own process', async () => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+  try {
+    const core = simulatedGrantCore();
+    core.entries.swarm[SITE] = entry(SITE);
+    await grants._useBackendForTests(core);
+    const store = grants.grantStore('swarm');
+    expect(store.get(SITE)).not.toBeNull();
+    // A read that lands: the record as it was meanwhile, the core's answer
+    // after (here the grant gone).
+    const reads = core.holdKeyReads();
+    delete core.entries.swarm[SITE];
+    const observing = store.observe(SITE, 15_000);
+    await settle();
+    expect(store.get(SITE)).toEqual(entry(SITE));
+    expect(store.all()).toEqual([entry(SITE)]);
+    reads.release();
+    expect(await observing).toEqual({ ok: true, record: null });
+    expect(store.get(SITE)).toBeNull();
+    core.entries.swarm[SITE] = entry(SITE);
+    expect(await store.readBack(SITE)).toBe(true);
+    expect(store.get(SITE)).toEqual(entry(SITE));
+    // A read that never lands, in a process that restarts and loads a fresh
+    // grant before the watchdog: that grant stays.
+    const stalled = core.holdKeyReads();
+    const late = store.observe(SITE, 15_000);
+    await settle();
+    const client = fakeClient();
+    grants.attachGrants(client);
+    client.emit('ready');
+    await settle();
+    // The fresh process's record, while the old read back is out.
+    expect(store.get(SITE)).toEqual(entry(SITE));
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(await late).toEqual({ ok: false, record: null });
+    expect(store.get(SITE)).toEqual(entry(SITE));
+    stalled.release();
+    // In the same process, the key is left unread.
+    const again = core.holdKeyReads();
+    const timedOut = store.observe(SITE, 15_000);
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(await timedOut).toEqual({ ok: false, record: null });
+    expect(store.get(SITE)).toBeNull();
+    again.release();
+    await settle();
+    expect(store.get(SITE)).toBeNull();
+    await store.load();
+    expect(store.get(SITE)).toEqual(entry(SITE));
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+// Codex's fourth look at #1634: main's direct grant writes aren't Swarm
+// ops, and keep their own read back after any answer. A widening the core
+// refuses `busy` while the site's manifest journal or a feed identity
+// change waits (freedom-cored grants.rs `write_change`, the file unchanged)
+// still has its key forgotten, read again once, and answered from that
+// read: here the site's grant as it was, in main's words.
+test.each([
+  ['manifest_journal', "This site's last Swarm permission change waits to be written; try again"],
+  ['feed_identity', "Another change of this site's Swarm feed access waits for a signature; try again"],
+])('a grant write refused busy (%s) reads its key back once, the grant as the core holds it', async (reason, message) => {
+  const core = simulatedGrantCore();
+  core.entries.swarm[SITE] = entry(SITE);
+  await grants._useBackendForTests(core);
+  const store = grants.grantStore('swarm');
+  const reads = [];
+  const grantsOf = core.grants;
+  core.grants = (params) => {
+    reads.push(params.key);
+    return grantsOf(params);
+  };
+  core.failNext('approval.grant', Object.assign(new Error(message), { code: 'busy', data: { store: 'swarm', reason } }));
+  const failed = await store.grant({ op: 'flag', flag: 'publish', key: SITE }, null).catch((err) => err);
+  expect(failed).toMatchObject({ code: 'busy', message: grants.CHANGE_WAITS, data: { store: 'swarm', reason } });
+  expect(failed.cause.message).toBe(message);
+  expect(reads).toEqual([SITE]);
+  expect(store.get(SITE)).toEqual(entry(SITE));
+});
+
+test('refusalOf reads the typed refusals swarm-stores.js marks, and nothing else', () => {
+  const typed = (code, refusal) => Object.assign(new Error('x'), { code, data: { refusal } });
+  expect(grants.refusalOf(typed('busy', 'waits'))).toBe('waits');
+  expect(grants.refusalOf(typed('storage', 'unread'))).toBe('unread');
+  expect(grants.refusalOf(typed('storage', 'other'))).toBeNull();
+  // `reason: "unread"` with `applied` set is a write's report, not a read's.
+  expect(grants.refusalOf(Object.assign(new Error('x'), { code: 'storage', data: { reason: 'unread', applied: true } }))).toBeNull();
+  // A store name with a reason of another kind is no admission refusal.
+  expect(grants.refusalOf(Object.assign(new Error('x'), { code: 'storage', data: { store: 'swarm', reason: 'feed_revoke_owed' } }))).toBeNull();
+  expect(grants.refusalOf(null)).toBeNull();
 });
 
 test('a load that fails holds nothing, and reports none loaded', async () => {

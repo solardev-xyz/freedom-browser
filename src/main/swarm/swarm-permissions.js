@@ -49,7 +49,8 @@ const { ipcMain } = require('electron');
 const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const { withOriginLock } = require('./origin-mutation-lock');
-const { grantStore } = require('../core/grants');
+const { grantStore, refusalOf, refusedChange } = require('../core/grants');
+const { storeFailed } = require('../core/swarm-stores');
 const { watchdogMs } = require('../core/core-deadlines');
 const { normalizeActPublisher } = require('./act-publisher');
 const { validateActRequest } = require('./act-request');
@@ -63,6 +64,26 @@ const CONFIRM_MS = watchdogMs('approval.grants');
 const UNCONFIRMED = "Couldn't read this site's Swarm permission from the identity core";
 const FEED_RULE_NOT_OFF = 'The core still holds feed auto-approve on';
 const RULE_NOT_SAVED = "turned off, but the change couldn't be saved: it would come back at the next start";
+// A Disconnect the core made but couldn't save (`{ saved: false }`, #1599),
+// and one whose owed revoke of the site's feed access isn't on disk yet
+// (`reason: "feed_revoke_owed"`, freedom-core #704): disconnected now, as
+// each says.
+const DISCONNECT_NOT_SAVED =
+  "The site was disconnected, but the change couldn't be saved: it would come back at the next start";
+const DISCONNECT_FEEDS_OWED =
+  "The site was disconnected, but Freedom couldn't save it yet: its feed access could come back after a restart until Freedom finishes the disconnect";
+// What a Disconnect the core refused came to, as main read the site's grant
+// back (`readBackAfterRefusal`): gone, still there, or not known. Gone is
+// what the core holds in memory: whether that was saved main can't read, so
+// the rest unfinished says it may not be (Codex's third look at #1634);
+// the Swarm grants' own write failing (freedom-cored's
+// `GRANTS_WRITE_FAILED`, uncoded) says it wasn't. The feed debt's words
+// stay `feed_revoke_owed`'s alone.
+const DISCONNECT_UNFINISHED =
+  "The site was disconnected, but Freedom couldn't finish removing its manifest permissions or confirm the disconnect was saved: the connection could come back after a restart. Try again in a moment.";
+const GRANTS_NOT_WRITTEN = 'The Swarm grants could not be written';
+const STILL_CONNECTED = 'The site is still connected:';
+const DISCONNECT_UNCONFIRMED = "Freedom couldn't confirm whether the site was disconnected. Check again in a moment.";
 
 // Each site's flags whose last narrowing the core applied but couldn't save
 // (`{ saved: false }`), as `${key}\n${flag}`: a restart would bring them
@@ -223,12 +244,93 @@ async function grantPermission(origin, options = {}) {
 async function revokePermission(origin, options = {}) {
   const key = normalizeOrigin(origin);
   if (!(await confirmPermission(key))) return false;
-  await store().revoke(key, 'grant', callerFor(key, options));
+  const reply = await store().revoke(key, 'grant', callerFor(key, options));
   if (getPermission(key)) return false;
   notifyRevokeListeners(key);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'connection');
   console.log('[SwarmPermissions] Revoked permission for:', key);
+  // Disconnected, and not saved: said, with the core's reason (#704).
+  if (reply?.saved === false) {
+    throw Object.assign(new Error(reply.reason === 'feed_revoke_owed' ? DISCONNECT_FEEDS_OWED : DISCONNECT_NOT_SAVED), {
+      saved: false,
+      reason: reply.reason ?? null,
+    });
+  }
   return true;
+}
+
+/**
+ * The site's grant read back after the core refused a change of it
+ * (`readBackAfterRefusal`; core/grants.js `observe`): `present` or
+ * `removed` once main's mirror holds the core's answer for the key, with no
+ * write for it out; else `unknown` (the read failed, ran past a grant
+ * read's watchdog, or the core restarted), the key left unread, reading as
+ * no grant until a later read lands, never as its old record. While it
+ * reads, the record reads as it was, for anyone outside the site's lock.
+ */
+async function observedGrant(key) {
+  const answer = await store().observe(key, CONFIRM_MS);
+  if (!answer.ok) return 'unknown';
+  return answer.record ? 'present' : 'removed';
+}
+
+/**
+ * `op()`, a change of `origin`'s Swarm permissions the core makes on its
+ * swarm thread (a manifest op, a feed grant), in the caller's task under the
+ * site's lock, and sent once. If the core answers `storage` (cored 0.48.0,
+ * freedom-core #701), with or without `data.store`, refuses it in a way main
+ * reads (`refusalOf`), or the store or its files fail (core/swarm-stores.js
+ * `storeFailed`: a typed refusal, `store_full`, a file that couldn't be
+ * read or written), the op may have changed the grant before it failed (a
+ * Disconnect already waiting takes access away first; a check may replay a
+ * journal or prune; a Disconnect's backup copy or a feed write may fail
+ * after the revoke), so the site's grant is read back into main's mirror
+ * before the error goes on (`observedGrant`), and nothing is sent again.
+ * Nothing extra is read back after an op's own refusal of what it was asked
+ * (a TypeError, a label too long), a protocol error but `storage`, or a
+ * `busy` that isn't the store's failure: a Swarm op's typed SITE_WAITS
+ * (core/swarm-stores.js `REFUSED_FIRST`), which the core returns at its
+ * admission gate, before any journal replay or change. Only a `busy` the
+ * store counts as its failure (CHANGED_WAITS, which can follow a replay) is
+ * read back. A refusal read nothing back for may still have replayed older
+ * work first (a journal another op left pending, a check that recovered
+ * before its fetch ran out of time): the site's grant then follows the
+ * core's `approval.changed`, which it sends after the answer, or the next
+ * read. Main's direct grant writes (core/grants.js `write`) aren't this:
+ * each reads its key back after any answer, a refusal among them. Rejects
+ * with the core's error in main's words where main has them (core/grants.js
+ * `refusedChange`). For a Disconnect (`disconnect`), its message and its
+ * `connection` say what the read back saw: `removed` (disconnected, the
+ * rest unfinished and the disconnect perhaps unsaved, or, when the Swarm
+ * grants' write failed, not saved), `present` (still connected) or
+ * `unknown`.
+ */
+async function readBackAfterRefusal(origin, op, { disconnect = false } = {}) {
+  const key = normalizeOrigin(origin);
+  try {
+    return await op();
+  } catch (err) {
+    // The op may have changed the grant before the core refused it: a
+    // `storage` answer, a refusal main reads (core/grants.js `refusalOf`),
+    // or a failure of the store or its files, coded or not (a manifest's
+    // backup copy that couldn't be read, a feed write that failed after a
+    // revoke). Not a refusal of what it was asked, nor a `busy` that isn't
+    // the store's failure (SITE_WAITS, from the admission gate).
+    const admitted = err?.code !== 'busy' || storeFailed(err);
+    const reached = admitted && (err?.code === 'storage' || refusalOf(err) !== null || storeFailed(err));
+    const connection = reached ? await observedGrant(key) : null;
+    const told = refusedChange(err) ?? err;
+    if (!disconnect || connection === null) throw told;
+    let message;
+    if (connection === 'removed') message = err?.message === GRANTS_NOT_WRITTEN ? DISCONNECT_NOT_SAVED : DISCONNECT_UNFINISHED;
+    else if (connection === 'present') message = `${STILL_CONNECTED} ${told.message}`;
+    else message = DISCONNECT_UNCONFIRMED;
+    throw Object.assign(new Error(message, { cause: err }), {
+      code: err.code,
+      ...(err.data ? { data: err.data } : {}),
+      connection,
+    });
+  }
 }
 
 // Revocation hook — this module is a pure permission store; live-resource
@@ -688,6 +790,7 @@ module.exports = {
   confirmPermission,
   feedRuleOffFirst,
   readBack,
+  readBackAfterRefusal,
   readPermission,
   grantPermission,
   revokePermission,
