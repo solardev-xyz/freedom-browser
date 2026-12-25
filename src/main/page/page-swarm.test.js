@@ -490,13 +490,15 @@ describe('connect after a permission manifest sheet (#1158)', () => {
     });
 
   /** One call of `method` whose manifest check asks, the user picking `outcome`. */
-  async function call(method, { outcome = 'individual', connected = false } = {}) {
+  async function call(method, { outcome = 'individual', connected = false, times = 1 } = {}) {
     let grant = connected ? { origin: SITE } : null;
     const sent = [];
     const afterAnswer = [];
     const dispatchers = createSwarmDispatchers({
       identityWalletEnabled: () => true,
       getPermission: () => grant,
+      knownPermission: () => ({ known: true, permission: grant }),
+      confirmPermission: async () => grant,
       checkManifest: async () => ({ kind: 'consent', token: 't', model: { origin: SITE } }),
       decideManifest: async (_key, _token, picked) => {
         if (picked !== 'deny') grant = { origin: SITE };
@@ -537,7 +539,8 @@ describe('connect after a permission manifest sheet (#1158)', () => {
       onDocumentEnded: () => () => {},
       copied: () => {},
     };
-    await dispatchers[`swarm:${method}`](context);
+    // `times` requests of the document at once share its one check.
+    await Promise.all(Array.from({ length: times }, (_, i) => dispatchers[`swarm:${method}`]({ ...context, id: i + 1 })));
     for (const fn of afterAnswer) await fn();
     return sent;
   }
@@ -552,6 +555,15 @@ describe('connect after a permission manifest sheet (#1158)', () => {
     async (method) => {
       expect(await call(method)).toEqual(CONNECTED);
       expect(await call(method, { outcome: 'allow' })).toEqual(CONNECTED);
+    }
+  );
+
+  // Codex's third look (A): a connection is told by the request that made
+  // it, not by every request that shares the check whose sheet made it.
+  test.each(['swarm_requestAccess', 'swarm_publishData'])(
+    'a sheet %s opened, shared by two requests of the document, tells its pages once',
+    async (method) => {
+      expect(await call(method, { times: 2 })).toEqual(CONNECTED);
     }
   );
 

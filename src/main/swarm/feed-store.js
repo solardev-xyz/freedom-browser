@@ -111,10 +111,11 @@ function shellOp(op, members) {
 /**
  * A change of site `key`'s feed identities or grant, `op()`, in the
  * caller's task under the site's lock, sent once: the core may replay the
- * site's manifest journal first, so a change it refuses or that throws may
- * have changed the site's Swarm grant all the same (freedom-core #701,
- * #704). Its grant is read back before the error goes on
- * (swarm-permissions.js `readBackAfterRefusal`).
+ * site's manifest journal first, so a change it refuses for its stores, or
+ * whose store fails, may have changed the site's Swarm grant all the same
+ * (freedom-core #701, #704). Its grant is read back before the error goes
+ * on (swarm-permissions.js `readBackAfterRefusal`); a change refused on its
+ * own checks (a label too long) wrote nothing, and reads nothing back.
  */
 function siteChange(key, op) {
   return require('./swarm-permissions').readBackAfterRefusal(key, op);

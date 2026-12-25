@@ -373,6 +373,24 @@ function createMirror(store) {
       const record = visible(key) ? gen.records.get(key) : null;
       return record ? structuredClone(record) : null;
     },
+    /**
+     * The key's record as far as the mirror can vouch for it without asking
+     * the core: `{ known: true, record }` (a copy, or null for no grant)
+     * when it holds the core's last answer for the key (loaded, the latest
+     * read of the key landed, none in flight, no write of it out, not
+     * hidden); else `{ known: false }`: hidden while a write or a refused
+     * change's read back is out (`observe`), forgotten until a read lands,
+     * left unread by one that failed, or not loaded. A null from `get`
+     * says no more than that; `confirm` asks the core.
+     */
+    known(key) {
+      const g = gen;
+      if (g.state !== 'loaded' || g.unread.has(key) || g.reading.has(key) || changing.has(key) || !visible(key)) {
+        return { known: false };
+      }
+      const record = g.records.get(key);
+      return { known: true, record: record ? structuredClone(record) : null };
+    },
     /** Every record (copies), most recently used first; x402's caps in the core's order. */
     all() {
       if (listed) {

@@ -50,7 +50,7 @@ const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const { withOriginLock } = require('./origin-mutation-lock');
 const { grantStore, refusalOf, refusedChange } = require('../core/grants');
-const { storeThrew } = require('../core/swarm-stores');
+const { storeFailed } = require('../core/swarm-stores');
 const { watchdogMs } = require('../core/core-deadlines');
 const { normalizeActPublisher } = require('./act-publisher');
 const { validateActRequest } = require('./act-request');
@@ -73,9 +73,15 @@ const DISCONNECT_NOT_SAVED =
 const DISCONNECT_FEEDS_OWED =
   "The site was disconnected, but Freedom couldn't save it yet: its feed access could come back after a restart until Freedom finishes the disconnect";
 // What a Disconnect the core refused came to, as main read the site's grant
-// back (`readBackAfterRefusal`): gone, still there, or not known.
+// back (`readBackAfterRefusal`): gone, still there, or not known. Gone is
+// what the core holds in memory: whether that was saved main can't read, so
+// the rest unfinished says it may not be (Codex's third look at #1634);
+// the Swarm grants' own write failing (freedom-cored's
+// `GRANTS_WRITE_FAILED`, uncoded) says it wasn't. The feed debt's words
+// stay `feed_revoke_owed`'s alone.
 const DISCONNECT_UNFINISHED =
-  "The site was disconnected, but Freedom couldn't finish removing its manifest permissions. Try again in a moment.";
+  "The site was disconnected, but Freedom couldn't finish removing its manifest permissions or confirm the disconnect was saved: the connection could come back after a restart. Try again in a moment.";
+const GRANTS_NOT_WRITTEN = 'The Swarm grants could not be written';
 const STILL_CONNECTED = 'The site is still connected:';
 const DISCONNECT_UNCONFIRMED = "Freedom couldn't confirm whether the site was disconnected. Check again in a moment.";
 
@@ -142,6 +148,23 @@ function withKey(change, caller, key) {
  */
 function getPermission(origin) {
   return store().get(normalizeOrigin(origin));
+}
+
+/**
+ * The origin's grant as main's mirror can vouch for it without asking the
+ * core (core/grants.js `known`): `{ known: true, permission }`
+ * (`permission` null for none), or `{ known: false }` while the grant is
+ * hidden (a write, or a refused change's read back, out for the site),
+ * forgotten until a read lands, or unread. getPermission's null alone
+ * can't tell an absent grant from one of those; a caller that must, and
+ * finds it not known, asks the core under the site's lock
+ * (`confirmPermission`).
+ * @param {string} origin
+ * @returns {{ known: true, permission: Object|null } | { known: false }}
+ */
+function knownPermission(origin) {
+  const answer = store().known(normalizeOrigin(origin));
+  return answer.known ? { known: true, permission: answer.record } : { known: false };
 }
 
 /**
@@ -273,16 +296,22 @@ async function observedGrant(key) {
  * swarm thread (a manifest op, a feed grant), in the caller's task under the
  * site's lock, and sent once. If the core answers `storage` (cored 0.48.0,
  * freedom-core #701), with or without `data.store`, refuses it in a way main
- * reads (`refusalOf`), or the store throws, coded or not, the op may have
- * changed the grant before it failed (a Disconnect already waiting takes
- * access away first; a check may replay a journal or prune; a Disconnect's
- * backup copy or a feed write may fail after the revoke), so the site's
- * grant is read back into main's mirror before the error goes on
- * (`observedGrant`), and nothing is sent again. Rejects with the core's
+ * reads (`refusalOf`), or the store or its files fail (core/swarm-stores.js
+ * `storeFailed`: a typed refusal, `store_full`, a file that couldn't be
+ * read or written), the op may have changed the grant before it failed (a
+ * Disconnect already waiting takes access away first; a check may replay a
+ * journal or prune; a Disconnect's backup copy or a feed write may fail
+ * after the revoke), so the site's grant is read back into main's mirror
+ * before the error goes on (`observedGrant`), and nothing is sent again.
+ * An op its own checks refused (a TypeError, a label too long, a protocol
+ * error but `storage`) changed nothing: its error goes on as it is, the
+ * grant never hidden. Rejects with the core's
  * error in main's words where main has them (core/grants.js
  * `refusedChange`). For a Disconnect (`disconnect`), its message and its
  * `connection` say what the read back saw: `removed` (disconnected, the
- * rest unfinished), `present` (still connected) or `unknown`.
+ * rest unfinished and the disconnect perhaps unsaved, or, when the Swarm
+ * grants' write failed, not saved), `present` (still connected) or
+ * `unknown`.
  */
 async function readBackAfterRefusal(origin, op, { disconnect = false } = {}) {
   const key = normalizeOrigin(origin);
@@ -291,14 +320,15 @@ async function readBackAfterRefusal(origin, op, { disconnect = false } = {}) {
   } catch (err) {
     // The op may have changed the grant before the core refused it: a
     // `storage` answer, a refusal main reads (core/grants.js `refusalOf`),
-    // or anything the store itself threw, coded or not (a manifest's backup
-    // copy that couldn't be read, a feed write that failed after a revoke).
-    const reached = err?.code === 'storage' || refusalOf(err) !== null || storeThrew(err);
+    // or a failure of the store or its files, coded or not (a manifest's
+    // backup copy that couldn't be read, a feed write that failed after a
+    // revoke). Not a refusal of what it was asked, which wrote nothing.
+    const reached = err?.code === 'storage' || refusalOf(err) !== null || storeFailed(err);
     const connection = reached ? await observedGrant(key) : null;
     const told = refusedChange(err) ?? err;
     if (!disconnect || connection === null) throw told;
     let message;
-    if (connection === 'removed') message = DISCONNECT_UNFINISHED;
+    if (connection === 'removed') message = err?.message === GRANTS_NOT_WRITTEN ? DISCONNECT_NOT_SAVED : DISCONNECT_UNFINISHED;
     else if (connection === 'present') message = `${STILL_CONNECTED} ${told.message}`;
     else message = DISCONNECT_UNCONFIRMED;
     throw Object.assign(new Error(message, { cause: err }), {
@@ -763,6 +793,7 @@ async function readPermission(origin) {
 
 module.exports = {
   getPermission,
+  knownPermission,
   confirmPermission,
   feedRuleOffFirst,
   readBack,

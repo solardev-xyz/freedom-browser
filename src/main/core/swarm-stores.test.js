@@ -383,9 +383,12 @@ describe('answers', () => {
 
   // Codex's second look: the manifest's read, or its backup's copy after a
   // Disconnect's revoke, throws with no code; main reads it as an unread
-  // store, the error as it was. Any thrown error is marked as the store's
-  // (`storeThrew`), unlike the protocol's own.
-  test('an uncoded "could not be read" of the manifest file is an unread store; every thrown error is the store\'s', () => {
+  // store, the error as it was. Codex's third look: only a failure of the
+  // store or its files is marked as one (`storeFailed`), which can have
+  // changed the grant before it threw; a refusal of what the op was asked
+  // (a label too long, a TypeError, `identity_taken`) wrote nothing, and
+  // the protocol's own error is no store's.
+  test('an uncoded "could not be read" of the manifest file is an unread store; only the store\'s failures are marked as such', () => {
     const thrown = (fields) => {
       try {
         readStoreAnswer('swarm.manifest', { error_typed: { object: fields } });
@@ -400,22 +403,62 @@ describe('answers', () => {
     ]);
     expect(unread).toMatchObject({ message: 'swarm-manifest-grants.json could not be read', data: { refusal: 'unread' } });
     expect(Object.hasOwn(unread, 'code')).toBe(false);
-    expect(swarmStores.storeThrew(unread)).toBe(true);
-    const written = thrown([
-      ['name', { string: 'Error' }],
-      ['message', { string: 'swarm-manifest-grants.json could not be written' }],
-    ]);
-    expect(written).not.toHaveProperty('data');
-    expect(swarmStores.storeThrew(written)).toBe(true);
-    const full = thrown([
-      ['name', { string: 'Error' }],
-      ['message', { string: 'Swarm manifest store is full' }],
-      ['code', { string: 'store_full' }],
-    ]);
-    expect(full).toMatchObject({ code: 'store_full' });
-    expect(full).not.toHaveProperty('data');
-    expect(swarmStores.storeThrew(new Error('protocol'))).toBe(false);
-    expect(swarmStores.storeThrew(null)).toBe(false);
+    expect(swarmStores.storeFailed(unread)).toBe(true);
+    for (const message of [
+      'The Swarm feed store could not be written',
+      'The Swarm manifest store could not be written',
+      'The Swarm grants could not be written',
+      'The Swarm grants could not be read',
+      "The Swarm feed store's last write isn't on disk yet; try again",
+      'Internal error',
+    ]) {
+      const written = thrown([
+        ['name', { string: 'Error' }],
+        ['message', { string: message }],
+      ]);
+      expect(written).not.toHaveProperty('data');
+      expect(swarmStores.storeFailed(written)).toBe(true);
+    }
+    for (const [code, message] of [
+      ['store_full', 'Swarm manifest store is full'],
+      ['busy', "Another change of this site's Swarm feed access waits for a signature; try again"],
+      ['storage', "This site's last Swarm disconnect isn't written yet; try again"],
+    ]) {
+      const failed = thrown([
+        ['name', { string: 'Error' }],
+        ['message', { string: message }],
+        ['code', { string: code }],
+      ]);
+      expect(failed).toMatchObject({ code });
+      expect(swarmStores.storeFailed(failed)).toBe(true);
+    }
+    for (const fields of [
+      [
+        ['name', { string: 'Error' }],
+        ['message', { string: 'Publisher identity label must be 80 bytes or less' }],
+      ],
+      [
+        ['name', { string: 'TypeError' }],
+        ['message', { string: 'Cannot convert object to primitive value' }],
+      ],
+      // A store failure's words under another class are no store's.
+      [
+        ['name', { string: 'RangeError' }],
+        ['message', { string: 'The Swarm grants could not be written' }],
+      ],
+      [
+        ['name', { string: 'Error' }],
+        ['message', { string: 'The publisher identity this prompt showed was taken by another one' }],
+        ['code', { string: 'identity_taken' }],
+      ],
+    ]) {
+      const refused = thrown(fields);
+      expect(refused).toBeInstanceOf(Error);
+      expect(swarmStores.storeFailed(refused)).toBe(false);
+    }
+    expect(swarmStores.storeFailed(new Error('protocol'))).toBe(false);
+    expect(swarmStores.storeFailed(Object.assign(new Error('x'), { code: 'storage' }))).toBe(false);
+    expect(swarmStores.storeFailed(null)).toBe(false);
   });
 
   const str = (s) => ({ string: s });

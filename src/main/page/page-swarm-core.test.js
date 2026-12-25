@@ -262,6 +262,7 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     identityWalletEnabled: () => true,
     grantsLoaded: async () => true,
     getPermission: (key) => state.grants.get(key) || null,
+    knownPermission: (key) => ({ known: true, permission: state.grants.get(key) || null }),
     grantPermission: async (key) => state.grants.set(key, { autoApprove: {} }),
     // Each grant write answers as swarm-permissions.js's: false, with
     // nothing written, for a site without a connection.

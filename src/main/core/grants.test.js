@@ -281,6 +281,47 @@ test('observe: the key hidden while it reads, left unread on a read that comes t
   }
 });
 
+// Codex's third look (A): a miss in the mirror is told apart from a grant
+// it can't see for now (`known`): known only once the core's last answer
+// for the key is held, with no read or write of it out.
+test('known: an absent or present grant once the mirror holds the core\'s answer; not known while hidden, read, unread or unloaded', async () => {
+  const core = simulatedGrantCore();
+  core.entries.swarm[SITE] = entry(SITE);
+  await grants._useBackendForTests(null);
+  const store = grants.grantStore('swarm');
+  expect(store.known(SITE)).toEqual({ known: false });
+  await grants._useBackendForTests(core);
+  expect(store.known(SITE)).toEqual({ known: true, record: entry(SITE) });
+  expect(store.known('https://other.example')).toEqual({ known: true, record: null });
+  // Hidden while a refused change's read back is out.
+  const reads = core.holdKeyReads();
+  const observing = store.observe(SITE, 15_000);
+  await settle();
+  expect(store.known(SITE)).toEqual({ known: false });
+  reads.release();
+  await observing;
+  expect(store.known(SITE)).toEqual({ known: true, record: entry(SITE) });
+  // Forgotten at a change event until its read lands.
+  const held = core.holdKeyReads();
+  store.changed(SITE);
+  expect(store.get(SITE)).toBeNull();
+  expect(store.known(SITE)).toEqual({ known: false });
+  held.release();
+  await settle();
+  expect(store.known(SITE)).toEqual({ known: true, record: entry(SITE) });
+  // Left unread by a read that failed.
+  const grantsOf = core.grants;
+  core.grants = async (params) => {
+    if (params.key !== undefined) throw Object.assign(new Error('unreadable'), { code: 'storage' });
+    return grantsOf(params);
+  };
+  await store.readBack(SITE);
+  expect(store.known(SITE)).toEqual({ known: false });
+  core.grants = grantsOf;
+  await store.readBack(SITE);
+  expect(store.known(SITE)).toEqual({ known: true, record: entry(SITE) });
+});
+
 test('refusalOf reads the typed refusals swarm-stores.js marks, and nothing else', () => {
   const typed = (code, refusal) => Object.assign(new Error('x'), { code, data: { refusal } });
   expect(grants.refusalOf(typed('busy', 'waits'))).toBe('waits');

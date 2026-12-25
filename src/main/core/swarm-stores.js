@@ -242,13 +242,36 @@ const TYPED_REFUSALS = Object.freeze({
   }),
 });
 
-// The errors a store op threw (`thrownError`): the op ran in the core's
-// store, which may have changed something before it threw.
-const thrownByStores = new WeakSet();
+// What a store op throws when its store or its files failed, or its change
+// must wait, rather than its own checks of what it was asked: by code (the
+// typed refusals above, a store past its bound), then, uncoded, by message
+// (fc-swarm-provider's and freedom-cored's constants, cored 0.48.0: a
+// file that couldn't be read or written, a feed store write not yet on
+// disk, the manifest world's own internal failure). Such an op may have
+// changed something before it threw (a Disconnect's revoke, a manifest's
+// removals, a journal replayed). Anything else, a TypeError, a RangeError,
+// an argument's own refusal (a label too long), an `identity_taken`, is
+// refused before the store changes anything.
+const STORE_FAILURE_CODES = new Set(['storage', 'busy', 'store_full']);
+const STORE_FAILURE_TEXTS = new Set([
+  'swarm-manifest-grants.json could not be read',
+  'swarm-manifest-grants.json and its backup are unreadable',
+  'The Swarm feed store could not be written',
+  'The Swarm manifest store could not be written',
+  'The Swarm grants could not be written',
+  'The Swarm grants could not be read',
+  "The Swarm feed store's last write isn't on disk yet; try again",
+  'Internal error',
+]);
+const failedInStores = new WeakSet();
 
-/** Whether `err` is what a Swarm store op threw (`thrownError`), as opposed to the protocol's error. */
-function storeThrew(err) {
-  return err !== null && typeof err === 'object' && thrownByStores.has(err);
+/**
+ * Whether `err` is a failure a Swarm store op threw from its store or its
+ * files (`STORE_FAILURE_CODES`, `STORE_FAILURE_TEXTS`), as opposed to its
+ * own validation's refusal or the protocol's error.
+ */
+function storeFailed(err) {
+  return err !== null && typeof err === 'object' && failedInStores.has(err);
 }
 
 /**
@@ -278,7 +301,10 @@ function thrownError(method, value) {
   if (Object.hasOwn(TYPED_REFUSALS, table) && Object.hasOwn(TYPED_REFUSALS[table], message)) {
     err.data = { refusal: TYPED_REFUSALS[table][message] };
   }
-  thrownByStores.add(err);
+  const failed = Object.hasOwn(value, 'code')
+    ? STORE_FAILURE_CODES.has(code)
+    : name === 'Error' && STORE_FAILURE_TEXTS.has(message);
+  if (failed) failedInStores.add(err);
   return err;
 }
 
@@ -362,7 +388,7 @@ module.exports = {
   history: stores.history,
   manifest: stores.manifest,
   createSwarmStores,
-  storeThrew,
+  storeFailed,
   storeParams,
   storeWatchdogMs,
   readStoreAnswer,

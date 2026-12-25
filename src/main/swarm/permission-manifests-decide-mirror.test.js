@@ -678,7 +678,8 @@ describe("a manifest op answered storage: the site's grant read back first, noth
   const UNREAD = "Freedom can't read the permission files right now. Try again in a moment.";
   const WAITS = "Swarm couldn't apply this change yet. Check the site's permissions and try again.";
   const UNFINISHED =
-    "The site was disconnected, but Freedom couldn't finish removing its manifest permissions. Try again in a moment.";
+    "The site was disconnected, but Freedom couldn't finish removing its manifest permissions or confirm the disconnect was saved: the connection could come back after a restart. Try again in a moment.";
+  const NOT_SAVED = "The site was disconnected, but the change couldn't be saved: it would come back at the next start";
   const UNCONFIRMED = "Freedom couldn't confirm whether the site was disconnected. Check again in a moment.";
 
   beforeAll(() => {
@@ -750,7 +751,7 @@ describe("a manifest op answered storage: the site's grant read back first, noth
   // change queued behind it reads the new state; nothing is sent again.
   test.each([
     ['its backup copy unread', typed(undefined, 'swarm-manifest-grants.json could not be read'), { refusal: 'unread' }],
-    ['a feed write that failed', typed(undefined, 'swarm-feeds.json could not be written'), undefined],
+    ['a feed write that failed', typed(undefined, 'The Swarm feed store could not be written'), undefined],
   ])("a Disconnect that took access away, then threw with no code (%s): read back, disconnected, the rest unfinished", async (_what, answer, data) => {
     await connected();
     const core = refusingCore(answer, { removes: true });
@@ -764,6 +765,21 @@ describe("a manifest op answered storage: the site's grant read back first, noth
     expect(failed.data).toEqual(data);
     await queued;
     expect(seen).toEqual([null]);
+    expect(core.ops).toEqual(['disconnect']);
+  });
+
+  // Codex's third look (C): the Swarm grants' write failed after the core
+  // took access away (freedom-cored's GRANTS_WRITE_FAILED, uncoded): the
+  // removal stands in memory only, said as not saved, never as merely
+  // unfinished, nor in the feed debt's words.
+  test('a Disconnect whose grants write failed after the removal: disconnected, said not saved', async () => {
+    await connected();
+    const core = refusingCore(typed(undefined, 'The Swarm grants could not be written'), { removes: true });
+    mockCore.client = core;
+    const failed = await disconnect();
+    expect(failed).toMatchObject({ connection: 'removed', message: NOT_SAVED });
+    expect(failed.message).not.toMatch(/feed access/);
+    expect(permissions.getPermission(SITE)).toBeNull();
     expect(core.ops).toEqual(['disconnect']);
   });
 
@@ -898,6 +914,49 @@ describe("a manifest op answered storage: the site's grant read back first, noth
     expect(ops).toEqual(['activateIdentity']);
   });
 
+  // Codex's third look (A): a change the store refused on its own checks
+  // (here a label of 27 times 界, 81 UTF-8 bytes, which the core refuses
+  // before writing) wrote nothing: nothing is read back, the grant is never
+  // hidden, and the error keeps its words.
+  test.each([
+    ['an argument refused', { name: 'Error', message: 'Publisher identity label must be 80 bytes or less' }],
+    ['a TypeError', { name: 'TypeError', message: 'Cannot convert object to primitive value' }],
+    ['identity_taken', { name: 'Error', message: 'The publisher identity this prompt showed was taken by another one', code: 'identity_taken' }],
+  ])("the chrome's identity change the store refused on its own checks (%s): nothing read back, the grant never hidden", async (_what, thrown) => {
+    await connected();
+    const reads = [];
+    const read = grants.grants.bind(grants);
+    grants.grants = async (params) => {
+      reads.push(params.key);
+      return read(params);
+    };
+    const visible = [];
+    mockCore.client = {
+      async request(_method, params) {
+        if (params.op === 'get-origin-identities') {
+          return { result_typed: writeTyped({ activeIdentityId: 'a', identities: [{ id: 'a', mode: 'app-scoped' }] }) };
+        }
+        visible.push(permissions.getPermission(SITE) !== null);
+        return { error_typed: writeTyped(thrown) };
+      },
+    };
+    try {
+      require('./feed-store').registerFeedStoreIpc();
+      const failed = await mockHandlers
+        .get(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY)({}, SITE, { label: '界'.repeat(27), activate: false })
+        .catch((err) => err);
+      expect(failed).toMatchObject({ message: thrown.message });
+      expect(failed.name).toBe(thrown.name);
+      expect(failed).not.toHaveProperty('connection');
+      expect(reads).toEqual([]);
+      expect(visible).toEqual([true]);
+      expect(permissions.getPermission(SITE)).not.toBeNull();
+      expect(permissions.knownPermission(SITE)).toMatchObject({ known: true, permission: { origin: SITE } });
+    } finally {
+      grants.grants = read;
+    }
+  });
+
   test('another error reads nothing back, and keeps its words', async () => {
     await connected();
     mockCore.client = {
@@ -915,6 +974,252 @@ describe("a manifest op answered storage: the site's grant read back first, noth
       await expect(
         mockHandlers.get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)({}, { origin: SITE, capability: 'publish' })
       ).rejects.toMatchObject({ code: 'busy', message: 'Too many requests in flight' });
+      expect(reads).toEqual([]);
+    } finally {
+      grants.grants = read;
+    }
+  });
+});
+
+// Codex's third look at #1634 (A, B): while a refused change's read back is
+// out (swarm-permissions.js `readBackAfterRefusal`), the site's grant is
+// hidden in main's mirror. A page's request meanwhile waits for that read
+// under the site's lock instead of reading the miss as no connection: a
+// Connect of a site already connected asks nothing, replaces nothing and
+// tells no page `connect`, whether its document's check is fresh or
+// cached; a cached check's poll answers once the read lands, and, if it
+// can't be had, says the permissions are unavailable, nothing opened.
+describe("a page's request while a refused change's read back hides the site's grant", () => {
+  const RESULT = { result: { connected: true, origin: SITE } };
+  const JOURNAL_WAITS = "This site's last Swarm permission change waits to be written; try again";
+  const flush = async () => {
+    for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const until = async (ready) => {
+    for (let i = 0; i < 200 && !ready(); i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(ready()).toBe(true);
+  };
+
+  beforeAll(() => {
+    require('./feed-store').registerFeedStoreIpc();
+  });
+
+  /**
+   * One dispatcher for the site's documents, on main's real lock, mirror
+   * and grant writes: a check that takes the site's lock and needs no
+   * sheet, the core's method answered `RESULT`. `ask(navigation, method)`
+   * is that document's request: its answer, each prompt it shows (a Connect
+   * approved at once), and each event sent; two documents are live.
+   */
+  function world() {
+    const executed = [];
+    const sent = [];
+    const checks = [];
+    const dispatchers = createSwarmDispatchers({
+      identityWalletEnabled: () => true,
+      checkManifest: ({ key }) =>
+        withOriginLock(key, async () => {
+          checks.push(key);
+          return { kind: 'ready' };
+        }),
+      execute: async (method) => {
+        executed.push(method);
+        return RESULT;
+      },
+      guestContents: () => ({ isDestroyed: () => false }),
+      inCustody: () => false,
+    });
+    const documentOf = (navigation) =>
+      Object.freeze({
+        guest: navigation,
+        window: 1,
+        frame: 1,
+        navigation,
+        url: `${SITE}/`,
+        key: SITE,
+        transportKey: SITE,
+        topKey: SITE,
+      });
+    const ask = async (navigation, method = 'swarm_requestAccess', params = {}) => {
+      const prompts = [];
+      const afterAnswer = [];
+      const requester = documentOf(navigation);
+      const context = {
+        id: navigation,
+        requester,
+        provider: 'swarm',
+        method,
+        params,
+        isCurrent: () => true,
+        nameHolds: async () => true,
+        keylessOnceUnheld: () => {},
+        holdsKey: () => true,
+        prompt: async (spec) => {
+          prompts.push(spec.kind);
+          return { approve: true, choices: {} };
+        },
+        pageContext: () => ({ origin: SITE, top_origin: SITE, frame: 1, navigation, agent: false }),
+        signal: new AbortController().signal,
+        afterAnswer: (fn) => afterAnswer.push(fn),
+        liveDocuments: () => [documentOf(1), documentOf(2)],
+        sendEvent: async (target, event, data) => {
+          sent.push([target.navigation, event, data]);
+          return { ok: true };
+        },
+        onDocumentEnded: () => () => {},
+        copied: () => {},
+      };
+      const answer = await dispatchers[`swarm:${method}`](context);
+      for (const fn of afterAnswer) await fn();
+      return { answer, prompts };
+    };
+    return { ask, executed, sent, checks };
+  }
+
+  async function connected() {
+    await grants.grant({ store: 'swarm', change: { op: 'connect', key: SITE } }, null);
+    expect(await permissions.readBack(SITE)).toBe(true);
+  }
+
+  /**
+   * The chrome's identity change, refused by the store after it may have
+   * changed the site's grant (a journal not yet written): its read back
+   * goes out under the site's lock, and is held (`reads`) until the test
+   * releases it. `failReads` makes it, and every key read after it, fail.
+   */
+  async function refusedChange({ failReads = null } = {}) {
+    let reads = null;
+    mockCore.client = {
+      async request(_method, params) {
+        if (params.op === 'get-origin-identities') {
+          return { result_typed: writeTyped({ activeIdentityId: 'a', identities: [{ id: 'a', mode: 'app-scoped' }] }) };
+        }
+        if (failReads) failReads.on = true;
+        else reads = grants.holdKeyReads();
+        return { error_typed: writeTyped({ name: 'Error', message: JOURNAL_WAITS, code: 'storage' }) };
+      },
+    };
+    const changing = mockHandlers
+      .get(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY)({}, SITE, { activate: false })
+      .catch((err) => err);
+    if (!failReads) {
+      await until(() => reads !== null && reads.count > 0);
+      expect(permissions.getPermission(SITE)).toBeNull();
+      expect(permissions.knownPermission(SITE)).toEqual({ known: false });
+    }
+    return { changing, release: () => reads.release() };
+  }
+
+  /** The grant writes a page made: a connect would replace the site's rules. */
+  const pageGrants = () => grants.calls.filter((call) => call.method === 'approval.grant');
+
+  test('a fresh document\'s Connect waits for the read back: no prompt, no new grant, no connect event', async () => {
+    await connected();
+    const { ask, executed, sent } = world();
+    const before = pageGrants().length;
+    const change = await refusedChange();
+    const asking = ask(2);
+    await flush();
+    // The check waits behind the refused change, in the site's lock.
+    expect(executed).toEqual([]);
+    change.release();
+    expect(await change.changing).toMatchObject({ code: 'storage' });
+    const { answer, prompts } = await asking;
+    expect(answer).toEqual(RESULT);
+    expect(prompts).toEqual([]);
+    expect(pageGrants().length).toBe(before);
+    expect(sent).toEqual([]);
+    expect(permissions.getPermission(SITE)).not.toBeNull();
+  });
+
+  test("a cached check's Connect waits for the read back: no prompt, no new grant, no connect event", async () => {
+    await connected();
+    const { ask, executed, sent, checks } = world();
+    // The document connected already: its eager check is cached.
+    expect((await ask(1)).answer).toEqual(RESULT);
+    expect(checks).toEqual([SITE]);
+    const before = pageGrants().length;
+    const change = await refusedChange();
+    const asking = ask(1);
+    await flush();
+    expect(executed).toEqual(['swarm_requestAccess']);
+    change.release();
+    await change.changing;
+    const { answer, prompts } = await asking;
+    expect(answer).toEqual(RESULT);
+    expect(checks).toEqual([SITE]);
+    expect(prompts).toEqual([]);
+    expect(pageGrants().length).toBe(before);
+    expect(sent).toEqual([]);
+  });
+
+  test('a site connected by the Connect prompt is still told, once to each document', async () => {
+    const { ask, sent } = world();
+    const { answer, prompts } = await ask(1);
+    expect(answer).toEqual(RESULT);
+    expect(prompts).toEqual(['swarm.connect']);
+    expect(sent).toEqual([
+      [1, 'connect', { origin: SITE }],
+      [2, 'connect', { origin: SITE }],
+    ]);
+  });
+
+  test("a cached check's upload status poll waits for the read back and answers, never 4100", async () => {
+    await connected();
+    const { ask, executed } = world();
+    expect((await ask(1, 'swarm_getUploadStatus', { tagUid: 1 })).answer).toEqual(RESULT);
+    const change = await refusedChange();
+    const polling = ask(1, 'swarm_getUploadStatus', { tagUid: 1 });
+    await flush();
+    expect(executed).toEqual(['swarm_getUploadStatus']);
+    change.release();
+    await change.changing;
+    expect((await polling).answer).toEqual(RESULT);
+    expect(executed).toEqual(['swarm_getUploadStatus', 'swarm_getUploadStatus']);
+  });
+
+  test("a poll whose grant can't be read back says the permissions are unavailable, nothing opened, until a read lands", async () => {
+    await connected();
+    const { ask, executed } = world();
+    expect((await ask(1, 'swarm_getUploadStatus', { tagUid: 1 })).answer).toEqual(RESULT);
+    const failReads = { on: false };
+    const read = grants.grants.bind(grants);
+    grants.grants = async (params) => {
+      if (failReads.on && params.key !== undefined) throw Object.assign(new Error('the store is unreadable'), { code: 'storage' });
+      return read(params);
+    };
+    try {
+      const change = await refusedChange({ failReads });
+      expect(await change.changing).toMatchObject({ code: 'storage' });
+      // The read back failed: the key is left unread, no grant.
+      expect(permissions.getPermission(SITE)).toBeNull();
+      expect(permissions.knownPermission(SITE)).toEqual({ known: false });
+      const { answer } = await ask(1, 'swarm_getUploadStatus', { tagUid: 1 });
+      expect(answer.error).toMatchObject({ code: 4900, data: { reason: 'grants_unavailable' } });
+      expect(executed).toEqual(['swarm_getUploadStatus']);
+      // A Connect asks nothing and grants nothing either.
+      const connecting = await ask(2);
+      expect(connecting.answer.error).toMatchObject({ code: 4900, data: { reason: 'grants_unavailable' } });
+      expect(connecting.prompts).toEqual([]);
+      // Once the core answers again, the next poll reads the grant back.
+      failReads.on = false;
+      expect((await ask(1, 'swarm_getUploadStatus', { tagUid: 1 })).answer).toEqual(RESULT);
+    } finally {
+      grants.grants = read;
+    }
+  });
+
+  test('a site the core answers has no grant is still refused 4100, with no read while the mirror knows', async () => {
+    const { ask } = world();
+    const reads = [];
+    const read = grants.grants.bind(grants);
+    grants.grants = async (params) => {
+      reads.push(params.key);
+      return read(params);
+    };
+    try {
+      const { answer } = await ask(1, 'swarm_getUploadStatus', { tagUid: 1 });
+      expect(answer.error).toMatchObject({ code: 4100, message: 'Origin not authorized. Call swarm_requestAccess first.' });
       expect(reads).toEqual([]);
     } finally {
       grants.grants = read;
