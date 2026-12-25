@@ -246,17 +246,28 @@ const TYPED_REFUSALS = Object.freeze({
 // must wait, rather than its own checks of what it was asked: by code (the
 // typed refusals above, a store past its bound), then, uncoded, by message
 // (fc-swarm-provider's and freedom-cored's constants, cored 0.48.0: a
-// file that couldn't be read or written, a feed store write not yet on
-// disk, the manifest world's own internal failure). Such an op may have
-// changed something before it threw (a Disconnect's revoke, a manifest's
-// removals, a journal replayed). Anything else, a TypeError, a RangeError,
-// an argument's own refusal (a label too long), an `identity_taken`, is
-// refused before the store changes anything. So is a coded refusal the
-// store makes at its admission gate, before any journal replay or change
-// (`REFUSED_FIRST`): SITE_WAITS, which fc-swarm-provider's `unsettled`
-// (ops/identities.rs) and the manifest decide's D17 gate (ops/manifest.rs)
-// each return first. CHANGED_WAITS can follow a journal replay, and stays
-// a failure.
+// file that couldn't be read or written, the feed store's settlement
+// before a manifest save, which prefixes its write's text (keeper.rs
+// `ChangeError::Write`) or says the store would pass its bound, a feed
+// store write not yet on disk, the manifest world's own internal failure).
+// Such an op may have changed the site's grant before it threw (a
+// Disconnect's revoke, a manifest's removals, a journal replayed).
+//
+// Anything else is no failure of the store's files. Most of it comes before
+// the op changes anything: a TypeError, a RangeError, an argument's own
+// refusal (a label too long), an `identity_taken`. Not all: an identity op
+// can write the new identity and its detach before it derives the owners
+// its answer lists, and a vault locked by then fails that derivation. Such
+// an op changed no connection, so no grant is read back, but the site's
+// signer may have changed (feed-store.js `switchingSigner` turns feed
+// auto-approve off first, and its warning says so): read the identities
+// again before trying it again. A pending journal another op left can also
+// be replayed first, then the op refused on its own checks: the grant then
+// follows the core's `approval.changed`. A coded refusal the store makes at
+// its admission gate (`REFUSED_FIRST`) comes before any replay or change:
+// SITE_WAITS, which fc-swarm-provider's `unsettled` (ops/identities.rs) and
+// the manifest decide's D17 gate (ops/manifest.rs) each return first.
+// CHANGED_WAITS can follow a journal replay, and stays a failure.
 const STORE_FAILURE_CODES = new Set(['storage', 'busy', 'store_full']);
 const REFUSED_FIRST = Object.freeze({
   busy: new Set(["Another change of this site's Swarm feed access waits for a signature; try again"]),
@@ -265,6 +276,8 @@ const STORE_FAILURE_TEXTS = new Set([
   'swarm-manifest-grants.json could not be read',
   'swarm-manifest-grants.json and its backup are unreadable',
   'The Swarm feed store could not be written',
+  "the feed store's write failed: The Swarm feed store could not be written",
+  "the store's file would pass its bound",
   'The Swarm manifest store could not be written',
   'The Swarm grants could not be written',
   'The Swarm grants could not be read',

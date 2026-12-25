@@ -60,7 +60,9 @@ const ANT_WALLET_IDENTITY_ID = 'bee-wallet';
  * that can't be confirmed off refuses the change, unsent, saying why. A
  * change that fails after the rule went off leaves it off, the safe side,
  * and its error says so (the core may have switched the signer before
- * failing). A switch answers the core's state with `feedAutoApprove:
+ * failing: an identity op can write the new identity and its detach before
+ * it derives the owners its answer lists, which a vault locked meanwhile
+ * fails; read the identities again before trying it again). A switch answers the core's state with `feedAutoApprove:
  * 'off'`; a change that kept the signer, the core's state alone.
  */
 async function switchingSigner(origin, plan) {

@@ -425,6 +425,11 @@ describe('answers', () => {
     expect(swarmStores.storeFailed(unread)).toBe(true);
     for (const message of [
       'The Swarm feed store could not be written',
+      // The feed store's settlement before a manifest save, as the release
+      // words it (fc-swarm-provider keeper.rs `ChangeError`): Codex's fourth
+      // look at #1634.
+      "the feed store's write failed: The Swarm feed store could not be written",
+      "the store's file would pass its bound",
       'The Swarm manifest store could not be written',
       'The Swarm grants could not be written',
       'The Swarm grants could not be read',
