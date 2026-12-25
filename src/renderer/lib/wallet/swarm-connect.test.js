@@ -370,6 +370,36 @@ describe('the Swarm banner', () => {
     expect(ctx.manage.showSwarmPermissions).not.toHaveBeenCalledWith('bzz://aaaa');
   });
 
+  // cored 0.48.0 (freedom-core #701, #704): a Disconnect the core refused
+  // with nothing written says why, by main's words (core/grants.js
+  // STORE_UNREAD, CHANGE_WAITS), the two told apart.
+  test.each([
+    [
+      "Nothing was changed: Freedom can't read the permission files right now. Try again in a moment.",
+      "Couldn't disconnect: Freedom can't read the permission files right now. Try again in a moment.",
+    ],
+    [
+      "Nothing was changed: an earlier change to this site's permissions is still being saved. Try again in a moment.",
+      "Couldn't disconnect yet: an earlier change is still being saved. Try again in a moment.",
+    ],
+  ])('a Disconnect refused (%s): the banner says why', async (refused, label) => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const ctx = await onSite();
+    global.window.swarmManifest = {
+      disconnect: jest.fn().mockRejectedValue(new Error(`Error invoking remote method 'swarm:manifest-disconnect': Error: ${refused}`)),
+    };
+    await ctx.elements['swarm-connection-disconnect'].fire('click');
+    await flush();
+    expect(ctx.banner.classList.contains('hidden')).toBe(false);
+    expect(ctx.label.textContent).toBe(label);
+    // Any other failure after it says the plain note.
+    global.window.swarmManifest.disconnect.mockRejectedValue(new Error('core away'));
+    await ctx.elements['swarm-connection-disconnect'].fire('click');
+    await flush();
+    expect(ctx.label.textContent).toBe("Couldn't disconnect. Try again.");
+  });
+
   // Codex's eleventh review of #1599: back on A before A's Disconnect fails,
   // A's fresh read set aside by that answer: A is read again, and says so.
   test("A → B → A, A's Disconnect failing after the return: A's banner comes back, saying so", async () => {

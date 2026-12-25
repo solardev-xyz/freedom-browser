@@ -3000,6 +3000,33 @@ describe('the Swarm auto-approve toggles, as main reads them after each change (
     expect([toggle.checked, toggle.title]).toEqual([true, "Couldn't turn this off: it is still on. Try again."]);
   });
 
+  // cored 0.48.0 (freedom-core #701, #704): a turn-off the core refused with
+  // nothing written says why on the error line, in main's words
+  // (core/grants.js STORE_UNREAD, CHANGE_WAITS), the two told apart.
+  test.each([
+    [
+      "Nothing was changed: Freedom can't read the permission files right now. Try again in a moment.",
+      "Couldn't turn off Publish auto-approve: Freedom can't read the permission files right now. Try again in a moment.",
+    ],
+    [
+      "Nothing was changed: an earlier change to this site's permissions is still being saved. Try again in a moment.",
+      "Couldn't turn off Publish auto-approve yet: an earlier change is still being saved. Try again in a moment.",
+    ],
+  ])('a turn-off refused, read still on: the error line says why (%s)', async (refused, line) => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true);
+    const { getPermission, setAutoApprove } = global.window.swarmPermissions;
+    getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: true } });
+    // As Electron hands main's rejection to the renderer.
+    setAutoApprove.mockRejectedValue(new Error(`Error invoking remote method 'swarm:set-auto-approve': Error: ${refused}`));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect([toggle.checked, toggle.title]).toEqual([true, "Couldn't turn this off: it is still on. Try again."]);
+    const error = ctx.elements['swarm-perms-error'];
+    expect([error.classList.contains('hidden'), error.textContent]).toEqual([false, line]);
+  });
+
   // #1599 on #1629: a turn-off a confirmed read shows still on is said on
   // the error line, each switch on its own, not only in its title.
   test('two turn-offs refused, both read still on: the error line says each switch', async () => {

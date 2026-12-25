@@ -45,9 +45,45 @@
  * - **A failed write** keeps the core's outcome (design 0012, "The files"):
  *   a widening not applied rejects (`storage`, `applied: false`), as
  *   Swarm's failed save did; a narrowing stands, not saved (`applied:
- *   true`), and resolves with a warning; a failed directory flush
- *   (`durable: false`) resolves with a warning, as main's own saves did.
+ *   true`, a disconnect's owed feed revoke among them), and resolves with a
+ *   warning; a failed directory flush (`durable: false`) resolves with a
+ *   warning, as main's own saves did. Whatever the outcome, the key is read
+ *   again before the write answers, so nothing is retried on a stale
+ *   record.
+ * - **A change refused with nothing written** (cored 0.48.0, freedom-core
+ *   #701 and #704) rejects in main's words, its code and data kept
+ *   (`refusedChange`), and the two read apart: a store the core can't read
+ *   (`storage` with `reason: "unread"`, or naming a Swarm store it hasn't
+ *   read, `data.store`, before anything is applied) is STORE_UNREAD; a
+ *   change of a site whose earlier one waits (`busy`, `reason:
+ *   "manifest_journal"` or `"feed_identity"`) is CHANGE_WAITS.
  */
+
+/** A change refused because a store it needs can't be read: nothing written (freedom-core #701). */
+const STORE_UNREAD = "Nothing was changed: Freedom can't read the permission files right now. Try again in a moment.";
+/** A site's change refused while its earlier one waits to be written (freedom-core #704, D17). */
+const CHANGE_WAITS =
+  "Nothing was changed: an earlier change to this site's permissions is still being saved. Try again in a moment.";
+// The core's reasons a site's change waits (design 0015, D17).
+const WAIT_REASONS = new Set(['manifest_journal', 'feed_identity']);
+
+/**
+ * The core's refusal of a permission change that wrote nothing, in main's
+ * words (STORE_UNREAD, CHANGE_WAITS) with its code and data kept, or null
+ * for any other error: a `storage` that applied (`applied: true`) is a
+ * narrowing that stands, and is the caller's to report.
+ */
+function refusedChange(err) {
+  const data = err?.data;
+  let message = null;
+  if (err?.code === 'storage' && data?.applied !== true && (data?.reason === 'unread' || typeof data?.store === 'string')) {
+    message = STORE_UNREAD;
+  } else if (err?.code === 'busy' && WAIT_REASONS.has(data?.reason)) {
+    message = CHANGE_WAITS;
+  }
+  if (message === null) return null;
+  return Object.assign(new Error(message, { cause: err }), { code: err.code, ...(data ? { data } : {}) });
+}
 
 // Logged as the stores' own messages were, on the console.
 const log = console;
@@ -249,10 +285,14 @@ function createMirror(store) {
     await settled(key);
     if (failure) {
       if (failure.code === 'storage' && failure.data?.applied === true) {
-        log.warn(`${label} Changed, but the change could not be saved: it stands until the browser restarts`);
+        log.warn(
+          failure.data.reason === 'feed_revoke_owed'
+            ? `${label} Disconnected, but the revoke of its feed access could not be saved: until it is made, a restart could bring that access back`
+            : `${label} Changed, but the change could not be saved: it stands until the browser restarts`
+        );
         return { saved: false };
       }
-      throw failure;
+      throw refusedChange(failure) ?? failure;
     }
     if (reply?.durable === false) {
       log.warn(`${label} Saved, but the save may not survive a power loss yet (the flush after the rename failed)`);
@@ -478,6 +518,9 @@ function radicleWrite(page) {
 
 module.exports = {
   GRANT_STORES: STORES,
+  STORE_UNREAD,
+  CHANGE_WAITS,
+  refusedChange,
   grantStore,
   radicleWrite,
   attachGrants,

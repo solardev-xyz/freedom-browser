@@ -665,3 +665,93 @@ describe("a manifest decide holds the site's lock until main's mirror has read i
     expect(permissions.getAutoApprove(KEY, 'publish')).toBe(false);
   });
 });
+
+// cored 0.48.0 (freedom-core #701): a manifest op the core answers
+// `storage`, with or without `data.store`, may still have changed the
+// site's grant (a Disconnect already waiting can revoke access before it
+// answers). Main reads the grant back into its mirror before the error goes
+// on, sends nothing again, and says a refusal that wrote nothing in its own
+// words.
+describe("a manifest op answered storage: the site's grant read back first, nothing sent again", () => {
+  beforeAll(() => {
+    permissions.registerSwarmPermissionsIpc();
+    require('./permission-manifests').registerPermissionManifestIpc();
+  });
+
+  /** The core's `swarm.manifest`: `disconnect` revokes the grant, then fails as `fail` says; every op counted. */
+  function failingCore(fail) {
+    const ops = [];
+    return {
+      ops,
+      async request(method, params) {
+        if (method !== 'swarm.manifest') throw new Error(`no ${method} here`);
+        ops.push(params.op);
+        const key = readPlain(params.origin);
+        if (params.op === 'disconnect') await grants.revoke({ store: 'swarm', key, what: 'grant' }, 'chrome');
+        return fail();
+      },
+    };
+  }
+
+  test.each([
+    [
+      'the protocol error naming a store it can\'t read',
+      () => {
+        throw Object.assign(new Error('The Swarm feed store could not be read'), { code: 'storage', data: { store: 'swarm_feeds' } });
+      },
+      require('../core/grants').STORE_UNREAD,
+    ],
+    [
+      "a manifest step's own error, with no store named",
+      () => ({ error_typed: writeTyped({ name: 'Error', message: "The Swarm permissions can't be read yet; try again", code: 'storage' }) }),
+      "The Swarm permissions can't be read yet; try again",
+    ],
+  ])('%s', async (_what, fail, words) => {
+    await grants.grant({ store: 'swarm', change: { op: 'connect', key: SITE } }, null);
+    await permissions.readBack(SITE);
+    expect(permissions.getPermission(SITE)).not.toBeNull();
+    const core = failingCore(fail);
+    mockCore.client = core;
+    const reads = [];
+    const read = grants.grants.bind(grants);
+    grants.grants = async (params) => {
+      reads.push(params.key);
+      return read(params);
+    };
+    try {
+      const failed = await mockHandlers.get(IPC.SWARM_MANIFEST_DISCONNECT)({}, SITE).catch((err) => err);
+      expect(failed).toMatchObject({ code: 'storage', message: words });
+      // Read back before it answered: the mirror holds the core's revoke.
+      expect(reads).toContain(SITE);
+      expect(permissions.getPermission(SITE)).toBeNull();
+      expect(core.ops).toEqual(['disconnect']);
+    } finally {
+      grants.grants = read;
+    }
+  });
+
+  test('another error reads nothing back', async () => {
+    await grants.grant({ store: 'swarm', change: { op: 'connect', key: SITE } }, null);
+    await permissions.readBack(SITE);
+    mockCore.client = {
+      async request() {
+        throw Object.assign(new Error('Too many requests in flight'), { code: 'busy' });
+      },
+    };
+    const reads = [];
+    const read = grants.grants.bind(grants);
+    grants.grants = async (params) => {
+      reads.push(params.key);
+      return read(params);
+    };
+    try {
+      await expect(mockHandlers.get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)({}, { origin: SITE, capability: 'publish' })).rejects.toMatchObject({
+        code: 'busy',
+        message: 'Too many requests in flight',
+      });
+      expect(reads).toEqual([]);
+    } finally {
+      grants.grants = read;
+    }
+  });
+});

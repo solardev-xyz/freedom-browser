@@ -146,6 +146,70 @@ test("a write's outcome as the core reports it: a widening not applied rejects, 
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('may not survive a power loss'));
 });
 
+// cored 0.48.0 (freedom-core #701, #704): a change refused with nothing
+// written, for a store the core can't read (with or without the Swarm store
+// it names) or while the site's earlier change waits, rejects in main's
+// words, the two told apart, its code and data kept; the key is read again
+// before it does, and the write isn't sent again. A disconnect whose feed
+// revoke couldn't be saved stands, as a narrowing not saved does.
+test("a change refused with nothing written: main's words for an unread store and for a waiting change, the key read again, nothing sent again", async () => {
+  const core = simulatedGrantCore();
+  core.entries.swarm[SITE] = entry(SITE, { messaging: { grantedAt: 1 } });
+  await grants._useBackendForTests(core);
+  const store = grants.grantStore('swarm');
+  const refusal = (code, message, data) => Object.assign(new Error(message), { code, data });
+  const cases = [
+    [refusal('storage', "The permission file can't be read yet; try again", { store: 'swarm', reason: 'unread' }), grants.STORE_UNREAD],
+    [refusal('storage', 'The Swarm feed store could not be read', { store: 'swarm_feeds' }), grants.STORE_UNREAD],
+    [refusal('storage', 'The Swarm manifest store could not be read', { store: 'swarm_manifests' }), grants.STORE_UNREAD],
+    [
+      refusal('busy', "This site's last Swarm permission change waits to be written; try again", {
+        store: 'swarm',
+        reason: 'manifest_journal',
+      }),
+      grants.CHANGE_WAITS,
+    ],
+    [
+      refusal('busy', "Another change of this site's Swarm feed access waits for a signature; try again", {
+        store: 'swarm',
+        reason: 'feed_identity',
+      }),
+      grants.CHANGE_WAITS,
+    ],
+  ];
+  expect(grants.STORE_UNREAD).not.toBe(grants.CHANGE_WAITS);
+  const reads = [];
+  const grantsOf = core.grants;
+  core.grants = (params) => {
+    reads.push(params.key);
+    return grantsOf(params);
+  };
+  const revoke = jest.spyOn(core, 'revoke');
+  for (const [refused, words] of cases) {
+    reads.length = 0;
+    revoke.mockClear();
+    core.failNext('approval.revoke', refused);
+    const failed = await store.revoke(SITE, 'messaging', 'chrome').catch((err) => err);
+    expect(failed).toMatchObject({ message: words, code: refused.code, data: refused.data });
+    expect(failed.cause).toBe(refused);
+    expect(reads).toEqual([SITE]);
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(store.get(SITE).messaging).toEqual({ grantedAt: 1 });
+  }
+  // Any other refusal keeps the core's words.
+  const other = refusal('busy', 'Too many requests in flight', undefined);
+  core.failNext('approval.revoke', other);
+  await expect(store.revoke(SITE, 'messaging', 'chrome')).rejects.toBe(other);
+  // A disconnect made, its feed revoke owed and not on disk: it stands.
+  core.failNext(
+    'approval.revoke',
+    refusal('storage', 'The permission file could not be written', { store: 'swarm', applied: true, reason: 'feed_revoke_owed' })
+  );
+  expect(await store.revoke(SITE, 'grant', 'chrome')).toEqual({ saved: false });
+  expect(store.get(SITE)).toBeNull();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('the revoke of its feed access could not be saved'));
+});
+
 test('a load that fails holds nothing, and reports none loaded', async () => {
   const core = simulatedGrantCore();
   core.entries.swarm[SITE] = entry(SITE);

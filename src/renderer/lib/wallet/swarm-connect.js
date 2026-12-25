@@ -21,12 +21,25 @@ let currentBannerPermissionKey = null;
 
 const BANNER_LABEL = 'Publishing via Swarm';
 const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
+// A Disconnect the core refused with nothing written (core/grants.js
+// `STORE_UNREAD`, `CHANGE_WAITS`; cored 0.48.0), by main's words in the
+// error: a store it can't read, or an earlier change still being saved.
+const DISCONNECT_UNREAD_TEXT = "Couldn't disconnect: Freedom can't read the permission files right now. Try again in a moment.";
+const DISCONNECT_WAITS_TEXT = "Couldn't disconnect yet: an earlier change is still being saved. Try again in a moment.";
+const refusedDisconnectText = (err) => {
+  const message = String(err?.message ?? err ?? '');
+  if (message.includes("Freedom can't read the permission files right now")) return DISCONNECT_UNREAD_TEXT;
+  if (message.includes("an earlier change to this site's permissions is still being saved")) return DISCONNECT_WAITS_TEXT;
+  return DISCONNECT_FAILED_TEXT;
+};
 const MANAGE_UNREAD_TEXT = "Couldn't read this site's permissions. Try again.";
 // Sites whose Disconnect Freedom couldn't confirm, and sites whose Manage
 // couldn't read them (the screen opens all the same, saying so), each with
 // when it happened: the banner says the most recent in place of its label
 // while it stands (#1599).
 const failedDisconnects = new Map();
+// What each failed Disconnect says (`refusedDisconnectText`).
+const disconnectTexts = new Map();
 const unreadManages = new Map();
 let failures = 0;
 
@@ -95,7 +108,7 @@ function paintLabel(key) {
   const disconnect = failedDisconnects.get(key) ?? 0;
   const manage = unreadManages.get(key) ?? 0;
   if (!disconnect && !manage) swarmConnectionLabel.textContent = BANNER_LABEL;
-  else swarmConnectionLabel.textContent = disconnect > manage ? DISCONNECT_FAILED_TEXT : MANAGE_UNREAD_TEXT;
+  else swarmConnectionLabel.textContent = disconnect > manage ? (disconnectTexts.get(key) ?? DISCONNECT_FAILED_TEXT) : MANAGE_UNREAD_TEXT;
 }
 
 /**
@@ -164,6 +177,7 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
   const permission = answer.permission;
   if (!permission) {
     failedDisconnects.delete(permissionKey);
+    disconnectTexts.delete(permissionKey);
     unreadManages.delete(permissionKey);
     hideBanner();
     return;
@@ -203,6 +217,7 @@ export async function disconnectSwarmApp(permissionKey = null) {
     }
     noteDisconnect(key);
     failedDisconnects.delete(key);
+    disconnectTexts.delete(key);
     unreadManages.delete(key);
     console.log('[SwarmConnect] Disconnected:', key);
     // Main tells every open page of the site (freedom-core design 0011,
@@ -219,6 +234,7 @@ export async function disconnectSwarmApp(permissionKey = null) {
     // in front with no banner up (gone back to it while the Disconnect ran,
     // its read set aside by this answer) is read again, and shows it (#1599).
     failedDisconnects.set(key, ++failures);
+    disconnectTexts.set(key, refusedDisconnectText(err));
     if (key === currentBannerPermissionKey) paintLabel(key);
     else if (key === getPermissionKey(getActivePageUrl())) void updateSwarmConnectionBanner();
     return false;

@@ -979,6 +979,19 @@ const SWARM_SWITCHES = {
 const RULE_NOT_SAVED = "turned off, but the change couldn't be saved: it would come back at the next start";
 const turnedOffUnsaved = (err) => String(err?.message ?? err ?? '').includes(RULE_NOT_SAVED);
 
+// Main's words for a change the core refused with nothing written
+// (core/grants.js `STORE_UNREAD`, `CHANGE_WAITS`; cored 0.48.0): a store it
+// can't read, or an earlier change of the site still being saved. Told
+// apart on the switch's error line, inside Electron's IPC wrapper too.
+const STORE_UNREAD_WORDS = "Freedom can't read the permission files right now";
+const CHANGE_WAITS_WORDS = "an earlier change to this site's permissions is still being saved";
+function refusedWhy(err) {
+  const message = String(err?.message ?? err ?? '');
+  if (message.includes(STORE_UNREAD_WORDS)) return 'unread';
+  if (message.includes(CHANGE_WAITS_WORDS)) return 'waits';
+  return null;
+}
+
 // A switch's own outcome note (its title), by what came of turning it off.
 const SWITCH_STILL_ON = "Couldn't turn this off: it is still on. Try again.";
 const SWITCH_MAY_BE_ON = "Couldn't turn this off: it may still be on. Try again.";
@@ -997,13 +1010,15 @@ const SWITCH_NOT_SAVED = 'Turned off, but not saved: it may come back after a re
  */
 async function turnSwarmSwitchOff(view, toggle, turnOff, type, sync) {
   if (!swarmViewIs(view)) return;
-  const change = beginSwarmChange(view, `switch ${type}`, (answer, read) => saySwitchOutcome(view, toggle, type, answer, read, sync));
+  let why = null;
+  const change = beginSwarmChange(view, `switch ${type}`, (answer, read) => saySwitchOutcome(view, toggle, type, answer, read, sync, why));
   let answer = 'refused';
   try {
     if ((await turnOff(view.key)) === true) answer = 'off';
   } catch (err) {
     console.error(`[WalletUI] Turning off Swarm ${type} failed:`, err);
     answer = turnedOffUnsaved(err) ? 'unsaved' : 'failed';
+    why = refusedWhy(err);
   }
   answerSwarmChange(change, answer);
   if (!swarmViewIs(view)) return;
@@ -1021,7 +1036,7 @@ async function turnSwarmSwitchOff(view, toggle, turnOff, type, sync) {
  * that the screen's error line says too, for an off switch can't be tried
  * again. Kept till the switch's own next outcome (#1599).
  */
-function saySwitchOutcome(view, toggle, type, answer, read, sync) {
+function saySwitchOutcome(view, toggle, type, answer, read, sync, why = null) {
   if (!toggle) return;
   const turnedOff = answer === 'off' || answer === 'unsaved';
   const on = read.permissionRead ? SWARM_SWITCHES[type].on(read.permission) : !turnedOff;
@@ -1043,9 +1058,20 @@ function saySwitchOutcome(view, toggle, type, answer, read, sync) {
   // says it, and the switch's note alone stands (#1599).
   let error = '';
   if (note === SWITCH_NOT_SAVED) error = `${SWARM_SWITCHES[type].name} was turned off, but not saved: it may come back after a restart.`;
-  else if (note === SWITCH_STILL_ON) error = `Couldn't turn off ${SWARM_SWITCHES[type].name}: it is still on. Try again.`;
+  else if (note === SWITCH_STILL_ON) error = stillOnError(SWARM_SWITCHES[type].name, why);
   setSwarmControlError(`switch ${type}`, error);
   sync();
+}
+
+/**
+ * The error line for a switch a confirmed read shows still on, saying why
+ * where main said (`refusedWhy`): a store the core can't read, or an
+ * earlier change still being saved; else that it is still on.
+ */
+function stillOnError(name, why) {
+  if (why === 'unread') return `Couldn't turn off ${name}: Freedom can't read the permission files right now. Try again in a moment.`;
+  if (why === 'waits') return `Couldn't turn off ${name} yet: an earlier change is still being saved. Try again in a moment.`;
+  return `Couldn't turn off ${name}: it is still on. Try again.`;
 }
 
 /**

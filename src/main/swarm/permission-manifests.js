@@ -25,7 +25,14 @@
  *   `answerManifestAsk`), and main fetches it on the asking window's
  *   session, or answers `{ failed: true }`;
  * - the core detaches a projection the user changed (D17) and replays its
- *   own journal.
+ *   own journal;
+ * - an op the core answers `storage` (cored 0.48.0, freedom-core #701: a
+ *   store it can't read, with `data.store` or, from a manifest step's own
+ *   error, without) may still have changed the site's grant (a Disconnect
+ *   already waiting can revoke access before it answers), so the grant is
+ *   read back into main's mirror before the error goes on, and nothing is
+ *   sent again (`readBackAfterStorage`); a refusal that wrote nothing
+ *   rejects in main's words (core/grants.js `refusedChange`).
  */
 
 const { ipcMain } = require('electron');
@@ -374,10 +381,40 @@ async function decideThroughCore(key, token, outcome, { recheck, holds }) {
   const origin = normalizeOrigin(key);
   return withOriginLock(key, async () => {
     const live = Boolean(await recheck()) && Boolean(holds());
-    const decided = await coreManifest('decide', { key: origin, token, outcome, live });
+    const decided = await readBackAfterStorage(origin, () =>
+      coreManifest('decide', { key: origin, token, outcome, live })
+    );
     if (decided?.allowed) await grantReadBack(origin);
     return decided;
   });
+}
+
+/**
+ * `op()`, a manifest op for `origin`'s record, under the site's lock: one
+ * the core answers `storage` (freedom-core #701), with or without
+ * `data.store`, has the site's grant read back into main's mirror
+ * (`permissions.readBack`, bounded as `grantReadBack` is) before its error
+ * goes on, for the op may have changed the grant before the core refused
+ * it; nothing is sent again. A refusal that wrote nothing goes on in main's
+ * words (core/grants.js `refusedChange`).
+ */
+async function readBackAfterStorage(origin, op) {
+  try {
+    return await op();
+  } catch (err) {
+    if (err?.code === 'storage') {
+      let timer = null;
+      const late = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(false), GRANT_READ_BACK_MS);
+      });
+      try {
+        await Promise.race([permissions.readBack(origin).catch(() => false), late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw require('../core/grants').refusedChange(err) ?? err;
+  }
 }
 
 /**
@@ -407,9 +444,14 @@ async function grantReadBack(origin) {
   }
 }
 
-/** The chrome's request on the manifest store: the core's op `op` with the site's key normalized. */
+/**
+ * The chrome's request on the manifest store: the core's op `op` with the
+ * site's key normalized, its grant read back after a `storage` answer
+ * (`readBackAfterStorage`).
+ */
 function chromeRequest(op, origin, members) {
-  return coreManifest(op, { origin: normalizeOrigin(origin), ...members });
+  const key = normalizeOrigin(origin);
+  return readBackAfterStorage(key, () => coreManifest(op, { origin: key, ...members }));
 }
 
 function registerPermissionManifestIpc() {
