@@ -381,6 +381,43 @@ describe('answers', () => {
     else expect(err).not.toHaveProperty('data');
   });
 
+  // Codex's second look: the manifest's read, or its backup's copy after a
+  // Disconnect's revoke, throws with no code; main reads it as an unread
+  // store, the error as it was. Any thrown error is marked as the store's
+  // (`storeThrew`), unlike the protocol's own.
+  test('an uncoded "could not be read" of the manifest file is an unread store; every thrown error is the store\'s', () => {
+    const thrown = (fields) => {
+      try {
+        readStoreAnswer('swarm.manifest', { error_typed: { object: fields } });
+      } catch (e) {
+        return e;
+      }
+      return null;
+    };
+    const unread = thrown([
+      ['name', { string: 'Error' }],
+      ['message', { string: 'swarm-manifest-grants.json could not be read' }],
+    ]);
+    expect(unread).toMatchObject({ message: 'swarm-manifest-grants.json could not be read', data: { refusal: 'unread' } });
+    expect(Object.hasOwn(unread, 'code')).toBe(false);
+    expect(swarmStores.storeThrew(unread)).toBe(true);
+    const written = thrown([
+      ['name', { string: 'Error' }],
+      ['message', { string: 'swarm-manifest-grants.json could not be written' }],
+    ]);
+    expect(written).not.toHaveProperty('data');
+    expect(swarmStores.storeThrew(written)).toBe(true);
+    const full = thrown([
+      ['name', { string: 'Error' }],
+      ['message', { string: 'Swarm manifest store is full' }],
+      ['code', { string: 'store_full' }],
+    ]);
+    expect(full).toMatchObject({ code: 'store_full' });
+    expect(full).not.toHaveProperty('data');
+    expect(swarmStores.storeThrew(new Error('protocol'))).toBe(false);
+    expect(swarmStores.storeThrew(null)).toBe(false);
+  });
+
   const str = (s) => ({ string: s });
   test.each([
     ['null', null],
