@@ -1,1 +1,2 @@
-- Payments waiting lists every held payment, and Freedom settles each once final, even when one of them is too large for the identity core to send in one piece ([#1637](https://github.com/solardev-xyz/freedom-browser/pull/1637))
+- A large payment no longer hides other payments in Payments waiting or prevents the tracker from settling them ([#1637](https://github.com/solardev-xyz/freedom-browser/pull/1637))
+  - The tracker can reconstruct a missing history row for a direct ERC-20 `transfer` from its calldata
