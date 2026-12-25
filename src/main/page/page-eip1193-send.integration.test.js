@@ -229,10 +229,13 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
     touched: [],
     edit: null,
     alter: null,
+    expectAs: null,
   };
   const wallets = [
     { index: 0, name: 'Main Wallet', address: VAULT_ACCOUNT, type: 'mnemonic' },
-    { index: LEDGER_INDEX, name: 'Ledger', address: DEVICE.address, type: 'ledger' },
+    // A Ledger's record has its path, as ledger.add writes it: from cored
+    // 0.48.0 (freedom-core #702) the core signs as no Ledger record without one.
+    { index: LEDGER_INDEX, name: 'Ledger', address: DEVICE.address, type: 'ledger', path: "44'/60'/0'/0/0" },
     { index: PHONE_INDEX, name: 'Phone', address: DEVICE.address, type: 'remote' },
     // A Safe serves a dApp once it is deployed on Gnosis.
     { index: SAFE_INDEX, name: 'Safe', address: SAFE_ADDRESS, type: 'safe', deployed: { 100: true } },
@@ -297,7 +300,9 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
 
   // A vault account's signature: the core's form, changed by `edit` if a
   // test says so, presented with the token (`signingAuthorization`) or
-  // under the site's rule (`{ standing }`), as signers.js presents it.
+  // under the site's rule (`{ standing }`), with the `expect` main passes
+  // on (a rule's `send.expect`, cored 0.48.0; `expectAs` stands in another
+  // address), as signers.js presents it.
   async function vaultSigned(index, built, authorized) {
     const { toCoreTransaction } = require('../wallet/signing-utils');
     const { tx } = toCoreTransaction(built);
@@ -305,9 +310,10 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
     const options = authorized.confirmation
       ? sc.signingAuthorization(authorized.confirmation)
       : { authorization: { standing: { ...authorized.standing } }, page: authorized.page };
+    if (authorized.expect) options.expect = paid.expectAs ? { ...authorized.expect, address: paid.expectAs } : authorized.expect;
     const { token, ...authorization } = options.authorization;
     if (authorized.confirmation) expect(typeof token).toBe('string');
-    paid.presented.push({ tx: { ...tx }, authorization, page: options.page });
+    paid.presented.push({ tx: { ...tx }, authorization, page: options.page, ...(options.expect ? { expect: options.expect } : {}) });
     let reply;
     try {
       reply = await vaultBackend.sign.transaction({ kind: 'account', index }, tx, options);
@@ -768,7 +774,10 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
     const ruled = await page.ask('eth_sendTransaction', [CALL]);
     expect(ruled.result).toBe(paid.signed[1].hash);
     expect(env.prompts()).toHaveLength(prompted);
-    expect(paid.replies.at(-1)).toEqual({ send: { kind: 'dapp-send', account: 0, tx: PREPARED, standing: true } });
+    // With `vault_meta` moved, the sender the vault confirmed (freedom-core
+    // #702), passed on unchanged beside `{ standing }`.
+    const sender = { address: VAULT_ACCOUNT, kind: 'vault' };
+    expect(paid.replies.at(-1)).toEqual({ send: { kind: 'dapp-send', account: 0, tx: PREPARED, standing: true, expect: sender } });
     expect(paid.turns).toEqual([
       [site, true],
       [site, false],
@@ -777,9 +786,28 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
       tx: PRESENTED,
       authorization: { standing: { paused: false } },
       page: expect.objectContaining({ origin: site, agent: false }),
+      expect: sender,
     });
     expect(paid.touched.map((touch) => touch.site)).toEqual([site]);
     await expect(paid.touched[0].reply).resolves.toEqual(expect.any(Object));
+
+    // Signed as any other address, the core refuses it `signer_changed`, and
+    // the page hears main's words: nothing signed, nothing sent again.
+    paid.expectAs = getAddress('0x' + '77'.repeat(20));
+    try {
+      const changed = await page.ask('eth_sendTransaction', [CALL]);
+      expect(changed).toEqual({
+        error: {
+          code: -32603,
+          message: 'The account changed while you were approving; nothing was signed. Please review it again.',
+        },
+      });
+      expect(paid.refused.at(-1)).toBe('signer_changed');
+      expect(paid.signed).toHaveLength(2);
+      expect(paid.presented).toHaveLength(3);
+    } finally {
+      paid.expectAs = null;
+    }
 
     // Paused: the core reads world.paused and asks; a reject signs nothing.
     state.paused = true;
