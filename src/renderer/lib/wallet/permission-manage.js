@@ -1014,10 +1014,13 @@ function saySwitchOutcome(toggle, type, answer, read, sync) {
   if (on) note = read.permissionRead ? SWITCH_STILL_ON : SWITCH_MAY_BE_ON;
   else if (answer === 'unsaved') note = SWITCH_NOT_SAVED;
   setSwarmSwitchNote(toggle, note);
-  setSwarmControlError(
-    `switch ${type}`,
-    note === SWITCH_NOT_SAVED ? `${SWARM_SWITCHES[type].name} was turned off, but not saved: it may come back after a restart.` : ''
-  );
+  // On the error line too: a turn-off not saved, and one a confirmed read
+  // shows still on. While the read failed, the screen's unreadable message
+  // says it, and the switch's note alone stands (#1599).
+  let error = '';
+  if (note === SWITCH_NOT_SAVED) error = `${SWARM_SWITCHES[type].name} was turned off, but not saved: it may come back after a restart.`;
+  else if (note === SWITCH_STILL_ON) error = `Couldn't turn off ${SWARM_SWITCHES[type].name}: it is still on. Try again.`;
+  setSwarmControlError(`switch ${type}`, error);
   sync();
 }
 
@@ -1142,6 +1145,23 @@ function noteNewestSwarmRead(view, read) {
  */
 function renderSwarmSwitches(permission) {
   swarmPermsSwitches?.classList.remove('hidden');
+  // A switch this confirmed reading shows off, as the user asked: a note
+  // that it couldn't be turned off no longer holds (another tab turned it
+  // off, say), and goes with its error. Not saved stays: that off can come
+  // back after a restart (#1599).
+  for (const [type, toggle] of [
+    ['publish', swarmPermsPublishToggle],
+    ['feeds', swarmPermsFeedsToggle],
+    ['signing', swarmPermsSigningToggle],
+    ['messaging', swarmPermsMessagingToggle],
+    ['storage', swarmPermsStorageToggle],
+  ]) {
+    const note = toggle ? swarmSwitchNotes.get(toggle) : null;
+    if ((note === SWITCH_STILL_ON || note === SWITCH_MAY_BE_ON) && !SWARM_SWITCHES[type].on(permission)) {
+      setSwarmSwitchNote(toggle, null);
+      setSwarmControlError(`switch ${type}`, '');
+    }
+  }
   if (swarmPermsPublishToggle) swarmPermsPublishToggle.checked = SWARM_SWITCHES.publish.on(permission);
   if (swarmPermsFeedsToggle) swarmPermsFeedsToggle.checked = SWARM_SWITCHES.feeds.on(permission);
   if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = SWARM_SWITCHES.signing.on(permission);

@@ -2981,13 +2981,75 @@ describe('the Swarm auto-approve toggles, as main reads them after each change (
       false,
       "Couldn't read this site's permissions from the identity core. What's shown may be out of date.",
     ]);
-    // The next reading clears it.
+    // The next reading clears the unreadable message. The retry main
+    // refused, read still on, is said on the error line instead (#1599).
     getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: true } });
     setAutoApprove.mockResolvedValue(false);
     toggle.checked = false;
     await toggle.fire('change');
-    expect(error.classList.contains('hidden')).toBe(true);
+    expect([error.classList.contains('hidden'), error.textContent]).toEqual([
+      false,
+      "Couldn't turn off Publish auto-approve: it is still on. Try again.",
+    ]);
     expect([toggle.checked, toggle.title]).toEqual([true, "Couldn't turn this off: it is still on. Try again."]);
+  });
+
+  // #1599 on #1629: a turn-off a confirmed read shows still on is said on
+  // the error line, each switch on its own, not only in its title.
+  test('two turn-offs refused, both read still on: the error line says each switch', async () => {
+    const ctx = await loadPermissionManage();
+    const publish = await showSwarm(ctx, true);
+    const { getPermission, setAutoApprove } = global.window.swarmPermissions;
+    getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { publish: true, signing: true } });
+    setAutoApprove.mockResolvedValue(false);
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    const signing = ctx.elements['swarm-perms-signing-toggle'];
+    publish.checked = false;
+    await publish.fire('change');
+    signing.checked = false;
+    await signing.fire('change');
+    const error = ctx.elements['swarm-perms-error'];
+    expect(error.classList.contains('hidden')).toBe(false);
+    expect(error.textContent).toContain("Couldn't turn off Publish auto-approve: it is still on. Try again.");
+    expect(error.textContent).toContain("Couldn't turn off Signing auto-approve: it is still on. Try again.");
+  });
+
+  // #1599 on #1629: a newer confirmed reading showing the switch off, as the
+  // user asked (another tab turned it off), drops its "still on" note and
+  // error. A not-saved note stays: that off can come back after a restart.
+  test("a refused turn-off's note, then a reading with the rule off: the note and its error go; a not-saved note stays", async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const ctx = await loadPermissionManage();
+    const publish = await showSwarm(ctx, true);
+    const { getPermission, setAutoApprove } = global.window.swarmPermissions;
+    const reading = (autoApprove, messaging = { grantedAt: 1 }) => ({ origin: 'bzz://aaaa', autoApprove, messaging });
+    getPermission.mockResolvedValue(reading({ publish: true, signing: true }));
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    const signing = ctx.elements['swarm-perms-signing-toggle'];
+    const messaging = ctx.elements['swarm-perms-messaging-toggle'];
+    const error = ctx.elements['swarm-perms-error'];
+    // Publish refused, read still on.
+    setAutoApprove.mockResolvedValue(false);
+    publish.checked = false;
+    await publish.fire('change');
+    expect(publish.title).toBe("Couldn't turn this off: it is still on. Try again.");
+    // Signing turned off but not saved.
+    setAutoApprove.mockRejectedValue(new Error("Auto-approve signing was turned off, but the change couldn't be saved: it would come back at the next start"));
+    getPermission.mockResolvedValue(reading({ publish: true, signing: false }));
+    signing.checked = false;
+    await signing.fire('change');
+    expect(signing.title).toBe('Turned off, but not saved: it may come back after a restart.');
+    expect(error.textContent).toContain("Couldn't turn off Publish auto-approve");
+    // Another tab turns Publish off. Messaging's change brings the screen's
+    // next reading, which shows it.
+    global.window.swarmPermissions.revokeMessaging = jest.fn(async () => true);
+    getPermission.mockResolvedValue(reading({ publish: false, signing: false }, null));
+    messaging.checked = false;
+    await messaging.fire('change');
+    expect([publish.checked, publish.title]).toEqual([false, 'Turn this on with “Always allow” on a publish request from this site']);
+    expect(error.textContent).not.toContain("Couldn't turn off Publish auto-approve");
+    expect(signing.title).toBe('Turned off, but not saved: it may come back after a restart.');
+    expect(error.textContent).toContain('Signing auto-approve was turned off, but not saved');
   });
 
   test("a site the core can't be asked about opens with no switches, and says so", async () => {
