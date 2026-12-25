@@ -2206,6 +2206,104 @@ describe("Couldn't confirm, and closing by hand (#94)", () => {
     expect((await running.store.get(sent.intentId)).state).toBe('retired');
   });
 
+  // Codex's review of #1637: the list reads a contract call's summary,
+  // then its calldata and its hashes. A replacement committed between the
+  // summary and those reads isn't mixed into the row: it is the summary's
+  // revision whole (its hash, its fees, and as Couldn't confirm the hashes
+  // up to its own), and the next list shows the replacement.
+  test("a replacement committed between a contract call's summary and its detail reads: listed as the summary's revision, the replacement the next time", async () => {
+    const running = startClosing();
+    const CALL = { chainId: 100, to: CONTRACT, value: '0', data: '0xabcdef12', gasLimit: '60000', gasPrice: '1000000000' };
+    const { token } = await running.confirm('wallet-send', { ...CALL, maxFeePerGas: undefined, maxPriorityFeePerGas: undefined });
+    const sent = await running.walletSend({}, CALL, {}, { confirmation: token });
+    expect(sent).toMatchObject({ success: true, nonce: 7 });
+    chainOf();
+    await aDayLater(running);
+    const raw = await ALICE.signTransaction({
+      type: 0,
+      chainId: 100,
+      nonce: 7,
+      to: CONTRACT,
+      value: 0n,
+      data: CALL.data,
+      gasLimit: 60000n,
+      gasPrice: 2_000_000_000n,
+    });
+    const replacement = keccak256(raw);
+    const sim = require('../core/vault-backend').simulatedIntents;
+    // Two pages of calldata: the replacement commits before the first.
+    sim.fieldsPage = 2;
+    const fields = sim.intents.fields;
+    let committed = false;
+    sim.intents.fields = async (params) => {
+      if (!committed) {
+        committed = true;
+        await running.store.commit({
+          intentId: sent.intentId,
+          chainId: 100,
+          sender: ALICE.address,
+          nonce: 7,
+          hash: replacement,
+          raw,
+          via: 'replacement',
+        });
+      }
+      return fields(params);
+    };
+    let listed;
+    try {
+      listed = await running.list();
+    } finally {
+      sim.intents.fields = fields;
+    }
+    expect(committed).toBe(true);
+    expect(listed).toEqual([
+      expect.objectContaining({
+        intentId: sent.intentId,
+        hash: sent.hash,
+        fields: expect.objectContaining({ to: CONTRACT, data: CALL.data, gasPrice: '1000000000' }),
+        couldntConfirm: expect.objectContaining({
+          hashes: [{ hash: sent.hash, explorerUrl: `https://explorer.test/100/${sent.hash}` }],
+        }),
+      }),
+    ]);
+
+    const [now] = await running.list();
+    expect(now).toMatchObject({
+      intentId: sent.intentId,
+      hash: replacement,
+      fields: { data: CALL.data, gasPrice: '2000000000' },
+    });
+    expect(now.couldntConfirm.hashes.map(({ hash }) => hash)).toEqual([sent.hash, replacement]);
+  });
+
+  // A history whose part up to the summary's `hashCount` doesn't end at the
+  // summary's hash is not the summary's: the intent isn't listed with it,
+  // and the next list reads it again.
+  test("hashes that don't end at the summary's hash aren't listed with it", async () => {
+    const running = startClosing();
+    const sent = await running.send();
+    chainOf();
+    await aDayLater(running);
+    const sim = require('../core/vault-backend').simulatedIntents;
+    const hashes = sim.intents.hashes;
+    sim.intents.hashes = async (params) => {
+      const page = await hashes(params);
+      return { ...page, hashes: page.hashes.map((entry) => ({ ...entry, hash: OTHER })) };
+    };
+    try {
+      expect(await running.list()).toEqual([]);
+    } finally {
+      sim.intents.hashes = hashes;
+    }
+    expect(await running.list()).toEqual([
+      expect.objectContaining({
+        intentId: sent.intentId,
+        couldntConfirm: expect.objectContaining({ hashes: [expect.objectContaining({ hash: sent.hash })] }),
+      }),
+    ]);
+  });
+
   test('closing needs a confirmation of this payment', async () => {
     const running = startClosing();
     const sent = await running.send();

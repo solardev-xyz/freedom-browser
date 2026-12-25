@@ -253,15 +253,11 @@ async function currentIntent(intentId) {
 }
 
 /**
- * What Couldn't confirm shows of a held intent, or null when it isn't
- * shown: its hashes, each with a block-explorer link, and whether it may
- * be closed by hand. A summary's hashes are read in pages (intent-store.js
- * `hashes`), only for one shown.
+ * What Couldn't confirm shows of a held intent shown as Couldn't confirm
+ * (`state`, the tracker's): `hashes`, each with a block-explorer link,
+ * and whether it may be closed by hand.
  */
-async function couldntConfirmOf(view, tracker, store) {
-  const state = tracker.couldntConfirm(view);
-  if (!state) return null;
-  const hashes = view.hashes ?? (await store.hashes(view.intentId));
+function couldntConfirmOf(view, state, hashes) {
   return {
     since: state.since,
     closable: state.closable,
@@ -273,40 +269,62 @@ async function couldntConfirmOf(view, tracker, store) {
 }
 
 /**
+ * A held intent's hashes as its summary (intent-store.js `held`) has
+ * them, oldest first: its history read in pages (intent-store.js
+ * `hashes`) up to the summary's `hashCount`, so a replacement committed
+ * since, which only adds to the history, isn't shown with the summary's
+ * transaction and fees. Null when that part of the history doesn't end
+ * at the summary's `hash`: it is not the summary's, and the intent isn't
+ * listed until a next list reads it again.
+ */
+async function summaryHashes(view, store) {
+  if (view.hashes) return view.hashes;
+  const prefix = (await store.hashes(view.intentId)).slice(0, view.hashCount);
+  const last = prefix[prefix.length - 1];
+  return prefix.length === view.hashCount && last?.hash === view.hash ? prefix : null;
+}
+
+/**
+ * A summary's fields (intent-store.js `held`) as a whole view gives them,
+ * `data` its calldata in place of `dataBytes`.
+ */
+function wholeFields(fields, data) {
+  return {
+    type: fields.type,
+    to: fields.to,
+    value: fields.value,
+    data,
+    gasLimit: fields.gasLimit,
+    maxFeePerGas: fields.maxFeePerGas,
+    maxPriorityFeePerGas: fields.maxPriorityFeePerGas,
+    gasPrice: fields.gasPrice,
+  };
+}
+
+/**
  * A held intent's summary (intent-store.js `held`) with its fields as a
  * whole view gives them, its calldata read in pages where it has any
  * (intent-store.js `fields`); or null for one whose fields went or whose
  * pages didn't add up to the summary's `dataBytes` (it closed between the
  * listing and these reads, its fields cleared), or that the core no longer
- * knows (`INTENT_UNKNOWN`): it isn't listed.
+ * knows (`INTENT_UNKNOWN`): it isn't listed. Only the calldata is taken
+ * from that read: the fees and the rest stay the summary's, the
+ * transaction it lists, though a replacement committed since has fees of
+ * its own. Its calldata is the same: the core refuses a replacement with
+ * other calldata, recipient or value.
  */
 async function listedView(summary, store) {
   const fields = summary.fields;
   if (!fields) return { ...summary, fields: null };
-  if (!(fields.dataBytes > 0)) {
-    const { dataBytes: _dataBytes, ...rest } = fields;
-    return {
-      ...summary,
-      fields: {
-        type: rest.type,
-        to: rest.to,
-        value: rest.value,
-        data: '0x',
-        gasLimit: rest.gasLimit,
-        maxFeePerGas: rest.maxFeePerGas,
-        maxPriorityFeePerGas: rest.maxPriorityFeePerGas,
-        gasPrice: rest.gasPrice,
-      },
-    };
-  }
-  let whole;
+  if (!(fields.dataBytes > 0)) return { ...summary, fields: wholeFields(fields, '0x') };
+  let read;
   try {
-    whole = await store.fields(summary.intentId, { expectedBytes: fields.dataBytes });
+    read = await store.fields(summary.intentId, { expectedBytes: fields.dataBytes });
   } catch (err) {
     if (err?.code === 'INTENT_UNKNOWN') return null;
     throw err;
   }
-  return whole ? { ...summary, fields: whole } : null;
+  return read ? { ...summary, fields: wholeFields(fields, read.data) } : null;
 }
 
 /**
@@ -325,20 +343,28 @@ async function listHeldIntents() {
   const listed = [];
   // The listing's pages hold summaries (freedom-core #700): each intent's
   // calldata and, for one shown as Couldn't confirm, its hashes are read
-  // after them, one intent at a time. The list is a snapshot: an intent
-  // that needs no such read and closes meanwhile is listed held until the
-  // next list (`wallet:intents-changed` asks for one).
+  // after them, one intent at a time, and each row is its summary's
+  // revision, a replacement committed meanwhile shown by the next list.
+  // The list is a snapshot: an intent that needs no such read and closes
+  // meanwhile is listed held until the next list (`wallet:intents-changed`
+  // asks for one).
   for (const held of await store.held()) {
     const view = await listedView(held, store);
     if (!view) continue;
     const observation = tracker.observation(view.intentId);
     const mined = observation?.observed === OBSERVED.INCLUDED ? 'mined' : null;
-    let couldntConfirm;
-    try {
-      couldntConfirm = await couldntConfirmOf(view, tracker, store);
-    } catch (err) {
-      if (err?.code === 'INTENT_UNKNOWN') continue;
-      throw err;
+    const state = tracker.couldntConfirm(view);
+    let couldntConfirm = null;
+    if (state) {
+      let hashes;
+      try {
+        hashes = await summaryHashes(view, store);
+      } catch (err) {
+        if (err?.code === 'INTENT_UNKNOWN') continue;
+        throw err;
+      }
+      if (!hashes) continue;
+      couldntConfirm = couldntConfirmOf(view, state, hashes);
     }
     const summary = intentSummary(view, observation);
     listed.push({

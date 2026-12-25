@@ -265,19 +265,22 @@ function createIntentTracker({
   // view is read for it (freedom-core #700: one may be too large for a
   // frame). Its calldata is read first, while it is held (the core lets a
   // closed intent's fields go): the history row a first send never wrote
-  // decodes a token payment's token, recipient and amount from it. Fields
-  // that went, or whose pages don't add up, are a stale read too. A settle
+  // decodes a token payment's token, recipient and amount from it. Only
+  // the calldata is taken from that read, the rest staying the summary's,
+  // as Payments waiting does (intent-ipc.js `listedView`). Fields that
+  // went, or whose pages don't add up, are a stale read too. A settle
   // whose answer is lost or too large (`state_unknown`) may have been made:
   // the label is a fact of the chain, so the history hears it all the same,
   // and a next pass that finds it held settles it again.
   async function settle(intent, result) {
     let fields = intent.fields ?? null;
     if (fields && fields.dataBytes !== undefined) {
-      fields = fields.dataBytes > 0 ? await store.fields(intent.intentId, { expectedBytes: fields.dataBytes }) : wholeOf(fields);
-      if (!fields) {
+      const read = fields.dataBytes > 0 ? await store.fields(intent.intentId, { expectedBytes: fields.dataBytes }) : { data: '0x' };
+      if (!read) {
         log.info(`[IntentTracker] Intent ${intent.intentId}'s transaction changed while read; read again next pass`);
         return false;
       }
+      fields = wholeOf(fields, read.data);
     }
     try {
       await store.settle({
@@ -302,13 +305,13 @@ function createIntentTracker({
     return true;
   }
 
-  // A summary's fields of a transaction with no calldata, as a whole view gives them.
-  function wholeOf(fields) {
+  // A summary's fields as a whole view gives them, `data` its calldata.
+  function wholeOf(fields, data) {
     return {
       type: fields.type,
       to: fields.to,
       value: fields.value,
-      data: '0x',
+      data,
       gasLimit: fields.gasLimit,
       maxFeePerGas: fields.maxFeePerGas,
       maxPriorityFeePerGas: fields.maxPriorityFeePerGas,

@@ -302,7 +302,9 @@ function createIntentStore({
    * closed between pages), or where the pages don't add up: one's fields
    * not the first's, its offset not the one asked, its data not `dataBytes`
    * long in all (and not `expectedBytes`, a summary's, when given). The
-   * calldata is never logged.
+   * fields are the latest transaction's when read, maybe a replacement
+   * committed since a summary was: a caller with a summary takes only the
+   * calldata, which every replacement keeps. The calldata is never logged.
    */
   async function fieldsOf(intentId, { expectedBytes = null } = {}) {
     let fields;
