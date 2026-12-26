@@ -2,13 +2,16 @@
  * Electron-hosted probe for `ens-ccip-proxy.test.js` (#359).
  *
  * Runs inside a real Electron main process and drives the *real*
- * `src/main/ens/ccip-fetch.js` (through `src/main/ipfs/gateway-transport.js`)
+ * `shell.gateway` executor (`src/main/core/naming-shell.js`, its default hop:
+ * `makeHop()` over `netGatewayFetch` in `src/main/ipfs/gateway-transport.js`)
  * against the *real* PAC from `src/main/tor-proxy.js` — the sibling of
  * `gateway-proxy-electron-probe.js`, which does the same for the external IPFS
- * gateway path.
+ * gateway path. The naming core builds each CCIP-Read gateway request and asks
+ * for it through `shell.gateway`; the probe sends the requests as the core
+ * would, through a stand-in client that only records the handlers.
  *
- * `ccipReadFetch` only dials HTTPS URLs on DNS names that are not loopback-ish,
- * so the probe needs:
+ * `shell.gateway` only dials HTTPS URLs on DNS names that are not
+ * loopback-ish, so the probe needs:
  *   - an HTTPS CCIP-gateway-shaped origin on 127.0.0.1, using the throwaway
  *     test certificate in `test/fixtures/ccip-gateway-tls/` (SANs: `ccip.example.test`,
  *     `ccipgatewayprobe.onion`), accepted for exactly those two names by a
@@ -37,12 +40,15 @@ app.commandLine.appendSwitch('host-resolver-rules', `MAP ${CLEARNET_HOST} 127.0.
 const PROBE_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-ccip-probe-'));
 app.setPath('userData', PROBE_USER_DATA);
 
-const { ccipReadFetch } = require('../../ens/ccip-fetch');
+const { registerNamingShell, ANSWER_BYTES } = require('../../core/naming-shell');
 const { applyOnionProxy, clearOnionProxy } = require('../../tor-proxy');
 const { isGatewayTransportRequest } = require('../../ipfs/gateway-transport');
 
-const TX = { to: '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe' };
+const SENDER = '0xeeeeeeee14d718c2b47d9923deab1335e144eeee';
 const ANSWER = '0xcafe';
+// A deadline the core could send (what is left of its session's); the
+// core's own 15 s per gateway reaches main as a cancel (`callerAbort`).
+const DEADLINE_MS = 3_000;
 
 const socksSeen = [];
 const originSeen = [];
@@ -66,6 +72,7 @@ function startOrigin() {
           path: pathname,
           cookie: req.headers.cookie || null,
           authorization: req.headers.authorization || null,
+          accept: req.headers.accept || null,
         });
         req.on('close', () => socketsClosed.add(route));
         const json = (body) => {
@@ -201,14 +208,39 @@ async function waitFor(predicate, timeoutMs = 3000) {
   return predicate();
 }
 
-// Run one `ccipReadFetch` and report what it returned and how long it took.
-async function attempt(urls, signal) {
+// `shell.gateway` as main registers it, with no test seam: the default hop
+// over the session's transport.
+const handlers = new Map();
+registerNamingShell(
+  { handle: (method, fn) => handlers.set(method, fn) },
+  { endpointUrl: () => undefined, generations: { ens: 1, tezos: 0, lifecycle: 0 } }
+);
+
+// Run one `shell.gateway` request, as the core sends it, and report what it
+// answered (the status and the answer's `data`) or how it failed, and how
+// long it took.
+async function attempt(url, { method = 'GET', body = null, signal } = {}) {
   const started = Date.now();
+  const params = { url, method, body, generations: { ens: 1 }, deadline_ms: DEADLINE_MS };
   try {
-    const value = await ccipReadFetch(TX, '0x', urls, signal);
-    return { value, ms: Date.now() - started };
+    const result = await handlers.get('shell.gateway')(params, {
+      signal: signal ?? new AbortController().signal,
+    });
+    const text = Buffer.from(result.body, 'base64').toString('utf8');
+    let value;
+    try {
+      value = JSON.parse(text).data;
+    } catch {
+      value = undefined;
+    }
+    return { status: result.status, value, ms: Date.now() - started };
   } catch (err) {
-    return { error: String(err && err.message), code: err && err.code, ms: Date.now() - started };
+    return {
+      name: err && err.name,
+      code: err && err.code,
+      unsent: err && err.unsent === true,
+      ms: Date.now() - started,
+    };
   }
 }
 
@@ -216,7 +248,7 @@ async function main() {
   const originPort = await startOrigin();
   const socksPort = await startSocks(originPort);
   const ses = session.defaultSession;
-  const results = {};
+  const results = { answerBytes: ANSWER_BYTES, deadlineMs: DEADLINE_MS };
 
   ses.setCertificateVerifyProc((request, callback) => {
     // Only the fixture's own names; everything else keeps Chromium's verdict.
@@ -270,7 +302,7 @@ async function main() {
   reset();
   results.clearnetDirect = {
     resolveProxy: await ses.resolveProxy(`${clearnet}/ok/0x`),
-    ...(await attempt([`${clearnet}/ok/{data}`])),
+    ...(await attempt(`${clearnet}/ok/0x`)),
     originSeen: [...originSeen],
     socksSeen: [...socksSeen],
     listenerSaw: [...listenerSaw],
@@ -283,7 +315,7 @@ async function main() {
   reset();
   results.onionBeforeTor = {
     resolveProxy: await ses.resolveProxy(`${onion}/ok/0x`),
-    ...(await attempt([`${onion}/ok/{data}`])),
+    ...(await attempt(`${onion}/ok/0x`)),
     chromiumSaw: [...chromiumSaw],
     socksSeen: [...socksSeen],
     originSeen: [...originSeen],
@@ -298,7 +330,7 @@ async function main() {
 
   reset();
   results.onionViaTor = {
-    ...(await attempt([`${onion}/ok/{data}`])),
+    ...(await attempt(`${onion}/ok/0x`)),
     socksSeen: [...socksSeen],
     originSeen: [...originSeen],
   };
@@ -316,26 +348,33 @@ async function main() {
     };
   }
 
-  // ---- Every CCIP bound, over the real stack, through the proxy -----------
+  // ---- Every gateway bound, over the real stack, through the proxy --------
+  // The body the core builds for a template without {data}.
   reset();
-  results.post = { ...(await attempt([`${onion}/post`])), originSeen: [...originSeen] };
+  results.post = {
+    ...(await attempt(`${onion}/post`, {
+      method: 'POST',
+      body: JSON.stringify({ sender: SENDER, data: '0x' }),
+    })),
+    originSeen: [...originSeen],
+  };
 
   reset();
   results.redirect = {
-    ...(await attempt([`${onion}/redirect/{data}`, `${onion}/ok/{data}`])),
+    ...(await attempt(`${onion}/redirect/0x`)),
     originPaths: originSeen.map((entry) => entry.path),
   };
 
   reset();
   socketsClosed.clear();
-  results.hugeDeclared = { ...(await attempt([`${onion}/huge-declared/{data}`])) };
+  results.hugeDeclared = { ...(await attempt(`${onion}/huge-declared/0x`)) };
   results.hugeDeclared.serverSawSocketClose = await waitFor(() =>
     socketsClosed.has('huge-declared')
   );
 
   reset();
   endlessBytesSent = 0;
-  results.endless = { ...(await attempt([`${onion}/endless/{data}`])) };
+  results.endless = { ...(await attempt(`${onion}/endless/0x`)) };
   results.endless.serverSawSocketClose = await waitFor(() => socketsClosed.has('endless'));
   results.endless.bytesSentByServer = endlessBytesSent;
 
@@ -343,23 +382,23 @@ async function main() {
   const controller = new AbortController();
   setTimeout(() => controller.abort(), 300);
   results.callerAbort = {
-    ...(await attempt([`${onion}/stall/{data}`, `${onion}/ok/{data}`], controller.signal)),
+    ...(await attempt(`${onion}/stall/0x`, { signal: controller.signal })),
   };
   results.callerAbort.serverSawSocketClose = await waitFor(() => socketsClosed.has('stall'));
   results.callerAbort.originPaths = originSeen.map((entry) => entry.path);
 
-  // The 15s wall clock, for real: the socket has to be torn down, not merely
-  // abandoned.
+  // The request's deadline, for real: the socket has to be torn down, not
+  // merely abandoned.
   reset();
   socketsClosed.clear();
-  results.deadline = { ...(await attempt([`${onion}/stall/{data}`])) };
+  results.deadline = { ...(await attempt(`${onion}/stall/0x`)) };
   results.deadline.serverSawSocketClose = await waitFor(() => socketsClosed.has('stall'));
 
   // ---- Any proxy on the session, not just Tor's: clearnet follows it too --
   await setPac(ses, `function FindProxyForURL(u, h) { return "SOCKS5 127.0.0.1:${socksPort}"; }`);
   reset();
   results.clearnetViaSessionProxy = {
-    ...(await attempt([`${clearnet}/ok/{data}`])),
+    ...(await attempt(`${clearnet}/ok/0x`)),
     socksSeen: [...socksSeen],
   };
 

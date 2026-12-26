@@ -1,15 +1,15 @@
 /**
  * Main's executor for the naming core's verified operations (freedom-core
- * design 0004, Verified operations): `shell.verified` runs one whole
- * operation through today's Myotis adapter and replies with its outcome, as
- * the reference receives it, without text:
+ * design 0004, Verified operations): `shell.verified` proves one call with
+ * Myotis and replies with its outcome, without text:
  *
- * - a result, its keys in snake_case;
- * - `{ revert }`, the proven revert data an error carries;
+ * - `{ result_hex, optimistic_block_number }`;
+ * - `{ revert }`, the revert data Myotis proves;
  * - `{ failure }`, one of a closed set of classes.
  *
- * Main runs no epoch check of its own: the adapters guard themselves, and
- * the core's method checks after them as today's caller does.
+ * The lookup around the calls is the core's own: the Universal Resolver,
+ * CCIP-Read, what a revert means, and the checks that Myotis stayed ready
+ * between two calls.
  *
  * Colibri runs no naming operation (#1076): Colibri 3.0.3 runs a lookup's
  * `eth_call` on contract code from one of its public RPCs, unchecked against
@@ -24,11 +24,10 @@ const { runWithLogContext } = require('../private/private-log-context');
 const { withDeadline, unlessAborted } = require('./naming-shell');
 const { MAX_PAYLOAD } = require('./frame');
 // `0x` and whole bytes, checked in constant stack: a large value can't
-// exhaust a backtracking regexp's stack (see ccip-fetch's VALIDATING THE
-// ANSWER).
-const { isHexData } = require('../ens/ccip-fetch');
+// exhaust a backtracking regexp's stack (see hex-data.js).
+const { isHexData } = require('../lib/hex-data');
 
-/** Operations running per verifier, counted until the adapter settles
+/** Operations running per verifier, counted until the verifier settles
  * (not when the core cancels): more are `unavailable` at once. Chain
  * data's operations share the count (design 0005), Colibri's among them. */
 const MAX_PER_VERIFIER = 8;
@@ -42,94 +41,72 @@ const ENVELOPE_BYTES =
   ) - 'null'.length;
 
 const ADDRESS = /^0x[0-9a-f]{40}$/i;
-const RECORD_METHODS = new Set(['contenthash', 'addr', 'reverse']);
 
-/** The adapters' keys, as the wire spells them. */
-const WIRE_KEYS = {
-  dataHex: 'data_hex',
-  addressHex: 'address_hex',
-  blockNumber: 'block_number',
-  resultHex: 'result_hex',
-  optimisticBlockNumber: 'optimistic_block_number',
-  resolvedData: 'resolved_data',
-  resolverAddress: 'resolver_address',
-};
+/** The Myotis adapters' own MYOTIS_UNAVAILABLE rejections of a read, by
+ * their texts: myotis-manager's verifiedRequest when Myotis' state changed
+ * while the read ran, and myotis-process's when its queue was full or the
+ * read ran out of time, in the queue (its 10 s) or once dispatched (the
+ * caller's wait). Chain data's executor sends these as its classes. */
+const MYOTIS_UNAVAILABLE_REASONS = new Map([
+  ['Myotis state changed while the request was running', 'state_changed'],
+  ['Myotis request queue is full', 'queue_full'],
+  ['Myotis queue deadline exceeded', 'queue_deadline'],
+  ['Myotis caller deadline exceeded', 'caller_deadline'],
+]);
 
-/** An adapter's result with its own keys in snake_case. */
-function wire(result) {
-  if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
-  const out = {};
-  for (const [key, value] of Object.entries(result)) out[WIRE_KEYS[key] ?? key] = value;
-  return out;
+/** Why a Myotis adapter's MYOTIS_UNAVAILABLE rejection happened, or
+ * undefined for any other error (or one of its other texts). */
+function myotisUnavailableReason(err) {
+  if (err?.code !== 'MYOTIS_UNAVAILABLE') return undefined;
+  return MYOTIS_UNAVAILABLE_REASONS.get(err.message);
 }
 
-/** An adapter's error as a class: no text crosses. */
+/** The reasons that are a read running out of time, not Myotis' state. */
+const DEADLINES = new Set(['queue_deadline', 'caller_deadline']);
+
+/** Myotis' error as a class: no text crosses. A read that ran out of time
+ * is `timeout`. Every other MYOTIS_UNAVAILABLE keeps the `lifecycle`
+ * class: Myotis' state changing or stopping under the read, and also a
+ * full request queue. */
 function failureClass(err) {
-  // myotisManager's verifiedRequest: Myotis' state changed while a raw
-  // request was running.
-  if (err?.code === 'MYOTIS_UNAVAILABLE') return 'lifecycle';
+  if (err?.code === 'MYOTIS_UNAVAILABLE') {
+    return DEADLINES.has(myotisUnavailableReason(err)) ? 'timeout' : 'lifecycle';
+  }
   if (err?.code === 'TIMEOUT') return 'timeout';
-  // ethers' own argument check inside the adapter (dnsEncode's label
-  // limit, for one).
-  if (err?.code === 'INVALID_ARGUMENT') return 'invalid_argument';
   return 'error';
 }
 
-/** The revert data an adapter's error carries, if any: bytes as the core
- * reads them, `0x` and whole bytes. Anything else (an odd digit, `0X`) has
- * no byte form, so the error is a failure instead. */
-function revertOf(err) {
-  const data = err?.data ?? err?.info?.error?.data;
-  return isHexData(data) ? data : null;
-}
-
-/** Today's adapters, loaded when first used (they load the resolvers). */
+/** Myotis' manager, loaded when first used. */
 function defaultAdapters() {
   const myotis = () => require('../myotis/myotis-manager');
   return {
-    myotisRecord: (params) => require('../ens/myotis-resolver').resolveRecord(params),
     myotisCall: (params) => myotis().ethCall(params),
     myotisStatus: () => myotis().getStatus(),
   };
 }
 
 const refused = () => new ShellError('refused');
-const coinType = (value) => {
-  if (!Number.isSafeInteger(value) || value < 0) throw refused();
-  return BigInt(value);
-};
 
 /**
  * The operation `params` names: its verifier, and how to run it with the
- * adapters. Anything malformed is refused, and so is any Colibri operation
- * (#1076).
+ * adapters. Anything malformed is refused, and so are any Colibri operation
+ * (#1076) and an older core's `{ myotis: 'record' }`.
  */
 function operation(params, adapters) {
-  if (params.myotis === 'record') {
-    const { method, name, address } = params;
-    if (!RECORD_METHODS.has(method)) throw refused();
-    if (name != null && typeof name !== 'string') throw refused();
-    if (address != null && !(typeof address === 'string' && ADDRESS.test(address))) {
-      throw refused();
-    }
-    const record = {
-      method,
-      ...(name != null ? { name } : {}),
-      ...(address != null ? { addressHex: address } : {}),
-      coinType: coinType(params.coin_type),
-    };
-    return { verifier: 'myotis', run: async () => wire(await adapters.myotisRecord(record)) };
-  }
   if (params.myotis === 'call') {
     const { to, data } = params;
     if (typeof to !== 'string' || !ADDRESS.test(to)) throw refused();
     if (!isHexData(data)) throw refused();
     return {
       verifier: 'myotis',
-      // tryMyotisContractPath: anything but `ok` with result data throws,
-      // and the optimistic block is read right after.
+      // The optimistic block is read right after the call.
       run: async () => {
         const rec = await adapters.myotisCall({ to, data, block: 'latest' });
+        if (!rec?.error && rec?.status === 'revert' && typeof rec.dataHex === 'string') {
+          // Bytes as the core reads them, `0x` and whole bytes: anything
+          // else (an odd digit, `0X`) has no byte form.
+          return isHexData(rec.dataHex) ? { revert: rec.dataHex } : { failure: 'invalid_argument' };
+        }
         if (rec?.error || rec?.status !== 'ok' || typeof rec.resultHex !== 'string') {
           return { failure: 'error' };
         }
@@ -209,10 +186,7 @@ function registerNamingVerified(client, config, deps = {}) {
     // whoever waits for it.
     const done = Promise.resolve()
       .then(() => runVerified(verifier, run, context))
-      .then(bounded, (err) => {
-        const revert = revertOf(err);
-        return bounded(revert ? { revert } : { failure: failureClass(err) });
-      })
+      .then(bounded, (err) => ({ failure: failureClass(err) }))
       .finally(() => {
         running[verifier] -= 1;
       });
@@ -225,6 +199,7 @@ function registerNamingVerified(client, config, deps = {}) {
 module.exports = {
   registerNamingVerified,
   runVerified,
+  myotisUnavailableReason,
   MAX_PER_VERIFIER,
   MAX_REPLY_BYTES,
   ENVELOPE_BYTES,

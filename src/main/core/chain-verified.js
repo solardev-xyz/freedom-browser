@@ -27,20 +27,17 @@
  */
 
 const { ShellError } = require('./core-client');
-const { MAX_PER_VERIFIER, ENVELOPE_BYTES, runVerified } = require('./naming-verified');
+const {
+  MAX_PER_VERIFIER,
+  ENVELOPE_BYTES,
+  runVerified,
+  myotisUnavailableReason,
+} = require('./naming-verified');
 const { MAX_MESSAGE } = require('./frame');
 const { isChainRequest, chainHandler, NOT_SENT } = require('./chain-shell');
-const { isHexData } = require('../ens/ccip-fetch');
+const { isHexData } = require('../lib/hex-data');
 const { isCapacityFailure } = require('../networks/chain-errors');
 
-/** The adapters' own MYOTIS_UNAVAILABLE rejections whose texts the core
- * rebuilds: verifiedRequest's, and myotis-process's of a read. */
-const UNAVAILABLE_CLASSES = new Map([
-  ['Myotis state changed while the request was running', 'state_changed'],
-  ['Myotis request queue is full', 'queue_full'],
-  ['Myotis queue deadline exceeded', 'queue_deadline'],
-  ['Myotis caller deadline exceeded', 'caller_deadline'],
-]);
 /** myotis-process's rejections of an operation it never dispatched: a
  * dispatched broadcast's are MYOTIS_BROADCAST_UNCERTAIN instead. */
 const UNDISPATCHED = new Set([
@@ -61,15 +58,15 @@ function isObject(value) {
 
 /** A Myotis adapter's error as chain data's class: `runningInstance`'s two,
  * which name the chain first; the adapters' own MYOTIS_UNAVAILABLE ones,
- * by their texts; `error` for any other. */
+ * by their reasons (naming-verified's myotisUnavailableReason), whose texts
+ * the core rebuilds; `error` for any other. */
 function myotisClass(err) {
   const message = typeof err?.message === 'string' ? err.message : '';
   if (err?.code === undefined) {
     if (message.endsWith(' Myotis client is not running')) return 'not_running';
     if (message.endsWith(' Myotis verified reader is not ready')) return 'not_ready';
   }
-  if (err?.code === 'MYOTIS_UNAVAILABLE') return UNAVAILABLE_CLASSES.get(message) ?? 'error';
-  return 'error';
+  return myotisUnavailableReason(err) ?? 'error';
 }
 
 /** The adapter's definite refusals of a broadcast, which sent nothing:
