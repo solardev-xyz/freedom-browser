@@ -65,8 +65,9 @@ function myotisUnavailableReason(err) {
 const DEADLINES = new Set(['queue_deadline', 'caller_deadline']);
 
 /** Myotis' error as a class: no text crosses. A read that ran out of time
- * is `timeout`; any other MYOTIS_UNAVAILABLE is Myotis' state changing
- * (or stopping) under it, `lifecycle`. */
+ * is `timeout`. Every other MYOTIS_UNAVAILABLE keeps the `lifecycle`
+ * class: Myotis' state changing or stopping under the read, and also a
+ * full request queue. */
 function failureClass(err) {
   if (err?.code === 'MYOTIS_UNAVAILABLE') {
     return DEADLINES.has(myotisUnavailableReason(err)) ? 'timeout' : 'lifecycle';
