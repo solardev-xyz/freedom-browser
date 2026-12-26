@@ -470,6 +470,7 @@ async function worldOf(kase, { keys, trees }) {
     readiness: kase.readiness ?? { ok: true },
     unlocked: kase.vault !== 'locked',
     grants: structuredClone(kase.grants ?? connected(kase.origin, kase.clock)),
+    feeds: kase.feeds ?? null,
     events: [],
     // The core's requests main made, each with the method it carried.
     coreCalls: [],
@@ -482,9 +483,73 @@ async function worldOf(kase, { keys, trees }) {
   return world;
 }
 
-/** The grants file the core loads, as swarm-permissions.js's schema writes it. */
-function writeGrants(world) {
-  fs.writeFileSync(path.join(world.dir, 'swarm-permissions.json'), JSON.stringify(world.grants, null, 2));
+/**
+ * The owner of the key site `site` signs with under its active identity in
+ * the feed store's `entry`, as the core reads it (fc-swarm-provider's
+ * `FeedStore::active_signer`): the Bee wallet's, a publisher key's at its
+ * index, or the site's own key (#1155); lowercase, as the core records a
+ * rule's signer. Null for a site with no active identity that can sign.
+ */
+function activeSigner(entry, site, keys) {
+  if (!entry || typeof entry !== 'object') return null;
+  const active = entry.activeIdentityId ? entry.identities?.[entry.activeIdentityId] : null;
+  const identity =
+    active ||
+    (entry.identityMode
+      ? { mode: entry.identityMode, publisherKeyIndex: entry.publisherKeyIndex ?? null, siteKey: entry.siteKey ?? null }
+      : null);
+  if (!identity) return null;
+  const mode = identity.mode || identity.identityMode;
+  let address = null;
+  if (mode === 'bee-wallet') address = keys.bee.address;
+  else if (mode === 'app-scoped' && typeof identity.publisherKeyIndex === 'number') {
+    address = Number.isInteger(identity.publisherKeyIndex) ? (keys.publishers.get(identity.publisherKeyIndex)?.address ?? null) : null;
+  } else if (mode === 'app-scoped') {
+    const { site: keySite, index } = identity.siteKey || {};
+    if (typeof keySite === 'string' && keySite && Number.isInteger(index) && index >= 0) {
+      address = require('./site-publisher-keys').sitePublisherAddress(keys.mnemonic, keySite, index);
+    }
+  }
+  return address ? address.toLowerCase() : null;
+}
+
+/**
+ * The signer each feed or signing rule on in `grants` covers, recorded as a
+ * user's grant through the core records it (freedom-cored 0.49.0,
+ * freedom-core #753; its own harness's `swarm_world::with_signers`): the
+ * owner of the site's active identity's key in the case's feed store. The
+ * vectors run the reference's rules, which cover whatever signer the site
+ * has; the core's cover the signer they were turned on for, which these
+ * are. A site with no identity that can sign keeps the rule with none.
+ */
+function withSigners(grants, feedsText, keys) {
+  let feeds;
+  try {
+    feeds = typeof feedsText === 'string' ? JSON.parse(feedsText) : null;
+  } catch {
+    feeds = null;
+  }
+  const out = structuredClone(grants);
+  if (!out || typeof out !== 'object' || !keys) return out;
+  for (const [site, entry] of Object.entries(out)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const owner = activeSigner(feeds?.origins?.[site], site, keys);
+    for (const [flag, field] of [
+      ['feeds', 'feedsSigner'],
+      ['signing', 'signingSigner'],
+    ]) {
+      if (entry.autoApprove?.[flag] === true) entry[field] = owner;
+    }
+  }
+  return out;
+}
+
+/** The grants file the core loads, as swarm-permissions.js's schema writes it, each rule's signer recorded. */
+function writeGrants(world, keys) {
+  fs.writeFileSync(
+    path.join(world.dir, 'swarm-permissions.json'),
+    JSON.stringify(withSigners(world.grants, world.feeds, keys), null, 2)
+  );
 }
 
 /** The dispatchers over `deps` with the UI's boundaries scripted (swarm-run.js `dispatchersFor`). */
@@ -518,7 +583,7 @@ async function loadCore(world, { keys, binary }) {
   const metaFile = path.join(world.dir, 'identity', 'vault-meta.json');
   if (world.vaultMeta !== undefined) fs.writeFileSync(metaFile, JSON.stringify(world.vaultMeta, null, 2));
   else if (world.accounts !== undefined) fs.rmSync(metaFile, { force: true });
-  writeGrants(world);
+  writeGrants(world, keys);
   let client = null;
   let swarmShell = null;
   jest.doMock(SRC_PATH('core/core-process.js'), () => ({
