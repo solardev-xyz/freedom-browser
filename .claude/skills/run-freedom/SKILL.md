@@ -13,7 +13,7 @@ in seconds with no live services. Everything here lives in this directory:
 - `recipes.js` — functions that put the app into a state (find bar, permission
   prompt, download shelf, muted tab, private window, settings sections,
   shortcut conflict, wallet Send/dApp/Swarm screens, onchain app + trust
-  popover, Tezos interstitials, error page, a real Profiles list).
+  popover, Tezos and Handshake interstitials, error page, a real Profiles list).
 - `tour.js` — screenshots every surface above in dark and light theme.
 
 ## Prerequisites

@@ -411,6 +411,7 @@ const loadNavigationModule = async (options = {}) => {
     isTrustInterstitialPageUrl: jest.fn(
       (url) => isInterstitialPageUrlMock(url) || isOnchainInterstitialPageUrlMock(url)
     ),
+    getHnsAttestedAddress: () => null,
     getInterstitialDisplayName: jest.fn((url) => {
       if (!isInterstitialPageUrlMock(url)) {
         return null;

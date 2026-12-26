@@ -1,5 +1,7 @@
 // Navigation, webview, and address bar handling
 import { state, isRadicleDisabledForProfile } from './state.js';
+import { inspectHnsInput } from './hns-input.js';
+import { keepHnsAnswer, takeHnsAnswer } from './hns-answer.js';
 import { pushDebug } from './debug.js';
 import { loadWebviewUrl } from './webview-load.js';
 import { updateBookmarkButtonVisibility } from './bookmarks-ui.js';
@@ -75,6 +77,7 @@ import {
   getInternalPageName,
   getOnchainInterstitialTarget,
   getInterstitialDisplayName,
+  getHnsAttestedAddress,
   isErrorPageUrl,
   isInterstitialPageUrl,
   isNewTabPageUrl,
@@ -1474,12 +1477,81 @@ const EXTERNAL_PROTOCOL_INPUT = /^[a-z][a-z0-9+.-]*:\S+$/i;
 const BROWSER_HANDLED_INPUT =
   /^(?:https?|bzz|ipfs|ipns|web3|ens|rad|freedom|ethereum|file|about|data|blob|javascript|view-source|chrome|devtools):/i;
 
+/**
+ * Look up a typed Handshake address (#1478) and show where it points before
+ * anything opens. Main asks the resolver; `hns-attested.html` names it, since
+ * its word is all there is, and "Open once" comes back as `hns:continue`.
+ */
+const openHnsAddress = (address, webview, navState, showAddressError) => {
+  const { kind, name } = inspectHnsInput(address);
+  if (kind !== 'name') {
+    showAddressError('hns_invalid_address', address);
+    return;
+  }
+  const tabId = getTabIdForWebview(webview);
+  const requested = navState.requestedNavigationSequence;
+  setLoading(true, tabId);
+  const releaseHold = holdChromeLoad(tabId);
+  setAddressDisplayForTab(address, tabId);
+  electronAPI
+    .resolveHns(name)
+    .catch(() => ({ type: 'error', reason: 'unavailable' }))
+    .then((result) => {
+      releaseHold();
+      // The tab was closed or asked for something else, so this answer is late.
+      if (getTabById(tabId)?.navigationState?.requestedNavigationSequence !== requested) return;
+      setLoading(false, tabId);
+      if (result?.type !== 'ok') {
+        showAddressError(`hns_${(result?.reason || 'unavailable').replace(/-/g, '_')}`, address);
+        return;
+      }
+      const uri = `ipfs://${result.cid}/`;
+      keepHnsAnswer(webview, uri, result.lifetimeSeconds);
+      loadWebviewUrl(
+        webview,
+        buildInternalPageUrl('hns-attested.html', {
+          name: `hns://${name}`,
+          uri,
+          resolver: result.resolver,
+        })
+      );
+    });
+};
+
+/**
+ * "Open once" on that page: open the content ID it shows, or ask again if the
+ * answer ran out, the page came back with an older one or the switch is off.
+ */
+const continueHnsAddress = (webview) => {
+  const page = webview?.getURL?.() || '';
+  const address = getHnsAttestedAddress(page);
+  if (!address) return;
+  const answer = takeHnsAnswer(webview, new URL(page).searchParams.get('uri'));
+  const uri = state.enableHandshake && answer;
+  if (uri) loadTarget(uri, null, webview);
+  else loadTarget(address, null, webview, { keepsAddressBarEdit: true });
+};
+
 export const loadTarget = (value, displayOverride = null, targetWebview = null, options = {}) => {
+  // With the Beta switch on, an `hns://` address never reaches a search engine
+  // or another app, and neither does a reload of one after switching it off.
+  // Only the user can start a lookup, by typing the address in either address
+  // bar or reloading its error page. A web page can't.
+  const isHns =
+    (state.enableHandshake || options.keepsAddressBarEdit === true) &&
+    inspectHnsInput(value).kind !== 'unhandled';
+  const isUserAddress =
+    !options.pageInitiated &&
+    !!(options.commitsAddressBar || options.workspaceAddressBar || options.keepsAddressBarEdit);
+  const openInOwnTab = () =>
+    isHns && isUserAddress
+      ? createTab(value, { loadOptions: { workspaceAddressBar: true } })
+      : createTab(value);
   if (!targetWebview && !options.pageInitiated && !options.continuesNavigation &&
-      isTabAgentOwned(getActiveTab()?.id) && typeof value === 'string' && value.trim()) return createTab(value);
+      isTabAgentOwned(getActiveTab()?.id) && typeof value === 'string' && value.trim()) return openInOwnTab();
   if (!targetWebview && getActiveTab()?.kind === 'workspace-viewer') {
     if (!options.pageInitiated && !options.continuesNavigation && !options.keepsAddressBarEdit
-      && typeof value === 'string' && value.trim()) return createTab(value);
+      && typeof value === 'string' && value.trim()) return openInOwnTab();
     return;
   }
   // `options.allowUnverifiedOnce` — skip the unverified-ENS interstitial
@@ -1542,7 +1614,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
   // TOR WINDOW GUARD (#473): a name or a Swarm/IPFS/Radicle/on-chain address
   // would be resolved and fetched outside Tor, so a Tor window shows its
   // notice instead, before anything is looked up (tor-window.js).
-  if (isTorWindow() && isTorBlockedTarget(value)) {
+  if (isTorWindow() && (isHns || isTorBlockedTarget(value))) {
     pushDebug('[TorWindow] Not opening a name or dweb address in a Tor window');
     loadWebviewUrl(webview, torBlockedPageUrl());
     return;
@@ -1560,6 +1632,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     !options.keepsAddressBarEdit &&
     !isTorWindow() &&
     state.currentTorStatus !== 'running' &&
+    !isHns &&
     isOnionAddress(value)
   ) {
     pushDebug('[Tor] Starting Tor for an .onion address');
@@ -1629,6 +1702,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
   // it, wherever it opens.
   if (
     options.commitsAddressBar &&
+    !isHns &&
     !options.externalProtocolChecked &&
     EXTERNAL_PROTOCOL_INPUT.test(value.trim()) &&
     !BROWSER_HANDLED_INPUT.test(value.trim()) &&
@@ -1849,6 +1923,24 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
 
   // Not viewing source for regular navigation
   isViewingSource = false;
+
+  // An address the user typed but Freedom can't open lands on an error page
+  // that names it, rather than nowhere or in the search engine.
+  const showAddressError = (errorCode, displayValue) => {
+    pushDebug(`[AddressBar] ${errorCode}: ${displayValue}`);
+    setAddressDisplayForTab(displayValue, targetTabId);
+    const errorUrl = buildErrorPageUrl(errorCode, displayValue);
+    navState.pendingNavigationUrl = errorUrl;
+    navState.hasNavigatedDuringCurrentLoad = false;
+    loadWebviewUrl(webview, errorUrl);
+    syncTargetBzzBase(null);
+  };
+
+  if (isHns) {
+    if (isUserAddress) openHnsAddress(value.trim(), webview, navState, showAddressError);
+    else showAddressError('hns_not_typed', value.trim());
+    return;
+  }
 
   // ethereum: URIs route to the wallet sidebar — no page load.
   if (value.trim().toLowerCase().startsWith('ethereum:')) {
@@ -2313,18 +2405,6 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     syncTargetBzzBase(null);
     return;
   }
-
-  // An address the user typed but Freedom can't open lands on an error page
-  // that names it, rather than nowhere or in the search engine.
-  const showAddressError = (errorCode, displayValue) => {
-    pushDebug(`[AddressBar] ${errorCode}: ${displayValue}`);
-    setAddressDisplayForTab(displayValue, targetTabId);
-    const errorUrl = buildErrorPageUrl(errorCode, displayValue);
-    navState.pendingNavigationUrl = errorUrl;
-    navState.hasNavigatedDuringCurrentLoad = false;
-    loadWebviewUrl(webview, errorUrl);
-    syncTargetBzzBase(null);
-  };
 
   // Try Swarm/bzz (`allowSchemeLikeHost`: see the IPFS branch above)
   const target = formatBzzUrl(value, state.bzzRoutePrefix, { allowSchemeLikeHost });
@@ -2843,6 +2923,12 @@ const retryErrorPageOrReload = (webview, hard) => {
     loadTarget(heldUrl, null, null, { keepsAddressBarEdit: true });
     return;
   }
+  // A Handshake answer: reload asks the resolver again.
+  const hnsAddress = getHnsAttestedAddress(current);
+  if (hnsAddress) {
+    loadTarget(hnsAddress, null, null, { keepsAddressBarEdit: true });
+    return;
+  }
   if (isErrorPageUrl(current)) {
     try {
       new URL(current);
@@ -2864,7 +2950,7 @@ const retryErrorPageOrReload = (webview, hard) => {
   // use `addressInput.value` (reflects in-progress user typing) or
   // `navState.addressBarSnapshot` (gets overwritten by `focusin` and
   // `tab-switched` and so can carry an unsubmitted draft — e.g. typing
-  // `vitalik.eth` over an `https://example.com` page, switching tabs, and
+  // `member.eth` over an `https://example.com` page, switching tabs, and
   // switching back). Submitting the typed value is the form `submit`
   // handler's job; reload is the "do whatever you do, again" affordance.
   const navState = getNavState();
@@ -3378,7 +3464,7 @@ export const initNavigation = () => {
   document.getElementById('agent-workspace-nav')?.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!agentWorkspaceNavigationMounted || !agentWorkspaceNavigationEditable) return;
-    loadTarget(addressInput.value);
+    loadTarget(addressInput.value, null, null, { workspaceAddressBar: true });
     addressInput.blur();
   });
 
@@ -3653,6 +3739,10 @@ export const initNavigation = () => {
           }
         } else if (data.channel === 'ens:open-settings') {
           loadTarget('freedom://settings', null, webview);
+        } else if (data.channel === 'hns:continue') {
+          continueHnsAddress(getTabById(data.tabId)?.webview);
+        } else if (data.channel === 'hns:open-settings') {
+          loadTarget('freedom://settings/advanced', null, webview);
         } else if (data.channel === 'interstitial:go-back') {
           // A block interstitial's own "← Go back". It has to be a real
           // traversal driven from here: `window.history.back()` inside the

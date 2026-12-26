@@ -144,6 +144,8 @@ async function tour(theme, failures) {
     await snap(25, 'tez-unverified');
     await r.tezInterstitial(ctx, 'conflict');
     await snap(26, 'tez-conflict');
+    await r.hnsAttested(ctx);
+    await snap(28, 'hns-attested');
     await r.errorPage(ctx);
     await snap(27, 'error-page');
   });

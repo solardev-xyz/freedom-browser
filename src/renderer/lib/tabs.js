@@ -1880,6 +1880,9 @@ const whenWebviewAttached = (webview, fn) => {
 // focus — Chrome's disposition for Ctrl/Cmd+click and middle-click on a link
 // (#303). The tab is still created, appended and navigated; only the switch is
 // skipped. Everything else opens in the foreground, as before.
+//
+// `options.loadOptions` goes to `loadTarget` with an address that needs its
+// resolution pipeline.
 export const createTab = (url = null, options = {}) => {
   const tabId = tabState.nextTabId++;
   // Direct loads: empty/null (use homeUrl), http(s), isolated workspace preview,
@@ -1953,7 +1956,9 @@ export const createTab = (url = null, options = {}) => {
       // Same cold-start race as the initial tab (see initTabs): a window's
       // first tabs can outrun their guest's attach.
       whenWebviewAttached(webview, () => {
-        if (onLoadTarget) onLoadTarget(url, null, webview);
+        if (!onLoadTarget) return;
+        if (options.loadOptions) onLoadTarget(url, null, webview, options.loadOptions);
+        else onLoadTarget(url, null, webview);
       });
     }, 50);
   }

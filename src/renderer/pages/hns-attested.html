@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none';"
+    />
+    <title>Open this Handshake site?</title>
+    <link rel="stylesheet" href="styles/theme.css" />
+    <link rel="stylesheet" href="styles/interstitial.css" />
+  </head>
+  <body class="unverified">
+    <div class="container">
+      <h1>
+        <svg class="shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 2 L4 6 L4 12 C4 17 7.5 21 12 22 C16.5 21 20 17 20 12 L20 6 Z" />
+          <line x1="12" y1="8" x2="12" y2="13" />
+          <circle cx="12" cy="17" r="0.5" fill="currentColor" />
+        </svg>
+        Open this Handshake site?
+      </h1>
+      <p>
+        Resolver-attested: <strong id="resolver-el"></strong> says the name points here. Freedom
+        can't check that yet, and a dishonest resolver could name another site.
+      </p>
+
+      <div class="name-block">
+        <div class="name" id="name-el"></div>
+        <div class="uri" id="uri-el"></div>
+      </div>
+      <p>
+        Opening it shows the content ID and your IP address to IPFS peers, or to the external
+        gateway if you use one.
+      </p>
+
+      <div class="buttons">
+        <button id="continue-btn" class="button-primary">Open once</button>
+        <button id="back-btn">← Go back</button>
+        <button id="settings-btn">Handshake settings</button>
+      </div>
+    </div>
+    <script src="scripts/hns-attested.js"></script>
+  </body>
+</html>

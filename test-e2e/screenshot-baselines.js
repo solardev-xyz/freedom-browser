@@ -72,6 +72,7 @@ const SURFACES = {
   'internal pages and interstitials': [
     '25-tez-unverified',
     '26-tez-conflict',
+    '28-hns-attested',
     '27-error-page',
     '50-page-downloads',
     '51-page-history',

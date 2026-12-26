@@ -136,6 +136,20 @@ npm start
 
 Never commit provider keys or put them directly in documentation, issue reports, or command history.
 
+## Handshake Names (Beta)
+
+**Settings → Advanced → Enable Handshake (hns:// names)** lets a typed `hns://<name>` open the IPFS site that name points to. It is off by default, and nothing is looked up until you enter a resolver.
+
+The resolver is the DNS-over-HTTPS address of a server that answers for Handshake names: `https://` on the internet, or `http://` or `https://` on this computer (`http://127.0.0.1:8053/dns-query`). Freedom suggests none. It refuses a local network address such as `192.168.1.2` or `nas.local`, a `.onion` address, and one with credentials, a query or a fragment, and it follows no redirect. The profile's `settings.json` keeps both as `enableHandshake` and `handshakeResolver`.
+
+For `hns://sample`, Freedom asks that resolver, and no other, for the TXT records of `_dnslink.sample` and `sample`. It goes on only when both answers are marked authenticated (the DNS `AD` flag) and together hold a single `dnslink=/ipfs/<cid>` target. Links to other networks beside it are ignored. It then shows the resolver and the content ID, and opens `ipfs://<cid>/` when you choose **Open once**.
+
+That result is resolver-attested. The `AD` flag is the resolver's own word, which Freedom can't check yet, so a dishonest resolver can point a name anywhere. The resolver also sees each name you open and your IP address.
+
+The site's origin is its content ID, not its name: its cookies and storage start fresh when the owner publishes a new version.
+
+Not supported: names with a dot, paths, IPNS, DNSLink through an alias (CNAME), and ordinary HTTPS sites on Handshake domains. An `hns://` link in a web page is never looked up, only an address you type or reload. Private and Tor windows look nothing up.
+
 ## Secure DNS
 
 **Settings → Privacy and security → Secure DNS** chooses how the sites you visit are looked up. It is on by default, in Automatic mode with Quad9:

@@ -393,6 +393,34 @@ describe('settings-store', () => {
     }
   });
 
+  // #1478: off with no resolver, and a save stores only a boolean and an
+  // address Freedom can use (or '' to forget it).
+  test('Handshake starts off with no resolver and stores only valid values', () => {
+    const { mod } = loadSettingsStore({ userDataDir });
+    const persisted = () => {
+      const file = fs.readFileSync(path.join(userDataDir, 'settings.json'), 'utf-8');
+      const { enableHandshake, handshakeResolver } = JSON.parse(file);
+      return [enableHandshake, handshakeResolver];
+    };
+    const resolver = 'https://resolver.example/dns-query';
+    expect(mod.loadSettings()).toMatchObject({ enableHandshake: false, handshakeResolver: '' });
+
+    expect(mod.saveSettings({ enableHandshake: true, handshakeResolver: ` ${resolver} ` })).toBe(
+      true
+    );
+    expect(persisted()).toEqual([true, resolver]);
+    for (const [enableHandshake, handshakeResolver] of [
+      ['yes', 'http://resolver.example/dns-query'],
+      [1, 'https://192.168.1.2/dns-query'],
+      [null, null],
+    ]) {
+      expect(mod.saveSettings({ enableHandshake, handshakeResolver, theme: 'light' })).toBe(true);
+      expect(persisted()).toEqual([true, resolver]);
+    }
+    expect(mod.saveSettings({ enableHandshake: false, handshakeResolver: '' })).toBe(true);
+    expect(persisted()).toEqual([false, '']);
+  });
+
   // #472: Secure DNS defaults to Automatic with Quad9; a save stores only a
   // known mode or provider and a usable https:// address, and "custom" only
   // with one.

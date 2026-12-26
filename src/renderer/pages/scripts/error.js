@@ -296,9 +296,72 @@ function scheduleAutoRetry() {
   }, 1000);
 }
 
+const HNS_UNCHECKED = "Couldn't check this name";
+const HNS_NO_SITE = "Can't open this name's site";
+
 // Addresses the address bar refused (navigation.js `showAddressError`).
 // Retrying can't help, so the button goes.
 const ADDRESS_ERRORS = {
+  // Handshake (#1478). A lookup that failed says so, and never that the name
+  // has no site. Another try is the browser's own Reload: a page can't start one.
+  hns_invalid_address: {
+    title: 'Not a Handshake address Freedom can open',
+    description:
+      'Enter hns:// followed by one name. Names with a dot, paths and reserved names such as ' +
+      "localhost aren't supported.",
+  },
+  hns_not_typed: {
+    title: 'Look up this Handshake name?',
+    description: 'Freedom only looks up a name you typed. Reload to look up this one.',
+  },
+  hns_private: {
+    title: "Handshake names don't open in private windows",
+    description: 'Use a regular window.',
+  },
+  hns_off: {
+    title: 'Handshake is off',
+    description: 'Turn it on in Settings > Advanced.',
+  },
+  hns_no_resolver: {
+    title: 'No Handshake resolver',
+    description: 'Enter the DNS-over-HTTPS address of one in Settings > Advanced.',
+  },
+  hns_unavailable: {
+    title: HNS_UNCHECKED,
+    description: "The resolver didn't give an answer. Reload to try again.",
+  },
+  hns_refused: {
+    title: HNS_UNCHECKED,
+    description:
+      'The resolver refused the request. Reload to try again, or use another resolver in ' +
+      'Settings > Advanced.',
+  },
+  hns_invalid: {
+    title: HNS_UNCHECKED,
+    description: "The resolver's answer isn't valid.",
+  },
+  hns_unconfirmed: {
+    title: HNS_UNCHECKED,
+    description:
+      "The resolver didn't mark its answer as authenticated, so Freedom doesn't use it. It may " +
+      'not support Handshake.',
+  },
+  hns_expired: {
+    title: HNS_UNCHECKED,
+    description: "The resolver's answer had run out. Reload to try again.",
+  },
+  hns_missing: {
+    title: 'No site for this name',
+    description: 'The resolver found no DNSLink record, which is what points a name to IPFS.',
+  },
+  hns_unsupported: {
+    title: HNS_NO_SITE,
+    description: 'It has no DNSLink record with an IPFS content ID Freedom can open.',
+  },
+  hns_conflict: {
+    title: HNS_NO_SITE,
+    description: 'It has more than one DNSLink record, and they disagree.',
+  },
   invalid_address: {
     title: 'Not a valid address',
     description: "Freedom can't open this address. Check it for typos.",

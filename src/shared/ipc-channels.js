@@ -66,6 +66,9 @@ module.exports = {
   ENS_RESOLVE_REVERSE: 'ens:resolve-reverse',
   ENS_INVALIDATE_CONTENT: 'ens:invalidate-content',
 
+  // Handshake names that point to IPFS (#1478)
+  HNS_RESOLVE: 'hns:resolve',
+
   // "Open without gateway" offer for an ENS/Swarm gateway URL (#70)
   GATEWAY_OFFER: 'gateway:offer',
 
