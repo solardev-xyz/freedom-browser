@@ -364,6 +364,12 @@ const CONNECT_REJECTED = Object.freeze({ code: 4001, message: 'User rejected Swa
 const PUBLISH_REJECTED = Object.freeze({ code: 4001, message: 'User rejected publish' });
 const FEED_REJECTED = Object.freeze({ code: 4001, message: 'User rejected feed access' });
 const UNLOCK_CANCELLED = Object.freeze({ code: 4001, message: 'User cancelled unlock' });
+// A feed prompt's choice the site no longer matched, MAX_FEED_PROMPTS times:
+// another window changed its identities each time.
+const IDENTITY_CHANGED_ELSEWHERE = Object.freeze({
+  code: -32603,
+  message: "Another window changed this site's publisher identity while you were deciding, so nothing was written. Try the request again.",
+});
 const USER_REJECTED = Object.freeze({ code: 4001, message: 'User rejected the request' });
 const MANIFEST_UNRESOLVED = Object.freeze({ code: 4900, message: 'Could not refresh this app’s permission manifest' });
 // A site disconnected while its request waited: main's answer once its
@@ -642,6 +648,17 @@ function feedView(method, params, state, preview) {
 function sameOwner(a, b) {
   if (a === null || a === undefined || b === null || b === undefined) return (a ?? null) === (b ?? null);
   return typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * Whether `err` is the vault's being locked, as the core and its stores say
+ * it: `vault_locked` (a rule's grant refused `rule_signer_locked`, with
+ * nothing written), or an identity read's or op's own words for it.
+ */
+function lockFailure(err) {
+  if (err?.code === 'vault_locked' || err?.data?.reason === 'rule_signer_locked') return true;
+  const message = typeof err?.message === 'string' ? err.message : '';
+  return /^Vault must be unlocked\b/.test(message) || message === 'Vault is locked' || message === 'The vault is locked';
 }
 
 /**
@@ -1682,22 +1699,32 @@ function createSwarmDispatchers(deps = {}) {
    * `swarm:set-feed-identity`: the Ant wallet's, the new app-scoped one on
    * exactly the key the prompt showed (it throws `identity_taken`, with
    * nothing written, if another identity took that key meanwhile), or one
-   * the site already has; or none (`picked` null: a fixed feed's prompt for
-   * a site with no active identity). A stored identity of the removed mode is
-   * never granted (#89). The feed store is the core's, so each op is a
-   * request (feed-store.js `coreOps`): it returns a promise, each op sent
-   * once the one before it has answered.
+   * the site already has. A stored identity of the removed mode is never
+   * granted (#89). The feed store is the core's, so each op is a request
+   * (feed-store.js `coreOps`): it returns a promise, each op sent once the
+   * one before it has answered.
    */
   function grantFeedIdentity(key, picked, view, preview) {
     let chosen;
-    if (picked === null) chosen = undefined;
-    else if (picked === 'bee-wallet') chosen = ensureAntWalletIdentity(key);
+    if (picked === 'bee-wallet') chosen = ensureAntWalletIdentity(key);
     else if (picked === view.newIdentity.id) chosen = createIdentityAt(key, preview.siteKey.index);
     else chosen = activateIdentity(key, picked);
     return andThen(chosen, () =>
       andThen(assertFeedGrantable(key), () =>
         andThen(hasFeedGrant(key), (granted) => (granted !== true ? grantFeedAccess(key) : undefined))
       )
+    );
+  }
+
+  /**
+   * A fixed feed's feed access, approved once: granted where the site
+   * doesn't hold it, its grantability checked first (#89); nothing asked
+   * where it does, so a legacy active identity that can't sign doesn't
+   * stand in the way of a feed whose own identity can.
+   */
+  function grantFeedAccessIfMissing(key) {
+    return andThen(hasFeedGrant(key), (granted) =>
+      granted === true ? undefined : andThen(assertFeedGrantable(key), () => grantFeedAccess(key))
     );
   }
 
@@ -1710,28 +1737,36 @@ function createSwarmDispatchers(deps = {}) {
    * made under the site's lock: the identity picked made active, feed
    * access granted, and with "always allow" the rule. `refusal` is the
    * core's refusal of the write its rule answered (`ruleRefusal`), whose
-   * owner names a fixed feed's publisher. Resolves null once approved and
-   * written, or the request's refusal.
+   * owner names a fixed feed's publisher. Resolves `{ approved: { owner } }`
+   * once approved and written (`owner`: the owner the user approved the
+   * write's signer as, or null where none was shown), or the request's
+   * refusal (`{ error }`).
    *
-   * - The user approves exactly what the prompt shows. Under the lock, the
-   *   site as it is now is read again: the identity picked (or the fixed
-   *   feed's publisher) must still have the owner the prompt showed, and a
-   *   new identity's key must still be the next one with that owner. A
-   *   choice the site no longer matches is asked again, unwritten, up to
-   *   MAX_FEED_PROMPTS times (a key another tab took, a seed changed).
+   * - The prompt waits outside the lock. Under the lock, the site is first
+   *   confirmed connected by the core (a disconnect meanwhile writes
+   *   nothing, and answers `not_connected`), then read again: the identity
+   *   picked (or the fixed feed's publisher) must still have the owner the
+   *   prompt showed, and a new identity's key must still be the next one
+   *   with that owner. A choice the site no longer matches is asked again,
+   *   unwritten, up to MAX_FEED_PROMPTS times (a key another tab took, a
+   *   seed changed); past them the page hears another window changed it.
    * - A switch of the site's signer (another identity, or a new one) takes
    *   its feed rule off first, saved and confirmed (swarm-permissions.js
    *   `feedRuleOffFirst`), and each later error answer says so.
    * - A fixed feed's write signs with its own identity: its prompt changes
-   *   no identity, but "always allow" makes that publisher the site's
-   *   active one, so the rule it binds covers the feed.
+   *   no identity, and approved once it only grants feed access where the
+   *   site lacks it. "Always allow" makes that publisher the site's active
+   *   one, so the rule it binds covers the feed, but only where the prompt
+   *   said so (the publisher shown as not active): a switch it didn't show
+   *   is asked again.
    * - "Always allow" sends the grant, which binds the rule to the active
    *   signer, unless the core confirms the rule covers it already
    *   (`signerActive`: the write's identity is the active one by then).
-   * - A write that fails because the vault locked meanwhile (an identity
-   *   read, or a rule's grant refused `rule_signer_locked`) unlocks on
-   *   main's prompt, then is tried again, the prompt's choice checked
-   *   against the site again first.
+   * - The vault locked under it: a rule's grant refused `rule_signer_locked`
+   *   (nothing written), or an identity read or op the lock failed, unlocks
+   *   on main's prompt (none if another window unlocked it meanwhile), then
+   *   the choice is checked against the site again and tried once more. No
+   *   other failure is tried again.
    */
   async function promptForWrite(context, { method, promptParams, nameCheck, rule, refusal }) {
     const key = context.requester.key;
@@ -1746,12 +1781,21 @@ function createSwarmDispatchers(deps = {}) {
       if (locked) return noted(locked);
       let view;
       let preview;
-      try {
-        preview = await previewIdentity(key);
-        view = feedView(method, promptParams, await identityState(key), preview);
-        if (fixed) view.publisher = await feedPublisher(context, method, promptParams, view, refusal);
-      } catch (err) {
-        return noted({ error: failure(err, 'Failed to load publisher identities') });
+      for (let relocked = false; ; relocked = true) {
+        try {
+          preview = await previewIdentity(key);
+          view = feedView(method, promptParams, await identityState(key), preview);
+          if (fixed) view.publisher = await feedPublisher(context, method, promptParams, view, refusal);
+          break;
+        } catch (err) {
+          // The vault locked again while the prompt's identities were read.
+          if (!relocked && lockFailure(err)) {
+            const unlocked = await unlockFirst(context, nameCheck, rule);
+            if (unlocked) return noted(unlocked);
+            continue;
+          }
+          return noted({ error: failure(err, 'Failed to load publisher identities') });
+        }
       }
       if (!(await context.nameHolds(nameCheck))) return noted(error(NO_ADDRESS));
       const decision = await context.prompt({ kind: 'swarm.feed', view, choices: feedChoices(view) });
@@ -1763,56 +1807,62 @@ function createSwarmDispatchers(deps = {}) {
       const signer = fixed
         ? view.publisher
         : [...view.identities, view.newIdentity].find((identity) => identity.id === picked);
+      // Whether the prompt said "Always allow" makes the publisher active.
+      const switchShown = fixed && view.publisher !== null && view.publisher.id !== view.activeIdentityId;
       let identitiesDone = false;
       let retried = false;
       for (;;) {
         let refused;
         try {
           refused = await writeUnderKey(context, nameCheck, async (page) => {
+            // Still connected, as the core holds it: a site disconnected
+            // meanwhile gets no identity or access change.
+            if (!(await confirmPermission(key))) return false;
             const live = await identityState(key);
             const liveOf = (id) =>
               (Array.isArray(live?.identities) ? live.identities : []).find((identity) => String(identity?.id) === id);
             if (identitiesDone) {
               // Tried again after an unlock: the signer the steps left active.
-              if (signer && (live?.activeIdentityId !== signer.id || !sameOwner(liveOf(signer.id)?.owner, signer.owner))) {
+              if (signer && !sameOwner(liveOf(signer.id)?.owner, signer.owner)) {
                 throw shownChanged("This site's publisher identity changed meanwhile");
               }
+              if (signer && alwaysAllow && live?.activeIdentityId !== signer.id) {
+                throw shownChanged("This site's publisher identity changed meanwhile");
+              }
+            } else if (fixed) {
+              if (signer && !sameOwner(liveOf(signer.id)?.owner, signer.owner)) {
+                throw shownChanged("This feed's publisher identity changed meanwhile");
+              }
+              const switches = alwaysAllow && live?.activeIdentityId !== signer.id;
+              // A switch the prompt didn't show: asked again.
+              if (switches && !switchShown) throw shownChanged("This site's publisher identity changed meanwhile");
+              if (switches) {
+                if (await feedRuleOffFirst(key, page)) ruleTurnedOff = true;
+                const activating = signer.id === 'bee-wallet' ? ensureAntWalletIdentity(key) : activateIdentity(key, signer.id);
+                if (isThenable(activating)) await activating;
+              }
+              const granting = grantFeedAccessIfMissing(key);
+              if (isThenable(granting)) await granting;
+              identitiesDone = true;
             } else {
-              let activate;
-              let switchesSigner = false;
-              if (fixed) {
-                if (signer && !sameOwner(liveOf(signer.id)?.owner, signer.owner)) {
-                  throw shownChanged("This feed's publisher identity changed meanwhile");
+              let switchesSigner = picked !== live?.activeIdentityId;
+              if (picked === view.newIdentity.id) {
+                const next = await previewIdentity(key);
+                if (next?.id !== view.newIdentity.id) {
+                  throw Object.assign(new Error('That identity was just made by another request'), { code: 'identity_taken' });
                 }
-                if (alwaysAllow && live?.activeIdentityId !== signer.id) {
-                  activate = signer.id;
-                  switchesSigner = true;
-                } else {
-                  // The active identity, made active again as any approval
-                  // of a feed prompt does (its last use), the signer as it is.
-                  activate = typeof live?.activeIdentityId === 'string' && liveOf(live.activeIdentityId) ? live.activeIdentityId : null;
+                if (!sameOwner(typeof next?.owner === 'string' ? next.owner : null, signer.owner)) {
+                  throw shownChanged("This site's next identity changed meanwhile");
                 }
-              } else {
-                activate = picked;
-                switchesSigner = picked !== live?.activeIdentityId;
-                if (picked === view.newIdentity.id) {
-                  const next = await previewIdentity(key);
-                  if (next?.id !== view.newIdentity.id) {
-                    throw Object.assign(new Error('That identity was just made by another request'), { code: 'identity_taken' });
-                  }
-                  if (!sameOwner(typeof next?.owner === 'string' ? next.owner : null, signer.owner)) {
-                    throw shownChanged("This site's next identity changed meanwhile");
-                  }
-                  switchesSigner = true;
-                } else if (!liveOf(picked) || !sameOwner(liveOf(picked).owner, signer.owner)) {
-                  throw shownChanged("This site's publisher identity changed meanwhile");
-                }
+                switchesSigner = true;
+              } else if (!liveOf(picked) || !sameOwner(liveOf(picked).owner, signer.owner)) {
+                throw shownChanged("This site's publisher identity changed meanwhile");
               }
               // Another identity than the active one, or a new one, changes
-              // the signer: its feed rule goes off first, saved and confirmed.
-              // A rule the core can't confirm off refuses the change.
+              // the signer: its feed rule goes off first, saved and
+              // confirmed. A rule the core can't confirm off refuses it.
               if (switchesSigner && (await feedRuleOffFirst(key, page))) ruleTurnedOff = true;
-              const granting = grantFeedIdentity(key, activate, view, preview);
+              const granting = grantFeedIdentity(key, picked, view, preview);
               if (isThenable(granting)) await granting;
               identitiesDone = true;
             }
@@ -1820,10 +1870,11 @@ function createSwarmDispatchers(deps = {}) {
             return true;
           });
         } catch (err) {
-          if ((err?.code === 'identity_taken' || err?.code === SHOWN_CHANGED) && shown < MAX_FEED_PROMPTS) break;
-          // The vault locked under the choices: unlocked, then tried again,
-          // once, the choice checked against the site first.
-          if (!retried && !(await vaultUnlocked())) {
+          if (err?.code === 'identity_taken' || err?.code === SHOWN_CHANGED) {
+            if (shown < MAX_FEED_PROMPTS) break;
+            return noted(error(IDENTITY_CHANGED_ELSEWHERE));
+          }
+          if (!retried && lockFailure(err)) {
             retried = true;
             const unlocked = await unlockFirst(context, nameCheck, rule);
             if (unlocked) return noted(unlocked);
@@ -1832,7 +1883,7 @@ function createSwarmDispatchers(deps = {}) {
           return noted({ error: failure(err, 'Failed to set feed identity') });
         }
         if (refused) return noted(refused);
-        return null;
+        return { approved: { owner: signer?.owner ?? null } };
       }
     }
   }
@@ -1903,9 +1954,11 @@ function createSwarmDispatchers(deps = {}) {
     // from the core now.
     const ruled = candidate && (await ruleCovers(key, rule)) && !custody(requester.guest);
     const ask = (refusal) => promptForWrite(context, { method, promptParams, nameCheck, rule, refusal });
+    let approved = null;
     if (!ruled) {
-      const refused = await ask(null);
-      if (refused) return refused;
+      const answer = await ask(null);
+      if (answer.error) return answer;
+      approved = answer.approved;
     }
     // The site's last use, as the chrome marked it before each call.
     try {
@@ -1914,26 +1967,44 @@ function createSwarmDispatchers(deps = {}) {
     } catch {
       // The request stands; the timestamp didn't change.
     }
-    const send = (approval) =>
-      executeFor(context, approval, method, params, key, {
-        page: {
-          document: documentKeyOf(requester),
-          effect: (run) => guardEffect(context, nameCheck, approval === 'auto' ? rule : null, run),
-          afterEffect: (write) => afterEffect(context, write),
-          copied: (label) => context.copied(label),
-          // Aborted once main answers the request: the write's node calls stop.
-          signal: context.signal,
+    // A write the user approved carries the owner the prompt showed for its
+    // signer (`approvedOwner`, where it showed one), for the core to hold
+    // the write to.
+    const send = (approval, owner = null) =>
+      execute(
+        method,
+        params,
+        key,
+        {
+          page: {
+            document: documentKeyOf(requester),
+            effect: (run) => guardEffect(context, nameCheck, approval === 'auto' ? rule : null, run),
+            afterEffect: (write) => afterEffect(context, write),
+            copied: (label) => context.copied(label),
+            // Aborted once main answers the request: the write's node calls stop.
+            signal: context.signal,
+          },
         },
-      });
-    let out = await send(ruled ? 'auto' : 'user');
+        { context, approval, ...(typeof owner === 'string' ? { approvedOwner: owner } : {}) }
+      );
+    let out = await send(ruled ? 'auto' : 'user', approved?.owner);
     const refusal = ruled ? ruleRefusal(out) : null;
     if (refusal) {
-      // The rule doesn't cover this write's key, or didn't when it came:
-      // the site's context read afresh, this write's prompt, and once
+      // The rule doesn't cover this write's key, or didn't when it came.
+      // The site's record is read again under its lock first: a site
+      // disconnected meanwhile gets the connection's refusal and no prompt.
+      // Then its context read afresh, this write's prompt, and once
       // approved, the write again as the user's.
-      const refused = await ask(refusal);
-      if (refused) return refused;
-      out = await send('user');
+      let record;
+      try {
+        record = await lockOrigin(key, () => confirmPermission(key));
+      } catch {
+        return error(GRANTS_UNAVAILABLE);
+      }
+      if (!record) return error(NO_LONGER_CONNECTED);
+      const answer = await ask(refusal);
+      if (answer.error) return answer;
+      out = await send('user', answer.approved.owner);
     }
     routeSetupFailure(context, out);
     return out;

@@ -231,6 +231,9 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     unlocked: true,
     unlocks: 0,
     decides: [],
+    nextIndex: null,
+    grantableAsked: 0,
+    notGrantable: false,
   };
   const feedsOf = (key) => state.grants.get(key)?.autoApprove?.feeds === true;
   const switched = (key) => {
@@ -366,17 +369,19 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
       return true;
     },
     // The site's own next key (#1155), as the core previews it.
-    previewIdentity: async () => ({
-      id: 'app-scoped:site:0',
-      mode: 'app-scoped',
-      label: '',
-      owner: null,
-      siteKey: { site: KEY, index: 0 },
-    }),
+    // (`state.nextIndex`, when set, gives each preview the next number: a
+    // key another window takes each time.)
+    previewIdentity: async () => {
+      const index = typeof state.nextIndex === 'number' ? state.nextIndex++ : 0;
+      return { id: `app-scoped:site:${index}`, mode: 'app-scoped', label: '', owner: null, siteKey: { site: KEY, index } };
+    },
     createIdentityAt,
     ensureAntWalletIdentity: (key) => switched(key),
     activateIdentity: (key) => switched(key),
-    assertFeedGrantable: () => {},
+    assertFeedGrantable: () => {
+      state.grantableAsked += 1;
+      if (state.notGrantable) throw new Error("Ethereum wallet publisher identities aren't available. Choose another publisher identity.");
+    },
     grantFeedAccess: () => {
       state.feedGrants += 1;
     },
@@ -1626,11 +1631,11 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     expect(second.params.approval).toBe('user');
     env.core().respond(second.id, typedResult({ feedId: 'blog', reference: REF }));
     expect(await asked).toEqual({ result: { feedId: 'blog', reference: REF } });
-    // The signer stays: the active identity made active again (its last
-    // use), the feed rule left on, and no rule granted. The refusal named
-    // the owner, so the feeds weren't read.
+    // The signer stays: no identity op (feed access is held), the feed rule
+    // left on, and no rule granted. The refusal named the owner, so the
+    // feeds weren't read.
     expect({ steps: env.state.signerSteps, grants: env.state.ruleGrants, sent: methodsOf(env) }).toEqual({
-      steps: [['identity op', true]],
+      steps: [],
       grants: [],
       sent: ['swarm_updateFeed', 'swarm_updateFeed'],
     });
@@ -1685,8 +1690,8 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     expect(write.params.approval).toBe('user');
     env.core().respond(write.id, typedResult({ reference: REF }));
     expect(await asked).toEqual({ result: { reference: REF } });
-    // The active identity made active again: no switch.
-    expect(env.state.signerSteps).toEqual([['identity op', false]]);
+    // Approved once, with feed access held: no identity op.
+    expect(env.state.signerSteps).toEqual([]);
   });
 
   test("\"Always allow\" on a fixed feed whose publisher isn't active: that publisher made active, the feed rule off first, and the rule granted for it", async () => {
@@ -1765,6 +1770,192 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
       steps: [['identity op', false]],
       grants: [{ key: KEY, type: 'feeds', enabled: true, extra: { signerActive: true } }],
     });
+  });
+
+  // Codex's A4: a site disconnected while its write the rule answered was
+  // out gets the connection's refusal, never a prompt that would give it
+  // feed access or change its identity again.
+  test('a site disconnected before the core refused its write: not_connected, no prompt, nothing changed', async () => {
+    const env = await setup();
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask(...SOC);
+    const first = await env.swarmRequest();
+    expect(first.params.approval).toBe('auto');
+    env.state.grants.delete(KEY);
+    env.state.feedGrant = false;
+    env.core().respond(first.id, notCovered());
+    expect(await asked).toEqual({
+      error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+    });
+    expect({ prompts: env.prompts().length, steps: env.state.signerSteps, feedGrants: env.state.feedGrants, sent: methodsOf(env) }).toEqual({
+      prompts: 0,
+      steps: [],
+      feedGrants: 0,
+      sent: ['swarm_writeSingleOwnerChunk'],
+    });
+  });
+
+  test('a site disconnected while the fallback prompt was open: approved, still not_connected, nothing changed', async () => {
+    const env = await setup();
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask(...SOC);
+    const first = await env.swarmRequest();
+    env.core().respond(first.id, notCovered());
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.state.grants.delete(KEY);
+    env.state.feedGrant = false;
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:a', alwaysAllow: true });
+    expect(await asked).toEqual({
+      error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+    });
+    expect({
+      steps: env.state.signerSteps,
+      feedGrants: env.state.feedGrants,
+      grants: env.state.ruleGrants,
+      active: env.state.identities.activeIdentityId,
+      sent: methodsOf(env),
+    }).toEqual({ steps: [], feedGrants: 0, grants: [], active: 'app-scoped:b', sent: ['swarm_writeSingleOwnerChunk'] });
+  });
+
+  // Codex's B1: "Always allow" on a fixed feed makes its publisher active
+  // only where the prompt said so; a switch another window made necessary
+  // meanwhile is asked again, the switch shown.
+  test('"Always allow" on a fixed feed whose publisher stopped being active while the prompt was open: asked again, the switch shown', async () => {
+    const env = await setup();
+    env.state.identities = identities('app-scoped:a');
+    env.state.covers.feeds = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
+    const list = await env.swarmRequest();
+    env.core().respond(list.id, typedResult([{ name: 'blog', owner: OWNER_A }]));
+    await until(() => env.prompts().length === 1, 'the prompt');
+    expect(env.prompts()[0].view).toMatchObject({ activeIdentityId: 'app-scoped:a', publisher: { id: 'app-scoped:a' } });
+    env.state.identities.activeIdentityId = 'app-scoped:b';
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
+    const again = await env.swarmRequest(1);
+    expect(again.params.method).toEqual({ string: 'swarm_listFeeds' });
+    env.core().respond(again.id, typedResult([{ name: 'blog', owner: OWNER_A }]));
+    await until(() => env.prompts().length === 2, 'the prompt again');
+    expect(env.state.signerSteps).toEqual([]);
+    expect(env.prompts()[1].view).toMatchObject({ activeIdentityId: 'app-scoped:b', publisher: { id: 'app-scoped:a' } });
+    env.decide(env.prompts()[1].handle, true, { alwaysAllow: true });
+    const write = await env.swarmRequest(2);
+    expect(write.params.approval).toBe('user');
+    env.core().respond(write.id, typedResult({ feedId: 'blog', reference: REF }));
+    await asked;
+    expect({ steps: env.state.signerSteps, grants: env.state.ruleGrants }).toEqual({
+      steps: [
+        ['feed rule off', true],
+        ['identity op', false],
+      ],
+      grants: [{ key: KEY, type: 'feeds', enabled: true, extra: { signerActive: true } }],
+    });
+  });
+
+  // Codex's B3: the typed `rule_signer_locked` wrote nothing, so the grant is
+  // tried again once, the choice checked first, whether or not the vault is
+  // still locked by then.
+  test('`rule_signer_locked` with the vault already unlocked again: no unlock prompt, the grant tried again once', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask(...FEED);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.state.ruleGrantFails = Object.assign(new Error('The vault is locked'), {
+      code: 'vault_locked',
+      data: { reason: 'rule_signer_locked', rule: 'feeds' },
+    });
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:b', alwaysAllow: true });
+    const write = await env.swarmRequest();
+    expect(write.params.approval).toBe('user');
+    env.core().respond(write.id, typedResult({ reference: REF }));
+    expect(await asked).toEqual({ result: { reference: REF } });
+    expect({ kinds: env.prompts().map((p) => p.kind), unlocks: env.state.unlocks, steps: env.state.signerSteps, grants: env.state.ruleGrants.length }).toEqual({
+      kinds: ['swarm.feed'],
+      unlocks: 0,
+      steps: [['identity op', false]],
+      grants: 1,
+    });
+  });
+
+  test('`rule_signer_locked`, and the pick\'s owner changed by the unlock (another seed): asked again', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask(...FEED);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.state.unlocked = false;
+    env.state.ruleGrantFails = Object.assign(new Error('The vault is locked'), {
+      code: 'vault_locked',
+      data: { reason: 'rule_signer_locked', rule: 'feeds' },
+    });
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:b', alwaysAllow: true });
+    await until(() => env.prompts().length === 2, 'the unlock');
+    expect(env.prompts()[1].kind).toBe('vault.unlock');
+    env.state.identities.identities[1].owner = OWNER_C;
+    env.decide(env.prompts()[1].handle, true, { password: 'pw' });
+    await until(() => env.prompts().length === 3, 'the feed prompt again');
+    expect(env.prompts()[2].view.identities.find((identity) => identity.id === 'app-scoped:b').owner).toBe(OWNER_C);
+    expect(env.state.ruleGrants).toEqual([]);
+    env.decide(env.prompts()[2].handle, true, { identity: 'app-scoped:b', alwaysAllow: true });
+    const write = await env.swarmRequest();
+    env.core().respond(write.id, typedResult({ reference: REF }));
+    await asked;
+    expect(env.state.ruleGrants).toHaveLength(1);
+  });
+
+  // Codex's B4: approved once, a fixed feed's write with feed access held
+  // changes no identity, so a legacy active identity that can't sign
+  // doesn't block it; one without feed access still checks grantability.
+  test.each([
+    ['held', true, { result: { reference: REF } }, 0],
+    ['missing', false, { error: { code: -32603, message: "Ethereum wallet publisher identities aren't available. Choose another publisher identity." } }, 1],
+  ])('a fixed feed approved once, its feed access %s, a legacy active identity that can\'t sign', async (_what, feedGrant, answer, asked) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = {
+      activeIdentityId: 'ethereum-wallet:0',
+      identities: [
+        { id: 'ethereum-wallet:0', mode: 'ethereum-wallet', label: 'Ethereum wallet', owner: OWNER_C, unavailable: true },
+        { id: 'app-scoped:a', mode: 'app-scoped', label: 'A', owner: OWNER_A },
+      ],
+    };
+    env.state.feedGrant = feedGrant;
+    env.state.notGrantable = true;
+    const page = env.tab();
+    const request = page.ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
+    const list = await env.swarmRequest();
+    env.core().respond(list.id, typedResult([{ name: 'blog', owner: OWNER_A }]));
+    await until(() => env.prompts().length === 1, 'the prompt');
+    expect(env.prompts()[0].view.publisher).toMatchObject({ id: 'app-scoped:a' });
+    env.decide(env.prompts()[0].handle, true, {});
+    if (feedGrant) {
+      const write = await env.swarmRequest(1);
+      expect(write.params.approval).toBe('user');
+      env.core().respond(write.id, typedResult({ reference: REF }));
+    }
+    expect(await request).toEqual(answer);
+    expect({ steps: env.state.signerSteps, grantableAsked: env.state.grantableAsked }).toEqual({ steps: [], grantableAsked: asked });
+  });
+
+  test('a new identity another window takes three times: the page hears another window changed it, nothing written', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.state.nextIndex = 0;
+    const page = env.tab();
+    const asked = page.ask(...FEED);
+    for (let shown = 1; shown <= 3; shown += 1) {
+      await until(() => env.prompts().length === shown, `prompt ${shown}`);
+      env.decide(env.prompts()[shown - 1].handle, true, { identity: env.prompts()[shown - 1].view.newIdentity.id });
+    }
+    expect(await asked).toEqual({
+      error: {
+        code: -32603,
+        message: "Another window changed this site's publisher identity while you were deciding, so nothing was written. Try the request again.",
+      },
+    });
+    expect({ prompts: env.prompts().length, steps: env.state.signerSteps, sent: methodsOf(env) }).toEqual({ prompts: 3, steps: [], sent: [] });
   });
 
   // A manifest's "Allow all" binds the rules it turns on to the site's signer
