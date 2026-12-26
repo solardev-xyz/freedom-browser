@@ -109,6 +109,18 @@ class FakeElement {
     return findDescendant(this, selector);
   }
 
+  setAttribute(name, value) {
+    (this.attributes ||= new Map()).set(name, String(value));
+  }
+
+  removeAttribute(name) {
+    this.attributes?.delete(name);
+  }
+
+  getAttribute(name) {
+    return this.attributes?.get(name) ?? null;
+  }
+
   focus() {}
 }
 
@@ -142,6 +154,12 @@ const permissionElementIds = [
   'swarm-perms-publish-toggle',
   'swarm-perms-feeds-toggle',
   'swarm-perms-signing-toggle',
+  'swarm-perms-feeds-reason',
+  'swarm-perms-feeds-reason-text',
+  'swarm-perms-feeds-remove',
+  'swarm-perms-signing-reason',
+  'swarm-perms-signing-reason-text',
+  'swarm-perms-signing-remove',
   'swarm-perms-messaging-toggle',
   'swarm-perms-storage-toggle',
   'swarm-perms-identity-note',
@@ -1185,39 +1203,57 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
     expect(global.window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
   });
 
-  // freedom-cored 0.49.0 (freedom-core #753): a feed or signing rule on for
-  // a signer the site no longer signs with covers nothing, so its switch
-  // shows off, saying why; one the core can't tell about (the vault locked)
-  // shows as on.
-  test.each(['feeds', 'signing'])('%s: on for another signer shows off, disabled, and says why', async (type) => {
+  // freedom-cored 0.49.0 (freedom-core #753): a feed or signing rule covers
+  // only the publisher identity it was turned on for. One that covers none
+  // shows off, its row saying why (no publisher recorded, or another one),
+  // tied to the switch, with Remove; one the core can't check now (the vault
+  // locked) shows on, its row saying it's unconfirmed.
+  test.each([
+    ['feeds', 'another publisher', { Signer: `0x${'ab'.repeat(20)}`, SignerMatches: false }, false, 'Saved for another publisher identity', true],
+    ['signing', 'another publisher', { Signer: `0x${'ab'.repeat(20)}`, SignerMatches: false }, false, 'Saved for another publisher identity', true],
+    ['feeds', 'no publisher (null)', { Signer: null, SignerMatches: false }, false, 'Saved with no publisher identity', true],
+    ['signing', 'no publisher (absent)', { SignerMatches: false }, false, 'Saved with no publisher identity', true],
+    ['feeds', 'a match the core can\'t tell', { Signer: `0x${'ab'.repeat(20)}` }, true, 'Unconfirmed: unlock your vault', false],
+    ['feeds', 'its own publisher', { Signer: `0x${'ab'.repeat(20)}`, SignerMatches: true }, true, null, false],
+  ])('%s on for %s: the switch, and a reason on its row', async (type, _what, fields, on, reason, removable) => {
     const ctx = await loadPermissionManage();
     const toggle = await showSwarm(ctx, true, type);
+    const permission = { origin: 'bzz://aaaa', autoApprove: { [type]: true } };
+    for (const [field, value] of Object.entries(fields)) permission[`${type}${field}`] = value;
+    global.window.swarmPermissions.getPermission.mockResolvedValue(permission);
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    expect({ checked: toggle.checked, disabled: toggle.disabled }).toEqual({ checked: on, disabled: !on });
+    const row = ctx.elements[`swarm-perms-${type}-reason`];
+    const text = ctx.elements[`swarm-perms-${type}-reason-text`];
+    const remove = ctx.elements[`swarm-perms-${type}-remove`];
+    expect(row.classList.contains('hidden')).toBe(reason === null);
+    if (reason) {
+      expect(text.textContent.startsWith(reason)).toBe(true);
+      expect(toggle.getAttribute('aria-describedby')).toBe(`swarm-perms-${type}-reason-text`);
+    } else {
+      expect(toggle.getAttribute('aria-describedby')).toBeNull();
+    }
+    expect(remove.classList.contains('hidden')).toBe(!removable);
+    if (!removable) return;
+    // Remove turns the saved rule off, as its switch would.
+    global.window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: { [type]: false } });
+    await remove.fire('click');
+    expect(global.window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('bzz://aaaa', type, false);
+    expect(row.classList.contains('hidden')).toBe(true);
+    expect(toggle.checked).toBe(false);
+  });
+
+  test('another publisher says the rule applies again when that identity is active again', async () => {
+    const ctx = await loadPermissionManage();
+    await showSwarm(ctx, true, 'feeds');
     global.window.swarmPermissions.getPermission.mockResolvedValue({
       origin: 'bzz://aaaa',
-      autoApprove: { [type]: true },
-      [`${type}Signer`]: `0x${'ab'.repeat(20)}`,
-      [`${type}SignerMatches`]: false,
+      autoApprove: { feeds: true },
+      feedsSigner: `0x${'ab'.repeat(20)}`,
+      feedsSignerMatches: false,
     });
     await ctx.mod.showSwarmPermissions('bzz://aaaa');
-    expect(toggle.checked).toBe(false);
-    expect(toggle.disabled).toBe(true);
-    const request = type === 'feeds' ? 'feed' : 'publisher signing';
-    expect(toggle.title).toBe(
-      `On for a publisher identity this site no longer signs with. Turn this on with “Always allow” on a ${request} request from this site`
-    );
-    toggle.checked = true;
-    await toggle.fire('change');
-    expect(toggle.checked).toBe(false);
-    expect(global.window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
-    // The vault locked: no match read, so the rule shows as on.
-    global.window.swarmPermissions.getPermission.mockResolvedValue({
-      origin: 'bzz://aaaa',
-      autoApprove: { [type]: true },
-      [`${type}Signer`]: `0x${'ab'.repeat(20)}`,
-    });
-    await ctx.mod.showSwarmPermissions('bzz://aaaa');
-    expect(toggle.checked).toBe(true);
-    expect(toggle.disabled).toBe(false);
+    expect(ctx.elements['swarm-perms-feeds-reason-text'].textContent).toContain('It applies again if that identity becomes this site’s active one.');
   });
 
   test.each(['publish', 'feeds', 'signing'])('%s: on can be turned off, and then shows disabled', async (type) => {

@@ -848,16 +848,17 @@
           body.append(ui.note("Freedom couldn't tell which of this site's identities publishes this feed."));
           return { choices: () => ({}) };
         }
-        const shown = option(publisher, publisher.label || publisher.id);
+        const name = publisher.label || publisher.id;
+        const shown = option(publisher, name);
         body.append(ui.own(shown.label, shown.detail));
         if (publisher.unavailable) return { choices: () => ({}) };
-        const always = ui.checkbox('Always allow this site to manage feeds without asking');
-        body.append(always.element);
+        // What "Always allow" covers: this publisher's feeds; where it isn't
+        // the site's active identity, it becomes it.
         if (publisher.id !== view.activeIdentityId) {
-          body.append(
-            ui.note('This feed signs with its own identity. Always allow makes it the site’s active publisher identity.')
-          );
+          body.append(ui.note(`This feed signs as ${name}. Always allow also uses ${name} for new feeds and signing on this site.`));
         }
+        const always = ui.checkbox(`Always allow feeds published by ${name}. Other publishers still ask.`);
+        body.append(always.element);
         return { choices: () => ({ alwaysAllow: checked(always) }) };
       }
       const options = view.identities.map((identity) => option(identity, identity.label || identity.id));
@@ -916,9 +917,19 @@
       }
       for (const changed of model.changed) body.append(ui.page(changed.label, changed.why));
       if (model.createsIdentity) {
-        body.append(ui.note('A new app-scoped signing identity will be created. Your vault still unlocks at signing time.'));
+        body.append(ui.note('A new app-scoped signing identity will be created.'));
       } else if (model.preservedIdentity) {
         body.append(ui.note('Your existing publisher identity will be kept.'));
+      }
+      // Allow all binds automatic feeds and signing to the site's publisher
+      // only with the vault unlocked (freedom-cored 0.49.0), so main asks
+      // for the unlock first.
+      if (model.changed.some((row) => row.key === 'feeds' || row.key === 'signing')) {
+        body.append(
+          ui.note(
+            'Allow all may ask you to unlock your vault, so automatic feeds and signing cover this site’s publisher identity. If you cancel, Allow all still applies and those requests ask. Rules already on keep their publisher.'
+          )
+        );
       }
       const outcome = ui.radios(
         'outcome',
