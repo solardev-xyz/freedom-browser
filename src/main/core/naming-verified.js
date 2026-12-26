@@ -24,9 +24,8 @@ const { runWithLogContext } = require('../private/private-log-context');
 const { withDeadline, unlessAborted } = require('./naming-shell');
 const { MAX_PAYLOAD } = require('./frame');
 // `0x` and whole bytes, checked in constant stack: a large value can't
-// exhaust a backtracking regexp's stack (see ccip-fetch's VALIDATING THE
-// ANSWER).
-const { isHexData } = require('../ens/ccip-fetch');
+// exhaust a backtracking regexp's stack (see hex-data.js).
+const { isHexData } = require('../lib/hex-data');
 
 /** Operations running per verifier, counted until the verifier settles
  * (not when the core cancels): more are `unavailable` at once. Chain

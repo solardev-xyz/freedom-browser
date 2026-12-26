@@ -30,7 +30,7 @@ const { ShellError } = require('./core-client');
 const { MAX_PER_VERIFIER, ENVELOPE_BYTES, runVerified } = require('./naming-verified');
 const { MAX_MESSAGE } = require('./frame');
 const { isChainRequest, chainHandler, NOT_SENT } = require('./chain-shell');
-const { isHexData } = require('../ens/ccip-fetch');
+const { isHexData } = require('../lib/hex-data');
 const { isCapacityFailure } = require('../networks/chain-errors');
 
 /** The adapters' own MYOTIS_UNAVAILABLE rejections whose texts the core

@@ -338,7 +338,15 @@ async function withDeadline(params, signal, fn) {
   }
 }
 
-/** A gateway URL main will dial: ccipReadFetch's own policy. */
+/**
+ * A CCIP-Read gateway URL main will dial: HTTPS, without credentials, on a
+ * DNS name with a dot that is not an IP literal or a `.localhost`, `.local`
+ * or `.internal` name (one trailing dot ignored). The URL is named by the
+ * contract being resolved, so this keeps it off the browser's local node
+ * APIs. The core builds the URL under the same policy (freedom-core's
+ * `fc-naming/src/ccip.rs`); main checks it again before dialling. An
+ * `.onion` name is the onion gate's to decide, on the session's proxy.
+ */
 function gatewayAllowed(url) {
   let parsed;
   try {
@@ -465,7 +473,10 @@ function registerNamingShell(client, config, deps = {}) {
     });
   });
 
-  // ccipReadFetch's request, its URL policy and `redirect: 'error'`.
+  // A CCIP-Read gateway request as the core built it (its URL, method and
+  // body), under gatewayAllowed's policy, with a JSON `Accept` (and a JSON
+  // `Content-Type` on a POST), and every redirect refused, as `fetch`'s
+  // `redirect: 'error'` would.
   client.handle('shell.gateway', (params, { signal }) => {
     stale(params, 'ens');
     if (typeof params.url !== 'string' || !gatewayAllowed(params.url))
