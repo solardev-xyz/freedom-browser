@@ -32,6 +32,15 @@
  *   `storage_vectors` plays them). A sign-in the core signs at its own
  *   clock is held to the reference's message but for `Issued At`, its
  *   signature recovered to the node wallet (`signInFixed`).
+ * - **Main's own changes since the recording** (freedom-cored 0.49.0,
+ *   freedom-core #753): each rule's signer is recorded in the grants as a
+ *   user's grant through the core records it (swarm-contract-backends.js
+ *   `withSigners`). A feed's update or entry prompt names the feed's
+ *   publisher and picks no identity, held to the recorded prompt without
+ *   the two (`withoutFixedPublisher`). Where main now asks in place of the
+ *   rule (`MAIN_ASKS`: a rule that covers no signer, a rule turned off
+ *   mid-write), the harness closes the prompt and the case is held to
+ *   main's answer, the recorded requests or none, and the recorded stores.
  *
  * - **The reference's provider suites' behaviour the vectors lack**
  *   (test/helpers/swarm-contract-cases.js `contractCases`): feed writes to
@@ -42,10 +51,11 @@
  *   compareCase's per-request checks, and each step's requests to the
  *   reference's as the vectors record them.
  * - **SW-1 through the pipe** (`SW1`): the vectors' raw-SOC cases under the
- *   Bee wallet, a shared index, an index only this site holds, a missing
- *   index and an Ethereum wallet identity first, each held to its recorded
- *   answer, each reaching the backend as one `swarm.request` the core
- *   answered, so the answer is the core's own check's.
+ *   Bee wallet, a shared index and an index only this site holds, each held
+ *   to its recorded answer, each reaching the backend as one `swarm.request`
+ *   the core answered, so the answer is the core's own check's. A missing
+ *   index and an Ethereum wallet identity give the site no signer, so main
+ *   asks for them instead (`MAIN_ASKS`).
  *
  * Runs whenever it finds the binary and the vectors, as the other Swarm
  * suites do: FREEDOM_CORED_PATH names freedom-cored, or
@@ -196,7 +206,7 @@ describeIf("window.swarm's contract on the core: SW-1 through the pipe", () => {
     expect(step.events.filter((e) => e.service)).toEqual([{ service: 'swarm_writeSingleOwnerChunk' }]);
     // One swarm.request, which the core answered.
     expect(step.sent).toEqual([
-      { method: 'swarm_writeSingleOwnerChunk', answer: 'error' in step ? 'error_typed' : 'result_typed' },
+      { method: 'swarm_writeSingleOwnerChunk', approval: 'auto', answer: 'error' in step ? 'error_typed' : 'result_typed' },
     ]);
     expect(verdict.problems).toEqual([]);
   });

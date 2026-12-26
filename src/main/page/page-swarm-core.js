@@ -13,13 +13,16 @@
  * `swarm_stores`.
  *
  *   - **The request** goes as `swarm.request { method, params, approval,
- *     deadline_ms }` under `page`, with the request's PageContext and, for a
+ *     approved_owner, deadline_ms }` under `page`, with the request's PageContext and, for a
  *     DNS name over IPNS, its `transport_key` (page-core-requests.js, as
  *     page-eip1193.js sends its requests), under which the core resolves the
  *     name itself at each of its checks. `method` and `params` are in the
  *     typed form (swarm-typed.js `writePageParams`); `approval` is how main
  *     approved it, `user` (its prompt) or `auto` (the site's rule), and none
- *     for a method without approval; `deadline_ms` is the page's own timer
+ *     for a method without approval; `approved_owner`, with `user` only, the
+ *     owner the prompt showed for the write's signer (freedom-core #756),
+ *     which the core refuses another owner against (`signer_changed`);
+ *     `deadline_ms` is the page's own timer
  *     for the method (page-methods.js: 60 s or 300 s), which the core's
  *     `swarm` deadline takes, and the request's hang watchdog is that plus
  *     the margin. A document whose key differs from a transport key no
@@ -128,6 +131,8 @@ const VAULT_TIMER_METHODS = new Set([
 // core refuses too (freedom-core #683, #684).
 const APPROVAL_REQUIRED = new Set(['swarm_addBatch', 'swarm_signIn']);
 const UNAPPROVED = Object.freeze({ code: INTERNAL_ERROR_CODE, message: 'Internal error' });
+// An owner as `approved_owner` takes it: `0x` and 40 hex digits.
+const APPROVED_OWNER = /^0x[0-9a-fA-F]{40}$/;
 
 const error = (base) => ({ error: { ...base, ...(base.data ? { data: { ...base.data } } : {}) } });
 
@@ -242,7 +247,7 @@ function defaultDependencies() {
  *
  * @param {object} [deps] injected for tests; each defaults to main's own.
  * @returns {(method: string, params: *, key: string, meta?: object,
- *   request?: { context: object, approval?: 'user'|'auto'|null }) =>
+ *   request?: { context: object, approval?: 'user'|'auto'|null, approvedOwner?: string|null }) =>
  *   Promise<object>} the page's `{ result }` or `{ error }`
  */
 function createSwarmCoreExecute(deps = {}) {
@@ -339,7 +344,7 @@ function createSwarmCoreExecute(deps = {}) {
    * prompt, whose parent takes the `swarm.describe` row with the method's
    * params. Answers the page's `{ result }` or `{ error }`.
    */
-  async function send(method, params, meta, { context, approval, describe }) {
+  async function send(method, params, meta, { context, approval, approvedOwner = null, describe }) {
     const { requester } = context;
     // A key no name check can pass is never sent as bound (page-eip1193.js
     // answers such a document keyless too).
@@ -361,8 +366,11 @@ function createSwarmCoreExecute(deps = {}) {
     const deadlineMs = methodRow('swarm', method)?.timeoutMs ?? null;
     const body = { method: { string: method }, params: encoded.typed };
     // A description has no approval of its own (main describes before its
-    // prompt); every request main approved carries how.
+    // prompt); every request main approved carries how, and one the user
+    // approved the owner its prompt showed for the signer (freedom-core
+    // #756), which the core holds the write to.
     if (!describe && (approval === 'user' || approval === 'auto')) body.approval = approval;
+    if (!describe && typeof approvedOwner === 'string') body.approved_owner = approvedOwner.toLowerCase();
     if (deadlineMs !== null) body.deadline_ms = deadlineMs;
     const subscriber =
       method === 'swarm_subscribe' && typeof meta?.page?.document === 'string' && typeof meta.page.deliverTo === 'function'
@@ -440,11 +448,22 @@ function createSwarmCoreExecute(deps = {}) {
     return out;
   }
 
-  const execute = async function execute(method, params, key, meta, { context = null, approval = null } = {}) {
+  const execute = async function execute(
+    method,
+    params,
+    key,
+    meta,
+    { context = null, approval = null, approvedOwner = null } = {}
+  ) {
     if (method === 'swarm_unsubscribe') return unsubscribe(params, meta);
     if (!context) return { error: { code: INTERNAL_ERROR_CODE, message: 'Internal error' } };
     if (APPROVAL_REQUIRED.has(method) && approval !== 'user' && approval !== 'auto') return error(UNAPPROVED);
-    return send(method, params, meta, { context, approval, describe: false });
+    // An owner main supplies goes as it is, with the user's approval, or the
+    // request doesn't go: never dropped into an unpinned write.
+    if (approvedOwner !== null && approvedOwner !== undefined) {
+      if (approval !== 'user' || typeof approvedOwner !== 'string' || !APPROVED_OWNER.test(approvedOwner)) return error(UNAPPROVED);
+    }
+    return send(method, params, meta, { context, approval, approvedOwner, describe: false });
   };
 
   /**

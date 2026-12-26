@@ -7,6 +7,7 @@
 
 import { walletState, hideAllSubscreens, registerScreenHider, takeSidebar, currentSidebarTurn, startNavigation, showHomeIfUnowned, holdSidebar } from './wallet-state.js';
 import { isSignatureInFlight } from './signature-flight.js';
+import { swarmRuleAnswers, swarmRuleStatus } from './swarm-rule-status.js';
 import { open as openSidebarPanel } from '../sidebar.js';
 import { updateConnectionBanner, disconnectDapp } from './dapp-connect.js';
 import { updateSwarmConnectionBanner, disconnectSwarmApp, noteSwarmManageRead, swarmDisconnectNote } from './swarm-connect.js';
@@ -41,6 +42,9 @@ let swarmPermsSwitches;
 let swarmPermsPublishToggle;
 let swarmPermsFeedsToggle;
 let swarmPermsSigningToggle;
+// Each bound rule's reason row (freedom-cored 0.49.0): its callout, text and
+// Remove button, by rule.
+const swarmRuleReasons = { feeds: null, signing: null };
 let swarmPermsMessagingToggle;
 let swarmPermsStorageToggle;
 let swarmPermsActList;
@@ -163,6 +167,13 @@ export function initPermissionManage() {
   swarmPermsPublishToggle = document.getElementById('swarm-perms-publish-toggle');
   swarmPermsFeedsToggle = document.getElementById('swarm-perms-feeds-toggle');
   swarmPermsSigningToggle = document.getElementById('swarm-perms-signing-toggle');
+  for (const type of ['feeds', 'signing']) {
+    swarmRuleReasons[type] = {
+      row: document.getElementById(`swarm-perms-${type}-reason`),
+      text: document.getElementById(`swarm-perms-${type}-reason-text`),
+      remove: document.getElementById(`swarm-perms-${type}-remove`),
+    };
+  }
   swarmPermsMessagingToggle = document.getElementById('swarm-perms-messaging-toggle');
   swarmPermsStorageToggle = document.getElementById('swarm-perms-storage-toggle');
   swarmPermsActList = document.getElementById('swarm-perms-act-list');
@@ -204,6 +215,24 @@ export function initPermissionManage() {
         syncSwarmRuleToggles();
         return;
       }
+      await turnSwarmSwitchOff(
+        view,
+        toggle,
+        (origin) => window.swarmPermissions.setAutoApprove(origin, type, false),
+        type,
+        syncSwarmRuleToggles
+      );
+    });
+  }
+  // A saved feed or signing rule that covers no active signer can be
+  // removed while it's inactive, as its switch would turn it off.
+  for (const [toggle, type] of [
+    [swarmPermsFeedsToggle, 'feeds'],
+    [swarmPermsSigningToggle, 'signing'],
+  ]) {
+    swarmRuleReasons[type].remove?.addEventListener('click', async () => {
+      const view = swarmView;
+      if (!view) return;
       await turnSwarmSwitchOff(
         view,
         toggle,
@@ -476,6 +505,56 @@ function setSwarmControlError(control, message) {
 // that switch's own outcome, kept through every other control's change and
 // every read, reset with each opening (#1599).
 const swarmSwitchNotes = new Map();
+
+// What each status of a feed or signing rule says on its row
+// (`swarmRuleStatus`), or null for none; and whether it offers Remove. A
+// feed rule saved for another identity doesn't come back by switching to it
+// in Permissions, which clears feed auto-approval (feed-store.js
+// `switchingSigner`); a signing rule does.
+const RULE_REASONS = {
+  feeds: {
+    'no-publisher': {
+      text: 'Saved with no publisher identity, so it applies to none and this site asks each time. “Always allow” on its next feed request turns it on for the selected identity.',
+      remove: true,
+    },
+    'other-publisher': {
+      text: 'Saved for another publisher identity, so this site asks each time. Switching identities here clears feed auto-approval; “Always allow” on a feed request allows the selected identity again.',
+      remove: true,
+    },
+    unconfirmed: {
+      text: 'Unconfirmed: unlock your vault to check that it covers this site’s publisher identity.',
+      remove: false,
+    },
+  },
+  signing: {
+    'no-publisher': {
+      text: 'Saved with no publisher identity, so it applies to none and this site asks each time. “Always allow” on its next signing request turns it on for the selected identity.',
+      remove: true,
+    },
+    'other-publisher': {
+      text: 'Saved for another publisher identity, so this site asks each time. It applies again if that identity becomes this site’s active one.',
+      remove: true,
+    },
+    unconfirmed: {
+      text: 'Unconfirmed: unlock your vault to check that it covers this site’s publisher identity.',
+      remove: false,
+    },
+  },
+};
+
+/** A feed or signing rule's reason row for `status`, tied to its switch. */
+function renderRuleReason(type, toggle, status) {
+  const reason = swarmRuleReasons[type];
+  if (!reason?.row) return;
+  const said = RULE_REASONS[type]?.[status] ?? null;
+  reason.row.classList.toggle('hidden', !said);
+  if (reason.text) reason.text.textContent = said ? said.text : '';
+  reason.remove?.classList.toggle('hidden', !said?.remove);
+  if (toggle?.setAttribute) {
+    if (said) toggle.setAttribute('aria-describedby', `swarm-perms-${type}-reason-text`);
+    else toggle.removeAttribute?.('aria-describedby');
+  }
+}
 
 function setSwarmSwitchNote(toggle, note) {
   if (!toggle) return;
@@ -806,11 +885,11 @@ const MANIFEST_STANDING_ALLOWS = {
   publish: [['autoApprove.publish', '“Always allow”', (permission) => permission?.autoApprove?.publish === true]],
   feeds: [
     ['feedGrant', 'feed access', (_permission, identities) => identities?.feedGranted === true],
-    ['autoApprove.feeds', '“Always allow”', (permission) => permission?.autoApprove?.feeds === true],
+    ['autoApprove.feeds', '“Always allow”', (permission) => SWARM_SWITCHES.feeds.on(permission)],
   ],
   signing: [
     ['feedGrant', 'feed access', (_permission, identities) => identities?.feedGranted === true],
-    ['autoApprove.signing', '“Always allow”', (permission) => permission?.autoApprove?.signing === true],
+    ['autoApprove.signing', '“Always allow”', (permission) => SWARM_SWITCHES.signing.on(permission)],
   ],
   messaging: [
     ['messagingGrant', 'messaging access', (permission) => Boolean(permission?.messaging)],
@@ -964,11 +1043,13 @@ function sayManifestOutcome(capability, asksEachTime, done, read, why = null) {
 
 // Each Swarm switch: what it's called on the screen's error line, and
 // whether a reading of the site has it on, as main reads each: a rule from
-// `autoApprove`, messaging from its grant, storage from its grant's time.
+// `autoApprove`, messaging from its grant, storage from its grant's time. A
+// feed or signing rule that covers no active signer shows off: it answers
+// nothing.
 const SWARM_SWITCHES = {
   publish: { name: 'Publish auto-approve', on: (permission) => permission?.autoApprove?.publish === true },
-  feeds: { name: 'Feed auto-approve', on: (permission) => permission?.autoApprove?.feeds === true },
-  signing: { name: 'Signing auto-approve', on: (permission) => permission?.autoApprove?.signing === true },
+  feeds: { name: 'Feed auto-approve', on: (permission) => swarmRuleAnswers(permission, 'feeds') },
+  signing: { name: 'Signing auto-approve', on: (permission) => swarmRuleAnswers(permission, 'signing') },
   messaging: { name: 'Messaging access', on: (permission) => Boolean(permission?.messaging) },
   storage: { name: 'Storage access', on: (permission) => Boolean(permission?.storage?.grantedAt) },
 };
@@ -1148,8 +1229,9 @@ async function refreshSwarmPermissionControls(view) {
   const permission = permissionRead.value;
   setSwarmPermsError('');
   renderSwarmSwitches(permission);
-  // An identity change's note says what the latest reading shows.
-  view.feedsRead = permission?.autoApprove?.feeds === true;
+  // An identity change's note says what the latest reading shows, as the
+  // feed switch does: a rule on for another signer is off.
+  view.feedsRead = SWARM_SWITCHES.feeds.on(permission);
   if (identitiesFailed) {
     identitiesUnreadable(view, identitiesFailed);
     renderSwarmIdentitySection(view);
@@ -1217,6 +1299,8 @@ function noteNewestSwarmRead(view, read) {
  */
 function renderSwarmSwitches(permission) {
   swarmPermsSwitches?.classList.remove('hidden');
+  renderRuleReason('feeds', swarmPermsFeedsToggle, swarmRuleStatus(permission, 'feeds'));
+  renderRuleReason('signing', swarmPermsSigningToggle, swarmRuleStatus(permission, 'signing'));
   // A switch this confirmed reading shows off, as the user asked: a note
   // that it couldn't be turned off no longer holds (another tab turned it
   // off, say), and goes with its error. Not saved stays: that off can come

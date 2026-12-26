@@ -10,6 +10,7 @@ import { isVisible as isSidebarVisible } from '../sidebar.js';
 import { getPermissionKey } from '../origin-utils.js';
 import { getActivePageUrl } from '../dapp-provider.js';
 import { showSwarmPermissions } from './permission-manage.js';
+import { swarmRuleAnswers } from './swarm-rule-status.js';
 
 let swarmConnectionBanner;
 let swarmConnectionSite;
@@ -272,10 +273,12 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
   if (swarmConnectionSite) {
     swarmConnectionSite.textContent = permissionKey;
   }
+  // A feed or signing rule counts while it may answer for the site
+  // (swarm-rule-status.js): one that covers no active signer answers nothing.
   const hasAutoApprove =
     permission.autoApprove?.publish ||
-    permission.autoApprove?.feeds ||
-    permission.autoApprove?.signing ||
+    swarmRuleAnswers(permission, 'feeds') ||
+    swarmRuleAnswers(permission, 'signing') ||
     Object.keys(permission.act || {}).length > 0;
   swarmAutoApproveBadge?.classList.toggle('hidden', !hasAutoApprove);
   paintLabel(permissionKey);

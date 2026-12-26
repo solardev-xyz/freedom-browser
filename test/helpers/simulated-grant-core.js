@@ -40,6 +40,21 @@
  * `attachedCoreClient()` is a core client as core-process.js attaches it
  * to the mirrors: `client.changed(store, key)` sends `approval.changed`, as
  * the core does after a change; `exit`, `ready` and `failed` are its own.
+ *
+ * **A rule's signer** (freedom-cored 0.49.0, freedom-core #753), with
+ * `signerOf(key)`: the site's signer as the core reads it, a value naming
+ * it (an owner, or any token a suite gives each signer), `null` for a site
+ * with no identity that can sign, or `LOCKED_SIGNER` for one with a signer
+ * while the vault is locked. A Swarm `feeds` or `signing` flag turned on
+ * records it (`feedsSigner`, `signingSigner`): a page's grant always binds
+ * it again, and is refused `vault_locked` (`data.reason:
+ * "rule_signer_locked"`) while locked; main's own (`shell`, a manifest's
+ * projection) keeps a rule already on as it is, its signer or none, and
+ * records `null` while locked. A flag turned off drops its signer. The reads
+ * carry `feedsSignerMatches` and `signingSignerMatches` for a rule that is
+ * on: false for one bound to no owner, locked or not; for a bound one, true
+ * only while its signer is the site's now, omitted while locked. Without `signerOf` none of this is simulated: the reference's
+ * grants, with no signer.
  */
 
 const { EventEmitter } = require('events');
@@ -52,7 +67,13 @@ function coreError(code, message, data) {
   return Object.assign(new Error(message), { code, data });
 }
 
-function simulatedGrantCore({ now = () => Date.now() } = {}) {
+// `signerOf`'s answer for a site with a signer while the vault is locked.
+const LOCKED_SIGNER = Object.freeze({ locked: true });
+// The rules the core binds to a signer, and their fields.
+const SIGNER_FIELDS = Object.freeze({ feeds: 'feedsSigner', signing: 'signingSigner' });
+const MATCH_FIELDS = Object.freeze({ feeds: 'feedsSignerMatches', signing: 'signingSignerMatches' });
+
+function simulatedGrantCore({ now = () => Date.now(), signerOf = null } = {}) {
   const entries = { swarm: {}, radicle: {} };
   // Disconnected Swarm sites' batch claims: { [key]: { batches } }.
   const claims = {};
@@ -98,6 +119,41 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
     throw failure.error;
   }
 
+  // A Swarm record as the core reads it: each bound rule that is on with
+  // whether its recorded signer is the site's now (`signerOf`).
+  function withMatches(record) {
+    const out = structuredClone(record);
+    if (!signerOf) return out;
+    const signer = signerOf(record.origin);
+    for (const [flag, field] of Object.entries(SIGNER_FIELDS)) {
+      if (out.autoApprove?.[flag] !== true) continue;
+      const recorded = out[field];
+      // A rule bound to no owner reads false, locked or not; a bound one
+      // can't be told while the vault is locked.
+      if (recorded === undefined || recorded === null) out[MATCH_FIELDS[flag]] = false;
+      else if (signer !== LOCKED_SIGNER) out[MATCH_FIELDS[flag]] = signer !== null && recorded === signer;
+    }
+    return out;
+  }
+
+  // A bound rule turned on: its signer recorded, as the core records it.
+  function bindSigner(entry, flag, caller) {
+    if (!signerOf || !Object.hasOwn(SIGNER_FIELDS, flag)) return;
+    const field = SIGNER_FIELDS[flag];
+    const signer = signerOf(entry.origin);
+    if (caller) {
+      if (signer === LOCKED_SIGNER) {
+        throw coreError('vault_locked', 'The vault is locked', { reason: 'rule_signer_locked', rule: flag });
+      }
+      entry[field] = signer;
+      return;
+    }
+    // Main's own (a manifest's projection): a rule already on keeps its own
+    // signer, or its having none.
+    if (entry.autoApprove?.[flag] === true) return;
+    entry[field] = signer === LOCKED_SIGNER ? null : signer;
+  }
+
   const swarmDefaults = () => ({ publish: false, feeds: false, signing: false, messaging: false, storage: false });
   const hasBatches = (batches) => !!batches && typeof batches === 'object' && Object.keys(batches).length > 0;
   const radicleDefaults = () => ({ node: false, signing: false });
@@ -128,8 +184,9 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
     async grants(params) {
       const store = storeOf(params);
       const all = entries[store];
+      const read = (record) => (store === 'swarm' ? withMatches(record) : structuredClone(record));
       if (params.key !== undefined) {
-        const reply = { records: all[params.key] ? [structuredClone(all[params.key])] : [] };
+        const reply = { records: all[params.key] ? [read(all[params.key])] : [] };
         if (!held) return reply;
         const answers = held;
         return new Promise((resolve) => answers.push(() => resolve(reply)));
@@ -137,7 +194,7 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
       return {
         records: Object.values(all)
           .sort((a, b) => b.lastUsed - a.lastUsed)
-          .map((record) => structuredClone(record)),
+          .map(read),
       };
     },
     async grant(params, caller) {
@@ -173,6 +230,7 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
           all[key].storage = { grantedAt: time, batches: all[key].storage?.batches || {} };
         } else if (change.op === 'flag') {
           if (!all[key]) return { grant: null };
+          if (store === 'swarm') bindSigner(all[key], change.flag, caller);
           all[key].autoApprove ||= store === 'swarm' ? swarmDefaults() : radicleDefaults();
           all[key].autoApprove[change.flag] = true;
         } else if (store === 'swarm' && change.op === 'messaging') {
@@ -243,6 +301,7 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
           if (!all[key]) return { revoked: false };
           all[key].autoApprove ||= store === 'swarm' ? swarmDefaults() : radicleDefaults();
           all[key].autoApprove[what.flag] = false;
+          if (store === 'swarm' && Object.hasOwn(SIGNER_FIELDS, what.flag)) delete all[key][SIGNER_FIELDS[what.flag]];
           narrowedFlag = true;
           return { revoked: true };
         }
@@ -303,4 +362,4 @@ function testPage(origin, overrides = {}) {
   return { origin, top_origin: origin, frame: 1, navigation: 1, agent: false, ...overrides };
 }
 
-module.exports = { simulatedGrantCore, useSimulatedGrantCore, attachedCoreClient, testPage };
+module.exports = { LOCKED_SIGNER, simulatedGrantCore, useSimulatedGrantCore, attachedCoreClient, testPage };
