@@ -339,13 +339,16 @@ async function withDeadline(params, signal, fn) {
 }
 
 /**
- * A CCIP-Read gateway URL main will dial: HTTPS, without credentials, on a
- * DNS name with a dot that is not an IP literal or a `.localhost`, `.local`
- * or `.internal` name (one trailing dot ignored). The URL is named by the
- * contract being resolved, so this keeps it off the browser's local node
- * APIs. The core builds the URL under the same policy (freedom-core's
- * `fc-naming/src/ccip.rs`); main checks it again before dialling. An
- * `.onion` name is the onion gate's to decide, on the session's proxy.
+ * Whether main dials a CCIP-Read gateway URL, judged on the URL as written:
+ * HTTPS, no credentials, and a host that is not an IP literal, has a dot,
+ * and is not a `.localhost`, `.local` or `.internal` name (one trailing dot
+ * ignored). The host isn't resolved, so a name that points at this machine
+ * or its network passes: design 0004's checks of the resolved addresses and
+ * its direct-only route for a clearnet gateway (#76) are not made here.
+ * The core refuses these URLs before it asks, and an empty label too
+ * (freedom-core's `fc-naming/src/ccip.rs`). The request goes through
+ * Chromium on the session's proxy policy, as any gateway's does (#359), so
+ * an `.onion` host is the onion gate's to decide.
  */
 function gatewayAllowed(url) {
   let parsed;

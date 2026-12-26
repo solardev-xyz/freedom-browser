@@ -43,6 +43,71 @@ function held() {
 
 const tick = () => new Promise(setImmediate);
 
+/**
+ * Rejections of a read as the real myotis-process makes them, on a fake
+ * child and fake timers (as myotis-process.test.js runs it): one that waited
+ * out its time in the queue, one dispatched whose caller's wait ran out,
+ * and one still pending when Myotis stopped.
+ */
+async function myotisProcessRejections() {
+  const { EventEmitter } = require('events');
+  let MyotisProcess;
+  const child = new EventEmitter();
+  child.send = jest.fn((_message, cb) => cb?.(null));
+  child.kill = jest.fn();
+  child.unref = jest.fn();
+  child.stdout = new EventEmitter();
+  child.stdin = new EventEmitter();
+  child.stdin.end = jest.fn();
+  jest.isolateModules(() => {
+    jest.doMock('child_process', () => ({ fork: jest.fn(() => child) }));
+    jest.doMock('fs', () => ({
+      existsSync: () => true,
+      accessSync: jest.fn(),
+      mkdirSync: jest.fn(),
+      constants: { X_OK: 1 },
+    }));
+    ({ MyotisProcess } = require('../myotis/myotis-process'));
+  });
+  // The mocks are for that load only.
+  jest.dontMock('child_process');
+  jest.dontMock('fs');
+  jest.useFakeTimers();
+  try {
+    const processClient = new MyotisProcess({
+      addonPath: '/addon.node',
+      network: 'mainnet',
+      dataDir: '/data',
+      onStatus: jest.fn(),
+      onUnavailable: jest.fn(),
+      onExit: jest.fn(),
+    });
+    const line = (type) =>
+      Buffer.from(`${JSON.stringify({ type, generation: processClient.generation })}\n`);
+    child.stdout.emit('data', line('owned'));
+    child.emit('message', { type: 'started', generation: processClient.generation, ok: true });
+    const caught = (promise) =>
+      promise.then(
+        () => null,
+        (err) => err
+      );
+    // One read at a time: the first is dispatched, the second waits behind it.
+    const dispatched = caught(processClient.request('call'));
+    const queued = caught(processClient.request('call', [], 10));
+    jest.advanceTimersByTime(10);
+    const queueDeadline = await queued;
+    jest.advanceTimersByTime(10_000);
+    const callerDeadline = await dispatched;
+    const pending = caught(processClient.request('call'));
+    processClient.stop();
+    const stopped = await pending;
+    return { queueDeadline, callerDeadline, stopped };
+  } finally {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  }
+}
+
 describe('shell.verified', () => {
   test('a Myotis call answers its result and the optimistic block read after it', async () => {
     const order = [];
@@ -127,6 +192,35 @@ describe('shell.verified', () => {
     ]) {
       const { call } = setUp({ myotisCall: jest.fn(async () => ({ status: 'revert', dataHex })) });
       expect(await call(CALL)).toEqual(expected);
+    }
+  });
+
+  // A read that ran out of time is a timeout, not a change of Myotis' state:
+  // myotis-process rejects both with MYOTIS_UNAVAILABLE.
+  test("Myotis' own rejections: its deadlines are timeout, its state changing is lifecycle", async () => {
+    const { queueDeadline, callerDeadline, stopped } = await myotisProcessRejections();
+    // The shapes really are myotis-process's.
+    expect(queueDeadline).toMatchObject({
+      code: 'MYOTIS_UNAVAILABLE',
+      message: 'Myotis queue deadline exceeded',
+    });
+    expect(callerDeadline).toMatchObject({
+      code: 'MYOTIS_UNAVAILABLE',
+      message: 'Myotis caller deadline exceeded',
+    });
+    expect(stopped).toMatchObject({ code: 'MYOTIS_UNAVAILABLE', message: 'Myotis stopped' });
+    // myotis-manager's verifiedRequest, when the reader changed under a read.
+    const changed = Object.assign(new Error('Myotis state changed while the request was running'), {
+      code: 'MYOTIS_UNAVAILABLE',
+    });
+    for (const [err, expected] of [
+      [queueDeadline, 'timeout'],
+      [callerDeadline, 'timeout'],
+      [changed, 'lifecycle'],
+      [stopped, 'lifecycle'],
+    ]) {
+      const { call } = setUp({ myotisCall: jest.fn(async () => Promise.reject(err)) });
+      expect(await call(CALL)).toEqual({ failure: expected });
     }
   });
 

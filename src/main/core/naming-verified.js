@@ -42,11 +42,35 @@ const ENVELOPE_BYTES =
 
 const ADDRESS = /^0x[0-9a-f]{40}$/i;
 
-/** Myotis' error as a class: no text crosses. */
+/** The Myotis adapters' own MYOTIS_UNAVAILABLE rejections of a read, by
+ * their texts: myotis-manager's verifiedRequest when Myotis' state changed
+ * while the read ran, and myotis-process's when its queue was full or the
+ * read ran out of time, in the queue (its 10 s) or once dispatched (the
+ * caller's wait). Chain data's executor sends these as its classes. */
+const MYOTIS_UNAVAILABLE_REASONS = new Map([
+  ['Myotis state changed while the request was running', 'state_changed'],
+  ['Myotis request queue is full', 'queue_full'],
+  ['Myotis queue deadline exceeded', 'queue_deadline'],
+  ['Myotis caller deadline exceeded', 'caller_deadline'],
+]);
+
+/** Why a Myotis adapter's MYOTIS_UNAVAILABLE rejection happened, or
+ * undefined for any other error (or one of its other texts). */
+function myotisUnavailableReason(err) {
+  if (err?.code !== 'MYOTIS_UNAVAILABLE') return undefined;
+  return MYOTIS_UNAVAILABLE_REASONS.get(err.message);
+}
+
+/** The reasons that are a read running out of time, not Myotis' state. */
+const DEADLINES = new Set(['queue_deadline', 'caller_deadline']);
+
+/** Myotis' error as a class: no text crosses. A read that ran out of time
+ * is `timeout`; any other MYOTIS_UNAVAILABLE is Myotis' state changing
+ * (or stopping) under it, `lifecycle`. */
 function failureClass(err) {
-  // myotisManager's verifiedRequest: Myotis' state changed while a raw
-  // request was running.
-  if (err?.code === 'MYOTIS_UNAVAILABLE') return 'lifecycle';
+  if (err?.code === 'MYOTIS_UNAVAILABLE') {
+    return DEADLINES.has(myotisUnavailableReason(err)) ? 'timeout' : 'lifecycle';
+  }
   if (err?.code === 'TIMEOUT') return 'timeout';
   return 'error';
 }
@@ -174,6 +198,7 @@ function registerNamingVerified(client, config, deps = {}) {
 module.exports = {
   registerNamingVerified,
   runVerified,
+  myotisUnavailableReason,
   MAX_PER_VERIFIER,
   MAX_REPLY_BYTES,
   ENVELOPE_BYTES,
