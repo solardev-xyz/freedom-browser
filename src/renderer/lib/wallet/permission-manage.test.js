@@ -1185,6 +1185,41 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
     expect(global.window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
   });
 
+  // freedom-cored 0.49.0 (freedom-core #753): a feed or signing rule on for
+  // a signer the site no longer signs with covers nothing, so its switch
+  // shows off, saying why; one the core can't tell about (the vault locked)
+  // shows as on.
+  test.each(['feeds', 'signing'])('%s: on for another signer shows off, disabled, and says why', async (type) => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true, type);
+    global.window.swarmPermissions.getPermission.mockResolvedValue({
+      origin: 'bzz://aaaa',
+      autoApprove: { [type]: true },
+      [`${type}Signer`]: `0x${'ab'.repeat(20)}`,
+      [`${type}SignerMatches`]: false,
+    });
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(true);
+    const request = type === 'feeds' ? 'feed' : 'publisher signing';
+    expect(toggle.title).toBe(
+      `On for a publisher identity this site no longer signs with. Turn this on with “Always allow” on a ${request} request from this site`
+    );
+    toggle.checked = true;
+    await toggle.fire('change');
+    expect(toggle.checked).toBe(false);
+    expect(global.window.swarmPermissions.setAutoApprove).not.toHaveBeenCalled();
+    // The vault locked: no match read, so the rule shows as on.
+    global.window.swarmPermissions.getPermission.mockResolvedValue({
+      origin: 'bzz://aaaa',
+      autoApprove: { [type]: true },
+      [`${type}Signer`]: `0x${'ab'.repeat(20)}`,
+    });
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    expect(toggle.checked).toBe(true);
+    expect(toggle.disabled).toBe(false);
+  });
+
   test.each(['publish', 'feeds', 'signing'])('%s: on can be turned off, and then shows disabled', async (type) => {
     const ctx = await loadPermissionManage();
     const toggle = await showSwarm(ctx, true, type);

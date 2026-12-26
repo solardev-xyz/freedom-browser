@@ -464,8 +464,9 @@ function createSwarmCoreExecute(deps = {}) {
 
 /**
  * The deps page-swarm.js's `createSwarmDispatchers` takes on the core's
- * backend, which its default deps select (PR 7.4): `execute` here, and a
- * document's subscriptions ended in the subscription registry itself.
+ * backend, which its default deps select (PR 7.4): `execute` here, the
+ * site's feeds for a feed prompt (`listFeeds`), and a document's
+ * subscriptions ended in the subscription registry itself.
  *
  * @param {object} [deps] `createSwarmCoreExecute`'s
  */
@@ -475,6 +476,10 @@ function swarmCoreDependencies(deps = {}) {
   return {
     execute,
     describeAddBatch: (params, key, request) => execute.describe('swarm_addBatch', params, key, request),
+    // The site's feed records, as a page's own `swarm_listFeeds` reads
+    // them, under the request's PageContext: the feed prompt names a fixed
+    // feed's publisher from its stored owner (freedom-core #753).
+    listFeeds: (key, request) => execute('swarm_listFeeds', {}, key, null, request),
     endDocumentSubscriptions: (document) => subscriptions().cancelByDocument(document),
     endDocumentSubscription: (document, subscriptionId) => {
       try {

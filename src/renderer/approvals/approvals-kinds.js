@@ -775,8 +775,12 @@
         identities: list(256, IDENTITY),
         newIdentity: IDENTITY,
         activeIdentityId: text(128),
+        // A feed's update or entry signs with the feed's own identity,
+        // whatever is active (freedom-core #753): main names it, or null
+        // when it can't tell which, and offers no identity to pick.
+        publisher: nullable(IDENTITY),
       },
-      { optional: ['name', 'identifier', 'publicKeys'] }
+      { optional: ['name', 'identifier', 'publicKeys', 'publisher'] }
     ),
     heading: (view) =>
       view.mode === 'feeds'
@@ -836,6 +840,26 @@
           .join('  '),
         disabled: identity.unavailable || (soc && identity.shared),
       });
+      if (Object.hasOwn(view, 'publisher')) {
+        // A fixed feed: its publisher is named, never picked.
+        const { publisher } = view;
+        body.append(ui.section('Publisher identity'));
+        if (publisher === null) {
+          body.append(ui.note("Freedom couldn't tell which of this site's identities publishes this feed."));
+          return { choices: () => ({}) };
+        }
+        const shown = option(publisher, publisher.label || publisher.id);
+        body.append(ui.own(shown.label, shown.detail));
+        if (publisher.unavailable) return { choices: () => ({}) };
+        const always = ui.checkbox('Always allow this site to manage feeds without asking');
+        body.append(always.element);
+        if (publisher.id !== view.activeIdentityId) {
+          body.append(
+            ui.note('This feed signs with its own identity. Always allow makes it the site’s active publisher identity.')
+          );
+        }
+        return { choices: () => ({ alwaysAllow: checked(always) }) };
+      }
       const options = view.identities.map((identity) => option(identity, identity.label || identity.id));
       if (!view.identities.some((identity) => identity.id === view.newIdentity.id)) {
         options.push(option(view.newIdentity, `Create new app-scoped identity: ${view.newIdentity.label || view.newIdentity.id}`));

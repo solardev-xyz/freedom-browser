@@ -421,8 +421,19 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
       getPermission: () => ({ origin: KEY }),
       updateLastUsed: async () => {},
       getAutoApprove: (key, rule) => state.rules.has(`${key} ${rule}`),
+      // "Always allow" binds the rule to the signer the prompt's write left
+      // active (freedom-cored 0.49.0), so the core's reading says it covers it.
       setAutoApprove: async (key, rule, enabled) => {
         if (enabled) state.rules.add(`${key} ${rule}`);
+      },
+      confirmPermission: async (key) => {
+        const on = (rule) => state.rules.has(`${key} ${rule}`);
+        return {
+          origin: key,
+          autoApprove: { feeds: on('feeds'), signing: on('signing') },
+          ...(on('feeds') ? { feedsSignerMatches: true } : {}),
+          ...(on('signing') ? { signingSignerMatches: true } : {}),
+        };
       },
       checkManifest: async () => ({ kind: 'none' }),
       guestContents: () => null,

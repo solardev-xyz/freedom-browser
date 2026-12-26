@@ -893,6 +893,45 @@ describe('what each template shows and sends', () => {
     expect(feeds.heading).toBe('Feed Access');
   });
 
+  // freedom-core #753: a feed's update or entry signs with the feed's own
+  // identity, whatever is active. Main names that publisher, and the prompt
+  // offers no identity to pick: "Always allow" only for one it found that
+  // can sign, saying when it isn't the active one.
+  test("swarm.feed: a fixed feed's publisher is named, never picked", () => {
+    const texts = (body) => body.all().map((n) => n.text);
+    const { identifier: _identifier, ...signing } = VIEWS['swarm.feed'];
+    const fixed = { ...signing, method: 'swarm_updateFeed', mode: 'feeds', name: 'blog' };
+    const publisher = { ...NEW_IDENTITY, stored: true };
+    for (const view of [{ ...fixed, publisher }, { ...fixed, publisher: null }]) {
+      expect(checkMessage(message('swarm.feed', view)).valid).toBe(true);
+    }
+    expect(checkMessage(message('swarm.feed', { ...fixed, publisher: { ...publisher, extra: 1 } })).valid).toBe(false);
+
+    // The active one: named, no radio, no note.
+    const active = render('swarm.feed', { ...fixed, publisher });
+    expect(inputs(active.body, 'radio')).toEqual([]);
+    expect(texts(active.body)).toEqual(expect.arrayContaining(['Publisher identity', 'App identity 3', 'Always allow this site to manage feeds without asking']));
+    expect(texts(active.body).join(' ')).not.toContain('its own identity');
+    expect(active.form.choices()).toEqual({ alwaysAllow: false });
+    inputs(active.body, 'checkbox')[0].checked = true;
+    expect(active.form.choices()).toEqual({ alwaysAllow: true });
+
+    // Another than the active one: "Always allow" says it makes it active.
+    const other = render('swarm.feed', { ...fixed, activeIdentityId: 'bee-wallet', publisher });
+    expect(texts(other.body)).toContain('This feed signs with its own identity. Always allow makes it the site’s active publisher identity.');
+
+    // None found: said, and no "Always allow".
+    const none = render('swarm.feed', { ...fixed, publisher: null });
+    expect(texts(none.body)).toContain("Freedom couldn't tell which of this site's identities publishes this feed.");
+    expect(inputs(none.body, 'checkbox')).toEqual([]);
+    expect(none.form.choices()).toEqual({});
+
+    // One that can't sign: no "Always allow".
+    const unavailable = render('swarm.feed', { ...fixed, publisher: { ...publisher, unavailable: true } });
+    expect(inputs(unavailable.body, 'checkbox')).toEqual([]);
+    expect(unavailable.form.choices()).toEqual({});
+  });
+
   test("swarm.feed: the encryption key's own copy, and the keys main's check read (#991)", () => {
     const texts = (body) => body.all().map((n) => n.text);
     const KEY_A = `0x02${'ab'.repeat(32)}`;

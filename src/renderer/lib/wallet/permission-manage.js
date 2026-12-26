@@ -476,6 +476,9 @@ function setSwarmControlError(control, message) {
 // that switch's own outcome, kept through every other control's change and
 // every read, reset with each opening (#1599).
 const swarmSwitchNotes = new Map();
+// The rules the latest reading has on for another signer
+// (`ruleOnForAnotherSigner`): their switches show off, saying why.
+const staleSwarmRules = new Set();
 
 function setSwarmSwitchNote(toggle, note) {
   if (!toggle) return;
@@ -806,11 +809,11 @@ const MANIFEST_STANDING_ALLOWS = {
   publish: [['autoApprove.publish', '“Always allow”', (permission) => permission?.autoApprove?.publish === true]],
   feeds: [
     ['feedGrant', 'feed access', (_permission, identities) => identities?.feedGranted === true],
-    ['autoApprove.feeds', '“Always allow”', (permission) => permission?.autoApprove?.feeds === true],
+    ['autoApprove.feeds', '“Always allow”', (permission) => SWARM_SWITCHES.feeds.on(permission)],
   ],
   signing: [
     ['feedGrant', 'feed access', (_permission, identities) => identities?.feedGranted === true],
-    ['autoApprove.signing', '“Always allow”', (permission) => permission?.autoApprove?.signing === true],
+    ['autoApprove.signing', '“Always allow”', (permission) => SWARM_SWITCHES.signing.on(permission)],
   ],
   messaging: [
     ['messagingGrant', 'messaging access', (permission) => Boolean(permission?.messaging)],
@@ -962,13 +965,27 @@ function sayManifestOutcome(capability, asksEachTime, done, read, why = null) {
   }
 }
 
+// Whether a reading has a feed or signing rule on for a signer the site no
+// longer signs with (freedom-cored 0.49.0, freedom-core #753: the core reads
+// `feedsSignerMatches` or `signingSignerMatches` false): it covers nothing,
+// and the site is asked again. Omitted (the vault locked) says nothing.
+const ruleOnForAnotherSigner = (permission, type) =>
+  permission?.autoApprove?.[type] === true && permission?.[`${type}SignerMatches`] === false;
+
 // Each Swarm switch: what it's called on the screen's error line, and
 // whether a reading of the site has it on, as main reads each: a rule from
-// `autoApprove`, messaging from its grant, storage from its grant's time.
+// `autoApprove`, messaging from its grant, storage from its grant's time. A
+// feed or signing rule on for another signer shows off: it answers nothing.
 const SWARM_SWITCHES = {
   publish: { name: 'Publish auto-approve', on: (permission) => permission?.autoApprove?.publish === true },
-  feeds: { name: 'Feed auto-approve', on: (permission) => permission?.autoApprove?.feeds === true },
-  signing: { name: 'Signing auto-approve', on: (permission) => permission?.autoApprove?.signing === true },
+  feeds: {
+    name: 'Feed auto-approve',
+    on: (permission) => permission?.autoApprove?.feeds === true && !ruleOnForAnotherSigner(permission, 'feeds'),
+  },
+  signing: {
+    name: 'Signing auto-approve',
+    on: (permission) => permission?.autoApprove?.signing === true && !ruleOnForAnotherSigner(permission, 'signing'),
+  },
   messaging: { name: 'Messaging access', on: (permission) => Boolean(permission?.messaging) },
   storage: { name: 'Storage access', on: (permission) => Boolean(permission?.storage?.grantedAt) },
 };
@@ -1217,6 +1234,8 @@ function noteNewestSwarmRead(view, read) {
  */
 function renderSwarmSwitches(permission) {
   swarmPermsSwitches?.classList.remove('hidden');
+  staleSwarmRules.clear();
+  for (const type of ['feeds', 'signing']) if (ruleOnForAnotherSigner(permission, type)) staleSwarmRules.add(type);
   // A switch this confirmed reading shows off, as the user asked: a note
   // that it couldn't be turned off no longer holds (another tab turned it
   // off, say), and goes with its error. Not saved stays: that off can come
@@ -1266,15 +1285,17 @@ function syncSwarmMessagingToggle() {
 
 // Off can't be turned on here: only from the rule's own prompt.
 function syncSwarmRuleToggles() {
-  for (const [toggle, request] of [
-    [swarmPermsPublishToggle, 'publish'],
-    [swarmPermsFeedsToggle, 'feed'],
-    [swarmPermsSigningToggle, 'publisher signing'],
+  for (const [toggle, request, type] of [
+    [swarmPermsPublishToggle, 'publish', 'publish'],
+    [swarmPermsFeedsToggle, 'feed', 'feeds'],
+    [swarmPermsSigningToggle, 'publisher signing', 'signing'],
   ]) {
     if (!toggle) continue;
     toggle.disabled = !toggle.checked;
+    const turnOn = `Turn this on with “Always allow” on a ${request} request from this site`;
     toggle.title =
-      swarmSwitchNotes.get(toggle) ?? (toggle.checked ? '' : `Turn this on with “Always allow” on a ${request} request from this site`);
+      swarmSwitchNotes.get(toggle) ??
+      (toggle.checked ? '' : staleSwarmRules.has(type) ? `On for a publisher identity this site no longer signs with. ${turnOn}` : turnOn);
   }
 }
 

@@ -268,7 +268,13 @@ async function freshWorld(kase, name) {
   sim.calls.length = 0;
   sim.unnormalized.length = 0;
   fetched.length = 0;
-  const grantCore = await useSimulatedGrantCore({ swarm: kase.seed?.grants?.swarm ?? {} });
+  // As the pinned core (0.49.0): a feed or signing rule records the signer
+  // it was turned on for, here the site's active identity in the core's
+  // feed store (its id standing for its owner).
+  const grantCore = await useSimulatedGrantCore(
+    { swarm: kase.seed?.grants?.swarm ?? {} },
+    { signerOf: (key) => sim.references().feeds.getOriginIdentityState(key)?.activeIdentityId ?? null }
+  );
   // As the pinned core: a user's revoke of a flag on a connected site, even
   // one already off, takes that projection out of the manifest's hands.
   grantCore.onUserNarrowing = (key, projection) => reference.detachManaged(key, projection);
@@ -986,45 +992,9 @@ describe("Permissions opening on a manifest site keeps the manifest's later feed
     expect(await manifests.decidePageManifest(FLOW, check.token, 'allow', guard)).toMatchObject({ allowed: true });
   }
 
-  // Main sends nothing before a decide: a site with feed auto-approve on
-  // and no signer still gets its consent decided, not refused as stale
-  // (the rule's binding to a signer is the core's; see the PR's "Needs a
-  // core change").
-  test('feed auto-approve on and no signer: the consent is decided, allowed', async () => {
-    const { grantCore } = await freshWorld(
-      {
-        seed: {
-          grants: {
-            swarm: {
-              [FLOW]: {
-                origin: FLOW,
-                connectedAt: 1,
-                lastUsed: 1,
-                autoApprove: { publish: false, feeds: true, signing: false, messaging: false, storage: false },
-              },
-            },
-          },
-        },
-      },
-      'feeds-no-signer'
-    );
-    mockMove.client = { request: sim.request };
-    await allow(manifest({ feeds: { why: 'Update feed' } }));
-    expect(grantCore.calls.filter(({ method, caller }) => method === 'approval.revoke' && caller !== 'shell')).toEqual([]);
-  });
-
-  test('publish allowed, Permissions makes the identity, then feeds allowed: the rule ends on, and a feed write asks nothing', async () => {
-    const { grantCore } = await freshWorld({}, 'feeds-after-open');
-    mockMove.client = { request: sim.request };
-    await allow(manifest({ publish: { why: 'Publish releases' } }));
-    // Permissions opens: the site has no identity, so the screen asks for one.
-    const made = await feedHandlers[IPC.SWARM_CREATE_APP_SCOPED_IDENTITY]({}, FLOW, { ifNoIdentity: true });
-    expect(made.activeIdentityId).toEqual(expect.any(String));
-    // The site adds feeds, and the user allows them.
-    await allow(manifest({ publish: { why: 'Publish releases' }, feeds: { why: 'Update feed' } }));
-    expect(grantCore.entries.swarm[FLOW].autoApprove).toMatchObject({ publish: true, feeds: true });
-
-    // A page's feed write: the rule answers it, with no prompt.
+  // A page's feed write through main's dispatcher: its answer, the prompts
+  // it showed (each closed), and how main sent it.
+  async function feedWrite() {
     const { createSwarmDispatchers } = require('../page/page-swarm');
     const execute = jest.fn(async () => ({ result: { ok: true } }));
     const dispatchers = createSwarmDispatchers({
@@ -1060,10 +1030,61 @@ describe("Permissions opening on a manifest site keeps the manifest's later feed
       onDocumentEnded: () => () => {},
       copied: () => {},
     });
-    expect({ answer, prompts, approval: execute.mock.calls[0]?.[4]?.approval }).toEqual({
-      answer: { result: { ok: true } },
-      prompts: [],
-      approval: 'auto',
+    return { answer, prompts, approval: execute.mock.calls[0]?.[4]?.approval ?? null };
+  }
+
+  // Main sends nothing before a decide (#1629's rounds nine and ten), and
+  // needs none: the core binds feed auto-approve to the signer it was
+  // turned on for (freedom-cored 0.49.0, freedom-core #753), so a rule on
+  // with no recorded signer covers nothing. The consent is decided, not
+  // refused as stale; the rule, already on, keeps its missing signer; and
+  // the site's next feed write asks.
+  test('feed auto-approve on and no signer: the consent is decided, allowed, and the rule covers nothing', async () => {
+    const { grantCore } = await freshWorld(
+      {
+        seed: {
+          grants: {
+            swarm: {
+              [FLOW]: {
+                origin: FLOW,
+                connectedAt: 1,
+                lastUsed: 1,
+                autoApprove: { publish: false, feeds: true, signing: false, messaging: false, storage: false },
+              },
+            },
+          },
+        },
+      },
+      'feeds-no-signer'
+    );
+    mockMove.client = { request: sim.request };
+    await allow(manifest({ feeds: { why: 'Update feed' } }));
+    expect(grantCore.calls.filter(({ method, caller }) => method === 'approval.revoke' && caller !== 'shell')).toEqual([]);
+    expect(grantCore.entries.swarm[FLOW]).toMatchObject({ autoApprove: { feeds: true } });
+    expect(Object.hasOwn(grantCore.entries.swarm[FLOW], 'feedsSigner')).toBe(false);
+    expect(await feedWrite()).toEqual({
+      answer: { error: { code: 4001, message: 'User rejected feed access' } },
+      prompts: ['swarm.feed'],
+      approval: null,
     });
+  });
+
+  test('publish allowed, Permissions makes the identity, then feeds allowed: the rule ends on, and a feed write asks nothing', async () => {
+    const { grantCore } = await freshWorld({}, 'feeds-after-open');
+    mockMove.client = { request: sim.request };
+    await allow(manifest({ publish: { why: 'Publish releases' } }));
+    // Permissions opens: the site has no identity, so the screen asks for one.
+    const made = await feedHandlers[IPC.SWARM_CREATE_APP_SCOPED_IDENTITY]({}, FLOW, { ifNoIdentity: true });
+    expect(made.activeIdentityId).toEqual(expect.any(String));
+    // The site adds feeds, and the user allows them: the rule is bound to
+    // the identity the screen made.
+    await allow(manifest({ publish: { why: 'Publish releases' }, feeds: { why: 'Update feed' } }));
+    expect(grantCore.entries.swarm[FLOW]).toMatchObject({
+      autoApprove: { publish: true, feeds: true },
+      feedsSigner: made.activeIdentityId,
+    });
+
+    // A page's feed write: the rule answers it, with no prompt.
+    expect(await feedWrite()).toEqual({ answer: { result: { ok: true } }, prompts: [], approval: 'auto' });
   });
 });

@@ -165,7 +165,7 @@ afterEach(async () => {
  * Main's page dispatcher with window.swarm on the core's backend: its
  * grants and stores are the test's (`state`), its backend the scripted core.
  */
-async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
+async function setup({ poolBytes, rules = RULES, custody = false, manifest = null } = {}) {
   const pool = new SwarmIoPool(poolBytes);
   const node = fakeNode();
   const harness = await startSwarmCore({
@@ -220,6 +220,17 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     feedGrants: 0,
     custody,
     agent: false,
+    // Whether each rule covers the site's active signer, as the core reads
+    // it (`feedsSignerMatches`, `signingSignerMatches`; undefined: omitted),
+    // and each rule's grant main sent.
+    covers: { feeds: true, signing: true },
+    ruleGrants: [],
+    // A rule's grant the core refuses next (`rule_signer_locked`), the
+    // vault's state, and each unlock main made.
+    ruleGrantFails: null,
+    unlocked: true,
+    unlocks: 0,
+    decides: [],
   };
   const feedsOf = (key) => state.grants.get(key)?.autoApprove?.feeds === true;
   const switched = (key) => {
@@ -314,14 +325,36 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
       return true;
     },
     getAutoApprove: (key, type) => state.grants.get(key)?.autoApprove?.[type] === true,
-    setAutoApprove: async (key) => state.grants.has(key),
+    // The site's record as the core reads it (freedom-cored 0.49.0): each
+    // feed or signing rule on with whether it covers the active signer
+    // (`state.covers`), and each grant of one main sent.
+    confirmPermission: async (key) => {
+      const grant = state.grants.get(key);
+      if (!grant) return null;
+      const covers = (rule) => (grant.autoApprove?.[rule] === true ? { [`${rule}SignerMatches`]: state.covers[rule] } : {});
+      return { ...grant, ...covers('feeds'), ...covers('signing') };
+    },
+    setAutoApprove: async (key, type, enabled, page, extra) => {
+      if (state.ruleGrantFails) {
+        const err = state.ruleGrantFails;
+        state.ruleGrantFails = null;
+        throw err;
+      }
+      state.ruleGrants.push({ key, type, enabled, extra });
+      return state.grants.has(key);
+    },
     lockOrigin: (_key, task) => task(),
-    checkManifest: async () => ({ kind: 'legacy' }),
-    decideManifest: async () => ({ allowed: true }),
+    // A manifest's consent, once per document (`manifest`), and each decide
+    // main sent, with whether the vault was unlocked then.
+    checkManifest: async () => manifest ?? { kind: 'legacy' },
+    decideManifest: async (key, token, outcome) => {
+      state.decides.push({ outcome, unlocked: state.unlocked });
+      return { allowed: outcome !== 'deny' };
+    },
     releaseManifest: () => {},
     guestContents: (id) => guests.get(id),
     inCustody: () => state.custody,
-    isVaultUnlocked: async () => true,
+    isVaultUnlocked: async () => state.unlocked,
     hasFeedGrant: () => state.feedGrant,
     identityState: async () => structuredClone(state.identities),
     // As swarm-permissions.js's `feedRuleOffFirst`, on the test's grant.
@@ -362,6 +395,10 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     approvals: pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
     watchWindow: () => {},
     isAgentGuest: () => state.agent,
+    unlockVault: async () => {
+      state.unlocks += 1;
+      state.unlocked = true;
+    },
   });
 
   function tab(url = `${KEY}/app`, { bind = null } = {}) {
@@ -1505,6 +1542,277 @@ describe("main's own refusals and prompt views, before the core (#1157, #647, #9
     });
     expect(env.state.feedGrants).toBe(0);
     expect(env.core().requests('swarm.request')).toHaveLength(0);
+  });
+});
+
+// freedom-cored 0.49.0 (freedom-core #753): a site's feed and signing rules
+// cover only the signer each was turned on for. Main sends `auto` only where
+// the core's reading says the rule covers the active signer, turns the
+// core's refusal of a write the rule answered into that write's prompt,
+// names a fixed feed's publisher, checks the prompt's owner again under the
+// site's lock, and unlocks where the core needs the vault to bind a rule.
+describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
+  // Two publisher identities' owners, as the core's identity read gives them,
+  // and a third that is none of the site's.
+  const OWNER_A = '0xAaaAAaaaaAaaaAAaaaaAaaaaAAaaaAaAAaaAaAaA';
+  const OWNER_B = `0x${'bb'.repeat(20)}`;
+  const OWNER_C = `0x${'cc'.repeat(20)}`;
+  const identities = (active) => ({
+    activeIdentityId: active,
+    identities: [
+      { id: 'app-scoped:a', mode: 'app-scoped', label: 'A', owner: OWNER_A },
+      { id: 'app-scoped:b', mode: 'app-scoped', label: 'B', owner: OWNER_B },
+    ],
+  });
+  // The core's refusal of a write its rule answered: with the owners, or plain.
+  const notCovered = (data = {}) => ({
+    error_typed: writeTyped({
+      code: 4100,
+      message: 'The origin is not authorized for this operation',
+      data: { reason: 'not_auto_approved', ...data },
+    }),
+  });
+  const methodsOf = (env) => env.core().requests('swarm.request').map((request) => request.params.method.string);
+  const SOC = ['swarm_writeSingleOwnerChunk', { identifier: ID, data: new Uint8Array([4]) }];
+  const FEED = ['swarm_createFeed', { name: 'blog' }];
+
+  test.each([
+    ['feeds', 'on for another signer', false, FEED, SOC],
+    ['feeds', "whose match the core can't tell", undefined, FEED, SOC],
+    ['signing', 'on for another signer', false, SOC, FEED],
+  ])("the %s rule %s: its write asks, and goes as `user`; the other rule's still answers", async (rule, _what, covers, [method, params], [otherMethod, otherParams]) => {
+    const env = await setup();
+    env.state.identities = identities('app-scoped:b');
+    env.state.covers[rule] = covers;
+    const page = env.tab();
+    const asked = page.ask(method, params);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    expect(env.prompts()[0].kind).toBe('swarm.feed');
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:b' });
+    const request = await env.swarmRequest();
+    expect(request.params.approval).toBe('user');
+    env.core().respond(request.id, typedResult({ reference: REF }));
+    expect(await asked).toEqual({ result: { reference: REF } });
+    // The rules are independent: the other covers its signer.
+    const other = page.ask(otherMethod, otherParams);
+    const second = await env.swarmRequest(1);
+    expect(second.params.approval).toBe('auto');
+    env.core().respond(second.id, typedResult({ reference: REF }));
+    await other;
+    expect(env.prompts()).toHaveLength(1);
+  });
+
+  test("an update the rule answered, refused for its feed's own owner: that publisher named, and once approved the write goes again as `user`", async () => {
+    const env = await setup();
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
+    const first = await env.swarmRequest();
+    expect(first.params.approval).toBe('auto');
+    env.core().respond(first.id, notCovered({ rule: 'feeds', expected: OWNER_B, actual: OWNER_A.toLowerCase() }));
+    await until(() => env.prompts().length === 1, 'the prompt');
+    const [prompt] = env.prompts();
+    expect(prompt.kind).toBe('swarm.feed');
+    expect(prompt.view).toMatchObject({
+      method: 'swarm_updateFeed',
+      name: 'blog',
+      activeIdentityId: 'app-scoped:b',
+      publisher: { id: 'app-scoped:a', owner: OWNER_A },
+    });
+    // No identity is picked on a fixed feed's prompt.
+    expect(await env.decide(prompt.handle, true, { identity: 'app-scoped:b' })).toMatchObject({ ok: false });
+    env.decide(prompt.handle, true, {});
+    const second = await env.swarmRequest(1);
+    expect(second.params.approval).toBe('user');
+    env.core().respond(second.id, typedResult({ feedId: 'blog', reference: REF }));
+    expect(await asked).toEqual({ result: { feedId: 'blog', reference: REF } });
+    // The signer stays: the active identity made active again (its last
+    // use), the feed rule left on, and no rule granted. The refusal named
+    // the owner, so the feeds weren't read.
+    expect({ steps: env.state.signerSteps, grants: env.state.ruleGrants, sent: methodsOf(env) }).toEqual({
+      steps: [['identity op', true]],
+      grants: [],
+      sent: ['swarm_updateFeed', 'swarm_updateFeed'],
+    });
+  });
+
+  test.each([
+    ['rejected', false, { error: { code: 4001, message: 'User rejected feed access' } }, ['swarm_writeSingleOwnerChunk']],
+    ['approved', true, { result: { reference: REF } }, ['swarm_writeSingleOwnerChunk', 'swarm_writeSingleOwnerChunk']],
+  ])("a plain refusal of a write the rule answered, its prompt %s: never sent again without the user", async (_what, approve, answer, sent) => {
+    const env = await setup();
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask(...SOC);
+    const first = await env.swarmRequest();
+    expect(first.params.approval).toBe('auto');
+    env.core().respond(first.id, notCovered());
+    await until(() => env.prompts().length === 1, 'the prompt');
+    // The ordinary signing prompt: the identity is the user's pick.
+    expect(env.prompts()[0].view).toMatchObject({ method: 'swarm_writeSingleOwnerChunk', activeIdentityId: 'app-scoped:b' });
+    expect(Object.hasOwn(env.prompts()[0].view, 'publisher')).toBe(false);
+    env.decide(env.prompts()[0].handle, approve, approve ? { identity: 'app-scoped:b' } : {});
+    if (approve) {
+      const second = await env.swarmRequest(1);
+      expect(second.params.approval).toBe('user');
+      env.core().respond(second.id, typedResult({ reference: REF }));
+    }
+    expect(await asked).toEqual(answer);
+    expect(methodsOf(env)).toEqual(sent);
+  });
+
+  test.each([
+    ['its identity', OWNER_A.toLowerCase(), { id: 'app-scoped:a', owner: OWNER_A }],
+    ['none of the site\'s identities', OWNER_C, null],
+  ])("a direct prompt for an entry of a feed whose stored owner is %s: that publisher, never the active one", async (_what, owner, publisher) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
+    // The feeds, as the page's own swarm_listFeeds reads them, with no approval.
+    const list = await env.swarmRequest();
+    expect(list.params.method).toEqual({ string: 'swarm_listFeeds' });
+    expect(list.params.approval).toBeUndefined();
+    env.core().respond(list.id, typedResult([{ name: 'notes', owner: OWNER_B }, { name: 'blog', owner }]));
+    await until(() => env.prompts().length === 1, 'the prompt');
+    const { view } = env.prompts()[0];
+    if (publisher) expect(view.publisher).toMatchObject(publisher);
+    else expect(view.publisher).toBeNull();
+    // "Always allow" only for a publisher Freedom found.
+    if (!publisher) expect(await env.decide(env.prompts()[0].handle, true, { alwaysAllow: true })).toMatchObject({ ok: false });
+    env.decide(env.prompts()[0].handle, true, {});
+    const write = await env.swarmRequest(1);
+    expect(write.params.approval).toBe('user');
+    env.core().respond(write.id, typedResult({ reference: REF }));
+    expect(await asked).toEqual({ result: { reference: REF } });
+    // The active identity made active again: no switch.
+    expect(env.state.signerSteps).toEqual([['identity op', false]]);
+  });
+
+  test("\"Always allow\" on a fixed feed whose publisher isn't active: that publisher made active, the feed rule off first, and the rule granted for it", async () => {
+    const env = await setup();
+    env.state.identities = identities('app-scoped:b');
+    env.state.covers.feeds = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
+    const list = await env.swarmRequest();
+    env.core().respond(list.id, typedResult([{ name: 'blog', owner: OWNER_A }]));
+    await until(() => env.prompts().length === 1, 'the prompt');
+    expect(env.prompts()[0].view.publisher).toMatchObject({ id: 'app-scoped:a' });
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
+    const write = await env.swarmRequest(1);
+    expect(write.params.approval).toBe('user');
+    env.core().respond(write.id, typedResult({ feedId: 'blog', reference: REF }));
+    await asked;
+    expect({ steps: env.state.signerSteps, grants: env.state.ruleGrants }).toEqual({
+      steps: [
+        ['feed rule off', true],
+        ['identity op', false],
+      ],
+      grants: [{ key: KEY, type: 'feeds', enabled: true, extra: { signerActive: true } }],
+    });
+  });
+
+  test("a pick whose owner changed while the prompt was open (another seed): asked again, nothing written until the user approves what is shown", async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask(...FEED);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    expect(env.prompts()[0].view.identities.find((identity) => identity.id === 'app-scoped:b').owner).toBe(OWNER_B);
+    env.state.identities.identities[1].owner = OWNER_C;
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:b', alwaysAllow: true });
+    await until(() => env.prompts().length === 2, 'the prompt again');
+    expect(env.state.signerSteps).toEqual([]);
+    expect(env.state.ruleGrants).toEqual([]);
+    expect(env.prompts()[1].view.identities.find((identity) => identity.id === 'app-scoped:b').owner).toBe(OWNER_C);
+    env.decide(env.prompts()[1].handle, true, { identity: 'app-scoped:b', alwaysAllow: true });
+    const write = await env.swarmRequest();
+    expect(write.params.approval).toBe('user');
+    env.core().respond(write.id, typedResult({ reference: REF }));
+    await asked;
+    expect(env.state.signerSteps).toEqual([['identity op', false]]);
+    expect(env.state.ruleGrants).toEqual([{ key: KEY, type: 'feeds', enabled: true, extra: { signerActive: true } }]);
+  });
+
+  test("\"Always allow\" refused `rule_signer_locked` as the vault locked: main's unlock, then the grant again, the pick checked first, with no second feed prompt", async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask(...FEED);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.state.unlocked = false;
+    env.state.ruleGrantFails = Object.assign(new Error('The vault is locked'), {
+      code: 'vault_locked',
+      data: { reason: 'rule_signer_locked', rule: 'feeds' },
+    });
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:b', alwaysAllow: true });
+    await until(() => env.prompts().length === 2, 'the unlock');
+    expect(env.prompts()[1]).toMatchObject({ kind: 'vault.unlock', view: { reason: 'feeds' } });
+    env.decide(env.prompts()[1].handle, true, { password: 'pw' });
+    const write = await env.swarmRequest();
+    expect(write.params.approval).toBe('user');
+    env.core().respond(write.id, typedResult({ reference: REF }));
+    expect(await asked).toEqual({ result: { reference: REF } });
+    expect({
+      kinds: env.prompts().map((prompt) => prompt.kind),
+      unlocks: env.state.unlocks,
+      steps: env.state.signerSteps,
+      grants: env.state.ruleGrants,
+    }).toEqual({
+      kinds: ['swarm.feed', 'vault.unlock'],
+      unlocks: 1,
+      steps: [['identity op', false]],
+      grants: [{ key: KEY, type: 'feeds', enabled: true, extra: { signerActive: true } }],
+    });
+  });
+
+  // A manifest's "Allow all" binds the rules it turns on to the site's signer
+  // only with the vault unlocked: main unlocks first, and a cancelled unlock
+  // still decides (that rule then covers nothing until "Always allow").
+  test.each([
+    ['unlocked', { password: 'pw' }, true, true],
+    ['cancelled', null, false, false],
+  ])("an Allow all that turns on feed auto-approve, the vault locked, the unlock %s: decided after it", async (_what, unlock, unlockedAtDecide, unlocks) => {
+    const consent = {
+      kind: 'consent',
+      token: 't',
+      model: {
+        origin: KEY,
+        name: 'App',
+        description: '',
+        changed: [{ key: 'feeds', label: 'Feeds', detail: 'd', why: 'w' }],
+        removed: [],
+        createsIdentity: false,
+        preservedIdentity: true,
+        isUpdate: false,
+      },
+    };
+    const env = await setup({ rules: { ...RULES, feeds: false }, manifest: consent });
+    env.state.identities = identities('app-scoped:b');
+    env.state.unlocked = false;
+    const page = env.tab();
+    const asked = page.ask(...FEED);
+    await until(() => env.prompts().length === 1, 'the manifest');
+    expect(env.prompts()[0].kind).toBe('swarm.manifest');
+    env.decide(env.prompts()[0].handle, true, { outcome: 'allow' });
+    await until(() => env.prompts().length === 2, 'the unlock');
+    expect(env.prompts()[1]).toMatchObject({ kind: 'vault.unlock', view: { reason: 'feeds' } });
+    if (unlock) env.decide(env.prompts()[1].handle, true, unlock);
+    else env.decide(env.prompts()[1].handle, false, {});
+    await until(() => env.state.decides.length === 1, 'the decide');
+    expect(env.state.decides).toEqual([{ outcome: 'allow', unlocked: unlockedAtDecide }]);
+    expect(env.state.unlocks).toBe(unlocks ? 1 : 0);
+    // The write itself unlocks too, then asks (its rule is off here).
+    if (!unlock) {
+      await until(() => env.prompts().length === 3, "the write's unlock");
+      env.decide(env.prompts()[2].handle, false, {});
+      expect(await asked).toEqual({ error: { code: 4001, message: 'User cancelled unlock' } });
+      return;
+    }
+    await until(() => env.prompts().length === 3, 'the feed prompt');
+    env.decide(env.prompts()[2].handle, false, {});
+    expect(await asked).toEqual({ error: { code: 4001, message: 'User rejected feed access' } });
   });
 });
 
