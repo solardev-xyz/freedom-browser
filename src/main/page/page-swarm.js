@@ -1807,29 +1807,29 @@ function createSwarmDispatchers(deps = {}) {
    * where it does, so a legacy active identity that can't sign doesn't
    * stand in the way of a feed whose own identity can.
    */
-  function grantFeedAccessIfMissing(key) {
-    return andThen(hasFeedGrant(key), (granted) =>
-      granted === true ? undefined : andThen(assertFeedGrantable(key), () => grantFeedAccess(key))
-    );
-  }
-
   /**
-   * Whether the site lacks feed access its active identity can't take: an
-   * Ethereum wallet identity the store kept (#89), which the core refuses a
-   * grant with its own text. Any other failure is thrown.
+   * A fixed feed's write: feed access granted where the site lacks it. An
+   * active identity that can't take it, an Ethereum wallet identity the
+   * store kept (#89), which the core refuses with its own text, ends the
+   * write with the publisher's ways forward (ACTIVE_CANNOT_PUBLISH), rather
+   * than the core's "choose another publisher identity" the fixed prompt has
+   * no choice for; unless the publisher was just made active (`switched`).
    */
-  async function activeCannotTakeAccess(key) {
+  async function grantFeedAccessIfMissing(key, switched) {
     let granted = hasFeedGrant(key);
     if (isThenable(granted)) granted = await granted;
-    if (granted === true) return false;
+    if (granted === true) return;
     try {
       const asserting = assertFeedGrantable(key);
       if (isThenable(asserting)) await asserting;
-      return false;
     } catch (err) {
-      if (err?.message === ETHEREUM_WALLET_UNAVAILABLE) return true;
+      if (!switched && err?.message === ETHEREUM_WALLET_UNAVAILABLE) {
+        throw Object.assign(new Error('active cannot publish'), { code: ACTIVE_CANNOT_PUBLISH });
+      }
       throw err;
     }
+    const granting = grantFeedAccess(key);
+    if (isThenable(granting)) await granting;
   }
 
   // A prompt's choice that the site no longer matches: shown again.
@@ -1991,14 +1991,8 @@ function createSwarmDispatchers(deps = {}) {
                 if (await feedRuleOffFirst(key, page)) ruleTurnedOff = true;
                 const activating = signer.id === 'bee-wallet' ? ensureAntWalletIdentity(key) : activateIdentity(key, signer.id);
                 if (isThenable(activating)) await activating;
-              } else if (await activeCannotTakeAccess(key)) {
-                // Feed access the active identity can't take: the
-                // publisher's ways forward, rather than the core's "choose
-                // another publisher identity" this prompt has no choice for.
-                throw Object.assign(new Error('active cannot publish'), { code: ACTIVE_CANNOT_PUBLISH });
               }
-              const granting = grantFeedAccessIfMissing(key);
-              if (isThenable(granting)) await granting;
+              await grantFeedAccessIfMissing(key, switches);
               identitiesDone = true;
             } else {
               let switchesSigner = picked !== live?.activeIdentityId;
