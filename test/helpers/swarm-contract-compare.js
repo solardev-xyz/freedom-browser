@@ -14,7 +14,18 @@
  */
 
 const crypto = require('crypto');
-const { heldOf } = require('./swarm-vectors');
+const { heldOf, swarmVectors } = require('./swarm-vectors');
+const { swarmIdentityModel } = require('./swarm-identity-model');
+
+// The feed prompt's identities modelled from a case alone
+// (swarm-identity-model.js): the fixture, keys.json's test keys and the
+// core's vault's main wallet, never the prompt main showed. Null without
+// keys.json, where nothing checks a feed prompt's identities.
+let identityModel;
+function model() {
+  if (identityModel === undefined) identityModel = swarmIdentityModel(swarmVectors('keys.json'));
+  return identityModel;
+}
 
 /**
  * Canonical JSON: keys sorted, `undefined`, bigints and byte arrays named,
@@ -550,12 +561,34 @@ function feedNameOf(value) {
   return value;
 }
 
-/** The feed name a step's typed params hold, as main reads it (`feedId` for an update, `name` for an entry). */
-function stepFeedName(step) {
-  const field = step.method === 'swarm_updateFeed' ? 'feedId' : 'name';
+/** A string member of a step's typed params, or undefined. */
+function stepString(step, field) {
   const members = Array.isArray(step.params?.object) ? step.params.object : [];
   const typed = members.find(([key]) => key === field)?.[1];
-  return feedNameOf(typeof typed?.string === 'string' ? typed.string : undefined);
+  return typeof typed?.string === 'string' ? typed.string : undefined;
+}
+
+/**
+ * The feed a step's fixed write names, as the core looks it up
+ * (page-swarm.js `fixedFeedName`): an update's `feedId`, any non-empty
+ * string; an entry's `name`, as `feedName` accepts one.
+ */
+function stepFeedName(step) {
+  if (step.method === 'swarm_updateFeed') {
+    const id = stepString(step, 'feedId');
+    return id ? id : undefined;
+  }
+  return feedNameOf(stepString(step, 'name'));
+}
+
+/**
+ * Whether the core looks up a step's fixed feed (page-swarm.js
+ * `refusedBeforeLookup`, reversed): a name it takes, and for an update a
+ * 64-hex reference.
+ */
+function stepLooksUp(step) {
+  if (stepFeedName(step) === undefined) return false;
+  return step.method !== 'swarm_updateFeed' || /^[0-9a-fA-F]{64}$/.test(stepString(step, 'reference') ?? '');
 }
 
 /** The case's stored record of a step's fixed feed, or null. */
@@ -572,20 +605,33 @@ function storedFeed(kase, step) {
 }
 
 /**
- * The publisher main's prompt must name for a step's fixed feed, found
- * independently of main: the identity of `view` (main's reading of the
- * site's identities) that the feed's writes sign with as the case's feed
- * store records it, its own (`identityId`) while the site still holds it,
- * else the site's active one (fc-swarm-provider's `feed_identity`); null for
- * no such feed. The feed's stored owner, which can name another key, plays
- * no part (freedom-core #756).
+ * The publisher main's prompt must name for a step's fixed feed, found from
+ * the case alone (`model`, never the received view): the identity the
+ * fixture says the feed's writes sign with, its own (`identityId`) while the
+ * site stores it, else the site's active one, as the core lists it, its
+ * owner from the test keys; null for no such feed. The feed's stored owner,
+ * which can name another key, plays no part (freedom-core #756).
  */
-function publisherWanted(kase, step, view) {
-  const feed = storedFeed(kase, step);
-  if (!feed) return null;
-  const identities = Array.isArray(view?.identities) ? view.identities : [];
-  const own = identities.find((candidate) => candidate?.id === feed.identityId && candidate.stored !== false);
-  return own ?? identities.find((candidate) => candidate?.id === view?.activeIdentityId) ?? null;
+function publisherWanted(kase, step, mainWallet) {
+  return model()?.publisherOf(kase, storedFeed(kase, step), mainWallet) ?? null;
+}
+
+/** A step's params as the page sent them. */
+function paramsOf(step) {
+  try {
+    return step.plain !== undefined ? step.plain : heldOf(step.params, step.parts || []);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The feed prompt main shows for `step` as the case alone models it
+ * (`model`), without a fixed feed's publisher: for a prompt the reference
+ * didn't record (`MAIN_ASKS`).
+ */
+function viewWanted(kase, step, mainWallet) {
+  return model()?.viewOf(kase, step, paramsOf(step), mainWallet) ?? null;
 }
 
 /**
@@ -598,14 +644,14 @@ function publisherWanted(kase, step, view) {
  * `identity` out of the answer's choices, as out of the reference's
  * (`wantedPrompt`). What the harness submitted is never compared.
  */
-function gotPrompt(prompt, { kase, step, k, problems }) {
+function gotPrompt(prompt, { kase, step, k, problems, mainWallet = null }) {
   const { submitted, ...shown } = prompt || {};
   if (shown.kind !== 'swarm.feed' || !FIXED_PUBLISHER.has(step.method)) return shown;
   const view = shown.view && typeof shown.view === 'object' ? shown.view : {};
   if (!Object.hasOwn(view, 'publisher')) {
     problems.push(`step ${k}: the feed prompt for ${step.method} names no publisher`);
   } else {
-    const wanted = publisherWanted(kase, step, view);
+    const wanted = publisherWanted(kase, step, mainWallet);
     if (!isDeepStrictEqual(view.publisher, wanted)) {
       problems.push(`step ${k}: the feed prompt named ${show(view.publisher)} as the publisher, against ${show(wanted)}`);
     }
@@ -662,6 +708,19 @@ function feedsWithoutFixedActivations(kase, feedsText) {
     }
   }
   return changed ? JSON.stringify(after, null, 2) : feedsText;
+}
+
+/**
+ * The stores a case leaves as the contract wants them: the reference's, or
+ * where a deviation answered in its place (`deviated`, the answer it gave)
+ * what that leaves (`deviationAfter`), each with main's own fixed-feed
+ * change (`feedsWithoutFixedActivations`).
+ */
+function afterWanted(kase, deviated = null, beforeAnyNode = false) {
+  const deviation = deviationOf(kase);
+  const how = deviation ? deviationWant(kase) : 'reference';
+  const after = how !== 'reference' && deviated ? deviationAfter(kase, how, deviated, beforeAnyNode) : kase.after;
+  return { ...after, feeds: feedsWithoutFixedActivations(kase, after.feeds) };
 }
 
 /**
@@ -956,7 +1015,9 @@ function compareCase(kase, record) {
         else wantRequests = wantRequests.slice(0, at + 1);
       }
     }
+    let cancelledHere = false;
     if (how === 'cancelled' && k === last) {
+      cancelledHere = true;
       // The page gave up as a request reached the node: the core answers
       // cancelled, and asks nothing more. That request's own reply, which
       // comes after, is nobody's.
@@ -973,9 +1034,9 @@ function compareCase(kase, record) {
         problems.push(`step ${k}: cancelled at the page's timer, yet answered ${show(got)} against ${show({ error: CANCELLED })}`);
       }
       deviated = got;
-      return;
-    }
-    if (how === 'transport' && k === last) {
+      // Its requests and answer are held above; its prompts and the
+      // requests main sent the core are held as any step's, below.
+    } else if (how === 'transport' && k === last) {
       // One text per failure class (the vector's `core` names it, e.g.
       // "(error)"): the reference's code and data, the core's exact text
       // for that class (fc-swarm-provider machine/node.rs); and the
@@ -990,7 +1051,7 @@ function compareCase(kase, record) {
     } else if (!sameAnswer(fix(signInFixed(got, want, record.window), want), want)) {
       problems.push(`step ${k} answer: ${show(got)} against ${show(want)}`);
     }
-    const same = sameRequests(gotRequests, wantRequests, { window: record.window, walks: ran.walks });
+    const same = cancelledHere || sameRequests(gotRequests, wantRequests, { window: record.window, walks: ran.walks });
     if (!same) problems.push(`step ${k} requests: ${show(gotRequests)} against ${show(wantRequests)}`);
     if (deviation === 'stamps-one-read') {
       const reads = gotRequests.filter((r) => r.method === 'GET' && r.path === '/stamps').length;
@@ -999,25 +1060,35 @@ function compareCase(kase, record) {
     // Every swarm.request main sent for the step, each its method and
     // approval, in order: nothing early-refused sent besides.
     const sent = (ran.sent || []).map(({ method, approval }) => ({ method, approval: approval ?? null }));
-    // A fixed feed's prompt main answers itself once approved: a valid name
-    // the case's store has no feed for, or a publisher that can't sign.
-    const fixedView = FIXED_PUBLISHER.has(step.method) ? ran.prompts.find((p) => p.kind === 'swarm.feed')?.view : null;
+    // A fixed feed's prompt main answers itself once approved, where the
+    // core would look the feed up: no feed of that name in the case's
+    // store, or a publisher that can't sign.
+    const fixedPrompt = FIXED_PUBLISHER.has(step.method) && ran.prompts.some((p) => p.kind === 'swarm.feed');
     const quiet =
-      Boolean(fixedView) &&
-      ((stepFeedName(step) !== undefined && !storedFeed(kase, step)) || publisherWanted(kase, step, fixedView)?.unavailable === true);
+      fixedPrompt &&
+      stepLooksUp(step) &&
+      (!storedFeed(kase, step) || publisherWanted(kase, step, record.mainWallet)?.unavailable === true);
     const wantSent = sentWanted(step, asks, quiet);
     if (!isDeepStrictEqual(sent, wantSent)) problems.push(`step ${k} sent: ${show(sent)} against ${show(wantSent)}`);
     if (asks) {
-      // Main's prompts, each closed: their kinds, a fixed feed's checked.
+      // Main's prompts, each closed: their kinds, a fixed feed's publisher
+      // checked, and each whole view held to the one the case alone models
+      // (`viewWanted`), which the reference never recorded.
       const kinds = ran.prompts.map((p) => {
-        gotPrompt(p, { kase, step, k, problems });
+        const shown = gotPrompt(p, { kase, step, k, problems, mainWallet: record.mainWallet });
+        if (shown.kind === 'swarm.feed') {
+          const wanted = viewWanted(kase, step, record.mainWallet);
+          if (!isDeepStrictEqual(shown.view, wanted)) problems.push(`step ${k}: the ${shown.kind} prompt showed ${show(shown.view)} against ${show(wanted)}`);
+        }
         return p.answer?.closed === CLOSED_BY_THE_USER ? p.kind : { unclosed: p.kind };
       });
       if (!isDeepStrictEqual(kinds, asks.prompts)) problems.push(`step ${k} prompts: ${show(kinds)} against ${show(asks.prompts)}`);
       return;
     }
     const wantPrompts = promptsOf(step).map((p) => wantedPrompt(p, step));
-    const gotPrompts = ran.prompts.map((p, i) => walletLabels(gotPrompt(p, { kase, step, k, problems }), wantPrompts[i], record.mainWallet));
+    const gotPrompts = ran.prompts.map((p, i) =>
+      walletLabels(gotPrompt(p, { kase, step, k, problems, mainWallet: record.mainWallet }), wantPrompts[i], record.mainWallet)
+    );
     if (!isDeepStrictEqual(gotPrompts, wantPrompts)) {
       problems.push(`step ${k} prompts: ${show(ran.prompts)} against ${show(wantPrompts)}`);
     }
@@ -1027,13 +1098,11 @@ function compareCase(kase, record) {
     problems.push(`websockets: ${show(record.websockets)} against ${show(wantSockets)}`);
   }
   // The stores: the reference's, or what the deviation leaves.
-  let wantAfter = kase.after;
   if (how !== 'reference') {
     if (kase.steps.length !== 1) problems.push(`a deviation (${how}) of ${kase.steps.length} steps: its rows can't be told apart`);
-    if (deviated) wantAfter = deviationAfter(kase, how, deviated, beforeAnyNode);
-    else problems.push(`no answer in the deviation's place (${how})`);
+    if (!deviated) problems.push(`no answer in the deviation's place (${how})`);
   }
-  wantAfter = { ...wantAfter, feeds: feedsWithoutFixedActivations(kase, wantAfter.feeds) };
+  const wantAfter = afterWanted(kase, deviated, beforeAnyNode);
   if (fixedText(record.after.feeds, wantAfter.feeds, fix) !== wantAfter.feeds) {
     problems.push(`feeds after: ${show(record.after.feeds)} against ${show(wantAfter.feeds)}`);
   }
@@ -1091,6 +1160,10 @@ function summary(seen, outside) {
 
 module.exports = {
   CLOSED_BY_THE_USER,
+  MAIN_HEADERS,
+  afterWanted,
+  publisherWanted,
+  viewWanted,
   FIXED_PUBLISHER,
   KNOWN_CORE_VECTOR_DIFFERENCES,
   LEFT_OUT_ON_CORE,

@@ -81,7 +81,13 @@ describe("the contract harness's clock fixer, a refusal's wait", () => {
 // to their methods and approvals, a MAIN_ASKS case's closed prompt among
 // them. Synthetic records against a one-step case, each control changing
 // one thing from a record that holds.
-describe("a fixed feed's prompt and the requests main sent", () => {
+// The comparison models a case's identities from keys.json
+// (swarm-identity-model.js): these run where the vectors are found, as the
+// other Swarm vector suites do.
+const { swarmVectors } = require('./swarm-vectors');
+const describeWithKeys = swarmVectors('keys.json') ? describe : describe.skip;
+
+describeWithKeys("a fixed feed's prompt and the requests main sent", () => {
   const { compareCase } = require('./swarm-contract-compare');
   const ORIGIN = 'https://app.example';
   const OWNER = '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0';
@@ -94,7 +100,7 @@ describe("a fixed feed's prompt and the requests main sent", () => {
       origins: {
         [ORIGIN]: {
           activeIdentityId: 'bee-wallet',
-          identities: { 'bee-wallet': { id: 'bee-wallet', mode: 'bee-wallet' } },
+          identities: { 'bee-wallet': { id: 'bee-wallet', mode: 'bee-wallet', label: 'Bee wallet identity', createdAt: 1 } },
           feeds: { blog: { owner: OWNER, identityId: 'bee-wallet', topic: 'ab'.repeat(32) } },
         },
       },
@@ -187,31 +193,120 @@ describe("a fixed feed's prompt and the requests main sent", () => {
     }
   });
 
-  test("a MAIN_ASKS case's closed prompt is held to its publisher too", () => {
-    const refused = { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_auto_approved' } };
-    const kase = kaseOf('write-feed-rule-off-before-write', { error: refused, service: { key: ORIGIN, page: true, approval: 'auto' } });
-    kase.steps[0].method = 'swarm_writeFeedEntry';
-    kase.steps[0].params = { object: [['name', { string: 'blog' }], ['data', { string_bytes: 1, base64: 'eA==' }]] };
-    kase.steps[0].events = kase.steps[0].events.filter((event) => !event.prompt);
-    const closed = (publisher) =>
-      recordOf({
-        view: { ...VIEW, method: 'swarm_writeFeedEntry', publisher },
-        answer: { closed: 'dismissed' },
-        submitted: null,
-        outcome: { error: { code: 4001, message: 'User rejected feed access' } },
+});
+
+
+// Codex's second look at the 0.49.0 pin: the late refusal (the rule turned
+// off at stamps, then main asks) and the page's timeout on an entry, each
+// from the vectors with a synthetic run record. The expected publisher and
+// the late prompt's whole view come from the case alone, so a wrong row
+// moves neither; and the timeout's special answer no longer skips the
+// prompt and send checks. A record that holds passes; each wrong one fails.
+describeWithKeys('the late refusal and the timeout, against the case alone', () => {
+  const { CLOSED_BY_THE_USER, MAIN_HEADERS, afterWanted, compareCase, coreWants, publisherWanted, viewWanted } = require('./swarm-contract-compare');
+  const swarm = swarmVectors('swarm.json');
+  const keys = swarmVectors('keys.json').vectors.find((v) => v.id === 'abandon-12');
+  const MAIN_WALLET = keys.userWallets.find((w) => w.accountIndex === 0).address;
+  const caseOf = (id) => swarm.methods.find((one) => one.id === id);
+  // The node requests main's executor makes for the recorded ones: main's
+  // own headers first, the rest as recorded.
+  const requestsOf = (step, upTo = Infinity) =>
+    coreWants(step.requests || [])
+      .slice(0, upTo)
+      .map((r) => ({ ...r, framing: 'none', headers: [...MAIN_HEADERS, ...(r.headers || [])] }));
+  const run = (kase, step, { outcome, prompts, sent, requests, deviated = null }) => {
+    const now = Date.now();
+    return {
+      window: { from: now, to: now },
+      websockets: kase.websockets || [],
+      mainWallet: MAIN_WALLET,
+      after: afterWanted(kase, deviated),
+      steps: [{ ...outcome, requests, prompts, sent }],
+    };
+  };
+  const problemsOf = (kase, record) => compareCase(kase, record).problems;
+
+  describe("write-feed-rule-off-before-write: main's prompt after the late refusal", () => {
+    const kase = caseOf('write-feed-rule-off-before-write');
+    const [step] = kase.steps;
+    const REJECTED = { error: { code: 4001, message: 'User rejected feed access' } };
+    const view = viewWanted(kase, step, MAIN_WALLET);
+    const publisher = publisherWanted(kase, step, MAIN_WALLET);
+    const record = (shown) =>
+      run(kase, step, {
+        outcome: REJECTED,
+        requests: requestsOf(step),
+        prompts: [{ kind: 'swarm.feed', view: shown, answer: { closed: CLOSED_BY_THE_USER }, submitted: null }],
         sent: [{ method: 'swarm_writeFeedEntry', approval: 'auto' }],
       });
-    expect(problemsOf(kase, closed(BEE))).toEqual([]);
-    const wrong = problemsOf(kase, closed({ ...BEE, id: 'wrong' }));
-    expect(wrong).toHaveLength(1);
-    expect(wrong[0]).toMatch(/^step 0: the feed prompt named .* as the publisher/);
-    const missing = recordOf({
-      view: { ...VIEW, method: 'swarm_writeFeedEntry' },
-      answer: { closed: 'dismissed' },
-      submitted: null,
-      outcome: { error: { code: 4001, message: 'User rejected feed access' } },
-      sent: [{ method: 'swarm_writeFeedEntry', approval: 'auto' }],
+
+    test('the prompt as the case models it holds', () => {
+      expect(publisher).toMatchObject({ id: 'bee-wallet', owner: keys.beeWallet.address });
+      expect(problemsOf(kase, record({ ...view, publisher }))).toEqual([]);
     });
-    expect(problemsOf(kase, missing)).toEqual(['step 0: the feed prompt for swarm_writeFeedEntry names no publisher']);
+
+    test('the owner replaced on the Bee row and its publisher alike fails', () => {
+      const owner = view.newIdentity.owner;
+      const wrong = { ...publisher, owner };
+      const shown = { ...view, identities: view.identities.map((identity) => (identity.id === 'bee-wallet' ? wrong : identity)), publisher: wrong };
+      expect(problemsOf(kase, record(shown)).length).toBeGreaterThan(0);
+    });
+
+    test('the stored identity left out, the publisher null, fails', () => {
+      const shown = { ...view, identities: view.identities.filter((identity) => identity.id !== 'bee-wallet'), publisher: null };
+      expect(problemsOf(kase, record(shown)).length).toBeGreaterThan(0);
+    });
+
+    test('a view with no publisher of its own fails', () => {
+      expect(problemsOf(kase, record(view))).toContain('step 0: the feed prompt for swarm_writeFeedEntry names no publisher');
+    });
+
+    test('an app-scoped identity listed, active and named the publisher, fails', () => {
+      const other = { id: 'app-scoped:0', mode: 'app-scoped', label: 'App-scoped identity 1', owner: keys.publisherKeys[0].address, shared: false, stored: true, unavailable: false };
+      const shown = { ...view, identities: [other], activeIdentityId: other.id, publisher: other };
+      expect(problemsOf(kase, record(shown)).length).toBeGreaterThan(0);
+    });
+  });
+
+  describe("write-feed-explicit-index-timeout: the page's timeout after the user approved", () => {
+    const kase = caseOf('write-feed-explicit-index-timeout');
+    const [step] = kase.steps;
+    const CANCELLED = { error: { code: -32603, message: 'Cancelled' } };
+    const recorded = step.events.find((event) => event.prompt).prompt;
+    const publisher = publisherWanted(kase, step, MAIN_WALLET);
+    // The requests until the page gave up, the last unanswered.
+    const hit = (kase.node.rules || []).filter((rule) => rule.reply?.abortPage).length;
+    const upTo = requestsOf(step);
+    const takes = (match, r) =>
+      (match.method === undefined || match.method === r.method) &&
+      (match.path === undefined || match.path === r.path) &&
+      (match.prefix === undefined || r.path.startsWith(match.prefix));
+    const cut = upTo.findIndex((r) => (kase.node.rules || []).some((rule) => rule.reply?.abortPage && takes(rule.match || {}, r)));
+    const requests = upTo.slice(0, cut + 1).map((r, i, all) => (i === all.length - 1 ? { ...r, status: null } : r));
+    const record = ({ prompts, sent = [{ method: 'swarm_writeFeedEntry', approval: 'user' }] }) =>
+      run(kase, step, { outcome: CANCELLED, requests, prompts, sent, deviated: CANCELLED });
+    const good = { kind: 'swarm.feed', view: { ...recorded.view, publisher }, answer: recorded.answer, submitted: {} };
+
+    test('the approved prompt and its one user write hold', () => {
+      expect(hit).toBeGreaterThan(0);
+      expect(cut).toBeGreaterThanOrEqual(0);
+      expect(problemsOf(kase, record({ prompts: [good] }))).toEqual([]);
+    });
+
+    test('a wrong publisher, the old picker with a pick, an extra automatic write, or no prompt each fail', () => {
+      const variants = [
+        { prompts: [{ ...good, view: { ...good.view, publisher: { ...publisher, id: 'app-scoped:9' } } }] },
+        { prompts: [{ ...good, view: recorded.view, submitted: recorded.answer.choices }] },
+        {
+          prompts: [good],
+          sent: [
+            { method: 'swarm_writeFeedEntry', approval: 'auto' },
+            { method: 'swarm_writeFeedEntry', approval: 'user' },
+          ],
+        },
+        { prompts: [] },
+      ];
+      for (const variant of variants) expect(problemsOf(kase, record(variant)).length).toBeGreaterThan(0);
+    });
   });
 });
