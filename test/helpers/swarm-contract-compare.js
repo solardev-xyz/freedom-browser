@@ -890,6 +890,24 @@ function deviationWant(kase) {
 }
 
 /**
+ * A feed prompt's Ethereum wallet rows as main showed them, each held to the
+ * case's model (`viewWanted`) before `walletLabels` takes the core's main
+ * wallet back to the reference's: either form passes that, so the raw row
+ * must be the core's own (Codex's third look at the 0.49.0 pin). `problems`
+ * gets a row the model lists otherwise, or not at all.
+ */
+function walletRowsHeld(prompt, { kase, step, k, problems, mainWallet }) {
+  if (prompt?.kind !== 'swarm.feed' || !Array.isArray(prompt.view?.identities)) return;
+  const wanted = viewWanted(kase, step, mainWallet);
+  if (!wanted) return;
+  for (const row of prompt.view.identities) {
+    if (row?.mode !== 'ethereum-wallet') continue;
+    const want = wanted.identities.find((identity) => identity.id === row.id) ?? null;
+    if (!isDeepStrictEqual(row, want)) problems.push(`step ${k}: the feed prompt listed ${show(row)} against ${show(want)}`);
+  }
+}
+
+/**
  * A prompt's view, its Ethereum wallet identities as the reference showed
  * them: the core's vault always holds the main wallet
  * (index 0, `Main Wallet`, which can't be removed), where the generator's
@@ -1070,6 +1088,9 @@ function compareCase(kase, record) {
       (!storedFeed(kase, step) || publisherWanted(kase, step, record.mainWallet)?.unavailable === true);
     const wantSent = sentWanted(step, asks, quiet);
     if (!isDeepStrictEqual(sent, wantSent)) problems.push(`step ${k} sent: ${show(sent)} against ${show(wantSent)}`);
+    if (!model() && ran.prompts.some((p) => p.kind === 'swarm.feed')) {
+      problems.push(`step ${k}: keys.json wasn't found, so the feed prompt's identities can't be modelled`);
+    }
     if (asks) {
       // Main's prompts, each closed: their kinds, a fixed feed's publisher
       // checked, and each whole view held to the one the case alone models
@@ -1086,9 +1107,10 @@ function compareCase(kase, record) {
       return;
     }
     const wantPrompts = promptsOf(step).map((p) => wantedPrompt(p, step));
-    const gotPrompts = ran.prompts.map((p, i) =>
-      walletLabels(gotPrompt(p, { kase, step, k, problems, mainWallet: record.mainWallet }), wantPrompts[i], record.mainWallet)
-    );
+    const gotPrompts = ran.prompts.map((p, i) => {
+      walletRowsHeld(p, { kase, step, k, problems, mainWallet: record.mainWallet });
+      return walletLabels(gotPrompt(p, { kase, step, k, problems, mainWallet: record.mainWallet }), wantPrompts[i], record.mainWallet);
+    });
     if (!isDeepStrictEqual(gotPrompts, wantPrompts)) {
       problems.push(`step ${k} prompts: ${show(ran.prompts)} against ${show(wantPrompts)}`);
     }

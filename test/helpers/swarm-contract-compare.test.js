@@ -83,11 +83,15 @@ describe("the contract harness's clock fixer, a refusal's wait", () => {
 // one thing from a record that holds.
 // The comparison models a case's identities from keys.json
 // (swarm-identity-model.js): these run where the vectors are found, as the
-// other Swarm vector suites do.
+// other Swarm vector suites do. Jest runs a skipped block's callback too, so
+// without them the block is one that reads nothing.
 const { swarmVectors } = require('./swarm-vectors');
-const describeWithKeys = swarmVectors('keys.json') ? describe : describe.skip;
+function describeWithVectors(names, name, fn) {
+  if (names.every((file) => swarmVectors(file))) return describe(name, fn);
+  return describe.skip(name, () => test(`needs freedom-core's ${names.join(' and ')}`, () => {}));
+}
 
-describeWithKeys("a fixed feed's prompt and the requests main sent", () => {
+describeWithVectors(['keys.json'], "a fixed feed's prompt and the requests main sent", () => {
   const { compareCase } = require('./swarm-contract-compare');
   const ORIGIN = 'https://app.example';
   const OWNER = '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0';
@@ -202,7 +206,10 @@ describeWithKeys("a fixed feed's prompt and the requests main sent", () => {
 // the late prompt's whole view come from the case alone, so a wrong row
 // moves neither; and the timeout's special answer no longer skips the
 // prompt and send checks. A record that holds passes; each wrong one fails.
-describeWithKeys('the late refusal and the timeout, against the case alone', () => {
+// Codex's third look: a feed an Ethereum wallet identity publishes, its
+// publisher shown as the core's main wallet while its row in the list shows
+// the reference's form, passed as either form was taken there.
+describeWithVectors(['keys.json', 'swarm.json'], 'the late refusal, the timeout and the Ethereum wallet feeds, against the case alone', () => {
   const { CLOSED_BY_THE_USER, MAIN_HEADERS, afterWanted, compareCase, coreWants, publisherWanted, viewWanted } = require('./swarm-contract-compare');
   const swarm = swarmVectors('swarm.json');
   const keys = swarmVectors('keys.json').vectors.find((v) => v.id === 'abandon-12');
@@ -307,6 +314,35 @@ describeWithKeys('the late refusal and the timeout, against the case alone', () 
         { prompts: [] },
       ];
       for (const variant of variants) expect(problemsOf(kase, record(variant)).length).toBeGreaterThan(0);
+    });
+  });
+  describe.each(['update-feed-ethereum-wallet-feed', 'write-feed-ethereum-wallet-feed'])('%s: a publisher that can\'t sign', (id) => {
+    const kase = caseOf(id);
+    const [step] = kase.steps;
+    const recorded = step.events.find((event) => event.prompt).prompt;
+    const view = viewWanted(kase, step, MAIN_WALLET);
+    const publisher = publisherWanted(kase, step, MAIN_WALLET);
+    const record = (shown) =>
+      run(kase, step, {
+        outcome: { error: step.error },
+        requests: requestsOf(step),
+        prompts: [{ kind: 'swarm.feed', view: shown, answer: { approve: true, choices: {} }, submitted: {} }],
+        sent: [],
+      });
+
+    test('the core\'s main wallet, on the publisher and its row alike, holds', () => {
+      expect(recorded.view.identities.find((identity) => identity.id === 'ethereum-wallet:0')).toMatchObject({ label: 'Ethereum wallet', owner: null });
+      expect(publisher).toMatchObject({ id: 'ethereum-wallet:0', label: 'Main Wallet', owner: MAIN_WALLET, unavailable: true });
+      expect(problemsOf(kase, record({ ...view, publisher }))).toEqual([]);
+    });
+
+    test('its row in the reference\'s form while the publisher shows the main wallet fails', () => {
+      const identities = view.identities.map((identity) =>
+        identity.id === 'ethereum-wallet:0' ? { ...identity, label: 'Ethereum wallet', owner: null } : identity
+      );
+      expect(problemsOf(kase, record({ ...view, identities, publisher }))).toEqual([
+        expect.stringContaining('step 0: the feed prompt listed'),
+      ]);
     });
   });
 });
