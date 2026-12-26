@@ -391,7 +391,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     activateIdentity: (key) => switched(key),
     assertFeedGrantable: () => {
       state.grantableAsked += 1;
-      if (state.notGrantable) throw new Error("Ethereum wallet publisher identities aren't available. Choose another publisher identity.");
+      const refused = typeof state.notGrantable === 'function' ? state.notGrantable() : state.notGrantable;
+      if (refused) throw new Error("Ethereum wallet publisher identities aren't available. Choose another publisher identity.");
     },
     grantFeedAccess: () => {
       state.feedGrants += 1;
@@ -2222,9 +2223,22 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
   // Codex's B4: approved once, a fixed feed's write with feed access held
   // changes no identity, so a legacy active identity that can't sign
   // doesn't block it; one without feed access still checks grantability.
+  // Without feed access, the active identity can't take it: the publisher's
+  // ways forward, not the core's "choose another publisher identity" the
+  // fixed prompt has no choice for; nothing changed.
   test.each([
     ['held', true, { result: { reference: REF } }, 0],
-    ['missing', false, { error: { code: -32603, message: "Ethereum wallet publisher identities aren't available. Choose another publisher identity." } }, 1],
+    [
+      'missing',
+      false,
+      {
+        error: {
+          code: -32603,
+          message: 'This site\'s active identity can\'t publish, so nothing was written. To publish as A, make it the site\'s identity in its permissions, or approve with "Always allow".',
+        },
+      },
+      1,
+    ],
   ])('a fixed feed approved once, its feed access %s, a legacy active identity that can\'t sign', async (_what, feedGrant, answer, asked) => {
     const env = await setup({ rules: { ...RULES, feeds: false } });
     env.state.identities = {
@@ -2249,6 +2263,36 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     }
     expect(await request).toEqual(answer);
     expect({ steps: env.state.signerSteps, grantableAsked: env.state.grantableAsked }).toEqual({ steps: [], grantableAsked: asked });
+  });
+
+  test('the same with "Always allow": the publisher made active, feed access granted, the write pinned to it', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = {
+      activeIdentityId: 'ethereum-wallet:0',
+      identities: [
+        { id: 'ethereum-wallet:0', mode: 'ethereum-wallet', label: 'Ethereum wallet', owner: OWNER_C, unavailable: true },
+        { id: 'app-scoped:a', mode: 'app-scoped', label: 'A', owner: OWNER_A },
+      ],
+    };
+    env.state.feedGrant = false;
+    // Grantable once the publisher is active.
+    env.state.notGrantable = () => !env.state.signerSteps.some(([step]) => step === 'identity op');
+    const page = env.tab();
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
+    const request = page.ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
+    const write = await env.swarmRequest();
+    expect(write.params).toMatchObject({ approval: 'user', approved_owner: OWNER_A.toLowerCase() });
+    env.core().respond(write.id, typedResult({ reference: REF }));
+    expect(await request).toEqual({ result: { reference: REF } });
+    expect({ steps: env.state.signerSteps, feedGrants: env.state.feedGrants }).toEqual({
+      steps: [
+        ['feed rule off', false],
+        ['identity op', false],
+      ],
+      feedGrants: 1,
+    });
   });
 
   test('a new identity another window takes three times: the page hears another window changed it, nothing written', async () => {

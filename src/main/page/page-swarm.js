@@ -1761,6 +1761,13 @@ function createSwarmDispatchers(deps = {}) {
   // core's own words for an Ethereum wallet identity (#89), else main's.
   const ETHEREUM_WALLET_UNAVAILABLE =
     "Ethereum wallet publisher identities aren't available. Choose another publisher identity.";
+  const activeCannotPublish = (publisher) => ({
+    error: {
+      code: INTERNAL_ERROR_CODE,
+      message: `This site's active identity can't publish, so nothing was written. To publish as ${publisher?.label || 'this feed\'s publisher'}, make it the site's identity in its permissions, or approve with "Always allow".`,
+    },
+  });
+
   const publisherCannotSign = (publisher) => ({
     error: {
       code: INTERNAL_ERROR_CODE,
@@ -1806,6 +1813,25 @@ function createSwarmDispatchers(deps = {}) {
     );
   }
 
+  /**
+   * Whether the site lacks feed access its active identity can't take: an
+   * Ethereum wallet identity the store kept (#89), which the core refuses a
+   * grant with its own text. Any other failure is thrown.
+   */
+  async function activeCannotTakeAccess(key) {
+    let granted = hasFeedGrant(key);
+    if (isThenable(granted)) granted = await granted;
+    if (granted === true) return false;
+    try {
+      const asserting = assertFeedGrantable(key);
+      if (isThenable(asserting)) await asserting;
+      return false;
+    } catch (err) {
+      if (err?.message === ETHEREUM_WALLET_UNAVAILABLE) return true;
+      throw err;
+    }
+  }
+
   // A prompt's choice that the site no longer matches: shown again.
   const SHOWN_CHANGED = 'shown_changed';
   // A fixed feed's choices that end the request with nothing sent: no such
@@ -1814,6 +1840,9 @@ function createSwarmDispatchers(deps = {}) {
   const FEED_MISSING = 'feed_missing';
   const CANNOT_SIGN = 'cannot_sign';
   const OWNER_UNSHOWN = 'owner_unshown';
+  // A fixed feed approved once for a site without feed access, whose active
+  // identity can't take it: the publisher's ways forward, nothing changed.
+  const ACTIVE_CANNOT_PUBLISH = 'active_cannot_publish';
   const shownChanged = (message) => Object.assign(new Error(message), { code: SHOWN_CHANGED });
 
   /**
@@ -1962,6 +1991,11 @@ function createSwarmDispatchers(deps = {}) {
                 if (await feedRuleOffFirst(key, page)) ruleTurnedOff = true;
                 const activating = signer.id === 'bee-wallet' ? ensureAntWalletIdentity(key) : activateIdentity(key, signer.id);
                 if (isThenable(activating)) await activating;
+              } else if (await activeCannotTakeAccess(key)) {
+                // Feed access the active identity can't take: the
+                // publisher's ways forward, rather than the core's "choose
+                // another publisher identity" this prompt has no choice for.
+                throw Object.assign(new Error('active cannot publish'), { code: ACTIVE_CANNOT_PUBLISH });
               }
               const granting = grantFeedAccessIfMissing(key);
               if (isThenable(granting)) await granting;
@@ -2003,6 +2037,7 @@ function createSwarmDispatchers(deps = {}) {
           }
           if (err?.code === FEED_MISSING) return noted(feedMissing(method, feedNamed));
           if (err?.code === CANNOT_SIGN) return noted(publisherCannotSign(view.publisher));
+          if (err?.code === ACTIVE_CANNOT_PUBLISH) return noted(activeCannotPublish(view.publisher));
           if (err?.code === OWNER_UNSHOWN) return noted(error(OWNER_UNCONFIRMED));
           if (!retried && lockFailure(err)) {
             retried = true;
