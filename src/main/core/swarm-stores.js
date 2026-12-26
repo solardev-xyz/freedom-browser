@@ -45,7 +45,7 @@
  *   and `getEthereumWalletIdentityReferences` for `accounts.remove` (D8).
  * - `swarm.history` (`ops/history.rs`): `list`, `clear` and `remove`, the
  *   chrome's and main's; `add` and `update`, main's own (core PR K1, from
- *   cored 0.33.0, so the pinned 0.48.0 too: a core before it answers
+ *   cored 0.33.0, so the pinned 0.49.0 too: a core before it answers
  *   `invalid_argument`).
  * - `swarm.manifest` (`ops/manifest.rs`): main's only (the schema's
  *   callers), the page path's `check`, `decide` and `release`, and the
@@ -130,6 +130,9 @@ const OPS = Object.freeze({
     hasFeedGrant: op(['key'], SHELL),
     assertFeedGrantable: op(['key'], SHELL),
     getEthereumWalletIdentityReferences: op(['wallet_index'], SHELL),
+    // The identity a feed's update or entry signs with, and its key's owner
+    // (freedom-core #756): main names a fixed feed's publisher from it.
+    getFeedSigningIdentity: op(['key', 'name'], SHELL, OWNERS),
   }),
   [HISTORY]: Object.freeze({
     list: op([], BOTH),

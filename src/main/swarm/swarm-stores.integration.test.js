@@ -603,7 +603,10 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
 
         // The reference's run, on its own files, its Swarm
         // grants on a simulated grant core.
-        const grantCore = await useSimulatedGrantCore({ swarm: grantSeed ?? {} });
+        // Each rule a manifest turns on records the signer the core gives it
+        // (freedom-cored 0.49.0, freedom-core #753): none here, where the
+        // core runs with no vault.
+        const grantCore = await useSimulatedGrantCore({ swarm: grantSeed ?? {} }, { signerOf: () => null });
         const referenceRun = await playOn(
           world,
           world.reference.manifests,
@@ -770,11 +773,16 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
 
   /**
    * The Swarm grants as `core`'s grant store holds them (`approval.grants`,
-   * main's read), keyed by site as swarm-permissions.json keeps them.
+   * main's read), keyed by site as swarm-permissions.json keeps them. The
+   * read's own reading of each rule's signer (`feedsSignerMatches`,
+   * `signingSignerMatches`, freedom-cored 0.49.0) is no stored field, so it
+   * is left out; the stored signers (`feedsSigner`, `signingSigner`) stay.
    */
   async function grantsOf(core) {
     const { records } = await core.request('approval.grants', { store: 'swarm' }, shell);
-    return Object.fromEntries(records.map((record) => [record.origin, record]));
+    return Object.fromEntries(
+      records.map(({ feedsSignerMatches: _feeds, signingSignerMatches: _signing, ...record }) => [record.origin, record])
+    );
   }
 
   /** `place`'s swarm-permissions.json as written, parsed, or null. */
@@ -1423,6 +1431,57 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       expect(Object.values(written.origins[APP]?.identities ?? {})).toEqual([
         expect.objectContaining({ siteKey: { site: APP, index: 0 } }),
       ]);
+    });
+
+    // freedom-core #756: the identity a feed's writes sign with, as main's
+    // shell read gives it, which a fixed feed's prompt names: a coherent
+    // feed's own identity and its owner; for a record whose stored owner
+    // names another key than its identity's (the reference's own
+    // update-feed-ethereum-wallet-feed shape), that identity, with no owner
+    // where it can't sign; null for no such feed.
+    test("the feed-identity read: a coherent feed's identity and owner, an incoherent one's identity, and none", async () => {
+      const place = profileIn('root', 'feed-signer');
+      const bee = '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0';
+      const feed = (identityId, owner) => ({ topic: 'ab'.repeat(32), owner, manifestReference: 'cd'.repeat(32), identityId, createdAt: 1, lastUpdated: null, lastReference: null });
+      fs.writeFileSync(
+        path.join(place.root, FEEDS_FILE),
+        JSON.stringify(
+          {
+            version: 2,
+            nextPublisherKeyIndex: 0,
+            origins: {
+              [BLOG]: {
+                activeIdentityId: 'bee-wallet',
+                identities: {
+                  'bee-wallet': { id: 'bee-wallet', mode: 'bee-wallet', publisherKeyIndex: null, walletIndex: null, label: 'Bee wallet identity', createdAt: 1, lastUsedAt: null },
+                  'ethereum-wallet:0': { id: 'ethereum-wallet:0', mode: 'ethereum-wallet', publisherKeyIndex: null, walletIndex: 0, label: 'Ethereum wallet', createdAt: 1, lastUsedAt: null },
+                },
+                feedGranted: true,
+                grantedAt: 1,
+                feeds: { coherent: feed('bee-wallet', bee), incoherent: feed('ethereum-wallet:0', bee) },
+              },
+            },
+          },
+          null,
+          2
+        )
+      );
+      const world = loadWorld({ userDataDir: tempDir('unused'), owners: unlockedOwners() });
+      const core = await startOnProfile(place, world);
+      const mark = watch.mark();
+      try {
+        await importVault(core);
+        const read = (name) => world.main.feeds.coreOps.getFeedSigningIdentity(BLOG, name);
+        expect(await read('coherent')).toEqual({ identityId: 'bee-wallet', owner: bee });
+        expect(await read('incoherent')).toEqual({ identityId: 'ethereum-wallet:0', owner: null });
+        expect(await read('missing')).toBeNull();
+        // Locked, no owner can be read.
+        await core.request('vault.lock', {}, shell);
+        expect(await read('coherent')).toEqual({ identityId: 'bee-wallet', owner: null });
+      } finally {
+        await core.stop();
+        expect(mainTouchesSince(mark)).toEqual([]);
+      }
     });
 
     test("store-shapes: a manifest record with a string revision is read from the file's .bak", async () => {

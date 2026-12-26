@@ -474,9 +474,8 @@ async function contractCases(swarm, keys) {
 
 /**
  * SW-1 (design 0015, "SW-1 in the core"): the vectors' raw-SOC cases under
- * the Bee wallet, an app-scoped index another site's identity holds, an
- * index only this site holds, an app-scoped identity with no index, and a
- * stored Ethereum wallet identity first. Each reaches the backend (the
+ * the Bee wallet, an app-scoped index another site's identity holds, and an
+ * index only this site holds. Each reaches the backend (the
  * reference's `service` event), and must have gone to the core as one
  * `swarm.request` that the core answered, so the refusal is the core's own
  * check, through the pipe, not main's.
@@ -485,8 +484,10 @@ const SW1 = Object.freeze({
   'write-soc-bee-wallet-shared': 'the Bee wallet: always shared, refused shared_identity',
   'write-soc-app-scoped-shared-index': "an app-scoped index another site's identity holds: refused shared_identity",
   'write-soc-app-scoped-other-site-other-index': 'an index only this site holds: signed and uploaded',
-  'write-soc-app-scoped-index-missing': 'an app-scoped identity with no index: refused shared_identity',
-  'write-soc-ethereum-wallet-first': 'a stored Ethereum wallet identity: refused before SW-1 (#89)',
+  // An app-scoped identity with no index, and a stored Ethereum wallet
+  // identity (#89), give the site no signer, so its signing rule covers
+  // nothing (freedom-cored 0.49.0) and main asks rather than sending the
+  // write: swarm-contract-compare.js `MAIN_ASKS`.
 });
 
 module.exports = { SW1, contractCases };

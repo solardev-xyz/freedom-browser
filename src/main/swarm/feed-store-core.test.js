@@ -272,6 +272,10 @@ describe("feed-store.js's store cases on the simulated core", () => {
     expect(readStore(coreDir)).toEqual(readStore(referenceDir));
   });
 
+  // `getFeedSigningIdentity` is the core's own (freedom-core #756), with no
+  // reference function to play it against: the core's ops vectors pin it,
+  // and main's real-core suites read it (swarm-stores.integration).
+  const CORE_ONLY_OPS = new Set(['getFeedSigningIdentity']);
   test('the cases cover every op main relays or sends', () => {
     const { OPS } = require('../core/swarm-stores');
     const asked = new Set(
@@ -279,7 +283,7 @@ describe("feed-store.js's store cases on the simulated core", () => {
         kase.steps.flatMap(askedOf).map(([, op]) => op)
       )
     );
-    expect([...asked].sort()).toEqual(Object.keys(OPS['swarm.identities']).sort());
+    expect([...asked].sort()).toEqual(Object.keys(OPS['swarm.identities']).filter((op) => !CORE_ONLY_OPS.has(op)).sort());
   });
 });
 
@@ -370,6 +374,7 @@ describe("the feed store is the core's: main never opens its file", () => {
         'createAppScopedIdentityAt',
         'ensureAntWalletIdentity',
         'getEthereumWalletIdentityReferences',
+        'getFeedSigningIdentity',
         'getOriginIdentityStateWithOwners',
         'grantFeedAccess',
         'hasFeedGrant',
@@ -421,8 +426,19 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
       getPermission: () => ({ origin: KEY }),
       updateLastUsed: async () => {},
       getAutoApprove: (key, rule) => state.rules.has(`${key} ${rule}`),
+      // "Always allow" binds the rule to the signer the prompt's write left
+      // active (freedom-cored 0.49.0), so the core's reading says it covers it.
       setAutoApprove: async (key, rule, enabled) => {
         if (enabled) state.rules.add(`${key} ${rule}`);
+      },
+      confirmPermission: async (key) => {
+        const on = (rule) => state.rules.has(`${key} ${rule}`);
+        return {
+          origin: key,
+          autoApprove: { feeds: on('feeds'), signing: on('signing') },
+          ...(on('feeds') ? { feedsSignerMatches: true } : {}),
+          ...(on('signing') ? { signingSignerMatches: true } : {}),
+        };
       },
       checkManifest: async () => ({ kind: 'none' }),
       guestContents: () => null,
