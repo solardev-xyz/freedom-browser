@@ -73,3 +73,158 @@ describe("the contract harness's clock fixer, a refusal's wait", () => {
     expect(sameAnswer(fixed, want)).toBe(false);
   });
 });
+
+// Codex's A3 on the 0.49.0 pin: a fixed feed's prompt (an update or entry,
+// told from the step's method) is held to the publisher the case's feed
+// store records, a missing `publisher` and a wrong one each fail, an
+// identity picked on it fails, and the swarm.requests main sent are held
+// to their methods and approvals, a MAIN_ASKS case's closed prompt among
+// them. Synthetic records against a one-step case, each control changing
+// one thing from a record that holds.
+describe("a fixed feed's prompt and the requests main sent", () => {
+  const { compareCase } = require('./swarm-contract-compare');
+  const ORIGIN = 'https://app.example';
+  const OWNER = '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0';
+  const BEE = { id: 'bee-wallet', mode: 'bee-wallet', label: 'Bee wallet identity', owner: OWNER, shared: true, stored: true, unavailable: false };
+  const OTHER = { id: 'app-scoped:0', mode: 'app-scoped', label: 'App', owner: `0x${'a2'.repeat(20)}`, shared: false, stored: true, unavailable: false };
+  const NEW = { id: 'app-scoped:site:0', mode: 'app-scoped', label: 'App-scoped identity 1', owner: `0x${'a3'.repeat(20)}`, shared: false, stored: false, unavailable: false };
+  const FEEDS = JSON.stringify(
+    {
+      version: 2,
+      origins: {
+        [ORIGIN]: {
+          activeIdentityId: 'bee-wallet',
+          identities: { 'bee-wallet': { id: 'bee-wallet', mode: 'bee-wallet' } },
+          feeds: { blog: { owner: OWNER, identityId: 'bee-wallet', topic: 'ab'.repeat(32) } },
+        },
+      },
+    },
+    null,
+    2
+  );
+  const VIEW = { method: 'swarm_updateFeed', mode: 'feeds', name: 'blog', identities: [BEE, OTHER], newIdentity: NEW, activeIdentityId: 'bee-wallet' };
+  const PARAMS = { object: [['feedId', { string: 'blog' }], ['reference', { string: 'ef'.repeat(32) }]] };
+  const RESULT = { feedId: 'blog', index: 0 };
+
+  function kaseOf(id = 'synthetic-update', { error = null, service = { key: ORIGIN, page: true } } = {}) {
+    return {
+      id,
+      origin: ORIGIN,
+      clock: 1_767_225_600_000,
+      feeds: FEEDS,
+      node: { rules: [] },
+      websockets: [],
+      steps: [
+        {
+          method: 'swarm_updateFeed',
+          params: PARAMS,
+          ...(error ? { error } : { result: RESULT }),
+          events: [
+            { prompt: { kind: 'swarm.feed', view: VIEW, answer: { approve: true, choices: { identity: 'bee-wallet' } } } },
+            ...(service ? [{ service }] : []),
+          ],
+          requests: [],
+        },
+      ],
+      after: { feeds: FEEDS, history: [] },
+    };
+  }
+  function recordOf({ view = { ...VIEW, publisher: BEE }, answer = { approve: true, choices: { identity: 'bee-wallet' } }, submitted = {}, sent, outcome = { result: RESULT } } = {}) {
+    const now = Date.now();
+    return {
+      window: { from: now, to: now },
+      websockets: [],
+      after: { feeds: FEEDS, history: [] },
+      steps: [
+        {
+          ...outcome,
+          requests: [],
+          prompts: [{ kind: 'swarm.feed', view, answer, submitted }],
+          sent: sent ?? [
+            { method: 'swarm_listFeeds', approval: null },
+            { method: 'swarm_updateFeed', approval: 'user' },
+          ],
+        },
+      ],
+    };
+  }
+  const problemsOf = (kase, record) => compareCase(kase, record).problems;
+
+  test('a record that holds: no problem', () => {
+    expect(problemsOf(kaseOf(), recordOf())).toEqual([]);
+  });
+
+  test('a view with no publisher of its own fails, even with the old pick', () => {
+    expect(problemsOf(kaseOf(), recordOf({ view: VIEW, submitted: { identity: 'bee-wallet' } }))).toEqual([
+      'step 0: the feed prompt for swarm_updateFeed names no publisher',
+      'step 0: an identity was picked on the fixed feed prompt: {"identity":"bee-wallet"}',
+    ]);
+  });
+
+  test('another publisher, or none where one is recorded, fails', () => {
+    for (const publisher of [OTHER, null]) {
+      const problems = problemsOf(kaseOf(), recordOf({ view: { ...VIEW, publisher } }));
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toMatch(/^step 0: the feed prompt named .* as the publisher, against /);
+    }
+  });
+
+  test('an identity submitted on the prompt fails', () => {
+    expect(problemsOf(kaseOf(), recordOf({ submitted: { identity: 'bee-wallet' } }))).toEqual([
+      'step 0: an identity was picked on the fixed feed prompt: {"identity":"bee-wallet"}',
+    ]);
+  });
+
+  test('the requests main sent: the feeds unlisted, another approval, or one more, fail', () => {
+    for (const sent of [
+      [{ method: 'swarm_updateFeed', approval: 'user' }],
+      [
+        { method: 'swarm_listFeeds', approval: null },
+        { method: 'swarm_updateFeed', approval: 'auto' },
+      ],
+      [
+        { method: 'swarm_listFeeds', approval: null },
+        { method: 'swarm_updateFeed', approval: 'auto' },
+        { method: 'swarm_updateFeed', approval: 'user' },
+      ],
+    ]) {
+      const problems = problemsOf(kaseOf(), recordOf({ sent }));
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toMatch(/^step 0 sent: /);
+    }
+  });
+
+  test("a MAIN_ASKS case's closed prompt is held to its publisher too", () => {
+    const refused = { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_auto_approved' } };
+    const kase = kaseOf('write-feed-rule-off-before-write', { error: refused, service: { key: ORIGIN, page: true, approval: 'auto' } });
+    kase.steps[0].method = 'swarm_writeFeedEntry';
+    kase.steps[0].params = { object: [['name', { string: 'blog' }], ['data', { string_bytes: 1, base64: 'eA==' }]] };
+    kase.steps[0].events = kase.steps[0].events.filter((event) => !event.prompt);
+    const closed = (publisher) =>
+      recordOf({
+        view: { ...VIEW, method: 'swarm_writeFeedEntry', publisher },
+        answer: { closed: 'dismissed' },
+        submitted: null,
+        outcome: { error: { code: 4001, message: 'User rejected feed access' } },
+        sent: [
+          { method: 'swarm_writeFeedEntry', approval: 'auto' },
+          { method: 'swarm_listFeeds', approval: null },
+        ],
+      });
+    expect(problemsOf(kase, closed(BEE))).toEqual([]);
+    const wrong = problemsOf(kase, closed({ ...BEE, id: 'wrong' }));
+    expect(wrong).toHaveLength(1);
+    expect(wrong[0]).toMatch(/^step 0: the feed prompt named .* as the publisher/);
+    const missing = recordOf({
+      view: { ...VIEW, method: 'swarm_writeFeedEntry' },
+      answer: { closed: 'dismissed' },
+      submitted: null,
+      outcome: { error: { code: 4001, message: 'User rejected feed access' } },
+      sent: [
+        { method: 'swarm_writeFeedEntry', approval: 'auto' },
+        { method: 'swarm_listFeeds', approval: null },
+      ],
+    });
+    expect(problemsOf(kase, missing)).toEqual(['step 0: the feed prompt for swarm_writeFeedEntry names no publisher']);
+  });
+});

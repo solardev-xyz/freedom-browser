@@ -49,11 +49,11 @@
  * records it (`feedsSigner`, `signingSigner`): a page's grant always binds
  * it again, and is refused `vault_locked` (`data.reason:
  * "rule_signer_locked"`) while locked; main's own (`shell`, a manifest's
- * projection) keeps the signer of a rule already on, and records `null`
- * while locked. A flag turned off drops its signer. The reads carry
- * `feedsSignerMatches` and `signingSignerMatches` for a rule that is on:
- * true only for a recorded signer that is the site's now, omitted while
- * locked. Without `signerOf` none of this is simulated: the reference's
+ * projection) keeps a rule already on as it is, its signer or none, and
+ * records `null` while locked. A flag turned off drops its signer. The reads
+ * carry `feedsSignerMatches` and `signingSignerMatches` for a rule that is
+ * on: false for one bound to no owner, locked or not; for a bound one, true
+ * only while its signer is the site's now, omitted while locked. Without `signerOf` none of this is simulated: the reference's
  * grants, with no signer.
  */
 
@@ -125,11 +125,13 @@ function simulatedGrantCore({ now = () => Date.now(), signerOf = null } = {}) {
     const out = structuredClone(record);
     if (!signerOf) return out;
     const signer = signerOf(record.origin);
-    if (signer === LOCKED_SIGNER) return out;
     for (const [flag, field] of Object.entries(SIGNER_FIELDS)) {
       if (out.autoApprove?.[flag] !== true) continue;
       const recorded = out[field];
-      out[MATCH_FIELDS[flag]] = recorded !== undefined && recorded !== null && signer !== null && recorded === signer;
+      // A rule bound to no owner reads false, locked or not; a bound one
+      // can't be told while the vault is locked.
+      if (recorded === undefined || recorded === null) out[MATCH_FIELDS[flag]] = false;
+      else if (signer !== LOCKED_SIGNER) out[MATCH_FIELDS[flag]] = signer !== null && recorded === signer;
     }
     return out;
   }
@@ -146,8 +148,9 @@ function simulatedGrantCore({ now = () => Date.now(), signerOf = null } = {}) {
       entry[field] = signer;
       return;
     }
-    // Main's own (a manifest's projection): a rule already on keeps its own.
-    if (entry.autoApprove?.[flag] === true && Object.hasOwn(entry, field)) return;
+    // Main's own (a manifest's projection): a rule already on keeps its own
+    // signer, or its having none.
+    if (entry.autoApprove?.[flag] === true) return;
     entry[field] = signer === LOCKED_SIGNER ? null : signer;
   }
 

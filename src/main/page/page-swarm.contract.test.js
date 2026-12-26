@@ -206,7 +206,7 @@ describeIf("window.swarm's contract on the core: SW-1 through the pipe", () => {
     expect(step.events.filter((e) => e.service)).toEqual([{ service: 'swarm_writeSingleOwnerChunk' }]);
     // One swarm.request, which the core answered.
     expect(step.sent).toEqual([
-      { method: 'swarm_writeSingleOwnerChunk', answer: 'error' in step ? 'error_typed' : 'result_typed' },
+      { method: 'swarm_writeSingleOwnerChunk', approval: 'auto', answer: 'error' in step ? 'error_typed' : 'result_typed' },
     ]);
     expect(verdict.problems).toEqual([]);
   });
