@@ -40,6 +40,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { heldOf, swarmVectors } = require('./swarm-vectors');
 const { ContractNode, nodeWorld, requestRecord, testKeys } = require('./swarm-contract-node');
+const { CLOSED_BY_THE_USER, closesPrompts } = require('./swarm-contract-compare');
 
 const SRC = path.join(__dirname, '..', '..', 'src', 'main');
 const PASSWORD = 'swarm-contract-pass-1';
@@ -126,7 +127,12 @@ function connected(origin, clock) {
 // ---------------------------------------------------------------------------
 // Prompts: the case's scripted answers, else the generator's defaults.
 
+// A fixed feed's prompt (page-swarm.js `feedPublisher`, freedom-core #753):
+// it names the feed's publisher, and no identity is picked on it.
+const fixedFeedPrompt = (kind, view) => kind === 'swarm.feed' && Object.hasOwn(view || {}, 'publisher');
+
 function defaultChoices(kind, view, choices) {
+  if (fixedFeedPrompt(kind, view)) return {};
   if (kind === 'swarm.feed') {
     const active = { identity: view.activeIdentityId };
     return typeof choices === 'function' && choices(active) ? active : { identity: view.newIdentity.id };
@@ -148,13 +154,23 @@ async function answerPrompt(world, spec) {
   if (scripted) {
     if (scripted.kind && scripted.kind !== kind) throw new Error(`a scripted ${scripted.kind} answer met a ${kind} prompt`);
     answer = scripted.closed ? { closed: scripted.closed } : { approve: scripted.approve === true, choices: scripted.choices ?? {} };
+  } else if (world.closesPrompts) {
+    // Main asks where the reference's rule answered (`MAIN_ASKS`): closed.
+    answer = { closed: CLOSED_BY_THE_USER };
   } else {
     answer = { approve: true, choices: defaultChoices(kind, view, choices) };
   }
   world.events.push({ prompt: { kind, view: JSON.parse(JSON.stringify(view)), answer } });
   if (answer.closed) return { closed: answer.closed };
   if (!answer.approve) return { approve: false, choices: {} };
-  const checked = typeof choices === 'function' ? choices(answer.choices) : {};
+  // The reference's feed prompt picked an identity for a feed's update or
+  // entry too; main's names the feed's publisher instead, so the pick goes.
+  let given = answer.choices;
+  if (fixedFeedPrompt(kind, view)) {
+    const { identity: _identity, ...rest } = given;
+    given = rest;
+  }
+  const checked = typeof choices === 'function' ? choices(given) : {};
   if (!checked) throw new Error(`the ${kind} prompt refuses the answer ${JSON.stringify(answer.choices)}`);
   if (kind === 'vault.unlock') await world.unlock();
   return { approve: true, choices: checked };
@@ -461,6 +477,7 @@ async function worldOf(kase, { keys, trees }) {
     },
     custody: kase.custody === true,
     prompts: [...(kase.prompts || [])],
+    closesPrompts: closesPrompts(kase),
     grantsLoaded: kase.grants_unavailable !== true,
     nameHolds: true,
     manifest: kase.manifest,

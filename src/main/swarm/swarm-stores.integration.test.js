@@ -603,7 +603,10 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
 
         // The reference's run, on its own files, its Swarm
         // grants on a simulated grant core.
-        const grantCore = await useSimulatedGrantCore({ swarm: grantSeed ?? {} });
+        // Each rule a manifest turns on records the signer the core gives it
+        // (freedom-cored 0.49.0, freedom-core #753): none here, where the
+        // core runs with no vault.
+        const grantCore = await useSimulatedGrantCore({ swarm: grantSeed ?? {} }, { signerOf: () => null });
         const referenceRun = await playOn(
           world,
           world.reference.manifests,
@@ -770,11 +773,16 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
 
   /**
    * The Swarm grants as `core`'s grant store holds them (`approval.grants`,
-   * main's read), keyed by site as swarm-permissions.json keeps them.
+   * main's read), keyed by site as swarm-permissions.json keeps them. The
+   * read's own reading of each rule's signer (`feedsSignerMatches`,
+   * `signingSignerMatches`, freedom-cored 0.49.0) is no stored field, so it
+   * is left out; the stored signers (`feedsSigner`, `signingSigner`) stay.
    */
   async function grantsOf(core) {
     const { records } = await core.request('approval.grants', { store: 'swarm' }, shell);
-    return Object.fromEntries(records.map((record) => [record.origin, record]));
+    return Object.fromEntries(
+      records.map(({ feedsSignerMatches: _feeds, signingSignerMatches: _signing, ...record }) => [record.origin, record])
+    );
   }
 
   /** `place`'s swarm-permissions.json as written, parsed, or null. */

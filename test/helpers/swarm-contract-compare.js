@@ -539,6 +539,61 @@ function fixedText(got, want, fix) {
 /** The prompts a step's recorded events show. */
 const promptsOf = (step) => (step.events || []).filter((e) => e.prompt).map((e) => e.prompt);
 
+// The writes that sign with their feed's own identity (page-swarm.js
+// `FIXED_PUBLISHER`, freedom-core #753).
+const FIXED_PUBLISHER = new Set(['swarm_updateFeed', 'swarm_writeFeedEntry']);
+
+/**
+ * The publisher main's prompt names for a step's fixed feed (page-swarm.js
+ * `feedPublisher`): the identity of `view` (main's own reading of the
+ * site's identities) whose owner is the feed's stored owner in the case's
+ * feed store, or null where there is none. The feed's name is the step's
+ * (`feedId` for an update, `name` for an entry), where it is a string.
+ */
+function publisherWanted(kase, step, view) {
+  // The name as the step's typed params hold it: a string member, if any
+  // (a large entry's data is a part, which the name doesn't need).
+  const field = step.method === 'swarm_updateFeed' ? 'feedId' : 'name';
+  const members = Array.isArray(step.params?.object) ? step.params.object : [];
+  const typed = members.find(([key]) => key === field)?.[1];
+  const name = typeof typed?.string === 'string' ? typed.string : undefined;
+  let feeds;
+  try {
+    feeds = JSON.parse(kase.feeds);
+  } catch {
+    feeds = null;
+  }
+  const feed = typeof name === 'string' && feeds?.origins?.[kase.origin]?.feeds;
+  const owner = feed && Object.hasOwn(feed, name) ? feed[name]?.owner : undefined;
+  if (typeof owner !== 'string') return null;
+  const identities = Array.isArray(view?.identities) ? view.identities : [];
+  return identities.find((identity) => typeof identity?.owner === 'string' && identity.owner.toLowerCase() === owner.toLowerCase()) ?? null;
+}
+
+/**
+ * Main's feed prompt for a fixed feed (freedom-core #753, a change of
+ * main's own prompt since the recording): it names the feed's publisher
+ * (`view.publisher`), which must be `publisherWanted`'s, and picks no
+ * identity. Held to the reference's prompt without the two: `publisher`
+ * taken out of main's view, `identity` out of both answers' choices.
+ * `problems` gets a publisher main named wrongly.
+ */
+function withoutFixedPublisher(prompt, { kase, step, k, problems }) {
+  if (prompt?.kind !== 'swarm.feed' || !FIXED_PUBLISHER.has(step.method)) return prompt;
+  const withoutPick = (answer) => {
+    if (!answer?.choices || typeof answer.choices !== 'object') return answer;
+    const { identity: _identity, ...choices } = answer.choices;
+    return { ...answer, choices };
+  };
+  if (!prompt.view || !Object.hasOwn(prompt.view, 'publisher')) return { ...prompt, answer: withoutPick(prompt.answer) };
+  const { publisher, ...view } = prompt.view;
+  const wanted = publisherWanted(kase, step, prompt.view);
+  if (problems && !isDeepStrictEqual(publisher, wanted)) {
+    problems.push(`step ${k}: the feed prompt named ${show(publisher)} as the publisher, against ${show(wanted)}`);
+  }
+  return { ...prompt, view, answer: withoutPick(prompt.answer) };
+}
+
 /**
  * The vectors' `core` answers the browser's own route test now reads
  * otherwise: the suite holds these cases to the reference's answer, and
@@ -552,6 +607,73 @@ const KNOWN_CORE_VECTOR_DIFFERENCES = Object.freeze({
     "main's route test reads the node DIRECT and the core subscribes, as the reference did. A core vectors update, " +
     'after the user answers U-1 (the SWM-6 to SWM-9 plan, point 14)',
 });
+
+// Main's answer to a feed or signing prompt the user closed (page-swarm.js
+// `FEED_REJECTED`).
+const FEED_REJECTED = Object.freeze({ code: 4001, message: 'User rejected feed access' });
+// What the harness answers a prompt main shows in a `MAIN_ASKS` case.
+const CLOSED_BY_THE_USER = 'dismissed';
+
+/**
+ * The cases where main asks the user where the reference's main sent the
+ * write its site's rule answered (freedom-cored 0.49.0, freedom-core #753;
+ * page-swarm.js `ruleCovers`, `ruleRefusal`): a change of main's own since
+ * the recording, the core's answers unchanged. A rule covers only the
+ * signer it was turned on for, so main sends `auto` only where the core
+ * reads it as covering the site's active signer; and a write the rule
+ * answered that the core refuses `not_auto_approved` becomes that write's
+ * prompt. The harness closes each prompt main shows (`closesPrompts`), and
+ * the case is held to `answer`, the prompts' kinds (each closed), its node
+ * requests (`reference`: the recorded ones, up to the core's refusal;
+ * `none`), and the recorded stores. Each is one step.
+ */
+const MAIN_ASKS = Object.freeze({
+  'write-feed-rule-off-before-write': {
+    why: "the rule turned off mid-write: the core's late refusal, then this write's prompt (closed)",
+    answer: FEED_REJECTED,
+    prompts: ['swarm.feed'],
+    requests: 'reference',
+  },
+  'write-soc-rule-off-before-write': {
+    why: "the rule turned off mid-write: the core's late refusal, then this write's prompt (closed)",
+    answer: FEED_REJECTED,
+    prompts: ['swarm.feed'],
+    requests: 'reference',
+  },
+  'create-feed-ethereum-wallet': {
+    why: 'an Ethereum wallet identity gives the site no signer, so its feed rule covers nothing: the prompt (closed)',
+    answer: FEED_REJECTED,
+    prompts: ['swarm.feed'],
+    requests: 'none',
+  },
+  'signing-identity-ethereum-wallet': {
+    why: 'an Ethereum wallet identity gives the site no signer, so its signing rule covers nothing: the prompt (closed)',
+    answer: FEED_REJECTED,
+    prompts: ['swarm.feed'],
+    requests: 'none',
+  },
+  'write-soc-ethereum-wallet-first': {
+    why: 'an Ethereum wallet identity gives the site no signer, so its signing rule covers nothing: the prompt (closed)',
+    answer: FEED_REJECTED,
+    prompts: ['swarm.feed'],
+    requests: 'none',
+  },
+  'write-soc-app-scoped-index-missing': {
+    why: "an app-scoped identity with no index gives the site no signer, so its signing rule covers nothing; the prompt's identity read refuses it",
+    answer: { code: -32603, message: 'App-scoped identity is missing a publisher key index' },
+    prompts: [],
+    requests: 'none',
+  },
+  'write-soc-app-scoped-index-string': {
+    why: "an app-scoped identity whose index is a string gives the site no signer, so its signing rule covers nothing; the prompt's identity read refuses it",
+    answer: { code: -32603, message: 'App-scoped identity is missing a publisher key index' },
+    prompts: [],
+    requests: 'none',
+  },
+});
+
+/** Whether the harness closes the prompts main shows in `kase` (`MAIN_ASKS`). */
+const closesPrompts = (kase) => Object.hasOwn(MAIN_ASKS, kase?.id);
 
 /**
  * The deviation a case is held to, or null for the reference's answers. A
@@ -668,6 +790,8 @@ function compareCase(kase, record) {
   let deviated = null;
   // A refusal of the core's own before any node call, which writes no row.
   let beforeAnyNode = false;
+  const asks = closesPrompts(kase) ? MAIN_ASKS[kase.id] : null;
+  if (asks && kase.steps.length !== 1) problems.push(`main's prompt in place of the rule (${kase.id}) of ${kase.steps.length} steps`);
   kase.steps.forEach((step, k) => {
     const ran = record.steps[k];
     if (ran.skipped) return;
@@ -676,6 +800,10 @@ function compareCase(kase, record) {
     const gotRequests = ran.requests.map((r) => wire(r));
     let wantRequests = coreWants(step.requests || []);
     let want = expectedAnswer(step);
+    if (asks) {
+      want = { error: asks.answer };
+      if (asks.requests === 'none') wantRequests = [];
+    }
     if (how === 'exact' && k === last) {
       want = 'error' in kase.core ? { error: kase.core.error } : { result: kase.core.result };
       deviated = want;
@@ -739,8 +867,16 @@ function compareCase(kase, record) {
       const reads = gotRequests.filter((r) => r.method === 'GET' && r.path === '/stamps').length;
       if (reads > 1) problems.push(`step ${k}: ${reads} GET /stamps, against one`);
     }
-    const wantPrompts = promptsOf(step);
-    const gotPrompts = ran.prompts.map((p, i) => walletLabels(p, wantPrompts[i], record.mainWallet));
+    if (asks) {
+      // Main's prompts, each closed: their kinds.
+      const kinds = ran.prompts.map((p) => (p.answer?.closed === CLOSED_BY_THE_USER ? p.kind : { unclosed: p.kind }));
+      if (!isDeepStrictEqual(kinds, asks.prompts)) problems.push(`step ${k} prompts: ${show(kinds)} against ${show(asks.prompts)}`);
+      return;
+    }
+    const wantPrompts = promptsOf(step).map((p) => withoutFixedPublisher(p, { kase, step, k }));
+    const gotPrompts = ran.prompts.map((p, i) =>
+      walletLabels(withoutFixedPublisher(p, { kase, step, k, problems }), wantPrompts[i], record.mainWallet)
+    );
     if (!isDeepStrictEqual(gotPrompts, wantPrompts)) {
       problems.push(`step ${k} prompts: ${show(ran.prompts)} against ${show(wantPrompts)}`);
     }
@@ -806,13 +942,17 @@ function summary(seen, outside) {
   for (const id of Object.keys(KNOWN_CORE_VECTOR_DIFFERENCES)) {
     lines.push(`  known core-vectors difference, held to the reference: ${id}`);
   }
+  for (const [id, { why }] of Object.entries(MAIN_ASKS)) lines.push(`  main asks in place of the rule: ${id} (${why})`);
   for (const [id, count] of [...seen.deviations].sort()) lines.push(`  deviation ${id}: ${count}`);
   return lines.join('\n');
 }
 
 module.exports = {
+  CLOSED_BY_THE_USER,
   KNOWN_CORE_VECTOR_DIFFERENCES,
   LEFT_OUT_ON_CORE,
+  MAIN_ASKS,
+  closesPrompts,
   compareCase,
   coreWants,
   deviationOf,
