@@ -343,12 +343,12 @@ async function withDeadline(params, signal, fn) {
  * HTTPS, no credentials, and a host that is not an IP literal, has a dot,
  * and is not a `.localhost`, `.local` or `.internal` name (one trailing dot
  * ignored). The host isn't resolved, so a name that points at this machine
- * or its network passes: design 0004's checks of the resolved addresses and
- * its direct-only route for a clearnet gateway (#76) are not made here.
- * The core refuses these URLs before it asks, and an empty label too
- * (freedom-core's `fc-naming/src/ccip.rs`). The request goes through
- * Chromium on the session's proxy policy, as any gateway's does (#359), so
- * an `.onion` host is the onion gate's to decide.
+ * or its network passes: freedom-core design 0004's checks of the resolved
+ * addresses and its direct-only route for a clearnet gateway (freedom-core
+ * #76) are not made here. The core refuses these URLs before it asks, and
+ * an empty label too (freedom-core's `fc-naming/src/ccip.rs`). The request
+ * goes through Chromium on the session's proxy policy, as any gateway's does
+ * (#359), so an `.onion` host is the onion gate's to decide.
  */
 function gatewayAllowed(url) {
   let parsed;
