@@ -1,7 +1,12 @@
 const { ethers } = require('ethers');
 const { ShellError } = require('./core-client');
 const { OnionGateRefusal } = require('../ipfs/onion-gate');
-const { isOnionGatewayUrl } = require('../ipfs/gateway-transport');
+const { isOnionGatewayUrl, netGatewayFetch } = require('../ipfs/gateway-transport');
+const {
+  createNetMock,
+  emitResponse,
+  emitRedirect,
+} = require('../../../test/helpers/fake-electron-net');
 const { LookupsExhausted } = require('../networks/local-addresses');
 const {
   registerNamingShell,
@@ -13,6 +18,7 @@ const {
   isOk,
   MAX_ATTEMPTS,
   MAX_ABANDONED,
+  ANSWER_BYTES,
 } = require('./naming-shell');
 
 jest.mock('../ens-prefetch', () => ({ prefetchGatewayUrl: jest.fn() }));
@@ -857,7 +863,7 @@ describe('the executors', () => {
     ).rejects.toMatchObject({ code: 'refused' });
   });
 
-  test("shell.gateway keeps ccipReadFetch's policy, headers and redirect refusal", async () => {
+  test('shell.gateway sends JSON headers and refuses every redirect with a Location', async () => {
     const { call, hop } = setUp();
     await call('shell.gateway', {
       url: 'https://gw.example/x.json',
@@ -872,18 +878,6 @@ describe('the executors', () => {
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       })
     );
-    for (const url of [
-      'http://gw.example/',
-      'https://127.0.0.1/',
-      'https://gw/',
-      'https://a:b@gw.example/',
-      'https://x.local/',
-    ]) {
-      expect(gatewayAllowed(url)).toBe(false);
-      await expect(
-        call('shell.gateway', { url, method: 'GET', generations: { ens: 2 } })
-      ).rejects.toMatchObject({ code: 'refused' });
-    }
     // redirect: 'error' refuses every redirect status with a Location; one
     // without is an ordinary answer.
     for (const status of [301, 302, 303, 307, 308]) {
@@ -934,6 +928,312 @@ describe('the executors', () => {
       call('shell.prefetch', { uri: 'ipfs://bafy', generations: { ens: 2 } }, early.signal)
     ).resolves.toEqual({});
     expect(prefetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+// shell.gateway over the session's own transport: makeHop and
+// netGatewayFetch as production runs them, with only Electron's
+// `net.request` (and, for an onion host, `session.resolveProxy`) faked by
+// test/helpers/fake-electron-net.js. The core expands an `OffchainLookup`'s
+// templates, builds a POST's body, moves on to the next URL after a failure,
+// gives each URL its 15 s (a cancel here) and reads the answer's hex
+// (freedom-core's `fc-naming` ccip.rs and the leg's ccip_read_fetch); main
+// makes each request, as below.
+describe('shell.gateway through the session transport', () => {
+  const ANSWER = '{"data":"0xcafe"}';
+  const answer = (request) => emitResponse(request, { chunks: [ANSWER] });
+  const SENDER = `0x${'ee'.repeat(20)}`;
+  const CHUNK_BYTES = 64 * 1024;
+  // Far more body than the cap allows, but finite: a regression that drops
+  // the cap must fail the chunk-count assertion rather than hang the suite.
+  const OVERSIZED_CHUNKS = Math.ceil((ANSWER_BYTES * 4) / CHUNK_BYTES);
+
+  // #359: every gateway is dialled through Electron's `net.request`
+  // (Chromium, so the session proxy applies). Node's global `fetch` must
+  // never be reached: a spy fails the test if anything calls it.
+  const originalFetch = global.fetch;
+  let nodeFetch;
+  beforeEach(() => {
+    nodeFetch = jest.fn(async () => {
+      throw new Error('undici fetch must not be used for CCIP gateways');
+    });
+    global.fetch = nodeFetch;
+  });
+  afterEach(() => {
+    expect(nodeFetch).not.toHaveBeenCalled();
+    global.fetch = originalFetch;
+    jest.useRealTimers();
+  });
+
+  /** The executor on the real hop and transport; `respond(request)` answers
+   * each request as Chromium would. */
+  function gateway(respond, { resolveProxy } = {}) {
+    const net = createNetMock(respond);
+    const transportDeps = { requestImpl: net.request, ...(resolveProxy ? { resolveProxy } : {}) };
+    const hop = makeHop({ fetch: (url, init) => netGatewayFetch(url, init, transportDeps) });
+    const handlers = new Map();
+    const config = {
+      endpointUrl: () => undefined,
+      generations: { ens: 2, tezos: 1, lifecycle: 0 },
+    };
+    registerNamingShell({ handle: (method, fn) => handlers.set(method, fn) }, config, { hop });
+    // As the core sends it (freedom-cored's shell_request): `body` is null
+    // on a GET.
+    const call = (params, signal = new AbortController().signal) =>
+      Promise.resolve().then(() =>
+        handlers.get('shell.gateway')(
+          { body: null, generations: { ens: 2 }, ...params },
+          { signal }
+        )
+      );
+    return { net, call };
+  }
+
+  const text = (result) => ({
+    status: result.status,
+    body: Buffer.from(result.body, 'base64').toString('utf8'),
+  });
+
+  test('a GET goes through Chromium with only the session proxy policy, and its answer comes back whole', async () => {
+    const { net, call } = gateway(answer);
+    const url = `https://gw.example/${SENDER}/0xbeef`;
+
+    expect(text(await call({ url, method: 'GET' }))).toEqual({ status: 200, body: ANSWER });
+
+    const [request] = net.requests;
+    expect(request.options).toMatchObject({
+      method: 'GET',
+      url,
+      // Chromium is told `manual`, so a hop is reported and never taken
+      // (see the redirect test).
+      redirect: 'manual',
+      // Only the session's proxy policy: no cookies, no stored credentials,
+      // no HTTP cache.
+      credentials: 'omit',
+      useSessionCookies: false,
+      cache: 'no-store',
+      bypassCustomProtocolHandlers: true,
+    });
+    expect(request.sentHeaders).toEqual({ Accept: 'application/json' });
+    expect(request.written).toEqual([]);
+    expect(request.ended).toBe(true);
+  });
+
+  test("a POST sends the core's body as it is, as JSON; a POST without one is refused", async () => {
+    const { net, call } = gateway(answer);
+    // The body the core builds for a template without {data}.
+    const body = `{"sender":"${SENDER}","data":"0xbeef"}`;
+
+    await call({ url: 'https://gw.example/lookup', method: 'POST', body });
+
+    const [request] = net.requests;
+    expect(request.options.method).toBe('POST');
+    expect(request.sentHeaders).toEqual({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    });
+    expect(Buffer.concat(request.written).toString('utf8')).toBe(body);
+    expect(request.ended).toBe(true);
+
+    await expect(call({ url: 'https://gw.example/lookup', method: 'POST' })).rejects.toMatchObject({
+      code: 'refused',
+    });
+    expect(net.request).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    'file:///etc/passwd',
+    'http://127.0.0.1:1633/stamps/1/17',
+    'http://gateway.example/query',
+    'https://127.0.0.1/query',
+    'https://2130706433/query',
+    'https://[::1]/query',
+    'https://[::ffff:127.0.0.1]/query',
+    'https://localhost./query',
+    'https://node.localhost/query',
+    'https://node.local/query',
+    'https://node.internal/query',
+    'https://node/query',
+    'https://user:password@gateway.example/query',
+    'not a url',
+  ])('refuses %s before anything is dialled', async (url) => {
+    const { net, call } = gateway(answer);
+
+    expect(gatewayAllowed(url)).toBe(false);
+    await expect(call({ url, method: 'GET' })).rejects.toMatchObject({ code: 'refused' });
+    expect(net.request).not.toHaveBeenCalled();
+  });
+
+  test('a trailing dot is ignored, and an .onion name is left to the onion gate', () => {
+    expect(gatewayAllowed('https://gw.example./query')).toBe(true);
+    expect(gatewayAllowed('https://ccipgatewayprobe.onion/0x')).toBe(true);
+  });
+
+  // `redirect: 'error'`: a 3xx is a refused gateway, its Location never
+  // dialled.
+  test('a redirecting gateway is refused, never followed', async () => {
+    const { net, call } = gateway((request) =>
+      emitRedirect(request, { status: 302, location: 'http://127.0.0.1:1633/' })
+    );
+
+    await expect(
+      call({ url: 'https://redirects.example/0x', method: 'GET' })
+    ).rejects.toMatchObject({ code: 'refused' });
+    // Aborting on the `redirect` event is what stops Chromium taking the hop.
+    expect(net.requests[0].aborted).toBe(true);
+    expect(net.urls()).toEqual(['https://redirects.example/0x']);
+  });
+
+  test('a failed connection is the network, with no text', async () => {
+    const { call } = gateway((request) =>
+      request.emit('error', new Error('net::ERR_CONNECTION_REFUSED'))
+    );
+
+    const err = await call({ url: 'https://a.example/0x', method: 'GET' }).catch((e) => e);
+    expect(err).toBeInstanceOf(ShellError);
+    expect(err).toMatchObject({ code: 'network', message: 'network' });
+  });
+
+  test("the core's cancel aborts the request", async () => {
+    const cancel = new AbortController();
+    const { net, call } = gateway(() => {
+      /* never answers */
+    });
+
+    const pending = call({ url: 'https://a.example/0x', method: 'GET' }, cancel.signal).catch(
+      (e) => e
+    );
+    await tick();
+    cancel.abort();
+    const err = await pending;
+    expect(err.name).toBe('AbortError');
+    expect(err).not.toBeInstanceOf(ShellError);
+    expect(net.request).toHaveBeenCalledTimes(1);
+    expect(net.requests[0].aborted).toBe(true);
+  });
+
+  test('the deadline tears down a gateway that does not answer', async () => {
+    jest.useFakeTimers();
+    const { net, call } = gateway(() => {
+      /* never answers */
+    });
+
+    const pending = call({ url: 'https://stalls.example/0x', method: 'GET', deadline_ms: 15_000 });
+    const assertion = expect(pending).rejects.toMatchObject({ code: 'timeout' });
+
+    await jest.advanceTimersByTimeAsync(14_999);
+    expect(net.requests[0].aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+
+    await assertion;
+    expect(net.requests[0].aborted).toBe(true);
+  });
+
+  // The deadline is wall clock for the whole exchange, headers *and* body: a
+  // gateway that answers promptly and then trickles must not escape it.
+  test('the deadline also covers a body that stalls after the headers', async () => {
+    jest.useFakeTimers();
+    const { net, call } = gateway((request) =>
+      emitResponse(request, { chunks: ['{"data":'], end: false })
+    );
+
+    const pending = call({
+      url: 'https://trickles.example/0x',
+      method: 'GET',
+      deadline_ms: 15_000,
+    });
+    const assertion = expect(pending).rejects.toMatchObject({ code: 'timeout' });
+
+    await jest.advanceTimersByTimeAsync(14_999);
+    expect(net.requests[0].aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+
+    await assertion;
+    expect(net.requests[0].aborted).toBe(true);
+  });
+
+  test('an over-large body declared up front is too_large, unread', async () => {
+    const { net, call } = gateway((request) =>
+      emitResponse(request, {
+        headers: { 'content-length': String(ANSWER_BYTES + 1) },
+        end: false,
+      })
+    );
+
+    await expect(call({ url: 'https://huge.example/0x', method: 'GET' })).rejects.toMatchObject({
+      code: 'too_large',
+    });
+    await tick();
+    // Cancelling the body is what tears the request down in Chromium.
+    expect(net.requests[0].aborted).toBe(true);
+  });
+
+  test('a body that outgrows the cap mid-stream is too_large, and no longer read', async () => {
+    let emitted = 0;
+    const { net, call } = gateway(async (request) => {
+      const response = emitResponse(request, { end: false });
+      // No content-length: only the running count can catch this one.
+      while (emitted < OVERSIZED_CHUNKS && !request.aborted) {
+        emitted += 1;
+        response.emit('data', Buffer.alloc(CHUNK_BYTES));
+        await new Promise(setImmediate);
+      }
+      if (!request.aborted) response.emit('end');
+    });
+
+    await expect(call({ url: 'https://endless.example/0x', method: 'GET' })).rejects.toMatchObject({
+      code: 'too_large',
+    });
+    await tick();
+    // Cancelled as soon as the cap was crossed, not drained to the end.
+    expect(net.requests[0].aborted).toBe(true);
+    expect(emitted).toBeLessThanOrEqual(ANSWER_BYTES / CHUNK_BYTES + 2);
+    expect(emitted).toBeLessThan(OVERSIZED_CHUNKS);
+  });
+
+  // The cap is inclusive: exactly ANSWER_BYTES is answered.
+  test('a body of exactly the cap is answered whole', async () => {
+    const body = Buffer.alloc(ANSWER_BYTES, 0x61);
+    const chunks = [];
+    for (let at = 0; at < body.length; at += CHUNK_BYTES) {
+      chunks.push(body.subarray(at, at + CHUNK_BYTES));
+    }
+    const { call } = gateway((request) =>
+      emitResponse(request, { headers: { 'content-length': String(body.length) }, chunks })
+    );
+
+    const result = await call({ url: 'https://ok.example/0x', method: 'GET' });
+    expect(result.status).toBe(200);
+    expect(Buffer.from(result.body, 'base64').equals(body)).toBe(true);
+  });
+
+  // The case #359 is about: a resolver whose OffchainLookup names an onion
+  // gateway. It is dialled only when the session proves it proxies it.
+  describe('an .onion gateway', () => {
+    const ONION = 'https://ccipgatewayprobe.onion/0x';
+
+    test('is refused, unsent, while the session resolves it DIRECT', async () => {
+      const resolveProxy = jest.fn(async () => 'DIRECT');
+      const { net, call } = gateway(answer, { resolveProxy });
+
+      await expect(call({ url: ONION, method: 'GET' })).rejects.toMatchObject({
+        code: 'refused',
+        unsent: true,
+      });
+      expect(resolveProxy).toHaveBeenCalledWith(ONION);
+      expect(net.request).not.toHaveBeenCalled();
+    });
+
+    test('is dialled by name once the session routes it through Tor', async () => {
+      const resolveProxy = jest.fn(async () => 'SOCKS5 127.0.0.1:9150');
+      const { net, call } = gateway(answer, { resolveProxy });
+
+      expect(text(await call({ url: ONION, method: 'GET' }))).toEqual({
+        status: 200,
+        body: ANSWER,
+      });
+      expect(net.urls()).toEqual([ONION]);
+    });
   });
 });
 

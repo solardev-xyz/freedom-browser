@@ -1,15 +1,18 @@
 /**
  * Integration test: ENS CCIP-Read gateway fetches really do follow the
- * session's proxy configuration (#359), and every bound `ccipReadFetch` had on
- * undici survives the move onto Chromium's network stack.
+ * session's proxy configuration (#359), and main's bounds on them hold on
+ * Chromium's network stack. The naming core builds each gateway request and
+ * main makes it through `shell.gateway` (`core/naming-shell.js`), the app's
+ * one gateway fetch.
  *
  * Like `ipfs-gateway-proxy.test.js` (#355), this can only be proven from a real
- * Electron main process — the unit suite (`src/main/ens/ccip-fetch.test.js`)
- * pins the wiring on a fake `net.request`, not Chromium's behaviour. This
- * spawns Electron on `ccip-proxy-electron-probe.js`, which drives the real
- * `ens/ccip-fetch.js` against the real PAC from `tor-proxy.js`, an HTTPS
- * origin with a throwaway test certificate, and a local SOCKS5 proxy standing
- * in for Arti, and asserts the probe's report.
+ * Electron main process — the unit suite (`src/main/core/naming-shell.test.js`,
+ * "shell.gateway through the session transport") pins the wiring on a fake
+ * `net.request`, not Chromium's behaviour. This spawns Electron on
+ * `ccip-proxy-electron-probe.js`, which drives the real `shell.gateway` over
+ * its default hop against the real PAC from `tor-proxy.js`, an HTTPS origin
+ * with a throwaway test certificate, and a local SOCKS5 proxy standing in for
+ * Arti, and asserts the probe's report.
  *
  * Skipped when the Electron binary cannot be resolved; the `ipfs-gateway-proxy`
  * CI job sets `FREEDOM_ELECTRON_NET_TEST=1`, which turns a missing binary into
@@ -43,9 +46,8 @@ if (REQUIRED && !ELECTRON_PATH) {
 const describeWithElectron = ELECTRON_PATH ? describe : describe.skip;
 
 const PROBE = path.join(__dirname, 'ccip-proxy-electron-probe.js');
-// The probe waits out the real 15s CCIP deadline once.
+// The probe waits out its request deadline once.
 const PROBE_TIMEOUT_MS = 120_000;
-const CCIP_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 function runProbe() {
   return new Promise((resolve, reject) => {
@@ -95,24 +97,28 @@ describeWithElectron('ENS CCIP-Read gateway fetch in a real Electron process', (
 
   // The concrete #359 case: `OffchainLookup` names `https://<name>.onion/…`.
   test('with Tor up, an .onion gateway is reached through the proxy, by name', () => {
+    expect(results.onionViaTor.status).toBe(200);
     expect(results.onionViaTor.value).toBe('0xcafe');
     expect(results.onionViaTor.socksSeen).toEqual([
       expect.stringMatching(/^ccipgatewayprobe\.onion:\d+$/),
     ]);
   });
 
-  // The control: what `ccip-fetch.js` did before — undici never sees the PAC,
-  // so the onion name goes to the system resolver instead of the proxy.
-  test('the undici fetch it replaces bypasses the proxy for the same URL', () => {
+  // The control: what main's gateway fetch did before #359 — undici never
+  // sees the PAC, so the onion name goes to the system resolver instead of
+  // the proxy.
+  test('the undici fetch it replaced bypasses the proxy for the same URL', () => {
     expect(results.onionViaNodeFetch.socksSeen).toEqual([]);
     expect(results.onionViaNodeFetch.error).toBeDefined();
   });
 
   // The launch window: Arti still bootstrapping, no PAC on the session yet.
-  // The gateway fails like any other and the name never leaves the process.
+  // The gateway is refused as unsent (the core moves on to the next URL) and
+  // the name never leaves the process.
   test('before the PAC lands, an .onion gateway is refused, never dialled', () => {
     expect(results.onionBeforeTor.resolveProxy).toBe('DIRECT');
-    expect(results.onionBeforeTor.code).toBe('CCIP_GATEWAY_FAILED');
+    expect(results.onionBeforeTor.code).toBe('refused');
+    expect(results.onionBeforeTor.unsent).toBe(true);
     expect(results.onionBeforeTor.chromiumSaw).toEqual([]);
     expect(results.onionBeforeTor.socksSeen).toEqual([]);
     expect(results.onionBeforeTor.originSeen).toEqual([]);
@@ -161,7 +167,13 @@ describeWithElectron('ENS CCIP-Read gateway fetch in a real Electron process', (
     }
   });
 
-  test('a template without {data} is POSTed with the JSON body', () => {
+  test('every gateway request asks for JSON', () => {
+    for (const leg of ['clearnetDirect', 'onionViaTor', 'post']) {
+      expect(results[leg].originSeen.map((seen) => seen.accept)).toEqual(['application/json']);
+    }
+  });
+
+  test("a POST carries the core's JSON body", () => {
     expect(results.post.value).toBe('0xcafe');
     const [seen] = results.post.originSeen;
     expect(seen.method).toBe('POST');
@@ -172,38 +184,39 @@ describeWithElectron('ENS CCIP-Read gateway fetch in a real Electron process', (
     });
   });
 
-  // `redirect: 'error'`: the redirecting gateway fails, its Location is never
-  // requested, and the next URL answers.
-  test('a redirect is never followed; the next gateway is tried', () => {
-    expect(results.redirect.value).toBe('0xcafe');
-    expect(results.redirect.originPaths).toEqual(['/redirect/0x', '/ok/0x']);
+  // `redirect: 'error'`: the redirecting gateway is refused and its Location
+  // is never requested (the core then tries its next URL).
+  test('a redirect is refused, never followed', () => {
+    expect(results.redirect.code).toBe('refused');
+    expect(results.redirect.originPaths).toEqual(['/redirect/0x']);
   });
 
-  test('an over-large declared content-length is rejected and the socket closed', () => {
-    expect(results.hugeDeclared.code).toBe('CCIP_GATEWAY_FAILED');
+  test('an over-large declared content-length is too_large and the socket closed', () => {
+    expect(results.hugeDeclared.code).toBe('too_large');
     expect(results.hugeDeclared.serverSawSocketClose).toBe(true);
   });
 
   test('a body that outgrows the cap mid-stream is cut off and the socket closed', () => {
-    expect(results.endless.code).toBe('CCIP_GATEWAY_FAILED');
+    expect(results.endless.code).toBe('too_large');
     expect(results.endless.serverSawSocketClose).toBe(true);
     // Stopped near the cap, not after streaming for the full deadline. The
     // slack covers bytes in flight in socket/proxy buffers when it fired.
-    expect(results.endless.bytesSentByServer).toBeLessThan(CCIP_MAX_RESPONSE_BYTES * 2);
+    expect(results.endless.bytesSentByServer).toBeLessThan(results.answerBytes + 4 * 1024 * 1024);
     expect(results.endless.ms).toBeLessThan(10_000);
   });
 
-  test("the caller's abort tears the request down and skips remaining gateways", () => {
-    expect(results.callerAbort.code).toBe('CCIP_GATEWAY_FAILED');
+  // The core's cancel: its 15 s per gateway, or the lookup ending.
+  test("the core's cancel tears the request down", () => {
+    expect(results.callerAbort.name).toBe('AbortError');
     expect(results.callerAbort.serverSawSocketClose).toBe(true);
     expect(results.callerAbort.originPaths).toEqual(['/stall/0x']);
     expect(results.callerAbort.ms).toBeLessThan(5_000);
   });
 
-  test('a gateway that never answers is torn down at the 15s deadline', () => {
-    expect(results.deadline.code).toBe('CCIP_GATEWAY_FAILED');
-    expect(results.deadline.ms).toBeGreaterThanOrEqual(14_900);
-    expect(results.deadline.ms).toBeLessThan(30_000);
+  test('a gateway that never answers is torn down at the deadline', () => {
+    expect(results.deadline.code).toBe('timeout');
+    expect(results.deadline.ms).toBeGreaterThanOrEqual(results.deadlineMs - 100);
+    expect(results.deadline.ms).toBeLessThan(results.deadlineMs + 15_000);
     expect(results.deadline.serverSawSocketClose).toBe(true);
   });
 });

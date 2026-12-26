@@ -55,7 +55,7 @@ const { registerChainVerified } = require('./chain-verified');
 const { ChainDriver } = require('./chain-driver');
 const { isReadMethod } = require('../networks/chain-data');
 const { isCapacityFailure } = require('../networks/chain-errors');
-const { isHexData } = require('../ens/ccip-fetch');
+const { isHexData } = require('../lib/hex-data');
 const { servesChain } = require('../../../test/helpers/core-chain-probe');
 
 jest.mock('../ens-prefetch', () => ({ prefetchGatewayUrl: jest.fn() }));

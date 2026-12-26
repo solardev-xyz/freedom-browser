@@ -44,29 +44,6 @@ const mockRegistry = {
 const mockStoredKey = ['stored', 'key', process.pid.toString(36)].join('-');
 jest.mock('./networks/network-registry', () => mockRegistry);
 
-// Contract calls answer from these mocks; the pure helpers are ethers' own,
-// so the call encodings are really exercised.
-const mockUrResolve = jest.fn();
-const mockUrReverse = jest.fn();
-jest.mock('ethers', () => {
-  const actual = jest.requireActual('ethers').ethers;
-  return {
-    ethers: {
-      Contract: jest.fn().mockImplementation(() => ({
-        resolve: (...args) => mockUrResolve(...args),
-        reverse: (...args) => mockUrReverse(...args),
-      })),
-      dnsEncode: actual.dnsEncode,
-      namehash: actual.namehash,
-      AbiCoder: actual.AbiCoder,
-      getBytes: actual.getBytes,
-      ZeroAddress: actual.ZeroAddress,
-      Interface: actual.Interface,
-    },
-  };
-});
-
-const { ethers } = require('ethers');
 const {
   registerEnsIpc,
   getEffectiveRpcEndpoints,
@@ -78,10 +55,7 @@ const {
   invalidateCachedProvider,
   invalidateEnsContent,
   clearEnsResolutionCaches,
-  universalResolverCall,
-  universalResolverReverse,
   fastNormalize,
-  isResolverNotFoundError,
   hostOf,
 } = require('./ens-resolver');
 const { UNAVAILABLE } = require('./core/naming-driver');
@@ -89,12 +63,7 @@ const { isPrivateLogContext } = require('./private/private-log-context');
 const { ipcMain } = require('electron');
 const IPC = require('../shared/ipc-channels');
 
-const actualEthers = jest.requireActual('ethers').ethers;
-const abi = actualEthers.AbiCoder.defaultAbiCoder();
-const UR_ADDRESS = '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe';
-const FAKE_RESOLVER = '0x0000000000000000000000000000000000001234';
 const ADDRESS = '0x' + 'ab'.repeat(20);
-const CONTENTHASH_SELECTOR = '0xbc1c58d1';
 
 function coreDriver() {
   return {
@@ -201,8 +170,6 @@ describe('lookups go to the naming core', () => {
     await expect(resolveEnsContent('')).rejects.toThrow(UNAVAILABLE);
     await expect(resolveEnsAddress('vitalik.eth', 10)).rejects.toThrow(UNAVAILABLE);
     await expect(resolveEnsReverse(ADDRESS)).rejects.toThrow(UNAVAILABLE);
-    expect(mockUrResolve).not.toHaveBeenCalled();
-    expect(mockUrReverse).not.toHaveBeenCalled();
   });
 
   // cored 0.40.0 (freedom-core #623): the record an address off chain 1
@@ -658,130 +625,6 @@ describe('fastNormalize', () => {
 
   test('throws on an invalid label', () => {
     expect(() => fastNormalize('invalid_label.eth')).toThrow();
-  });
-});
-
-describe('universalResolverCall', () => {
-  test('encodes name, opts into CCIP-Read, returns raw resolvedData', async () => {
-    const rawResponse = abi.encode(['bytes'], ['0xdeadbeef']);
-    mockUrResolve.mockResolvedValue([rawResponse, FAKE_RESOLVER]);
-
-    const provider = { id: 'provider' };
-    const callData = CONTENTHASH_SELECTOR + actualEthers.namehash('vitalik.eth').slice(2);
-    const result = await universalResolverCall(provider, 'vitalik.eth', callData);
-
-    // Returns raw ABI-encoded response — caller decodes per return type.
-    expect(result.resolvedData).toBe(rawResponse);
-    expect(result.resolverAddress).toBe(FAKE_RESOLVER);
-
-    expect(mockUrResolve).toHaveBeenCalledTimes(1);
-    const [encodedName, passedCallData, overrides] = mockUrResolve.mock.calls[0];
-    expect(encodedName).toBe(actualEthers.dnsEncode('vitalik.eth', 255));
-    expect(passedCallData).toBe(callData);
-    expect(overrides).toEqual({ enableCcipRead: true });
-  });
-
-  test('constructs Contract with UR address and minimal ABI', async () => {
-    mockUrResolve.mockResolvedValue(['0x', FAKE_RESOLVER]);
-    const provider = { id: 'provider' };
-    await universalResolverCall(provider, 'vitalik.eth', CONTENTHASH_SELECTOR);
-
-    expect(ethers.Contract).toHaveBeenCalledWith(
-      UR_ADDRESS,
-      expect.arrayContaining([expect.stringContaining('function resolve')]),
-      provider
-    );
-  });
-
-  test("merges a caller's overrides into the call", async () => {
-    mockUrResolve.mockResolvedValue(['0x', FAKE_RESOLVER]);
-    await universalResolverCall({}, 'vitalik.eth', CONTENTHASH_SELECTOR, { blockTag: 'latest' });
-    expect(mockUrResolve.mock.calls[0][2]).toEqual({ enableCcipRead: true, blockTag: 'latest' });
-  });
-
-  test('propagates UR reverts to the caller', async () => {
-    const err = new Error('execution reverted: ResolverNotFound');
-    mockUrResolve.mockRejectedValue(err);
-    await expect(
-      universalResolverCall({}, 'unregistered.eth', CONTENTHASH_SELECTOR)
-    ).rejects.toThrow('ResolverNotFound');
-  });
-});
-
-describe('universalResolverReverse', () => {
-  test("asks for Ethereum's coin type unless told otherwise, and returns the name", async () => {
-    mockUrReverse.mockResolvedValue(['vitalik.eth', FAKE_RESOLVER, FAKE_RESOLVER]);
-    const bytes = actualEthers.getBytes(ADDRESS);
-    expect(await universalResolverReverse({}, bytes)).toEqual({ name: 'vitalik.eth' });
-    expect(mockUrReverse).toHaveBeenLastCalledWith(bytes, 60n, { enableCcipRead: true });
-
-    await universalResolverReverse({}, bytes, {}, 2147492101n);
-    expect(mockUrReverse).toHaveBeenLastCalledWith(bytes, 2147492101n, { enableCcipRead: true });
-  });
-
-  test('propagates a reverse mismatch to the caller', async () => {
-    const err = new Error('execution reverted');
-    err.data = '0xef9c03ce00';
-    mockUrReverse.mockRejectedValue(err);
-    await expect(universalResolverReverse({}, actualEthers.getBytes(ADDRESS))).rejects.toBe(err);
-  });
-});
-
-describe('isResolverNotFoundError', () => {
-  test('matches ResolverNotFound in error message', () => {
-    expect(
-      isResolverNotFoundError(new Error('execution reverted: ResolverNotFound("foo.eth")'))
-    ).toBe(true);
-  });
-
-  test('matches ResolverNotContract in error message', () => {
-    expect(isResolverNotFoundError(new Error('execution reverted: ResolverNotContract'))).toBe(
-      true
-    );
-  });
-
-  // ethers v6 surfaces revert selectors on err.data directly — this is
-  // the shape we see on real CALL_EXCEPTION errors from a live RPC.
-  test('matches ResolverNotFound selector on err.data (ethers v6)', () => {
-    const err = new Error('execution reverted (unknown custom error)');
-    err.data = '0x77209fe800000000000000000000000000000000000000000000000000000000';
-    expect(isResolverNotFoundError(err)).toBe(true);
-  });
-
-  test('matches ResolverNotContract selector on err.data', () => {
-    const err = new Error('execution reverted');
-    err.data = '0x1e9535f2000000000000000000';
-    expect(isResolverNotFoundError(err)).toBe(true);
-  });
-
-  // Some JSON-RPC wrappers nest the revert data one level deeper.
-  test('matches selector nested under err.info.error.data', () => {
-    const err = new Error('call exception');
-    err.info = { error: { data: '0x77209fe80000' } };
-    expect(isResolverNotFoundError(err)).toBe(true);
-  });
-
-  test('selector match is case-insensitive', () => {
-    const err = new Error('x');
-    err.data = '0x77209FE80000';
-    expect(isResolverNotFoundError(err)).toBe(true);
-  });
-
-  test('rejects unrelated errors', () => {
-    expect(isResolverNotFoundError(new Error('network timeout'))).toBe(false);
-    expect(isResolverNotFoundError(new Error('ECONNREFUSED'))).toBe(false);
-    const unrelated = new Error('x');
-    unrelated.data = '0xdeadbeef00000000';
-    expect(isResolverNotFoundError(unrelated)).toBe(false);
-    expect(isResolverNotFoundError(null)).toBe(false);
-    expect(isResolverNotFoundError(undefined)).toBe(false);
-    expect(isResolverNotFoundError({})).toBe(false);
-  });
-
-  test('does NOT match ReverseAddressMismatch (separate concept)', () => {
-    const err = new Error('execution reverted: ReverseAddressMismatch');
-    err.data = '0xef9c03ce00000000';
-    expect(isResolverNotFoundError(err)).toBe(false);
   });
 });
 

@@ -5,9 +5,9 @@
  * host in exactly the same way), and the `bzz:` handler's dial of a
  * non-loopback Ant, on the request's own session (`swarm/bzz-protocol.js`;
  * freedom-core design 0006, deviation `transport`, #360). ENS CCIP-Read
- * gateways (`ens/ccip-fetch.js`) dial through `netGatewayFetch` too (#359):
- * their URLs are named by the contract being resolved and can sit on a
- * `.onion` host just the same.
+ * gateways (`shell.gateway` in `core/naming-shell.js`) dial through
+ * `netGatewayFetch` too (#359): their URLs are named by the contract being
+ * resolved and can sit on a `.onion` host just the same.
  *
  * WHY THIS EXISTS
  *
@@ -194,7 +194,7 @@ async function assertOnionRoutable(url, deps) {
 // resolution — or an `ipfs://` load — could then hinge on filter-list content)
 // and x402's detector logs the URL of any unattributed 402 (for a CCIP GET that
 // is `{sender}/{data}`, i.e. the DNS-encoded name being resolved, which
-// `ccip-fetch.js` promises never to log). undici never reached those listeners.
+// naming's executors never log). undici never reached those listeners.
 //
 // Chromium hands the listeners no header we could tag and no request id we
 // know in advance, so the transport records the canonical URL of every dial it
@@ -342,7 +342,8 @@ function defaultNetRequest(options) {
  * `body` that is a string or bytes (CCIP-Read POSTs one) or a `ReadableStream`
  * of bytes (main's Swarm uploads, written as it is pulled: see the file
  * header), never on GET/HEAD, and `redirect: 'manual'` (the IPFS gateway
- * paths) or `redirect: 'error'` (CCIP). A stream body is cancelled when the
+ * paths, and naming's hops, CCIP-Read's included) or `redirect: 'error'` (the
+ * Myotis checkpoint quorum's `fetchBytes`). A stream body is cancelled when the
  * request ends before it does: an abort, a failure, a redirect, or the
  * node's answer ending first; and the request fails when the stream does.
  * `follow` is rejected outright — on the gateway path it is the SSRF hole
@@ -350,7 +351,7 @@ function defaultNetRequest(options) {
  * http://127.0.0.1:1633/…` would have Freedom fetch the user's own loopback
  * services and hand the body back under the `ipfs://` origin), and on the CCIP
  * path it would let a resolver-named HTTPS URL bounce to HTTP or to a host
- * `ccipReadFetch` refuses to dial — so it must not be reachable by accident.
+ * `shell.gateway` refuses to dial — so it must not be reachable by accident.
  *
  * Both modes dial Chromium with `redirect: 'manual'`, so a hop is never taken
  * in either; they differ only in what the caller gets back. `manual` answers

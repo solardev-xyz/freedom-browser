@@ -18,9 +18,9 @@
  *    callback until `takeWrite()`, as a node that stops reading does.
  *
  * Shared by `src/main/ipfs/gateway-transport.test.js`,
- * `src/main/ipfs-manager.test.js` and the ENS CCIP-Read suites
- * (`src/main/ens/*.test.js`) so they cannot drift apart about what Electron's
- * stack actually does.
+ * `src/main/ipfs-manager.test.js`, the ENS CCIP-Read gateway's suite
+ * (`src/main/core/naming-shell.test.js`) and others, so they cannot drift
+ * apart about what Electron's stack actually does.
  */
 
 const { EventEmitter } = require('events');
