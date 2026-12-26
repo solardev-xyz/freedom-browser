@@ -62,6 +62,8 @@ for (const method of ['log', 'warn', 'error']) jest.spyOn(console, method).mockI
 
 const SITE = 'https://app.example';
 const TOKEN = 'consent-1';
+// A rule's recorded signer (freedom-cored 0.49.0): an owner, lowercase.
+const OWNER_A = `0x${'a1'.repeat(20)}`;
 
 let grants;
 let events;
@@ -1804,7 +1806,13 @@ describe("a page's requests while the chrome changes the site", () => {
   test.each([
     ['The messaging grant', () => permissions.grantMessaging(SITE, { page: pageOf() }), (r) => r.messaging],
     ['The storage grant', () => permissions.grantStorage(SITE, { page: pageOf() }), (r) => r.storage?.grantedAt],
-    ['The feed rule', () => permissions.setAutoApprove(SITE, 'feeds', true, { page: pageOf() }), (r) => r.autoApprove?.feeds],
+    // A feed rule the core reads as covering the active signer, for a write
+    // that signs with it (freedom-cored 0.49.0).
+    [
+      'The feed rule',
+      () => permissions.setAutoApprove(SITE, 'feeds', true, { page: pageOf(), signerActive: true }),
+      (r) => r.autoApprove?.feeds,
+    ],
     [
       'An ACT publisher',
       () => permissions.grantActPublisher(SITE, '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', { page: pageOf() }),
@@ -1818,10 +1826,34 @@ describe("a page's requests while the chrome changes the site", () => {
       act: { '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798': { grantedAt: 1 } },
     });
     grants.entries.swarm[SITE].autoApprove.feeds = true;
+    Object.assign(grants.entries.swarm[SITE], { feedsSigner: OWNER_A, feedsSignerMatches: true });
     expect(await permissions.readBack(SITE)).toBe(true);
     const writes = grants.calls.length;
     expect(await withOriginLock(SITE, write)).toBe(true);
     expect(grants.calls.slice(writes).filter((call) => call.method === 'approval.grant')).toEqual([]);
     expect(held(permissions.getPermission(SITE))).toBeTruthy();
+  });
+
+  // A feed or signing rule covers only the signer it was turned on for
+  // (freedom-cored 0.49.0, freedom-core #753): "Always allow" grants it
+  // again, which binds it to the active signer, unless the core's reading
+  // confirms it covers that signer and the write signs with the active
+  // identity.
+  test.each([
+    ['for another owner', { feedsSigner: OWNER_A, feedsSignerMatches: false }, true],
+    ['for no owner', { feedsSigner: null, feedsSignerMatches: false }, true],
+    ['with no recorded owner', {}, true],
+    ['whose match the core can\'t tell (the vault locked)', { feedsSigner: OWNER_A }, true],
+    ['covering the active signer, for a write of another identity', { feedsSigner: OWNER_A, feedsSignerMatches: true }, false],
+  ])('The feed rule on %s: granted again, under the lock', async (_what, fields, signerActive) => {
+    await connected();
+    grants.entries.swarm[SITE].autoApprove.feeds = true;
+    Object.assign(grants.entries.swarm[SITE], fields);
+    expect(await permissions.readBack(SITE)).toBe(true);
+    const writes = grants.calls.length;
+    expect(await withOriginLock(SITE, () => permissions.setAutoApprove(SITE, 'feeds', true, { page: pageOf(), signerActive }))).toBe(true);
+    expect(grants.calls.slice(writes).filter((call) => call.method === 'approval.grant')).toEqual([
+      expect.objectContaining({ caller: 'page', params: { store: 'swarm', change: { op: 'flag', flag: 'feeds' } } }),
+    ]);
   });
 });

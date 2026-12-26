@@ -182,14 +182,20 @@ const FEED_TOPIC = Buffer.from(coreSdk.keccak256(Buffer.from('swarm-node-e2e/win
 // feed on its Bee wallet identity).
 const BLOG_TOPIC = Buffer.from(coreSdk.keccak256(Buffer.from(`${APP}/blog`))).toString('hex');
 
-/** The grants file the core loads: APP connected, its rules on, messaging granted. */
-function grantsFile(now) {
+/**
+ * The grants file the core loads: APP connected, its rules on, messaging
+ * granted. The feed rule records the signer it was turned on for, the Bee
+ * wallet's `owner` lowercase, as the core records it (freedom-cored 0.49.0,
+ * freedom-core #753): a rule with none covers nothing.
+ */
+function grantsFile(now, owner) {
   return {
     [APP]: {
       origin: APP,
       connectedAt: now - 60_000,
       lastUsed: now - 60_000,
       autoApprove: { publish: true, feeds: true, signing: false, messaging: true },
+      feedsSigner: owner.toLowerCase(),
       messaging: { grantedAt: now - 60_000 },
     },
   };
@@ -360,12 +366,12 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
       path.join(world.dir, 'settings.json'),
       JSON.stringify({ enableIdentityWallet: true })
     );
-    fs.writeFileSync(
-      path.join(world.dir, 'swarm-permissions.json'),
-      JSON.stringify(grantsFile(now), null, 2)
-    );
     // The main wallet of the vault imported below (keys.json's `bee`).
     const beeOwner = '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0';
+    fs.writeFileSync(
+      path.join(world.dir, 'swarm-permissions.json'),
+      JSON.stringify(grantsFile(now, beeOwner), null, 2)
+    );
     fs.writeFileSync(
       path.join(world.dir, 'swarm-feeds.json'),
       JSON.stringify(feedsFile(now, beeOwner), null, 2)

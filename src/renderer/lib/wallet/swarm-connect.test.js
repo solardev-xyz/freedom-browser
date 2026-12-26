@@ -297,6 +297,26 @@ describe('the Swarm banner', () => {
     global.document = originalDocument;
     jest.restoreAllMocks();
   });
+
+  // freedom-cored 0.49.0: a feed or signing rule that covers no active
+  // signer answers nothing, so the badge doesn't count it; one the core
+  // can't check now (the vault locked) still counts.
+  test.each([
+    ['its own publisher', { feedsSigner: '0xab', feedsSignerMatches: true }, true],
+    ['another publisher', { feedsSigner: '0xab', feedsSignerMatches: false }, false],
+    ['no publisher', { feedsSignerMatches: false }, false],
+    ["a match the core can't tell", { feedsSigner: '0xab' }, true],
+  ])('the auto-approve badge for a feed rule on for %s', async (_what, fields, shown) => {
+    const ctx = await loadSwarmConnect();
+    const provider = await import('../dapp-provider.js');
+    provider.getActivePageUrl.mockReturnValue('bzz://visible');
+    global.window.swarmPermissions.getAllPermissions.mockResolvedValue([
+      { origin: 'bzz://visible', autoApprove: { publish: false, feeds: true, signing: false }, ...fields },
+    ]);
+    await ctx.mod.updateSwarmConnectionBanner();
+    expect(ctx.elements['swarm-connection-banner'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['swarm-auto-approve-badge'].classList.contains('hidden')).toBe(!shown);
+  });
   const flush = () => new Promise((resolve) => setImmediate(resolve));
   async function onSite(site = 'bzz://visible') {
     const ctx = await loadSwarmConnect();

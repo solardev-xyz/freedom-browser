@@ -775,8 +775,12 @@
         identities: list(256, IDENTITY),
         newIdentity: IDENTITY,
         activeIdentityId: text(128),
+        // A feed's update or entry signs with the feed's own identity,
+        // whatever is active (freedom-core #753): main names it, or null
+        // when it can't tell which, and offers no identity to pick.
+        publisher: nullable(IDENTITY),
       },
-      { optional: ['name', 'identifier', 'publicKeys'] }
+      { optional: ['name', 'identifier', 'publicKeys', 'publisher'] }
     ),
     heading: (view) =>
       view.mode === 'feeds'
@@ -836,12 +840,40 @@
           .join('  '),
         disabled: identity.unavailable || (soc && identity.shared),
       });
+      if (Object.hasOwn(view, 'publisher')) {
+        // A fixed feed: its publisher is named, never picked.
+        const { publisher } = view;
+        body.append(ui.section('Publisher identity'));
+        if (publisher === null) {
+          body.append(ui.note("Freedom couldn't tell which of this site's identities publishes this feed."));
+          return { choices: () => ({}) };
+        }
+        const name = publisher.label || publisher.id;
+        const shown = option(publisher, name);
+        body.append(ui.own(shown.label, shown.detail));
+        if (publisher.unavailable) {
+          body.append(ui.note(`${name} can't sign, so Freedom can't write this feed. Publishing as another identity needs a new feed name.`));
+          return { choices: () => ({}) };
+        }
+        // What "Always allow" covers: this publisher's feeds; where it isn't
+        // the site's active identity, it becomes it.
+        if (publisher.id !== view.activeIdentityId) {
+          body.append(ui.note(`This feed signs as ${name}. Always allow also makes ${name} this site’s default for new feeds and signing.`));
+        }
+        const always = ui.checkbox(`Always allow feeds published by ${name}. Other publishers still ask.`);
+        body.append(always.element);
+        return { choices: () => ({ alwaysAllow: checked(always) }) };
+      }
       const options = view.identities.map((identity) => option(identity, identity.label || identity.id));
       if (!view.identities.some((identity) => identity.id === view.newIdentity.id)) {
         options.push(option(view.newIdentity, `Create new app-scoped identity: ${view.newIdentity.label || view.newIdentity.id}`));
       }
       const picker = ui.radios('identity', options, view.activeIdentityId);
       body.append(ui.section('Publisher identity'), picker.element);
+      // Picking another identity than the active one makes it the site's.
+      if (view.identities.length > 0 || view.newIdentity) {
+        body.append(ui.note('Choosing another identity than the active one makes it this site’s default for new feeds and signing.'));
+      }
       if (soc && view.identities.some((identity) => identity.shared)) {
         body.append(
           ui.note(
@@ -851,7 +883,7 @@
       }
       const always = ui.checkbox(
         feeds
-          ? 'Always allow this site to manage feeds without asking'
+          ? 'Always allow feeds published by the selected identity. Other publishers still ask.'
           : 'Always allow this site to sign and use its encryption key without asking'
       );
       body.append(always.element);
@@ -892,9 +924,19 @@
       }
       for (const changed of model.changed) body.append(ui.page(changed.label, changed.why));
       if (model.createsIdentity) {
-        body.append(ui.note('A new app-scoped signing identity will be created. Your vault still unlocks at signing time.'));
+        body.append(ui.note('A new app-scoped signing identity will be created.'));
       } else if (model.preservedIdentity) {
         body.append(ui.note('Your existing publisher identity will be kept.'));
+      }
+      // Allow all binds automatic feeds and signing to the site's publisher
+      // only with the vault unlocked (freedom-cored 0.49.0), so main asks
+      // for the unlock first.
+      if (model.changed.some((row) => row.key === 'feeds' || row.key === 'signing')) {
+        body.append(
+          ui.note(
+            'Allow all may ask you to unlock your vault, so automatic feeds and signing cover this site’s publisher identity. If you cancel, Allow all still applies and those requests ask. Rules already on keep their publisher.'
+          )
+        );
       }
       const outcome = ui.radios(
         'outcome',

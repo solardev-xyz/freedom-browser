@@ -891,6 +891,61 @@ describe('what each template shows and sends', () => {
     expect(form.choices()).toBeNull();
     const feeds = render('swarm.feed', { ...VIEWS['swarm.feed'], method: 'swarm_createFeed', mode: 'feeds', name: 'blog', identifier: undefined });
     expect(feeds.heading).toBe('Feed Access');
+    // freedom-cored 0.49.0: "Always allow" covers the selected identity's
+    // feeds, and another pick changes the site's default.
+    const said = feeds.body.all().map((n) => n.text);
+    expect(said).toEqual(
+      expect.arrayContaining([
+        'Always allow feeds published by the selected identity. Other publishers still ask.',
+        'Choosing another identity than the active one makes it this site’s default for new feeds and signing.',
+      ])
+    );
+  });
+
+  // freedom-core #753: a feed's update or entry signs with the feed's own
+  // identity, whatever is active. Main names that publisher, and the prompt
+  // offers no identity to pick: "Always allow" only for one it found that
+  // can sign, saying when it isn't the active one.
+  test("swarm.feed: a fixed feed's publisher is named, never picked", () => {
+    const texts = (body) => body.all().map((n) => n.text);
+    const { identifier: _identifier, ...signing } = VIEWS['swarm.feed'];
+    const fixed = { ...signing, method: 'swarm_updateFeed', mode: 'feeds', name: 'blog' };
+    const publisher = { ...NEW_IDENTITY, stored: true };
+    for (const view of [{ ...fixed, publisher }, { ...fixed, publisher: null }]) {
+      expect(checkMessage(message('swarm.feed', view)).valid).toBe(true);
+    }
+    expect(checkMessage(message('swarm.feed', { ...fixed, publisher: { ...publisher, extra: 1 } })).valid).toBe(false);
+
+    // The active one: named, no radio, no note.
+    const active = render('swarm.feed', { ...fixed, publisher });
+    expect(inputs(active.body, 'radio')).toEqual([]);
+    expect(texts(active.body)).toEqual(
+      expect.arrayContaining(['Publisher identity', 'App identity 3', 'Always allow feeds published by App identity 3. Other publishers still ask.'])
+    );
+    expect(texts(active.body).join(' ')).not.toContain('new feeds and signing');
+    expect(active.form.choices()).toEqual({ alwaysAllow: false });
+    inputs(active.body, 'checkbox')[0].checked = true;
+    expect(active.form.choices()).toEqual({ alwaysAllow: true });
+
+    // Another than the active one: "Always allow" says it makes it active.
+    const other = render('swarm.feed', { ...fixed, activeIdentityId: 'bee-wallet', publisher });
+    expect(texts(other.body)).toContain(
+      'This feed signs as App identity 3. Always allow also makes App identity 3 this site’s default for new feeds and signing.'
+    );
+
+    // None found: said, and no "Always allow".
+    const none = render('swarm.feed', { ...fixed, publisher: null });
+    expect(texts(none.body)).toContain("Freedom couldn't tell which of this site's identities publishes this feed.");
+    expect(inputs(none.body, 'checkbox')).toEqual([]);
+    expect(none.form.choices()).toEqual({});
+
+    // One that can't sign: no "Always allow".
+    const unavailable = render('swarm.feed', { ...fixed, publisher: { ...publisher, unavailable: true } });
+    expect(inputs(unavailable.body, 'checkbox')).toEqual([]);
+    expect(texts(unavailable.body)).toContain(
+      "App identity 3 can't sign, so Freedom can't write this feed. Publishing as another identity needs a new feed name."
+    );
+    expect(unavailable.form.choices()).toEqual({});
   });
 
   test("swarm.feed: the encryption key's own copy, and the keys main's check read (#991)", () => {
@@ -955,6 +1010,23 @@ describe('what each template shows and sends', () => {
     radios[1].checked = true;
     expect(form.choices()).toEqual({ outcome: 'allow' });
     expect(body.textContent).toContain('Messaging removed');
+  });
+
+  // freedom-cored 0.49.0: Allow all binds automatic feeds and signing to the
+  // site's publisher only with the vault unlocked, so it may ask for it.
+  test('swarm.manifest: an Allow all with feeds or signing says it may ask for the unlock', () => {
+    const texts = (body) => body.all().map((n) => n.text).join(' ');
+    const UNLOCK = 'Allow all may ask you to unlock your vault';
+    expect(texts(render('swarm.manifest', VIEWS['swarm.manifest']).body)).not.toContain(UNLOCK);
+    const model = (key) => ({
+      ...VIEWS['swarm.manifest'].model,
+      changed: [{ key, label: key, detail: `${key} detail`, why: `For ${key}` }],
+    });
+    for (const key of ['feeds', 'signing']) {
+      const { body } = render('swarm.manifest', { model: model(key) });
+      expect(texts(body)).toContain(UNLOCK);
+      expect(texts(body)).not.toContain('Your vault still unlocks at signing time');
+    }
   });
 
   test('radicle: each prompt\'s copy, and the writing rule as the box says', () => {

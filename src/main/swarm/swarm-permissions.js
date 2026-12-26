@@ -262,6 +262,13 @@ async function confirmPermission(origin) {
  * the caller then changes no signer; an error with `revoked` set came after
  * the revoke went out, so the rule may be off already. If the change fails
  * after this, the rule stays off, the safe side.
+ *
+ * Only the switches main makes need it. The core binds each rule to the
+ * signer it was turned on for (freedom-cored 0.49.0, freedom-core #753), so
+ * a signer the core changes (a manifest decision's new identity, a feed
+ * store restarted empty, another seed) leaves a rule that covers nothing:
+ * main sends no revoke before a manifest decision, and this stays the feed
+ * rule's alone, the signing rule bound to its own signer.
  * @param {string} origin
  * @param {{ page?: object }} [options] a page's own, under `page`
  * @returns {Promise<boolean>}
@@ -477,13 +484,28 @@ function getAutoApprove(origin, type) {
   return permission?.autoApprove?.[type] === true;
 }
 
+// The rules the core binds to the signer they were turned on for, and the
+// field its reads say whether that signer is the site's active one with
+// (freedom-cored 0.49.0, freedom-core #753).
+const SIGNER_MATCHES = Object.freeze({ feeds: 'feedsSignerMatches', signing: 'signingSignerMatches' });
+
 /**
  * Set an auto-approve type for an origin: on as a grant (`flag`), off as a
  * revoke of the flag.
+ *
+ * A feed or signing rule covers only the signer it was turned on for
+ * (freedom-cored 0.49.0, freedom-core #753): the grant binds it to the
+ * site's active signer, even when the flag is on already. So it is sent
+ * again unless the core's reading confirms the rule covers the active
+ * signer (`feedsSignerMatches` or `signingSignerMatches` true) and the
+ * caller says the write it allows signs with the active identity
+ * (`signerActive`). Turning one on for a site with a signer while the vault
+ * is locked rejects with the core's `vault_locked` (`data.reason:
+ * "rule_signer_locked"`): unlock and try again.
  * @param {string} origin
  * @param {'publish'|'feeds'|'signing'|'messaging'|'storage'} type
  * @param {boolean} enabled
- * @param {{ page?: object, source?: string }} [options]
+ * @param {{ page?: object, source?: string, signerActive?: boolean }} [options]
  * @returns {Promise<boolean>} True if updated
  */
 async function setAutoApprove(origin, type, enabled, options = {}) {
@@ -496,7 +518,10 @@ async function setAutoApprove(origin, type, enabled, options = {}) {
   // A rule the core holds on already, and saved, is left alone: written
   // again it would count as the user's widening, the rule taken out of
   // the site's manifest (a prompt a mirror emptied for a moment showed).
-  if (on && record.autoApprove?.[type] === true && !unsavedNarrowings.has(narrowingKey(key, type))) return true;
+  // A feed or signing rule only while it covers the signer the write uses.
+  const bound = SIGNER_MATCHES[type];
+  const covers = !bound || (record[bound] === true && options.signerActive === true);
+  if (on && record.autoApprove?.[type] === true && covers && !unsavedNarrowings.has(narrowingKey(key, type))) return true;
   if (on) {
     await store().grant(withKey({ op: 'flag', flag: type }, caller, key), caller);
     unsavedNarrowings.delete(narrowingKey(key, type));

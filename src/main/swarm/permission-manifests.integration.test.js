@@ -241,7 +241,10 @@ describeIfCurrent(
         app.getPath.mockReturnValue(referenceDir);
         reference._resetForTests();
         referenceFeeds._resetCache();
-        const grantCore = await useSimulatedGrantCore({ swarm: grantSeed ?? {} });
+        // Each rule a manifest turns on records the signer the core gives it
+        // (freedom-cored 0.49.0, freedom-core #753): none here, where the
+        // core runs with no vault.
+        const grantCore = await useSimulatedGrantCore({ swarm: grantSeed ?? {} }, { signerOf: () => null });
         const referenceRun = await playPermissionManifestCase(
           kase,
           world(referenceHandlers, reference)

@@ -94,6 +94,7 @@ describe('the ops, as the core defines them', () => {
       hasFeedGrant: ['key', 'shell'],
       assertFeedGrantable: ['key', 'shell'],
       getEthereumWalletIdentityReferences: ['wallet_index', 'shell'],
+      getFeedSigningIdentity: ['key,name', 'shell'],
     });
     expect(shape('swarm.history')).toEqual({
       list: ['', both],
@@ -224,6 +225,8 @@ describe('sending', () => {
       'swarm.identities activate-feed-identity': 75_000,
       'swarm.identities getOriginIdentityStateWithOwners': 75_000,
       'swarm.identities previewAppScopedIdentity': 75_000,
+      // freedom-core #756: an owner read, as the other owner reads.
+      'swarm.identities getFeedSigningIdentity': 75_000,
       'swarm.manifest check': 315_000,
     });
     expect(() => storeWatchdogMs('swarm.history', 'drop')).toThrow(TypeError);

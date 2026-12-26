@@ -9,22 +9,23 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_CORE_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'cored-v0.48.0';
+const PINNED_RELEASE_TAG = 'cored-v0.49.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// cored-v0.48.0: published as an immutable release (run 51807424174, its
-// second attempt, from freedom-core ca044a6f, its tag's commit); this digest
-// matches the one its publish job printed, the file rebuilt from that job's
-// log, the release API's asset digest and the subject of its provenance
-// attestation 86814302 (release.yml at refs/tags/cored-v0.48.0). It wasn't
+// cored-v0.49.0: published as an immutable release (run 51953967504, its
+// first attempt, from freedom-core 0cb69750, its tag's commit); this digest
+// matches the one its publish job printed, the release API's asset digest,
+// the hash of the published file and a subject of its provenance
+// attestation 87105557 (release.yml at refs/tags/cored-v0.49.0). It wasn't
 // re-checked here against downloaded assets: the fetch verifies every
-// archive against it, in CI and on every install. It carries the expected
-// signer (`expect`, `signer_changed`, a rule's `send.expect`: #702), unread
-// stores that fail closed (#701), D17's ordering of Swarm permission changes
-// (#704) and bounded reads of held intents (#700). Its archives also hold
-// `LICENSE` (MPL-2.0), which this fetcher doesn't extract.
-const PINNED_SHA256SUMS_DIGEST = '2016e4bd11cb1bb6b93b00ed6812a019cec887740a3b455568533c5e76626225';
+// archive against it, in CI and on every install. It carries feed and
+// signing auto-approve bound to the signer they were turned on for (#753),
+// a user-approved write held to the owner its prompt showed
+// (`approved_owner`, `signer_changed`) and a feed's signing identity read
+// (#756), and the core's own Myotis name lookup (#708). Its archives also
+// hold `LICENSE` (MPL-2.0), which this fetcher doesn't extract.
+const PINNED_SHA256SUMS_DIGEST = '044adfe6b10ff12ab3fc71cb0c9451845100f73fb3c1f03d69470c93c795f6d2';
 
 // freedom-core tags the core's releases `cored-vX.Y.Z` from 0.6.0 on (its
 // service binaries get tags of their own, `ipfsd-v*`, `radicled-v*` and

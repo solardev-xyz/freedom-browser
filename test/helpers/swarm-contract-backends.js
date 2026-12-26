@@ -40,6 +40,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { heldOf, swarmVectors } = require('./swarm-vectors');
 const { ContractNode, nodeWorld, requestRecord, testKeys } = require('./swarm-contract-node');
+const { CLOSED_BY_THE_USER, closesPrompts } = require('./swarm-contract-compare');
 
 const SRC = path.join(__dirname, '..', '..', 'src', 'main');
 const PASSWORD = 'swarm-contract-pass-1';
@@ -126,6 +127,13 @@ function connected(origin, clock) {
 // ---------------------------------------------------------------------------
 // Prompts: the case's scripted answers, else the generator's defaults.
 
+// The writes that sign with their feed's own identity (page-swarm.js
+// `FIXED_PUBLISHER`, freedom-core #753): their feed prompt names the feed's
+// publisher and takes no identity pick. Told from the step's method, never
+// from the view main shows.
+const FIXED_PUBLISHER = new Set(['swarm_updateFeed', 'swarm_writeFeedEntry']);
+const fixedFeedPrompt = (world, kind) => kind === 'swarm.feed' && FIXED_PUBLISHER.has(world.stepMethod);
+
 function defaultChoices(kind, view, choices) {
   if (kind === 'swarm.feed') {
     const active = { identity: view.activeIdentityId };
@@ -148,13 +156,25 @@ async function answerPrompt(world, spec) {
   if (scripted) {
     if (scripted.kind && scripted.kind !== kind) throw new Error(`a scripted ${scripted.kind} answer met a ${kind} prompt`);
     answer = scripted.closed ? { closed: scripted.closed } : { approve: scripted.approve === true, choices: scripted.choices ?? {} };
+  } else if (world.closesPrompts) {
+    // Main asks where the reference's rule answered (`MAIN_ASKS`): closed.
+    answer = { closed: CLOSED_BY_THE_USER };
   } else {
-    answer = { approve: true, choices: defaultChoices(kind, view, choices) };
+    answer = { approve: true, choices: fixedFeedPrompt(world, kind) ? {} : defaultChoices(kind, view, choices) };
   }
-  world.events.push({ prompt: { kind, view: JSON.parse(JSON.stringify(view)), answer } });
+  // The reference's feed prompt picked an identity for a feed's update or
+  // entry too; main's names the feed's publisher instead, so the pick goes.
+  // What goes to main's prompt is recorded as it went (`submitted`).
+  let given = answer.choices;
+  if (given && fixedFeedPrompt(world, kind)) {
+    const { identity: _identity, ...rest } = given;
+    given = rest;
+  }
+  const submitted = answer.closed || !answer.approve ? null : given;
+  world.events.push({ prompt: { kind, view: JSON.parse(JSON.stringify(view)), answer, submitted } });
   if (answer.closed) return { closed: answer.closed };
   if (!answer.approve) return { approve: false, choices: {} };
-  const checked = typeof choices === 'function' ? choices(answer.choices) : {};
+  const checked = typeof choices === 'function' ? choices(given) : {};
   if (!checked) throw new Error(`the ${kind} prompt refuses the answer ${JSON.stringify(answer.choices)}`);
   if (kind === 'vault.unlock') await world.unlock();
   return { approve: true, choices: checked };
@@ -461,6 +481,7 @@ async function worldOf(kase, { keys, trees }) {
     },
     custody: kase.custody === true,
     prompts: [...(kase.prompts || [])],
+    closesPrompts: closesPrompts(kase),
     grantsLoaded: kase.grants_unavailable !== true,
     nameHolds: true,
     manifest: kase.manifest,
@@ -470,6 +491,7 @@ async function worldOf(kase, { keys, trees }) {
     readiness: kase.readiness ?? { ok: true },
     unlocked: kase.vault !== 'locked',
     grants: structuredClone(kase.grants ?? connected(kase.origin, kase.clock)),
+    feeds: kase.feeds ?? null,
     events: [],
     // The core's requests main made, each with the method it carried.
     coreCalls: [],
@@ -482,9 +504,76 @@ async function worldOf(kase, { keys, trees }) {
   return world;
 }
 
-/** The grants file the core loads, as swarm-permissions.js's schema writes it. */
-function writeGrants(world) {
-  fs.writeFileSync(path.join(world.dir, 'swarm-permissions.json'), JSON.stringify(world.grants, null, 2));
+/**
+ * The owner of the key site `site` signs with under its active identity in
+ * the feed store's `entry`, as the core reads it (fc-swarm-provider's
+ * `FeedStore::active_signer`): the Bee wallet's, a publisher key's at its
+ * index, or the site's own key (#1155); lowercase, as the core records a
+ * rule's signer. Null for a site with no active identity that can sign.
+ */
+function activeSigner(entry, site, keys) {
+  if (!entry || typeof entry !== 'object') return null;
+  const active = entry.activeIdentityId ? entry.identities?.[entry.activeIdentityId] : null;
+  const identity =
+    active ||
+    (entry.identityMode
+      ? { mode: entry.identityMode, publisherKeyIndex: entry.publisherKeyIndex ?? null, siteKey: entry.siteKey ?? null }
+      : null);
+  if (!identity) return null;
+  const mode = identity.mode || identity.identityMode;
+  let address = null;
+  if (mode === 'bee-wallet') address = keys.bee.address;
+  else if (mode === 'app-scoped' && typeof identity.publisherKeyIndex === 'number') {
+    address = Number.isInteger(identity.publisherKeyIndex) ? (keys.publishers.get(identity.publisherKeyIndex)?.address ?? null) : null;
+  } else if (mode === 'app-scoped') {
+    const { site: keySite, index } = identity.siteKey || {};
+    if (typeof keySite === 'string' && keySite && Number.isInteger(index) && index >= 0) {
+      address = require('./site-publisher-keys').sitePublisherAddress(keys.mnemonic, keySite, index);
+    }
+  }
+  return address ? address.toLowerCase() : null;
+}
+
+/**
+ * The signer each feed or signing rule on in `grants` covers, recorded as a
+ * user's grant through the core records it (freedom-cored 0.49.0,
+ * freedom-core #753; its own harness's `swarm_world::with_signers`): the
+ * owner of the site's active identity's key in the case's feed store. The
+ * vectors run the reference's rules, which cover whatever signer the site
+ * has; the core's cover the signer they were turned on for, which these
+ * are. A site with no identity that can sign keeps the rule with none. A
+ * grant that names its own signer field keeps it.
+ */
+function withSigners(grants, feedsText, keys) {
+  let feeds;
+  try {
+    feeds = typeof feedsText === 'string' ? JSON.parse(feedsText) : null;
+  } catch {
+    feeds = null;
+  }
+  const out = structuredClone(grants);
+  if (!out || typeof out !== 'object' || !keys) return out;
+  for (const [site, entry] of Object.entries(out)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const owner = activeSigner(feeds?.origins?.[site], site, keys);
+    for (const [flag, field] of [
+      ['feeds', 'feedsSigner'],
+      ['signing', 'signingSigner'],
+    ]) {
+      // A case's own binding (an owner, null, or one meant to mismatch)
+      // stays as it wrote it.
+      if (entry.autoApprove?.[flag] === true && !Object.hasOwn(entry, field)) entry[field] = owner;
+    }
+  }
+  return out;
+}
+
+/** The grants file the core loads, as swarm-permissions.js's schema writes it, each rule's signer recorded. */
+function writeGrants(world, keys) {
+  fs.writeFileSync(
+    path.join(world.dir, 'swarm-permissions.json'),
+    JSON.stringify(withSigners(world.grants, world.feeds, keys), null, 2)
+  );
 }
 
 /** The dispatchers over `deps` with the UI's boundaries scripted (swarm-run.js `dispatchersFor`). */
@@ -518,7 +607,7 @@ async function loadCore(world, { keys, binary }) {
   const metaFile = path.join(world.dir, 'identity', 'vault-meta.json');
   if (world.vaultMeta !== undefined) fs.writeFileSync(metaFile, JSON.stringify(world.vaultMeta, null, 2));
   else if (world.accounts !== undefined) fs.rmSync(metaFile, { force: true });
-  writeGrants(world);
+  writeGrants(world, keys);
   let client = null;
   let swarmShell = null;
   jest.doMock(SRC_PATH('core/core-process.js'), () => ({
@@ -534,7 +623,7 @@ async function loadCore(world, { keys, binary }) {
   const request = client.request.bind(client);
   client.request = async (method, params, ...rest) => {
     if (method !== 'swarm.request') return request(method, params, ...rest);
-    const call = { method: params?.method?.string ?? null };
+    const call = { method: params?.method?.string ?? null, approval: params?.approval ?? null };
     world.coreCalls.push(call);
     try {
       const reply = await request(method, params, ...rest);
@@ -747,6 +836,7 @@ async function runCase(kase, env) {
       if (params && typeof params === 'object' && typeof params.subscriptionId === 'string' && ids.has(params.subscriptionId)) {
         params = { ...params, subscriptionId: ids.get(params.subscriptionId) };
       }
+      world.stepMethod = step.method;
       const dispatch = loaded.dispatchers[`swarm:${step.method}`];
       if (!dispatch) return { error: { code: -32601, message: 'no dispatcher' } };
       const key = kase.keyless ? null : (step.origin ?? kase.origin);
