@@ -366,13 +366,13 @@ jobs:
       # reviewed commit: moved on purpose when the protocol's vectors, method
       # table, Radicle vectors, key-store vectors, layout vectors, Swarm
       # vectors or Ledger vectors change, never with freedom-core's main. It
-      # is the commit `cored-v0.48.0` was built from (ca044a6f). Each suite
+      # is the commit `cored-v0.49.0` was built from (0cb69750). Each suite
       # fails if a file it is pointed at is missing.
       - name: Check out freedom-core's vectors and method table
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: ca044a6fd2ec6eb17440024466bad1718cf0ddd4
+          ref: 0cb69750dcf4dc32d8c103737669e3f85a50d8aa
           path: .freedom-core
           persist-credentials: false
           # signing.json: fc-evm's typed-data vectors, which
@@ -755,7 +755,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: ca044a6fd2ec6eb17440024466bad1718cf0ddd4
+          ref: 0cb69750dcf4dc32d8c103737669e3f85a50d8aa
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
@@ -1030,7 +1030,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: ca044a6fd2ec6eb17440024466bad1718cf0ddd4
+          ref: 0cb69750dcf4dc32d8c103737669e3f85a50d8aa
           path: .freedom-core-publish
           persist-credentials: false
           sparse-checkout: |
@@ -1308,14 +1308,14 @@ jobs:
       # doesn't take, so every case checks it is the core it started.
       # Nothing waits on the clock: main's deadlines are fired by the test
       # while the device waits, and the core's own timers (1 s later) are
-      # never reached. The vectors are those of the commit cored-v0.48.0 was
+      # never reached. The vectors are those of the commit cored-v0.49.0 was
       # built from, the `test` job's pin.
       - name: Check out freedom-core's Ledger vectors (LDG-3's gates)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: ca044a6fd2ec6eb17440024466bad1718cf0ddd4
+          ref: 0cb69750dcf4dc32d8c103737669e3f85a50d8aa
           path: .freedom-core-ledger
           persist-credentials: false
           sparse-checkout: |
@@ -1617,7 +1617,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: ca044a6fd2ec6eb17440024466bad1718cf0ddd4
+          ref: 0cb69750dcf4dc32d8c103737669e3f85a50d8aa
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
@@ -1829,7 +1829,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: ca044a6fd2ec6eb17440024466bad1718cf0ddd4
+          ref: 0cb69750dcf4dc32d8c103737669e3f85a50d8aa
           path: .freedom-core
           persist-credentials: false
 
@@ -2318,7 +2318,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: ca044a6fd2ec6eb17440024466bad1718cf0ddd4
+          ref: 0cb69750dcf4dc32d8c103737669e3f85a50d8aa
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |

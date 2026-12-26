@@ -1,4 +1,4 @@
-- A site's Swarm feed or signing "Always allow" no longer covers a publisher identity you didn't allow it for: Freedom asks again ([#PR](https://github.com/solardev-xyz/freedom-browser/pull/PR))
+- A site's Swarm feed or signing "Always allow" no longer covers a publisher identity you didn't allow it for: Freedom asks again ([#1642](https://github.com/solardev-xyz/freedom-browser/pull/1642))
   - The feed prompt names the identity that publishes a feed's update or entry
   - The site's permission screen shows such a rule as off, says why, and can remove it
   - A saved signing rule applies again once its own identity is the site's active one
