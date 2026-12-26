@@ -854,6 +854,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     // owners, then this write's prompt naming A, and once approved the
     // write as the user's, signed by A.
     const sentBefore = world.sent.length;
+    const callsBefore = world.node.calls.length;
     const refusals = [];
     const request = world.client.request;
     world.client.request = async (method, params, ...rest) => {
@@ -887,8 +888,9 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(views.slice(1)).toEqual([
       { kind: 'swarm.feed', view: expect.objectContaining({ method: 'swarm_writeFeedEntry', activeIdentityId: second.id, publisher: expect.objectContaining({ id: first.id }) }) },
     ]);
-    const soc = world.node.calls.filter((call) => call.startsWith('POST /soc/')).at(-1);
-    expect(soc.startsWith(`POST /soc/${ownerA.slice(2)}/`)).toBe(true);
+    // The one SOC this request uploaded: A's.
+    const socs = world.node.calls.slice(callsBefore).filter((call) => call.startsWith('POST /soc/'));
+    expect(socs).toEqual([expect.stringMatching(new RegExp(`^POST /soc/${ownerA.slice(2)}/`))]);
 
     // The core's reading of each feed's signing identity: blog's own (A),
     // news's (B); none for a feed the site doesn't have.
@@ -926,6 +928,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       return { approve: true, choices: { identity: view.activeIdentityId } };
     };
     let answer;
+    const callsBefore = world.node.calls.length;
     try {
       const asking = ask('swarm_writeSingleOwnerChunk', { identifier: 'ab'.repeat(32), data: 'signed by whoever is active' }, prompt);
       await held.reached;
@@ -952,8 +955,9 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       message: 'The origin is not authorized for this operation',
       data: { reason: 'signer_changed', expected: ownerB, actual: ownerA },
     });
-    const soc = world.node.calls.filter((call) => call.startsWith('POST /soc/')).at(-1);
-    expect(soc.startsWith(`POST /soc/${ownerA.slice(2)}/`)).toBe(true);
+    // The one SOC this request uploaded: A's, none of B's.
+    const socs = world.node.calls.slice(callsBefore).filter((call) => call.startsWith('POST /soc/'));
+    expect(socs).toEqual([expect.stringMatching(new RegExp(`^POST /soc/${ownerA.slice(2)}/`))]);
   });
 
   test('messaging: the identity, a PSS and a GSOC subscription, a delivery, a GSOC send, an unsubscribe', async () => {

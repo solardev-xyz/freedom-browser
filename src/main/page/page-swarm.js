@@ -373,6 +373,19 @@ const IDENTITY_CHANGED_ELSEWHERE = Object.freeze({
   code: -32603,
   message: "Another window changed this site's publisher identity while you were deciding, so nothing was written. Try the request again.",
 });
+// A user's write the core refused `signer_changed` twice: its approvals may
+// have saved a rule, and a failed history row may stand, but no signed
+// update went out.
+const PUBLISHER_CHANGED_AGAIN = Object.freeze({
+  code: -32603,
+  message: "The publisher changed again. This request didn't publish a signed update. Check your saved permissions and retry.",
+});
+// A fixed feed whose signing identity the core reads with an owner that no
+// row of the site's identities shows, read twice.
+const PUBLISHER_UNCONFIRMED = Object.freeze({
+  code: -32603,
+  message: "Freedom couldn't confirm this feed's publisher identity, so nothing was written. Try the request again.",
+});
 const USER_REJECTED = Object.freeze({ code: 4001, message: 'User rejected the request' });
 const MANIFEST_UNRESOLVED = Object.freeze({ code: 4900, message: 'Could not refresh this app’s permission manifest' });
 // A site disconnected while its request waited: main's answer once its
@@ -676,6 +689,32 @@ function lockFailure(err) {
  */
 function ruleRefusal(out) {
   return out?.error?.code === 4100 && out.error.data?.reason === 'not_auto_approved';
+}
+
+/**
+ * The feed a fixed write names, as the core looks it up
+ * (fc-swarm-provider's feed_write.rs): an update's `feedId`, any non-empty
+ * string; an entry's `name`, only as `feedName` accepts one. Undefined for
+ * input the core refuses before it looks.
+ */
+function fixedFeedName(method, params) {
+  if (method === 'swarm_updateFeed') {
+    return typeof params?.feedId === 'string' && params.feedId.length > 0 ? params.feedId : undefined;
+  }
+  return feedName(params?.name);
+}
+
+/**
+ * Whether the core refuses a fixed write's params before it looks up the
+ * feed or signs anything: no feed it names (`fixedFeedName`), or an update
+ * whose reference isn't 64 hex digits (`invalid_reference`, checked before
+ * the feed). Main answers no such write itself (no missing feed, no
+ * publisher that can't sign): the core's own refusal comes first. Only such
+ * a write can go without the owner it would sign as.
+ */
+function refusedBeforeLookup(method, params) {
+  if (fixedFeedName(method, params) === undefined) return true;
+  return method === 'swarm_updateFeed' && !(typeof params?.reference === 'string' && /^[0-9a-fA-F]{64}$/.test(params.reference));
 }
 
 /**
@@ -1685,13 +1724,13 @@ function createSwarmDispatchers(deps = {}) {
    * state) as `publisher`, and `owner` lowercase, or null where that
    * identity can't sign (an Ethereum wallet identity, no key it names, a
    * vault that can't derive it). A publisher that can't sign is shown so
-   * (`unavailable`). `{ identityId: null }` for no such feed, or a name the
-   * methods refuse: the prompt names no publisher. Never the active
-   * identity for want of one.
+   * (`unavailable`). `{ identityId: null }` for no such feed, or no feed
+   * name the core takes (`fixedFeedName`): the prompt names no publisher.
+   * Never the active identity for want of one.
    */
   async function feedPublisher(key, method, params, view) {
-    const name = feedName(method === 'swarm_updateFeed' ? params?.feedId : params?.name);
     const none = { identityId: null, owner: null, publisher: null };
+    const name = fixedFeedName(method, params);
     if (name === undefined) return none;
     let read = feedSigningIdentity(key, name);
     if (isThenable(read)) read = await read;
@@ -1826,8 +1865,10 @@ function createSwarmDispatchers(deps = {}) {
       if (locked) return noted(locked);
       let view;
       let preview;
-      // A fixed feed's signing identity as the core reads it (`feedPublisher`).
+      // A fixed feed's signing identity as the core reads it (`feedPublisher`),
+      // and whether it and the identities were read again to agree.
       let feedSigner = null;
+      let rereadSigner = false;
       for (let relocked = false; ; relocked = true) {
         try {
           preview = await previewIdentity(key);
@@ -1840,6 +1881,16 @@ function createSwarmDispatchers(deps = {}) {
               const unlocked = await unlockFirst(context, nameCheck, rule);
               if (unlocked) return noted(unlocked);
               continue;
+            }
+            // A publisher that can sign is shown as a row of the site's
+            // identities with that very owner, or nothing is asked: the two
+            // reads read again together, once, then refused.
+            if (feedSigner.owner !== null && !sameOwner(feedSigner.publisher?.owner ?? null, feedSigner.owner)) {
+              if (!rereadSigner) {
+                rereadSigner = true;
+                continue;
+              }
+              return noted(error(PUBLISHER_UNCONFIRMED));
             }
           }
           break;
@@ -1858,7 +1909,8 @@ function createSwarmDispatchers(deps = {}) {
       if (decision.error) return noted({ error: decision.error });
       if (decision.closed || decision.approve !== true) return noted(error(FEED_REJECTED));
       const { identity: picked, alwaysAllow } = decision.choices;
-      const feedNamed = fixed ? feedName(method === 'swarm_updateFeed' ? promptParams?.feedId : promptParams?.name) : undefined;
+      const feedNamed = fixed ? fixedFeedName(method, promptParams) : undefined;
+      const lookedUp = fixed && !refusedBeforeLookup(method, promptParams);
       // The identity the write signs with once the choices are made, as the
       // prompt showed it: the one picked, or the fixed feed's publisher.
       const signer = fixed
@@ -1894,11 +1946,12 @@ function createSwarmDispatchers(deps = {}) {
               }
             } else if (fixed) {
               if (!(await sameFeedSigner())) throw shownChanged("This feed's publisher identity changed meanwhile");
-              // Still no such feed: the core's own refusal, nothing sent.
-              if (feedSigner.identityId === null && feedNamed !== undefined) throw Object.assign(new Error('no feed'), { code: FEED_MISSING });
+              // Still no such feed: the core's own refusal, nothing sent. A
+              // write the core refuses before it looks gets its refusal.
+              if (feedSigner.identityId === null && lookedUp) throw Object.assign(new Error('no feed'), { code: FEED_MISSING });
               // A publisher that can't sign: nothing approved once can write
               // the feed, so nothing is sent. Locked, it is unlocked first.
-              if (feedSigner.identityId !== null && feedSigner.owner === null) {
+              if (lookedUp && feedSigner.identityId !== null && feedSigner.owner === null) {
                 if (!(await vaultUnlocked())) throw Object.assign(new Error('Vault is locked'), { code: 'vault_locked' });
                 throw Object.assign(new Error('cannot sign'), { code: CANNOT_SIGN });
               }
@@ -1960,7 +2013,9 @@ function createSwarmDispatchers(deps = {}) {
           return noted({ error: failure(err, 'Failed to set feed identity') });
         }
         if (refused) return noted(refused);
-        const owner = fixed ? feedSigner.owner : typeof signer?.owner === 'string' ? signer.owner.toLowerCase() : null;
+        // The owner the accepted prompt showed: the publisher's row, which
+        // the core's reading matched, or the identity picked.
+        const owner = typeof signer?.owner === 'string' ? signer.owner.toLowerCase() : null;
         return { approved: { owner } };
       }
     }
@@ -2110,7 +2165,7 @@ function createSwarmDispatchers(deps = {}) {
       const answer = await ask();
       if (answer.error) return answer;
       out = await send('user', answer.approved.owner);
-      if (signerChanged(out)) return error(IDENTITY_CHANGED_ELSEWHERE);
+      if (signerChanged(out)) return error(PUBLISHER_CHANGED_AGAIN);
     }
     routeSetupFailure(context, out);
     return out;

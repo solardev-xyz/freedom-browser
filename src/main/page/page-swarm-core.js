@@ -370,9 +370,7 @@ function createSwarmCoreExecute(deps = {}) {
     // approved the owner its prompt showed for the signer (freedom-core
     // #756), which the core holds the write to.
     if (!describe && (approval === 'user' || approval === 'auto')) body.approval = approval;
-    if (!describe && approval === 'user' && typeof approvedOwner === 'string' && APPROVED_OWNER.test(approvedOwner)) {
-      body.approved_owner = approvedOwner.toLowerCase();
-    }
+    if (!describe && typeof approvedOwner === 'string') body.approved_owner = approvedOwner.toLowerCase();
     if (deadlineMs !== null) body.deadline_ms = deadlineMs;
     const subscriber =
       method === 'swarm_subscribe' && typeof meta?.page?.document === 'string' && typeof meta.page.deliverTo === 'function'
@@ -460,6 +458,11 @@ function createSwarmCoreExecute(deps = {}) {
     if (method === 'swarm_unsubscribe') return unsubscribe(params, meta);
     if (!context) return { error: { code: INTERNAL_ERROR_CODE, message: 'Internal error' } };
     if (APPROVAL_REQUIRED.has(method) && approval !== 'user' && approval !== 'auto') return error(UNAPPROVED);
+    // An owner main supplies goes as it is, with the user's approval, or the
+    // request doesn't go: never dropped into an unpinned write.
+    if (approvedOwner !== null && approvedOwner !== undefined) {
+      if (approval !== 'user' || typeof approvedOwner !== 'string' || !APPROVED_OWNER.test(approvedOwner)) return error(UNAPPROVED);
+    }
     return send(method, params, meta, { context, approval, approvedOwner, describe: false });
   };
 
