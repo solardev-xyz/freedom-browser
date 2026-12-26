@@ -496,7 +496,7 @@ async function exportPrivateKeyWithTouchId(accountIndex) {
   try {
     const identity = identityManager();
     // Refuse a device/Safe account before prompting for Touch ID.
-    identity.assertPrivateKeyExportable(accountIndex);
+    await identity.assertPrivateKeyExportable(accountIndex);
     const privateKey = await withTouchId({
       core: () => identity.quickExportPrivateKeyForAccount(accountIndex),
       file: async (password) => {

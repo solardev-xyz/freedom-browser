@@ -110,9 +110,6 @@ jest.mock('../../identity-manager', () => {
         .map(record),
     recordLedgerAddressCheck: (...args) => mockRecordLedgerAddressCheck(...args),
     recordRemoteAddressCheck: () => {},
-    isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-    hasVaultKey: (index, record) =>
-      (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
     WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
   };
 });
@@ -368,7 +365,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
       ['type 2', 'tx-type2-chain-1-parity-0'],
     ])("sign.transaction, %s: main's params are the vector's, the signed transaction the reference's", async (_kind, id) => {
       const c = world.device.play(id);
-      const raw = await getSigner(LEDGER_INDEX).signTransaction(signerTx(c.request.tx));
+      const raw = await (await getSigner(LEDGER_INDEX)).signTransaction(signerTx(c.request.tx));
 
       const sent = lastCall(world, 'sign.transaction');
       expect(sent.context).toEqual({ caller: 'shell' });
@@ -385,7 +382,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
     test("sign.message in three pieces: main's params are the vector's, the signature the reference's", async () => {
       const id = 'msg-live-276';
       const c = world.device.play(id);
-      const signature = await getSigner(LEDGER_INDEX).signMessage(
+      const signature = await (await getSigner(LEDGER_INDEX)).signMessage(
         Buffer.from(c.request.message.slice(2), 'hex')
       );
 
@@ -402,7 +399,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
     test("sign.typed_data field by field: main's params are the vector's, the signature the reference's", async () => {
       const id = 'typed-mail';
       const c = world.device.play(id);
-      const signature = await getSigner(LEDGER_INDEX).signTypedData(c.request.typed_data, {
+      const signature = await (await getSigner(LEDGER_INDEX)).signTypedData(c.request.typed_data, {
         expectedHash: c.request.expected_hash,
       });
 
@@ -480,10 +477,11 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
     });
 
     /** Signs the case's typed data with the warning over window 1's tab. */
-    function signWithWarning(c) {
-      return getSigner(LEDGER_INDEX, {
+    async function signWithWarning(c) {
+      const signer = await getSigner(LEDGER_INDEX, {
         hashOnlySurface: warnings.surfaceFor({ windowId: 1, site: SITE }),
-      }).signTypedData(c.request.typed_data, { expectedHash: c.request.expected_hash });
+      });
+      return signer.signTypedData(c.request.typed_data, { expectedHash: c.request.expected_hash });
     }
 
     test("the warning comes first: nothing more reaches the device until the notice is on screen; then hash_only is taken and the signature is the reference's", async () => {
@@ -540,7 +538,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
   test('rejected on the device: LEDGER_USER_REJECTED with its text, nothing signed', async () => {
     const id = 'status-tx-steps-piece-last-6985';
     const c = world.device.play(id);
-    const error = await getSigner(LEDGER_INDEX)
+    const error = await (await getSigner(LEDGER_INDEX))
       .signTransaction(signerTx(c.request.tx))
       .catch((err) => err);
 
@@ -571,7 +569,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
       const opens = world.fake.events.filter((e) => e.type === 'open').length;
 
       const error = await cancelWhileHeld(
-        () => getSigner(LEDGER_INDEX, { signal: controller.signal }).signTransaction(signerTx(c.request.tx)),
+        async () => (await getSigner(LEDGER_INDEX, { signal: controller.signal })).signTransaction(signerTx(c.request.tx)),
         controller
       );
       expect(error.code).toBe('LEDGER_CANCELLED');
@@ -586,7 +584,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
       // The core moved on: the next signature runs at once, on a new handle.
       const next = world.device.play('msg-live-1');
       expect(
-        await getSigner(LEDGER_INDEX).signMessage(Buffer.from(next.request.message.slice(2), 'hex'))
+        await (await getSigner(LEDGER_INDEX)).signMessage(Buffer.from(next.request.message.slice(2), 'hex'))
       ).toBe(next.result.signature);
       expect(world.fake.events.filter((e) => e.type === 'open').length).toBe(opens + 2);
     });
@@ -597,8 +595,8 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
       const controller = new AbortController();
 
       const error = await cancelWhileHeld(
-        () =>
-          getSigner(LEDGER_INDEX, { signal: controller.signal }).signTypedData(c.request.typed_data, {
+        async () =>
+          (await getSigner(LEDGER_INDEX, { signal: controller.signal })).signTypedData(c.request.typed_data, {
             expectedHash: c.request.expected_hash,
           }),
         controller
@@ -625,7 +623,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
       const c = world.device.play('msg-live-1');
       world.device.hold((hex) => hex.startsWith('e002'));
       const error = await expireWhileHeld(
-        () => getSigner(LEDGER_INDEX).signMessage(Buffer.from(c.request.message.slice(2), 'hex')),
+        async () => (await getSigner(LEDGER_INDEX)).signMessage(Buffer.from(c.request.message.slice(2), 'hex')),
         DEVICE_MS
       );
       expect(error.code).toBe('LEDGER_UNRESPONSIVE');
@@ -634,7 +632,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
 
       const next = world.device.play('msg-live-1');
       expect(
-        await getSigner(LEDGER_INDEX).signMessage(Buffer.from(next.request.message.slice(2), 'hex'))
+        await (await getSigner(LEDGER_INDEX)).signMessage(Buffer.from(next.request.message.slice(2), 'hex'))
       ).toBe(next.result.signature);
     });
 
@@ -642,7 +640,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
       const c = world.device.play('tx-type0-chain-100-parity-0');
       world.device.hold((hex) => hex.startsWith('e004'));
       const error = await expireWhileHeld(
-        () => getSigner(LEDGER_INDEX).signTransaction(signerTx(c.request.tx)),
+        async () => (await getSigner(LEDGER_INDEX)).signTransaction(signerTx(c.request.tx)),
         USER_MS
       );
       expect(error.code).toBe('LEDGER_TIMEOUT');
@@ -653,7 +651,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
   test('an unplug while the device waits: LEDGER_DISCONNECTED; plugged in again, the next operation works', async () => {
     const c = world.device.play('typed-mail');
     world.device.hold((hex) => hex.startsWith('e00c'));
-    const signing = getSigner(LEDGER_INDEX)
+    const signing = (await getSigner(LEDGER_INDEX))
       .signTypedData(c.request.typed_data, { expectedHash: c.request.expected_hash })
       .catch((err) => err);
     await until(() => world.fake.ledger.held !== null, 'the device to wait');
@@ -666,7 +664,7 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
     world.fake.plug();
     const next = world.device.play('typed-mail');
     expect(
-      await getSigner(LEDGER_INDEX).signTypedData(next.request.typed_data, {
+      await (await getSigner(LEDGER_INDEX)).signTypedData(next.request.typed_data, {
         expectedHash: next.request.expected_hash,
       })
     ).toBe(next.result.signature);

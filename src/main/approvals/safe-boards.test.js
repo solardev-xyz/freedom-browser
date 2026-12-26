@@ -5,6 +5,10 @@
 
 const { createSafeBoards, boardChoices, STEPS } = require('./safe-boards');
 const { createExecutionHolds } = require('../wallet/safe/execution-holds');
+const { createAccountResolve } = require('../wallet/account-resolve');
+const { getIcapAddress } = require('ethers');
+const { derivedAddress, fakeAccountsCore, metaOf, SET_ASIDE } = require('../../../test/helpers/accounts-resolve-core');
+const kinds = require('../../renderer/approvals/approvals-kinds.js');
 
 const SAFE = '0x3333333333333333333333333333333333333333';
 const OWNER_A = '0x1111111111111111111111111111111111111111';
@@ -55,20 +59,23 @@ function backends({ threshold = 2 } = {}) {
     cancelled: [],
     swept: 0,
     signs: [],
+    executorIndex: 0,
+    // Each owner's row as the core's state gives it: its address as the
+    // owner's record stores it.
+    owners: [
+      { index: 0, address: OWNER_A, type: 'mnemonic' },
+      { index: 5, address: OWNER_B, type: 'ledger' },
+      { index: 6, address: OWNER_C, type: 'remote' },
+    ],
   };
-  const owners = [
-    { index: 0, address: OWNER_A, type: 'mnemonic' },
-    { index: 5, address: OWNER_B, type: 'ledger' },
-    { index: 6, address: OWNER_C, type: 'remote' },
-  ];
   const snapshot = (extra = {}) => ({
     safeIndex: SAFE_INDEX,
     chainId: 100,
     safeTxHash: state.hash,
     threshold,
     collected: state.signed.size,
-    owners: owners.map((owner) => ({ ...owner, signed: state.signed.has(owner.index) })),
-    executorIndex: 0,
+    owners: state.owners.map((owner) => ({ ...owner, signed: state.signed.has(owner.index) })),
+    executorIndex: state.executorIndex,
     display: { site: 'bzz://evil', label: 'sending everything', amount: '1' },
     createdAt: 1,
     status: state.superseded ? 'superseded' : 'awaiting',
@@ -229,18 +236,36 @@ function setup(options = {}) {
       },
       log: { warn: () => {} },
     });
+  // The wallet's accounts, as the identity core answers `accounts.resolve
+  // {}` over its records (freedom-browser #1566): `state.records` holds
+  // them, `state.meta` (SET_ASIDE) another file in their place, and
+  // `state.accountsFail` a code the core's answer fails with.
+  state.meta = null;
+  state.records = [
+    { index: 0, name: 'Main Wallet', address: OWNER_A, type: 'mnemonic' },
+    { index: 5, name: 'Ledger 1', address: OWNER_B, type: 'ledger' },
+    { index: 6, name: 'Phone', address: OWNER_C, type: 'remote' },
+    { index: SAFE_INDEX, name: 'Team Safe', address: SAFE, type: 'safe' },
+  ];
+  state.accountsFail = null;
   const boardsWith = () => createSafeBoards({
     executionHolds: holdsOn(),
-    getDerivedWallets: async () => {
+    resolveAccounts: async () => {
       const hook = state.beforeWallets;
       state.beforeWallets = null;
       if (hook) hook();
-      return [
-      { index: 0, name: 'Main Wallet', address: OWNER_A, type: 'mnemonic' },
-      { index: 5, name: 'Ledger 1', address: OWNER_B, type: 'ledger' },
-      { index: 6, name: 'Phone', address: OWNER_C, type: 'remote' },
-      { index: SAFE_INDEX, name: 'Team Safe', address: SAFE, type: 'safe' },
-      ];
+      // The vault's keys are the addresses its owners' records store (this
+      // suite's vault), unless a test says a key is another (`state.keys`).
+      const file = () => state.meta ?? metaOf(state.records);
+      const core = fakeAccountsCore(file, {
+        unlocked: state.unlocked,
+        fail: state.accountsFail,
+        derive: (index) =>
+          state.keys?.[index] ??
+          (Array.isArray(file()?.derivedWallets) ? file().derivedWallets.find((r) => r?.index === index)?.address : null) ??
+          derivedAddress(index),
+      });
+      return createAccountResolve(core).resolveAll();
     },
     chainName: (id) => (id === 100 ? 'Gnosis Chain' : null),
     nativeSymbol: () => 'xDAI',
@@ -248,6 +273,9 @@ function setup(options = {}) {
     messages,
     walletPrompt: jest.fn((windowId, spec) => {
       prompts.push([windowId, spec.kind]);
+      // The panel shows it (#1599: the board is open once one of its
+      // prompts is shown).
+      spec.onShown?.();
       return current.ask(spec);
     }),
     walletUnlock: jest.fn(async (windowId, view) => {
@@ -407,7 +435,10 @@ describe('a Safe send\'s board, a page\'s or the wallet\'s own', () => {
       chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       tx: { to: TO, value: '400000000000000000', data: '0xabcd' },
       transfer: null,
-      executor: { index: 0, name: 'Main Wallet', address: OWNER_A },
+      // The account that pays, as the core resolves it: the vault's key.
+      // The vault's key at 0, which this suite's vault holds at the
+      // address its record stores.
+      executor: { index: 0, name: 'Main Wallet', address: require('ethers').getAddress(OWNER_A) },
       step: STEPS.COLLECT,
     });
     expect(JSON.stringify(view)).not.toContain('sending everything');
@@ -1065,6 +1096,257 @@ describe('a send board is bound to the SafeTx it shows', () => {
     ]);
     expect(env.sends.tx.mock.calls.every(([, hash]) => hash === HASH_A)).toBe(true);
     expect(env.sends.execute).toHaveBeenCalledWith(SAFE_INDEX, { safeTxHash: HASH_A });
+  });
+});
+
+// freedom-browser #1566, option B (Codex's fifth, sixth and eighth looks): a
+// board's accounts are the identity core's (`accounts.resolve {}`,
+// wallet/safe/safe-accounts.js). The Safe, an owner or the executor at an
+// index two records name (the core's `duplicate`), a Safe's index that no
+// Safe's record names, or an owner whose record no longer holds the address
+// the Safe knows it by (the core's `recorded_address`), isn't one account
+// Freedom can name: nothing is signed or executed. A message's board
+// refuses; a send's offers only its discard, so its entry can still be
+// discarded (the eighth look). Accounts the core can't read refuse either
+// board, never a guess.
+describe("a board's accounts, as the identity core reads them", () => {
+  const UNKNOWN = { code: 'ACCOUNT_UNKNOWN' };
+  // A send's board then offers only its discard; a message's refuses.
+  const DISCARD_ONLY = 'discard only';
+  const BOARDS = {
+    "the wallet's board": (env) => env.boards.openWalletBoard(WINDOW, SAFE_INDEX),
+    "a page's send board": (env) => env.boards.runSendBoard(env.context, { safeIndex: SAFE_INDEX, safeTxHash: HASH_A }),
+    "a page's message board": (env) => env.boards.runMessageBoard(env.context, { safeIndex: SAFE_INDEX, token: 'session-1' }),
+  };
+  const KINDS = { "the wallet's board": 'wallet.safe_board', "a page's send board": 'eth.safe_send' };
+  const duplicateOwner = (state) => state.records.push({ index: 5, name: 'Another', address: TO, type: 'mnemonic' });
+  const ownerMoved = (state) => {
+    state.records = state.records.map((record) => (record.index === 6 ? { ...record, address: TO } : record));
+  };
+  const CASES = [
+    ['an owner at an index two records name', duplicateOwner, DISCARD_ONLY],
+    ['the Safe at an index two records name', (state) => state.records.push({ index: SAFE_INDEX, name: 'Other Safe', address: TO, type: 'safe' }), DISCARD_ONLY],
+    [
+      'the executor at an index two records name',
+      (state) => {
+        // An executor that owns nothing, so only its own index refuses.
+        state.executorIndex = 7;
+        state.records.push({ index: 7, name: 'Payer', address: TO, type: 'mnemonic' }, { index: 7, name: 'Another', address: SAFE, type: 'mnemonic' });
+      },
+      DISCARD_ONLY,
+    ],
+    ['an owner whose record holds another address now', ownerMoved, DISCARD_ONLY],
+    [
+      'an owner no longer in the wallet',
+      (state) => {
+        state.records = state.records.filter((record) => record.index !== 6);
+      },
+      DISCARD_ONLY,
+    ],
+    [
+      "the Safe's index no Safe's record now",
+      (state) => {
+        state.records = state.records.map((record) => (record.index === SAFE_INDEX ? { ...record, type: 'mnemonic' } : record));
+      },
+      DISCARD_ONLY,
+    ],
+    ["the wallet's accounts the core can't read", (state) => (state.accountsFail = 'storage'), UNKNOWN],
+    ['a reply too large to say', (state) => (state.accountsFail = 'state_unknown'), UNKNOWN],
+    ['a vault-meta.json the core set aside', (state) => (state.meta = SET_ASIDE), UNKNOWN],
+    // Before the metadata handoff the core's own error goes on as it is.
+    ['the core before the metadata handoff', (state) => (state.accountsFail = 'not_moved'), { code: 'not_moved' }],
+  ];
+  /** The panel's own check of a board's view (approvals-kinds.js): a page's names its tab's guest. */
+  const fits = (kind, view) =>
+    kinds.checkMessage({
+      handle: 'c'.repeat(64),
+      revision: 1,
+      guest: kind.startsWith('wallet.') ? null : 1,
+      kind,
+      site: { key: 'freedom:wallet', label: 'Your wallet' },
+      view,
+    }).valid;
+  const settled = (run) =>
+    run.then(
+      (outcome) => ({ outcome }),
+      (error) => ({ error })
+    );
+
+  describe.each(Object.keys(BOARDS))('%s', (board) => {
+    const message = board.includes('message');
+    // A message has no executor to name.
+    const cases = message ? CASES.filter(([label]) => !label.startsWith('the executor')) : CASES;
+    test.each(cases)('%s: nothing signed or executed, even at its threshold', async (_label, change, expected) => {
+      // None signed (the sweep would sign and show the board), one (the
+      // sweep would meet the threshold) and two (at the threshold as it
+      // opens: a send executes, a message completes, before any view).
+      for (const signed of [[], [5], [0, 5]]) {
+        const env = setup();
+        change(env.state);
+        env.state.signed = new Set(signed);
+        const run = settled(BOARDS[board](env));
+        await flush();
+        if (expected === DISCARD_ONLY && !message) {
+          // Only its discard (Codex's eighth look at #1566), in a view that
+          // names none of the wallet's accounts, and fits the panel.
+          expect(env.panel.shown).toHaveLength(1);
+          const { view, choices } = env.panel.last();
+          expect(view).toMatchObject({
+            step: STEPS.CHANGED,
+            changed: [],
+            safe: { index: SAFE_INDEX, name: '', address: null },
+            executor: null,
+          });
+          expect(view.owners.map((owner) => [owner.index, owner.name, owner.address])).toEqual([
+            [0, '', OWNER_A],
+            [5, '', OWNER_B],
+            [6, '', OWNER_C],
+          ]);
+          expect(fits(KINDS[board], view)).toBe(true);
+          expect(choices({ action: 'sign', owner: 6 })).toBeNull();
+          expect(choices({ action: 'retry' })).toBeNull();
+          expect(choices({ action: 'send' })).toBeNull();
+          expect(choices({ action: 'discard' })).toEqual({ action: 'discard' });
+          await env.panel.decide(false);
+          expect(await run).toEqual({ outcome: { outcome: 'parked' } });
+        } else {
+          expect(await run).toEqual({ error: expect.objectContaining(expected === DISCARD_ONLY ? UNKNOWN : expected) });
+          expect(env.panel.shown).toEqual([]);
+        }
+        expect(env.state.signs).toEqual([]);
+        expect(env.sends.execute).not.toHaveBeenCalled();
+        expect(env.unlocks).toEqual([]);
+        expect(env.fees).toEqual([]);
+      }
+    });
+  });
+
+  // Codex's eighth look at #1566: an entry already pending stays
+  // discardable, whatever became of its accounts.
+  test.each(Object.keys(KINDS))("%s: its discard, asked again, discards the entry, even at its threshold", async (board) => {
+    const env = setup();
+    duplicateOwner(env.state);
+    env.state.signed = new Set([0, 5]);
+    const run = BOARDS[board](env);
+    await flush();
+    expect(env.panel.last().view.step).toBe(STEPS.CHANGED);
+    await env.panel.decide(true, { action: 'discard' });
+    expect(env.panel.last().view.step).toBe(STEPS.DISCARD);
+    expect(fits(KINDS[board], env.panel.last().view)).toBe(true);
+    await env.panel.decide(true, { action: 'discard' });
+    expect(await run).toEqual({ outcome: 'discarded', safeTxHash: HASH_A });
+    expect(env.state.cancelled).toEqual([HASH_A]);
+    expect(env.state.signs).toEqual([]);
+    expect(env.sends.execute).not.toHaveBeenCalled();
+  });
+
+  // Codex's eighth look at #1566: the core gives each owner's address as its
+  // record stores it (bare hex, or ICAP, are valid), and the resolver its
+  // `recorded_address`, checksummed. The same address in both forms is the
+  // same owner: the board shows the core's checksummed form, and an
+  // execution its threshold allows goes on.
+  test.each([
+    ['without 0x', OWNER_C.slice(2)],
+    ['as ICAP', getIcapAddress(OWNER_C)],
+  ])("an owner's address stored %s, in its record and the Safe's state: the board shows it checksummed, and executes", async (_label, stored) => {
+    const env = setup();
+    env.state.records = env.state.records.map((record) => (record.index === 6 ? { ...record, address: stored } : record));
+    env.state.owners = env.state.owners.map((owner) => (owner.index === 6 ? { ...owner, address: stored } : owner));
+    const run = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+    await flush();
+    const { view } = env.panel.last();
+    expect(view.owners.map((owner) => [owner.name, owner.address])).toEqual([
+      ['Main Wallet', OWNER_A],
+      ['Ledger 1', OWNER_B],
+      ['Phone', OWNER_C],
+    ]);
+    expect(fits('wallet.safe_board', view)).toBe(true);
+    await env.panel.decide(true, { action: 'sign', owner: 5 });
+    expect((await run).outcome).toBe('executed');
+    expect(env.sends.execute).toHaveBeenCalledTimes(1);
+  });
+
+  // Codex's eighth look at #1566: a choice made on a view, after the user's
+  // wait, checks the accounts again right before the owner signs.
+  describe.each([
+    ["a page's message board", 'message'],
+    ["the wallet's board", 'send'],
+  ])('%s', (_label, kind) => {
+    test.each([
+      ['named twice', duplicateOwner],
+      ['holding another address', ownerMoved],
+    ])('an owner\'s account %s while the board shows: the chosen owner signs nothing', async (_change, change) => {
+      // 2 of 3: the sweep signs the vault owner, and the Ledger's signature would meet the threshold.
+      const env = setup();
+      const open =
+        kind === 'message'
+          ? () => env.boards.runMessageBoard(env.context, { safeIndex: SAFE_INDEX, token: 'session-1' })
+          : () => env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+      const run = settled(open());
+      await flush();
+      expect(env.panel.shown).toHaveLength(1);
+      expect(env.state.signs).toEqual([undefined]);
+      change(env.state);
+      await env.panel.decide(true, { action: 'sign', owner: 5 });
+      // The sweep's alone: the Ledger was never asked.
+      expect(env.state.signs).toEqual([undefined]);
+      if (kind === 'message') {
+        expect(await run).toEqual({ error: expect.objectContaining(UNKNOWN) });
+        expect(env.panel.shown).toHaveLength(1);
+      } else {
+        expect(env.panel.last().view.step).toBe(STEPS.CHANGED);
+        await env.panel.decide(false);
+        expect(await run).toEqual({ outcome: { outcome: 'parked' } });
+      }
+      expect(env.sends.execute).not.toHaveBeenCalled();
+    });
+  });
+
+  test("the executor's fee confirmed while an owner's account came to be named twice: nothing executed, only the discard offered", async () => {
+    const env = setup();
+    env.state.signed = new Set([0, 5]);
+    const offer = { executorIndex: 0, chainId: 100, to: SAFE, value: '0', data: '0x', gasLimit: '90000', gasPrice: '1' };
+    env.state.executeFails.push(Object.assign(coded('needs confirmation', 'FEE_CHECK_NEEDS_CONFIRMATION'), { offer }));
+    env.state.feeHold = deferred();
+    const run = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+    await flush();
+    expect(env.fees).toHaveLength(1);
+    duplicateOwner(env.state);
+    env.state.feeHold.resolve();
+    await flush();
+    // The fee's own attempt alone: the confirmed fee executes nothing.
+    expect(env.sends.execute).toHaveBeenCalledTimes(1);
+    expect(env.panel.last().view.step).toBe(STEPS.CHANGED);
+    await env.panel.decide(false);
+    expect(await run).toEqual({ outcome: 'parked' });
+  });
+
+  // Codex's ninth look at #1566: after the fee's approval, a second record
+  // at the Safe's index (the right one first) and `safe.pending` failing
+  // once. The SafeTx last read is still the board's, but its accounts are
+  // checked only on a state read again: the board ends with the read's
+  // error, and nothing executes a second time.
+  test.each(Object.keys(KINDS))("%s: the executor's fee confirmed, then the board's state unreadable while the Safe came to be named twice: the board refuses, nothing executed again", async (board) => {
+    const env = setup();
+    env.state.signed = new Set([0, 5]);
+    const offer = { executorIndex: 0, chainId: 100, to: SAFE, value: '0', data: '0x', gasLimit: '90000', gasPrice: '1' };
+    env.state.executeFails.push(Object.assign(coded('needs confirmation', 'FEE_CHECK_NEEDS_CONFIRMATION'), { offer }));
+    env.state.feeHold = deferred();
+    const run = settled(BOARDS[board](env));
+    await flush();
+    expect(env.fees).toHaveLength(1);
+    env.state.records.push({ index: SAFE_INDEX, name: 'Other Safe', address: TO, type: 'safe' });
+    let reads = 0;
+    env.sends.refresh = jest.fn(async () => {
+      reads += 1;
+      if (reads === 1) throw new Error('the core is busy');
+    });
+    env.state.feeHold.resolve();
+    expect(await run).toEqual({ error: expect.objectContaining({ message: 'the core is busy' }) });
+    expect(env.sends.refresh).toHaveBeenCalledTimes(1);
+    expect(env.sends.execute).toHaveBeenCalledTimes(1);
+    expect(env.state.executed).toEqual([{ safeTxHash: HASH_A }]);
+    expect(env.panel.shown).toEqual([]);
   });
 });
 

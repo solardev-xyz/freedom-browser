@@ -3236,6 +3236,25 @@ describe('Agent UI', () => {
     );
   });
 
+  // Round 36: the error names the batch Freedom selected, never that no
+  // usable batch exists anywhere.
+  // Round 37: the selected batch no longer usable, told apart from no
+  // eligible batch at all.
+  test.each([
+    ['POSTAGE_SELECTION_UNUSABLE', 'The postage batch selected for this upload is not usable now'],
+    ['POSTAGE_UNAVAILABLE', 'No eligible listed postage batch is usable now'],
+  ])('a postage error (%s) says what was found', async (errorCode, said) => {
+    const ctx = await loadAgentUi();
+    ctx.elements['agent-prompt'].value = 'Publish the site';
+    ctx.elements['agent-run'].dispatch('click');
+    await flush();
+    ctx.emit({ type: 'run_started', conversationId: 'conversation_test', runId: 'run_test', userText: 'Publish the site' });
+    ctx.emit({ type: 'tool_started', conversationId: 'conversation_test', runId: 'run_test', toolCallId: 'tool_publish', operation: 'swarm_publish', label: 'Publishing dist' });
+    ctx.emit({ type: 'tool_finished', conversationId: 'conversation_test', runId: 'run_test', toolCallId: 'tool_publish', operation: 'swarm_publish', status: 'failed', errorCode, label: 'Published dist' });
+    expect(ctx.elements['agent-run-message'].textContent).toContain(said);
+    expect(ctx.elements['agent-run-message'].textContent).not.toContain('No usable postage batch is available');
+  });
+
   test('explains partial failure and does not present an unsafe blind retry', async () => {
     const ctx = await loadAgentUi();
     ctx.elements['agent-prompt'].value = 'Submit the application';
@@ -5507,12 +5526,16 @@ describe('Agent UI', () => {
     const summary = ctx.elements['agent-publication-summary'].children.map(child => child.textContent).join('\n');
     expect(summary).toContain('Private draft link (encrypted)');
     expect(summary).toContain('cccccccc…cccccccc');
-    expect(summary).toContain('≈ 0.0000123 xBZZ of this batch’s prepaid storage (about 6 chunks). Nothing new is bought.');
+    // An approximate chunk count, no cost bound (round 35).
+    expect(summary).toContain('About 6 chunks, stamped with this batch. Nothing new is bought.');
+    expect(summary).not.toMatch(/xBZZ|At most/);
     expect(summary).toContain('3 days');
     const warning = ctx.elements['agent-publication-postage-warning'];
     expect(warning.hidden).toBe(false);
     expect(warning.dataset.level).toBe('warn');
-    expect(warning.textContent).toBe('This postage batch expires in 3 days. After that the content can no longer be retrieved unless the batch is extended in Storage.');
+    // Coverage, as Storage says it; never that extending is the only way (round 35).
+    expect(warning.textContent).toBe('This postage batch’s coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then.');
+    expect(warning.textContent).not.toMatch(/unless|extended|only/);
     const finding = ctx.elements['agent-publication-findings'].querySelectorAll('.agent-publication-finding-badge')[0];
     expect(finding.textContent).toBe('Third party · warning');
     await new Promise(resolve => setTimeout(resolve, 650));
@@ -5554,6 +5577,15 @@ describe('Agent UI', () => {
     expect(ctx.elements['agent-publication-postage-warning'].dataset.level).toBe('critical');
     expect(ctx.elements['agent-publication-postage-warning'].textContent).toContain('has expired');
 
+    ctx.elements['agent-approval-decline'].dispatch('click');
+    await flush();
+    // A countdown the node doesn't confirm (round 31): "Not known yet", and
+    // no expiry warning.
+    ask('approval_unknown', { postage: { status: 'ready', batchId: 'c'.repeat(64), usable: true, ttlSeconds: 0, expiry: 'unknown' } });
+    summary = ctx.elements['agent-publication-summary'].children.map(child => child.textContent).join('\n');
+    expect(summary).toContain('Not known yet');
+    expect(summary).not.toContain('Expired');
+    expect(ctx.elements['agent-publication-postage-warning'].hidden).toBe(true);
     ctx.elements['agent-approval-decline'].dispatch('click');
     await flush();
     ask('approval_none', { postage: { status: 'none' } });

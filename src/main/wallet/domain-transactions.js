@@ -4,6 +4,7 @@ const { getAddress, formatEther } = require('ethers');
 const { DomainError, refuse } = require('../domains/contracts');
 
 const walletName = wallet => String(wallet.name || `Wallet ${wallet.index + 1}`).replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 80);
+const SIGNING_TYPES = ['mnemonic', 'ledger', 'remote'];
 
 // Shared wallet bridge. DomainService supplies an already encoded typed plan;
 // this module has no page API and never accepts calldata from an Agent tool.
@@ -22,17 +23,44 @@ class DomainTransactions {
     this.getGasPrices = options.getGasPrices || require('./transaction-service').getGasPrices;
     this.signAndRecord = options.signAndRecord || require('./tx-recorder').signAndRecord;
     this.getSigner = options.getSigner || require('./signers').getSigner;
+    // Which account signs, as the identity core answers it (./account-resolve.js, or a fake of it).
+    this.accounts = options.accounts || require('./account-resolve');
     this.balance = options.balance || (async address => {
       const response = await require('../networks/chain-data').request(1, 'eth_getBalance', [address, 'latest']);
       return BigInt(response.result);
     });
   }
+  // The account as the identity core signs as it (`accounts.resolve`,
+  // freedom-browser #1566), asked before anything is shown: two records at
+  // the index, a device account gone, a record signing would refuse, or
+  // accounts the core can't read now refuse here, so no approval is asked
+  // for a step that can't be sent and the operation stays ready to retry
+  // (Codex's eighth look at #1566). Only an account the wallet lists is
+  // offered; a vault account the lock alone stops goes on, and the
+  // approval offers the unlock.
   async account(index) {
     if (index !== undefined && (!Number.isSafeInteger(index) || index < 0)) refuse('Choose a valid Freedom wallet account.', 'DOMAIN_INVALID');
-    const selected = index ?? this.identity.getActiveWalletIndex();
-    const wallet = (await this.identity.getDerivedWallets()).find(item => item.index === selected);
-    if (!wallet || !['mnemonic', 'ledger', 'remote'].includes(wallet.type)) refuse('Choose a supported Freedom wallet: local, Ledger or remote.');
-    return { index: wallet.index, address: getAddress(wallet.address), type: wallet.type, name: walletName(wallet) };
+    let account;
+    try {
+      // The core's active account (Codex's eighth look at #1566).
+      const selected = index ?? (await this.identity.resolveActiveWalletIndex());
+      ({ account } = await this.accounts.resolveIndex(selected));
+    } catch (error) {
+      throw this.#refusal(error);
+    }
+    const type = this.accounts.typeOf(account);
+    if (account.recorded === false || !SIGNING_TYPES.includes(type)) refuse('Choose a supported Freedom wallet: local, Ledger or remote.');
+    const refused = this.accounts.signingRefusal(account);
+    if (refused) throw this.#refusal(refused);
+    // A locked vault's record that holds no address: only the vault can say which it is.
+    if (!account.address) refuse('Unlock your wallet so Freedom can tell which account this is.');
+    return { index: account.index, address: getAddress(account.address), type, name: walletName(account) };
+  }
+  // An account refusal (./account-resolve.js) as a domain refusal, so the
+  // reason reaches the Agent: nothing was asked or sent. Any other error
+  // stays as it is.
+  #refusal(error) {
+    return this.accounts.isAccountRefusal(error) ? new DomainError('DOMAIN_UNAVAILABLE', error.message) : error;
   }
   // Whether an address is one of this profile's own wallets, decided from the
   // wallet list itself, never from anything a model says about the address.
@@ -81,11 +109,41 @@ class DomainTransactions {
     await context.revalidate();
     await checkBalance();
     context.signal?.throwIfAborted();
+    // The signer before the journal (Codex's eighth look at #1566): its own
+    // refusal (two records at the index now, a device account gone) comes
+    // while nothing has been handed to it, so no dispatch marker says the
+    // step may have been sent, and the operation stays ready to retry.
+    let signer;
+    try {
+      // `expect`: the account the user approved (approved-accounts.js).
+      signer = await this.getSigner(account.index, { expect: require('./approved-accounts').expectOf(account) });
+    } catch (error) {
+      throw this.#refusal(error);
+    }
+    // The account the signer signs as, against the one the approval showed
+    // (Codex's eighth look at #1566). The check after approval comes before
+    // the last balance check, and the record can change during it: another
+    // valid path at the index is another key and address, another kind of
+    // account another device. Either is refused here, before the dispatch
+    // marker, so nothing is sent and the step stays ready. The signer's own
+    // address is the one it signs with (a vault signer keeps the first it
+    // answers), so it is asked last.
+    const now = await this.account(account.index);
+    let signerAddress;
+    try {
+      signerAddress = this.accounts.canonicalAddress(await signer.getAddress());
+    } catch (error) {
+      throw this.#refusal(error);
+    }
+    if (now.type !== account.type || now.address !== account.address || signerAddress !== account.address) {
+      refuse('The wallet account changed after approval. Nothing was sent.');
+    }
+    context.signal?.throwIfAborted();
     // Journal durably before signing/broadcast; failure from this point is
     // uncertain until reconciled. No signer failure authorizes a second send.
     await context.beforeSend();
     context.signal?.throwIfAborted();
-    return this.signAndRecord(tx, this.getSigner(account.index), {
+    return this.signAndRecord(tx, signer, {
       kind: require('./tx-recorder').KINDS.DAPP_SEND, fromAddress: account.address,
       metadata: { domainOperationId: plan.id, domain: plan.name, domainStep: plan.step },
     });

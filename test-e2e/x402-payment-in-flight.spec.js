@@ -182,6 +182,8 @@ function stubMainIpc(electronApp, ledger, accepts = [USDC_ACCEPT], detectionId =
       url: 'https://pay.example/article',
       accepts,
       initialSelectionIndex: 0,
+      // The payer main read the card for, as main's own handler says (#1599).
+      account: { index: ledger.index, address: ledger.address },
     }));
     replace('x402:get-all-permissions', () => ({ success: true, permissions: [] }));
 
@@ -230,6 +232,12 @@ async function openPaymentCard(electronApp, window, ledger, { id = 4101, entries
       return typeof guestId;
     })
     .toBe('number');
+  // The tab's own page loaded first: the 402 stands in for that page's, so
+  // no commit after it leaves the page (main refuses a payment whose page
+  // was left, at the panel as at Pay, #1599).
+  await expect
+    .poll(() => electronApp.evaluate(({ webContents }, id) => webContents.fromId(id)?.isLoading() ?? true, guestId))
+    .toBe(false);
   await detect402(electronApp, { guestId, id, entries });
   return guestId;
 }
@@ -474,10 +482,11 @@ test('closing the paying tab mid-payment releases the sidebar instead of brickin
   await stubMainIpc(electronApp, LEDGER);
   // The card carries the detectionId get-details hands it, so the stub has
   // to report the id the real detector below mints (`req-<request id>`).
-  await electronApp.evaluate(({ ipcMain }) => {
+  await electronApp.evaluate(({ ipcMain }, ledger) => {
     ipcMain.removeHandler('x402:get-details');
     ipcMain.handle('x402:get-details', () => ({
       success: true,
+      account: { index: ledger.index, address: ledger.address },
       detectionId: 'req-4242',
       url: 'https://pay.example/segment/0',
       accepts: [{
@@ -496,7 +505,7 @@ test('closing the paying tab mid-payment releases the sidebar instead of brickin
       }],
       initialSelectionIndex: 0,
     }));
-  });
+  }, LEDGER);
   await window.evaluate(async (ledger) => {
     const { walletState } = await import('./lib/wallet/wallet-state.js');
     walletState.derivedWallets = [ledger];
@@ -511,6 +520,12 @@ test('closing the paying tab mid-payment releases the sidebar instead of brickin
     return tabs.getActiveWebview()?.getWebContentsId() ?? null;
   });
   expect(typeof guestId).toBe('number');
+  // The new tab's own page loaded first: the held 402 is that page's, so no
+  // navigation after it leaves the page (main refuses a held request whose
+  // page was left, at the panel as at Pay, #1599).
+  await expect
+    .poll(() => electronApp.evaluate(({ webContents }, id) => webContents.fromId(id)?.isLoading() ?? true, guestId))
+    .toBe(false);
 
   // Real 402 detection on that tab: mints the detectionId, stores the
   // detection and fires x402:approval-needed through the real sendToHost.

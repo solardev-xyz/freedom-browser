@@ -438,8 +438,9 @@ const SETTINGS_KEY_WRITERS = new Map([
 
 // Settings only main writes, from no renderer at all, the chrome included:
 // main's records of payments that may still land (publish-setup-service.js),
-// so no renderer can clear the hold on a second top-up or swap.
-const MAIN_ONLY_SETTINGS = Object.freeze(['antPendingTopUps', 'antPendingSwaps']);
+// so no renderer can clear the hold on a second top-up or swap, nor the
+// warning of a buy that may have paid.
+const MAIN_ONLY_SETTINGS = Object.freeze(['antPendingTopUps', 'antPendingSwaps', 'antUnresolvedPurchases']);
 
 /**
  * @returns {string[]} the keys of `settings` that `event`'s sender may not

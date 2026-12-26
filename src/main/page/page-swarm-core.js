@@ -78,6 +78,7 @@ const { isStateUnknown } = require('../core/core-client');
 const { swarmIoPool } = require('../core/swarm-io-pool');
 const { methodRow } = require('./page-methods');
 const { bindingOf, getCoreRequests, pageContextOf } = require('./page-core-requests');
+const nodeReads = require('../swarm/node-read-boundary');
 
 const METHOD = 'swarm.request';
 // Main's description of a page's request before its prompt (#1416's add).
@@ -145,6 +146,45 @@ function failure(err) {
     return { error: { code: INTERNAL_ERROR_CODE, message, data: { outcome: 'unknown' } } };
   }
   return { error: { code: INTERNAL_ERROR_CODE, message } };
+}
+
+// The core's own words when its read of a batch on Gnosis failed.
+const GNOSIS_READ_FAILED = 'Could not read the batch from Gnosis:';
+
+/**
+ * What the core's answer to a site's `swarm_addBatch` (its `swarm.describe`,
+ * or the add itself) says of the batch asked about, for the read boundary
+ * (node-read-boundary.js, Codex round 39), or null. The core reads that
+ * batch on Gnosis itself: `batch_expired` (no balance left) and
+ * `batch_not_found` say so, and its own 4900 when it couldn't read the batch
+ * there; a description, or an add's answer that names the batch, gives its
+ * depth there. Only an answer about the ID asked for
+ * counts: never the page's parameter alone.
+ */
+function coreBatchAnswer(id, out) {
+  const asked = typeof id === 'string' ? id.replace(/^0x/i, '').toLowerCase() : null;
+  if (!asked) return null;
+  const reason = out?.error?.data?.reason;
+  if (reason === 'batch_expired') return { verdict: 'expired' };
+  if (reason === 'batch_not_found') return { verdict: 'absent' };
+  // The core couldn't read the batch on Gnosis (cored v0.46.0 add_batch.rs:
+  // 4900, `node-not-ready`, this message's own prefix) before any node read:
+  // that batch unconfirmed, never another 4900 (round 41).
+  if (out?.error?.code === 4900 && reason === 'node-not-ready' && typeof out.error.message === 'string' && out.error.message.startsWith(GNOSIS_READ_FAILED)) {
+    return { verdict: 'unreadable' };
+  }
+  const batch = isPlainObject(out?.result?.batch) ? out.result.batch : isPlainObject(out?.result) ? out.result : null;
+  const named = typeof batch?.batchId === 'string' ? batch.batchId.replace(/^0x/i, '').toLowerCase() : null;
+  if (named !== asked || !Number.isInteger(batch.depth)) return null;
+  // Its expiry too, when it gives one (the core's clock plus 5 x
+  // floor(balance / price) seconds, round 49), and an explicit null apart:
+  // a description that read the balance and price and found no whole block
+  // left (round 50). Missing or another value says nothing.
+  // Only the description's (its own rounding): an add's nested batch comes
+  // from the node's stamp status, whose seconds round otherwise (round 51).
+  const described = batch === out.result;
+  const expiresAt = described && (typeof batch.expiresAt === 'string' || batch.expiresAt === null) ? batch.expiresAt : undefined;
+  return { verdict: 'live', depth: batch.depth, ...(expiresAt !== undefined ? { expiresAt } : {}) };
 }
 
 // As swarm-provider-ipc.js's invalidParams.
@@ -337,6 +377,10 @@ function createSwarmCoreExecute(deps = {}) {
     let unheld = false;
     let reply;
     const coreMethod = describe ? DESCRIBE : METHOD;
+    // The core reads the batch of a site's add on Gnosis itself: what it
+    // answers of that batch is recorded at the read boundary, by when this
+    // was sent and for the node it was sent to (Codex round 39).
+    const batchRead = method === 'swarm_addBatch' ? nodeReads.beginBatch({ id: params?.batchId, backend: nodeBackend(context) }) : null;
     try {
       reply = await client.request(coreMethod, body, { caller: 'page', page }, {
         watchdogMs: watchdogMs(coreMethod, deadlineMs ?? undefined),
@@ -381,6 +425,10 @@ function createSwarmCoreExecute(deps = {}) {
     // Pooled, the result comes with its release (service-client.js).
     const { result: answered, release } = pool ? reply : { result: reply, release: () => {} };
     const out = pageAnswer(answered);
+    if (batchRead) {
+      const said = coreBatchAnswer(params?.batchId, out);
+      if (said) nodeReads.settle(batchRead, { ok: true, status: 200, data: said });
+    }
     handOn(context, release);
     if (!describe && VAULT_TIMER_METHODS.has(method) && out.result) {
       try {
@@ -443,4 +491,5 @@ module.exports = {
   createSwarmCoreExecute,
   swarmCoreDependencies,
   pageAnswer,
+  coreBatchAnswer,
 };

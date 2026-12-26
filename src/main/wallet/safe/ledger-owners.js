@@ -219,7 +219,7 @@ async function signPending(safeIndex, owner, safeTxHash) {
     owner,
     () =>
       vault().safe.signOwner(
-        { safe: safeIndex, owner, safe_tx_hash: safeTxHash },
+        { safe: safeIndex, owner, safe_tx_hash: safeTxHash, expect: require('./safe-accounts').expectFor(safeIndex) },
         {
           device: {
             path: ledger.path,
@@ -254,7 +254,7 @@ async function signMessage(safeIndex, owner, entry) {
   if (!sameText(bound.hash, entry.hash)) throw messageNotBound();
   return signedByOwner(owner, () =>
     vault().safe.messageSign(
-      { safe: safeIndex, session: entry.session, owner },
+      { safe: safeIndex, session: entry.session, owner, expect: require('./safe-accounts').expectFor(safeIndex) },
       {
         device: {
           path: ledger.path,

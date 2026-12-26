@@ -509,6 +509,9 @@ function createApprovalsDocuments({
   // A window's panel is gone while the window stays (page-requests.js
   // `panelGone`): its prompts close, and none opens there again.
   onLost = () => {},
+  // The panel reports a prompt on screen, for the revision main sent last
+  // (page-requests.js `promptShown`, #1599).
+  onShown = () => {},
   windowShows = defaultWindowShows,
   dialogs = require('../windows/native-dialogs'),
   windowFocused = (window) => window.isFocused(),
@@ -926,6 +929,12 @@ function createApprovalsDocuments({
     });
   }
 
+  /** Whether a wallet send's Ledger holds window `windowId`'s panel now (`holdForDeviceWait`). */
+  function isHeld(windowId) {
+    const record = Number.isInteger(windowId) ? byWindow.get(windowId) : null;
+    return Boolean(record && record.deviceWaits.size > 0);
+  }
+
   /**
    * `approvals:ledger-cancel` from a window's own document: the Cancel on
    * its line for the wallet send whose Ledger signs, through main, as the
@@ -1059,6 +1068,7 @@ function createApprovalsDocuments({
     }
     record.report = { handle, at: now() };
     trace({ kind: 'shown', window: record.windowId, handle, revision: record.revision, at: record.report.at });
+    safely(() => onShown(record.windowId, handle));
     return { ok: true };
   }
 
@@ -1459,6 +1469,7 @@ function createApprovalsDocuments({
     hashOnlyShown,
     holdForDeviceWait,
     whenUnheld,
+    isHeld,
     ledgerCancel: ledgerCancelFrom,
     rearm,
   };
@@ -1482,6 +1493,7 @@ function getApprovalsDocuments() {
           : require('../page/page-requests').getPageRequests().decideInWindow(windowId, payload),
       cancel: (windowId, payload) => require('../page/page-requests').getPageRequests().cancelInWindow(windowId, payload),
       onLost: (windowId) => require('../page/page-requests').getPageRequests().panelGone(windowId),
+      onShown: (windowId, handle) => require('../page/page-requests').getPageRequests().promptShown(windowId, handle),
       themeSetting: () => settings.loadSettings().theme,
       onThemeChange: (listener) =>
         settings.onSettingsChanged((merged, previous) => {
@@ -1536,6 +1548,20 @@ function whenLedgerHoldEnds(windowId) {
     return shared.whenUnheld(windowId);
   } catch {
     return Promise.resolve();
+  }
+}
+
+/**
+ * Whether a wallet send's Ledger holds window `windowId` now (`isHeld`),
+ * read in the caller's turn: an x402 auto-payment from a device account
+ * checks it again in the very turn it is authorized (x402/sign-flow.js).
+ */
+function ledgerHeldNow(windowId) {
+  if (!shared) return false;
+  try {
+    return shared.isHeld(windowId) === true;
+  } catch {
+    return false;
   }
 }
 
@@ -1600,5 +1626,6 @@ module.exports = {
   registerApprovalsIpc,
   holdApprovalsForDeviceWait,
   whenLedgerHoldEnds,
+  ledgerHeldNow,
   enableApprovalsTestHooks,
 };

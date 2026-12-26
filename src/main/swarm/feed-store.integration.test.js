@@ -162,7 +162,15 @@ describeIfCurrent(
           if (kase.vault === 'locked') await core.request('vault.lock', {}, shell);
 
           const mainSide = {
-            chrome: (channel, args) => modules.mainHandlers.get(channel)({}, ...args),
+            // A signer switch's answer carries main's own word on the feed
+            // rule it turns off (feed-store.js `switchingSigner`), which the
+            // reference has no part in: left out of the answers compared.
+            chrome: async (channel, args) => {
+              const answer = await modules.mainHandlers.get(channel)({}, ...args);
+              if (!answer || typeof answer !== 'object' || !Object.hasOwn(answer, 'feedAutoApprove')) return answer;
+              const { feedAutoApprove: _feedAutoApprove, ...state } = answer;
+              return state;
+            },
             main: (op, args) => modules.feeds.coreOps[op](...mainOpArgs(op, args)[0]),
             vault: (to) =>
               to === 'unlock'

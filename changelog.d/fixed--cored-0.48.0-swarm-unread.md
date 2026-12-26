@@ -1,0 +1,1 @@
+- A Swarm switch, "Ask each time" or Disconnect that didn't go through says when Swarm is still starting, Freedom can't read the permission files, or the change must wait, and a Disconnect says whether the site is still connected, or that its result is unknown ([#1634](https://github.com/solardev-xyz/freedom-browser/pull/1634))

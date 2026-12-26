@@ -217,6 +217,7 @@ const { CHUNK_SIZE, MAX_SLOTS, SLOT_CHARGE, decodeSpan } = require('./swarm-tree
 const { swarmIoPool } = require('./swarm-io-pool');
 const { pieceBody } = require('./dweb-shell');
 const { callAnt } = require('../swarm/ant-api-call');
+const nodeReads = require('../swarm/node-read-boundary');
 const { UNREACHABLE_CODES } = require('../dweb/plan-executor');
 const { isLoopbackGatewayUrl } = require('../ipfs/gateway-transport');
 
@@ -1557,9 +1558,12 @@ class SwarmShell {
     const timeout = new AbortController();
     const timer = this.setTimer(() => timeout.abort(), READY_TIMEOUT_MS);
     const life = AbortSignal.any([signal, entry.life.signal, timeout.signal]);
+    // A boundary read (Codex round 48): the node's status names the
+    // chequebook its settlement runs on.
+    let boundaryRead = nodeReads.begin({ method: 'GET', path: nodeReads.PATHS.node, backend: entry.backend });
     try {
       const response = await callAnt(entry.backend, {
-        path: '/node',
+        path: nodeReads.PATHS.node,
         method: 'GET',
         headers: new Headers(Object.entries(MAIN_HEADERS)),
         signal: life,
@@ -1568,6 +1572,8 @@ class SwarmShell {
       const body = response.body ?? emptyBody();
       if (response.status < 200 || response.status > 299) {
         cancelBody(body);
+        nodeReads.settle(boundaryRead, { ok: false, status: response.status });
+        boundaryRead = null;
         return NODE_STOPPED;
       }
       const read = await readWhole(body, READY_BODY, life);
@@ -1577,11 +1583,15 @@ class SwarmShell {
       const decoder = new TextDecoder();
       let text = '';
       for (const chunk of read.chunks) text += decoder.decode(chunk, { stream: true });
-      JSON.parse(text + decoder.decode());
+      const data = JSON.parse(text + decoder.decode());
+      nodeReads.settle(boundaryRead, { ok: true, status: response.status, data });
+      boundaryRead = null;
       return { ok: true };
     } catch {
       return NODE_STOPPED;
     } finally {
+      // Not read whole: a failed read.
+      nodeReads.settle(boundaryRead, {});
       this.clearTimer(timer);
     }
   }
@@ -1689,11 +1699,19 @@ class SwarmShell {
     const life = AbortSignal.any([signal, entry.life.signal]);
     const upload =
       spec && !life.aborted ? new Upload(this, entry, call, ticket.step, spec, life) : null;
+    // A read of the batch list or one batch (a site's storage status,
+    // Storage's list, the agent's): the node's own answer, read whole, is
+    // recorded at the read boundary (node-read-boundary.js, Codex round 38)
+    // before the core gets it. Never a site's subset of it. A read cancelled
+    // by its caller records nothing.
+    let boundaryRead = null;
     const failed = (code) => {
       // A body not taken whole is withdrawn before the answer (D4).
       upload?.withdraw();
       shrink(0);
       settle(null);
+      if (!life.aborted) nodeReads.settle(boundaryRead, {});
+      boundaryRead = null;
       return { failed: code };
     };
     if (life.aborted) return failed('aborted');
@@ -1723,6 +1741,14 @@ class SwarmShell {
         if (!sending) return failed(life.aborted ? 'aborted' : 'error');
       }
       let response;
+      // A read of the list or a batch waits while a resize samples its own
+      // (node-read-boundary.js gate, Codex round 58).
+      const turn = nodeReads.gate({ method: call.method, path: target(call) });
+      if (turn) {
+        await turn;
+        if (life.aborted) return failed('aborted');
+      }
+      boundaryRead = nodeReads.begin({ method: call.method, path: target(call), backend: entry.backend });
       try {
         response = await callAnt(entry.backend, {
           path: target(call),
@@ -1796,6 +1822,14 @@ class SwarmShell {
       }
       if (whole.failed) return failed(whole.failed);
       const { chunks, length, allocated } = whole;
+      if (boundaryRead) {
+        nodeReads.settle(boundaryRead, {
+          ok,
+          status,
+          data: nodeReads.parsedBody(Buffer.concat(chunks).toString('utf8')),
+        });
+        boundaryRead = null;
+      }
       // The charge, over the body as read: its blocks, its base64 and the
       // serialized reply (0015's sum, the blocks' storage for `m`), and the
       // grammar's one copy of it when the grammar reads this answer.

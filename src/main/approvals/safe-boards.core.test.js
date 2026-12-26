@@ -16,13 +16,22 @@ jest.mock('electron', () => ({
 jest.mock('../networks/network-registry', () => ({
   getAllNetworks: () => ({ 100: { name: 'Gnosis Chain', nativeSymbol: 'xDAI' } }),
 }));
-jest.mock('../identity-manager', () => ({
-  getDerivedWallets: async () => [
-    { index: 0, name: 'Main Wallet', address: '0x' + '0a'.repeat(20), type: 'mnemonic' },
-    { index: 1, name: 'Second', address: '0x' + '0b'.repeat(20), type: 'mnemonic' },
-    { index: 5, name: 'Joint', address: '0x' + '55'.repeat(20), type: 'safe' },
-  ],
-}));
+// The wallet's accounts, as the identity core answers `accounts.resolve`
+// over them (freedom-browser #1566): the board checks the Safe's owners
+// against these records.
+const mockRecords = [
+  { index: 0, name: 'Main Wallet', address: '0x' + '0a'.repeat(20), type: 'mnemonic' },
+  { index: 1, name: 'Second', address: '0x' + '0b'.repeat(20), type: 'mnemonic' },
+  { index: 5, name: 'Joint', address: '0x' + '55'.repeat(20), type: 'safe' },
+];
+jest.mock('../wallet/account-resolve', () => {
+  const core = require('../../../test/helpers/accounts-resolve-core');
+  // The vault's keys are the addresses its records store (this suite's vault).
+  return core.accountResolveFor(() => core.metaOf(mockRecords), {
+    unlocked: true,
+    derive: (index) => mockRecords.find((r) => r.index === index)?.address ?? core.derivedAddress(index),
+  });
+});
 const mockBoard = { state: null };
 jest.mock('../wallet/safe/core-sends', () => ({
   cachedState: () => mockBoard.state,
@@ -114,8 +123,8 @@ test("each turn reads the core's board again before it reads the state", async (
     call: () => null,
   };
   const shown = [];
+  // Its accounts: the core's answer over the records above (the default).
   const boards = createSafeBoards({
-    getDerivedWallets: async () => [],
     sends,
     messages: {},
     walletPrompt: async (_windowId, spec) => {
@@ -180,7 +189,7 @@ describe("getSafeBoards' send steps on the core", () => {
     mockBoard.state = state(2);
     expect(await getSafeBoards().openWalletBoard(3, 5)).toMatchObject({ outcome: 'executed' });
     // Asked in the board's window for the Safe's offer main holds; no token.
-    expect(coreSends.confirmOfferedFee).toHaveBeenCalledWith({ approvals: expect.any(Object), windowId: 3, safeIndex: 5, askId: 'ask-1' });
+    expect(coreSends.confirmOfferedFee).toHaveBeenCalledWith({ approvals: expect.any(Object), windowId: 3, safeIndex: 5, askId: 'ask-1', onShown: expect.any(Function) });
     expect(transactions.executeSafePending.mock.calls).toEqual([
       [5, { safeTxHash: HASH }],
       [5, { feeConfirmation: { feeAskId: 'ask-1' }, safeTxHash: HASH }],
@@ -344,4 +353,169 @@ describe('an older entry, and a changed Safe, in the approvals document (PR 9)',
       expect(fits(after)).toBe(true);
     }
   );
+});
+
+// #1599: the wallet's board says when it has opened, one of its prompts
+// shown in the panel, apart from how it ends; a prompt queued and closed
+// unseen, or refused, opens nothing, and a second request for the same Safe
+// shares the first one's opening.
+describe('the wallet board opening', () => {
+  const boardsWith = ({ walletPrompt, walletUnlock = async () => ({ approve: false }), confirmExecutorFee = async () => null, current = state(1), sends = {} }) => {
+    let now = current;
+    return createSafeBoards({
+      getDerivedWallets: async () => [],
+      sends: {
+        refresh: async () => {},
+        state: () => now,
+        tx: (_i, hash) => (now?.safeTxHash === hash ? now.call : null),
+        sign: async () => now,
+        execute: jest.fn(),
+        cancel: jest.fn(),
+        call: () => null,
+        ...sends,
+        set: (next) => (now = next),
+      },
+      messages: {},
+      walletPrompt,
+      walletUnlock,
+      confirmExecutorFee,
+      watchWindow: () => () => {},
+    });
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  test('opened when its first prompt is the one the panel shows, before it ends', async () => {
+    let decide;
+    const boards = boardsWith({
+      walletPrompt: (_w, spec) => {
+        spec.onShown?.();
+        return new Promise((resolve) => (decide = resolve));
+      },
+    });
+    const onOpened = jest.fn();
+    const ending = boards.openWalletBoard(3, 5, { onOpened });
+    await flush();
+    expect(onOpened).toHaveBeenCalledTimes(1);
+    decide({ approve: false, choices: {} });
+    await expect(ending).resolves.toEqual({ outcome: 'parked' });
+    expect(onOpened).toHaveBeenCalledTimes(1);
+  });
+
+  test('a prompt queued behind another and closed unseen opens nothing', async () => {
+    let close;
+    const boards = boardsWith({ walletPrompt: () => new Promise((resolve) => (close = resolve)) });
+    const onOpened = jest.fn();
+    const ending = boards.openWalletBoard(3, 5, { onOpened });
+    await flush();
+    expect(onOpened).not.toHaveBeenCalled();
+    close({ closed: 'cancelled' });
+    await expect(ending).resolves.toMatchObject({ outcome: 'closed' });
+    expect(onOpened).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['no panel', { closed: 'cancelled' }],
+    ['the prompt budget', { error: { code: -32005, message: 'Too many prompts' } }],
+  ])('not opened when the panel refused its prompt (%s)', async (_label, refusal) => {
+    const boards = boardsWith({ walletPrompt: () => Promise.resolve(refusal) });
+    const onOpened = jest.fn();
+    await boards.openWalletBoard(3, 5, { onOpened });
+    expect(onOpened).not.toHaveBeenCalled();
+  });
+
+  test('a second request while the first is starting shares its opening: both not opened when the first finds nothing', async () => {
+    let refreshed;
+    const firstRead = new Promise((resolve) => (refreshed = resolve));
+    const boards = boardsWith({
+      walletPrompt: jest.fn(),
+      current: null,
+      // The first read waits; any after it answers at once.
+      sends: { refresh: () => firstRead },
+    });
+    const first = jest.fn();
+    const second = jest.fn();
+    const one = boards.openWalletBoard(3, 5, { onOpened: first });
+    const two = boards.openWalletBoard(4, 5, { onOpened: second });
+    refreshed();
+    await expect(one).resolves.toEqual({ outcome: 'gone' });
+    await expect(two).resolves.toEqual({ outcome: 'gone' });
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  test('a second request once the first has opened: opened too, as `open`, the end staying with the first', async () => {
+    let decide;
+    const boards = boardsWith({
+      walletPrompt: (_w, spec) => {
+        spec.onShown?.();
+        return new Promise((resolve) => (decide = resolve));
+      },
+    });
+    const first = jest.fn();
+    const second = jest.fn();
+    const one = boards.openWalletBoard(3, 5, { onOpened: first });
+    await flush();
+    await expect(boards.openWalletBoard(4, 5, { onOpened: second })).resolves.toEqual({ outcome: 'open' });
+    expect(second).toHaveBeenCalledTimes(1);
+    decide({ approve: false, choices: {} });
+    await expect(one).resolves.toEqual({ outcome: 'parked' });
+  });
+
+  test("a Safe at its threshold asking for the vault's unlock first: opened when that prompt shows", async () => {
+    const locked = Object.assign(new Error('Vault is locked'), { code: 'VAULT_LOCKED' });
+    let answer;
+    const boards = boardsWith({
+      current: state(2),
+      walletPrompt: () => new Promise(() => {}),
+      walletUnlock: (_w, _view, options) => {
+        options?.onShown?.();
+        return new Promise((resolve) => (answer = resolve));
+      },
+      sends: { execute: jest.fn(async () => { throw locked; }) },
+    });
+    mockHolds.current.attempt = () => true;
+    const onOpened = jest.fn();
+    void boards.openWalletBoard(3, 5, { onOpened });
+    await flush();
+    await flush();
+    expect(onOpened).toHaveBeenCalledTimes(1);
+    answer({ approve: false });
+  });
+
+  test("a Safe at its threshold whose executor's fee is asked first: opened when that prompt shows, not before", async () => {
+    const offer = { feeAskId: 'ask-1', feeAskAgain: false, safeIndex: 5, executorIndex: 0, chainId: 100, to: '0x' + '55'.repeat(20), value: '0' };
+    const needsFee = Object.assign(new Error("This payment's network fee needs your confirmation."), {
+      code: 'FEE_CHECK_NEEDS_CONFIRMATION',
+      feeCheck: { above: true },
+      offer,
+    });
+    let show;
+    const boards = boardsWith({
+      current: state(2),
+      walletPrompt: () => new Promise(() => {}),
+      confirmExecutorFee: (_w, _offer, options) => {
+        show = options?.onShown;
+        return new Promise(() => {});
+      },
+      sends: { execute: jest.fn(async () => { throw needsFee; }) },
+    });
+    mockHolds.current.attempt = () => true;
+    const onOpened = jest.fn();
+    void boards.openWalletBoard(3, 5, { onOpened });
+    await flush();
+    await flush();
+    // Asked, still queued behind another prompt: not open yet.
+    expect(typeof show).toBe('function');
+    expect(onOpened).not.toHaveBeenCalled();
+    show();
+    expect(onOpened).toHaveBeenCalledTimes(1);
+  });
+
+  test('not opened with no window, or no Safe', async () => {
+    const boards = boardsWith({ walletPrompt: () => new Promise(() => {}) });
+    const onOpened = jest.fn();
+    await expect(boards.openWalletBoard(null, 5, { onOpened })).resolves.toEqual({ outcome: 'no-window' });
+    await expect(boards.openWalletBoard(3, -1, { onOpened })).resolves.toEqual({ outcome: 'gone' });
+    expect(onOpened).not.toHaveBeenCalled();
+  });
 });

@@ -157,6 +157,10 @@ function setup({ deviceDeps = {}, coreSendDeps = {}, coreClient = null, chainSer
     chainHold: null,
     chainWaits: 0,
     chainGen: null,
+    // The Safe indexes main checked before a Safe's send prompt
+    // (safe-accounts.js `checkRecord`), and, while set, its refusal.
+    safeChecks: [],
+    safeRefusal: null,
   };
   const networks = {
     1: { name: 'Ethereum', nativeSymbol: 'ETH' },
@@ -201,6 +205,10 @@ function setup({ deviceDeps = {}, coreSendDeps = {}, coreClient = null, chainSer
         return state.chainGen;
       }),
     // The core's Safe backend, whose hello declares `safe3` (SAFE-3's PR 7).
+    checkSafeAccounts: async (safeIndex) => {
+      state.safeChecks.push(safeIndex);
+      if (state.safeRefusal) throw state.safeRefusal;
+    },
   });
   const sent = [];
   const requests = createPageRequests({
@@ -1606,6 +1614,120 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(env.core.sent.at(-1).params.world.paused).toBe(true);
   });
 
+  // freedom-core #702 (cored 0.48.0): once `vault_meta` is moved, a rule's
+  // `{ send }` carries the sender the vault confirmed as `send.expect`, in
+  // `sign.transaction`'s own shape, which main passes on unchanged.
+  test("a rule's send with the core's send.expect: checked against the account main listed, passed on unchanged beside { standing }; on a token's send, in another shape, kind or address, it sends nothing", async () => {
+    const { getAddress } = require('ethers');
+    const { env, paid } = sendSetup();
+    const lower = '0x' + 'ab'.repeat(20);
+    const shown = getAddress(lower);
+    env.state.wallets = [{ index: 0, name: 'Main Wallet', address: lower, type: 'mnemonic' }];
+    const page = env.tab();
+    const ruled = (sender) => async () => ({ send: { kind: 'dapp-send', account: 0, tx: CORE_TX, standing: true, expect: sender } });
+    env.core.script = ruled({ address: shown, kind: 'vault' });
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: SEND_HASH });
+    expect(env.prompts()).toEqual([]);
+    // As the core spelled it, beside the rule's authorization.
+    expect(paid.signed[0].authorized).toEqual({
+      page: env.core.sent[0].context.page,
+      standing: { paused: false },
+      expect: { address: shown, kind: 'vault' },
+    });
+    expect(paid.turns).toEqual([[KEY_A, false]]);
+    // A vault account main listed with no address (none stored, the vault
+    // locked when it was listed): the core's own check stands.
+    env.state.wallets = [{ index: 0, name: 'Main Wallet', type: 'mnemonic' }];
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: SEND_HASH });
+    expect(paid.signed[1].authorized.expect).toEqual({ address: shown, kind: 'vault' });
+    env.state.wallets = [{ index: 0, name: 'Main Wallet', address: lower, type: 'mnemonic' }];
+    // Crossed: another kind, a member missing or added, another address or
+    // a malformed one, no object; and on a token's send.
+    for (const crossed of [
+      { address: shown, kind: 'ledger' },
+      { address: shown },
+      { kind: 'vault' },
+      { address: shown, kind: 'vault', index: 0 },
+      { address: SECOND, kind: 'vault' },
+      { address: '0xabab', kind: 'vault' },
+      { address: 7, kind: 'vault' },
+      null,
+      shown,
+    ]) {
+      env.core.script = ruled(crossed);
+      expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ error: SEND_MISMATCH });
+    }
+    sending(env, sendAsk, (a) => ({ send: { ...tokenSend(a).send, expect: { address: shown, kind: 'vault' } } }));
+    expect((await approveSend(env, page)).answer).toEqual({ error: SEND_MISMATCH });
+    expect(env.state.discarded).toEqual([TOKEN]);
+    // The account main lists by the time it signs is at another address:
+    // gone, with nothing signed.
+    env.core.script = async () => {
+      env.state.wallets = [{ index: 0, name: 'Main Wallet', address: SECOND, type: 'mnemonic' }];
+      return { send: { kind: 'dapp-send', account: 0, tx: CORE_TX, standing: true, expect: { address: shown, kind: 'vault' } } };
+    };
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({
+      error: { code: -32603, message: 'The connected account is no longer available' },
+    });
+    expect(paid.signed).toHaveLength(2);
+  });
+
+  // With `vault_meta` moved (every build's hello names it), the core names
+  // the sender of every rule's send: one that carries none is no answer of
+  // that core's, told apart from one whose `expect` lacks a member. Before
+  // the move (a hello taking no store), a rule's send carries none.
+  test("a rule's send with no send.expect, from a core that took vault_meta: sends nothing; before the move it goes", async () => {
+    const { env, paid } = sendSetup();
+    const page = env.tab();
+    const ruled = (extra = {}) => async () => ({ send: { kind: 'dapp-send', account: 0, tx: CORE_TX, standing: true, ...extra } });
+    env.core.hello = { core_version: '0.48.0', store_moved: ['vault_meta', 'intents'] };
+    env.core.script = ruled();
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ error: SEND_MISMATCH });
+    env.core.script = ruled({ expect: { address: ACCOUNT } });
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ error: SEND_MISMATCH });
+    expect(paid.signed).toEqual([]);
+    env.core.script = ruled({ expect: { address: ACCOUNT, kind: 'vault' } });
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: SEND_HASH });
+    // A core that took no store: none to name.
+    env.core.hello = { core_version: '0.48.0', store_moved: [] };
+    env.core.script = ruled();
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: SEND_HASH });
+    expect(paid.signed).toHaveLength(2);
+  });
+
+  // freedom-core #702: the core refuses a signature as another account than
+  // the one approved (`signer_changed`, a token's bound address or a rule's
+  // `expect`), or at an index two records name (`ACCOUNT_INDEX_SHARED`):
+  // the page hears main's words (vault-backend.js), the token is burnt, and
+  // nothing is asked or sent again.
+  test("signer_changed and a shared index, for a token's send and a rule's: main's words to the page, the token discarded, nothing sent again", async () => {
+    const { env, paid } = sendSetup();
+    const page = env.tab();
+    const refusals = [
+      Object.assign(new Error('The account changed while you were approving; nothing was signed. Please review it again.'), {
+        code: 'signer_changed',
+        data: { index: 0 },
+      }),
+      Object.assign(new Error("Two accounts in your wallet have this account's number, so Freedom can't tell which one this is."), {
+        code: 'invalid_argument',
+        data: { code: 'ACCOUNT_INDEX_SHARED' },
+      }),
+    ];
+    for (const refusal of refusals) {
+      paid.refuse = refusal;
+      const asked = env.core.sent.length;
+      sending(env, sendAsk, (a) => tokenSend(a));
+      expect((await approveSend(env, page)).answer).toEqual({ error: { code: -32603, message: refusal.message } });
+      env.core.script = async () => ({ send: { kind: 'dapp-send', account: 0, tx: CORE_TX, standing: true } });
+      expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ error: { code: -32603, message: refusal.message } });
+      // One request each, never asked again.
+      expect(env.core.sent).toHaveLength(asked + 2);
+    }
+    expect(paid.signed).toEqual([]);
+    expect(paid.committed).toEqual([]);
+    expect(env.state.discarded).toEqual([TOKEN, TOKEN]);
+  });
+
   test('a device\'s send: a Ledger\'s signer presents the core\'s payload with the handle and PageContext, cancellable; a phone\'s job gets the same; a payload for another send is refused, nothing spent', async () => {
     const { env, paid } = sendSetup();
     const page = env.tab();
@@ -2116,6 +2238,8 @@ describe('sends through the relay (0012 APB-4c)', () => {
           handle: expect.stringMatching(/^[0-9a-f]{64}$/),
           page: pc,
           display,
+          // The page's checks, again right before safe.propose (core-sends.js).
+          siteHolds: expect.any(Function),
         });
         expect(Object.keys(safe.started.at(-1).display)).toEqual(Object.keys(display));
         expect(board.view).toMatchObject({ safeIndex: SAFE, state: { safeTxHash: SAFE_TX_HASH } });
@@ -2876,7 +3000,7 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
               if (method === 'chain.configure') continue;
               const result =
                 method === 'core.hello'
-                  ? { protocol: 2, core_version: '0.47.0', capabilities: ['streams'], safe3: true }
+                  ? { protocol: 2, core_version: '0.48.0', capabilities: ['streams'], safe3: true }
                   : method === 'eip1193.request'
                     ? { result: '0x' + '77'.repeat(32) }
                     : {};
@@ -3004,6 +3128,7 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
         handle: shown.handle,
         page: pc,
         display: { site: KEY_A, asset: null, toAddress: getAddress(CALL.to), amount: '0', label: expect.stringMatching(/^a contract call to /) },
+        siteHolds: expect.any(Function),
       },
     ]);
     const board = env.prompts().at(-1);
@@ -3014,6 +3139,57 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
     await guard(async () => safe.settle({ safeIndex: SAFE, safeTxHash: SAFE_TX_HASH, outcome: 'executed', hash: EXEC_HASH }));
     expect(await asked).toEqual({ result: EXEC_HASH });
     expect(decided).toBeInstanceOf(Promise);
+  });
+
+  // Codex's ninth look at #1566: the core builds the SafeTx and asks its
+  // prompt before main's own check before `safe.propose`. The Safe and the
+  // owners main's record lists are checked before that prompt opens: a
+  // refusal shows nothing, the core hears a closed prompt and mints nothing,
+  // and the page gets the refusal.
+  test("a Safe whose index, or an owner's, two records name: no prompt, the core's closed, nothing proposed; the page gets the refusal", async () => {
+    const { env, safe } = coreSetup();
+    env.state.safeRefusal = Object.assign(
+      new Error("Two accounts in your wallet have this Safe's number, so Freedom can't tell which one it is. Nothing was signed or sent."),
+      { code: 'ACCOUNT_UNKNOWN', reason: 'safe' }
+    );
+    const page = env.tab();
+    const answers = asking(env, builtAsk(), (answer) => builtDevice(answer));
+    const asked = await page.ask('eth_sendTransaction', [CALL]);
+    expect(asked).toEqual({ error: { code: -32603, message: env.state.safeRefusal.message } });
+    expect(env.state.safeChecks).toEqual([SAFE]);
+    expect(answers).toEqual([{ prompt: PROMPT, closed: 'cancelled' }]);
+    expect(env.prompts()).toEqual([]);
+    expect(safe.proposed).toEqual([]);
+
+    // Its accounts holding again: the prompt shows.
+    env.state.safeRefusal = null;
+    const again = page.ask('eth_sendTransaction', [CALL]);
+    await flush();
+    expect(env.state.safeChecks).toEqual([SAFE, SAFE]);
+    expect(env.prompts().map((shown) => shown.kind)).toEqual(['eth.send']);
+    env.decide(env.prompts()[0].handle, false, {});
+    expect(await again).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+  });
+
+  test("a vault account's send, or a Safe's signature, checks no Safe before its prompt", async () => {
+    const { env } = coreSetup();
+    env.state.safeRefusal = Object.assign(new Error('refused'), { code: 'ACCOUNT_UNKNOWN' });
+    env.state.grants.set('*', { walletIndex: 0 });
+    const page = env.tab();
+    asking(env, (id, pc) => sendAsk(id, pc), () => ({ error: { code: 4001, message: 'User rejected the request' } }));
+    const sent = page.ask('eth_sendTransaction', [CALL]);
+    await flush();
+    expect(env.prompts().map((shown) => shown.kind)).toEqual(['eth.send']);
+    env.decide(env.prompts()[0].handle, false, {});
+    await sent;
+    env.state.grants.set('*', { walletIndex: SAFE });
+    asking(env, (id, pc) => signAsk(id, pc, { account: SAFE, offered: [false] }), () => ({ result: '0x' }));
+    const signed = page.ask('personal_sign', [MESSAGE, SAFE_ADDRESS]);
+    await flush();
+    expect(env.prompts().map((shown) => shown.kind)).toEqual(['eth.send', 'eth.sign']);
+    env.decide(env.prompts()[1].handle, false, {});
+    await signed;
+    expect(env.state.safeChecks).toEqual([]);
   });
 
   // freedom-core #697: the core's propose answered too large for one frame

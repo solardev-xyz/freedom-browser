@@ -147,12 +147,19 @@ async function loadCard({ activeGuestId = 7, unlocked = true, wallets } = {}) {
     identityView: createElement('div'),
   };
   const hiders = [];
+  // The sidebar's turn: one more each time a screen takes it or the user
+  // dismisses the screens.
+  const sidebar = { turn: 0, visible: true };
   jest.doMock('./wallet-state.js', () => ({
     walletState,
     registerScreenHider: (fn) => hiders.push(fn),
     hideAllSubscreens: jest.fn(() => hiders.forEach((fn) => fn())),
+    takeSidebar: jest.fn(() => { sidebar.turn += 1; walletState.identityView?.classList.add('hidden'); return true; }),
+    currentSidebarTurn: jest.fn(() => sidebar.turn),
+    sidebarClaimPending: jest.fn(() => false),
   }));
-  jest.doMock('../sidebar.js', () => ({ open: jest.fn() }));
+  const openSidebarPanel = jest.fn();
+  jest.doMock('../sidebar.js', () => ({ open: openSidebarPanel, isVisible: () => sidebar.visible }));
   const recordFor = (index) => (wallets || defaultWallets).find((w) => w.index === index);
   jest.doMock('./wallet-utils.js', () => ({
     escapeHtml: (text) => String(text),
@@ -179,6 +186,9 @@ async function loadCard({ activeGuestId = 7, unlocked = true, wallets } = {}) {
 
   const card = elements['sidebar-siwe-signin'];
   return {
+    sidebar,
+    hiders,
+    openSidebarPanel,
     elements,
     electronAPI,
     confirmSigning,
@@ -461,6 +471,52 @@ describe('SIWE sign-in card', () => {
     expect(ctx.electronAPI.siwePrepare).toHaveBeenLastCalledWith({ id: 'c2', walletIndex: 2 });
   });
 
+  // Codex's seventh review of #1599, §4: the newer challenge queued while the
+  // dead card signed stays deferred when the card parks: a draft opened, or
+  // the sidebar dismissed, before going back to its tab keeps it waiting.
+  test.each([
+    ['a draft opened', () => {
+      const sendScreen = { id: 'sidebar-send' };
+      const state = { up: true };
+      global.document.querySelector = (selector) => (selector === '#sidebar .sidebar-subscreen:not(.hidden)' && state.up ? sendScreen : null);
+      return () => { state.up = false; };
+    }],
+    ['the sidebar dismissed', (ctx) => {
+      ctx.sidebar.turn += 1;
+      ctx.sidebar.visible = false;
+      return () => { ctx.sidebar.visible = true; };
+    }],
+  ])('a newer challenge that arrived during a failed signature, %s before its tab is back: it waits for a free sidebar', async (_label, occupy) => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const ctx = await loadCard();
+      await ctx.arrive(challenge({ rememberedAddress: '0x90F79bf6EB2c4f870365E785982E1f101E93b906' }));
+      let decline;
+      ctx.electronAPI.siweComplete.mockImplementation(() => new Promise((resolve) => (decline = resolve)));
+      ctx.elements['siwe-signin-approve'].dispatch('click', {});
+      await settle();
+      await ctx.arrive(challenge({ id: 'c2' }));
+      await ctx.switchTo(3);
+      decline({ success: false, error: 'Rejected on the device' });
+      await settle();
+      const free = occupy(ctx);
+      const opened = ctx.openSidebarPanel.mock.calls.length;
+      await ctx.switchTo(7);
+      jest.advanceTimersByTime(3000);
+      await settle();
+      expect(ctx.shown()).toBe(false);
+      expect(ctx.openSidebarPanel).toHaveBeenCalledTimes(opened);
+      free();
+      jest.advanceTimersByTime(1000);
+      await settle();
+      expect(ctx.shown()).toBe(true);
+      expect(ctx.electronAPI.siwePrepare).toHaveBeenLastCalledWith({ id: 'c2', walletIndex: 2 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('a vault check answered after the user picked a Ledger does not lock the Ledger out', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const ctx = await loadCard();
@@ -557,5 +613,235 @@ describe('SIWE sign-in card', () => {
     await ctx.arrive(challenge({ id: 'c2', statement: 'Again' }));
     expect(ctx.shown()).toBe(true);
     expect(ctx.electronAPI.siwePrepare).toHaveBeenLastCalledWith({ id: 'c2', walletIndex: 2 });
+  });
+});
+
+// Codex's third review of #1599, 4: a challenge read that answers after the
+// user opened another screen (a Send) or closed the sidebar shows nothing
+// over it; parked, it comes back at the next eligible return.
+describe('a challenge read overtaken', () => {
+  test.each([
+    ['a Send opened meanwhile', (ctx) => (ctx.sidebar.turn += 1)],
+    ['the sidebar closed meanwhile', (ctx) => (ctx.sidebar.turn += 1)],
+  ])('%s: no screen hidden, no card; it comes back when its tab is shown again', async (_label, meanwhile) => {
+    const ctx = await loadCard();
+    let reply;
+    ctx.electronAPI.siweGetChallenge.mockImplementationOnce(() => new Promise((resolve) => (reply = resolve)));
+    const hider = jest.fn();
+    ctx.hiders.push(hider);
+    await ctx.arrive(challenge());
+    meanwhile(ctx);
+    reply(challenge());
+    await settle();
+    expect(hider).not.toHaveBeenCalled();
+    expect(ctx.shown()).toBe(false);
+    await ctx.switchTo(3);
+    await ctx.switchTo(7);
+    expect(ctx.shown()).toBe(true);
+  });
+
+  test("parked by a Send, then its tab left and shown again with the Send still up: it waits, and comes back once the Send is gone", async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      const ctx = await loadCard();
+      let reply;
+      ctx.electronAPI.siweGetChallenge.mockImplementationOnce(() => new Promise((resolve) => (reply = resolve)));
+      const hider = jest.fn();
+      ctx.hiders.push(hider);
+      await ctx.arrive(challenge());
+      // A Send the user opened: it took the sidebar, and is up.
+      ctx.sidebar.turn += 1;
+      const sendScreen = { id: 'sidebar-send' };
+      let sendUp = true;
+      global.document.querySelector = (selector) => (selector === '#sidebar .sidebar-subscreen:not(.hidden)' && sendUp ? sendScreen : null);
+      reply(challenge());
+      await settle();
+      expect(ctx.shown()).toBe(false);
+      await ctx.switchTo(3);
+      await ctx.switchTo(7);
+      jest.advanceTimersByTime(3000);
+      await settle();
+      expect(hider).not.toHaveBeenCalled();
+      expect(ctx.shown()).toBe(false);
+      // The Send is closed: the next try shows the card.
+      sendUp = false;
+      jest.advanceTimersByTime(1000);
+      await settle();
+      expect(ctx.shown()).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("parked again, it never takes the place of a newer challenge for its tab", async () => {
+    const ctx = await loadCard();
+    let reply;
+    ctx.electronAPI.siweGetChallenge.mockImplementationOnce(() => new Promise((resolve) => (reply = resolve)));
+    await ctx.arrive(challenge());
+    ctx.sidebar.turn += 1;
+    // A newer 401 on the same tab, queued while the first was read.
+    const newer = { ...challenge(), id: 'c2' };
+    ctx.electronAPI.siweGetChallenge.mockImplementationOnce(() => new Promise(() => {}));
+    await ctx.arrive(newer);
+    reply(challenge());
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    ctx.electronAPI.siweGetChallenge.mockImplementation(async ({ id }) => (id === 'c2' ? newer : challenge()));
+    await ctx.switchTo(3);
+    await ctx.switchTo(7);
+    expect(ctx.electronAPI.siweGetChallenge).toHaveBeenLastCalledWith({ id: 'c2' });
+  });
+});
+
+// Codex's fifth review of #1599, §4: every deferred challenge comes back
+// only onto an open, free sidebar.
+describe('a deferred challenge', () => {
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] }));
+  afterEach(() => jest.useRealTimers());
+  const sendUpWhile = () => {
+    const sendScreen = { id: 'sidebar-send' };
+    const state = { up: true };
+    global.document.querySelector = (selector) => (selector === '#sidebar .sidebar-subscreen:not(.hidden)' && state.up ? sendScreen : null);
+    return state;
+  };
+
+  test('the sidebar closed while it was read, then nothing done: it stays parked, and shows once the sidebar is opened again', async () => {
+    const ctx = await loadCard();
+    let reply;
+    ctx.electronAPI.siweGetChallenge.mockImplementationOnce(() => new Promise((resolve) => (reply = resolve)));
+    await ctx.arrive(challenge());
+    ctx.sidebar.turn += 1; // the sidebar closed
+    ctx.sidebar.visible = false;
+    reply(challenge());
+    await settle();
+    jest.advanceTimersByTime(5000);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    ctx.sidebar.visible = true;
+    jest.advanceTimersByTime(1000);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+  });
+
+  test("answered while another tab was shown, a draft then opened: back on its tab, it waits for the draft to go", async () => {
+    const ctx = await loadCard();
+    let reply;
+    ctx.electronAPI.siweGetChallenge.mockImplementationOnce(() => new Promise((resolve) => (reply = resolve)));
+    await ctx.arrive(challenge());
+    await ctx.switchTo(3);
+    reply(challenge());
+    await settle();
+    const send = sendUpWhile();
+    await ctx.switchTo(7);
+    jest.advanceTimersByTime(3000);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    send.up = false;
+    jest.advanceTimersByTime(1000);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+  });
+
+  test("arrived during a signature: once it ends with that screen's result up, it waits for the result to go", async () => {
+    const ctx = await loadCard();
+    const flight = await import('./signature-flight.js');
+    const token = {};
+    flight.beginSignatureFlight(token);
+    await ctx.arrive(challenge());
+    expect(ctx.shown()).toBe(false);
+    const result = sendUpWhile();
+    flight.endSignatureFlight(token);
+    await settle();
+    jest.advanceTimersByTime(3000);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    result.up = false;
+    jest.advanceTimersByTime(1000);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+  });
+
+  // Codex's sixth review of #1599, §4: a challenge first received in a
+  // background tab is deferred from the start, so switching to its tab
+  // after the user opened a draft, or dismissed the sidebar, opens nothing
+  // over them.
+  test('received in a background tab, a draft then opened: on its tab it waits for the draft to go', async () => {
+    const ctx = await loadCard({ activeGuestId: 3 });
+    await ctx.arrive(challenge());
+    expect(ctx.shown()).toBe(false);
+    const send = sendUpWhile();
+    await ctx.switchTo(7);
+    jest.advanceTimersByTime(3000);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    expect(ctx.openSidebarPanel).not.toHaveBeenCalled();
+    send.up = false;
+    jest.advanceTimersByTime(1000);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+  });
+
+  test('received in a background tab, the sidebar then dismissed: on its tab it stays closed until the sidebar is opened again', async () => {
+    const ctx = await loadCard({ activeGuestId: 3 });
+    await ctx.arrive(challenge());
+    ctx.sidebar.turn += 1;
+    ctx.sidebar.visible = false;
+    await ctx.switchTo(7);
+    jest.advanceTimersByTime(3000);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    expect(ctx.openSidebarPanel).not.toHaveBeenCalled();
+    ctx.sidebar.visible = true;
+    jest.advanceTimersByTime(1000);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+  });
+
+  test("received while another tab's card was up: on its tab, after that card went and a draft opened, it waits for the draft", async () => {
+    const ctx = await loadCard({ activeGuestId: 3 });
+    await ctx.arrive({ ...challenge(), id: 'c3', webContentsId: 3, domain: 'three.example' });
+    expect(ctx.shown()).toBe(true);
+    await ctx.arrive(challenge());
+    await ctx.click('siwe-signin-cancel');
+    const send = sendUpWhile();
+    await ctx.switchTo(7);
+    jest.advanceTimersByTime(3000);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    send.up = false;
+    jest.advanceTimersByTime(1000);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+  });
+
+  test("a deferred challenge's tab doesn't hold back a fresh challenge of that tab received while it is shown", async () => {
+    const ctx = await loadCard({ activeGuestId: 3 });
+    await ctx.arrive(challenge());
+    const send = sendUpWhile();
+    await ctx.switchTo(7);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    const fresh = { ...challenge(), id: 'c-fresh' };
+    await ctx.arrive(fresh);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+    expect(ctx.electronAPI.siweGetChallenge).toHaveBeenLastCalledWith({ id: 'c-fresh' });
+    send.up = false;
+  });
+
+  test('a deferred challenge that expires is forgotten: a later one of its tab, received on it, opens', async () => {
+    const ctx = await loadCard({ activeGuestId: 3 });
+    const first = challenge();
+    await ctx.arrive(first);
+    await ctx.closed(first.id);
+    await ctx.switchTo(7);
+    await settle();
+    expect(ctx.shown()).toBe(false);
+    const later = { ...challenge(), id: 'c-later' };
+    const send = sendUpWhile();
+    await ctx.arrive(later);
+    await settle();
+    expect(ctx.shown()).toBe(true);
+    send.up = false;
   });
 });

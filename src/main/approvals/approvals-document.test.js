@@ -12,6 +12,7 @@ const nativeDialogs = require('../windows/native-dialogs');
 const { createPageDocuments } = require('../page/page-documents');
 const { createPageRequests } = require('../page/page-requests');
 const { createWalletApprovals, REJECTED, LIMITED } = require('./wallet-approvals');
+const { accountResolveFor, metaOf } = require('../../../test/helpers/accounts-resolve-core');
 
 // The identity core's approval tokens (design 0012, APB-1), simulated: main's
 // issuer mints through it.
@@ -204,7 +205,7 @@ function fakeSession() {
   return ses;
 }
 
-function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'unavailable' }), onLost = () => {} } = {}) {
+function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'unavailable' }), onLost = () => {}, onShown = () => {} } = {}) {
   let clock = 0;
   // The panel's notice timers, fired by the test.
   const timers = [];
@@ -255,6 +256,7 @@ function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'u
     onThemeChange: (listener) => themeListeners.push(listener),
     onTrace: (entry) => trace.push(entry),
     onLost,
+    onShown,
     log: { warn: () => {} },
   });
   const ipc = { on: jest.fn(), handle: jest.fn() };
@@ -1182,7 +1184,9 @@ class Guest extends EventEmitter {
 }
 
 function withPageRequests({ testPrompts = true, dispatch = null, unlockVault = null, promptBudgets = null, randomHex = null, timers = false } = {}) {
-  const env = setup();
+  // The panel's on-screen report goes to page-requests, as in the app.
+  let requestsRef = null;
+  const env = setup({ onShown: (windowId, handle) => requestsRef?.promptShown(windowId, handle) });
   const guests = new Map();
   const toChrome = [];
   const contexts = [];
@@ -1224,6 +1228,7 @@ function withPageRequests({ testPrompts = true, dispatch = null, unlockVault = n
     ...(promptBudgets ? { promptBudgets } : {}),
     ...(randomHex ? { randomHex } : {}),
   });
+  requestsRef = requests;
   env.decide.mockImplementation((windowId, payload) => requests.decideInWindow(windowId, payload));
 
   function tab(window = 1) {
@@ -1649,17 +1654,20 @@ describe('APS-3: the wallet\'s own approvals, through walletPrompt to the docume
   const TO = '0x2222222222222222222222222222222222222222';
   const WALLETS = [
     { index: 0, name: 'Main Wallet', address: ACCOUNT, type: 'mnemonic' },
-    { index: 1, name: 'Ledger', address: TO, type: 'ledger' },
+    { index: 1, name: 'Ledger', address: TO, type: 'ledger', path: "44'/60'/0'/0/0" },
   ];
   const SEND = { chainId: 100, to: TO, value: '1', data: '0x', gasLimit: '21000', gasPrice: '1000000000' };
   const BELOW = { maxCost: '21000000000000', comparable: true, ratio: '1.0', above: false, oneEndpoint: false, basis: 'header', autoApprove: true };
   const chrome = { id: 501 };
+  // The accounts the panel labels: the identity core's answer over WALLETS
+  // (`accounts.resolve`, freedom-browser #1566).
+  const accounts = () => accountResolveFor(() => metaOf(WALLETS), { unlocked: true });
 
   function walletApprovals(env, { checkFees = async () => BELOW, atPress = [] } = {}) {
     return createWalletApprovals({
       walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
       chromeWindowOf: (contents) => (contents?.id >= 500 && contents.id < 600 ? contents.id - 500 : null),
-      getDerivedWallets: async () => WALLETS,
+      accounts: accounts(),
       checkFees,
       checkAtApproval: async () => (atPress.length ? atPress.shift() : { ...BELOW, askAgain: false }),
     });
@@ -1725,7 +1733,7 @@ describe('APS-3: the wallet\'s own approvals, through walletPrompt to the docume
     const approvals = createWalletApprovals({
       walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
       chromeWindowOf: (sent) => (sent?.id === 501 ? 1 : null),
-      getDerivedWallets: async () => WALLETS,
+      accounts: accounts(),
       checkFees: async () => BELOW,
       checkAtApproval: async () => ({ ...BELOW, askAgain: false }),
     });
@@ -1811,7 +1819,8 @@ describe('the prompt budget, through wallet:confirm-signing and a page\'s prompt
     createWalletApprovals({
       walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
       chromeWindowOf: (contents) => (contents?.id >= 500 && contents.id < 600 ? contents.id - 500 : null),
-      getDerivedWallets: async () => WALLETS,
+      // The identity core's answer over WALLETS (`accounts.resolve`).
+      accounts: accountResolveFor(() => metaOf(WALLETS), { unlocked: true }),
     });
 
   test('many concurrent confirmations from one window: past its 64 open prompts each is refused, nothing asked or minted', async () => {
@@ -2919,5 +2928,122 @@ describe('rearm: another view came over the panel or went', () => {
     expect(await env.docs.decide(eventFrom(contents), { handle: HANDLE, approve: true })).toEqual({ ok: false, reason: 'too-soon' });
     env.advance(INPUT_DELAY_MS);
     expect(await env.docs.decide(eventFrom(contents), { handle: HANDLE, approve: true })).toEqual({ ok: true });
+  });
+});
+
+// Codex's third review of #1599, D: a wallet board is open when the window's
+// panel reports one of its prompts on screen (`approvals:shown`), never when
+// the queue merely picks it: a prompt held behind a device, or promoted as
+// the panel goes, opens nothing, for the opener or a request that shares its
+// opening.
+describe("the wallet board opens when the panel reports its prompt on screen", () => {
+  const BOARD_HASH = '0x' + 'cd'.repeat(32);
+  const BOARD_TO = '0x2222222222222222222222222222222222222222';
+  const boardOwner = (index, signed) => ({ index, address: '0x' + (index === 0 ? '0a' : '0b').repeat(20), type: 'mnemonic', signed });
+  const awaiting = {
+    safeIndex: 5,
+    chainId: 100,
+    safeTxHash: BOARD_HASH,
+    threshold: 2,
+    collected: 1,
+    owners: [boardOwner(0, true), boardOwner(1, false)],
+    executorIndex: 0,
+    display: { toAddress: BOARD_TO, amount: '5' },
+    call: { to: BOARD_TO, value: '5', data: '0x' },
+    createdAt: 1,
+    status: 'awaiting',
+  };
+  // The board's Safe and owners as the identity core answers them
+  // (`accounts.resolve`, freedom-browser #1566), the vault's keys the
+  // addresses its records store.
+  const boardRecords = [
+    { index: 0, name: 'Owner A', address: boardOwner(0).address, type: 'mnemonic' },
+    { index: 1, name: 'Owner B', address: boardOwner(1).address, type: 'mnemonic' },
+    { index: 5, name: 'Joint', address: '0x' + '5a'.repeat(20), type: 'safe', owners: [0, 1], threshold: 2, deployed: { 100: { verified: true } } },
+  ];
+  const boardAccounts = accountResolveFor(() => metaOf(boardRecords), {
+    unlocked: true,
+    derive: (index) => boardRecords.find((record) => record.index === index)?.address,
+  });
+  function boardsOn(env) {
+    const { createSafeBoards } = require('./safe-boards');
+    return createSafeBoards({
+      resolveAccounts: () => boardAccounts.resolveAll(),
+      getDerivedWallets: async () => [],
+      sends: {
+        refresh: async () => {},
+        state: () => awaiting,
+        tx: (_index, hash) => (hash === BOARD_HASH ? awaiting.call : null),
+        sign: async () => awaiting,
+        execute: jest.fn(),
+        cancel: jest.fn(),
+        call: () => null,
+      },
+      messages: {},
+      walletPrompt: (windowId, spec) => env.requests.walletPrompt(windowId, spec),
+      walletUnlock: async () => ({ approve: false }),
+      confirmExecutorFee: async () => null,
+      watchWindow: () => () => {},
+    });
+  }
+
+  test("queued behind a page's prompt, then the panel goes (the front prompt closed first): neither the opener nor a second request is told it opened", async () => {
+    const env = withPageRequests();
+    attached(env);
+    const asked = env.tab().ask(VIEW);
+    await flush();
+    const boards = boardsOn(env);
+    const opener = jest.fn();
+    const duplicate = jest.fn();
+    const first = boards.openWalletBoard(1, 5, { onOpened: opener });
+    const second = boards.openWalletBoard(1, 5, { onOpened: duplicate });
+    await flush();
+    expect(env.requests.promptState()[1].open).toHaveLength(2);
+    env.requests.panelGone(1);
+    await expect(first).resolves.toMatchObject({ outcome: 'closed' });
+    await expect(second).resolves.toMatchObject({ outcome: 'closed' });
+    await expect(asked).resolves.toMatchObject({ error: { code: 4001 } });
+    expect(opener).not.toHaveBeenCalled();
+    expect(duplicate).not.toHaveBeenCalled();
+  });
+
+  test('held behind a device wait and dropped as the panel goes: not opened', async () => {
+    const env = withPageRequests();
+    attached(env);
+    env.docs.holdForDeviceWait(1);
+    const opener = jest.fn();
+    const run = boardsOn(env).openWalletBoard(1, 5, { onOpened: opener });
+    await flush();
+    expect(env.docs.state()[1].queued).toEqual(expect.any(String));
+    env.requests.panelGone(1);
+    await expect(run).resolves.toMatchObject({ outcome: 'closed' });
+    expect(opener).not.toHaveBeenCalled();
+  });
+
+  test('held behind a device wait, then displayed: opened only once the panel reports it, and a second request then gets `open`', async () => {
+    const env = withPageRequests();
+    const { contents } = attached(env);
+    const release = env.docs.holdForDeviceWait(1);
+    const boards = boardsOn(env);
+    const opener = jest.fn();
+    const run = boards.openWalletBoard(1, 5, { onOpened: opener });
+    await flush();
+    release();
+    await flush();
+    const [channel, delivered] = contents.sent.at(-1);
+    expect(channel).toBe(CHANNELS.PROMPT);
+    expect(delivered.kind).toBe('wallet.safe_board');
+    // Delivered, not yet reported on screen.
+    expect(opener).not.toHaveBeenCalled();
+    env.docs.shown(eventFrom(contents), { handle: delivered.handle, revision: sentRevision(contents) });
+    expect(opener).toHaveBeenCalledTimes(1);
+    // Reported again: told once only.
+    env.docs.shown(eventFrom(contents), { handle: delivered.handle, revision: sentRevision(contents) });
+    expect(opener).toHaveBeenCalledTimes(1);
+    const duplicate = jest.fn();
+    await expect(boards.openWalletBoard(1, 5, { onOpened: duplicate })).resolves.toEqual({ outcome: 'open' });
+    expect(duplicate).toHaveBeenCalledTimes(1);
+    env.requests.panelGone(1);
+    await run;
   });
 });

@@ -57,6 +57,9 @@ jest.mock('../../core/core-process', () => ({
 }));
 
 const SAFE = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE, kind: 'safe' });
 const OWNERS = ['0x' + '0a'.repeat(20), '0x' + '0b'.repeat(20), '0x' + '0c'.repeat(20)];
 const TO = '0x2222222222222222222222222222222222222222';
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -72,10 +75,22 @@ const mockRecords = {
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
   getDerivedWallets: async () => Object.values(mockRecords),
-  isHardwareWalletIndex: () => false,
-  hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// The wallet's accounts, as the identity core answers `accounts.resolve`
+// over these records (freedom-browser #1566): the executor that signs, the
+// panel's labels and a board's owners. The vault's key at the executor's
+// index is the one the scripted core signs with (EXECUTOR, below): the
+// vault signer checks its signatures against that address.
+jest.mock('../account-resolve', () => {
+  const core = require('../../../../test/helpers/accounts-resolve-core');
+  const { Wallet } = require('ethers');
+  const executor = new Wallet('0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80').address;
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), {
+    unlocked: true,
+    derive: (index, path) => (index === 0 ? executor : core.derivedAddress(index, path)),
+  });
+});
 // The executor's send goes through the real transaction service: its intent
 // journal simulated in a temp dir, and the chain's two calls scripted (the
 // executor's pending nonce, and the broadcast).
@@ -317,7 +332,6 @@ function panel(decisions = []) {
       return typeof next === 'function' ? next(spec) : next;
     }),
     chromeWindowOf: (contents) => (contents?.id === 501 ? 1 : null),
-    getDerivedWallets: async () => Object.values(mockRecords),
     chainName: () => 'Gnosis Chain',
     nativeSymbol: () => 'xDAI',
     checkFees: jest.fn(async () => null),
@@ -416,7 +430,7 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
     expect(sent()[2]).toEqual({
       method: 'safe.propose',
       caller: 'shell',
-      params: { safe: 5, safe_tx_hash: SAFE_TX_HASH, authorization: { token: 'token-1' }, display: DISPLAY },
+      params: { safe: 5, safe_tx_hash: SAFE_TX_HASH, authorization: { token: 'token-1' }, display: DISPLAY, expect: SAFE_EXPECT },
     });
     expect(methods()).toEqual(['safe.prepare', 'approval.issue', 'safe.propose']);
     expect(pendingStore.refreshPending).toHaveBeenCalledWith(5);
@@ -512,6 +526,48 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
     expect(fake.sent('approval.discard').map((m) => m.params)).toEqual([{ token }]);
   });
 
+  // Codex's eighth look at #1566: the core proposes by the first record at
+  // each index, signing with the vault owners (unlocked here) and saving
+  // the entry. A second record at a vault owner's index, the right one
+  // first and the Safe's own index unique, is refused before the approval
+  // is asked, and again right before safe.propose: nothing signed or saved.
+  describe("an owner's index two records name (safe-accounts.js)", () => {
+    const another = { index: 0, name: 'Another', address: '0x' + '0e'.repeat(20), type: 'mnemonic' };
+    afterEach(() => {
+      delete mockRecords.another;
+    });
+
+    test('before the approval: nothing asked, minted or proposed', async () => {
+      await setup();
+      mockRecords.another = another;
+      const { approvals, prompts } = panel();
+      await expect(confirm(approvals)).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN', message: expect.stringMatching(/^Two accounts/) });
+      expect(prompts).toHaveLength(0);
+      expect(methods()).toEqual(['safe.prepare']);
+    });
+
+    test("named twice while the approval waited: safe.propose never sent, the token burnt, the record dropped, the reservation given up", async () => {
+      await setup();
+      const dropped = jest.spyOn(coreSends.approvalRecords, 'dropped');
+      const { approvals } = panel([
+        () => {
+          mockRecords.another = another;
+          return { approve: true, choices: {} };
+        },
+      ]);
+      const { token } = await confirm(approvals);
+      await expect(propose(token)).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
+      await arrived();
+      expect(methods()).toEqual(['safe.prepare', 'approval.issue', 'approval.discard']);
+      expect(fake.sent('approval.discard').map((m) => m.params)).toEqual([{ token }]);
+      expect(dropped).toHaveBeenCalledWith(5, SAFE_TX_HASH, 'propose_failed');
+      expect(records.recordFor(5)).toBeNull();
+      expect(coreSends.cachedState(5)).toBeNull();
+      safeApprovals.reserveSend(5).release();
+      dropped.mockRestore();
+    });
+  });
+
   test('nothing mints the legacy form, spends a token or writes the store', async () => {
     await setup();
     const { token } = await confirm(panel().approvals);
@@ -579,8 +635,8 @@ describe("owners: safe.sign_owner", () => {
     await expect(transactions.signSafePending(5, 1)).rejects.toMatchObject({ code: 'SAFE_DISCARDED' });
     await expect(transactions.signSafePending(5, undefined)).rejects.toMatchObject({ code: 'SAFE_DISCARDED' });
     expect(fake.sent('safe.sign_owner').map((m) => [m.context.caller, m.params])).toEqual([
-      ['shell', { safe: 5, safe_tx_hash: SAFE_TX_HASH }],
-      ['shell', { safe: 5, owner: 1, safe_tx_hash: SAFE_TX_HASH }],
+      ['shell', { safe: 5, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT }],
+      ['shell', { safe: 5, owner: 1, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT }],
     ]);
     expect(pendingStore.refreshPending).toHaveBeenCalledTimes(2);
     expect(coreSends.cachedState(5).collected).toBe(2);
@@ -601,6 +657,24 @@ describe("owners: safe.sign_owner", () => {
       "The identity core answered no state of this account's transaction"
     );
     expect(coreSends.cachedState(5)).toEqual(before);
+  });
+
+  // freedom-core #702: a Safe's steps name the Safe as `expect` (its
+  // address, kind `safe`), which covers its owners in the core; sent once
+  // the core is pinned at freedom-cored 0.48.0.
+  test("a proposal and an owner's signature pass the Safe on as `expect`", async () => {
+    await setup();
+    const { vaultBackend } = require('../../core/vault-backend');
+    const spies = ['propose', 'signOwner'].map((method) => jest.spyOn(vaultBackend.safe, method));
+    try {
+      const { approvals } = panel();
+      const confirmed = await confirm(approvals);
+      await propose(confirmed.token);
+      await transactions.signSafePending(5, 1, { safeTxHash: SAFE_TX_HASH });
+      for (const spy of spies) expect(spy.mock.calls.at(-1)[0]).toMatchObject({ expect: { address: SAFE, kind: 'safe' } });
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   });
 
   test("one step at a time: another of the Safe's meanwhile is SAFE_BUSY, unsent", async () => {
@@ -814,7 +888,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
 
     expect(steps()).toEqual(['safe.pending', 'safe.execute', 'sign.transaction', 'safe.executed', 'approval.discard']);
     expect(fake.sent('safe.execute').map((m) => [m.context.caller, m.params])).toEqual([
-      ['shell', { safe: 5, safe_tx_hash: SAFE_TX_HASH }],
+      ['shell', { safe: 5, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT }],
     ]);
     // The executor signs the prepared send, its nonce main's, with the
     // core's own token: { token, kind: "executor-send" }, under shell.
@@ -873,6 +947,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
     dropped.mockRestore();
   });
 
+
   // The board's execution (approvals/safe-boards.js `confirmExecutorFee`):
   // a fee ask confirmed in the board's window's panel (`panel`, approving
   // unless a test gives its own; window 1 unless a test names another), then
@@ -915,7 +990,8 @@ describe('the execution: safe.execute (PR 4b)', () => {
     ]);
     const { askAgain: _askAgain, ...shownVerdict } = VERDICT;
     expect(prompts[0].view).toEqual({
-      account: { index: 0, name: 'Main Wallet', address: OWNERS[0], type: 'mnemonic' },
+      // The executor as the identity core names it: the vault key's address, which pays.
+      account: { index: 0, name: 'Main Wallet', address: EXECUTOR.address, type: 'mnemonic' },
       chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
       tx: { to: SAFE, value: '0', data: '0x' },
       fee: null,
@@ -930,8 +1006,8 @@ describe('the execution: safe.execute (PR 4b)', () => {
 
     const state = await execute({ feeConfirmation: outcome.feeConfirmation });
     expect(fake.sent('safe.execute').map((m) => m.params)).toEqual([
-      { safe: 5, safe_tx_hash: SAFE_TX_HASH },
-      { safe: 5, safe_tx_hash: SAFE_TX_HASH, fee_ack: true },
+      { safe: 5, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT },
+      { safe: 5, safe_tx_hash: SAFE_TX_HASH, fee_ack: true, expect: SAFE_EXPECT },
     ]);
     expect(state.status).toBe('executed');
     expect(fake.sent('sign.transaction')).toHaveLength(1);
@@ -939,6 +1015,29 @@ describe('the execution: safe.execute (PR 4b)', () => {
     // Taken once: the same confirmation again confirms nothing.
     await expect(execute({ feeConfirmation: outcome.feeConfirmation })).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
     expect(acked()).toBe(1);
+  });
+
+  // freedom-core #702: the execution names the Safe as `expect` (its
+  // address, kind `safe`), on its first safe.execute and on the fee_ack's;
+  // sent to the pinned core, freedom-cored 0.48.0.
+  test("each safe.execute, the fee_ack's too, passes the Safe on as `expect`", async () => {
+    await setup({
+      'safe.pending': { states: [READY] },
+      'safe.execute': (message) => (message.params.fee_ack === true ? prepared() : { fee_check: ONE_SOURCE }),
+    });
+    const spy = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'execute');
+    try {
+      const { offer } = await failure(execute);
+      const state = await boardExecute(offer.feeAskId);
+      expect(state.status).toBe('executed');
+      const expected = { address: SAFE, kind: 'safe' };
+      expect(spy.mock.calls.map(([params]) => params)).toEqual([
+        { safe: 5, safe_tx_hash: SAFE_TX_HASH, expect: expected },
+        { safe: 5, safe_tx_hash: SAFE_TX_HASH, fee_ack: true, expect: expected },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   test('declined in the panel, nothing more is sent; a confirmation that is no ask main holds is refused unsent', async () => {
@@ -1035,7 +1134,6 @@ describe('the execution: safe.execute (PR 4b)', () => {
         return { approve: true, choices: {} };
       },
       chromeWindowOf: () => 1,
-      getDerivedWallets: async () => Object.values(mockRecords),
       checkFees: jest.fn(),
       checkAtApproval: jest.fn(),
     });
@@ -1332,7 +1430,7 @@ describe('an entry from an older version, and a changed setup (PR 9)', () => {
     await setup({ 'safe.pending': { states: [OLD_READY] } });
     const state = await execute();
     expect(state).toMatchObject({ safeTxHash: SAFE_TX_HASH, status: 'executed', executed: { hash: expect.any(String) } });
-    expect(fake.sent('safe.execute').map((m) => m.params)).toEqual([{ safe: 5, safe_tx_hash: SAFE_TX_HASH }]);
+    expect(fake.sent('safe.execute').map((m) => m.params)).toEqual([{ safe: 5, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT }]);
     expect(fake.sent('sign.transaction')[0].params.authorization).toEqual({ token: expect.stringMatching(/^exec-/), kind: 'executor-send' });
     expect(fake.sent('safe.executed')).toHaveLength(1);
     expect(fake.sent('safe.sign_owner')).toEqual([]);

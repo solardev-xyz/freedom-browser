@@ -31,15 +31,20 @@ export function initDappConnect() {
   dappAutoApproveBadge = document.getElementById('dapp-auto-approve-badge');
   dappConnectionManage = document.getElementById('dapp-connection-manage');
 
+  // The banner's buttons act on the site it shows only while that site is
+  // still the one in front: a banner left from a tab switched away from
+  // acts on nothing, and is read again for the site now in front (#1599).
   if (dappConnectionDisconnect) {
-    dappConnectionDisconnect.addEventListener('click', () => disconnectDapp());
+    dappConnectionDisconnect.addEventListener('click', () => {
+      const key = bannerKeyInFront();
+      if (key) void disconnectDapp(key);
+    });
   }
 
   if (dappConnectionManage) {
     dappConnectionManage.addEventListener('click', () => {
-      if (currentBannerPermissionKey) {
-        showDappPermissions(currentBannerPermissionKey);
-      }
+      const key = bannerKeyInFront();
+      if (key) showDappPermissions(key);
     });
   }
 
@@ -56,6 +61,23 @@ export function initDappConnect() {
 
 // Counts banner updates: only the latest one paints.
 let bannerUpdate = 0;
+
+// The banner's site, while it is the visible tab's; otherwise none, and the
+// banner is read again for the site in front (#1599).
+function bannerKeyInFront() {
+  const key = currentBannerPermissionKey;
+  if (!key) return null;
+  if (key === getPermissionKey(getActiveDisplayUrl())) return key;
+  void updateConnectionBanner();
+  return null;
+}
+
+// Counts each site's Disconnects, as they start and as they answer: a
+// banner read for that site from before one paints nothing over it. Only
+// that site's reads: another site's read goes on (#1599).
+const siteDisconnects = new Map();
+const disconnectsOf = (key) => siteDisconnects.get(key) || 0;
+const noteDisconnect = (key) => siteDisconnects.set(key, disconnectsOf(key) + 1);
 
 /**
  * Update the connection banner for the current tab *
@@ -74,18 +96,30 @@ export async function updateConnectionBanner(permissionKey = null) {
   // Only the latest update paints, and only while the same site is visible,
   // whatever order the awaits finish in.
   const update = ++bannerUpdate;
+  const disconnects = disconnectsOf(permissionKey);
   const current = () =>
-    update === bannerUpdate && getPermissionKey(getActiveDisplayUrl()) === permissionKey;
+    update === bannerUpdate &&
+    getPermissionKey(getActiveDisplayUrl()) === permissionKey &&
+    disconnectsOf(permissionKey) === disconnects;
 
-  if (!permissionKey) {
+  // Another site's banner goes as soon as its site isn't in front, before
+  // this one's read: its buttons never stay up over another site (#1599).
+  if (currentBannerPermissionKey !== permissionKey) {
     dappConnectionBanner.classList.add('hidden');
     currentBannerPermissionKey = null;
-    return;
   }
+  if (!permissionKey) return;
 
+  // Sites whose Disconnect failed keep saying so on their banner while they
+  // stay connected; a site whose connection can't be read now keeps its
+  // banner as it was (#1599).
   try {
-    const permission = await window.dappPermissions.getPermission(permissionKey);
+    const answer = await window.dappPermissions.readPermission(permissionKey);
     if (!current()) return;
+    // Can't tell: the banner stays as it is for this site (another site's
+    // went above).
+    if (answer?.read !== true) return;
+    const permission = answer.permission;
 
     if (permission) {
       const walletsResult = await window.wallet.getDerivedWallets();
@@ -98,7 +132,7 @@ export async function updateConnectionBanner(permissionKey = null) {
         dappConnectionSite.textContent = permissionKey;
       }
       if (dappConnectionWallet) {
-        dappConnectionWallet.textContent = walletName;
+        dappConnectionWallet.textContent = failedDisconnects.has(permissionKey) ? DISCONNECT_FAILED_TEXT : walletName;
       }
 
       dappAutoApproveBadge?.classList.toggle('hidden', !storesAutoApproveRule(permission));
@@ -106,16 +140,17 @@ export async function updateConnectionBanner(permissionKey = null) {
       currentBannerPermissionKey = permissionKey;
       dappConnectionBanner.classList.remove('hidden');
     } else {
+      failedDisconnects.delete(permissionKey);
       dappConnectionBanner.classList.add('hidden');
       currentBannerPermissionKey = null;
     }
   } catch (err) {
     console.error('[WalletUI] Failed to check connection:', err);
-    if (!current()) return;
-    dappConnectionBanner.classList.add('hidden');
-    currentBannerPermissionKey = null;
   }
 }
+
+// Sites whose Disconnect main didn't confirm (#1599).
+const failedDisconnects = new Set();
 
 /**
  * Whether a site stores a standing rule, for the banner's badge: Q9's limited
@@ -133,12 +168,27 @@ function storesAutoApproveRule(permission) {
     || some(rules?.limited?.transactions);
 }
 
+/**
+ * Disconnect a site (or the banner's). Resolves true only when main confirms
+ * it: the banner then goes. A refused or failed revoke leaves the banner, its
+ * Disconnect there to try again, and says so (#1599).
+ */
 export async function disconnectDapp(permissionKey = null) {
   const key = permissionKey || currentBannerPermissionKey;
-  if (!key) return;
+  if (!key) return false;
 
+  // A banner read of this site from before this answer paints nothing over
+  // it; another site's read goes on (#1599).
+  noteDisconnect(key);
   try {
-    await window.dappPermissions.revokePermission(key);
+    const revoked = (await window.dappPermissions.revokePermission(key)) === true;
+    noteDisconnect(key);
+    if (!revoked) {
+      console.error('[WalletUI] Disconnecting the dApp was refused:', key);
+      noteFailedDisconnect(key);
+      return false;
+    }
+    failedDisconnects.delete(key);
     console.log('[WalletUI] Disconnected dApp:', key);
 
     // The banner shows the visible tab's site; a key from the permissions
@@ -152,8 +202,26 @@ export async function disconnectDapp(permissionKey = null) {
     // Main tells every open page of the site, in every window
     // (`accountsChanged`, freedom-core design 0011, PRQ-6): the chrome
     // sends no page an event.
+    return true;
   } catch (err) {
     console.error('[WalletUI] Failed to disconnect:', err);
+    noteDisconnect(key);
+    noteFailedDisconnect(key);
+    return false;
   }
 }
+
+// A Disconnect main didn't confirm: said on its site's banner. The site in
+// front with no banner up (gone back to it while the Disconnect ran, its
+// read set aside by this answer) is read again, and shows it (#1599).
+function noteFailedDisconnect(key) {
+  failedDisconnects.add(key);
+  if (key === currentBannerPermissionKey) {
+    if (dappConnectionWallet) dappConnectionWallet.textContent = DISCONNECT_FAILED_TEXT;
+  } else if (key === getPermissionKey(getActiveDisplayUrl())) {
+    void updateConnectionBanner();
+  }
+}
+
+const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";
 

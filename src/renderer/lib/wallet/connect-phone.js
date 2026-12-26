@@ -15,8 +15,8 @@
  * needed (a Safe owner, or Check on Phone in Wallet Settings).
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
-import { loadDerivedWallets, activateAddedWallet } from './wallet-selector.js';
+import { walletState, registerScreenHider, takeSidebar } from './wallet-state.js';
+import { loadDerivedWallets, activateAddedWallet, selectionMark } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
 import { showInlineError, hideInlineError } from './wallet-utils.js';
 import { renderDeviceAccountList, existingWalletAddresses } from './device-account-list.js';
@@ -75,8 +75,13 @@ export function initConnectPhone() {
   submitBtn?.addEventListener('click', handleAddAccount);
 }
 
+// Which visit of the screen this is: an add that finishes after the user
+// left it, or came back for another, keeps its account and selects nothing.
+let openVisit = 0;
+
 export async function openConnectPhone() {
-  walletState.identityView?.classList.add('hidden');
+  openVisit += 1;
+  if (!takeSidebar()) return;
   screen?.classList.remove('hidden');
 
   resetFlowState();
@@ -184,6 +189,9 @@ function renderAccountList() {
     selectedAddress: selectedAccount,
     existingAddresses,
     onSelect: ({ address }) => {
+      // An add on its way keeps Add off: the account it adds is the one
+      // picked when it was pressed (#1599).
+      if (adding()) return;
       selectedAccount = address;
       if (submitBtn) submitBtn.disabled = false;
       renderAccountList();
@@ -195,14 +203,23 @@ function renderAccountList() {
   }
 }
 
+// The visit whose add is pressed and not yet answered (null: none): a
+// reopened screen is a new visit, free to add (#1599).
+let addingVisit = null;
+const adding = () => addingVisit !== null && addingVisit === openVisit;
+
 async function handleAddAccount() {
-  if (!selectedAccount) return;
+  if (!selectedAccount || adding()) return;
+  // This visit, and no selection since: what may select the account added.
+  const visit = openVisit;
+  const since = selectionMark();
 
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.textContent = 'Adding…';
   }
   hideInlineError(errorEl);
+  addingVisit = visit;
 
   try {
     const result = await window.remoteSigner.addAccount(
@@ -213,18 +230,30 @@ async function handleAddAccount() {
       throw new Error(result.error);
     }
 
-    accountAdded = true;
-    if (resultName) resultName.textContent = result.wallet.name;
-    if (resultAddress) resultAddress.textContent = result.wallet.address;
+    // A reread on close for this visit's add only: an earlier visit's is
+    // listed already (activateAddedWallet keeps its record, #1599).
+    if (visit === openVisit) accountAdded = true;
+    // Its screen writes only on its own visit: a reopened screen is a new
+    // one's (#1599). The account is kept, and selected only while wanted.
+    if (visit === openVisit) {
+      if (resultName) resultName.textContent = result.wallet.name;
+      if (resultAddress) resultAddress.textContent = result.wallet.address;
+    }
 
-    await activateAddedWallet(result.wallet);
-    showStep('success');
+    await activateAddedWallet(result.wallet, {
+      since,
+      stillWanted: () => visit === openVisit && Boolean(screen) && !screen.classList.contains('hidden'),
+    });
+    if (visit === openVisit) showStep('success');
   } catch (err) {
     console.error('[ConnectPhone] Failed to add account:', err);
+    if (visit !== openVisit) return;
     showInlineError(errorEl, err.message || 'Failed to add the phone account');
     if (submitBtn) {
       submitBtn.disabled = false;
       submitBtn.textContent = 'Add Account';
     }
+  } finally {
+    if (addingVisit === visit) addingVisit = null;
   }
 }

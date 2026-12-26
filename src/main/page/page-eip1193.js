@@ -47,8 +47,12 @@
  *     transaction, checked against the page's request (`to`, `value` and
  *     `data`, the page's chain, and the fee the user approved), with its
  *     token for that approve's handle, or `standing: true` for a send the
- *     site's rule answered and no prompt approved; it goes to main's send
- *     step, which adds the nonce and nothing else. A 0001 error (the core down, a crossed
+ *     site's rule answered and no prompt approved, which carries the sender
+ *     the vault confirmed as `expect: { address, kind: 'vault' }` once
+ *     `vault_meta` is moved (cored 0.48.0, freedom-core #702), checked
+ *     against the account main listed and passed on unchanged as
+ *     `sign.transaction`'s `expect`; it goes to main's send step, which
+ *     adds the nonce and nothing else. A 0001 error (the core down, a crossed
  *     answer's `not_authorized`) is `-32603`. Where main itself refused the
  *     core a step (the name moved, the window's prompt budget, an unlock
  *     the user cancelled), the page gets main's own answer, as from main's
@@ -91,7 +95,11 @@
  *         SafeTx the core built before the prompt and its hash, checked
  *         here (its hash recomputed for the Safe shown) and shown by its
  *         nonce; its approve's `{ device }` must be design 0016's
- *         `safe-send` for exactly that SafeTx.
+ *         `safe-send` for exactly that SafeTx. It opens only while the
+ *         Safe and the owners main's record lists are each one account the
+ *         core reads (safe-accounts.js; Codex's ninth look at #1566):
+ *         otherwise the page gets main's refusal and the core a closed
+ *         prompt.
  *       - `vault.unlock` with reason "send" (APB-4c): a rule's send while
  *         the vault is locked, as for a signature.
  *     In a tab the Agent holds (APB-5, design 0012 "The Agent's answer"),
@@ -133,7 +141,7 @@
  */
 
 const { ShellError, REQUIREMENT_UNMET } = require('../core/service-client');
-const { isStateUnknown } = require('../core/core-client');
+const { isStateUnknown, requiresStore } = require('../core/core-client');
 const { bindingOf, pageContextOf, createCoreRequests, getCoreRequests } = require('./page-core-requests');
 const { txOf, selectorOf } = require('./page-core-sends');
 const { feeCheckError, FEE_CHECK_ASK_AGAIN } = require('../wallet/fee-check');
@@ -167,7 +175,15 @@ const SEND_MISMATCH = Object.freeze({
   code: INTERNAL_ERROR_CODE,
   message: "The identity core's send doesn't match the request",
 });
-const SEND_KEYS = new Set(['kind', 'account', 'tx', 'handle', 'token', 'standing']);
+const SEND_KEYS = new Set(['kind', 'account', 'tx', 'handle', 'token', 'standing', 'expect']);
+// A rule's `{ send }` once `vault_meta` is moved (freedom-core #702, design
+// 0013, "The expected signer"): the sender the vault confirmed, in
+// `sign.transaction`'s own `expect` shape, which main passes on unchanged.
+const SEND_EXPECT_KEYS = new Set(['address', 'kind']);
+// Whether a process's hello took `vault_meta` (every build's names it, and
+// takes no hello without its echo): then a rule's `{ send }` carries
+// `expect` always (cored 0.48.0).
+const vaultMetaMoved = requiresStore('vault_meta');
 const SEND_VIEW_KEYS = new Set(['account', 'chain', 'tx', 'fee', 'feeCheck', 'feeAskAgain', 'alwaysAllow']);
 // A Safe's send under the hello's `safe3` (freedom-core design 0016, C1):
 // the core's view adds the SafeTx it built before the prompt and its hash.
@@ -312,6 +328,9 @@ function defaultDependencies() {
     agentPrompt: async (guestId, prompt, options) =>
       (agentPromptRoute ? agentPromptRoute(guestId, prompt, options) : { handled: false }),
     chainServingGeneration: () => require('../core/chain').chainServingGeneration(),
+    // A Safe and the owners main's record lists, each one account the core
+    // reads (safe-accounts.js), or ACCOUNT_UNKNOWN.
+    checkSafeAccounts: (safeIndex) => require('../wallet/safe/safe-accounts').checkRecord(safeIndex),
   };
 }
 
@@ -546,6 +565,7 @@ function createEip1193Relay(deps = {}) {
     custodyUndecided,
     chainServingGeneration,
     coreRequests,
+    checkSafeAccounts,
   } = { ...defaultDependencies(), ...deps };
 
   // The requests main sent the core, while they run: shared with window.swarm
@@ -800,7 +820,9 @@ function createEip1193Relay(deps = {}) {
    * prepared transaction with the token the core minted for the handle main
    * approved the core's prompt on for this request, or a rule's
    * (`standing: true`) with no token, for a request no prompt of main's
-   * approved. Null for anything else.
+   * approved. A rule's carries `expect` (`standingExpect`) once the
+   * process main sent it to took `vault_meta`, and may before; no other
+   * does. Null for anything else.
    */
   function sendOf(entry, send) {
     if (entry.method !== SEND_METHOD || !isPlainObject(send) || !hasOnlyKeys(send, SEND_KEYS)) return null;
@@ -815,10 +837,36 @@ function createEip1193Relay(deps = {}) {
     } else if (typeof token !== 'string' || !token || entry.approved === null || handle !== entry.approved) {
       return null;
     }
+    const expect = send.expect === undefined ? null : standingExpect(send, wallet);
+    if (send.expect !== undefined && !expect) return null;
+    // With `vault_meta` moved, the core names the sender of every rule's
+    // send: one with none is no answer of that core's.
+    if (send.standing === true && send.expect === undefined && read(() => vaultMetaMoved(entry.client?.hello), false)) {
+      return null;
+    }
     const tx = preparedTx(entry, send.tx);
     if (!tx) return null;
-    if (send.standing === true) return Object.freeze({ kind, account, tx, standing: true });
+    if (send.standing === true) return Object.freeze({ kind, account, tx, standing: true, ...(expect ? { expect } : {}) });
     return Object.freeze({ kind, account, tx, handle, token, remember: remembers(entry, tx) });
+  }
+
+  /**
+   * A rule's `send.expect` (freedom-core #702, design 0013, "The expected
+   * signer"), checked: on a rule's send alone (`standing: true`), exactly
+   * `{ address, kind: 'vault' }`, the address 0x and 40 hex digits, and the
+   * address of the vault account main listed for the request when its list
+   * gave one (a vault account with none stored, listed while the vault was
+   * locked, has none to compare: page-core-sends.js checks it against the
+   * account as main lists it then). Returns it as the core gave it, for
+   * main to pass on unchanged as `sign.transaction`'s `expect`; null for
+   * anything else.
+   */
+  function standingExpect(send, wallet) {
+    const { expect } = send;
+    if (send.standing !== true || !isPlainObject(expect) || !hasOnlyKeys(expect, SEND_EXPECT_KEYS)) return null;
+    if (expect.kind !== 'vault' || typeof expect.address !== 'string' || !ADDRESS.test(expect.address)) return null;
+    if (typeof wallet.address === 'string' && wallet.address.toLowerCase() !== expect.address.toLowerCase()) return null;
+    return Object.freeze({ address: expect.address, kind: expect.kind });
   }
 
   // Main's send step for a checked `{ send }`, or the page's error.
@@ -1398,6 +1446,25 @@ function createEip1193Relay(deps = {}) {
     throw invalid();
   }
 
+  /**
+   * A Safe's send prompt opens only while the Safe and the owners main's
+   * record lists are each one account the core reads (safe-accounts.js):
+   * the core proposes and signs by the first record at each index, and
+   * main's own check before `safe.propose` (core-sends.js) comes only after
+   * the user approved (Codex's ninth look at #1566). Otherwise the page
+   * gets the refusal, the core a closed prompt, and nothing is shown,
+   * minted or proposed. Null for a Safe whose accounts hold.
+   */
+  async function safeRefusal(entry, prompt, safeIndex) {
+    try {
+      await checkSafeAccounts(safeIndex);
+      return null;
+    } catch (err) {
+      entry.override = failure(err).error;
+      return { prompt, closed: 'cancelled' };
+    }
+  }
+
   async function approvalRequest(params, { signal, generation } = {}) {
     const entry = runningFor(params, generation, PROMPT_KEYS);
     const { prompt } = params;
@@ -1413,6 +1480,13 @@ function createEip1193Relay(deps = {}) {
     const onAbort = () => context.cancelPrompt(prompt);
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
+      // A Safe's send: its accounts checked before either prompt, the
+      // user's or the Agent's sheet.
+      if (params.kind === 'eth.send' && shown.safe) {
+        const refused = await safeRefusal(entry, prompt, shown.view.account.index);
+        if (refused) return refused;
+        if (signal?.aborted) return { prompt, closed: 'cancelled' };
+      }
       return await ask();
     } finally {
       signal?.removeEventListener('abort', onAbort);

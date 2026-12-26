@@ -114,6 +114,12 @@
  *   `intents.get`, or found among the held ones for a lost original's
  *   commit), so a commit that did land shows as held, for the user to send
  *   again.
+ * - **The held intents are listed in pages** (`intents.held_page`,
+ *   freedom-core #700, cored 0.48.0), followed by each page's `next`, as
+ *   summaries: so one held intent whose whole view is too large for one
+ *   frame no longer keeps the others from being listed. A view that needs
+ *   an intent's calldata or its hash history reads them in pages too
+ *   (`fields`, `hashes`), never its whole view.
  */
 
 const log = require('../logger');
@@ -145,6 +151,9 @@ const LIMITS = Object.freeze({
 const { RUN_ID } = require('../main-run');
 
 const CORE_UNAVAILABLE = 'core_unavailable';
+// A page of the core's bounded reads (freedom-core #700): the most each
+// takes, 1 to 100 intents or hashes; its calldata pages are its own 256 KiB.
+const PAGE_LIMIT = 100;
 // A success too large for one frame, whose state is unknown (freedom-core
 // #697): read again as a lost reply is.
 const { isStateUnknown } = require('../core/core-client');
@@ -170,6 +179,40 @@ function wireContext(context) {
 
 /** A cosmetic text the core keeps if it is one, null otherwise: never a refusal. */
 const textOrNull = (value) => (typeof value === 'string' ? value : null);
+
+/** The core's paged read gave what no page gives: refused, as a read that failed. */
+function pagedReadError(method) {
+  return new Error(`The identity core's ${method} answer can't be read`);
+}
+
+/**
+ * Every page of one of the core's bounded reads (freedom-core #700),
+ * following each page's `next` from `first`: `read(at)` asks for the page
+ * at `at`, and `take(page, at)` checks and keeps it and gives the place
+ * after it (`next`, null at the end). No place is asked twice (an opaque
+ * cursor that comes back, a number that doesn't move on), and the pages
+ * stay within `most`, else the read is refused rather than followed for
+ * ever.
+ */
+async function everyPage(method, first, read, take, most) {
+  const seen = new Set([first]);
+  let at = first;
+  for (let pages = 0; pages < most; pages += 1) {
+    const next = take(await read(at), at);
+    if (next === null) return;
+    if (next === undefined || seen.has(next) || (typeof next === 'number' && next <= at)) throw pagedReadError(method);
+    seen.add(next);
+    at = next;
+  }
+  throw pagedReadError(method);
+}
+
+// The fewest bytes a held intent takes of the journal: its commit line
+// holds its signed transaction, which no legal transaction makes shorter.
+// With the journal read bound (LIMITS.readBytes), it bounds how many held
+// intents a loaded store can have, and so the listing's pages, each of
+// which holds one at least: whatever replay admitted past the live bound.
+const LEAST_INTENT_BYTES = 100;
 
 /**
  * @param {object} [options]
@@ -224,6 +267,124 @@ function createIntentStore({
   }
 
   /**
+   * The held intents as summaries, in `held`'s order (chain, sender, nonce,
+   * then id), from `intents.held_page` page by page (freedom-core #700),
+   * each page strictly after the cursor the last one gave. Every page but
+   * the last holds one intent at least, and no cursor comes back, so the
+   * journal read bound bounds the pages (`LEAST_INTENT_BYTES`). It is a
+   * snapshot: an intent closed between pages may still be listed, and one
+   * committed before the cursor waits for the next listing.
+   */
+  async function heldSummaries() {
+    const intents = [];
+    await everyPage(
+      'intents.held_page',
+      null,
+      (cursor) => backend.heldPage(cursor === null ? { limit: PAGE_LIMIT } : { limit: PAGE_LIMIT, cursor }),
+      (page) => {
+        const { next } = page ?? {};
+        if (!Array.isArray(page?.intents) || (next !== null && typeof next !== 'string')) throw pagedReadError('intents.held_page');
+        if (next !== null && page.intents.length === 0) throw pagedReadError('intents.held_page');
+        intents.push(...page.intents);
+        return next;
+      },
+      Math.ceil(LIMITS.readBytes / LEAST_INTENT_BYTES) + 1
+    );
+    return intents;
+  }
+
+  /**
+   * Intent `intentId`'s latest transaction as a whole view gives its fields
+   * (`{ type, to, value, data, gasLimit, maxFeePerGas,
+   * maxPriorityFeePerGas, gasPrice }`), its calldata read from
+   * `intents.fields` 256 KiB at a time; or null where the core gives none
+   * (a transaction it couldn't decode, or one whose fields went as it
+   * closed between pages), or where the pages don't add up: one's fields
+   * not the first's, its offset not the one asked, its data not `dataBytes`
+   * long in all (and not `expectedBytes`, a summary's, when given). The
+   * fields are the latest transaction's when read, maybe a replacement
+   * committed since a summary was: a caller with a summary takes only the
+   * calldata, which every replacement keeps. The calldata is never logged.
+   */
+  async function fieldsOf(intentId, { expectedBytes = null } = {}) {
+    let fields;
+    let gone = false;
+    const parts = [];
+    let bytes = 0;
+    await everyPage(
+      'intents.fields',
+      0,
+      (offset) => backend.fields(offset === 0 ? { intent_id: intentId } : { intent_id: intentId, offset }),
+      (page, offset) => {
+        const { data, next } = page ?? {};
+        if (typeof data !== 'string' || !/^0x(?:[0-9a-f]{2})*$/i.test(data)) throw pagedReadError('intents.fields');
+        if (next !== null && !Number.isSafeInteger(next)) throw pagedReadError('intents.fields');
+        const pageFields = page.fields && typeof page.fields === 'object' ? page.fields : null;
+        const length = (data.length - 2) / 2;
+        const same = fields === undefined || (pageFields !== null && fields !== null && pageFields.dataBytes === fields.dataBytes);
+        if (page.offset !== offset || !same || (next !== null && (length === 0 || next !== offset + length))) {
+          gone = true;
+          return null;
+        }
+        if (fields === undefined) fields = pageFields;
+        if (fields === null) return null;
+        parts.push(data.slice(2));
+        bytes += length;
+        if (!Number.isSafeInteger(fields.dataBytes) || bytes > fields.dataBytes) {
+          gone = true;
+          return null;
+        }
+        return next;
+      },
+      Math.ceil(LIMITS.readBytes / (256 * 1024)) + 1
+    );
+    if (gone || !fields || bytes !== fields.dataBytes) return null;
+    if (expectedBytes !== null && bytes !== expectedBytes) return null;
+    return {
+      type: fields.type,
+      to: fields.to,
+      value: fields.value,
+      data: `0x${parts.join('')}`,
+      gasLimit: fields.gasLimit,
+      maxFeePerGas: fields.maxFeePerGas,
+      maxPriorityFeePerGas: fields.maxPriorityFeePerGas,
+      gasPrice: fields.gasPrice,
+    };
+  }
+
+  /**
+   * Intent `intentId`'s hashes, oldest first, each `{ hash, via, at }`,
+   * from `intents.hashes` page by page: every page gives the same `count`,
+   * starts where the last ended and, but the last, holds one hash at least,
+   * and all of them come to `count`, else the read is refused.
+   */
+  async function hashesOf(intentId) {
+    const hashes = [];
+    let count = null;
+    await everyPage(
+      'intents.hashes',
+      0,
+      (cursor) =>
+        backend.hashes(cursor === 0 ? { intent_id: intentId, limit: PAGE_LIMIT } : { intent_id: intentId, limit: PAGE_LIMIT, cursor }),
+      (page, cursor) => {
+        const { next } = page ?? {};
+        if (!Array.isArray(page?.hashes) || !Number.isSafeInteger(page.count) || (next !== null && !Number.isSafeInteger(next))) {
+          throw pagedReadError('intents.hashes');
+        }
+        if (count === null) count = page.count;
+        const end = cursor + page.hashes.length;
+        const fits = page.count === count && end <= count && (next === null ? end === count : page.hashes.length > 0 && next === end);
+        if (!fits) throw pagedReadError('intents.hashes');
+        hashes.push(...page.hashes);
+        return next;
+      },
+      // Each page but the last holds one at least: no more pages than hashes.
+      Math.floor(LIMITS.readBytes / LEAST_INTENT_BYTES) + 1
+    );
+    return hashes;
+  }
+
+  /**
    * After a lost reply: once a core answers again, the intent the write
    * named (or, for an original's commit, the held intent at its account
    * and nonce with its hash, if it landed) is announced, so the listeners
@@ -235,15 +396,17 @@ function createIntentStore({
       await backend.usage();
       let intentId = params.intent_id ?? null;
       if (!intentId && method === 'commit') {
-        const { intents } = await backend.held();
-        intentId =
-          intents.find(
-            (intent) =>
-              intent.chainId === params.chain_id &&
-              intent.sender === String(params.sender).toLowerCase() &&
-              intent.nonce === params.nonce &&
-              intent.hashes.some((entry) => entry.hash === String(params.hash).toLowerCase())
-          )?.intentId ?? null;
+        const sender = String(params.sender).toLowerCase();
+        const hash = String(params.hash).toLowerCase();
+        const atNonce = (await heldSummaries()).filter(
+          (intent) => intent.chainId === params.chain_id && intent.sender === sender && intent.nonce === params.nonce
+        );
+        for (const intent of atNonce) {
+          if ((await hashesOf(intent.intentId)).some((entry) => entry.hash === hash)) {
+            intentId = intent.intentId;
+            break;
+          }
+        }
       }
       if (intentId) notify(intentId);
     } catch (error) {
@@ -517,9 +680,28 @@ function createIntentStore({
       return (await backend.byKey({ key })).intent;
     },
 
-    /** Held intents, by account and nonce. */
-    async held() {
-      return (await backend.held()).intents;
+    /**
+     * Held intents, by account and nonce, as summaries: each intent's
+     * `hash` and `fields` its latest transaction's (`dataBytes` for its
+     * data), `hashCount`, and `lastHandoff`, the last of its handoffs this
+     * run (`heldSummaries`). Its calldata and hashes come from `fields` and
+     * `hashes`.
+     */
+    held() {
+      return heldSummaries();
+    },
+
+    /**
+     * Intent `intentId`'s latest transaction's fields, its calldata whole,
+     * or null for none or for pages that don't add up (`fieldsOf`).
+     */
+    fields(intentId, options) {
+      return fieldsOf(intentId, options);
+    },
+
+    /** Intent `intentId`'s hashes, oldest first, each `{ hash, via, at }` (`hashesOf`). */
+    hashes(intentId) {
+      return hashesOf(intentId);
     },
 
     /** Every intent the core's store knows: held ones, and the kept closed ones. */

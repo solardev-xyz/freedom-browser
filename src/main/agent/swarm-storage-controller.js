@@ -16,6 +16,7 @@
 
 const { AutomationError, ERROR_CODES } = require('../automation/contract/errors');
 const { requestWindowId } = require('../windows/request-window');
+const { NOTHING_SENT, MAY_HAVE_GONE_OUT } = require('../swarm/spend-wording');
 
 const DEFAULT_WAIT_MS = 300_000;
 const DEFAULT_POLL_MS = 500;
@@ -55,30 +56,77 @@ function setupRequestFor(input) {
   return { kind: 'deposit', amountPlur: input.amountPlur };
 }
 
-/** What the Agent may know of an operation: no window, no panel internals. */
-function summary(op) {
+/**
+ * What the Agent may know of an operation: no window, no panel internals.
+ * `node` is the setup state's node: where to send xDAI is said only while
+ * Freedom's own node runs (#1571), as Setup's pay step says it: not while
+ * it stops, is stopped or starts, and never for another node.
+ */
+function ownNodeUp(node) {
+  return node?.registryMode === 'bundled' && (node.status === 'running' || node.status === 'error');
+}
+
+// A cancellation, as main recorded it: its outcome, and a `message` (a
+// cancellation is no error). Missing evidence is never "nothing sent".
+function cancelled(op) {
+  const outcome = op.outcome === 'nothing-sent' ? 'nothing-sent' : 'may-have-gone-out';
+  return {
+    operationId: op.id,
+    kind: op.kind,
+    phase: 'cancelled',
+    state: 'cancelled',
+    outcome,
+    message: `The purchase was rejected or cancelled. ${outcome === 'nothing-sent' ? NOTHING_SENT : MAY_HAVE_GONE_OUT}`,
+    transactions: transactionsOf(op),
+  };
+}
+
+// The operation's own transactions as main composed them (each with its
+// hash, account and verified state), never a list read for the account now
+// (Codex round 27). Taken as they are.
+function transactionsOf(op) {
+  return Array.isArray(op?.transactions) ? op.transactions : [];
+}
+
+function summary(op, node = null) {
   if (!op) return { state: 'none' };
   const base = { operationId: op.id, kind: op.kind, phase: op.phase };
-  if (op.phase === 'done') return { ...base, state: 'done', result: op.result ?? null };
+  // How it ended, one of three outcomes, and its words, as main composed
+  // them from the operation's facts as it was read: taken as they are,
+  // never written here (spend-wording.js).
+  if (op.phase === 'done') return { ...base, state: 'done', outcome: 'done', result: op.result ?? null, transactions: transactionsOf(op) };
   if (op.phase === 'failed') {
-    return { ...base, state: 'failed', error: op.error ?? null, uncertain: op.uncertain === true };
+    // Missing evidence is never "nothing sent".
+    const outcome = op.outcome === 'nothing-sent' ? 'nothing-sent' : 'may-have-gone-out';
+    // Stopped by open payments: those, each with its account (main's
+    // `open`), as Setup lists them (Codex round 28).
+    const blockedBy = op.blocked === true && Array.isArray(op.open) ? { blockedBy: op.open } : {};
+    return { ...base, state: 'failed', outcome, error: op.error ?? (outcome === 'nothing-sent' ? NOTHING_SENT : MAY_HAVE_GONE_OUT), transactions: transactionsOf(op), ...blockedBy };
+  }
+  if (op.phase === 'cancelled') return cancelled(op);
+  // Held: Freedom isn't asking for a payment (the node's wallet isn't the
+  // profile's own yet, or the wallet must be unlocked): why, and nothing of
+  // where or how much to send (#1571).
+  const payable = op.phase === 'awaiting-funds' && op.payable === true && ownNodeUp(node);
+  if (op.withheld || (op.phase === 'awaiting-funds' && !payable)) {
+    return { ...base, state: 'held', withheld: op.withheld ?? null, notice: op.notice ?? 'Freedom is checking this price before it asks for any payment.' };
   }
   if (op.phase === 'awaiting-funds') {
-    // The approved quote's own payer and shortfall, not the sidebar's
-    // separate balance read, which may be missing or another node's.
-    const quote = op.quote;
-    const payable = quote && quote.sufficientFunds === false && /^[1-9]\d*$/.test(String(quote.xdaiToSendWei ?? ''));
+    // Where and how much to send live in Freedom's publishing setup, which
+    // follows main and withdraws them when the figures change (Codex round
+    // 36): a figure handed to the agent can't be taken back from its reply,
+    // so none is.
     return {
       ...base,
       state: 'awaiting_funds',
-      walletAddress: quote?.walletAddress ?? null,
-      sendXdai: payable ? (quote.send?.display ?? null) : null,
-      sendWei: payable ? (quote.send?.wei ?? null) : null,
+      payIn: 'publishing-setup',
       notice: op.notice ?? null,
     };
   }
   if (op.phase === 'approving') return { ...base, state: 'awaiting_approval' };
-  return { ...base, state: 'in_progress' };
+  // Asked again on new figures (Codex round 35): any amount told before no
+  // longer stands, and the notice says so.
+  return { ...base, state: 'in_progress', ...(op.notice ? { notice: op.notice } : {}) };
 }
 
 class SwarmStorageController {
@@ -131,8 +179,30 @@ class SwarmStorageController {
   async #request(input, { signal, conversationId } = {}) {
     const svc = this.getSetupService();
     if (input.action === 'status') {
+      // The wallet a kept warning is filed under, read if nothing has yet
+      // (right after a restart, Codex round 31).
+      if (typeof svc.ensureWallet === 'function') {
+        try {
+          await svc.ensureWallet();
+        } catch {
+          // The status answers with what is known.
+        }
+      }
       const state = svc.getState();
-      return summary(state.operation);
+      // A buy of this wallet that may have paid while Freedom can't confirm
+      // a batch: main's warning, said with the status, so the Agent relays
+      // it before asking for another (Codex round 30).
+      const warning = typeof state.readiness?.unresolvedPurchase === 'string' ? { unresolvedPurchase: state.readiness.unresolvedPurchase } : {};
+      return { ...summary(state.operation, state.node), ...warning };
+    }
+    // The same freshness step as the state Freedom's screens read (Codex
+    // round 34): the node read again when its last read is old.
+    if (typeof svc.ensureFresh === 'function') {
+      try {
+        await svc.ensureFresh();
+      } catch {
+        // Arming reads what it needs itself.
+      }
     }
     const before = svc.getState();
     if (before.operation && BUSY_PHASES.has(before.operation.phase)) {
@@ -152,7 +222,12 @@ class SwarmStorageController {
     this.#listen(svc);
     const armed = svc.arm(setupRequestFor(input), { sender });
     if (!armed?.ok) {
-      throw new AutomationError(ERROR_CODES.INVALID_ARGUMENT, armed?.error || 'Freedom could not start this purchase.');
+      // A node Freedom doesn't run: nothing is bought through it (#1571).
+      if (armed?.managedOutside) throw new AutomationError(ERROR_CODES.CAPABILITY_UNAVAILABLE, armed.error);
+      // Stopped by open payments: each, with its account, in the details
+      // (Codex round 29).
+      const details = armed?.blocked === true && Array.isArray(armed.open) ? { details: { blockedBy: armed.open } } : {};
+      throw new AutomationError(ERROR_CODES.INVALID_ARGUMENT, armed?.error || 'Freedom could not start this purchase.', details);
     }
     const opId = armed.state.operation?.id;
     if (opId != null) {
@@ -161,33 +236,42 @@ class SwarmStorageController {
     }
     const deadline = Date.now() + this.waitMs;
     for (;;) {
-      if (signal?.aborted) {
-        // Stopping the Agent stops waiting; the user still decides in the panel.
-        return summary(svc.getState().operation);
-      }
       const state = svc.getState();
       const op = state.operation;
+      // Stopping the Agent stops waiting (the user still decides in the
+      // panel): it answers for this purchase, as below, never another.
+      if (signal?.aborted && op?.id === opId) return summary(op, state.node);
       if (!op || op.id !== opId) {
         // Gone from the screen: how it ended, as the setup service recorded it.
         const ended = svc.outcomeOf?.(opId) ?? null;
-        if (ended?.phase === 'cancelled') {
-          throw new AutomationError(
-            ERROR_CODES.USER_CANCELLED,
-            'The purchase was rejected or cancelled before anything was sent; nothing was spent by it.'
-          );
+        // A rejection or cancellation with nothing sent is the user's
+        // cancel, with main's outcome on it; one after a payment may have
+        // gone out is answered with that outcome.
+        if (ended?.phase === 'cancelled' && ended.outcome === 'nothing-sent') {
+          throw new AutomationError(ERROR_CODES.USER_CANCELLED, cancelled(ended).message, {
+            details: { operationId: opId, outcome: 'nothing-sent' },
+          });
         }
         if (ended) return summary(ended);
+        // Its record is gone (more purchases since): nothing is known of how
+        // it ended, and current reads can't tell what it paid.
         return {
           operationId: opId,
           state: 'unknown',
+          outcome: 'unknown',
           message:
-            'Freedom no longer shows how this purchase ended. Check before buying again: GET /stamps for a new batch, GET /batches/{id} for a resize (its depth), GET /v0/settlement/deposit for a deposit.',
+            "Freedom no longer has this purchase's result, so it can't say what it paid. Check Deposit in Freedom lists top-ups and swaps, and Storage shows storage the node has (GET /stamps, GET /batches/{id}, GET /v0/settlement/deposit read the same now); neither says which purchase paid for what. Ask the user before buying again.",
         };
       }
-      if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'awaiting-funds') {
-        return summary(op);
+      // A hold says why at once, not after the wait; so does a cancellation
+      // main keeps on screen (a payment of it may have gone out).
+      if (op.phase === 'cancelled' && op.outcome === 'nothing-sent') {
+        throw new AutomationError(ERROR_CODES.USER_CANCELLED, cancelled(op).message, { details: { operationId: opId, outcome: 'nothing-sent' } });
       }
-      if (Date.now() >= deadline) return summary(op);
+      if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'cancelled' || op.phase === 'awaiting-funds' || op.withheld) {
+        return summary(op, state.node);
+      }
+      if (Date.now() >= deadline) return summary(op, state.node);
       await new Promise((resolve) => {
         const timer = setTimeout(resolve, this.pollMs);
         timer.unref?.();

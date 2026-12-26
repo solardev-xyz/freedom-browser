@@ -1,0 +1,1 @@
+- A Swarm app's permission screen no longer shows a publisher identity as active when it couldn't read the site's identities, for example after the vault locked, and offers to unlock or try again ([#1629](https://github.com/solardev-xyz/freedom-browser/pull/1629))

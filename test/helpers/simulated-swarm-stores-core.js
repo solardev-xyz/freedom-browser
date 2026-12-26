@@ -29,9 +29,10 @@
  *   chrome's identity ops as feed-store.js's IPC handlers run them (a
  *   change under the site's lock with `source: 'user'`, then the state with
  *   owners; the lock is the simulated core's own, since main's relay holds
- *   main's while it waits), main's own with `source: 'user'`, the manifest page path as
- *   `checkPageManifest` and `decidePageManifest` run it after main's window
- *   checks (`live` main's answer to the guard), and the history's ops as
+ *   main's while it waits), main's own with `source: 'user'`, the manifest
+ *   page path as `checkPageManifest` and `decidePageManifest` run it after
+ *   main's window checks, under the simulated core's lock too (`live` main's
+ *   answer to the guard), and the history's ops as
  *   publish-history.js's own functions, `add` and `update` among them (core
  *   PR K1).
  * - **the answer** is `{ result_typed }`, or `{ error_typed: { name,
@@ -159,8 +160,9 @@ function simulatedSwarmStores({ moved = true, fetchManifest = null, fail = null 
     return out;
   };
   // The core's own keeper of a site's changes: not main's
-  // origin-mutation-lock, which main's relays hold while the core answers
-  // (feed-store.js's chrome handlers), so sharing it would wait for ever.
+  // origin-mutation-lock, which main holds while the core answers (its
+  // manifest check and decide, feed-store.js's chrome handlers), so sharing
+  // it would wait for ever.
   // The same queue per normalized site, a failed task not holding the next.
   const tails = new Map();
   const lock = (origin, task) => {
@@ -320,10 +322,12 @@ function simulatedSwarmStores({ moved = true, fetchManifest = null, fail = null 
         { key: S, token: S, outcome: S, live: B },
         true,
         ({ manifests }, m) =>
-          manifests.decidePageManifest(m.key, m.token, m.outcome, {
-            recheck: async () => m.live,
-            holds: () => true,
-          }),
+          lock(m.key, () =>
+            manifests.decidePageConsent(m.key, m.token, m.outcome, {
+              recheck: async () => m.live,
+              holds: () => true,
+            })
+          ),
       ],
       release: [{ token: S }, true, ({ manifests }, m) => manifests.releasePageManifest(m.token)],
       get: [

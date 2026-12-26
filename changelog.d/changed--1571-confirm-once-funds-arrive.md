@@ -1,0 +1,5 @@
+- Storage the node's wallet pays for is now approved once the funds are there, never before the wait for them ([#1571](https://github.com/solardev-xyz/freedom-browser/pull/1571))
+  - Choosing a plan, Make Bigger, Keep Longer or a deposit top-up approves nothing. While the node's wallet is short, the publishing setup shows what is still missing, with its QR code and Send, and keeps checking for the funds on its own; no approval exists during that wait, and nothing can spend
+  - Once the wallet covers the cost, Freedom takes a fresh, exact price and asks "Funds received: buy 688 MB for 30 days for 0.25 xBZZ?" (or the extension or top-up chosen). Approving starts the purchase at once, through the same checks before paying; a wallet already funded goes straight to that approval
+  - Sending too little shows what is still missing; anything sent beyond the cost stays in the node's own wallet
+  - Keep Longer reads the batch's balance on the chain before showing an amount to send, so it never asks for funds for an extension that would come too late, and a site refreshing its storage status no longer keeps it from reaching the approval

@@ -58,6 +58,15 @@
  *   refuse it). Then the receipt and `safe.deployed`, as above. With no
  *   held deployment there is nothing to speed up.
  *
+ * - **The Safe's own account** (safe-accounts.js; Codex's eighth look at
+ *   #1566): the core deploys the first record at the Safe's index, so an
+ *   activation, its speed-up or a held deployment's resend goes on only
+ *   while that index is one record, a Safe's at the address main's record
+ *   holds, as the core reads it: checked before anything is asked or
+ *   deployed, again right before the executor signs, and again right
+ *   before a held deployment's resend is asked (Codex's ninth look at
+ *   #1566). Otherwise ACCOUNT_UNKNOWN, nothing asked, deployed or sent.
+ *
  * Main never mints `executor-send` here (the plan's point 2): the token is
  * the core's, from `safe.deploy`, used only on the panel's approval. A refusal of the core's keeps its code
  * (wallet/safe/errors.js). The
@@ -66,6 +75,7 @@
 
 const { getWalletRecord, WALLET_TYPES } = require('../../identity-manager');
 const { codedError, SAFE_UNVERIFIED } = require('./errors');
+const safeAccounts = require('./safe-accounts');
 
 /** v1: Safes deploy on Gnosis only (design 0016, Q24). */
 const DEPLOY_CHAIN_ID = 100;
@@ -261,12 +271,26 @@ async function askActivation({ approvals, sender, record, executor, verdict = nu
 }
 
 /**
+ * The Safe's own index one record, a Safe's at the address main's record
+ * holds, as the core reads it now (safe-accounts.js; Codex's eighth look at
+ * #1566), or ACCOUNT_UNKNOWN: the core deploys, and marks deployed, the
+ * first record at the index.
+ */
+function safeHolds(record) {
+  return safeAccounts.check(record.index, { address: record.address });
+}
+
+/**
  * A deployment journaled before, sent again as it was, on the approval of
  * the same `intent-resend` prompt the held-payments list asks
  * (intent-ipc.js `resendWithApproval`): no signature and no token, only
- * the user's word that it goes again.
+ * the user's word that it goes again. Asked only while the Safe's index is
+ * one record (`safeHolds`), read again here: a deployment found held after
+ * a fee's prompt, or under the key's lock, comes after a wait (Codex's
+ * ninth look at #1566).
  */
 async function resendHeld(record, held, sender) {
+  await safeHolds(record);
   const { resendWithApproval } = require('../intent-ipc');
   const sent = await resendWithApproval(held.intentId, { sender });
   return finishDeployment(record, sent.hash);
@@ -303,6 +327,10 @@ async function activateSafe(index, options = {}) {
 }
 
 async function activateHeld(index, record, { sender = null, speedUp = false } = {}) {
+  // The Safe's own index one record, a Safe's at its address, as the core
+  // reads it (Codex's eighth look at #1566): before anything is asked or
+  // deployed, and again once the panel's wait is over.
+  await safeHolds(record);
   const intentKey = deployIntentKey(DEPLOY_CHAIN_ID, record.address);
   const transactions = require('../transaction-service');
   // The deployment to speed up: the one journaled under its key, read
@@ -318,7 +346,9 @@ async function activateHeld(index, record, { sender = null, speedUp = false } = 
   const held = await heldNow();
   if (held) return resendHeld(record, held, sender);
 
-  const deploy = (feeAck) => vault().safe.deploy(feeAck ? { safe: index, fee_ack: true } : { safe: index });
+  // `expect`: the Safe, as it is known (safe-accounts.js `expectFor`).
+  const deploy = (feeAck) =>
+    vault().safe.deploy({ safe: index, ...(feeAck ? { fee_ack: true } : {}), expect: require('./safe-accounts').expectFor(index) });
   const speeding = toSpeedUp !== null;
   // A locked vault is unlocked before anything is asked or minted, not
   // after the user approved the activation in the panel.
@@ -355,6 +385,13 @@ async function activateHeld(index, record, { sender = null, speedUp = false } = 
       throw err;
     }
   }
+  // Right before the executor signs, after the panel's wait.
+  try {
+    await safeHolds(record);
+  } catch (err) {
+    burn(send.token);
+    throw err;
+  }
   let sent;
   try {
     sent = await signing().withConfirmation(send.token, () =>
@@ -387,7 +424,7 @@ async function activateHeld(index, record, { sender = null, speedUp = false } = 
 async function speedUpHeld(record, { token, account, tx }, held) {
   const { getSigner } = require('../signers');
   const { replaceWithAndRecord } = require('../tx-recorder');
-  const executor = getSigner(account, { confirmation: { token, kind: SEND_KIND } });
+  const executor = await getSigner(account, { confirmation: { token, kind: SEND_KIND } });
   return replaceWithAndRecord(held.intentId, sendParamsOf(tx), executor);
 }
 
@@ -414,7 +451,7 @@ function historyOf(record, executor) {
 async function sendDeployment(record, { token, account, tx }, intentKey) {
   const { getSigner } = require('../signers');
   const { signAndRecord } = require('../tx-recorder');
-  const executor = getSigner(account, { confirmation: { token, kind: SEND_KIND } });
+  const executor = await getSigner(account, { confirmation: { token, kind: SEND_KIND } });
   const from = await executor.getAddress();
   // A new deployment, at the fee the user approved: a held one that another
   // window's activation committed meanwhile is refused under the key's lock

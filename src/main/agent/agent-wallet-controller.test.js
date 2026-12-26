@@ -2,7 +2,12 @@
 
 const { AgentWalletController } = require('./agent-wallet-controller');
 const { ERROR_CODES } = require('../automation/contract/errors');
+const { accountResolveFor, metaOf } = require('../../../test/helpers/accounts-resolve-core');
 
+// Which account a transfer signs as is the identity core's answer
+// (`accounts.resolve`, freedom-browser #1566) over `state.meta`, the
+// wallet's file (by default `wallets`'s records); `options.core` the fake
+// core's options (`fail`: every request fails with that code).
 function createHarness(options = {}) {
   const permission = options.permission ?? null;
   const wallets = options.wallets || [
@@ -13,6 +18,7 @@ function createHarness(options = {}) {
       type: 'mnemonic',
     },
   ];
+  const state = { meta: options.meta ?? metaOf(wallets) };
   const signer = {
     signMessage: jest.fn(async () => '0xsignature'),
     signTypedData: jest.fn(async () => '0xtyped'),
@@ -20,8 +26,9 @@ function createHarness(options = {}) {
   const dependencies = {
     identityManager: {
       getDerivedWallets: jest.fn(async () => wallets),
-      getActiveWalletIndex: jest.fn(() => 0),
+      resolveActiveWalletIndex: jest.fn(async () => 0),
     },
+    accounts: accountResolveFor(() => state.meta, options.core),
     getPermission: jest.fn(() => permission),
     grantPermission: jest.fn(),
     updateLastUsed: jest.fn(),
@@ -80,6 +87,7 @@ function createHarness(options = {}) {
     controller: new AgentWalletController(dependencies),
     dependencies,
     signer,
+    state,
   };
 }
 
@@ -309,6 +317,31 @@ describe('AgentWalletController', () => {
       expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
     });
 
+    // Codex's ninth look at #1566: a locked vault account is shown by the
+    // address its record stores (A). The approval unlocks the vault, and the
+    // key at that index is another (B); both hold funds. Nothing is sent:
+    // the account no longer signs as the one approved.
+    test('shown locked as A, unlocked to another key B by the approval: nothing is sent', async () => {
+      const vault = { unlocked: false };
+      const harness = createHarness({ core: { unlocked: () => vault.unlocked } });
+      const requestApproval = jest.fn(async (request) => {
+        expect(request.wallet.account.address).toBe(ADDRESS);
+        vault.unlocked = true;
+        return 'approved';
+      });
+      await expect(
+        harness.controller.transfer(
+          { recipient: '0x3333333333333333333333333333333333333333', amount: '0.25', asset: 'xDAI', chainId: 100 },
+          { requestApproval }
+        )
+      ).rejects.toMatchObject({
+        code: ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        message: expect.stringMatching(/another address than the one you approved/),
+      });
+      expect(requestApproval).toHaveBeenCalledTimes(1);
+      expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
+    });
+
     test('sends a native transfer with the approved amount and fee fields', async () => {
       const harness = createHarness();
 
@@ -362,6 +395,101 @@ describe('AgentWalletController', () => {
       ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE });
       expect(approval).not.toHaveBeenCalled();
       expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
+    });
+
+    // Codex's eighth look at #1566: the account a transfer signs as is the
+    // identity core's answer, asked before the sheet is.
+    const transferInput = {
+      recipient: '0x3333333333333333333333333333333333333333',
+      amount: '0.25',
+      asset: 'xDAI',
+      chainId: 100,
+    };
+    const expectNothingAsked = (harness, approval) => {
+      expect(approval).not.toHaveBeenCalled();
+      expect(harness.dependencies.estimateGas).not.toHaveBeenCalled();
+      expect(harness.dependencies.getSigner).not.toHaveBeenCalled();
+      expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
+    };
+
+    test.each([
+      ['the active account', undefined],
+      ['a named account', 0],
+    ])('two records at %s\'s index ask nothing and send nothing', async (_label, walletIndex) => {
+      const harness = createHarness({
+        meta: metaOf([
+          { index: 0, name: 'Main Wallet', address: ADDRESS, type: 'mnemonic' },
+          { index: 0, name: 'Copy', address: '0x2222222222222222222222222222222222222222', type: 'mnemonic' },
+        ]),
+      });
+      const approval = jest.fn(async () => 'approved');
+
+      await expect(
+        harness.controller.transfer({ ...transferInput, walletIndex }, { requestApproval: approval })
+      ).rejects.toMatchObject({
+        code: ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        message: expect.stringContaining('Two accounts'),
+        retryable: false,
+      });
+      expectNothingAsked(harness, approval);
+    });
+
+    test('accounts the core can\'t read now ask nothing and send nothing', async () => {
+      const harness = createHarness({ core: { fail: 'storage' } });
+      const approval = jest.fn(async () => 'approved');
+
+      await expect(
+        harness.controller.transfer(transferInput, { requestApproval: approval })
+      ).rejects.toMatchObject({
+        code: ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        message: expect.stringContaining("couldn't read"),
+        retryable: true,
+      });
+      expectNothingAsked(harness, approval);
+    });
+
+    test('a record signing would refuse asks nothing', async () => {
+      const harness = createHarness({
+        wallets: [{ index: 0, name: 'Ledger', address: ADDRESS, type: 'ledger', path: 'not a path' }],
+      });
+      const approval = jest.fn(async () => 'approved');
+
+      await expect(
+        harness.controller.transfer(transferInput, { requestApproval: approval })
+      ).rejects.toMatchObject({ code: ERROR_CODES.CAPABILITY_UNAVAILABLE, message: expect.stringContaining('Ledger') });
+      expectNothingAsked(harness, approval);
+    });
+
+    test('an index the wallet doesn\'t list is unavailable', async () => {
+      const harness = createHarness();
+      const approval = jest.fn(async () => 'approved');
+
+      await expect(
+        harness.controller.transfer({ ...transferInput, walletIndex: 3 }, { requestApproval: approval })
+      ).rejects.toMatchObject({
+        code: ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        message: 'The selected wallet account is unavailable',
+      });
+      expectNothingAsked(harness, approval);
+    });
+
+    test('without an index, the core\'s active account sends, not the local read\'s', async () => {
+      const savings = { index: 2, name: 'Savings', address: '0x2222222222222222222222222222222222222222', type: 'mnemonic' };
+      const harness = createHarness({
+        wallets: [{ index: 0, name: 'Main Wallet', address: ADDRESS, type: 'mnemonic' }, savings],
+      });
+      // The old local read says 0; the core says 2.
+      harness.dependencies.identityManager.getActiveWalletIndex = jest.fn(() => 0);
+      harness.dependencies.identityManager.resolveActiveWalletIndex.mockResolvedValue(2);
+      const approval = jest.fn(async () => 'approved');
+
+      await harness.controller.transfer(transferInput, { requestApproval: approval });
+
+      expect(approval.mock.calls[0][0].wallet.account).toEqual(savings);
+      expect(harness.dependencies.estimateGas).toHaveBeenCalledWith(expect.objectContaining({ from: savings.address }));
+      // With the account the user approved, as the core's `expect` names it.
+      expect(harness.dependencies.getSigner).toHaveBeenCalledWith(2, { expect: { address: savings.address, kind: 'vault' } });
+      expect(harness.dependencies.identityManager.getActiveWalletIndex).not.toHaveBeenCalled();
     });
   });
 

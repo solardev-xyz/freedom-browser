@@ -3604,6 +3604,22 @@
   max-width: 100%;
 }
 
+/* Reading the accounts again after the account shown was removed (#1599). */
+.wallet-selector-retry {
+  margin-top: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  border: 1px solid var(--border, rgba(255,255,255,0.1));
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.wallet-selector-retry:hover {
+  color: var(--text);
+}
+
 /* The publisher selector's "Unlock to reveal owner" sits in the address slot
    but is a sentence, not an address (#606). */
 .wallet-selector-address-hint {

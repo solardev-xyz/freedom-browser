@@ -136,7 +136,9 @@ function coreFixtures(core, scOf, modulesOf) {
   const vaultAddress = (index) => HDNodeWallet.fromPhrase(ABANDON, undefined, `m/44'/60'/${index}'/0/0`).address;
   const WALLETS = [
     ...[0, 1, 2].map((index) => ({ index, name: `Account ${index}`, address: vaultAddress(index), type: 'mnemonic' })),
-    { index: LEDGER_INDEX, name: 'My Ledger', address: DEVICE_ADDRESS, type: 'ledger' },
+    // A Ledger's record has its path, as ledger.add writes it: from cored
+    // 0.48.0 (freedom-core #702) the core signs as no Ledger record without one.
+    { index: LEDGER_INDEX, name: 'My Ledger', address: DEVICE_ADDRESS, type: 'ledger', path: "44'/60'/0'/0/0" },
     { index: PHONE_INDEX, name: 'My Phone', address: DEVICE_ADDRESS, type: 'remote' },
     { index: SAFE_INDEX, name: 'Safe', address: SAFE_ADDRESS, type: 'safe', owners: [0], threshold: 1, deployed: { 100: true } },
   ];
@@ -424,8 +426,6 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         index === SAFE_INDEX
           ? { index, type: 'safe', address: SAFE_ADDRESS, owners: [0], threshold: 1 }
           : DEVICE_RECORDS[index] ?? null,
-      isHardwareWalletIndex: () => false,
-      hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
       recordLedgerAddressCheck: () => {},
       recordRemoteAddressCheck: () => {},
       WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
@@ -713,7 +713,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       const issue = calls.find((call) => call.method === 'approval.issue');
       expect(issue.context).toEqual({ caller: 'shell' });
       expect(issue.params).toMatchObject({ kind: 'sign-in', account: 0 });
-      const signature = await getSigner(0, { confirmation }).signMessage(message);
+      const signature = await (await getSigner(0, { confirmation })).signMessage(message);
       expect(require('ethers').verifyMessage(message, signature)).toBe(SIGNER);
       expect(calls.find((call) => call.method === 'sign.message').context).toEqual({ caller: 'shell' });
       // Burnt by its first presentation.
@@ -785,7 +785,9 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         intent: { id: INTENT.intentId },
       });
       expect(await reasonOf(present(0, 8))).toBe('mismatch');
-      expect(await reasonOf(present(1, 7))).toBe('mismatch');
+      // Another account's key: the token binds its sender (cored 0.48.0,
+      // freedom-core #702), so the core refuses the signer before the token.
+      expect(await refusal(present(1, 7))).toMatchObject({ code: 'signer_changed', data: { index: 1 } });
       expect(await reasonOf(present(0, 7, 'intent-0002'))).toBe('mismatch');
     });
   });
@@ -1021,7 +1023,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
     async function flaggedSend(page = PAGE, send = SEND) {
       const confirmation = await pageToken('dapp-send', 0, { ...send, origin: page.origin }, page, HANDLE, { remember: true });
       const heard = [];
-      const raw = await getSigner(0, { confirmation, onRule: (rule) => heard.push(rule) }).signTransaction(
+      const raw = await (await getSigner(0, { confirmation, onRule: (rule) => heard.push(rule) })).signTransaction(
         buildTransaction({ ...(confirmation.sent ?? send), nonce: 7 })
       );
       expect(Transaction.from(raw).from).toBe(MESSAGE_SIGNER);
@@ -1037,7 +1039,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         context: { caller: 'page', page: PAGE },
         params: { request: { kind: 'message', account: 0, account_kind: 'vault', message: '0x68656c6c6f' } },
       });
-      const signature = await ruled(PAGE).signMessage('hello');
+      const signature = await (await ruled(PAGE)).signMessage('hello');
       expect(require('ethers').verifyMessage('hello', signature)).toBe(MESSAGE_SIGNER);
       expect(calls.at(-1)).toMatchObject({
         method: 'sign.message',
@@ -1050,7 +1052,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       const hash = TypedDataEncoder.hash(domain, types, message);
       expect(await check({ kind: 'typed_data', payload: TYPED_DATA, chainId: 100 })).toEqual({ covered: true, reason: null });
       expect(calls.at(-1).params).toMatchObject({ chain_id: 100, request: { kind: 'typed_data', primary_type: 'Permit' } });
-      await expect(ruled(PAGE).signTypedData(TYPED_DATA, { expectedHash: hash })).resolves.toMatch(/^0x[0-9a-f]{130}$/);
+      await expect((await ruled(PAGE)).signTypedData(TYPED_DATA, { expectedHash: hash })).resolves.toMatch(/^0x[0-9a-f]{130}$/);
       expect(calls.at(-1)).toMatchObject({
         method: 'sign.typed_data',
         context: { caller: 'page', page: PAGE },
@@ -1059,12 +1061,12 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       // On another chain than the data's, the view warns: the prompt, and
       // no signature under the rule.
       expect(await check({ kind: 'typed_data', payload: TYPED_DATA, chainId: 1 })).toEqual({ covered: false, reason: 'warning' });
-      const elsewhere = getSigner(0, { page: PAGE, standing: {}, chainId: 1 });
+      const elsewhere = await getSigner(0, { page: PAGE, standing: {}, chainId: 1 });
       expect(await notConfirmed(elsewhere.signTypedData(TYPED_DATA, { expectedHash: hash }))).toBe('warning');
       // Never 32 bytes (#89).
       const raw = '0x' + 'ab'.repeat(32);
       expect(await check({ kind: 'message', payload: raw })).toEqual({ covered: false, reason: 'warning' });
-      expect(await notConfirmed(ruled(PAGE).signMessage(raw))).toBe('warning');
+      expect(await notConfirmed((await ruled(PAGE)).signMessage(raw))).toBe('warning');
     });
 
     test('no rule answers another site, another account, a tab in custody, a rule turned off, or no grant', async () => {
@@ -1074,13 +1076,13 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       expect(await check(message, { ...PAGE, origin: OTHER_SITE, top_origin: OTHER_SITE })).toEqual({ covered: false, reason: 'no_rule' });
       expect(await check({ ...message, account: 1 })).toEqual({ covered: false, reason: 'no_rule' });
       expect(await check(message, { ...PAGE, agent: true })).toEqual({ covered: false, reason: 'custody' });
-      expect(await notConfirmed(ruled({ ...PAGE, agent: true }).signMessage('hello'))).toBe('custody');
-      expect(await notConfirmed(ruled({ ...PAGE, origin: OTHER_SITE }).signMessage('hello'))).toBe('no_rule');
+      expect(await notConfirmed((await ruled({ ...PAGE, agent: true })).signMessage('hello'))).toBe('custody');
+      expect(await notConfirmed((await ruled({ ...PAGE, origin: OTHER_SITE })).signMessage('hello'))).toBe('no_rule');
       // Turned off (main's own, from the chrome), or revoked: the core's next
       // check reads it.
       expect(await permissions.setSigningAutoApprove(SITE, false)).toBe(true);
       expect(await check(message)).toEqual({ covered: false, reason: 'no_rule' });
-      expect(await notConfirmed(ruled(PAGE).signMessage('hello'))).toBe('no_rule');
+      expect(await notConfirmed((await ruled(PAGE)).signMessage('hello'))).toBe('no_rule');
       await fixtures.coreSigningRule(permissions, PAGE);
       expect(await permissions.revokePermission(SITE)).toBe(true);
       expect(await check(message)).toEqual({ covered: false, reason: 'no_rule' });
@@ -1127,15 +1129,15 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       expect(await send({ accountType: 'mnemonic' })).toEqual({ covered: false, reason: 'fee_check' });
       // The signature itself: judged again by the core under `{ standing }`.
       const built = buildTransaction({ ...SEND, nonce: 7 });
-      const signer = getSigner(0, { page: PAGE, standing: { paused: false } });
+      const signer = await getSigner(0, { page: PAGE, standing: { paused: false } });
       expect(await notConfirmed(signer.signTransaction(built))).toBe('fee_check');
       expect(calls.at(-1)).toMatchObject({
         method: 'sign.transaction',
         context: { caller: 'page', page: PAGE },
         params: { authorization: { standing: { paused: false } } },
       });
-      expect(await notConfirmed(getSigner(0, { page: PAGE, standing: {} }).signTransaction(built))).toBe('paused');
-      expect(await notConfirmed(getSigner(0, { page: { ...PAGE, agent: true }, standing: { paused: false } }).signTransaction(built))).toBe(
+      expect(await notConfirmed((await getSigner(0, { page: PAGE, standing: {} })).signTransaction(built))).toBe('paused');
+      expect(await notConfirmed((await getSigner(0, { page: { ...PAGE, agent: true }, standing: { paused: false } })).signTransaction(built))).toBe(
         'custody'
       );
       // Removed (main's own, from the chrome), the rule answers nothing.
@@ -1160,7 +1162,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         token: { kind: 'dapp-send', tx: expect.any(Object), remember: false },
       });
       const heard = [];
-      await getSigner(0, { confirmation: plain, onRule: (rule) => heard.push(rule) }).signTransaction(
+      await (await getSigner(0, { confirmation: plain, onRule: (rule) => heard.push(rule) })).signTransaction(
         buildTransaction({ ...(plain.sent ?? SEND), nonce: 7 })
       );
       expect(heard).toEqual([null]);
@@ -1199,7 +1201,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
           phone: true,
         });
         const rules = [];
-        const signer = getSigner(PHONE_INDEX, {
+        const signer = await getSigner(PHONE_INDEX, {
           confirmation,
           onRule: (rule) => rules.push(rule),
         });
@@ -1337,7 +1339,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       custody = new Set();
       const wallets = async () => [
         { index: 0, name: 'Main Wallet', address: SIGNER, type: 'mnemonic' },
-        { index: LEDGER_INDEX, name: 'My Ledger', address: DEVICE_ADDRESS, type: 'ledger' },
+        { index: LEDGER_INDEX, name: 'My Ledger', address: DEVICE_ADDRESS, type: 'ledger', path: "44'/60'/0'/0/0" },
         { index: PHONE_INDEX, name: 'My Phone', address: DEVICE_ADDRESS, type: 'remote' },
       ];
       // Chain 100's node: the estimate and a legacy gas price, from which
@@ -1647,7 +1649,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         covered: false,
         reason: 'custody',
       });
-      const ruled = require('./signers').getSigner(0, { page, standing: {}, chainId: 100 });
+      const ruled = await require('./signers').getSigner(0, { page, standing: {}, chainId: 100 });
       const refused = await refusal(ruled.signMessage('hello'));
       expect(refused.reason).toBe('custody');
       calls.length = 0;
@@ -1985,9 +1987,9 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       return err.reason;
     };
 
-    test('no signer takes a Safe approval: refused before anything is sent', () => {
+    test('no signer takes a Safe approval: refused before anything is sent', async () => {
       const before = calls.length;
-      expect(() => getSigner(0, { safe: { id: 'a'.repeat(32), page: null } })).toThrow(
+      await expect(getSigner(0, { safe: { id: 'a'.repeat(32), page: null } })).rejects.toThrow(
         "A Safe's owners sign through the Safe's own steps"
       );
       expect(calls).toHaveLength(before);
@@ -2000,7 +2002,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
     // `{ standing }` answers none (`no_rule`). Main's other typed data still
     // signs on its word.
     test("main's word alone signs no Safe's signature: no_token, locked or not; no standing rule answers one", async () => {
-      const bare = getSigner(0);
+      const bare = await getSigner(0);
       const digest = hashMessage('hello');
       await expect(notConfirmed(bare.signTypedData(safeTx()))).resolves.toBe('no_token');
       await expect(notConfirmed(bare.signTypedData(safeMessage(digest)))).resolves.toBe('no_token');
@@ -2102,7 +2104,7 @@ describeIfBinary('the dApp file, the core\'s from APB-2 (real freedom-cored)', (
       remember: true,
     });
     const heard = [];
-    await getSigner(0, { confirmation, onRule: (rule) => heard.push(rule) }).signTransaction(buildTransaction({ ...(confirmation.sent ?? SEND), nonce: 7 }));
+    await (await getSigner(0, { confirmation, onRule: (rule) => heard.push(rule) })).signTransaction(buildTransaction({ ...(confirmation.sent ?? SEND), nonce: 7 }));
     return heard;
   }
   async function refusal(promise) {
@@ -2142,8 +2144,6 @@ describeIfBinary('the dApp file, the core\'s from APB-2 (real freedom-cored)', (
     jest.doMock('../core/core-process', () => ({ getCoreClient: () => core }));
     jest.doMock('../identity-manager', () => ({
       getWalletRecord: () => null,
-      isHardwareWalletIndex: () => false,
-      hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
       recordLedgerAddressCheck: () => {},
       recordRemoteAddressCheck: () => {},
       WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
@@ -2208,7 +2208,7 @@ describeIfBinary('the dApp file, the core\'s from APB-2 (real freedom-cored)', (
   test("today's unlimited rules answer nothing (Q9): the site's signature and its send each prompt", async () => {
     expect(await check(message)).toEqual({ covered: false, reason: 'no_rule' });
     expect(await check(send)).toEqual({ covered: false, reason: 'no_rule' });
-    const signer = getSigner(0, { page: PAGE, standing: {}, chainId: 100 });
+    const signer = await getSigner(0, { page: PAGE, standing: {}, chainId: 100 });
     const err = await refusal(signer.signMessage('hello'));
     expect(err).toMatchObject({ code: 'SIGNING_NOT_CONFIRMED', reason: 'no_rule' });
     // The older build still answers them in the file as it stands.

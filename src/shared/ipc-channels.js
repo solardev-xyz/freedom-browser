@@ -408,6 +408,7 @@ module.exports = {
   // when the user knows the cached balance is stale.
   X402_REFRESH_BALANCES: 'x402:refresh-balances',
   X402_GET_ALL_PERMISSIONS: 'x402:get-all-permissions',
+  X402_READ_PERMISSIONS: 'x402:read-permissions',
   X402_REVOKE_PERMISSION: 'x402:revoke-permission',
   X402_REVOKE_ALL_FOR_ORIGIN: 'x402:revoke-all-for-origin',
   X402_UPDATE_PERMISSION: 'x402:update-permission',
@@ -493,6 +494,7 @@ module.exports = {
 
   // dApp Permissions
   DAPP_GET_PERMISSION: 'dapp:get-permission',
+  DAPP_READ_PERMISSION: 'dapp:read-permission',
   DAPP_GRANT_PERMISSION: 'dapp:grant-permission',
   DAPP_REVOKE_PERMISSION: 'dapp:revoke-permission',
   DAPP_GET_ALL_PERMISSIONS: 'dapp:get-all-permissions',
@@ -502,15 +504,14 @@ module.exports = {
 
   // Swarm Provider Permissions
   SWARM_GET_PERMISSION: 'swarm:get-permission',
+  SWARM_READ_PERMISSION: 'swarm:read-permission',
   SWARM_GRANT_PERMISSION: 'swarm:grant-permission',
   SWARM_REVOKE_PERMISSION: 'swarm:revoke-permission',
   SWARM_GET_ALL_PERMISSIONS: 'swarm:get-all-permissions',
   SWARM_SET_AUTO_APPROVE: 'swarm:set-auto-approve',
   SWARM_GRANT_MESSAGING: 'swarm:grant-messaging',
   SWARM_REVOKE_MESSAGING: 'swarm:revoke-messaging',
-  SWARM_HAS_MESSAGING_GRANT: 'swarm:has-messaging-grant',
   SWARM_GRANT_STORAGE: 'swarm:grant-storage',
-  SWARM_HAS_STORAGE_GRANT: 'swarm:has-storage-grant',
   SWARM_REVOKE_STORAGE: 'swarm:revoke-storage',
   SWARM_GRANT_ACT: 'swarm:grant-act',
   SWARM_REVOKE_ACT: 'swarm:revoke-act',
@@ -547,7 +548,9 @@ module.exports = {
   SWARM_SETUP_QUOTE: 'swarm:setup-quote',
   SWARM_SETUP_ARM: 'swarm:setup-arm',
   SWARM_SETUP_CANCEL: 'swarm:setup-cancel',
-  SWARM_SETUP_TRACK_FUNDING_TX: 'swarm:setup-track-funding-tx',
+  // Dismiss a note of a payment that may still land, past its day (#1571).
+  SWARM_SETUP_DISMISS_PAYMENT_NOTE: 'swarm:setup-dismiss-payment-note',
+  SWARM_SETUP_DISMISS_UNRESOLVED: 'swarm:setup-dismiss-unresolved',
   SWARM_SETUP_RESTART_NODE: 'swarm:setup-restart-node',
   SWARM_CREDIT_SET_REFILL_CAP: 'swarm:credit-set-refill-cap',
 
@@ -569,6 +572,7 @@ module.exports = {
 
   // Radicle Provider Permissions
   RADICLE_GET_PERMISSION: 'radicle:get-permission',
+  RADICLE_READ_PERMISSION: 'radicle:read-permission',
   RADICLE_GRANT_PERMISSION: 'radicle:grant-permission',
   RADICLE_REVOKE_PERMISSION: 'radicle:revoke-permission',
   RADICLE_GET_ALL_PERMISSIONS: 'radicle:get-all-permissions',

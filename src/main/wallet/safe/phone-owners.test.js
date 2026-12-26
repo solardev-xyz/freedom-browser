@@ -74,12 +74,16 @@ const mockRecords = {
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
   getDerivedWallets: async () => Object.values(mockRecords),
-  isHardwareWalletIndex: () => false,
-  hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
   recordLedgerAddressCheck: () => {},
   recordRemoteAddressCheck: (index, matched) => mockChecks.push([index, matched]),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// The wallet's accounts, as the identity core answers `accounts.resolve`
+// over these records (freedom-browser #1566): the panel's labels.
+jest.mock('../account-resolve', () => {
+  const core = require('../../../../test/helpers/accounts-resolve-core');
+  return core.accountResolveFor(() => core.metaOf(Object.values(mockRecords)), { unlocked: true });
+});
 const mockPanel = { approvals: null };
 jest.mock('../../approvals/wallet-approvals', () => ({
   ...jest.requireActual('../../approvals/wallet-approvals'),
@@ -92,6 +96,7 @@ jest.mock('../rpc-manager', () => ({
 }));
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
 
+const { getIcapAddress } = require('ethers');
 const { SESSION_ID, phoneJob, startSafeCore } = require('../../../../test/helpers/fake-safe-core');
 const { ledgerVectors, ledgerVectorsRequired } = require('../../../../test/helpers/ledger-vectors');
 const { safeMessageDigest, safeMessageTypedData, safeTxTypedData } = require('../ledger/apdu-binding');
@@ -114,6 +119,9 @@ const PHONE_INDEX = 6;
 const VAULT_INDEX = 0;
 const PANEL = 42;
 const SAFE = mockRecords[SAFE_INDEX].address;
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE, kind: 'safe' });
 const PHONE = mockRecords[PHONE_INDEX].address;
 const ZERO = '0x' + '00'.repeat(20);
 const PAGE = { origin: 'https://dapp.example', top_origin: 'https://dapp.example', frame: 0, navigation: 1 };
@@ -357,7 +365,6 @@ function panel() {
       return { approve: true, choices: {} };
     }),
     chromeWindowOf: () => null,
-    getDerivedWallets: async () => Object.values(mockRecords),
     chainName: () => 'Gnosis Chain',
     nativeSymbol: () => 'xDAI',
     checkFees: jest.fn(async () => null),
@@ -405,7 +412,7 @@ describe("a phone owner's SafeTx", () => {
     const job = await phoneSigns();
     const state = await signed;
     expect(core().sent('safe.sign_owner').map((m) => m.params)).toEqual([
-      { safe: SAFE_INDEX, owner: PHONE_INDEX, safe_tx_hash: SAFE_TX_HASH, target: PANEL },
+      { safe: SAFE_INDEX, owner: PHONE_INDEX, safe_tx_hash: SAFE_TX_HASH, target: PANEL, expect: SAFE_EXPECT },
     ]);
     // The core's own request, never main's rebuilt one, under the core's job id.
     const [{ params: opened }] = core().sent('phone.sent');
@@ -429,6 +436,26 @@ describe("a phone owner's SafeTx", () => {
     expect(state.owners.find((o) => o.index === PHONE_INDEX).signed).toBe(true);
     expect(mockChecks).toEqual([[PHONE_INDEX, true]]);
     expect(safeApprovals.stepRunning(SAFE_INDEX)).toBe(false);
+  });
+
+  // freedom-core #702: a phone owner's signature names the Safe as `expect`
+  // (its address, kind `safe`), which covers its owners; sent once the core
+  // is pinned at freedom-cored 0.48.0.
+  test("the phone owner's safe.sign_owner passes the Safe on as `expect`, naming the chrome", async () => {
+    await setup();
+    recordApproval();
+    const signOwner = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'signOwner');
+    try {
+      const signed = coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH });
+      await phoneSigns();
+      await signed;
+      expect(signOwner).toHaveBeenCalledTimes(1);
+      const [params] = signOwner.mock.calls[0];
+      expect(params).toMatchObject({ owner: PHONE_INDEX, target: PANEL });
+      expect(params.expect).toEqual({ address: SAFE, kind: 'safe' });
+    } finally {
+      signOwner.mockRestore();
+    }
   });
 
   test("main holds the Safe's step through the phone's wait: a discard is SAFE_BUSY until the job settles", async () => {
@@ -459,9 +486,33 @@ describe("a phone owner's SafeTx", () => {
     await setup();
     await coreSends.signOwner(SAFE_INDEX, VAULT_INDEX, { safeTxHash: SAFE_TX_HASH });
     expect(core().sent('safe.sign_owner').map((m) => m.params)).toEqual([
-      { safe: SAFE_INDEX, owner: VAULT_INDEX, safe_tx_hash: SAFE_TX_HASH },
+      { safe: SAFE_INDEX, owner: VAULT_INDEX, safe_tx_hash: SAFE_TX_HASH, expect: SAFE_EXPECT },
     ]);
     expect(requestsToPanel()).toEqual([]);
+  });
+
+  // Codex's eighth look at #1566: the core takes a phone owner's address
+  // stored without `0x`, or as ICAP, and gives it in its board's state as
+  // stored. Main's own form of it is the checksummed one: the phone is
+  // asked under it, and the core's request binds it.
+  test.each([
+    ['without 0x', PHONE.slice(2)],
+    ['as ICAP', getIcapAddress(PHONE)],
+  ])("a phone owner's address stored %s: the job relayed under its checksummed form, the phone's signature kept", async (_label, stored) => {
+    const saved = mockRecords[PHONE_INDEX];
+    mockRecords[PHONE_INDEX] = { ...saved, address: stored };
+    try {
+      await setup();
+      recordApproval();
+      const signed = coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH });
+      const job = await phoneSigns();
+      expect(job).toMatchObject({ walletIndex: PHONE_INDEX, address: PHONE, params: world.txRequest.params });
+      const state = await signed;
+      expect(state.owners.find((o) => o.index === PHONE_INDEX)).toMatchObject({ address: stored, signed: true });
+      expect(mockChecks).toEqual([[PHONE_INDEX, true]]);
+    } finally {
+      mockRecords[PHONE_INDEX] = saved;
+    }
   });
 
   // The phone-owners plan's P1: each change of the core's request is
@@ -689,12 +740,31 @@ describe("a phone owner's SafeMessage", () => {
     const job = await phoneSigns();
     const state = await signed;
     expect(core().sent('safe.message_sign').map((m) => m.params)).toEqual([
-      { safe: SAFE_INDEX, session: SESSION_ID, owner: PHONE_INDEX, target: PANEL },
+      { safe: SAFE_INDEX, session: SESSION_ID, owner: PHONE_INDEX, target: PANEL, expect: SAFE_EXPECT },
     ]);
     expect(job.params).toEqual(world.messageRequest.params);
     expect(job.chain).toMatchObject({ chainId: '0x64' });
     expect(state).toMatchObject({ kind: 'message', collected: 2, complete: true, token: session.token });
     expect(mockChecks).toEqual([[PHONE_INDEX, true]]);
+  });
+
+  // freedom-core #702, as for its SafeTx above.
+  test("the phone owner's safe.message_sign passes the Safe on as `expect`, naming the chrome", async () => {
+    await setup();
+    const session = await startSession();
+    world.signing = 'message';
+    const messageSign = jest.spyOn(require('../../core/vault-backend').vaultBackend.safe, 'messageSign');
+    try {
+      const signed = coreMessages.sign(SAFE_INDEX, PHONE_INDEX, session.token);
+      await phoneSigns();
+      await signed;
+      expect(messageSign).toHaveBeenCalledTimes(1);
+      const [params] = messageSign.mock.calls[0];
+      expect(params).toMatchObject({ owner: PHONE_INDEX, target: PANEL });
+      expect(params.expect).toEqual({ address: SAFE, kind: 'safe' });
+    } finally {
+      messageSign.mockRestore();
+    }
   });
 
   test.each([

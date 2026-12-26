@@ -19,11 +19,12 @@
  * entirely in main — the approval card never fires for that case.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn, startNavigation, holdPromptClaim, showHomeIfUnowned, sidebarClaimPending } from './wallet-state.js';
 import {
   isSignatureInFlight,
   beginSignatureFlight,
   endSignatureFlight,
+  onSignatureFlightChange,
 } from './signature-flight.js';
 import { open as openSidebarPanel, isVisible as isSidebarVisible } from '../sidebar.js';
 import {
@@ -38,7 +39,7 @@ import {
 } from './wallet-utils.js';
 import { getPermissionKey } from '../origin-utils.js';
 import { getActivePageUrl } from '../dapp-provider.js';
-import { goBackInHistory } from '../history-traversal.js';
+import { markHistoryTraversal } from '../history-traversal.js';
 import { refreshBalances } from './balance-display.js';
 import { showX402Permissions } from './permission-manage.js';
 import { showVaultUnlock } from './vault-unlock.js';
@@ -151,21 +152,44 @@ export function initDappX402() {
     // flight; this is the second line of defence for a direct hider call.
     if (pending?.signing) return;
     if (pending) {
-      reject().catch((err) => console.error('[x402] hide reject failed:', err));
+      // Displaced (a screen took the sidebar, or a newer card, maybe on the
+      // same tab): answered on its own detection, never by the tab, whose
+      // newer detection a cancel would end and whose page it would step
+      // back (#1599). The screen taking over keeps the sidebar.
+      displace(pending);
     } else {
       screen?.classList.add('hidden');
       resetGrantEditor();
     }
+    releaseCardClaim();
   });
   wireButtons();
   wireBanner();
   wireChooser();
   wireGrantEditor();
+  // A signature ending (this card's, declined in the panel, failed or paid,
+  // or another surface's): a request it kept off the sidebar meanwhile is
+  // offered now, after the flight's own ending has run (#1599).
+  onSignatureFlightChange((inFlight) => {
+    // Each signature, counted as it starts: a card read that saw one come
+    // and go is held back as if it had arrived then (#1599).
+    if (inFlight) {
+      flightEpoch += 1;
+      return;
+    }
+    // The sidebar's turn as the signature ended: anything that takes it in
+    // the same continuation (an unlock that signature goes on to ask for)
+    // has it first (#1599).
+    const since = currentSidebarTurn();
+    queueMicrotask(() => offerNext({ since }));
+  });
 
   // Subscribe to main's "approval needed" events. Returned disposer is
-  // discarded — the renderer lives for the window's lifetime.
+  // discarded — the renderer lives for the window's lifetime. Each is
+  // numbered as it arrives: requests held back are offered by that order,
+  // across tabs, never by when their reads answered (#1599).
   window.electronAPI?.onX402ApprovalNeeded?.((payload) => {
-    showApproval(payload).catch((err) => {
+    showApproval({ ...payload, seq: ++arrivals }).catch((err) => {
       console.error('[x402] failed to show approval:', err);
     });
   });
@@ -206,8 +230,11 @@ export function initDappX402() {
   // user's pick. If their selected row flips from fundable to
   // unfundable mid-flow, the inline "Balance changed" error at Pay
   // click is the safety net; we don't auto-flip.
-  window.electronAPI?.onX402BalancesUpdated?.(({ balances, webContentsId } = {}) => {
+  window.electronAPI?.onX402BalancesUpdated?.(({ balances, webContentsId, address } = {}) => {
     if (!pending || pending.webContentsId !== webContentsId) return;
+    // Only the card's own payer's balances (#1599): a card read for A takes
+    // nothing read for B.
+    if (!sameAccountAddress(pending.account?.address, address)) return;
     applyFreshBalances(balances || {});
   });
 
@@ -297,17 +324,27 @@ function wireChooser() {
   });
 }
 
+// The banner's site while it is still the visible tab's; otherwise none,
+// and the banner is read again for the site in front: a banner left from a
+// tab switched away from acts on nothing while the new site's read is on
+// its way (#1599).
+function bannerKeyInFront() {
+  const key = currentBannerKey;
+  if (!key) return null;
+  if (key === getPermissionKey(getActivePageUrl())) return key;
+  void updateX402ConnectionBanner();
+  return null;
+}
+
 function wireBanner() {
   bannerInfoEl?.addEventListener('click', () => {
-    if (currentBannerKey) {
-      showX402Permissions(currentBannerKey);
-    }
+    const key = bannerKeyInFront();
+    if (key) showX402Permissions(key);
   });
   bannerDisconnectBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (currentBannerKey) {
-      disconnectX402(currentBannerKey);
-    }
+    const key = bannerKeyInFront();
+    if (key) disconnectX402(key);
   });
 
   // Refresh on sidebar open + after navigations finish, same as the
@@ -341,7 +378,11 @@ function wireButtons() {
   });
 }
 
-async function showApproval({ webContentsId, detectionId, url, resourceType }) {
+// `successorOf`: the detection of a card whose payment its tab no longer
+// holds as its own (its page left, or another 402 replacing it): the tab's
+// own payment now is read (no detection named) and offered only if it is
+// another one (#1599).
+async function showApproval({ webContentsId, detectionId, url, resourceType, successorOf, seq = ++arrivals }) {
   // The sidebar is a single shared surface and an in-flight signature owns
   // it: the device prompt it produced cannot be recalled, so a second 402
   // must not overwrite `pending` and re-enable Pay/Reject/Back underneath
@@ -352,7 +393,8 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   // card too. Leave the detection with main; it is re-offered the next
   // time the page asks.
   if (isSignatureInFlight()) {
-    console.warn('[x402] approval-needed ignored: a signature is already in flight');
+    console.warn('[x402] approval-needed held back: a signature is already in flight');
+    noteMissed({ webContentsId, detectionId, url, resourceType, successorOf, seq });
     return;
   }
 
@@ -361,9 +403,75 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   // detectionId routes to the specific 402 we got the event for, immune
   // to a newer detection replacing detectedPayments[webContentsId] in
   // main.
-  const details = await window.electronAPI.x402GetDetails({ webContentsId, detectionId });
-  if (!details?.success) {
-    console.warn('[x402] approval-needed event for an unknown tab:', details?.error);
+  // This request's turn, taken before its first read: a newer one (another
+  // card, a screen the user opened, a dismissal) overtakes it, checked
+  // before any screen is hidden (#1599).
+  // A successor's first read included: it takes its turn and the
+  // reservation before it reads.
+  const turn = startNavigation();
+  // On its way, for whatever would answer its detection meanwhile: an
+  // older read losing its turn to this one never refuses what this one
+  // offers (`stillWanted`, #1599).
+  const lookup = { seq, turn, detectionId: detectionId ?? null, webContentsId, epoch: flightEpoch };
+  lookups.add(lookup);
+  try {
+    await lookUpAndShow(lookup, { webContentsId, detectionId, url, resourceType, successorOf, seq });
+  } finally {
+    lookups.delete(lookup);
+    // Gone, however it ended (shown, refused, failed or thrown): a refusal
+    // held while it might have named that request is decided now (#1599).
+    settleDeclines();
+  }
+}
+
+async function lookUpAndShow(lookup, { webContentsId, detectionId, url, resourceType, successorOf, seq }) {
+  const { turn } = lookup;
+  // Reserved from the start of its read: an older screen giving the home
+  // back meanwhile, or a page's queued destination, doesn't take the
+  // sidebar in between. Released on every way out (#1599).
+  const reserve = holdPromptClaim();
+  // A read that ends without a card, still on its turn: the home comes
+  // back if nothing else has the sidebar. An older card displaced while
+  // this one read left it to this one, and a page's queued destination
+  // waits for the home (#1599).
+  const ended = () => {
+    reserve();
+    if (turn === currentSidebarTurn()) showHomeIfUnowned();
+  };
+  const isSuccessor = successorOf !== undefined;
+  // A held request whose own read fails is answered, not left waiting
+  // unseen until it expires (#1599).
+  const ownHeld = !isSuccessor && detectionId && resourceType && resourceType !== 'mainFrame';
+  let details;
+  try {
+    details = await window.electronAPI.x402GetDetails({ webContentsId, detectionId });
+  } catch (err) {
+    ended();
+    if (ownHeld) refuse({ webContentsId, detectionId, resourceType }, lookup);
+    throw err;
+  }
+  if (!details?.success || (isSuccessor && (!details.detectionId || details.detectionId === successorOf))) {
+    if (!isSuccessor) console.warn('[x402] approval-needed event for an unknown tab:', details?.error);
+    ended();
+    if (ownHeld) refuse({ webContentsId, detectionId, resourceType }, lookup);
+    settleDeclines();
+    return;
+  }
+  reserve();
+  lookup.detectionId = details.detectionId ?? detectionId ?? null;
+  const request = {
+    webContentsId,
+    detectionId: lookup.detectionId,
+    url: details.url ?? url,
+    resourceType: details.resourceType ?? resourceType,
+    seq,
+  };
+  // A read it waited on now names its request: a refusal held for it is
+  // decided (`refuse`).
+  settleDeclines();
+  if (turn !== currentSidebarTurn()) {
+    // Answered only if nothing newer offers this same request.
+    refuse(request, lookup);
     return;
   }
 
@@ -371,32 +479,292 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
   // that is currently up (or confirmed on another surface) while the
   // details round-trip was in flight.
   if (isSignatureInFlight()) {
-    console.warn('[x402] approval-needed ignored: a signature is already in flight');
+    console.warn('[x402] approval-needed held back: a signature is already in flight');
+    noteMissed(request);
+    return;
+  }
+  // A signature came and went while it read (a Send's Confirm, say), and
+  // the screen it left (its result) has the sidebar: held back as if it had
+  // come then, so that screen keeps it until it goes (#1599).
+  if (lookup.epoch !== flightEpoch && sidebarHeldElsewhere()) {
+    noteMissed(request);
+    scheduleOfferRetry();
+    return;
+  }
+  // The one arbiter: a newer request on screen, or held back, wins over this
+  // one, which is answered as displaced instead of displacing it (#1599).
+  if (newerThan(seq)) {
+    refuse(request, lookup);
+    queueMicrotask(() => offerNext());
     return;
   }
 
   hideAllSubscreens();
-  resetGrantEditor();
+  // The card claims the sidebar now, before its unlock state is read: no
+  // screen starts from the home meanwhile (#1599).
+  if (!takeSidebar()) return;
+  const claim = currentSidebarTurn();
+  // Up for a link's busy check while it reads, before it shows; released
+  // as soon as it shows, is displaced, or is hidden.
+  releaseCardClaim();
+  const release = holdPromptClaim();
+  cardClaim = release;
+  try {
+    await showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details, seq });
+  } finally {
+    release();
+    if (cardClaim === release) cardClaim = null;
+  }
+}
 
-  pending = {
+// Each approval event, numbered as it arrives (main's order).
+let arrivals = 0;
+// Each signature, numbered as it starts.
+let flightEpoch = 0;
+// Requests a read lost its turn on while a newer read of their tab hadn't
+// named its request yet: answered once it has, unless it is the same one.
+let pendingDeclines = [];
+// The card reads on their way: { seq, turn, detectionId } each.
+const lookups = new Set();
+
+// Requests a signature kept off the sidebar (its own card's, or another
+// surface's), each with its arrival number: none is left waiting unseen
+// (#1599). Once the signature ends and the sidebar is free, one request is
+// offered: the newest to arrive, on its own turn and by its own detection
+// (one main no longer holds shows nothing), unless a read already on its
+// way is newer still. Every other held one is answered by its id, as a
+// newer card answers it.
+let missed = [];
+// A card's payment main no longer holds as its tab's (`handOver`): the
+// tab's own payment is read for it when nothing held back or on its way
+// covers it.
+let successorWanted = null;
+let offerRetry = null;
+const OFFER_RETRY_MS = 500;
+
+function noteMissed(request) {
+  if (missed.some((entry) => entry.webContentsId === request.webContentsId && entry.detectionId === request.detectionId)) return;
+  missed.push(request);
+}
+
+// Whether request `detectionId` is offered by something newer than read
+// `by`: the card up now, one held back to be offered, or a later read.
+function stillWanted(detectionId, by) {
+  if (!detectionId) return false;
+  if (pending?.detectionId === detectionId) return true;
+  if (missed.some((entry) => entry.detectionId === detectionId)) return true;
+  for (const other of lookups) {
+    if (other !== by && other.turn > by.turn && other.detectionId === detectionId) return true;
+  }
+  return false;
+}
+
+// A later read of the same tab that hasn't named its request yet (the tab's
+// own payment, read for a replaced card): it may be this very one.
+const unresolvedFor = (request, by) =>
+  [...lookups].some((other) => other !== by && other.turn > by.turn && other.detectionId === null && other.webContentsId === request.webContentsId);
+
+/**
+ * The one way a request is refused (#1599): a read that lost to something
+ * newer (`by`), the queue's older requests, a card displaced, and the
+ * user's Reject all come here.
+ *
+ * A read that lost refuses its request only if nothing newer offers that
+ * same request, and not while a later read of its tab hasn't named its
+ * request yet: decided once it has, or has gone (`settleDeclines`), so an
+ * older reader never refuses what a newer one then offers. Once refused, a
+ * request leaves the queue and any refusal still held for it: nothing
+ * offers or refuses it again.
+ */
+function refuse(request, by = null) {
+  if (by) {
+    if (stillWanted(request.detectionId, by)) return;
+    if (unresolvedFor(request, by)) {
+      pendingDeclines.push({ request, by });
+      return;
+    }
+  }
+  if (request.detectionId) {
+    missed = missed.filter((entry) => entry.detectionId !== request.detectionId);
+    pendingDeclines = pendingDeclines.filter((held) => held.request.detectionId !== request.detectionId);
+  }
+  settleDisplaced(request);
+}
+
+function settleDeclines() {
+  if (!pendingDeclines.length) return;
+  const waiting = pendingDeclines;
+  pendingDeclines = [];
+  for (const { request, by } of waiting) refuse(request, by);
+}
+
+// Whether something newer than arrival `seq` has the card, or is held back
+// to be offered: that one wins (#1599).
+function newerThan(seq) {
+  if (pending && Number.isFinite(pending.seq) && pending.seq > seq) return true;
+  return missed.some((entry) => entry.seq > seq);
+}
+
+// Another screen or prompt has the sidebar (an unlock, a Send result, one
+// still loading): a request held back waits for it (#1599). The card's own
+// claims (its reads, the card itself) don't count.
+function sidebarHeldElsewhere() {
+  const ownClaim = cardClaim !== null || [...lookups].some((read) => read.turn === currentSidebarTurn());
+  if (sidebarClaimPending() && !ownClaim) return true;
+  for (const up of document.querySelectorAll?.('#sidebar .sidebar-subscreen:not(.hidden)') || []) {
+    if (up !== screen) return true;
+  }
+  return false;
+}
+
+// Checked again a moment later, against the sidebar's turn now: a screen
+// that takes the sidebar meanwhile, even one still reading before it shows
+// (dApp Manage, say), holds it, and the request waits another moment
+// (#1599).
+function scheduleOfferRetry() {
+  if (offerRetry) return;
+  const since = currentSidebarTurn();
+  offerRetry = setTimeout(() => {
+    offerRetry = null;
+    offerNext({ since });
+  }, OFFER_RETRY_MS);
+}
+
+/**
+ * Offer what a signature held back, once it has ended (`since`: the
+ * sidebar's turn as it ended). One read wins: a read already on its way
+ * when it is the newest, else the newest held-back request, else the
+ * replaced card's tab's own payment (`successorWanted`). The rest are
+ * answered by id. While another screen or prompt has the sidebar, or took
+ * it as the signature ended, nothing is offered yet (#1599).
+ */
+function offerNext({ since } = {}) {
+  if (isSignatureInFlight()) return;
+  if (!missed.length && !successorWanted) return;
+  const candidates = [...missed].sort((a, b) => a.seq - b.seq);
+  const newest = candidates.at(-1) ?? null;
+  const live = [...lookups].filter((read) => read.turn === currentSidebarTurn());
+  const liveSeq = live.length ? Math.max(...live.map((read) => read.seq)) : -Infinity;
+  const shownSeq = pending && Number.isFinite(pending.seq) ? pending.seq : -Infinity;
+  const top = Math.max(liveSeq, shownSeq);
+  if (top > -Infinity && (!newest || top > newest.seq)) {
+    // The card on screen, or a read on its way, is newer than everything
+    // held back: it stays, or wins; the held ones are older, and only they
+    // are answered (#1599).
+    missed = [];
+    successorWanted = null;
+    for (const entry of candidates) {
+      const covered = pending?.detectionId === entry.detectionId || live.some((read) => read.detectionId && read.detectionId === entry.detectionId);
+      if (!covered) refuse(entry);
+    }
+    return;
+  }
+  if ((since !== undefined && currentSidebarTurn() !== since) || sidebarHeldElsewhere()) {
+    scheduleOfferRetry();
+    return;
+  }
+  const successor = successorWanted;
+  missed = [];
+  successorWanted = null;
+  if (newest) {
+    for (const entry of candidates.slice(0, -1)) {
+      if (entry.detectionId !== newest.detectionId) refuse(entry);
+    }
+    showApproval(newest).catch((err) => console.error('[x402] offering a request held back by a signature failed:', err));
+    return;
+  }
+  showApproval({ webContentsId: successor.webContentsId, detectionId: null, url: null, resourceType: null, successorOf: successor.successorOf }).catch(
+    (err) => console.error("[x402] offering the tab's newer payment failed:", err)
+  );
+}
+
+// The claim of the card still reading before it shows (holdPromptClaim).
+let cardClaim = null;
+function releaseCardClaim() {
+  const release = cardClaim;
+  cardClaim = null;
+  release?.();
+}
+
+const sameAccountAddress = (a, b) =>
+  typeof a === 'string' && typeof b === 'string' && a.length > 0 && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * A card taken off the sidebar by something else (a screen, a newer card,
+ * a lost turn): cleared, and answered on its own detection (settleDisplaced).
+ * The sidebar is left to whoever has it; with nobody, the home comes back.
+ */
+function displace(card) {
+  if (!card || pending !== card) return;
+  closeAndReset({ restoreHome: false });
+  refuse({ detectionId: card.detectionId, resourceType: card.resourceType });
+  showHomeIfUnowned();
+}
+
+async function showClaimedCard(claim, { webContentsId, detectionId, url, resourceType, details, seq = null }) {
+  resetGrantEditor();
+  resetRefreshButton();
+
+  const card = {
     webContentsId,
+    // Its arrival: a request held back that arrived before it never takes
+    // the sidebar from it (`newerThan`, #1599).
+    seq,
     detectionId: details.detectionId ?? detectionId ?? null,
-    resourceType: resourceType ?? null,
+    // The detection's own kind, as main read it (a successor's is known only
+    // from its read).
+    resourceType: details.resourceType ?? resourceType ?? null,
     url: details.url ?? url,
     // Enriched per-accept rows from main: {accept, tuple, balanceKey,
     // asset, balance, fundable, autoPay}. Renderer treats `tuple` as
     // opaque — fundability recomputation uses balanceKey directly.
     accepts: details.accepts ?? [],
     selectedAcceptIndex: details.initialSelectionIndex ?? 0,
+    // The payer main read the card for: Pay names it, and main asks for
+    // nothing on another account (#1599). Null when it read none.
+    account: details.account ?? null,
     signing: false,
   };
+  pending = card;
 
   renderCard();
-  await checkUnlockState();
+  // Written only while this is still the card, on its own turn.
+  await checkUnlockState(() => pending === card && claim === currentSidebarTurn());
 
-  walletState.identityView?.classList.add('hidden');
+  if (pending !== card) return;
+  // Another surface's signature began meanwhile (not this card's own Pay):
+  // the detection stays with main and is offered again the next time the
+  // page asks, as above.
+  if (isSignatureInFlight() && !card.signing) {
+    pending = null;
+    return;
+  }
+  // Its turn lost meanwhile (a screen took the sidebar, a newer card came,
+  // the account changed): displaced, as its screen hider would have done.
+  if (claim !== currentSidebarTurn()) {
+    displace(card);
+    return;
+  }
+  // Shown first, then the claim goes: nothing waiting on it (a link, a
+  // page's queued Setup) runs in between and opens under or over it.
   screen?.classList.remove('hidden');
   openSidebarPanel();
+  releaseCardClaim();
+}
+
+/**
+ * A request overtaken before it showed (a newer card, a screen the user
+ * opened, a dismissal): answered on its own detection, the card on screen
+ * left alone. A subresource's 402 is settled by its detection id, so the
+ * page sees it refused. A page's own 402 (mainFrame) is left with main,
+ * which offers it again the next time the page asks: its cancel is the
+ * tab's, and could end a newer detection there.
+ */
+function settleDisplaced({ detectionId, resourceType }) {
+  if (!detectionId || !resourceType || resourceType === 'mainFrame') return;
+  Promise.resolve(window.electronAPI.x402Reject({ detectionId })).catch((err) =>
+    console.error('[x402] displaced reject failed:', err)
+  );
 }
 
 // Render the card from `pending.accepts` + `pending.selectedAcceptIndex`.
@@ -410,13 +778,20 @@ async function showApproval({ webContentsId, detectionId, url, resourceType }) {
 // unfundable mid-flow, the row stays selected, the chooser marks it as
 // such, Pay is disabled, and an inline notice prompts a re-pick.
 function renderCard() {
+  paintCard();
+  // A request main has ended (its wait ran out): no repaint gives it Pay
+  // again (#1599).
+  if (pending?.ended) showEnded(pending);
+}
+
+function paintCard() {
   const accepts = pending.accepts || [];
   const fundableCount = accepts.filter((e) => e.fundable).length;
 
   // A Ledger or phone account signs each payment on the device (the
   // identity core's device path, cored 0.19.0): auto-pay can skip this
   // dialog, never the device's confirmation, so the card says so.
-  const confirmWhere = deviceLabel(walletState.activeWalletIndex);
+  const confirmWhere = deviceLabel(cardAccountIndex(pending));
   ledgerNoteEl?.classList.toggle('hidden', !confirmWhere);
   if (ledgerNoteEl && confirmWhere) {
     ledgerNoteEl.textContent = `Auto-pay skips this dialog, but every payment still needs a confirmation on ${confirmWhere}.`;
@@ -678,21 +1053,31 @@ async function refreshInsufficientBalances() {
   // re-entering would race two clearBalanceCache + getAllBalances calls.
   if (insufficientRefreshBtn.disabled) return;
   const label = insufficientRefreshBtn.querySelector('.x402-insufficient-refresh-label');
-  const originalLabel = label?.textContent ?? 'Refresh balances';
+  const originalLabel = label?.textContent ?? REFRESH_LABEL;
   insufficientRefreshBtn.disabled = true;
   if (label) label.textContent = 'Refreshing…';
+  const card = pending;
   try {
     const result = await window.electronAPI.x402RefreshBalances({
-      webContentsId: pending.webContentsId,
+      webContentsId: card.webContentsId,
     });
     if (!result?.success) {
       console.warn('[x402] refresh-balances failed:', result?.error);
+    } else if (pending === card && result.address && !sameAccountAddress(card.account?.address, result.address)) {
+      // The user's Refresh, with main on another account than the card's
+      // (or the card read with none): the card is read again for it
+      // (#1599). Balances main sends unasked stay filtered.
+      await rereadCard(card, { reason: 'refresh' });
     }
   } catch (err) {
     console.error('[x402] refresh-balances threw:', err);
   } finally {
-    if (insufficientRefreshBtn) insufficientRefreshBtn.disabled = false;
-    if (label) label.textContent = originalLabel;
+    // Freed only for the card it was pressed on: a newer card's button is
+    // its own (#1599).
+    if (pending === card) {
+      if (insufficientRefreshBtn) insufficientRefreshBtn.disabled = false;
+      if (label) label.textContent = originalLabel;
+    }
   }
 }
 
@@ -716,77 +1101,98 @@ function buildGrantPayloadFromInputs() {
   };
 }
 
-async function checkUnlockState() {
+// `isCurrent`: whether what is read is still to be shown, on the card it
+// was read for. Read first, written after (#1599): an answer for an older
+// card or turn changes nothing of the card up now.
+async function checkUnlockState(isCurrent = () => true) {
+  let state;
   try {
     // Device accounts sign payment authorizations on the device — no
     // vault key, no unlock gate (short-circuit skips the status IPC): the
     // identity core's device path uses no key of its own.
-    // Either way: drop locked-mode collapse + re-derive Pay-button
-    // state from fundability + asset-recognised. The locked branch
-    // below force-disables Pay, so this is what restores the correct
-    // disabled state — without it the Pay button stays stuck until a
-    // chooser interaction re-triggers renderCard.
     if (
-      isDeviceAccount(walletState.activeWalletIndex) ||
+      isDeviceAccount(cardAccountIndex(pending)) ||
       (await window.identity.getStatus()).isUnlocked
     ) {
-      screen?.classList.remove('is-locked');
-      unlockBlock?.classList.add('hidden');
-      if (pending) renderCard();
-      return;
-    }
-
-    // Collapse to just the site header + unlock block + Reject — the
-    // CSS rules for `.is-locked` hide everything the user can't act
-    // on yet (chooser, payment details, grant editor, Pay button).
-    screen?.classList.add('is-locked');
-    unlockBlock?.classList.remove('hidden');
-    if (approveBtn) approveBtn.disabled = true;
-
-    // Show Touch ID when available + enrolled, fall back to the password
-    // link, and the section directly if the user doesn't yet have a
-    // memorised password.
-    const canUseTouchId = await window.quickUnlock.canUseTouchId();
-    const touchIdEnabled = await window.quickUnlock.isEnabled();
-    const hasTouchId = canUseTouchId && touchIdEnabled;
-
-    const vaultMeta = await window.identity.getVaultMeta();
-    const userKnowsPassword = vaultMeta?.userKnowsPassword ?? true;
-
-    touchIdBtn?.classList.toggle('hidden', !hasTouchId);
-
-    if (hasTouchId && userKnowsPassword) {
-      passwordLink?.classList.remove('hidden');
-      passwordSection?.classList.add('hidden');
-    } else if (userKnowsPassword) {
-      passwordLink?.classList.add('hidden');
-      passwordSection?.classList.remove('hidden');
+      state = { unlocked: true };
     } else {
-      passwordLink?.classList.add('hidden');
-      passwordSection?.classList.add('hidden');
+      // Show Touch ID when available + enrolled, fall back to the password
+      // link, and the section directly if the user doesn't yet have a
+      // memorised password.
+      const canUseTouchId = await window.quickUnlock.canUseTouchId();
+      const touchIdEnabled = await window.quickUnlock.isEnabled();
+      const vaultMeta = await window.identity.getVaultMeta();
+      state = {
+        unlocked: false,
+        hasTouchId: canUseTouchId && touchIdEnabled,
+        userKnowsPassword: vaultMeta?.userKnowsPassword ?? true,
+      };
     }
   } catch (err) {
     console.error('[x402] failed to check vault status:', err);
-    // Treat status-check failure as locked — show the unlock UI in
-    // its safest shape (password section, no Touch ID), and keep the
-    // card in locked-collapse mode so the user isn't presented with
-    // the full chooser/details/grant they can't act on yet.
+    state = { failed: true };
+  }
+  if (!isCurrent()) return;
+
+  if (state.unlocked) {
+    // Either way: drop locked-mode collapse + re-derive Pay-button state
+    // from fundability + asset-recognised. The locked branch below
+    // force-disables Pay, so this is what restores the correct disabled
+    // state — without it the Pay button stays stuck until a chooser
+    // interaction re-triggers renderCard.
+    screen?.classList.remove('is-locked');
+    unlockBlock?.classList.add('hidden');
+    if (pending) renderCard();
+    return;
+  }
+  if (state.failed) {
+    // Treat status-check failure as locked — show the unlock UI in its
+    // safest shape (password section, no Touch ID), and keep the card in
+    // locked-collapse mode so the user isn't presented with the full
+    // chooser/details/grant they can't act on yet.
     screen?.classList.add('is-locked');
     unlockBlock?.classList.remove('hidden');
     touchIdBtn?.classList.add('hidden');
     passwordLink?.classList.add('hidden');
     passwordSection?.classList.remove('hidden');
+    return;
+  }
+
+  // Collapse to just the site header + unlock block + Reject — the CSS
+  // rules for `.is-locked` hide everything the user can't act on yet
+  // (chooser, payment details, grant editor, Pay button).
+  screen?.classList.add('is-locked');
+  unlockBlock?.classList.remove('hidden');
+  if (approveBtn) approveBtn.disabled = true;
+  touchIdBtn?.classList.toggle('hidden', !state.hasTouchId);
+  if (state.hasTouchId && state.userKnowsPassword) {
+    passwordLink?.classList.remove('hidden');
+    passwordSection?.classList.add('hidden');
+  } else if (state.userKnowsPassword) {
+    passwordLink?.classList.add('hidden');
+    passwordSection?.classList.remove('hidden');
+  } else {
+    passwordLink?.classList.add('hidden');
+    passwordSection?.classList.add('hidden');
   }
 }
 
+// The unlocks answer for the card they were pressed on: a newer card's
+// field, Pay or error is never theirs to change (#1599).
 async function handleTouchIdUnlock() {
+  const card = pending;
+  const current = () => pending === card;
   try {
     const result = await window.quickUnlock.unlock();
     if (!result?.success) throw new Error(result?.error || 'Touch ID failed');
+    if (!current()) return;
     hideUnlockError();
-    await checkUnlockState();
+    await checkUnlockState(current);
+    // Read with no account (the vault was locked): read again now, for
+    // the account the unlock opened (#1599).
+    if (current() && !card.account) await rereadCard(card, { reason: 'unlocked' });
   } catch (err) {
-    if (err?.message !== 'Touch ID cancelled') {
+    if (current() && err?.message !== 'Touch ID cancelled') {
       showUnlockError(err?.message || 'Touch ID failed');
     }
   }
@@ -795,14 +1201,18 @@ async function handleTouchIdUnlock() {
 async function handlePasswordUnlock() {
   const password = passwordInput?.value;
   if (!password) return;
+  const card = pending;
+  const current = () => pending === card;
   try {
     const result = await window.identity.unlock(password);
     if (!result?.success) throw new Error(result?.error || 'Incorrect password');
+    if (!current()) return;
     if (passwordInput) passwordInput.value = '';
     hideUnlockError();
-    await checkUnlockState();
+    await checkUnlockState(current);
+    if (current() && !card.account) await rereadCard(card, { reason: 'unlocked' });
   } catch (err) {
-    showUnlockError(err?.message || 'Failed to unlock');
+    if (current()) showUnlockError(err?.message || 'Failed to unlock');
   }
 }
 
@@ -811,7 +1221,7 @@ async function approve() {
   // (the chooser's `change` handler re-renders the card, which re-enables
   // Pay) would start a second, concurrent device signature and let
   // whichever finishes first settle the other one's flight.
-  if (!pending || pending.signing) return;
+  if (!pending || pending.signing || pending.ended) return;
 
   const request = pending;
   request.signing = true;
@@ -830,14 +1240,21 @@ async function approve() {
     // the card shows it — the tab and detection, the chosen entry, the
     // account and the allowance granted with it.
     const acceptIndex = request.selectedAcceptIndex ?? 0;
-    const { confirmation } = await confirmSigning('x402-payment', null, {
-      webContentsId: request.webContentsId,
-      detectionId: request.detectionId,
-      url: request.url,
-      acceptIndex,
-      accept: request.accepts?.[acceptIndex]?.accept,
-      grant: grant ?? null,
-    });
+    const { confirmation } = await confirmSigning(
+      'x402-payment',
+      null,
+      {
+        webContentsId: request.webContentsId,
+        detectionId: request.detectionId,
+        url: request.url,
+        acceptIndex,
+        accept: request.accepts?.[acceptIndex]?.accept,
+        grant: grant ?? null,
+      },
+      // The payer this card was read for (null when it read none): main
+      // asks for nothing on another account (#1599).
+      { expectAccount: request.account }
+    );
     result = await window.electronAPI.x402Approve({
       webContentsId: request.webContentsId,
       detectionId: request.detectionId,
@@ -846,6 +1263,16 @@ async function approve() {
       confirmation,
     });
   } catch (err) {
+    if (err?.code === 'ACCOUNT_CHANGED') {
+      settleFlight(request);
+      await rereadCard(request, { reason: 'account' });
+      return;
+    }
+    // Refused at the approvals panel as at Pay: the same handover (below).
+    if (HANDOFF_CODES.has(err?.code) && pending === request) {
+      handOver(request);
+      return;
+    }
     restoreCardWithError(request, err?.message || 'Payment approval failed.');
     return;
   }
@@ -868,7 +1295,34 @@ async function approve() {
     return;
   }
 
+  // The tab moved on to another page before or while the payment was
+  // signed, or another 402 replaced this one before it was: nothing was
+  // paid or loaded (main, #1599). This card is the old one; the tab's own
+  // payment now, ignored while this card's signature was in flight, is
+  // offered instead, and a held request is never left waiting unseen.
+  if (HANDOFF_CODES.has(result?.code) && pending === request) {
+    handOver(request);
+    return;
+  }
   restoreCardWithError(request, result?.error);
+}
+
+// Main's word that a card's payment is no longer its tab's to pay: its page
+// was left, or another 402 replaced it before it was signed (x402/ipc.js,
+// #1599). The card hands over to the tab's own payment now.
+const HANDOFF_CODES = new Set(['X402_STALE_AUTO_PAY', 'X402_SUPERSEDED']);
+
+function handOver(request) {
+  // The tab's own payment now: a request held back while this card's
+  // signature was asked (looked up by its own id, whatever main's tab slot
+  // holds now), or one already being read, or else the tab's, read for it.
+  // Offered once, through the one queue (`offerNext`), after this card
+  // has gone (#1599).
+  successorWanted = { webContentsId: request.webContentsId, successorOf: request.detectionId ?? null };
+  settleFlight(request);
+  closeAndReset();
+  const since = currentSidebarTurn();
+  queueMicrotask(() => offerNext({ since }));
 }
 
 // The card's controls while a device confirmation is live: no way in and
@@ -879,7 +1333,7 @@ function lockCardForFlight() {
   approveBtn.disabled = true;
   rejectBtn.disabled = true;
   if (backBtn) backBtn.disabled = true;
-  approveBtn.textContent = signingButtonLabel(walletState.activeWalletIndex);
+  approveBtn.textContent = signingButtonLabel(cardAccountIndex(pending));
 }
 
 // Settle a request's claim on the sidebar. Identity-scoped: a stale
@@ -907,21 +1361,128 @@ function restoreCardWithError(request, error) {
     console.warn('[x402] ignoring result for a card that is no longer shown:', error);
     return;
   }
+  // Ended in main: no error after it gives Pay back (#1599).
+  if (request?.ended) {
+    showEnded(request);
+    return;
+  }
   approveBtn.textContent = 'Pay';
   approveBtn.disabled = false;
   rejectBtn.disabled = false;
   if (backBtn) backBtn.disabled = false;
   showError(error || 'Payment failed.');
   if (/locked/i.test(error || '')) {
-    checkUnlockState();
+    checkUnlockState(() => pending === request);
+  }
+}
+
+const EXPIRED_CODE = 'X402_EXPIRED';
+
+// A card whose request main has ended (`EXPIRED_CODE`): its flight settled,
+// the reason shown, and Pay off for good; Reject or Back closes it (#1599).
+function endCard(request, error) {
+  settleFlight(request);
+  if (pending !== request) return;
+  request.ended = error || 'This payment is no longer pending.';
+  showEnded(request);
+}
+
+function showEnded(card) {
+  approveBtn.textContent = 'Pay';
+  approveBtn.disabled = true;
+  rejectBtn.disabled = false;
+  if (backBtn) backBtn.disabled = false;
+  showError(card.ended);
+}
+
+// The account a card pays from: the one main read it for, else the
+// window's (#1599).
+const cardAccountIndex = (card) => (Number.isInteger(card?.account?.index) ? card.account.index : walletState.activeWalletIndex);
+
+const sameAccept = (a, b) => {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+};
+
+const REREAD_FAILED_TEXT = "The payment couldn't be read again. Try again in a moment.";
+
+/**
+ * Read the card again for main's account now (#1599): main refused Pay
+ * because another account is active (`reason: 'account'`), the vault was
+ * unlocked on a card read with none (`'unlocked'`), or Refresh found
+ * another account (`'refresh'`). The offer chosen stays chosen while main
+ * still lists it; an edited grant goes whenever the payer or the offer
+ * changed, so no cap follows another token or chain. Nothing was asked or
+ * paid; a second Pay is needed.
+ */
+async function rereadCard(request, { reason = 'account' } = {}) {
+  let details = null;
+  try {
+    details = await window.electronAPI.x402GetDetails({
+      webContentsId: request.webContentsId,
+      detectionId: request.detectionId,
+    });
+  } catch (err) {
+    console.error('[x402] reading the card again failed:', err);
+  }
+  if (pending !== request) return;
+  if (!details?.success) {
+    restoreCardWithError(request, REREAD_FAILED_TEXT);
+    return;
+  }
+  const chosen = request.accepts?.[request.selectedAcceptIndex]?.accept;
+  const accepts = details.accepts ?? [];
+  const kept = chosen ? accepts.findIndex((entry) => sameAccept(entry.accept, chosen)) : -1;
+  const payerChanged = !sameAccountAddress(request.account?.address, details.account?.address);
+  request.accepts = accepts;
+  request.selectedAcceptIndex = kept >= 0 ? kept : details.initialSelectionIndex ?? 0;
+  request.account = details.account ?? null;
+  if (payerChanged || kept < 0) resetGrantEditor();
+  approveBtn.textContent = 'Pay';
+  renderCard();
+  rejectBtn.disabled = false;
+  if (backBtn) backBtn.disabled = false;
+  await checkUnlockState(() => pending === request);
+  if (pending !== request) return;
+  // Ended while its unlock state was read (its wait expired): the reason
+  // stays, never "Press Pay again" over it (#1599).
+  if (request.ended) {
+    showEnded(request);
+    return;
+  }
+  const payer = request.account?.address ? truncateAddress(request.account.address) : null;
+  if (reason === 'unlocked' && !payerChanged) return;
+  if (payerChanged && payer) {
+    showError(
+      `${reason === 'account' ? 'The active account changed. ' : ''}This payment is now read for ${payer}${kept < 0 ? ', and its options changed: check the one selected' : ''}. Press Pay again to pay from it.`
+    );
+  } else if (kept < 0) {
+    showError('The payment options changed: check the one selected, then press Pay again.');
+  } else if (reason === 'account') {
+    showError('The active account changed. Check the payment, then press Pay again.');
   }
 }
 
 // Finalises the subresource "Signing..." state when the detector's
 // async sign completes. detectionId-match guards against a stale event
 // for a previously-rendered card.
-function handleApprovalResult({ detectionId, success, error, cancelled }) {
+function handleApprovalResult({ detectionId, success, error, cancelled, code }) {
   if (!pending || pending.detectionId !== detectionId) return;
+  // Its wait ran out in main: the request has ended, unpaid. The card says
+  // so and offers no Pay; Reject or Back closes it (#1599).
+  if (!success && code === EXPIRED_CODE) {
+    endCard(pending, error);
+    return;
+  }
+  // A held request decided after its page was left: it ends unpaid (main),
+  // and the card hands over as a page's does (#1599).
+  if (!success && HANDOFF_CODES.has(code)) {
+    handOver(pending);
+    return;
+  }
   if (success) {
     closeAndReset();
     updateX402ConnectionBanner().catch(() => {});
@@ -939,43 +1500,69 @@ function handleApprovalResult({ detectionId, success, error, cancelled }) {
   restoreCardWithError(pending, error);
 }
 
-async function reject() {
+// `restoreHome`: false when another screen has the sidebar now, so the home
+// stays hidden behind it.
+async function reject({ restoreHome = true } = {}) {
   if (!pending) {
-    closeAndReset();
+    closeAndReset({ restoreHome });
     return;
   }
   const id = pending.webContentsId;
   const detectionId = pending.detectionId;
+  const cardPage = pending.url;
+  const pendingResourceType = pending.resourceType;
   const isSubresource = pending.resourceType && pending.resourceType !== 'mainFrame';
-  closeAndReset();
+  closeAndReset({ restoreHome });
   try {
     if (isSubresource && detectionId) {
       // Subresource flow: settle the pending approval Promise so the
       // detector returns null and the page sees the 402. No webview
       // navigation — the user is still on whatever page initiated the
-      // subresource fetch.
-      await window.electronAPI.x402Reject({ detectionId });
+      // subresource fetch. Through the one refusal (`refuse`), so nothing
+      // offers it again (#1599).
+      refuse({ detectionId, resourceType: pendingResourceType });
     } else {
       // mainFrame paywall page: clear the detection and step the webview
-      // back (or to about:blank if there is no history). The Back is
-      // driven from here, through `goBackInHistory`, whenever the guest
-      // can be found and has somewhere to go: a `goBack()` issued by main
-      // is invisible to the renderer's traversal count, so the gateway
-      // offer (#70) would take the restored gateway page for a fresh
-      // visit and, with "Always open without gateway" on, redirect it
-      // straight back off the page the user asked to return to. Main
-      // keeps the navigation only as the fallback (no history, or no
-      // matching guest in this window).
+      // back (or to about:blank if there is no history). Named by its
+      // detection: main ends it only while the tab's detection is still
+      // this card's, and runs the Back only while the tab is still on the
+      // page that asked (no newer 402, and no navigation started or
+      // committed since), checked in the same step as the Back itself, so
+      // nothing landing after its check is stepped back from (#1599).
+      //
+      // The Back is marked here first, through `markHistoryTraversal`: a
+      // `goBack()` main issues is otherwise invisible to the renderer's
+      // traversal count, and the gateway offer (#70) would take the
+      // restored gateway page for a fresh visit and, with "Always open
+      // without gateway" on, redirect it straight back off the page the
+      // user asked to return to. A tab already on another page than the
+      // card's has its detection cleared and is never stepped back.
       const webview = findWebviewByWebContentsId(id);
-      if (webview?.canGoBack?.()) {
-        await window.electronAPI.x402Cancel({ webContentsId: id, navigate: false });
-        goBackInHistory(webview);
+      if (webview && !samePage(webviewUrl(webview), cardPage)) {
+        await window.electronAPI.x402Cancel({ webContentsId: id, detectionId, navigate: false });
       } else {
-        await window.electronAPI.x402Cancel({ webContentsId: id });
+        if (webview?.canGoBack?.()) markHistoryTraversal(webview);
+        await window.electronAPI.x402Cancel({ webContentsId: id, detectionId });
       }
     }
   } catch (err) {
     console.error('[x402] reject/cancel failed:', err);
+  }
+}
+
+// Whether the tab is on the card's own page (a fragment aside): a tab that
+// moved on is never stepped back (#1599).
+function samePage(current, cardUrl) {
+  if (!cardUrl || current === null) return true;
+  const strip = (url) => String(url).split('#')[0];
+  return strip(current) === strip(cardUrl);
+}
+
+function webviewUrl(webview) {
+  try {
+    return webview.getURL?.() ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -992,9 +1579,9 @@ function findWebviewByWebContentsId(webContentsId) {
   return null;
 }
 
-function closeAndReset() {
+function closeAndReset({ restoreHome = true } = {}) {
   screen?.classList.add('hidden');
-  walletState.identityView?.classList.remove('hidden');
+  if (restoreHome) walletState.identityView?.classList.remove('hidden');
   // The card is gone, so whatever signature it owned is settled — release
   // the sidebar (no-op unless this card holds the lock).
   endSignatureFlight(pending);
@@ -1007,6 +1594,17 @@ function closeAndReset() {
   hideError();
   hideUnlockError();
   if (passwordInput) passwordInput.value = '';
+  // The card's Refresh is its own: a newer card starts with it ready
+  // (#1599).
+  resetRefreshButton();
+}
+
+const REFRESH_LABEL = 'Refresh balances';
+function resetRefreshButton() {
+  if (!insufficientRefreshBtn) return;
+  insufficientRefreshBtn.disabled = false;
+  const label = insufficientRefreshBtn.querySelector?.('.x402-insufficient-refresh-label');
+  if (label) label.textContent = REFRESH_LABEL;
 }
 
 async function refreshAfterX402Payment() {
@@ -1049,40 +1647,102 @@ function hideUnlockError() {
  * visible tab's own key — the banner never paints a site that is not on
  * screen (#764).
  */
+// Each banner read, numbered: the banner's site, remaining summary and the
+// key its Manage and Disconnect act on are written together, only by the
+// latest read, and only while that site is still the page in front
+// (#1599).
+let bannerReads = 0;
+// Sites whose Disconnect is still with main, with how many presses: their
+// caps read as none while it runs, so the banner shows what it last knew of
+// the site instead (#1599).
+const revokingKeys = new Map();
+// Sites whose Disconnect failed: their banner says so while their caps
+// still stand (#1599).
+const failedKeys = new Set();
+// The last summary each site's banner showed from a read that could be
+// made: what it shows while it can't tell, or while a Disconnect runs.
+const knownSummaries = new Map();
+
+const CHECK_FAILED_TEXT = "Couldn't check the allowances.";
+
+function paintBanner(key, text) {
+  if (bannerSiteEl) bannerSiteEl.textContent = key;
+  if (bannerRemainingEl) bannerRemainingEl.textContent = text;
+  currentBannerKey = key;
+  bannerEl.classList.remove('hidden');
+}
+
+function hideBanner() {
+  bannerEl.classList.add('hidden');
+  currentBannerKey = null;
+}
+
+// The banner for `key` as last known: its summary (and why it may be
+// stale), or none; never another site's buttons.
+function paintKnown(key, note = null) {
+  const summary = knownSummaries.get(key);
+  if (!summary) {
+    hideBanner();
+    return;
+  }
+  const failed = failedKeys.has(key) ? DISCONNECT_FAILED_TEXT : null;
+  paintBanner(key, [summary, failed ?? note].filter(Boolean).join('. '));
+}
+
+/**
+ * The banner for the page in front, from a read of its site's caps that
+ * says whether it could be made (`x402ReadPermissions`): main's mirror
+ * drops a site's caps while a revoke runs or a read fails, which says
+ * nothing of what the core holds. While the site's own Disconnect runs, or
+ * while its caps can't be read, it shows what it last knew of that site,
+ * never another site's buttons (#1599).
+ */
 export async function updateX402ConnectionBanner(originKey = null) {
   if (!bannerEl) return;
 
   const activeKey = getPermissionKey(getActivePageUrl());
   if (originKey && originKey !== activeKey) return;
   const key = activeKey;
+  const read = ++bannerReads;
+  const current = () => read === bannerReads && getPermissionKey(getActivePageUrl()) === key;
 
   if (!key) {
-    bannerEl.classList.add('hidden');
-    currentBannerKey = null;
+    hideBanner();
+    return;
+  }
+  if (revokingKeys.get(key)) {
+    paintKnown(key);
     return;
   }
 
+  let answer = null;
   try {
-    const result = await window.electronAPI.x402GetAllPermissions();
-    const forOrigin = (result?.permissions || []).filter((p) => p.origin === key);
-
-    if (forOrigin.length === 0) {
-      bannerEl.classList.add('hidden');
-      currentBannerKey = null;
-      return;
-    }
-
-    if (bannerSiteEl) bannerSiteEl.textContent = key;
-    if (bannerRemainingEl) {
-      bannerRemainingEl.textContent = await formatRemainingSummary(forOrigin);
-    }
-    currentBannerKey = key;
-    bannerEl.classList.remove('hidden');
+    answer = await window.electronAPI.x402ReadPermissions?.(key);
   } catch (err) {
     console.error('[x402] failed to refresh banner:', err);
-    bannerEl.classList.add('hidden');
-    currentBannerKey = null;
   }
+  if (!current()) return;
+  if (answer?.read !== true) {
+    paintKnown(key, CHECK_FAILED_TEXT);
+    return;
+  }
+  const forOrigin = answer.permissions || [];
+  let summary = null;
+  try {
+    summary = forOrigin.length ? await formatRemainingSummary(forOrigin) : null;
+  } catch (err) {
+    console.error('[x402] failed to describe the allowances:', err);
+  }
+  if (!current()) return;
+  if (forOrigin.length === 0) {
+    knownSummaries.delete(key);
+    failedKeys.delete(key);
+    hideBanner();
+    return;
+  }
+  summary ??= `${forOrigin.length} auto-pay allowance${forOrigin.length === 1 ? '' : 's'}`;
+  knownSummaries.set(key, summary);
+  paintBanner(key, failedKeys.has(key) ? `${summary}. ${DISCONNECT_FAILED_TEXT}` : summary);
 }
 
 // Render the per-origin remaining-cap summary. Single asset → sum and
@@ -1124,18 +1784,42 @@ async function formatRemainingSummary(perms) {
   return `${parts.join(' + ')} left`;
 }
 
+/**
+ * Revoke every auto-pay allowance of `originKey` (or the banner's site).
+ * Resolves true only when main confirms it. Either way the banner is
+ * painted again for the page in front: a confirmed Disconnect takes the
+ * site's banner away; a refused or failed one leaves it, with its
+ * Disconnect, saying so, since the allowances may still stand (#1599).
+ */
 export async function disconnectX402(originKey) {
   const key = originKey || currentBannerKey;
-  if (!key) return;
+  if (!key) return false;
+  let result = null;
+  revokingKeys.set(key, (revokingKeys.get(key) || 0) + 1);
   try {
-    await window.electronAPI.x402RevokeAllForOrigin({ origin: key });
-    // Only the banner of the origin that was revoked: a key from the
-    // permissions list can name a site in another tab.
-    if (key === currentBannerKey) {
-      bannerEl?.classList.add('hidden');
-      currentBannerKey = null;
-    }
+    result = await window.electronAPI.x402RevokeAllForOrigin({ origin: key });
   } catch (err) {
     console.error('[x402] revoke-all failed:', err);
+  } finally {
+    const left = (revokingKeys.get(key) || 1) - 1;
+    if (left > 0) revokingKeys.set(key, left);
+    else revokingKeys.delete(key);
   }
+  const done = result?.success === true;
+  if (done) {
+    failedKeys.delete(key);
+    knownSummaries.delete(key);
+  } else {
+    if (result) console.error('[x402] revoke-all refused:', result.error);
+    failedKeys.add(key);
+  }
+  // A read for the site from before this answer is no longer the banner's.
+  bannerReads += 1;
+  if (done && key === currentBannerKey) hideBanner();
+  else if (!done && key === currentBannerKey) paintKnown(key);
+  // The page in front, whichever site it is, as it stands now.
+  if (!revokingKeys.get(key)) updateX402ConnectionBanner().catch(() => {});
+  return done;
 }
+
+const DISCONNECT_FAILED_TEXT = "Couldn't disconnect. Try again.";

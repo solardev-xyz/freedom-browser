@@ -15,6 +15,10 @@ const READ_METHODS = new Set([
 const MAX_BODY = 256 * 1024;
 const MAX_RESPONSE = 16 * 1024 * 1024;
 const MAX_ACTIVE = 8;
+// How long a close waits for the answers the router still owes once their
+// requests are aborted (it honours the abort, so normally none): bounded, so
+// a router that never answers can't hold a stop.
+const CLOSE_DRAIN_MS = 5000;
 const MAX_LOG_LINE = 64 * 1024;
 const MAX_ERROR_MESSAGE = 500;
 // The reply to a broadcast that may have been sent. Ant v0.5.81 takes this
@@ -264,12 +268,15 @@ async function startAntChainBridge({
   timeoutMs = 120000,
   receiptGraceMs = RECEIPT_GRACE_MS,
   now = Date.now,
+  closeDrainMs = CLOSE_DRAIN_MS,
 } = {}) {
   const token = randomBytes(32).toString('hex');
   const route = `/ant-chain/${token}`;
   const active = new Set();
   let closed = false;
   let closePromise;
+  // Resolves the close's wait once no request is left in flight.
+  let drained = null;
   let warnedNoLogQuorum = false;
   let authority;
   // Transaction hash -> { first, last, inFlight }: when the current wait for
@@ -589,6 +596,7 @@ async function startAntChainBridge({
     } finally {
       clearTimeout(timer);
       active.delete(controller);
+      if (closed && active.size === 0) drained?.();
       // The gap to Ant's next poll counts from this answer, not from the ask:
       // a slow lookup must not make the next poll look like a new wait.
       if (receiptWait) {
@@ -659,10 +667,23 @@ async function startAntChainBridge({
       if (!closePromise) {
         closed = true;
         for (const controller of active) controller.abort();
-        closePromise = new Promise((resolve) => {
+        // What the router still owes a request it had (a broadcast refused
+        // or never sent hands its payment back to the spend policy) comes
+        // in before the close resolves, so a save after it (the quit's
+        // last, quit-wind-down.js) sees each one.
+        const settled = new Promise((resolve) => {
+          if (active.size === 0) {
+            resolve();
+            return;
+          }
+          drained = resolve;
+          setTimeout(resolve, closeDrainMs).unref?.();
+        });
+        const stopped = new Promise((resolve) => {
           server.close(resolve);
           server.closeAllConnections();
         });
+        closePromise = Promise.all([stopped, settled]).then(() => undefined);
       }
       return closePromise;
     },

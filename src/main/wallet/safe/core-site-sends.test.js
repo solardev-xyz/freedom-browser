@@ -41,6 +41,9 @@ jest.mock('../../core/core-process', () => ({
 }));
 
 const SAFE = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
+// The Safe as main expects it to sign (`expect`, freedom-core #702), sent
+// with each step the pinned core takes it on.
+const SAFE_EXPECT = Object.freeze({ address: SAFE, kind: 'safe' });
 const OWNERS = ['0x' + '0a'.repeat(20), '0x' + '0b'.repeat(20)];
 const TO = '0x2222222222222222222222222222222222222222';
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -58,10 +61,29 @@ const mockRecords = {
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
   getDerivedWallets: async () => Object.values(mockRecords),
-  isHardwareWalletIndex: () => false,
-  hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// Which account signs at an index (the executor's), as the identity core
+// answers `accounts.resolve` over these records (freedom-browser #1566). The
+// vault's key at the executor's index is the one the scripted core signs
+// with (EXECUTOR, below): the vault signer checks its signatures against it.
+// `mockLookup.during`, while set, runs once as the core reads the records.
+const mockLookup = { during: null };
+jest.mock('../account-resolve', () => {
+  const core = require('../../../../test/helpers/accounts-resolve-core');
+  const { Wallet } = require('ethers');
+  const executor = new Wallet('0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80').address;
+  const records = () => {
+    const during = mockLookup.during;
+    mockLookup.during = null;
+    during?.();
+    return core.metaOf(Object.values(mockRecords));
+  };
+  return core.accountResolveFor(records, {
+    unlocked: true,
+    derive: (index, path) => (index === 0 ? executor : core.derivedAddress(index, path)),
+  });
+});
 let mockIntentStore = null;
 jest.mock('../intent-store', () => ({
   ...jest.requireActual('../intent-store'),
@@ -345,7 +367,7 @@ describe("a site's send on the core: recorded, proposed under the page, its boar
     expect(fake.sent('safe.propose').map((m) => [m.context, m.params])).toEqual([
       [
         { caller: 'page', page: PAGE },
-        { safe: 5, safe_tx_hash: SAFE_TX_HASH, authorization: { token: TOKEN, handle: HANDLE }, display: DISPLAY },
+        { safe: 5, safe_tx_hash: SAFE_TX_HASH, authorization: { token: TOKEN, handle: HANDLE }, display: DISPLAY, expect: SAFE_EXPECT },
       ],
     ]);
     expect(context.traceCoreToken).toHaveBeenCalledWith('spent', 'safe-send');
@@ -534,6 +556,52 @@ describe('refused: nothing proposed or recorded, the token burnt', () => {
     expect(records.recordFor(5)).toBeNull();
     await arrived();
     expect(fake.sent('approval.discard').map((m) => m.params.token)).toContain(TOKEN);
+    safeApprovals.reserveSend(5).release();
+  });
+
+  // Codex's eighth look at #1566: the core proposes by the first record at
+  // each index, signing with the vault owners (unlocked here) and saving the
+  // entry. A second record at a vault owner's index, the right one first
+  // and the Safe's own index unique, is refused before safe.propose.
+  test("an owner's index two records name: no propose, no record, no board, the token burnt", async () => {
+    await setup();
+    mockRecords.another = { index: 1, name: 'Another', address: '0x' + '0e'.repeat(20), type: 'mnemonic' };
+    try {
+      const { context, sends, prompts } = pageRequest();
+      const answer = await sends.device(context, DEVICE, PAGE);
+      expect(answer).toEqual({ error: { code: -32603, message: expect.stringMatching(/^Two accounts in your wallet/) } });
+      expect(prompts).toEqual([]);
+    } finally {
+      delete mockRecords.another;
+    }
+    await arrived();
+    expect(fake.sent('safe.propose')).toEqual([]);
+    expect(records.recordFor(5)).toBeNull();
+    expect(coreSends.cachedState(5)).toBeNull();
+    expect(new Set(fake.sent('approval.discard').map((m) => m.params.token))).toEqual(new Set([TOKEN]));
+    safeApprovals.reserveSend(5).release();
+  });
+
+  // Codex's ninth look at #1566: main's lookup of the Safe's accounts, right
+  // before safe.propose, waits on the core after the page's checks. The
+  // page's name, its grant or its key lost meanwhile proposes nothing.
+  test.each([
+    ['its name', (state) => (state.nameHolds = false), { code: 4100, message: 'This page has no address to connect from yet' }],
+    ['its grant', (state) => (state.grant = null), { code: 4100, message: 'Not connected. Call eth_requestAccounts first.' }],
+    ["its document's key", (state) => (state.holdsKey = false), { code: 4100, message: 'This page has no address to connect from yet' }],
+  ])("the page's %s lost during the lookup of the Safe's accounts: no propose, no record, no board, the token burnt", async (_label, lose, refusal) => {
+    await setup();
+    const { context, sends, prompts, state } = pageRequest();
+    mockLookup.during = () => lose(state);
+    expect(await sends.device(context, DEVICE, PAGE)).toEqual({ error: refusal });
+    // The lookup ran, between the page's two checks.
+    expect(mockLookup.during).toBeNull();
+    expect(prompts).toEqual([]);
+    await arrived();
+    expect(fake.sent('safe.propose')).toEqual([]);
+    expect(records.recordFor(5)).toBeNull();
+    expect(coreSends.cachedState(5)).toBeNull();
+    expect(new Set(fake.sent('approval.discard').map((m) => m.params.token))).toEqual(new Set([TOKEN]));
     safeApprovals.reserveSend(5).release();
   });
 

@@ -80,7 +80,7 @@ jest.mock('../../../main/networks/chain-data', () => ({
   getFeeQuote: jest.fn(),
 }));
 jest.mock('../../../main/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
-jest.mock('../../../main/wallet/signers', () => ({ getSigner: (index) => mockSigners[index] }));
+jest.mock('../../../main/wallet/signers', () => ({ getSigner: async (index) => mockSigners[index] }));
 // The identity core's approval tokens (design 0012, APB-1), simulated: the
 // core mints the send's token as it decides, and main discards it once the
 // send ends.

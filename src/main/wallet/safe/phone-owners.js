@@ -60,6 +60,7 @@ const { codedError, coreSafeCode, SAFE_APPROVAL_NEEDED, SAFE_DISCARDED, SAFE_UNS
 const records = require('./approval-records');
 const { pendingFacts, recordBinds, safeAddressOf } = require('./ledger-owners');
 const { safeMessageDigest, safeMessageTypedData, safeTxTypedData } = require('../ledger/apdu-binding');
+const { canonicalAddress } = require('../account-resolve');
 
 const UNAVAILABLE = "This phone account can't sign for a multi-owner account here";
 
@@ -106,13 +107,18 @@ function isPhoneOwner(owner) {
   return record?.type === WALLET_TYPES.REMOTE;
 }
 
-/** The phone owner's record: one that isn't a phone's with an address is SAFE_UNSUPPORTED, unsent. */
+/**
+ * The phone owner's record, its address checksummed: one that isn't a
+ * phone's with an address is SAFE_UNSUPPORTED, unsent. The address in any
+ * form a record may hold and the core reads (with or without `0x`, ICAP;
+ * Codex's eighth look at #1566): the core's request, the relay and the
+ * phone's answer name it in its `0x` form.
+ */
 function phoneOwner(owner) {
   const { record, WALLET_TYPES } = walletRecord(owner);
-  if (record?.type !== WALLET_TYPES.REMOTE || typeof record.address !== 'string' || !ADDRESS.test(record.address)) {
-    throw codedError(UNAVAILABLE, SAFE_UNSUPPORTED);
-  }
-  return record;
+  const address = record?.type === WALLET_TYPES.REMOTE ? canonicalAddress(record.address) : null;
+  if (address === null) throw codedError(UNAVAILABLE, SAFE_UNSUPPORTED);
+  return { ...record, address };
 }
 
 // ---- main's binding of the relayed request ----
@@ -297,6 +303,7 @@ async function signPending(safeIndex, owner, safeTxHash) {
     owner,
     safe_tx_hash: safeTxHash,
     target: panel.contentsId,
+    expect: require('./safe-accounts').expectFor(safeIndex),
   });
   return relayed(answer, {
     panel,
@@ -334,6 +341,7 @@ async function signMessage(safeIndex, owner, entry) {
     session: entry.session,
     owner,
     target: panel.contentsId,
+    expect: require('./safe-accounts').expectFor(safeIndex),
   });
   return relayed(answer, {
     panel,

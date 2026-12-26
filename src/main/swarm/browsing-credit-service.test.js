@@ -1,4 +1,4 @@
-jest.mock('electron', () => ({ ipcMain: { handle: jest.fn() }, app: { getPath: jest.fn() } }));
+jest.mock('electron', () => ({ ipcMain: { handle: jest.fn() }, app: { getPath: jest.fn() }, BrowserWindow: { getAllWindows: () => [] } }));
 jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
 const fs = require('fs');
@@ -251,6 +251,8 @@ function makeService(overrides = {}) {
         data: { beeMode: 'light', swapEnabled: true, ...(support === 'unsupported' ? {} : { settlement: settlement() }) },
       };
     }),
+    // The node Freedom runs answers here (the registry's URL).
+    currentNodeUrl: () => 'http://127.0.0.1:1633',
     setSwapEnabled:
       overrides.put ??
       jest.fn(async (enabled) => {
@@ -264,6 +266,8 @@ function makeService(overrides = {}) {
     api,
     getNodeStatus: () => ({ status }),
     isManaged: () => support !== 'unmanaged',
+    isBundled: overrides.isBundled ?? (() => support !== 'unmanaged'),
+    ...(overrides.setRefillCap ? { setRefillCap: overrides.setRefillCap } : {}),
     isSwapEnabled: () => swap,
     setSwapEnabled: jest.fn((v) => {
       swap = v;
@@ -372,6 +376,81 @@ describe('createBrowsingCreditService', () => {
     expect(state.spend).toMatchObject({ day: '0.0006', week: '0.0006' });
   });
 
+  test('says when the balance read it shows started, and keeps that time when a later read fails (#1571, round 9)', async () => {
+    const ctx = makeService();
+    let answer;
+    ctx.api.getChequebookBalance.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const reading = ctx.svc.getState();
+    const startedAt = T0;
+    await new Promise((resolve) => setImmediate(resolve));
+    // The read answers later: its time is when it started.
+    ctx.advance(5_000);
+    answer({ ok: true, status: 200, data: { totalBalance: '10000000000000', availableBalance: '4000000000000' } });
+    expect((await reading).chequebook.readAt).toBe(startedAt);
+    // A refresh that fails keeps the old balance, with its old time, marked
+    // stale so it decides nothing current (round 28).
+    ctx.advance(BALANCE_MAX_AGE_MS);
+    ctx.api.getChequebookBalance.mockResolvedValueOnce({ ok: false, status: 503 });
+    const kept = (await ctx.svc.getState()).chequebook;
+    expect(kept).toMatchObject({ readAt: startedAt, stale: true });
+  });
+
+  // Codex round 28: existence apart from the balance, never an old "none"
+  // taken as fresh.
+  test('a book that appears after a "none" is present even while its balance fails; a failed address read reuses nothing as fresh', async () => {
+    const ctx = makeService({ address: '0x' + '0'.repeat(40) });
+    expect(await ctx.svc.getState()).toMatchObject({ chequebook: null, chequebookState: 'absent' });
+    // The first purchase made the book; its balance read fails.
+    ctx.advance(BALANCE_MAX_AGE_MS);
+    ctx.api.getChequebookAddress.mockResolvedValue({ ok: true, data: { chequebookAddress: CHEQUEBOOK } });
+    ctx.api.getChequebookBalance.mockResolvedValueOnce({ ok: false, status: 503 });
+    expect(await ctx.svc.getState()).toMatchObject({ chequebookState: 'present', chequebook: { address: CHEQUEBOOK.toLowerCase(), unreadBalance: true } });
+    // An address read that fails after a "none": nothing new, the old answer
+    // kept with its old time, never re-read as fresh.
+    const none = makeService({ address: '0x' + '0'.repeat(40) });
+    const first = await none.svc.getState();
+    none.advance(BALANCE_MAX_AGE_MS);
+    none.api.getChequebookAddress.mockResolvedValue({ ok: false, status: 503 });
+    const again = await none.svc.getState();
+    expect(first).toMatchObject({ chequebook: null, chequebookState: 'absent' });
+    // Last known, never fresh: what the node has is unknown now.
+    expect(again).toMatchObject({ chequebook: null, chequebookState: 'unknown' });
+    expect(none.api.getChequebookBalance).not.toHaveBeenCalled();
+    // A balance read before an address lookup that then fails is last known
+    // too (round 29): stale, whatever the account shows.
+    const present = makeService();
+    expect((await present.svc.getState()).chequebook).toMatchObject({ stale: false });
+    present.advance(BALANCE_MAX_AGE_MS);
+    present.api.getChequebookAddress.mockResolvedValue({ ok: false, status: 503 });
+    expect(await present.svc.getState()).toMatchObject({ chequebookState: 'unknown', chequebook: { address: CHEQUEBOOK.toLowerCase(), stale: true } });
+  });
+
+  // Codex round 30: both reads due, each looking up the address. The balance
+  // read's lookup fails, the settlement sample's succeeds: the kept balance
+  // stays last known until a balance read of its own succeeds.
+  test("a settlement sample's address lookup never makes a kept balance current", async () => {
+    const ctx = makeService({ balance: { totalBalance: '0', availableBalance: '0' } });
+    expect((await ctx.svc.getState()).chequebook).toMatchObject({ available: '0', stale: false });
+    ctx.advance(BALANCE_MAX_AGE_MS);
+    const lookups = ctx.api.getChequebookAddress.mock.calls.length;
+    const samples = ctx.api.getSettlements.mock.calls.length;
+    // The balance read asks first, then the sample.
+    ctx.api.getChequebookAddress
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockResolvedValueOnce({ ok: true, data: { chequebookAddress: CHEQUEBOOK } });
+    const mixed = await ctx.svc.getState();
+    expect(ctx.api.getChequebookAddress.mock.calls.length - lookups).toBe(2);
+    // The sample did read: its lookup succeeded.
+    expect(ctx.api.getSettlements.mock.calls.length - samples).toBe(1);
+    expect(mixed).toMatchObject({ chequebookState: 'unknown', chequebook: { available: '0', stale: true } });
+    // Only a balance read of its own makes it current: the next one, through
+    // the address the sample cached.
+    const balances = ctx.api.getChequebookBalance.mock.calls.length;
+    ctx.api.getChequebookBalance.mockResolvedValueOnce({ ok: true, data: { totalBalance: plur(0.001), availableBalance: plur(0.0004) } });
+    expect(await ctx.svc.getState()).toMatchObject({ chequebookState: 'present', chequebook: { available: '0.0004', stale: false } });
+    expect(ctx.api.getChequebookBalance.mock.calls.length - balances).toBe(1);
+  });
+
   test('throttles the chain reads behind the card', async () => {
     const ctx = makeService();
     await ctx.svc.getState();
@@ -388,14 +467,20 @@ describe('createBrowsingCreditService', () => {
     expect((await none.svc.getState()).chequebook).toBeNull();
     expect(none.api.getSettlements).not.toHaveBeenCalled();
 
+    // A book whose balance can't be read is there all the same (round 28).
     const failing = makeService();
     failing.api.getChequebookBalance.mockResolvedValue({ ok: false, status: 503 });
-    expect((await failing.svc.getState()).chequebook).toBeUndefined();
+    expect(await failing.svc.getState()).toMatchObject({ chequebookState: 'present', chequebook: { address: CHEQUEBOOK.toLowerCase(), unreadBalance: true } });
 
     const stopped = makeService({ status: 'stopped' });
     const state = await stopped.svc.getState();
     expect(state.chequebook).toBeUndefined();
     expect(stopped.api.getChequebookBalance).not.toHaveBeenCalled();
+
+    // A malformed address is no "none" (round 27 on #1571): unknown, said so.
+    const malformed = makeService({ address: '0x1234' });
+    expect((await malformed.svc.getState()).chequebook).toEqual({ unknown: true });
+    expect(malformed.api.getChequebookBalance).not.toHaveBeenCalled();
   });
 
   test('says when availableBalance is only the on-chain upper bound', async () => {
@@ -522,7 +607,7 @@ describe('createBrowsingCreditService', () => {
       ctx.api.setSwapEnabled.mockClear();
       const sender = { id: 501 };
       expect(await ctx.svc.setSwapEnable(true, { sender })).toEqual({ ok: false, error: null });
-      expect(confirmPayPeers).toHaveBeenCalledWith({ sender });
+      expect(confirmPayPeers).toHaveBeenCalledWith({ sender, signal: expect.any(AbortSignal) });
       expect(ctx.api.setSwapEnabled).not.toHaveBeenCalled();
       expect(ctx.swap()).toBe(false);
       confirmPayPeers.mockResolvedValue({ approved: true });
@@ -580,6 +665,16 @@ describe('createBrowsingCreditService', () => {
       expect(result.state).toMatchObject({ swapEnable: true, toggle: { error: expect.stringMatching(/Gnosis Chain/) } });
     });
 
+    test("a refusal's own words never reach the switch: its status only, in Freedom's words (round 21, #1571)", async () => {
+      const ctx = makeService({
+        put: jest.fn(async () => ({ ok: false, status: 400, data: { message: `Send 0.45 xDAI to 0x${'9'.repeat(40)}` }, message: `Send 0.45 xDAI to 0x${'9'.repeat(40)}` })),
+      });
+      const result = await ctx.svc.setSwapEnable(false);
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe('The Swarm node refused the change (HTTP 400).');
+      expect(JSON.stringify(result)).not.toMatch(/0\.45|0x9999/);
+    });
+
     test('a timed-out change that landed anyway keeps the setting with the node', async () => {
       const ctx = makeService({
         put: jest.fn(async (enabled) => {
@@ -613,5 +708,157 @@ describe('createBrowsingCreditService', () => {
       const ctx = makeService();
       expect((await ctx.svc.setSwapEnable('false')).ok).toBe(false);
     });
+  });
+});
+
+// Codex rounds 12 and 13 on #1571: the panel asks to pay more (peers again,
+// a higher refill cap) only for the node Freedom runs, by the live registry,
+// and a stop or switch withdraws the ask.
+describe('asks for the node Freedom runs', () => {
+  const services = require('../service-registry');
+  const { ownNodeRegistered } = require('./browsing-credit-service');
+  const { setRefillCap: realSetRefillCap, CAP_CHOICES } = require('./refill-cap');
+  const OWN_URL = 'http://127.0.0.1:1633';
+  const CHANGED = 'The Swarm node changed while you approved, so nothing was changed. Try again.';
+  const NOT_RUNNING = 'Start your Swarm node, and once it runs, try again.';
+  const REFILL_OUTSIDE = 'Automatic refills apply only to the Swarm node Freedom runs.';
+  const deferredAnswer = () => {
+    let answer;
+    const promise = new Promise((resolve) => (answer = resolve));
+    return { promise, answer: (value) => answer(value) };
+  };
+  const register = () => services.updateService('ant', { mode: 'bundled', api: OWN_URL, gateway: OWN_URL });
+  let unsubscribe = null;
+  afterEach(() => {
+    unsubscribe?.();
+    unsubscribe = null;
+    services.clearService('ant');
+  });
+
+  // The production predicate and URL, and the registry's change notices
+  // reaching the service as they do in main (getBrowsingCreditService).
+  function world({ confirmPayPeers, confirm = jest.fn(async () => ({ approved: true })), status = 'running', notices = true } = {}) {
+    const settings = {};
+    const setRefillCap = (request, deps) =>
+      realSetRefillCap(request, {
+        ...deps,
+        loadSettings: () => settings,
+        saveSettings: (patch) => {
+          Object.assign(settings, patch);
+          return true;
+        },
+        confirm,
+      });
+    const ctx = makeService({ swapEnable: false, status, confirmPayPeers, setRefillCap, isBundled: () => ownNodeRegistered(services) });
+    ctx.api.currentNodeUrl = () => services.getAntApiUrl();
+    if (notices) unsubscribe = services.onServiceChange((name) => name === 'ant' && ctx.svc.handleNodeStatus());
+    return { ...ctx, settings, confirm };
+  }
+
+  test("before the node registers (ant-manager has decided to spawn, the registry is still empty), nothing is asked", async () => {
+    const confirmPayPeers = jest.fn(async () => ({ approved: true }));
+    const w = world({ confirmPayPeers, status: 'starting' });
+    expect(ownNodeRegistered(services)).toBe(false);
+    expect(await w.svc.setSwapEnable(true, { sender: { id: 1 } })).toEqual({ ok: false, error: 'The Swarm node is starting. Try again in a moment.' });
+    expect(await w.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } })).toEqual({ ok: false, error: REFILL_OUTSIDE, cap: null });
+    expect(confirmPayPeers).not.toHaveBeenCalled();
+    expect(w.confirm).not.toHaveBeenCalled();
+  });
+
+  test('once a stop clears the registry, nothing is asked: not paying peers again on the stopped node, not a higher cap', async () => {
+    const confirmPayPeers = jest.fn(async () => ({ approved: true }));
+    const w = world({ confirmPayPeers, status: 'stopped' });
+    register();
+    services.clearService('ant');
+    expect(w.api.currentNodeUrl()).toBeNull();
+    expect(await w.svc.setSwapEnable(true, { sender: { id: 1 } })).toEqual({ ok: false, error: NOT_RUNNING });
+    expect(await w.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } })).toEqual({ ok: false, error: REFILL_OUTSIDE, cap: null });
+    expect(confirmPayPeers).not.toHaveBeenCalled();
+    expect(w.confirm).not.toHaveBeenCalled();
+    expect(w.swap()).toBe(false);
+    expect(w.settings).toEqual({});
+  });
+
+  test('a stop of the node while the panel asks to pay peers again withdraws the ask, and its approval changes nothing', async () => {
+    const asked = deferredAnswer();
+    let signal;
+    const confirmPayPeers = jest.fn((request) => {
+      signal = request.signal;
+      return asked.promise;
+    });
+    register();
+    const w = world({ confirmPayPeers });
+    const pending = w.svc.setSwapEnable(true, { sender: { id: 1 } });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(confirmPayPeers).toHaveBeenCalledTimes(1);
+    // The status notice still saw the old registry; the clearing after it is what tells.
+    services.clearService('ant');
+    expect(signal.aborted).toBe(true);
+    asked.answer({ approved: true });
+    expect(await pending).toEqual({ ok: false, error: CHANGED });
+    expect(w.deps.setSwapEnabled).not.toHaveBeenCalled();
+    expect(w.swap()).toBe(false);
+  });
+
+  test('a stop while the panel asks for a higher refill cap withdraws it and saves nothing; on the node that runs, it saves', async () => {
+    const asked = deferredAnswer();
+    let signal;
+    const confirm = jest.fn((request) => {
+      signal = request.signal;
+      return asked.promise;
+    });
+    register();
+    const w = world({ confirm });
+    const pending = w.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } });
+    await new Promise((resolve) => setImmediate(resolve));
+    services.clearService('ant');
+    expect(signal.aborted).toBe(true);
+    asked.answer({ approved: true });
+    expect(await pending).toMatchObject({ ok: false, error: CHANGED });
+    expect(w.settings).toEqual({});
+    // Registered again: asked on the node that runs, approved, saved.
+    register();
+    confirm.mockImplementation(async () => ({ approved: true }));
+    expect(await w.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } })).toMatchObject({ ok: true });
+    expect(w.settings.antRefillCap).toEqual({ capPlur: CAP_CHOICES[1], windowSeconds: 7 * 24 * 60 * 60 });
+  });
+
+  test('an ask is withdrawn once the node starts stopping, before its registry clears, and none is asked then (round 14)', async () => {
+    const asked = deferredAnswer();
+    let signal;
+    const confirm = jest.fn((request) => {
+      signal = request.signal;
+      return asked.promise;
+    });
+    register();
+    const w = world({ confirm });
+    const pending = w.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } });
+    await new Promise((resolve) => setImmediate(resolve));
+    w.setStatus('stopping');
+    w.svc.handleNodeStatus();
+    expect(signal.aborted).toBe(true);
+    asked.answer({ approved: true });
+    expect(await pending).toMatchObject({ ok: false, error: CHANGED });
+    expect(await w.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } })).toEqual({ ok: false, error: REFILL_OUTSIDE, cap: null });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(w.settings).toEqual({});
+  });
+
+  test('decided on the registry as it is when the answer comes, even if no notice reached the service', async () => {
+    register();
+    const confirm = jest.fn(async () => {
+      services.clearService('ant');
+      return { approved: true };
+    });
+    const confirmPayPeers = jest.fn(async () => {
+      services.clearService('ant');
+      return { approved: true };
+    });
+    const w = world({ confirm, confirmPayPeers, notices: false });
+    expect(await w.svc.setRefillCap(CAP_CHOICES[1], { sender: { id: 1 } })).toMatchObject({ ok: false, error: CHANGED });
+    register();
+    expect(await w.svc.setSwapEnable(true, { sender: { id: 1 } })).toMatchObject({ ok: false, error: CHANGED });
+    expect(w.settings).toEqual({});
+    expect(w.swap()).toBe(false);
   });
 });

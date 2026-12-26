@@ -5,9 +5,9 @@
  * for a phone account its phone hasn't shown it holds (#1078).
  */
 
-import { walletState, registerScreenHider } from './wallet-state.js';
+import { walletState, registerScreenHider, takeSidebar, onAccountChange, currentSidebarTurn } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
-import { selectWallet, loadDerivedWallets } from './wallet-selector.js';
+import { loadDerivedWallets, removeRecord } from './wallet-selector.js';
 
 // DOM references
 let walletSettingsScreen;
@@ -63,7 +63,15 @@ export function initWalletSettings(switchTab) {
   switchTabFn = switchTab;
 
   // Register screen hider
-  registerScreenHider(() => walletSettingsScreen?.classList.add('hidden'));
+  registerScreenHider(() => {
+    settingsVisit += 1;
+    walletSettingsScreen?.classList.add('hidden');
+  });
+  // Another account active: this screen showed, and Delete and Check on
+  // Phone would act on, the one before, so it closes (#1599).
+  onAccountChange(() => {
+    if (walletSettingsScreen && !walletSettingsScreen.classList.contains('hidden')) closeWalletSettings();
+  });
 
   setupWalletSettingsScreen();
 }
@@ -111,8 +119,14 @@ function setupWalletSettingsScreen() {
   }
 }
 
+// Which visit of the screen this is: one more each time it opens or closes.
+// A phone check's answer is written only on the visit it was pressed in
+// (#1599).
+let settingsVisit = 0;
+
 function openWalletSettings() {
   if (refuseSubscreenWhileInFlight('Wallet settings screen')) return;
+  settingsVisit += 1;
 
   const activeWallet = walletState.derivedWallets.find(w => w.index === walletState.activeWalletIndex);
   if (!activeWallet) {
@@ -120,7 +134,8 @@ function openWalletSettings() {
     return;
   }
 
-  walletState.identityView?.classList.add('hidden');
+  // Wallet Settings takes the sidebar: a Send still opening or preparing ends.
+  if (!takeSidebar()) return;
   walletSettingsScreen?.classList.remove('hidden');
 
   if (walletSettingsName) {
@@ -145,6 +160,7 @@ function openWalletSettings() {
 }
 
 export function closeWalletSettings() {
+  settingsVisit += 1;
   resetExportPkView();
 
   walletSettingsScreen?.classList.add('hidden');
@@ -164,12 +180,19 @@ async function handleWalletSettingsDelete() {
   if (!activeWallet || activeWallet.index === 0) {
     return;
   }
+  // This screen's visit and the sidebar's turn when pressed (#1599): a
+  // screen, tab or account opened since keeps the sidebar, and hears
+  // nothing of this press.
+  const visit = settingsVisit;
+  const turn = currentSidebarTurn();
+  const stillHere = () => visit === settingsVisit && turn === currentSidebarTurn();
 
   // Main refuses to delete an account whose Safe work is waiting (a
   // half-signed transaction, a signature request): it is finished or
   // discarded on its own board first. Said before asking, when it's known.
   if (activeWallet.type === 'safe') {
     const pending = await window.wallet.safeState(activeWallet.index).catch(() => null);
+    if (!stillHere()) return;
     if (pending?.state) {
       alert(PENDING_SAFE_TX);
       return;
@@ -182,22 +205,31 @@ async function handleWalletSettingsDelete() {
     const result = await window.wallet.deleteWallet(activeWallet.index);
     if (!result.success && QUIET_DELETE_CODES.has(result.code)) return;
     if (!result.success && result.code) {
-      alert(result.error);
+      // Said only on the visit it was pressed in (#1599).
+      if (stillHere()) alert(result.error);
       return;
     }
     if (!result.success) {
       throw new Error(result.error);
     }
 
-    walletState.derivedWallets = walletState.derivedWallets.filter(w => w.index !== activeWallet.index);
-
-    await selectWallet(0);
-
-    closeWalletSettings();
-    if (switchTabFn) switchTabFn('wallet');
+    // Out of the list as a list write, so a reload read before it can't
+    // bring the account back.
+    removeRecord(activeWallet.index);
+    // This visit's own screen and tab first, while it is still the user's.
+    if (stillHere()) {
+      closeWalletSettings();
+      if (switchTabFn) switchTabFn('wallet');
+    }
+    // Main moves its active account off a deleted one itself (to the
+    // default) and keeps any other: this window reads main's account and
+    // list again, after any choice made meanwhile, and chooses nothing for
+    // it. A read that fails is read again (loadDerivedWallets) rather than
+    // taken for a deleted account (#1599).
+    await loadDerivedWallets();
   } catch (err) {
     console.error('[WalletUI] Failed to delete wallet:', err);
-    alert(`Failed to delete wallet: ${err.message}`);
+    if (stillHere()) alert(`Failed to delete wallet: ${err.message}`);
   }
 }
 
@@ -242,6 +274,7 @@ async function handlePhoneCheck() {
     phoneCheckBtn.textContent = 'Checking…';
   }
   phoneCheckError?.classList.add('hidden');
+  const visit = settingsVisit;
 
   try {
     const result = await window.remoteSigner.checkAccount(activeWallet.index);
@@ -251,6 +284,7 @@ async function handlePhoneCheck() {
     activeWallet.addressCheck = result.wallet.addressCheck;
     // The wallet list's badge and the Safe screen's owners read the state.
     await loadDerivedWallets();
+    if (visit !== settingsVisit) return;
     if (result.wallet.addressCheck === 'matched') {
       phoneCheckSection?.classList.remove('hidden');
       if (phoneCheckText) phoneCheckText.textContent = 'Checked: your phone holds this account.';
@@ -260,6 +294,7 @@ async function handlePhoneCheck() {
     }
   } catch (err) {
     console.error('[WalletUI] Phone check failed:', err);
+    if (visit !== settingsVisit) return;
     if (phoneCheckBtn) {
       phoneCheckBtn.disabled = false;
       phoneCheckBtn.textContent = 'Check on Phone';

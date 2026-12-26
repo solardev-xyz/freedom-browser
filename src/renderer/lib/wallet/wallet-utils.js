@@ -95,11 +95,13 @@ const safeExecutorIndexCache = new Map();
  * main's getSafeStatus (the one home of executor policy), not a local
  * re-derivation. Cheap for deployed safes (record short-circuit).
  */
-export async function safeExecutorName(safeIndex) {
+export async function safeExecutorName(safeIndex, isCurrent = () => true) {
   if (!safeExecutorIndexCache.has(safeIndex)) {
     try {
       const result = await window.wallet.getSafeStatus(safeIndex);
-      if (result?.success && result.status?.executorIndex != null) {
+      // Only a lookup still wanted fills the cache: a stale answer would
+      // stand in for a newer one, and every later line would show it.
+      if (isCurrent() && result?.success && result.status?.executorIndex != null) {
         safeExecutorIndexCache.set(safeIndex, result.status.executorIndex);
       }
     } catch {
@@ -115,11 +117,12 @@ export async function safeExecutorName(safeIndex) {
  * The "Paid by <executor>" fee line for Safe review screens: placeholder
  * first, resolved name when it arrives.
  */
-export function renderSafeFeePayer(el, safeIndex) {
+export function renderSafeFeePayer(el, safeIndex, isCurrent = () => true) {
   if (!el) return;
   el.textContent = 'Paid by an owner account';
-  safeExecutorName(safeIndex).then((name) => {
-    el.textContent = `Paid by ${name}`;
+  safeExecutorName(safeIndex, isCurrent).then((name) => {
+    // A review since (another Send, another screen) has its own fee line.
+    if (isCurrent()) el.textContent = `Paid by ${name}`;
   });
 }
 

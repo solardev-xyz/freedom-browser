@@ -11,7 +11,8 @@
  * `wallet:safe-discarded` and `wallet:safe-signing-closed`.
  */
 
-import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
+import { walletState, registerScreenHider, hideAllSubscreens, takeSidebar, currentSidebarTurn } from './wallet-state.js';
+import { isSignatureInFlight } from './signature-flight.js';
 import { escapeHtml, truncateAddress, formatRawTokenBalance } from './wallet-utils.js';
 import { refreshBalances } from './balance-display.js';
 import { bindExplorerLink } from './explorer-link.js';
@@ -32,43 +33,78 @@ export function initSafeSigning() {
   content = document.getElementById('safe-signing-content');
 
   registerScreenHider(() => {
+    const shown = screen && !screen.classList.contains('hidden');
     screen?.classList.add('hidden');
+    // A summary taken down by another screen: what its close does happens
+    // all the same (the pending row and the balances follow the executed
+    // send), the home staying hidden behind that screen (#1599).
+    if (shown) settleSummaryClosed();
   });
   backBtn?.addEventListener('click', closeSafeSigning);
 }
 
 /**
  * Open (or re-open) the board for a safe's pending transaction: main's
- * board, in the approvals panel; the caller goes on at once.
+ * board, in the approvals panel. Resolves once main says whether it opened,
+ * `{ opened, error }` (#1599); how the board ends is handled on its own
+ * afterwards (an executed send's summary, the end events).
  */
-export async function openSafeSigningBoard(safeIndex) {
-  openPanelBoard(safeIndex);
+export function openSafeSigningBoard(safeIndex) {
+  return new Promise((resolve) => {
+    void openPanelBoard(safeIndex, resolve);
+  });
 }
 
-async function openPanelBoard(safeIndex) {
-  let result;
+async function openPanelBoard(safeIndex, onOpenAnswer = () => {}) {
+  // The sidebar's turn as the board opens: its summary of an executed send
+  // takes the sidebar only if no screen took it since (#1599).
+  const turn = currentSidebarTurn();
+  let opening;
   try {
-    result = await window.wallet.safeBoard(safeIndex);
+    opening = await window.wallet.safeBoard(safeIndex);
   } catch (err) {
-    result = { success: false, error: err?.message };
+    opening = { success: false, opened: false, error: err?.message };
+  }
+  onOpenAnswer({ opened: opening?.opened === true, error: opening?.success ? null : opening?.error || null });
+  // An open board's end comes later; one that ended before it showed came
+  // with its outcome.
+  let result = opening;
+  if (opening?.success && opening.opened === true && typeof opening.boardId === 'string') {
+    try {
+      result = await window.wallet.safeBoardEnd(opening.boardId);
+    } catch (err) {
+      result = { success: false, error: err?.message };
+    }
   }
   const outcome = result?.success ? result.outcome : null;
   if (!result?.success) console.error('[SafeSigning] The board did not open:', result?.error);
   if (outcome?.outcome === 'executed' && typeof outcome.executed?.hash === 'string') {
-    executed = {
-      display: outcome.display || {},
-      hash: outcome.executed.hash,
-      explorerUrl: outcome.executed.explorerUrl || null,
-    };
-    hideAllSubscreens();
-    walletState.identityView?.classList.add('hidden');
-    screen?.classList.remove('hidden');
-    renderSuccess();
+    // The summary only on a sidebar nobody took meanwhile, and never over a
+    // live device confirmation (hideAllSubscreens would refuse it, loudly):
+    // the executed send is told all the same, and History has it.
+    const summarized = turn === currentSidebarTurn() && !isSignatureInFlight();
+    if (summarized) {
+      executed = {
+        display: outcome.display || {},
+        hash: outcome.executed.hash,
+        explorerUrl: outcome.executed.explorerUrl || null,
+      };
+      hideAllSubscreens();
+      takeSidebar();
+      screen?.classList.remove('hidden');
+      renderSuccess();
+    }
     window.dispatchEvent(
       new CustomEvent('wallet:safe-executed', {
-        detail: { safeIndex, safeTxHash: outcome.safeTxHash, hash: executed.hash },
+        detail: { safeIndex, safeTxHash: outcome.safeTxHash, hash: outcome.executed.hash },
       })
     );
+    // No summary to close: what its close does happens now, so the pending
+    // row and the balances still follow the executed send (#1599).
+    if (!summarized) {
+      window.dispatchEvent(new CustomEvent('wallet:safe-signing-closed'));
+      setTimeout(() => refreshBalances(), 3000);
+    }
     return;
   }
   if (outcome?.outcome === 'discarded') {
@@ -83,6 +119,10 @@ export function closeSafeSigning() {
   if (!screen || screen.classList.contains('hidden')) return;
   screen.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
+  settleSummaryClosed();
+}
+
+function settleSummaryClosed() {
   window.dispatchEvent(new CustomEvent('wallet:safe-signing-closed'));
   if (executed) {
     executed = null;

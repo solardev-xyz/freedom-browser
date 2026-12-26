@@ -737,9 +737,13 @@ async function endCoreJob(jobId, job, code) {
  */
 async function requestPhoneJob(request, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const panel = phoneTarget();
-  const { walletIndex, address, method, payload, authorization, page = null, chain, purpose, beforeRelay } = request;
+  const { walletIndex, address, method, payload, authorization, expect = null, page = null, chain, purpose, beforeRelay } = request;
   const params = { account: walletIndex, address, method, payload, target: panel.contentsId };
   if (authorization) params.authorization = authorization;
+  // The signer the user approved, sent as `expect` (freedom-cored 0.48.0,
+  // freedom-core #702): the core refuses `signer_changed` if it would sign
+  // as another.
+  if (expect) params.expect = expect;
   let opened;
   try {
     opened = await coreBackend().phone.job(params, page);

@@ -97,6 +97,14 @@
  * point 3, the copy a Ledger owner's binding reads, ledger-owners.js). A
  * refusal of the core's keeps its code (wallet/safe/errors.js).
  *
+ * - **The Safe's accounts** (safe-accounts.js; Codex's eighth look at
+ *   #1566): `safe.propose` signs with the vault owners and saves the entry
+ *   by the first record at each index, so before a send's approval is
+ *   asked, and again right before `safe.propose` (the wallet's and a
+ *   site's), the Safe and each owner its record lists must be one account
+ *   the core reads; otherwise ACCOUNT_UNKNOWN, nothing asked, signed or
+ *   saved (a site's token burnt).
+ *
  * - **The approval records** (SAFE-3's PR 6, the plan's point 5;
  *   approval-records.js, in memory only): at the user's decision, before
  *   the token is minted, main records the SafeTx approved for the Safe,
@@ -126,6 +134,7 @@ const {
 const records = require('./approval-records');
 const ledgerOwners = require('./ledger-owners');
 const phoneOwners = require('./phone-owners');
+const safeAccounts = require('./safe-accounts');
 const safeApprovals = require('./safe-approvals');
 
 /**
@@ -440,6 +449,9 @@ async function prepare(safeIndex, request) {
  */
 async function confirmWalletSend({ sender, safeIndex, request, approvals }) {
   const payload = await prepare(safeIndex, request);
+  // The Safe and its owners each one account, as the core reads them,
+  // before the approval is asked (Codex's eighth look at #1566).
+  await safeAccounts.checkRecord(safeIndex);
   const outcome = await approvals.confirm(
     { sender, kind: signing().KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false },
     () => mint(safeIndex, payload)
@@ -525,11 +537,16 @@ async function propose({ safeIndex, tx, chainId, display, authorization }) {
   }
   const safeTxHash = facts.safeTxHash;
   try {
+    // Right before the core signs with the vault owners and saves the
+    // entry, after the approval's wait: the Safe and its owners still each
+    // one account (Codex's eighth look at #1566).
+    await safeAccounts.checkRecord(safeIndex);
     const answer = await vault().safe.propose({
       safe: safeIndex,
       safe_tx_hash: safeTxHash,
       authorization: { token: confirmation.token },
       display,
+      expect: safeAccounts.expectFor(safeIndex),
     });
     // The core read the Safe and marked the entry it wrote.
     readUnchanged(safeIndex);
@@ -562,20 +579,25 @@ const SITE_PAYLOAD_KEYS = Object.freeze(['safe', 'chain_id', 'safe_tx', 'safe_tx
  *   address as main's record holds it, is the core's `safe_tx_hash`;
  * - the Safe's send reservation taken (safe-approvals.js), so its
  *   deletion waits;
+ * - the Safe and each owner its record lists one account the core reads
+ *   (safe-accounts.js; Codex's eighth look at #1566), or ACCOUNT_UNKNOWN;
+ * - the page's own checks again, after that lookup's wait (`siteHolds`,
+ *   page-core-sends.js: its name, its grant for the Safe and its document;
+ *   Codex's ninth look at #1566), or nothing is proposed;
  * - `safe.propose` under `page`, presenting `{ token, handle }` and naming
  *   `safe_tx_hash` (only to a core that took `safe3`): the core spends the
  *   token for that SafeTx, reads the Safe again, signs with the vault
  *   owners while the vault is unlocked and writes the entry with its
  *   proposal mark and `display`, the board's text for the site.
  * Refused, the token burnt and nothing proposed, for another Safe or
- * chain, a payload of another shape, no page or handle, and a SafeTx that
- * doesn't hash to its hash. A failed propose drops the record; the token
- * is burnt however it ends. Resolves the board's state.
+ * chain, a payload of another shape, no page, handle or `siteHolds`, and a
+ * SafeTx that doesn't hash to its hash. A failed propose drops the record;
+ * the token is burnt however it ends. Resolves the board's state.
  *
  * @param {{ safeIndex: number, payload: object, token: string, handle: string,
- *   page: object, display?: object }} options
+ *   page: object, display?: object, siteHolds: () => Promise<boolean> }} options
  */
-async function proposeForSite({ safeIndex, payload, token, handle, page, display }) {
+async function proposeForSite({ safeIndex, payload, token, handle, page, display, siteHolds }) {
   const burn = () => {
     if (typeof token === 'string' && token) signing().discardConfirmation(token);
   };
@@ -584,7 +606,9 @@ async function proposeForSite({ safeIndex, payload, token, handle, page, display
     return notConfirmed(reason);
   };
   if (typeof token !== 'string' || !token) throw refuse('no confirmation token');
-  if (typeof handle !== 'string' || !handle || !isObject(page)) throw refuse("the site's request is not this one");
+  if (typeof handle !== 'string' || !handle || !isObject(page) || typeof siteHolds !== 'function') {
+    throw refuse("the site's request is not this one");
+  }
   let record;
   try {
     record = safeRecord(safeIndex);
@@ -620,8 +644,14 @@ async function proposeForSite({ safeIndex, payload, token, handle, page, display
     throw err;
   }
   try {
+    // Before the core signs with the vault owners and saves the entry: the
+    // Safe and its owners each one account (Codex's eighth look at #1566).
+    await safeAccounts.checkRecord(safeIndex);
+    // That lookup waited on the core: the page's name, its grant and its
+    // document checked again, as before it (Codex's ninth look at #1566).
+    if ((await siteHolds()) !== true) throw notConfirmed('the site no longer holds this request');
     const answer = await vault().safe.propose(
-      { safe: safeIndex, safe_tx_hash: safeTxHash, authorization: { token, handle }, display },
+      { safe: safeIndex, safe_tx_hash: safeTxHash, authorization: { token, handle }, display, expect: safeAccounts.expectFor(safeIndex) },
       page
     );
     // A fresh site proposal is the site's, whatever an earlier one with the
@@ -704,7 +734,7 @@ async function signOwner(safeIndex, ownerIndex, { safeTxHash = null, approval = 
     let answer;
     if (ledger) answer = await ledgerOwners.signPending(safeIndex, owner, named);
     else if (phone) answer = await phoneOwners.signPending(safeIndex, owner, named);
-    else answer = await vault().safe.signOwner({ safe: safeIndex, owner, safe_tx_hash: named });
+    else answer = await vault().safe.signOwner({ safe: safeIndex, owner, safe_tx_hash: named, expect: require('./safe-accounts').expectFor(safeIndex) });
     return remember(safeIndex, answer, named);
   } catch (err) {
     throw learned(safeIndex, named, err);
@@ -904,7 +934,7 @@ function feeAsk(ask) {
  * window's execution meanwhile replaces it), it is approved. Resolves `{
  * approved: true, feeConfirmation: { feeAskId } }`, or a refusal.
  */
-async function confirmOfferedFee({ approvals, windowId, safeIndex, askId }) {
+async function confirmOfferedFee({ approvals, windowId, safeIndex, askId, onShown }) {
   const ask = asks.get(safeIndex);
   const refused = (err) => ({ approved: false, error: err.message, code: err.code });
   if (!ask || typeof askId !== 'string' || ask.id !== askId || !Number.isInteger(windowId)) return refused(notShown());
@@ -917,6 +947,7 @@ async function confirmOfferedFee({ approvals, windowId, safeIndex, askId }) {
         safe: ask.safeAddress,
         chainId: ask.chainId,
         verdict: ask.verdict,
+        onShown,
       },
       () => {
         if (asks.get(safeIndex) !== ask || ask.id !== askId) throw notShown();
@@ -1149,6 +1180,7 @@ async function executeOnce(safeIndex, { state, record, named, chainId, intentKey
       safe: safeIndex,
       safe_tx_hash: state.safeTxHash,
       ...(confirmed ? { fee_ack: true } : {}),
+      expect: require('./safe-accounts').expectFor(safeIndex),
     });
   } catch (err) {
     throw learned(safeIndex, state.safeTxHash, err);
@@ -1197,7 +1229,7 @@ async function executeOnce(safeIndex, { state, record, named, chainId, intentKey
   }
 
   const { getSigner } = require('../signers');
-  const executor = getSigner(
+  const executor = await getSigner(
     executorIndex,
     token ? { confirmation: { token, kind: signing().KINDS.EXECUTOR_SEND, page: null } } : {}
   );

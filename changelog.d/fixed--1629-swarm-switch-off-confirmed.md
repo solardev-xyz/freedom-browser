@@ -1,0 +1,1 @@
+- Turning off a Swarm app's automatic approvals, messaging or storage in its permission screen always reaches the identity core, and the switch turns back on if Freedom couldn't confirm the change ([#1629](https://github.com/solardev-xyz/freedom-browser/pull/1629))

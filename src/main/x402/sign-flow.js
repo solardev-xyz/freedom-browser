@@ -34,6 +34,7 @@ const { webContents } = require('electron');
 const { TypedDataEncoder } = require('ethers');
 const log = require('../logger');
 const { getActiveWalletIndex, getWalletRecord } = require('../identity-manager');
+const accountResolve = require('../wallet/account-resolve');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const {
   X402_HEADERS,
@@ -81,6 +82,11 @@ const CUSTODY_CHANGED = 'X402_CUSTODY_CHANGED';
 // identity core keeps (design 0013, PRF-6(c)): nothing more is signed, so
 // no money leaves without a place in the history.
 const PAYMENT_HISTORY_FULL = 'X402_PAYMENT_HISTORY_FULL';
+// An auto-pay that waited (for an unlock, say) and finds another account
+// active than the one it first tried to pay from: nothing is asked or
+// signed, and the charge goes to the approval card for a new decision, never
+// to the cap from the other account (#1599).
+const PAYER_CHANGED = 'X402_PAYER_CHANGED';
 
 function capNotCoveredError(message = "This payment is no longer within the site's auto-pay allowance") {
   const err = new Error(message);
@@ -115,6 +121,30 @@ function isCapNotCoveredError(err) {
   return err?.code === CAP_NOT_COVERED;
 }
 
+function isPayerChangedError(err) {
+  return err?.code === PAYER_CHANGED;
+}
+
+/**
+ * A cap's payment is for the account it first tried to pay from: the first
+ * attempt binds it on the detection's snapshot, which every later attempt
+ * (an unlock's resume, a held request retried) carries, and an attempt
+ * finding another account active, or another record at its index, is
+ * refused (#1599).
+ */
+function bindCapPayer(detection, walletIndex, record) {
+  const payer = { index: walletIndex, address: typeof record?.address === 'string' ? record.address.toLowerCase() : null };
+  if (!detection.payer) {
+    detection.payer = payer;
+    return;
+  }
+  if (detection.payer.index !== payer.index || detection.payer.address !== payer.address) {
+    throw Object.assign(new Error('Not paid: another account is active than the one this payment was for'), {
+      code: PAYER_CHANGED,
+    });
+  }
+}
+
 // The core's refusals of a cap's payment (`not_authorized`): no cap covers
 // it, the tab is in Agent custody, or main couldn't attribute the request.
 const CAP_REFUSALS = new Set(['cap', 'custody', 'no_rule']);
@@ -124,31 +154,30 @@ const CAP_REFUSALS = new Set(['cap', 'custody', 'no_rule']);
 const SIGNATURE_REFUSALS = new Set(['wrong_account', 'bad_response']);
 
 /**
- * The device a payment from `walletIndex` is signed on, as the core's
- * device path names it (`x402.authorize { device: { kind, address } }`):
- * a Ledger or a phone, its address on main's word (the account record), or
+ * The device a payment is signed on, as the core's device path names it
+ * (`x402.authorize { device: { kind, address } }`): a Ledger or a phone,
+ * its address the one its record holds as the core reads it, or
  * null for an account of the vault's, which the core signs with. Refuses,
  * before the core is asked, an account that can't pay: a Safe (it has no
  * key; its owners sign through the Safe flow) and an index in the device
  * range that no account holds any more (the vault would derive a key the
- * user never saw there). `record` is main's snapshot of the account's
- * record (`getWalletRecord`), read once for the payment.
+ * user never saw there). `account` is the core's answer for the index
+ * (`accounts.resolve`, wallet/account-resolve.js; freedom-browser #1566),
+ * asked once for the payment: any other record signing would refuse (a
+ * path the vault refuses, a device record no device signs with, one of two
+ * at the index) is refused here too.
  */
-function paymentDevice(walletIndex, record) {
-  const { isHardwareWalletIndex, WALLET_TYPES } = require('../identity-manager');
-  if (!record) {
-    if (isHardwareWalletIndex(walletIndex)) throw new Error('Device account no longer exists; reconnect the device');
-    return null;
-  }
-  switch (record.type) {
-    case WALLET_TYPES.MNEMONIC:
+function paymentDevice(account) {
+  if (account?.kind === 'safe') throw new Error("A Safe account can't pay an x402 payment: switch to one of its owners");
+  const refused = accountResolve.signingRefusal(account);
+  if (refused) throw refused;
+  switch (account.kind) {
+    case 'vault':
       return null;
-    case WALLET_TYPES.LEDGER:
-      return { kind: 'ledger', address: record.address };
-    case WALLET_TYPES.REMOTE:
-      return { kind: 'phone', address: record.address };
-    case WALLET_TYPES.SAFE:
-      throw new Error("A Safe account can't pay an x402 payment: switch to one of its owners");
+    case 'ledger':
+      return { kind: 'ledger', address: account.recorded_address ?? account.address };
+    case 'phone':
+      return { kind: 'phone', address: account.recorded_address ?? account.address };
     default:
       throw new Error("This account can't pay an x402 payment");
   }
@@ -161,12 +190,14 @@ function paymentDevice(walletIndex, record) {
  * recover over it (wallet/signers.js). It goes through the phone's core
  * job (`phone.job`, main's own), relayed to the window's chrome. No token
  * goes with it: the core already checked the payment's
- * (`x402.authorize`). A Ledger's payment never comes here
- * (`settledByLedger`).
+ * (`x402.authorize`). The phone the payment was authorized for goes with
+ * it as `expect` (freedom-core #702): a manual payment's, the account the
+ * user approved; an auto-pay's, the device the core answered for. A
+ * Ledger's payment never comes here (`settledByLedger`).
  */
-function signOnPhone(walletIndex, device) {
+async function signOnPhone(walletIndex, device, expect) {
   const { getSigner } = require('../wallet/signers');
-  return getSigner(walletIndex).signTypedData(device?.typed_data, { expectedHash: device?.hash });
+  return (await getSigner(walletIndex, expect ? { expect } : {})).signTypedData(device?.typed_data, { expectedHash: device?.hash });
 }
 
 
@@ -321,40 +352,114 @@ async function signAndStash(webContentsId, opts, held) {
  * authorized: the payment's deadline starts at its authorization, from
  * the seller's timeout, so it starts when the payment can be signed, and a
  * phone's code never covers the send's Cancel. The account it is for is
- * the one active as it waits, pinned: if another is active after, or the
- * tab left the page meanwhile (intercept.js `navigatedAwaySince`), nothing
- * is paid (STALE_AUTO_PAY), never from another account unasked. Returns the
- * options to go on with.
+ * the one the core has active as it waits, pinned: if the core has another
+ * active after, or the tab left the page meanwhile (intercept.js
+ * `navigatedAwaySince`), nothing is paid (STALE_AUTO_PAY), never from
+ * another account unasked. Returns the options to go on with.
  */
 function waitsForLedger(opts) {
   if ((opts.authorizedBy ?? AUTHORIZED_BY.MANUAL) !== AUTHORIZED_BY.CAP) return false;
-  const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
+  // Whether to wait at all is read from the list, in this same turn (the
+  // core's answer would take a turn of its own): a device account's
+  // auto-pay waits. Which account pays, and whether it can, is the core's
+  // answer afterwards (`authorizeAndStash`), as for every payment. A list
+  // main can't read waits for nothing.
+  let type;
   try {
-    return Boolean(paymentDevice(walletIndex, getWalletRecord(walletIndex)));
+    type = getWalletRecord(opts.walletIndex ?? getActiveWalletIndex())?.type;
   } catch {
-    // Not one that can pay: refused below, as ever.
+    // The core's answer below decides, and waits then if it must.
     return false;
   }
+  return type === 'ledger' || type === 'remote';
+}
+
+const staleAutoPay = (why) =>
+  Object.assign(new Error(`Not paid: ${why} while the payment waited for your Ledger`), { code: STALE_AUTO_PAY });
+
+/**
+ * The wait itself: until no wallet send's Ledger holds the tab's window,
+ * then refused (STALE_AUTO_PAY) if the tab left the page meanwhile or the
+ * core has another account active than `walletIndex` (unless the payment
+ * names its own, `pinned`).
+ */
+async function waitTheHold(webContentsId, detection, mark, walletIndex, pinned, address) {
+  await require('../approvals/approvals-document').whenLedgerHoldEnds(hostWindowIdOf(webContentsId));
+  if (navigatedAwaySince(webContentsId, detection, mark)) throw staleAutoPay('the tab left the page');
+  if ((pinned ?? (await accountResolve.resolveActiveIndex())) !== walletIndex) throw staleAutoPay('the active account changed');
+  if ((await recordedAddress(walletIndex)) !== address) throw staleAutoPay('the active account changed');
 }
 
 async function waitOutLedgerSend(webContentsId, opts) {
-  const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
+  // The detection and its page, read in this turn; the account the core
+  // has active, and the address it records for it, before and after the
+  // wait. Another record at the same index after the wait (an account
+  // removed and another added) is another account too (#1599).
   const detection = opts.detection ?? getDetectedPayment(webContentsId);
   const mark = Number.isInteger(detection?.navigationMark) ? detection.navigationMark : navigationMark(webContentsId);
-  await require('../approvals/approvals-document').whenLedgerHoldEnds(hostWindowIdOf(webContentsId));
-  const stale = (why) =>
-    Object.assign(new Error(`Not paid: ${why} while the payment waited for your Ledger`), { code: STALE_AUTO_PAY });
-  if (navigatedAwaySince(webContentsId, detection, mark)) throw stale('the tab left the page');
-  if ((opts.walletIndex ?? getActiveWalletIndex()) !== walletIndex) throw stale('the active account changed');
+  const walletIndex = opts.walletIndex ?? (await accountResolve.resolveActiveIndex());
+  const address = await recordedAddress(walletIndex);
+  await waitTheHold(webContentsId, detection, mark, walletIndex, opts.walletIndex, address);
   return { ...opts, walletIndex };
+}
+
+// The address the record at `walletIndex` holds, as the core reads it
+// (`accounts.resolve`'s `recorded_address`, the same locked or not),
+// lowercased; null for none.
+async function recordedAddress(walletIndex) {
+  const { account } = await accountResolve.resolveIndex(walletIndex);
+  const address = account?.recorded_address;
+  return typeof address === 'string' ? address.toLowerCase() : null;
+}
+
+/**
+ * Whether tab `webContentsId` has left the page payment `detected` is for:
+ * a navigation started or committed since its 402 (intercept.js
+ * `navigatedAwaySince`), or, for a page's own 402, another page's 402
+ * having taken the tab's record (at its headers, before its commit counts).
+ * Read from the record, any change of it is that; from a snapshot (an
+ * auto-pay, an unlock's resume), only another page's 402 is: a subresource's
+ * on the same page leaves it the page's (#1599).
+ */
+function pageLeft(webContentsId, detected, pageMark, opts) {
+  // A tab closed is a page gone, whatever its records say: its counters and
+  // detection go with it, and nothing could take the payment's retry
+  // (Codex's second look at #1566 after the 0.48.0 merge).
+  let tab;
+  try {
+    tab = webContents.fromId(webContentsId);
+  } catch {
+    return true;
+  }
+  if (!tab || tab.isDestroyed?.() === true) return true;
+  if (navigatedAwaySince(webContentsId, detected, pageMark)) return true;
+  if (detected.resourceType !== 'mainFrame') return false;
+  const current = getDetectedPayment(webContentsId);
+  if (!opts.detection) return current !== detected;
+  const chargeOf = (record) => record?.chargeId ?? record?.detectionId ?? null;
+  return Boolean(current) && current.resourceType === 'mainFrame' && chargeOf(current) !== chargeOf(detected);
 }
 
 async function authorizeAndStash(webContentsId, given, held, presenting) {
   // Only a device's auto-pay yields here: anything else reads its detection
   // in this same turn, as ever (x402/ipc.js relies on it).
-  const opts = waitsForLedger(given) ? await waitOutLedgerSend(webContentsId, given) : given;
+  const waited = waitsForLedger(given);
+  const opts = waited ? await waitOutLedgerSend(webContentsId, given) : given;
   const detected = opts.detection ?? getDetectedPayment(webContentsId);
   if (!detected) throw new Error('No pending x402 payment for this tab');
+  // The page that asked: its mark from the 402 (every record and snapshot
+  // the detector makes carries one), else the tab's commits now, read in
+  // this same turn as the Pay. A tab that moves on before or while the
+  // payment is signed gets neither the header nor the old page reloaded
+  // over the new one (#1599).
+  const pageMark = Number.isInteger(detected.navigationMark) ? detected.navigationMark : navigationMark(webContentsId);
+  // Left already (an unlock's resume, a held request decided late): nothing
+  // is asked of the core, so a cap's refusal can't reload the old page
+  // either (x402/ipc.js `x402:resume-unlock`).
+  if (pageLeft(webContentsId, detected, pageMark, opts)) {
+    if (!opts.detection && getDetectedPayment(webContentsId) === detected) clearDetectedPayment(webContentsId);
+    throw Object.assign(new Error('Not paid: the tab left the page that asked for this payment'), { code: STALE_AUTO_PAY });
+  }
   // A slot for its history record, reserved in this turn, before the core
   // is asked: with none left, nothing is charged, signed or spent.
   held.historySlot = reserveHistorySlot();
@@ -373,18 +478,51 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   if (!origin) throw new Error('Refusing to pay: unnormalisable origin');
 
   const authorizedBy = opts.authorizedBy ?? AUTHORIZED_BY.MANUAL;
-  const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
-  const record = getWalletRecord(walletIndex);
+  // The account that pays: the one the payment names (a manual payment's,
+  // which its token binds), else the one the core has active (Codex's
+  // eighth look at #1566), never main's own reading of the file.
+  const walletIndex = opts.walletIndex ?? (await accountResolve.resolveActiveIndex());
+  // The core's answer for the account (freedom-browser #1566): two records
+  // at the index, a device account gone, or accounts it can't read now
+  // refuse here, before anything is asked.
+  let { account } = await accountResolve.resolveIndex(walletIndex);
+  // A cap's payment from its snapshot stays with its first account: its
+  // index and the address its record holds, as the core reads the record
+  // (`recorded_address`, the same locked or not), #1599.
+  if (authorizedBy === AUTHORIZED_BY.CAP && opts.detection) {
+    bindCapPayer(opts.detection, walletIndex, { address: account?.recorded_address });
+  }
+  // A manual payment pays from the account the user approved, as they saw
+  // it: a vault account unlocked since may be another key (Codex's ninth
+  // look at #1566).
+  if (authorizedBy !== AUTHORIZED_BY.CAP && opts.confirmation?.token) {
+    require('../wallet/approved-accounts').stillApproved(opts.confirmation.token, account);
+  }
   // A Ledger's or a phone's, or null for the vault's: an account that can't
   // pay (a Safe, a device account deleted) is refused here, unasked.
-  const device = paymentDevice(walletIndex, record);
+  let device = paymentDevice(account);
+  // The same-turn guess missed a device the core answers for (a failed
+  // read of main's list): its auto-pay waits out a wallet send's Ledger
+  // now, as it would have (Codex's eighth look at #1566). The account is
+  // the core's answer after the hold, never the one before it: one that
+  // changed meanwhile (a second record at its index, another device) pays
+  // nothing (Codex's ninth look at #1566).
+  const heldBack = Boolean(device && authorizedBy === AUTHORIZED_BY.CAP && !waited);
+  if (heldBack) {
+    const before = account?.recorded_address;
+    await waitTheHold(webContentsId, detected, pageMark, walletIndex, given.walletIndex, typeof before === 'string' ? before.toLowerCase() : null);
+    ({ account } = await accountResolve.resolveIndex(walletIndex));
+    const after = paymentDevice(account);
+    if (after?.kind !== device.kind || after?.address !== device.address) throw staleAutoPay('the account changed');
+    device = after;
+  }
   // A Ledger (design 0016, D2 option A): main's own wall-clock reading in
   // whole seconds, taken once for this payment, which every time in the
-  // authorization is built on, and the record's address and path as main
-  // holds them now.
+  // authorization is built on, the record's address as the core answered
+  // it, and its path as the list holds it now (the core checks both again).
   const ledger =
     device?.kind === 'ledger'
-      ? { walletIndex, address: record.address, path: record.path, nowS: Math.floor(Date.now() / 1000) }
+      ? { walletIndex, address: device.address, path: getWalletRecord(walletIndex)?.path, nowS: Math.floor(Date.now() / 1000) }
       : null;
   const params = {
     account: walletIndex,
@@ -397,20 +535,28 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   };
   if (device) params.device = device;
   if (ledger) params.now_s = ledger.nowS;
-  if (authorizedBy === AUTHORIZED_BY.CAP) {
-    // An auto-pay is for a tab the user controls now, before the core is
-    // asked: one resumed after an unlock included. The core is told the
-    // same, and refuses a cap's payment for a tab in custody.
+  // An auto-pay is for a tab the user controls now, before the core is
+  // asked: one resumed after an unlock included. The core is told the
+  // same, and refuses a cap's payment for a tab in custody.
+  const capAuthorization = () => {
     refuseUnlessUserTab(webContentsId, detected.custodyVersion);
     const agent = isAgentPageId(webContentsId);
     const attributable = agent || userPageCustodyVersion(webContentsId) !== null;
-    params.authorization = { cap: { agent, attributable } };
+    return { cap: { agent, attributable } };
+  };
+  if (authorizedBy === AUTHORIZED_BY.CAP) {
+    params.authorization = capAuthorization();
   } else {
     const confirmation = opts.confirmation;
     if (!confirmation || typeof confirmation.token !== 'string') {
       throw new Error('Signing was not confirmed: no confirmation token');
     }
     params.authorization = { token: confirmation.token };
+    // The account the user approved (wallet/approved-accounts.js), sent as
+    // `expect` (freedom-cored 0.48.0, freedom-core #702): the core refuses
+    // `signer_changed` if it would pay as another.
+    const expect = require('../wallet/approved-accounts').expectFor(confirmation.token);
+    if (expect) params.expect = expect;
     params.accept_index = confirmation.payload?.accept_index;
     if (confirmation.payload?.grant) params.grant = confirmation.payload.grant;
   }
@@ -422,10 +568,53 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   }
 
   const ask = () => {
+    // A cap's custody, checked and said again in the very turn the core is
+    // asked: the vault's account check before it (withVaultAccount) waits
+    // on the core, and the tab may change hands meanwhile (Codex's eighth
+    // look at #1566).
+    if (authorizedBy === AUTHORIZED_BY.CAP) params.authorization = capAuthorization();
+    // The page, checked again in the very turn the core is asked, for every
+    // payment: the account lookups awaited, and a page left meanwhile (a
+    // reload, a navigation, another page's 402) gets no authorization, and
+    // no allowance installed with it. As the first check: a replacement
+    // detection stays, and the token, unpresented, is burnt
+    // (`signAndStash`). Codex's review of #1566 after the 0.48.0 merge.
+    if (pageLeft(webContentsId, detected, pageMark, opts)) {
+      if (!opts.detection && getDetectedPayment(webContentsId) === detected) clearDetectedPayment(webContentsId);
+      throw Object.assign(new Error('Not paid: the tab left the page that asked for this payment'), { code: STALE_AUTO_PAY });
+    }
     // Only a token sent to the core is spent there: one the payment
     // doesn't present (a cap's) is burnt here, as one never asked.
     if (params.authorization.token) presenting();
     return authorizePayment(params);
+  };
+  // A device's auto-pay, at its dispatch: a wallet send's Ledger that took
+  // the window's hold while the account was read (after any earlier wait)
+  // is waited out again, then the payer is read again and the page and
+  // custody checked again (`ask`), with a fresh clock reading for a
+  // Ledger's authorization. The last check of the hold and the request are
+  // in one turn (Codex's review of #1566 after the 0.48.0 merge).
+  const dispatchDevice = async () => {
+    const windowId = hostWindowIdOf(webContentsId);
+    while (authorizedBy === AUTHORIZED_BY.CAP && require('../approvals/approvals-document').ledgerHeldNow(windowId)) {
+      const before = account?.recorded_address;
+      // Pinned only by the caller's own index (`given.walletIndex`): the
+      // one inferred before the first wait is the payer to compare with,
+      // never a pin, so a switch of the active account while this hold
+      // waits stops it (Codex's second look at #1566 after the 0.48.0 merge).
+      await waitTheHold(webContentsId, detected, pageMark, walletIndex, given.walletIndex, typeof before === 'string' ? before.toLowerCase() : null);
+      ({ account } = await accountResolve.resolveIndex(walletIndex));
+      const after = paymentDevice(account);
+      if (after?.kind !== device.kind || after?.address !== device.address) throw staleAutoPay('the account changed');
+      device = after;
+      params.device = device;
+      if (ledger) {
+        ledger.address = device.address;
+        ledger.nowS = Math.floor(Date.now() / 1000);
+        params.now_s = ledger.nowS;
+      }
+    }
+    return ask();
   };
   let reply;
   try {
@@ -433,7 +622,7 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
     // A vault account's runs through withVaultAccount, which refuses a
     // device's index before the core is asked: the core would sign with the
     // vault's key at it, an address the user never saw.
-    reply = device ? await ask() : await withVaultAccount(walletIndex, ask);
+    reply = device ? await dispatchDevice() : await withVaultAccount(walletIndex, ask);
   } catch (err) {
     if (authorizedBy === AUTHORIZED_BY.CAP && err?.code === 'not_authorized' && CAP_REFUSALS.has(err.data?.reason)) {
       throw err.data.reason === 'custody' ? custodyChangedError() : capNotCoveredError();
@@ -448,11 +637,19 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   held.origin = origin;
   if (reply?.charged) sendToHost(webContentsId, 'x402:cap-consumed', { origin });
   if (ledger) reply = await settledByLedger(webContentsId, detected, reply, held, ledger);
-  else if (device) reply = await signedByPhone(webContentsId, walletIndex, reply, held);
+  else if (device) {
+    reply = await signedByPhone(webContentsId, walletIndex, reply, held, params.expect ?? { address: device.address, kind: 'phone' });
+  }
   if (reply?.grant && reply.grant.added === false) {
     log.warn(`[x402:sign] grant not added (${reply.grant.reason ?? 'unknown'})`);
   }
-  if (reply?.durable === false) {
+  // A token's payment whose caps file the core couldn't read (freedom-core
+  // #701, cored 0.48.0): paid, its cap not charged (`caps_unread: true`,
+  // `charged: false`, `durable: false`). Said as such, never as a failed
+  // flush of a charge that was never made.
+  if (reply?.caps_unread === true) {
+    log.warn("[x402:sign] paid without charging the site's auto-pay cap: the identity core couldn't read the caps file");
+  } else if (reply?.durable === false) {
     log.warn('[x402:sign] the cap change may not survive a power loss yet (the flush after the rename failed)');
   }
 
@@ -486,7 +683,10 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // And whether the tab is still on the navigation that asked: one that
   // moved on while the device signed gets neither the header nor a reload
   // of the old page, and the charge goes back (withheld, by the caller).
-  if (Number.isInteger(detected.navigationMark) && navigatedAwaySince(webContentsId, detected, detected.navigationMark)) {
+  if (pageLeft(webContentsId, detected, pageMark, opts)) {
+    // The old page's detection goes with it, while it is still the tab's:
+    // it is offered to nobody again (#1599).
+    if (!opts.detection && getDetectedPayment(webContentsId) === detected) clearDetectedPayment(webContentsId);
     throw Object.assign(new Error('Not paid: the tab left the page while the payment was signed'), { code: STALE_AUTO_PAY });
   }
 
@@ -522,7 +722,9 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // our own copy and clearing here would erase whatever detection has
   // since taken its place (e.g. a second 402 that fired during our async
   // sign and is now showing in the sidebar).
-  if (!opts.detection) {
+  // And only while the tab's record is still the one signed: a newer 402
+  // that came while the device signed stays for its own card (#1599).
+  if (!opts.detection && getDetectedPayment(webContentsId) === detected) {
     clearDetectedPayment(webContentsId);
   }
 
@@ -552,6 +754,26 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
 }
 
 /**
+ * A device's payment as the authorize reply gives it once its settle
+ * answered (`signedByPhone`, `settledByLedger`): the settle's payment with
+ * the reservation kept, charged if either reply charged, its grant, and
+ * `durable: false` and `caps_unread: true` (a token's payment whose caps
+ * file the core couldn't read, freedom-core #701: its cap not charged) if
+ * either reply said so.
+ */
+function settledReply(reply, settled, held) {
+  return {
+    payload: settled?.payload,
+    reservation: held.reservation,
+    accept_index: reply.accept_index,
+    charged: reply.charged === true || settled?.charged === true,
+    ...(settled?.grant ? { grant: settled.grant } : {}),
+    ...(settled?.durable === false || reply.durable === false ? { durable: false } : {}),
+    ...(settled?.caps_unread === true || reply.caps_unread === true ? { caps_unread: true } : {}),
+  };
+}
+
+/**
  * A phone's payment, after `x402.authorize { device }` answered: the phone
  * signs the core's typed data, and `x402.settle { reservation, signature
  * }` checks the signature and gives the payment, `{ payload, charged,
@@ -564,12 +786,12 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
  * given its charge back already (`data.refunded`), so nothing is left to
  * settle.
  */
-async function signedByPhone(webContentsId, walletIndex, reply, held) {
+async function signedByPhone(webContentsId, walletIndex, reply, held, expect) {
   const typed = reply?.device;
   if (!typed || typeof typed.hash !== 'string' || !typed.typed_data || !held.reservation) {
     throw new Error('The identity core gave no payment for the device to sign');
   }
-  const signature = await signOnPhone(walletIndex, typed);
+  const signature = await signOnPhone(walletIndex, typed, expect);
   let settled;
   try {
     settled = await settleSignature(held.reservation, signature, held.origin);
@@ -588,14 +810,7 @@ async function signedByPhone(webContentsId, walletIndex, reply, held) {
   }
   // A token's payment writes its grant and charges a cap only now.
   if (settled?.charged && !reply.charged) sendToHost(webContentsId, 'x402:cap-consumed', { origin: held.origin });
-  return {
-    payload: settled?.payload,
-    reservation: held.reservation,
-    accept_index: reply.accept_index,
-    charged: reply.charged === true || settled?.charged === true,
-    ...(settled?.grant ? { grant: settled.grant } : {}),
-    ...(settled?.durable === false || reply.durable === false ? { durable: false } : {}),
-  };
+  return settledReply(reply, settled, held);
 }
 
 /**
@@ -766,22 +981,17 @@ async function settleLedgerEntry(webContentsId, detected, reply, held, ledger, a
   keepLedgerAddressCheck(ledger.walletIndex, true);
   // A token's payment writes its grant and charges a cap only now.
   if (settled?.charged && !reply.charged) sendToHost(webContentsId, 'x402:cap-consumed', { origin: held.origin });
-  return {
-    payload: settled?.payload,
-    reservation: held.reservation,
-    accept_index: reply.accept_index,
-    charged: reply.charged === true || settled?.charged === true,
-    ...(settled?.grant ? { grant: settled.grant } : {}),
-    ...(settled?.durable === false || reply.durable === false ? { durable: false } : {}),
-  };
+  return settledReply(reply, settled, held);
 }
 
 module.exports = {
   signAndQueueRetry,
   isCapNotCoveredError,
   isCustodyChangedError,
+  isPayerChangedError,
   CAP_NOT_COVERED,
   CUSTODY_CHANGED,
+  PAYER_CHANGED,
   PAYMENT_HISTORY_FULL,
   X402_HEADERS,
 };

@@ -56,28 +56,47 @@ jest.mock('../core/core-process', () => ({
 const LEDGER_INDEX = 1000000;
 // The active account: the Ledger, or a phone (1000001).
 const mockActive = { index: 1000000 };
+// The wallet's records, as the core reads them; main's own read of them
+// misses while `mockLocal.missing` (a read that failed), until the signer
+// is built.
+const mockLocal = { missing: false, firstAsPhone: false };
+const mockRecordOf = (index) => {
+  if (index === 1000001) return { index, name: 'My phone', address: '0x' + '44'.repeat(20), type: 'remote' };
+  return index === 1000000
+    ? {
+        index,
+        name: 'My Stax',
+        // deviceWallet's address, below.
+        address: '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC',
+        type: 'ledger',
+        path: "44'/60'/0'/0/0",
+      }
+    : null;
+};
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => mockActive.index,
-  getWalletRecord: (index) => {
-    if (index === 1000001) return { index, name: 'My phone', address: '0x' + '44'.repeat(20), type: 'remote' };
-    return index === 1000000
-      ? {
-          index,
-          name: 'My Stax',
-          // deviceWallet's address, below.
-          address: '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC',
-          type: 'ledger',
-          path: "44'/60'/0'/0/0",
-        }
-      : null;
-  },
+  getWalletRecord: (index) => (mockLocal.missing ? null : mockRecordOf(index)),
   recordLedgerAddressCheck: jest.fn(),
   recordRemoteAddressCheck: jest.fn(),
-  isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-  hasVaultKey: (index, record) =>
-    (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+// Which account signs is the identity core's answer (`accounts.resolve`,
+// freedom-browser #1566, option B), faked over the records above
+// (test/helpers/accounts-resolve-core.js).
+jest.mock('./account-resolve', () =>
+  require('../../../test/helpers/accounts-resolve-core').accountResolveByIndex(
+    (index) => {
+      // The account's record a phone's at the first question, a Ledger's
+      // after (`mockLocal.firstAsPhone`): it switched while the send waited.
+      if (mockLocal.firstAsPhone && index === 1000000) {
+        mockLocal.firstAsPhone = false;
+        return mockRecordOf(1000001);
+      }
+      return mockRecordOf(index);
+    },
+    { active: () => mockActive.index }
+  )
+);
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
 // The window's approvals panel: each hold a send takes, with its chrome's
 // id, the send's line (its summary and Cancel), and whether it was released.
@@ -105,8 +124,9 @@ jest.mock('./signers', () => {
   const actual = jest.requireActual('./signers');
   return {
     ...actual,
-    getSigner: (index, authorized) => {
-      const signer = actual.getSigner(index, authorized);
+    getSigner: async (index, authorized) => {
+      mockLocal.missing = false;
+      const signer = await actual.getSigner(index, authorized);
       return {
         ...signer,
         signTransaction: async (tx) => {
@@ -420,7 +440,7 @@ test("a page's send from the same account waits for the account, not the other w
   const page = new AbortController();
   const pageSend = require('./transaction-service').signAndSendTransaction(
     SEND,
-    require('./signers').getSigner(LEDGER_INDEX, { confirmation: CONFIRMED, signal: page.signal }),
+    await require('./signers').getSigner(LEDGER_INDEX, { confirmation: CONFIRMED, signal: page.signal }),
     { context: { kind: 'dapp-send', walletIndex: LEDGER_INDEX } }
   );
   await settle();
@@ -483,9 +503,49 @@ test('with no send in flight, a Cancel reaches nothing', async () => {
   expect(signs()).toEqual([]);
 });
 
-test("a phone's send has no Cancel here: nothing in main could stop it", async () => {
-  mockActive.index = 1000001;
+// The Cancel is taken before the core says which account sends (Codex's
+// eighth look at #1566): one pressed while it answers stops any send, as
+// nothing is signed yet. Once the core says it is a phone's, nothing in
+// main could stop it, so no later Cancel reaches it.
+// Codex's eighth look at #1566: main's own read of the record missing once
+// (it failed) before the signer is built: the Cancel is the send's all the
+// same, taken before anything is asked, and the Ledger's step is the
+// core's answer (a Ledger), so the Cancel reaches the device.
+test("a missed read of main's list before the signer: the Ledger's send is still cancelled", async () => {
+  mockLocal.missing = true;
   const pending = send();
+  await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
+  // The device's step holds the window's panel, with the send's Cancel.
+  expect(mockPanel.holds).toHaveLength(1);
+  expect(await cancel()).toEqual({ success: true });
+  expect(await pending).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
+  expect(mockStore.commit).not.toHaveBeenCalled();
+});
+
+// Codex's ninth look at #1566: the Cancel is retired only once the signer's
+// backend is chosen. The account answered as a phone's first and a
+// Ledger's by the time the signer is built: the Ledger's step keeps its
+// hold and Cancel.
+test('an account that became a Ledger before its signer: the Cancel still reaches the device', async () => {
+  mockLocal.firstAsPhone = true;
+  const pending = send();
+  await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
+  expect(mockPanel.holds).toHaveLength(1);
+  expect(await cancel()).toEqual({ success: true });
+  expect(await pending).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
+  expect(mockStore.commit).not.toHaveBeenCalled();
+});
+
+test("a phone's send: a Cancel while the core answers stops it; after, none reaches it", async () => {
+  mockActive.index = 1000001;
+  const early = send();
+  expect(await cancel()).toEqual({ success: true });
+  expect(await early).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
+  expect(signs()).toEqual([]);
+
+  const pending = send();
+  // The core has answered, the phone's send under way.
+  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
   expect(await cancel()).toEqual(NOT_WAITING);
   expect(await pending).toMatchObject({ success: false, error: 'No phone here' });
   expect(signs()).toEqual([]);

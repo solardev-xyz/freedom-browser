@@ -205,96 +205,103 @@ async function shootBothThemes(window, name) {
 const rowOf = (window, intent) =>
   window.locator(`#held-payments-list [data-intent="${intent.intentId}"]`);
 
-test('waiting payments are listed, sent again and replaced, each confirmed as itself', async ({
-  electronApp,
-  window,
-}) => {
-  await stubMainIpc(electronApp, [STUCK, UNDERPRICED, DAPP]);
-  await showIdentity(window);
+// A replacement is minted for the account that sent the payment, found in
+// main's wallet list by its address (Codex's fourth look at #1566): the
+// stubbed payments' Ledger is in the list.
+test.describe("waiting payments, their Ledger in main's wallet list", () => {
+  test.use({ vaultWallets: { wallets: [LEDGER], activeWalletIndex: LEDGER.index } });
 
-  const row = window.locator('#held-payments-row');
-  await expect(row).toBeVisible();
-  await expect(row).toContainText('Payments waiting');
-  await expect(window.locator('#held-payments-count')).toHaveText('3');
-  // The sidebar slides in: shoot the row once it is wholly on screen.
-  await expect
-    .poll(() => row.evaluate((el) => el.getBoundingClientRect().right <= window.innerWidth - 8))
-    .toBe(true);
-  await shootBothThemes(window, 'held-payments-row');
+  test('waiting payments are listed, sent again and replaced, each confirmed as itself', async ({
+    electronApp,
+    window,
+  }) => {
+    await stubMainIpc(electronApp, [STUCK, UNDERPRICED, DAPP]);
+    await showIdentity(window);
 
-  await row.click();
-  await expect(window.locator('#sidebar-held-payments')).toBeVisible();
-  await expect(window.locator('#sidebar-held-payments .subscreen-title')).toHaveText(
-    'Payments Waiting'
-  );
-  // Oldest nonce first, each saying what it pays and why it waits.
-  await expect(window.locator('#held-payments-list .held-payment-row')).toHaveCount(3);
-  await expect(window.locator('#held-payments-list .safe-signing-row-name').first()).toHaveText(
-    '0.25 ETH to 0x8335…2913'
-  );
-  await expect(rowOf(window, UNDERPRICED)).toContainText(
-    'Ledger 1 · Base · nonce 7 · 12 minutes ago'
-  );
-  await expect(rowOf(window, UNDERPRICED)).toContainText(
-    'The network refused it: transaction underpriced'
-  );
-  await expect(rowOf(window, DAPP)).toContainText('Requested by https://app.example');
-  await expect(rowOf(window, DAPP)).toContainText('Not sent; nothing left this computer');
-  await expect(rowOf(window, STUCK)).toContainText('Sent, waiting for confirmation');
-  await expect(rowOf(window, UNDERPRICED).locator('[data-action="replace"]')).toHaveText(
-    'Raise the fee'
-  );
-  await expect(rowOf(window, STUCK).locator('[data-action="replace"]')).toHaveText('Speed up');
-  await expect(rowOf(window, DAPP).locator('[data-action="replace"]')).toHaveCount(0);
-  await shootBothThemes(window, 'held-payments-list');
+    const row = window.locator('#held-payments-row');
+    await expect(row).toBeVisible();
+    await expect(row).toContainText('Payments waiting');
+    await expect(window.locator('#held-payments-count')).toHaveText('3');
+    // The sidebar slides in: shoot the row once it is wholly on screen.
+    await expect
+      .poll(() => row.evaluate((el) => el.getBoundingClientRect().right <= window.innerWidth - 8))
+      .toBe(true);
+    await shootBothThemes(window, 'held-payments-row');
 
-  // The user's own payment: Send again at the press, approved in the panel,
-  // which shows the held payment as main holds it.
-  const panel = await approvalsPage(electronApp);
-  await rowOf(window, STUCK).locator('[data-action="resend"]').click();
-  await expect(panel.locator('#heading')).toHaveText('Send again');
-  await expect(panel.locator('#body')).toContainText(STUCK.hash);
-  await expect(panel.locator('#body')).toContainText(`Nonce${STUCK.nonce}`);
-  expect(await electronApp.evaluate(() => globalThis.__resends.length)).toBe(0);
-  await decideInPanel(electronApp, { heading: 'Send again', panel });
-  await expect.poll(() => electronApp.evaluate(() => globalThis.__resends.length)).toBe(1);
+    await row.click();
+    await expect(window.locator('#sidebar-held-payments')).toBeVisible();
+    await expect(window.locator('#sidebar-held-payments .subscreen-title')).toHaveText(
+      'Payments Waiting'
+    );
+    // Oldest nonce first, each saying what it pays and why it waits.
+    await expect(window.locator('#held-payments-list .held-payment-row')).toHaveCount(3);
+    await expect(window.locator('#held-payments-list .safe-signing-row-name').first()).toHaveText(
+      '0.25 ETH to 0x8335…2913'
+    );
+    await expect(rowOf(window, UNDERPRICED)).toContainText(
+      'Ledger 1 · Base · nonce 7 · 12 minutes ago'
+    );
+    await expect(rowOf(window, UNDERPRICED)).toContainText(
+      'The network refused it: transaction underpriced'
+    );
+    await expect(rowOf(window, DAPP)).toContainText('Requested by https://app.example');
+    await expect(rowOf(window, DAPP)).toContainText('Not sent; nothing left this computer');
+    await expect(rowOf(window, STUCK)).toContainText('Sent, waiting for confirmation');
+    await expect(rowOf(window, UNDERPRICED).locator('[data-action="replace"]')).toHaveText(
+      'Raise the fee'
+    );
+    await expect(rowOf(window, STUCK).locator('[data-action="replace"]')).toHaveText('Speed up');
+    await expect(rowOf(window, DAPP).locator('[data-action="replace"]')).toHaveCount(0);
+    await shootBothThemes(window, 'held-payments-list');
 
-  // A dApp's payment asks once more, naming the site.
-  await rowOf(window, DAPP).locator('[data-action="resend"]').click();
-  await expect(rowOf(window, DAPP)).toContainText(
-    'Send the payment https://app.example requested 9 minutes ago again? It is the same signed payment.'
-  );
-  await shootBothThemes(window, 'held-payments-dapp-confirm');
-  await rowOf(window, DAPP).locator('[data-action="confirm-resend"]').click();
-  await expect(panel.locator('#body')).toContainText(DAPP.hash);
-  await decideInPanel(electronApp, { heading: 'Send again', panel });
-  await expect.poll(() => electronApp.evaluate(() => globalThis.__resends.length)).toBe(2);
+    // The user's own payment: Send again at the press, approved in the panel,
+    // which shows the held payment as main holds it.
+    const panel = await approvalsPage(electronApp);
+    await rowOf(window, STUCK).locator('[data-action="resend"]').click();
+    await expect(panel.locator('#heading')).toHaveText('Send again');
+    await expect(panel.locator('#body')).toContainText(STUCK.hash);
+    await expect(panel.locator('#body')).toContainText(`Nonce${STUCK.nonce}`);
+    expect(await electronApp.evaluate(() => globalThis.__resends.length)).toBe(0);
+    await decideInPanel(electronApp, { heading: 'Send again', panel });
+    await expect.poll(() => electronApp.evaluate(() => globalThis.__resends.length)).toBe(1);
 
-  // A refusal over fees: the new fee is shown before anything is signed.
-  await rowOf(window, UNDERPRICED).locator('[data-action="replace"]').click();
-  // 21000 gas at 2.2 gwei.
-  await expect(rowOf(window, UNDERPRICED)).toContainText('New network fee: up to 0.0000462 ETH');
-  await shootBothThemes(window, 'held-payments-replace');
-  expect(await electronApp.evaluate(() => globalThis.__replacements)).toEqual([]);
-  await rowOf(window, UNDERPRICED).locator('[data-action="confirm-replace"]').click();
-  await expect(panel.locator('#heading')).toHaveText('Replace with a higher fee');
-  await expect(panel.locator('#body')).toContainText(`Nonce${UNDERPRICED.nonce}`);
-  expect(await electronApp.evaluate(() => globalThis.__replacements)).toEqual([]);
-  await decideInPanel(electronApp, { heading: 'Replace with a higher fee', panel });
-  await expect(rowOf(window, UNDERPRICED)).toContainText('Replaced with a higher fee');
+    // A dApp's payment asks once more, naming the site.
+    await rowOf(window, DAPP).locator('[data-action="resend"]').click();
+    await expect(rowOf(window, DAPP)).toContainText(
+      'Send the payment https://app.example requested 9 minutes ago again? It is the same signed payment.'
+    );
+    await shootBothThemes(window, 'held-payments-dapp-confirm');
+    await rowOf(window, DAPP).locator('[data-action="confirm-resend"]').click();
+    await expect(panel.locator('#body')).toContainText(DAPP.hash);
+    await decideInPanel(electronApp, { heading: 'Send again', panel });
+    await expect.poll(() => electronApp.evaluate(() => globalThis.__resends.length)).toBe(2);
 
-  const calls = await electronApp.evaluate(() => ({
-    resends: globalThis.__resends,
-    replacements: globalThis.__replacements,
-  }));
-  const confirmation = { confirmation: expect.stringMatching(/^[0-9a-f]{64}$/) };
-  expect(calls.resends).toEqual([
-    { intentId: STUCK.intentId, authorization: confirmation },
-    { intentId: DAPP.intentId, authorization: confirmation },
-  ]);
-  expect(calls.replacements).toEqual([
-    { intentId: UNDERPRICED.intentId, fees: REPLACEMENT_FEES, authorization: confirmation },
-  ]);
+    // A refusal over fees: the new fee is shown before anything is signed.
+    await rowOf(window, UNDERPRICED).locator('[data-action="replace"]').click();
+    // 21000 gas at 2.2 gwei.
+    await expect(rowOf(window, UNDERPRICED)).toContainText('New network fee: up to 0.0000462 ETH');
+    await shootBothThemes(window, 'held-payments-replace');
+    expect(await electronApp.evaluate(() => globalThis.__replacements)).toEqual([]);
+    await rowOf(window, UNDERPRICED).locator('[data-action="confirm-replace"]').click();
+    await expect(panel.locator('#heading')).toHaveText('Replace with a higher fee');
+    await expect(panel.locator('#body')).toContainText(`Nonce${UNDERPRICED.nonce}`);
+    expect(await electronApp.evaluate(() => globalThis.__replacements)).toEqual([]);
+    await decideInPanel(electronApp, { heading: 'Replace with a higher fee', panel });
+    await expect(rowOf(window, UNDERPRICED)).toContainText('Replaced with a higher fee');
+
+    const calls = await electronApp.evaluate(() => ({
+      resends: globalThis.__resends,
+      replacements: globalThis.__replacements,
+    }));
+    const confirmation = { confirmation: expect.stringMatching(/^[0-9a-f]{64}$/) };
+    expect(calls.resends).toEqual([
+      { intentId: STUCK.intentId, authorization: confirmation },
+      { intentId: DAPP.intentId, authorization: confirmation },
+    ]);
+    expect(calls.replacements).toEqual([
+      { intentId: UNDERPRICED.intentId, fees: REPLACEMENT_FEES, authorization: confirmation },
+    ]);
+  });
 });
 
 test("a payment the wallet couldn't confirm lists its hashes; closing it asks once more, then closes it", async ({

@@ -545,6 +545,48 @@ test("a broadcast that outlasts the bridge's timeout is marked uncertain once, w
   expect(admitted.release).not.toHaveBeenCalled();
 });
 
+test("close waits for a broadcast the router still owes, so its give-back comes before the close resolves (#1571)", async () => {
+  await bridge.close();
+  const wallet = Wallet.createRandom();
+  const raw = await wallet.signTransaction({ to: wallet.address, value: 0, nonce: 0, gasLimit: 21000, gasPrice: 1, chainId: 100 });
+  const admitted = { ok: true, release: jest.fn(), markUncertain: jest.fn(), markSent: jest.fn() };
+  let entered;
+  const began = new Promise((resolve) => (entered = resolve));
+  let refuse;
+  // The router takes its time over the abort, then says the send never went out.
+  router.broadcastRawTransaction.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        entered();
+        refuse = () => reject(Object.assign(new Error('rejected'), { outcome: 'rejected' }));
+      })
+  );
+  bridge = await startAntChainBridge({ router, log, allowBroadcast: true, screenBroadcast: async () => admitted });
+  const reply = post(bridge.url, rpc('eth_sendRawTransaction', [raw])).catch(() => null);
+  await began;
+  let closed = false;
+  const closing = bridge.close().then(() => (closed = true));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(closed).toBe(false);
+  expect(admitted.release).not.toHaveBeenCalled();
+  refuse();
+  await closing;
+  expect(admitted.release).toHaveBeenCalledTimes(1);
+  await reply;
+});
+
+test('close is bounded: a router that never answers holds it no longer than its drain limit', async () => {
+  await bridge.close();
+  let entered;
+  const began = new Promise((resolve) => (entered = resolve));
+  router.request.mockImplementationOnce(() => new Promise(() => entered()));
+  bridge = await startAntChainBridge({ router, log, closeDrainMs: 30 });
+  const reply = post(bridge.url, rpc()).catch(() => null);
+  await began;
+  await bridge.close();
+  await reply;
+});
+
 test('stop revokes the capability and aborts pending routing', async () => {
   let entered;
   const began = new Promise((resolve) => {

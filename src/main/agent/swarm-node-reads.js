@@ -227,7 +227,7 @@ function readGlobalBatch(data) {
 
 /** A `/chainstate` reply: the chain's state, or the Error naming what is out of schema. */
 function readChainState(data) {
-  return readMembers(data, CHAIN_STATE, '/chainstate');
+  return readMembers(data, CHAIN_STATE, require('../swarm/node-read-boundary').PATHS.chainState);
 }
 
 /**
@@ -243,13 +243,18 @@ function createNodeReads(deps = {}) {
      */
     async getGlobalBatch(id) {
       if (typeof id !== 'string' || !BATCH_ID.test(id)) throw new TypeError('Invalid batch ID');
-      const data = await nodeGet(`/batches/${lowerHex(id)}`, READ_TIMEOUT_MS, jsonOf, deps);
+      // A boundary read (node-read-boundary.js): its answer is recorded for the
+      // setup service as it comes, before it is read here.
+      const data = await nodeGet(require('../swarm/node-read-boundary').PATHS.chainBatch(lowerHex(id)), READ_TIMEOUT_MS, jsonOf, deps);
       return readGlobalBatch(data);
     },
 
     /** The chain's state. */
     async getChainState() {
-      return readChainState(await nodeGet('/chainstate', READ_TIMEOUT_MS, jsonOf, deps));
+      // A boundary read (node-read-boundary.js): the raw postage rate it
+      // carries is recorded for the setup service as it comes, before the
+      // agent's floor is applied here (Codex round 39).
+      return readChainState(await nodeGet(require('../swarm/node-read-boundary').PATHS.chainState, READ_TIMEOUT_MS, jsonOf, deps));
     },
 
     /**

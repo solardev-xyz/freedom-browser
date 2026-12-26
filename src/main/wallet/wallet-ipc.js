@@ -20,7 +20,6 @@ const {
 } = require('./transaction-service');
 const { signAndRecord, KINDS: PAYMENT_KINDS } = require('./tx-recorder');
 const { intentFailure } = require('./intent-ipc');
-const { getActiveWalletIndex, getWalletRecord, WALLET_TYPES } = require('../identity-manager');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
 const { getSigner } = require('./signers');
@@ -42,6 +41,11 @@ const {
   feeNotShownError,
 } = require('./fee-check');
 const { guestHostedBy } = require('./agent-tab-custody');
+
+// x402's refusals of a payment its card can't pay any more, at the
+// approvals panel as at Pay (x402/intercept.js `STALE_AUTO_PAY`,
+// `SUPERSEDED_PAYMENT`): the card hands over on them (#1599).
+const X402_HANDOFF_CODES = new Set(['X402_STALE_AUTO_PAY', 'X402_SUPERSEDED']);
 
 // The renderer's context is display data for the history row. An intent
 // key in it would name a held intent to send again, outside this request's
@@ -118,10 +122,20 @@ async function authorizeSigning(authorization, kind, accountIndex, payload) {
   throw notAuthorized('no confirmation token');
 }
 
+// The kinds whose signing account main asks the core about before the
+// panel asks the user (`signingAccount`).
+const SIGNER_CHECKED_KINDS = new Set([
+  CONFIRM_KINDS.WALLET_SEND,
+  CONFIRM_KINDS.X402_PAYMENT,
+  CONFIRM_KINDS.SIGN_IN,
+  CONFIRM_KINDS.INTENT_REPLACE,
+]);
+
 // The confirmations whose transaction main signs with the fees the user saw:
 // the fee check at confirmation runs for them (design 0005, A). A phone
 // account's payment is not among them in effect: the phone picks its own
-// fees, signs and broadcasts, and main signs nothing (phoneSigner).
+// fees, signs and broadcasts, and main signs nothing (the core's `kind`
+// for the account, `signingAccount`).
 const FEE_CHECKED_KINDS = new Set([
   CONFIRM_KINDS.WALLET_SEND,
   CONFIRM_KINDS.DAPP_SEND,
@@ -152,21 +166,40 @@ async function confirmCoreSafeSend(sender, safeIndex, payload) {
   }
 }
 
-/** Whether `walletIndex` is a phone account, which signs and pays itself. */
-function phoneSigner(walletIndex) {
-  if (!Number.isInteger(walletIndex)) return false;
+/**
+ * The account a token for `index` signs with, as the core answers it
+ * (`accounts.resolve`, ./account-resolve.js; freedom-browser #1566), asked
+ * before anything is shown or minted: `{ account }`, or `{ refused }`, the
+ * answer to give. Accounts the core can't read now, two records at the
+ * index, a device account gone, or a record signing would refuse ask
+ * nothing; a vault account the lock alone stops goes on (the signature
+ * offers the unlock). A refusal of the core's own (before the metadata
+ * handoff) is thrown, as its signing refuses then too.
+ */
+async function signingAccount(index) {
+  const resolve = require('./account-resolve');
   try {
-    return typeof getSigner(walletIndex)?.sendTransaction === 'function';
-  } catch {
-    return false;
+    const { account } = await resolve.resolveIndex(index);
+    const refused = resolve.signingRefusal(account);
+    if (refused) throw refused;
+    return { account };
+  } catch (err) {
+    const refused = accountRefusal(err);
+    if (!refused) throw err;
+    return { refused };
   }
 }
 
-/**
- * The account that signs a held intent again: main's record of it, which
- * an intent-replace token binds (freedom-core design 0012, "Replacing an
- * intent"). Null when unknown: its replacement is refused when signed.
- */
+/** The answer for account-resolve.js's refusal `err` (nothing asked), or null for any other error. */
+function accountRefusal(err) {
+  const resolve = require('./account-resolve');
+  if (!resolve.isAccountRefusal(err)) return null;
+  const error = err.code === 'ACCOUNTS_UNAVAILABLE' ? ACCOUNTS_UNREADABLE : resolve.withSentence(err.message, 'Nothing was asked.');
+  return { success: false, error, code: NOT_CONFIRMED };
+}
+
+const ACCOUNTS_UNREADABLE = "Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again.";
+
 /**
  * A resend's binding as the journal holds the payment now (Codex round 5 on
  * #1563): replaced since the chrome's list was read, its current
@@ -191,15 +224,27 @@ async function currentResendBinding(payload) {
   return payload;
 }
 
+/**
+ * The account that signs a held intent again, which an intent-replace token
+ * binds (freedom-core design 0012, "Replacing an intent"): the core's
+ * answer for the payment's sender, its recorded index preferred
+ * (intent-ipc.js `replacementAccountOf`), the one `wallet:intent-replace`
+ * signs with. Null when the wallet has no such account; a journal that
+ * can't be read throws, and so does the core's refusal (account-resolve.js,
+ * said by `accountRefusal`; Codex's fourth and fifth looks at #1566): no
+ * token is minted for no account.
+ */
 async function intentAccount(intentId) {
+  let view;
   try {
-    const view = typeof intentId === 'string' ? await require('./intent-store').getIntentStore().get(intentId) : null;
-    // The account that sent it, found again by its address once removed and
-    // added again (intent-ipc.js `signerIndexOf`): the one `wallet:intent-replace` signs with.
-    return view ? require('./intent-ipc').signerIndexOf(view) : null;
+    view = typeof intentId === 'string' ? await require('../approvals/wallet-approvals').readHeldIntent(intentId) : null;
   } catch {
-    return null;
+    // The journal's error, as the resend says it.
+    throw Object.assign(new Error("Freedom couldn't read this payment's record, so nothing was asked. Try again."), {
+      code: 'INTENT_UNREADABLE',
+    });
   }
+  return view ? require('./intent-ipc').replacementAccountOf(view) : null;
 }
 
 // The wallet's own send. A dApp's is the identity core's prompt for a
@@ -225,20 +270,42 @@ async function handleSendTransaction(walletIndex, params, context = {}, authoriz
     const tx = { to, value, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas, gasPrice, chainId };
     const confirmation = await authorizeSigning(authorization, CONFIRM_KINDS.WALLET_SEND, walletIndex, tx);
     return await withConfirmation(confirmation.token, async () => {
+      // A Cancel that came before the signer is built stops any send:
+      // nothing is signed yet.
+      if (cancel?.signal.aborted) throw createLedgerError(LEDGER_ERROR_CODES.CANCELLED);
+      // `expect`: the signer the user approved (approved-accounts.js).
+      const expect = require('./approved-accounts').expectFor(confirmation.token);
+      const signer = await getSigner(
+        walletIndex,
+        cancel
+          ? { confirmation, expect, signal: cancel.signal, aroundDevice: ledgerTurn(contents, cancel, sendSummary(tx)) }
+          : { confirmation, expect }
+      );
+      // The Cancel is retired only once the signer's backend is chosen
+      // (Codex's ninth look at #1566): a Ledger's keeps it, with its hold
+      // and commit guard; any other has no device step to cancel, and a
+      // Cancel that already came stops it, nothing signed yet.
+      if (cancel && signer.kind !== 'ledger') {
+        const cancelled = cancel.signal.aborted;
+        cancel.release();
+        cancel = null;
+        if (cancelled) throw createLedgerError(LEDGER_ERROR_CODES.CANCELLED);
+      }
+      // The account signs as the one the user approved, asked right before it
+      // signs: a vault account unlocked since may be another key (Codex's
+      // ninth look at #1566).
+      const approvedAccounts = require('./approved-accounts');
+      approvedAccounts.stillApproved(confirmation.token, (await require('./account-resolve').resolveIndex(walletIndex)).account);
+      approvedAccounts.forget(confirmation.token);
       // Main never signs fees the user didn't see: a send that doesn't name
       // its own would be given today's after its confirmation
       // (resolveFeeParams). It goes back to its screen instead, with nothing
-      // signed. A phone picks its own fees.
-      if (!namesOwnFees(tx) && !phoneSigner(walletIndex)) throw feeNotShownError();
+      // signed. A phone picks its own fees (its signer sends itself).
+      if (!namesOwnFees(tx) && typeof signer.sendTransaction !== 'function') throw feeNotShownError();
       // The core spends the token as it signs exactly this send.
       const result = await signAndRecord(
         tx,
-        getSigner(
-          walletIndex,
-          cancel
-            ? { confirmation, signal: cancel.signal, aroundDevice: ledgerTurn(contents, cancel, sendSummary(tx)) }
-            : { confirmation }
-        ),
+        signer,
         buildTxRecordContext(PAYMENT_KINDS.WALLET_SEND, context),
         cancel ? { walletIndex, guardCommit: commitUnlessCancelled(cancel) } : { walletIndex }
       );
@@ -273,18 +340,18 @@ async function handleSendTransaction(walletIndex, params, context = {}, authoriz
 const sendCancels = new Map(); // chrome webContents id -> its send's AbortController
 
 /**
- * A send's Cancel, for the chrome `event` came from, sending from wallet
- * `walletIndex`: `{ signal, signed, release, abort }`, or null (an account
- * other than a Ledger, which nothing here could stop). `signed()`
+ * A send's Cancel, for the chrome `event` came from: `{ signal, signed,
+ * release, abort }`, or null for no chrome. Taken before the account is
+ * known; a send whose account isn't a Ledger's has nothing here to stop,
+ * and goes without it (`wallet:send-transaction`). `signed()`
  * is the send's commit boundary: true, and from then on the Cancel reaches
  * nothing; false once the Cancel came, and nothing may be committed.
  * `release()` ends it with the send. `abort()` is main's own Cancel (the
  * chrome that owns the send has gone).
  */
-function cancellableSend(event, walletIndex) {
+function cancellableSend(event) {
   const id = event?.sender?.id;
   if (!Number.isInteger(id)) return null;
-  if (getWalletRecord(walletIndex)?.type !== WALLET_TYPES.LEDGER) return null;
   const controller = new AbortController();
   // One send per window at a time; an older one's Cancel no longer reaches.
   sendCancels.set(id, controller);
@@ -445,6 +512,23 @@ function handle(channel, listener) {
 /**
  * Register wallet IPC handlers
  */
+// A wallet send's confirmation asked while main's active account is no
+// longer the one the chrome reviewed it on (#1599): nothing asked or minted.
+const ACCOUNT_CHANGED = 'ACCOUNT_CHANGED';
+const ACCOUNT_CHANGED_ERROR =
+  'The active account changed after this payment was reviewed, so nothing was asked or sent. Open Send again to pay from the account selected now.';
+
+/** Whether account `index` is the one `expected` names: its index, and its address when named. */
+function isExpectedAccount(index, expected, account) {
+  if (!Number.isInteger(expected?.index) || expected.index !== index) return false;
+  if (typeof expected.address !== 'string' || !expected.address) return true;
+  // The account's address as the core answers it (`accounts.resolve`,
+  // freedom-browser #1566: the vault's own key for a vault account, the
+  // record's for a device), never main's own reading of the file.
+  const address = account?.address ?? account?.recorded_address;
+  return typeof address === 'string' && address.toLowerCase() === expected.address.toLowerCase();
+}
+
 function registerWalletIpc() {
   // Get all balances for an address (always fetches fresh)
   handle('wallet:get-balances', async (_event, address) => {
@@ -622,7 +706,7 @@ function registerWalletIpc() {
   // fee check (design 0005, A): judged against evidence at most 60 s old, a
   // send above the threshold gets no token unless the user confirmed it
   // again, which the approvals document asks (wallet-approvals.js).
-  handle('wallet:confirm-signing', async (event, kind, accountIndex, payload) => {
+  handle('wallet:confirm-signing', async (event, kind, accountIndex, payload, options = {}) => {
     try {
       // A page's signature or send is confirmed by the identity core, on the
       // decision of its own prompt (`eip1193.request`, design 0012), never
@@ -646,6 +730,10 @@ function registerWalletIpc() {
       // A sign-in (#1152): main's own message for the card's challenge and
       // account, only for the window hosting the tab that asked.
       if (kind === CONFIRM_KINDS.SIGN_IN) {
+        // The selected account, as the core answers it, before the sign-in
+        // is read or asked (Codex's sixth look at #1566).
+        const { refused } = await signingAccount(accountIndex);
+        if (refused) return refused;
         payload = require('../siwe-auth/intercept').signInApprovalRequest(event?.sender, payload, accountIndex);
       }
       if (kind === CONFIRM_KINDS.X402_PAYMENT && !guestHostedBy(event?.sender, payload?.webContentsId)) {
@@ -657,20 +745,73 @@ function registerWalletIpc() {
       if (kind === CONFIRM_KINDS.X402_CAP_UPDATE) {
         return { success: false, error: require('../x402/ipc').CAP_EDIT_REFUSED, code: NOT_CONFIRMED };
       }
-      const index =
-        kind === CONFIRM_KINDS.WALLET_SEND || kind === CONFIRM_KINDS.X402_PAYMENT
-          ? getActiveWalletIndex()
-          : kind === CONFIRM_KINDS.INTENT_REPLACE
-            ? await intentAccount(payload?.intentId)
-            : accountIndex;
+      let index;
+      if (kind === CONFIRM_KINDS.INTENT_REPLACE) {
+        // The core's refusal of the replacement's account is said as the
+        // other kinds' are: nothing asked.
+        try {
+          index = await intentAccount(payload?.intentId);
+        } catch (err) {
+          const refused = accountRefusal(err);
+          if (refused) return refused;
+          throw err;
+        }
+      } else if (kind === CONFIRM_KINDS.WALLET_SEND || kind === CONFIRM_KINDS.X402_PAYMENT) {
+        // The active account as the core has it (Codex's eighth look at
+        // #1566), never main's own reading of the file.
+        try {
+          index = await require('./account-resolve').resolveActiveIndex();
+        } catch (err) {
+          const refused = accountRefusal(err);
+          if (refused) return refused;
+          throw err;
+        }
+      } else {
+        index = accountIndex;
+      }
+      // A wallet send, or an x402 payment, reviewed on one account (the
+      // chrome's expectation, never its choice: main's active account
+      // decides): asked for only while that is still main's account.
+      // Another window can switch it without this one hearing yet, and
+      // nothing is asked for another payer (#1599). An x402 card always
+      // names the account it was read for; one read with none (a locked
+      // vault) names none, and is read again.
+      const expectsAccount =
+        (kind === CONFIRM_KINDS.WALLET_SEND && options?.expectAccount) ||
+        (kind === CONFIRM_KINDS.X402_PAYMENT && options && 'expectAccount' in options);
+      // Another account active than the one reviewed: said first, before
+      // the core is asked about the new one. Its address is checked once
+      // the core has answered for the account (below).
+      if (expectsAccount && options.expectAccount?.index !== index) {
+        return { success: false, error: ACCOUNT_CHANGED_ERROR, code: ACCOUNT_CHANGED };
+      }
+      // A replacement whose signer the wallet can't name mints nothing.
+      if (kind === CONFIRM_KINDS.INTENT_REPLACE && !Number.isSafeInteger(index)) {
+        return { success: false, error: "This payment's account isn't in your wallet: add it again to replace the payment.", code: NOT_CONFIRMED };
+      }
+      // The account that signs a send, a manual x402 payment, a sign-in or a
+      // replacement, as the core answers it, before anything is asked
+      // (Codex's fifth and sixth looks at #1566; option B).
+      let account = null;
+      if (SIGNER_CHECKED_KINDS.has(kind)) {
+        const checked = await signingAccount(index);
+        if (checked.refused) return checked.refused;
+        account = checked.account;
+      }
+      // Another record at the reviewed index (an account removed and another
+      // added) is another account too (#1599).
+      if (expectsAccount && !isExpectedAccount(index, options.expectAccount, account)) {
+        return { success: false, error: ACCOUNT_CHANGED_ERROR, code: ACCOUNT_CHANGED };
+      }
       // A phone account's send: the phone picks its fee, so the core's fee
       // check at minting skips it, as main's does.
-      const phone = kind === CONFIRM_KINDS.WALLET_SEND && phoneSigner(index);
+      const phoneSigns = account?.kind === 'phone';
+      const phone = kind === CONFIRM_KINDS.WALLET_SEND && phoneSigns;
       // A Ledger account's send: its device step can be cancelled from the
       // send screen (`cancellableSend`). Said with the token, from main's
       // account for this send: the window's own idea of the active account
       // can be out of date when another window switched it.
-      const sendCancels = kind === CONFIRM_KINDS.WALLET_SEND && getWalletRecord(index)?.type === WALLET_TYPES.LEDGER;
+      const sendCancels = kind === CONFIRM_KINDS.WALLET_SEND && account?.kind === 'ledger';
       const confirmed = (token, expiresAt) => ({ success: true, token, expiresAt, ...(sendCancels ? { cancellable: true } : {}) });
       // The wallet's own kinds are minted only on the user's approval in the
       // window's approvals document (design 0011, APS-3), which shows main's
@@ -696,27 +837,51 @@ function registerWalletIpc() {
           kind,
           index,
           payload,
-          feeChecked: FEE_CHECKED_KINDS.has(kind) && !phoneSigner(index),
+          feeChecked: FEE_CHECKED_KINDS.has(kind) && !phoneSigns,
         },
         ({ feeAcknowledged } = {}) => issueConfirmation(kind, index, payload, { feeAcknowledged, phone })
       );
       if (!outcome.approved) return { success: false, error: outcome.error, code: outcome.code };
+      // The account the user saw, kept with the token: the send, payment or
+      // sign-in that uses it signs only as that address and kind (Codex's
+      // ninth look at #1566).
+      if (SIGNER_CHECKED_KINDS.has(kind)) require('./approved-accounts').bind(outcome.token, outcome.account);
       return confirmed(outcome.token, outcome.expiresAt);
     } catch (err) {
       if (err?.code === FEE_CHECK_ASK_AGAIN) {
         return { success: false, error: err.message, code: err.code, feeCheck: err.feeCheck };
       }
-      return { success: false, error: err.message, ...(err?.code === NOT_CONFIRMED ? { code: NOT_CONFIRMED } : {}) };
+      // An x402 payment main no longer holds as the card's (another 402
+      // replaced it, its page was left): said with x402's code, so the card
+      // hands over to the tab's own payment (x402/ipc.js, #1599).
+      const x402Refusal = kind === CONFIRM_KINDS.X402_PAYMENT && X402_HANDOFF_CODES.has(err?.code);
+      return { success: false, error: err.message, ...(err?.code === NOT_CONFIRMED || x402Refusal ? { code: err.code } : {}) };
     }
   });
 
   handle('wallet:send-transaction', async (event, params, context, authorization) => {
-    const walletIndex = getActiveWalletIndex();
-    const cancel = cancellableSend(event, walletIndex);
-    // A Ledger's send: its signing holds the window's approvals panel
-    // (`ledgerTurn`), and a chrome that reloads or goes cancels it.
+    // The send's Cancel, taken in the turn the send arrives, before the
+    // core is asked anything: a Cancel pressed while it answers reaches the
+    // send (Codex's eighth look at #1566). A chrome that reloads or goes
+    // cancels it too.
+    const cancel = cancellableSend(event);
     const unwatch = cancel ? cancelWithChrome(event.sender, cancel) : () => {};
     try {
+      // The active account as the core has it: the one the send's token
+      // binds, or the token is refused. Whether a device step is there to
+      // cancel is the signer's backend's to say (`handleSendTransaction`).
+      const resolve = require('./account-resolve');
+      let walletIndex;
+      try {
+        walletIndex = await resolve.resolveActiveIndex();
+        await resolve.resolveIndex(walletIndex);
+      } catch (err) {
+        if (authorization?.confirmation) discardConfirmation(authorization.confirmation);
+        if (err?.code === 'ACCOUNTS_UNAVAILABLE') {
+          return { success: false, error: "Freedom couldn't read the wallet's accounts right now, so nothing was sent. Try again." };
+        }
+        return { success: false, error: resolve.isAccountRefusal(err) ? resolve.withSentence(err.message, 'Nothing was sent.') : err.message };
+      }
       return await handleSendTransaction(walletIndex, params, context, authorization, cancel, event.sender);
     } finally {
       unwatch();
@@ -884,21 +1049,59 @@ function registerWalletIpc() {
   );
 
   // The wallet's own Safe board in the window's approvals document (design
-  // 0011, APS-3b): main runs it, for the Safe's pending SafeTx, and answers
-  // with how it ended (executed, parked, discarded…), for the chrome's
-  // summary.
+  // 0011, APS-3b): main runs it, for the Safe's pending SafeTx. It answers
+  // as soon as the board's first prompt is in the panel, `{ opened: true,
+  // boardId }`, and how the board ended comes from `wallet:safe-board-end`
+  // (executed, parked, discarded…, for the chrome's summary): the chrome
+  // can tell a board that opened from one that couldn't (#1599). A board
+  // that ended before it showed answers with its outcome at once: `opened`
+  // when it ran to one on its own (an execution needing no prompt, or the
+  // Safe's board already up), not when there was no window, nothing pending,
+  // or the panel refused its prompt.
+  const BOARD_RAN = new Set(['executed', 'parked', 'discarded', 'complete', 'open']);
+  const boardEnds = new Map(); // boardId -> { sender, end }
+  const boardAnswer = (outcome) =>
+    outcome?.error
+      ? { success: false, error: outcome.error.message || 'The board could not open' }
+      : { success: true, outcome };
   handle('wallet:safe-board', async (event, safeIndex) => {
     try {
       const boards = require('../approvals/safe-boards').getSafeBoards();
       const { BrowserWindow } = require('electron');
       const win = BrowserWindow.fromWebContents(event?.sender);
       const windowId = win && !win.isDestroyed() && win.webContents === event?.sender ? win.id : null;
-      const outcome = await boards.openWalletBoard(windowId, safeIndex);
-      if (outcome?.error) return { success: false, error: outcome.error.message || 'The board could not open' };
-      return { success: true, outcome };
+      let markOpened;
+      const opened = new Promise((resolve) => (markOpened = resolve));
+      const end = boards
+        .openWalletBoard(windowId, safeIndex, { onOpened: () => markOpened(true) })
+        .then(boardAnswer, (err) => ({ success: false, error: err.message }));
+      const first = await Promise.race([opened, end.then((answer) => ({ ended: answer }))]);
+      if (first !== true) {
+        const answer = first.ended;
+        return { ...answer, opened: answer.success === true && BOARD_RAN.has(answer.outcome?.outcome) };
+      }
+      const boardId = require('crypto').randomUUID();
+      // A window gone before it asked how its board ended: nothing to keep.
+      const forget = () => boardEnds.delete(boardId);
+      event?.sender?.once?.('destroyed', forget);
+      const detach = () => event?.sender?.removeListener?.('destroyed', forget);
+      boardEnds.set(boardId, { sender: event?.sender?.id ?? null, end, detach });
+      return { success: true, opened: true, boardId };
     } catch (err) {
-      return { success: false, error: err.message };
+      return { success: false, opened: false, error: err.message };
     }
+  });
+
+  // How an opened board ended, once (`wallet:safe-board`'s boardId), for
+  // the window that opened it.
+  handle('wallet:safe-board-end', async (event, boardId) => {
+    const entry = boardEnds.get(boardId);
+    if (!entry || entry.sender !== (event?.sender?.id ?? null)) {
+      return { success: false, error: 'No board of this window by that id' };
+    }
+    boardEnds.delete(boardId);
+    entry.detach();
+    return entry.end;
   });
 
   handle('wallet:safe-pending-list', async () => {

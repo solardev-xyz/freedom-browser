@@ -85,16 +85,22 @@ const loadScreen = async () => {
   };
   global.document = createDocument({ elementsById: elements });
 
-  jest.doMock('./wallet-state.js', () => ({
-    walletState: { identityView: createElement('div'), derivedWallets: [], fullAddresses: {} },
-    registerScreenHider: jest.fn(),
-  }));
+  jest.doMock('./wallet-state.js', () => {
+    const walletState = { identityView: createElement('div'), derivedWallets: [], fullAddresses: {} };
+    return {
+      walletState,
+      registerScreenHider: jest.fn(),
+      takeSidebar: jest.fn(() => { walletState.identityView.classList.add('hidden'); return true; }),
+    };
+  });
   jest.doMock('./signature-flight.js', () => ({
     refuseSubscreenWhileInFlight: jest.fn(() => false),
   }));
+  const activateAddedWallet = jest.fn(async () => true);
   jest.doMock('./wallet-selector.js', () => ({
     loadDerivedWallets: jest.fn(async () => {}),
-    updateWalletSelectorDisplay: jest.fn(),
+    activateAddedWallet,
+    selectionMark: jest.fn(() => 0),
   }));
   jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn() }));
 
@@ -121,7 +127,7 @@ const loadScreen = async () => {
 
   nameInput.value = 'Imported';
 
-  return { elements, wallet, submit, nameInput, choose, typePath };
+  return { mod, elements, wallet, submit, nameInput, choose, typePath, activateAddedWallet };
 };
 
 describe('create wallet — derivation path form', () => {
@@ -138,7 +144,7 @@ describe('create wallet — derivation path form', () => {
   });
 
   test('the default flow creates the next account and asks main about no path', async () => {
-    const { wallet, submit } = await loadScreen();
+    const { wallet, submit, elements, activateAddedWallet } = await loadScreen();
 
     expect(submit.disabled).toBe(false);
     submit.dispatch('click');
@@ -147,6 +153,15 @@ describe('create wallet — derivation path form', () => {
     expect(wallet.createDerivedWallet).toHaveBeenCalledWith('Imported');
     expect(wallet.addWalletAtPath).not.toHaveBeenCalled();
     expect(wallet.previewWalletAtPath).not.toHaveBeenCalled();
+    // Codex round 18 on #1599: the success path itself, not just its fields.
+    // The new record goes to the shared add tail, while this visit wants it.
+    expect(activateAddedWallet).toHaveBeenCalledWith(
+      { index: 1, name: 'Imported', address: ADDRESS, type: 'mnemonic' },
+      expect.objectContaining({ since: 0, stillWanted: expect.any(Function) })
+    );
+    expect(activateAddedWallet.mock.calls[0][1].stillWanted()).toBe(true);
+    expect(elements['create-wallet-success'].classList.contains('hidden')).toBe(false);
+    expect(console.error).not.toHaveBeenCalled();
   });
 
   test('a checked path is what gets added', async () => {
@@ -276,5 +291,166 @@ describe('create wallet — derivation path form', () => {
     submit.dispatch('click');
     await flushMicrotasks();
     expect(wallet.createDerivedWallet).toHaveBeenCalledWith('Imported');
+  });
+});
+
+// Codex's third review of #1599: a visit's first vault read answers only
+// for that visit.
+describe('create wallet — a reopened screen', () => {
+  beforeEach(() => jest.spyOn(console, 'error').mockImplementation(() => {}));
+  afterEach(() => {
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+
+  test("reopened while its first vault read is on its way: the old answer (locked) leaves the new visit's name step", async () => {
+    const ctx = await loadScreen();
+    let first;
+    window.identity.getStatus = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (first = resolve)))
+      .mockResolvedValue({ isUnlocked: true });
+    await ctx.mod.closeCreateWallet();
+    const older = ctx.mod.openCreateWallet();
+    await ctx.mod.closeCreateWallet();
+    await ctx.mod.openCreateWallet();
+    expect(ctx.elements['create-wallet-name-step'].classList.contains('hidden')).toBe(false);
+    first({ isUnlocked: false });
+    await older;
+    await flushMicrotasks();
+    expect(ctx.elements['create-wallet-name-step'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['create-wallet-unlock'].classList.contains('hidden')).toBe(true);
+  });
+});
+
+describe('create wallet — the delayed Touch ID prompt', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+
+  test('the screen closed before the automatic Touch ID prompt: no prompt over what is up now', async () => {
+    const ctx = await loadScreen();
+    await ctx.mod.closeCreateWallet();
+    window.identity.getStatus = jest.fn(async () => ({ isUnlocked: false }));
+    window.identity.getVaultMeta = jest.fn(async () => ({ userKnowsPassword: true }));
+    window.quickUnlock = { canUseTouchId: jest.fn(async () => true), isEnabled: jest.fn(async () => true), unlock: jest.fn(async () => ({ success: true })) };
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    await ctx.mod.closeCreateWallet();
+    jest.advanceTimersByTime(200);
+    await flushMicrotasks();
+    expect(window.quickUnlock.unlock).not.toHaveBeenCalled();
+  });
+});
+
+// Codex's fifth and sixth reviews of #1599: another screen hiding Create
+// Wallet ends its visit, so nothing of its unlock (the automatic Touch ID
+// prompt, a submitted password, a Touch ID answer, the unlock step itself)
+// opens or writes over what is up now.
+describe('create wallet — hidden by another screen while it unlocks', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+
+  const visible = (ctx, id) => !ctx.elements[id].classList.contains('hidden');
+
+  async function lockedScreen({ touchId = true } = {}) {
+    const ctx = await loadScreen();
+    await ctx.mod.closeCreateWallet();
+    window.identity.getStatus = jest.fn(async () => ({ isUnlocked: false }));
+    window.identity.getVaultMeta = jest.fn(async () => ({ userKnowsPassword: true }));
+    window.identity.unlock = jest.fn(async () => ({ success: true }));
+    window.quickUnlock = {
+      canUseTouchId: jest.fn(async () => touchId),
+      isEnabled: jest.fn(async () => touchId),
+      unlock: jest.fn(async () => ({ success: true })),
+    };
+    const { registerScreenHider } = await import('./wallet-state.js');
+    const hide = () => registerScreenHider.mock.calls.forEach(([fn]) => fn());
+    return { ...ctx, hide };
+  }
+
+  test('hidden before the automatic Touch ID prompt: no prompt', async () => {
+    const ctx = await lockedScreen();
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    ctx.hide();
+    jest.advanceTimersByTime(200);
+    await flushMicrotasks();
+    expect(window.quickUnlock.unlock).not.toHaveBeenCalled();
+  });
+
+  test('hidden while its unlock options are read: no unlock step, and no prompt', async () => {
+    const ctx = await lockedScreen();
+    let meta;
+    window.identity.getVaultMeta = jest.fn(() => new Promise((resolve) => (meta = resolve)));
+    const opening = ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    ctx.hide();
+    meta({ userKnowsPassword: true });
+    await opening;
+    jest.advanceTimersByTime(200);
+    await flushMicrotasks();
+    expect(visible(ctx, 'create-wallet-unlock')).toBe(false);
+    expect(window.quickUnlock.unlock).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a password unlocking', async (ctx) => {
+      ctx.elements['create-wallet-password'].value = 'pw';
+      ctx.elements['create-wallet-password-submit'].dispatch('click');
+    }, (answer) => (window.identity.unlock = jest.fn(() => answer))],
+    ['a Touch ID unlocking', async (ctx) => {
+      ctx.elements['create-wallet-touchid-btn'].dispatch('click');
+    }, (answer) => (window.quickUnlock.unlock = jest.fn(() => answer))],
+  ])('%s answered after the screen was hidden and opened again: the new visit stays on its own step', async (_label, press, wire) => {
+    const ctx = await lockedScreen({ touchId: false });
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    expect(visible(ctx, 'create-wallet-unlock')).toBe(true);
+    let answer;
+    wire(new Promise((resolve) => (answer = resolve)));
+    await press(ctx);
+    await flushMicrotasks();
+    ctx.hide();
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    expect(visible(ctx, 'create-wallet-unlock')).toBe(true);
+    answer({ success: true });
+    await flushMicrotasks();
+    expect(visible(ctx, 'create-wallet-name-step')).toBe(false);
+    expect(visible(ctx, 'create-wallet-unlock')).toBe(true);
+  });
+
+  test('a password refused after the screen was hidden and opened again: no error on the new visit', async () => {
+    const ctx = await lockedScreen({ touchId: false });
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    let answer;
+    window.identity.unlock = jest.fn(() => new Promise((resolve) => (answer = resolve)));
+    ctx.elements['create-wallet-password'].value = 'wrong';
+    ctx.elements['create-wallet-password-submit'].dispatch('click');
+    await flushMicrotasks();
+    ctx.hide();
+    await ctx.mod.openCreateWallet();
+    await flushMicrotasks();
+    answer({ success: false, error: 'Incorrect password' });
+    await flushMicrotasks();
+    expect(visible(ctx, 'create-wallet-unlock-error')).toBe(false);
   });
 });
