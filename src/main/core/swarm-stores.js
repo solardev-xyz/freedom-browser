@@ -130,6 +130,9 @@ const OPS = Object.freeze({
     hasFeedGrant: op(['key'], SHELL),
     assertFeedGrantable: op(['key'], SHELL),
     getEthereumWalletIdentityReferences: op(['wallet_index'], SHELL),
+    // The identity a feed's update or entry signs with, and its key's owner
+    // (freedom-core #756): main names a fixed feed's publisher from it.
+    getFeedSigningIdentity: op(['key', 'name'], SHELL, OWNERS),
   }),
   [HISTORY]: Object.freeze({
     list: op([], BOTH),

@@ -137,6 +137,7 @@ async function startStoringNode() {
   const chunks = new Map();
   const calls = [];
   const uploads = [];
+
   const json = (res, status, body, headers = {}) => {
     const text = JSON.stringify(body);
     res.writeHead(status, {
@@ -389,7 +390,19 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       getService: (name) => (name === 'ant' ? { mode: 'bundled' } : null),
       onServiceChange: () => () => {},
     }));
-    mock('swarm/publish-setup-service.js', () => ({ getPublishReadiness: async () => ({ ok: true }) }));
+    // Publish readiness, which a write waits on before its live checks; one
+    // held (`world.readinessHold`) answers once released.
+    mock('swarm/publish-setup-service.js', () => ({
+      getPublishReadiness: async () => {
+        const hold = world.readinessHold;
+        if (hold) {
+          world.readinessHold = null;
+          hold.arrive();
+          await hold.released;
+        }
+        return { ok: true };
+      },
+    }));
     mock('vault-timer.js', () => ({ resetVaultAutoLockTimer: () => world.events.push({ vault_timer_reset: true }) }));
     mock('freedom-root.js', () => ({
       ...jest.requireActual(SRC_PATH('freedom-root.js')),
@@ -627,9 +640,10 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     state.feed = created.answer.result;
     const written = await ask('swarm_writeFeedEntry', { name: 'blog', data: 'first entry', index: 0 });
     expect(written.answer).toEqual({ result: { index: 0 } });
-    // The feed's prompt names its publisher, from the feeds the core lists
-    // (one swarm.request), then the write (freedom-core #753).
-    expect(written.requests).toBe(2);
+    // The feed's prompt names its publisher, the identity the core reads
+    // the feed's writes sign with (a store op, freedom-core #756), then the
+    // write.
+    expect(written.requests).toBe(1);
     expect(world.events).toContainEqual({ prompt: 'swarm.feed', publisher: 'app-scoped:site:0' });
     expect(world.node.calls.filter((call) => call.startsWith('POST /soc/'))).toHaveLength(1);
     const read = await ask('swarm_readFeedEntry', { name: 'blog', index: 0 });
@@ -748,9 +762,8 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(prompt).toMatchObject({ kind: 'swarm.feed', view: { method, publisher: { id: prompt.view.activeIdentityId } } });
     expect(await tab.decide(prompt.handle, { alwaysAllow: true })).toEqual({ ok: true });
     expect(await answer).toEqual({ result: { index: 1 } });
-    // The feeds listed for the prompt, then one swarm.request; the node got
-    // the whole entry, then its SOC.
-    expect(sends()).toBe(before + 2);
+    // One swarm.request; the node got the whole entry, then its SOC.
+    expect(sends()).toBe(before + 1);
     expect(world.node.uploads.at(-1)).toEqual({
       bytes: 2 * MiB,
       sha256: crypto.createHash('sha256').update(data).digest('hex'),
@@ -772,7 +785,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
         data: { reason: 'payload_too_large', limit: 10485760, actual: 10485761 },
       },
     });
-    expect(sends()).toBe(before + 3);
+    expect(sends()).toBe(before + 2);
     expect(nodeCalls()).toBe(calls);
     expect(world.node.uploads).toHaveLength(uploads);
     // The rule answered it: no second prompt.
@@ -845,7 +858,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     const request = world.client.request;
     world.client.request = async (method, params, ...rest) => {
       const reply = await request(method, params, ...rest);
-      if (method === 'swarm.request') refusals.push({ approval: params.approval ?? null, reply });
+      if (method === 'swarm.request') refusals.push({ approval: params.approval ?? null, approvedOwner: params.approved_owner ?? null, reply });
       return reply;
     };
     let entry;
@@ -857,7 +870,12 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(entry.answer).toEqual({ result: { index: 2 } });
     expect(entry.requests).toBe(2);
     expect(world.sent.slice(sentBefore).filter((name) => name === 'swarm.request')).toHaveLength(2);
-    expect(refusals.map(({ approval }) => approval)).toEqual(['auto', 'user']);
+    // The user's write held to the publisher's owner the prompt showed
+    // (freedom-core #756), which signs.
+    expect(refusals.map(({ approval, approvedOwner }) => [approval, approvedOwner])).toEqual([
+      ['auto', null],
+      ['user', ownerA],
+    ]);
     const { readPlain } = require(SRC_PATH('core/swarm-typed.js'));
     const refused = refusals[0].reply;
     const typed = refused?.result?.error_typed ?? refused?.error_typed;
@@ -869,6 +887,71 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(views.slice(1)).toEqual([
       { kind: 'swarm.feed', view: expect.objectContaining({ method: 'swarm_writeFeedEntry', activeIdentityId: second.id, publisher: expect.objectContaining({ id: first.id }) }) },
     ]);
+    const soc = world.node.calls.filter((call) => call.startsWith('POST /soc/')).at(-1);
+    expect(soc.startsWith(`POST /soc/${ownerA.slice(2)}/`)).toBe(true);
+
+    // The core's reading of each feed's signing identity: blog's own (A),
+    // news's (B); none for a feed the site doesn't have.
+    const signerOf = (name) => main.stores.identities('getFeedSigningIdentity', { key: KEY, name });
+    expect(await signerOf('blog')).toEqual({ identityId: first.id, owner: first.owner });
+    expect(await signerOf('news')).toEqual({ identityId: second.id, owner: second.owner });
+    expect(await signerOf('missing')).toBeNull();
+    state.owners = { first, second, ownerA, ownerB };
+  });
+
+  // freedom-core #756: a raw SOC the user approved for B, whose site makes A
+  // active while it waits for publish readiness, is refused `signer_changed`
+  // before any signature; main asks once more, A now active, and the write
+  // goes as A, its SOC A's.
+  test('a SOC the user approved, its identity switched while it waited: signer_changed, asked again, written by the identity active now', async () => {
+    const { first, second, ownerA, ownerB } = state.owners;
+    const activate = (id) => main.stores.identities('activateIdentity', { key: KEY, identity_id: id });
+    await activate(second.id);
+    const held = {};
+    held.reached = new Promise((resolve) => (held.arrive = resolve));
+    held.released = new Promise((resolve) => (held.release = resolve));
+    world.readinessHold = held;
+    const sent = [];
+    const request = world.client.request;
+    world.client.request = async (method, params, ...rest) => {
+      if (method === 'swarm.request') sent.push({ approval: params.approval ?? null, approvedOwner: params.approved_owner ?? null });
+      const reply = await request(method, params, ...rest);
+      if (method === 'swarm.request') sent.at(-1).reply = reply;
+      return reply;
+    };
+    const views = [];
+    const prompt = async ({ kind, view }) => {
+      views.push({ kind, view });
+      // The ordinary signing prompt, its default pick the active identity.
+      return { approve: true, choices: { identity: view.activeIdentityId } };
+    };
+    let answer;
+    try {
+      const asking = ask('swarm_writeSingleOwnerChunk', { identifier: 'ab'.repeat(32), data: 'signed by whoever is active' }, prompt);
+      await held.reached;
+      await activate(first.id);
+      held.release();
+      answer = await asking;
+    } finally {
+      world.client.request = request;
+    }
+    expect(answer.answer.result).toMatchObject({ owner: expect.any(String) });
+    expect(answer.answer.result.owner.toLowerCase()).toBe(ownerA);
+    expect(views.map(({ kind, view }) => [kind, view.activeIdentityId])).toEqual([
+      ['swarm.feed', second.id],
+      ['swarm.feed', first.id],
+    ]);
+    expect(sent.map(({ approval, approvedOwner }) => [approval, approvedOwner])).toEqual([
+      ['user', ownerB],
+      ['user', ownerA],
+    ]);
+    const { readPlain } = require(SRC_PATH('core/swarm-typed.js'));
+    const refused = sent[0].reply;
+    expect(readPlain(refused?.result?.error_typed ?? refused?.error_typed)).toEqual({
+      code: 4100,
+      message: 'The origin is not authorized for this operation',
+      data: { reason: 'signer_changed', expected: ownerB, actual: ownerA },
+    });
     const soc = world.node.calls.filter((call) => call.startsWith('POST /soc/')).at(-1);
     expect(soc.startsWith(`POST /soc/${ownerA.slice(2)}/`)).toBe(true);
   });

@@ -234,6 +234,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     nextIndex: null,
     grantableAsked: 0,
     notGrantable: false,
+    feedSigners: {},
+    feedSignerReads: 0,
   };
   const feedsOf = (key) => state.grants.get(key)?.autoApprove?.feeds === true;
   const switched = (key) => {
@@ -337,6 +339,14 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
       const covers = (rule) => (grant.autoApprove?.[rule] === true ? { [`${rule}SignerMatches`]: state.covers[rule] } : {});
       return { ...grant, ...covers('feeds'), ...covers('signing') };
     },
+    // The identity a feed's writes sign with, as the core reads it
+    // (`getFeedSigningIdentity`, freedom-core #756): `state.feedSigners`, by
+    // feed name; null for no such feed. Each read is counted.
+    feedSigningIdentity: async (_key, name) => {
+      state.feedSignerReads += 1;
+      const signer = typeof state.feedSigners === 'function' ? state.feedSigners(name) : state.feedSigners[name];
+      return signer ? structuredClone(signer) : null;
+    },
     setAutoApprove: async (key, type, enabled, page, extra) => {
       if (state.ruleGrantFails) {
         const err = state.ruleGrantFails;
@@ -373,7 +383,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     // key another window takes each time.)
     previewIdentity: async () => {
       const index = typeof state.nextIndex === 'number' ? state.nextIndex++ : 0;
-      return { id: `app-scoped:site:${index}`, mode: 'app-scoped', label: '', owner: null, siteKey: { site: KEY, index } };
+      const owner = `0x${(index + 1).toString(16).padStart(2, '0').repeat(20)}`;
+      return { id: `app-scoped:site:${index}`, mode: 'app-scoped', label: '', owner, siteKey: { site: KEY, index } };
     },
     createIdentityAt,
     ensureAntWalletIdentity: (key) => switched(key),
@@ -1611,9 +1622,11 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     const env = await setup();
     env.state.identities = identities('app-scoped:b');
     const page = env.tab();
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
     const asked = page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
     const first = await env.swarmRequest();
     expect(first.params.approval).toBe('auto');
+    expect(first.params.approved_owner).toBeUndefined();
     env.core().respond(first.id, notCovered({ rule: 'feeds', expected: OWNER_B, actual: OWNER_A.toLowerCase() }));
     await until(() => env.prompts().length === 1, 'the prompt');
     const [prompt] = env.prompts();
@@ -1628,12 +1641,15 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     expect(await env.decide(prompt.handle, true, { identity: 'app-scoped:b' })).toMatchObject({ ok: false });
     env.decide(prompt.handle, true, {});
     const second = await env.swarmRequest(1);
+    // As the user's, held to the publisher's owner the prompt showed.
     expect(second.params.approval).toBe('user');
+    expect(second.params.approved_owner).toBe(OWNER_A.toLowerCase());
     env.core().respond(second.id, typedResult({ feedId: 'blog', reference: REF }));
     expect(await asked).toEqual({ result: { feedId: 'blog', reference: REF } });
     // The signer stays: no identity op (feed access is held), the feed rule
-    // left on, and no rule granted. The refusal named the owner, so the
-    // feeds weren't read.
+    // left on, and no rule granted. The feed's signing identity was read for
+    // the prompt and again under the lock.
+    expect(env.state.feedSignerReads).toBe(2);
     expect({ steps: env.state.signerSteps, grants: env.state.ruleGrants, sent: methodsOf(env) }).toEqual({
       steps: [],
       grants: [],
@@ -1666,32 +1682,219 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     expect(methodsOf(env)).toEqual(sent);
   });
 
+  // The publisher is the identity the core reads the feed's writes sign
+  // with (`getFeedSigningIdentity`, #756), never the active one for want
+  // of it: one of the site's, one the identities don't list, or no feed.
   test.each([
-    ['its identity', OWNER_A.toLowerCase(), { id: 'app-scoped:a', owner: OWNER_A }],
-    ['none of the site\'s identities', OWNER_C, null],
-  ])("a direct prompt for an entry of a feed whose stored owner is %s: that publisher, never the active one", async (_what, owner, publisher) => {
+    ['its identity', { blog: { identityId: 'app-scoped:a', owner: OWNER_A } }, { id: 'app-scoped:a', owner: OWNER_A }, OWNER_A.toLowerCase()],
+    ['an identity the site doesn\'t list', { blog: { identityId: 'app-scoped:gone', owner: OWNER_C } }, null, OWNER_C],
+  ])("a direct prompt for an entry of a feed whose signing identity is %s: that publisher, never the active one", async (_what, signers, publisher, approvedOwner) => {
     const env = await setup({ rules: { ...RULES, feeds: false } });
     env.state.identities = identities('app-scoped:b');
+    env.state.feedSigners = signers;
     const page = env.tab();
     const asked = page.ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
-    // The feeds, as the page's own swarm_listFeeds reads them, with no approval.
-    const list = await env.swarmRequest();
-    expect(list.params.method).toEqual({ string: 'swarm_listFeeds' });
-    expect(list.params.approval).toBeUndefined();
-    env.core().respond(list.id, typedResult([{ name: 'notes', owner: OWNER_B }, { name: 'blog', owner }]));
     await until(() => env.prompts().length === 1, 'the prompt');
     const { view } = env.prompts()[0];
     if (publisher) expect(view.publisher).toMatchObject(publisher);
     else expect(view.publisher).toBeNull();
-    // "Always allow" only for a publisher Freedom found.
+    // "Always allow" only for a publisher Freedom names.
     if (!publisher) expect(await env.decide(env.prompts()[0].handle, true, { alwaysAllow: true })).toMatchObject({ ok: false });
     env.decide(env.prompts()[0].handle, true, {});
-    const write = await env.swarmRequest(1);
+    const write = await env.swarmRequest();
     expect(write.params.approval).toBe('user');
+    expect(write.params.approved_owner).toBe(approvedOwner);
     env.core().respond(write.id, typedResult({ reference: REF }));
     expect(await asked).toEqual({ result: { reference: REF } });
     // Approved once, with feed access held: no identity op.
     expect(env.state.signerSteps).toEqual([]);
+  });
+
+  // No such feed at the read, and still none under the lock: the core's own
+  // refusal, with nothing sent unpinned. One made while the prompt was open
+  // is asked about again.
+  test.each([
+    ['swarm_writeFeedEntry', { name: 'news', data: 'entry' }, 'Feed not found: news. Create it with createFeed first.'],
+    ['swarm_updateFeed', { feedId: 'news', reference: REF }, 'Feed not found: news'],
+  ])('%s of a feed the site doesn\'t have: no publisher, then the missing feed, nothing sent', async (method, params, message) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask(method, params);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    expect(env.prompts()[0].view.publisher).toBeNull();
+    env.decide(env.prompts()[0].handle, true, {});
+    expect(await asked).toEqual({ error: { code: -32602, message, data: { reason: 'feed_not_found' } } });
+    expect(methodsOf(env)).toEqual([]);
+  });
+
+  test("a SOC whose picked identity's owner the prompt couldn't show: never sent unpinned", async () => {
+    const env = await setup({ rules: { ...RULES, signing: false } });
+    env.state.identities = {
+      activeIdentityId: 'app-scoped:b',
+      identities: [{ id: 'app-scoped:b', mode: 'app-scoped', label: 'B', owner: null }],
+    };
+    const page = env.tab();
+    const asked = page.ask(...SOC);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:b' });
+    expect(await asked).toEqual({
+      error: { code: -32603, message: "Freedom couldn't confirm the publisher identity's owner, so nothing was written. Try the request again." },
+    });
+    expect({ sent: methodsOf(env), steps: env.state.signerSteps }).toEqual({ sent: [], steps: [] });
+  });
+
+  test('a feed made while its prompt was open: asked again, naming its publisher', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask('swarm_writeFeedEntry', { name: 'news', data: 'entry' });
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.state.feedSigners = { news: { identityId: 'app-scoped:a', owner: OWNER_A } };
+    env.decide(env.prompts()[0].handle, true, {});
+    await until(() => env.prompts().length === 2, 'the prompt again');
+    expect(env.prompts()[1].view.publisher).toMatchObject({ id: 'app-scoped:a' });
+    env.decide(env.prompts()[1].handle, true, {});
+    const write = await env.swarmRequest();
+    expect(write.params.approved_owner).toBe(OWNER_A.toLowerCase());
+    env.core().respond(write.id, typedResult({ index: 0 }));
+    await asked;
+  });
+
+  // #756: a publisher whose key the core can't sign with (owner null): named,
+  // no "Always allow", and nothing approved once is sent for it.
+  test.each([
+    ['an Ethereum wallet identity', 'ethereum-wallet:0', "Ethereum wallet publisher identities aren't available. Choose another publisher identity."],
+    ['an identity with no key', 'app-scoped:a', "This feed's publisher identity can't sign, so nothing was written. Choose another publisher identity."],
+  ])('a fixed feed whose publisher is %s that can\'t sign: named, no "Always allow", and nothing sent', async (_what, identityId, message) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = {
+      activeIdentityId: 'app-scoped:b',
+      identities: [
+        { id: 'ethereum-wallet:0', mode: 'ethereum-wallet', label: 'Ethereum wallet', owner: OWNER_C, unavailable: true },
+        ...identities('app-scoped:b').identities,
+      ],
+    };
+    env.state.feedSigners = { blog: { identityId, owner: null } };
+    const page = env.tab();
+    const asked = page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
+    await until(() => env.prompts().length === 1, 'the prompt');
+    expect(env.prompts()[0].view.publisher).toMatchObject({ id: identityId, unavailable: true });
+    expect(await env.decide(env.prompts()[0].handle, true, { alwaysAllow: true })).toMatchObject({ ok: false });
+    env.decide(env.prompts()[0].handle, true, {});
+    expect(await asked).toEqual({ error: { code: -32603, message } });
+    expect({ sent: methodsOf(env), steps: env.state.signerSteps }).toEqual({ sent: [], steps: [] });
+  });
+
+  test("a fixed feed whose signing identity's owner changed while the prompt was open (another seed): asked again, nothing written", async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
+    const page = env.tab();
+    const asked = page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_C } };
+    env.state.identities.identities[0].owner = OWNER_C;
+    env.decide(env.prompts()[0].handle, true, {});
+    await until(() => env.prompts().length === 2, 'the prompt again');
+    expect(env.prompts()[1].view.publisher).toMatchObject({ id: 'app-scoped:a', owner: OWNER_C });
+    expect(methodsOf(env)).toEqual([]);
+    env.decide(env.prompts()[1].handle, true, {});
+    const write = await env.swarmRequest();
+    expect(write.params.approved_owner).toBe(OWNER_C);
+    env.core().respond(write.id, typedResult({ feedId: 'blog', reference: REF }));
+    await asked;
+  });
+
+  test('a fixed feed whose signing identity reads no owner as the vault locked: unlocked, then read again', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.state.feedSigners = () => (env.state.unlocked ? { identityId: 'app-scoped:a', owner: OWNER_A } : { identityId: 'app-scoped:a', owner: null });
+    // The vault locks just as the prompt's identities are read.
+    const unlocked = env.state.unlocked;
+    let reads = 0;
+    const read = env.state.feedSigners;
+    env.state.feedSigners = (name) => {
+      reads += 1;
+      if (reads === 1) env.state.unlocked = false;
+      return read(name);
+    };
+    expect(unlocked).toBe(true);
+    const page = env.tab();
+    const asked = page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
+    await until(() => env.prompts().length === 1, 'the unlock');
+    expect(env.prompts()[0].kind).toBe('vault.unlock');
+    env.decide(env.prompts()[0].handle, true, { password: 'pw' });
+    await until(() => env.prompts().length === 2, 'the feed prompt');
+    expect(env.prompts()[1].view.publisher).toMatchObject({ id: 'app-scoped:a', owner: OWNER_A, unavailable: false });
+    env.decide(env.prompts()[1].handle, true, {});
+    const write = await env.swarmRequest();
+    expect(write.params.approved_owner).toBe(OWNER_A.toLowerCase());
+    env.core().respond(write.id, typedResult({ feedId: 'blog', reference: REF }));
+    await asked;
+  });
+
+  // #756: a write the user approved that the core refuses `signer_changed`
+  // (another window switched the identity while it waited) is asked once
+  // more, from the site as it is, and sent once more; refused again, the
+  // page hears another window changed it.
+  const changedSigner = (expected, actual) => ({
+    error_typed: writeTyped({
+      code: 4100,
+      message: 'The origin is not authorized for this operation',
+      data: { reason: 'signer_changed', expected, actual },
+    }),
+  });
+  test.each([
+    ['once: asked again, the identity active now picked, and written', 1, { result: { reference: REF } }],
+    [
+      'twice: the page hears another window changed it',
+      2,
+      { error: { code: -32603, message: "Another window changed this site's publisher identity while you were deciding, so nothing was written. Try the request again." } },
+    ],
+  ])('a SOC the user approved, refused signer_changed %s', async (_what, refusals, answer) => {
+    const env = await setup({ rules: { ...RULES, signing: false } });
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask(...SOC);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:b' });
+    const first = await env.swarmRequest();
+    expect(first.params).toMatchObject({ approval: 'user', approved_owner: OWNER_B });
+    // Another window makes A active while the write waits.
+    env.state.identities.activeIdentityId = 'app-scoped:a';
+    env.core().respond(first.id, changedSigner(OWNER_B, OWNER_A.toLowerCase()));
+    await until(() => env.prompts().length === 2, 'the prompt again');
+    expect(env.prompts()[1].view.activeIdentityId).toBe('app-scoped:a');
+    env.decide(env.prompts()[1].handle, true, { identity: 'app-scoped:a' });
+    const second = await env.swarmRequest(1);
+    expect(second.params).toMatchObject({ approval: 'user', approved_owner: OWNER_A.toLowerCase() });
+    env.core().respond(second.id, refusals === 1 ? typedResult({ reference: REF }) : changedSigner(OWNER_A.toLowerCase(), OWNER_B));
+    expect(await asked).toEqual(answer);
+    expect(methodsOf(env)).toEqual(['swarm_writeSingleOwnerChunk', 'swarm_writeSingleOwnerChunk']);
+    expect(env.prompts()).toHaveLength(2);
+  });
+
+  test("a new feed the user approved carries the picked identity's owner; a method the core holds to none carries none", async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false, signing: false } });
+    env.state.identities = identities('app-scoped:b');
+    const page = env.tab();
+    const asked = page.ask(...FEED);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    env.decide(env.prompts()[0].handle, true, { identity: 'app-scoped:b' });
+    const write = await env.swarmRequest();
+    expect(write.params).toMatchObject({ approval: 'user', approved_owner: OWNER_B });
+    env.core().respond(write.id, typedResult({ reference: REF }));
+    await asked;
+    // A method the core doesn't hold to an owner carries none.
+    const identity = page.ask('swarm_getSigningIdentity', {});
+    await until(() => env.prompts().length === 2, 'the signing prompt');
+    env.decide(env.prompts()[1].handle, true, { identity: 'app-scoped:b' });
+    const read = await env.swarmRequest(1);
+    expect(read.params.approval).toBe('user');
+    expect(read.params.approved_owner).toBeUndefined();
+    env.core().respond(read.id, typedResult({ address: OWNER_B }));
+    await identity;
   });
 
   test("\"Always allow\" on a fixed feed whose publisher isn't active: that publisher made active, the feed rule off first, and the rule granted for it", async () => {
@@ -1699,14 +1902,13 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     env.state.identities = identities('app-scoped:b');
     env.state.covers.feeds = false;
     const page = env.tab();
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
     const asked = page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
-    const list = await env.swarmRequest();
-    env.core().respond(list.id, typedResult([{ name: 'blog', owner: OWNER_A }]));
     await until(() => env.prompts().length === 1, 'the prompt');
     expect(env.prompts()[0].view.publisher).toMatchObject({ id: 'app-scoped:a' });
     env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
-    const write = await env.swarmRequest(1);
-    expect(write.params.approval).toBe('user');
+    const write = await env.swarmRequest();
+    expect(write.params).toMatchObject({ approval: 'user', approved_owner: OWNER_A.toLowerCase() });
     env.core().respond(write.id, typedResult({ feedId: 'blog', reference: REF }));
     await asked;
     expect({ steps: env.state.signerSteps, grants: env.state.ruleGrants }).toEqual({
@@ -1827,21 +2029,17 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     env.state.identities = identities('app-scoped:a');
     env.state.covers.feeds = false;
     const page = env.tab();
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
     const asked = page.ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
-    const list = await env.swarmRequest();
-    env.core().respond(list.id, typedResult([{ name: 'blog', owner: OWNER_A }]));
     await until(() => env.prompts().length === 1, 'the prompt');
     expect(env.prompts()[0].view).toMatchObject({ activeIdentityId: 'app-scoped:a', publisher: { id: 'app-scoped:a' } });
     env.state.identities.activeIdentityId = 'app-scoped:b';
     env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
-    const again = await env.swarmRequest(1);
-    expect(again.params.method).toEqual({ string: 'swarm_listFeeds' });
-    env.core().respond(again.id, typedResult([{ name: 'blog', owner: OWNER_A }]));
     await until(() => env.prompts().length === 2, 'the prompt again');
     expect(env.state.signerSteps).toEqual([]);
     expect(env.prompts()[1].view).toMatchObject({ activeIdentityId: 'app-scoped:b', publisher: { id: 'app-scoped:a' } });
     env.decide(env.prompts()[1].handle, true, { alwaysAllow: true });
-    const write = await env.swarmRequest(2);
+    const write = await env.swarmRequest();
     expect(write.params.approval).toBe('user');
     env.core().respond(write.id, typedResult({ feedId: 'blog', reference: REF }));
     await asked;
@@ -1924,14 +2122,13 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     env.state.feedGrant = feedGrant;
     env.state.notGrantable = true;
     const page = env.tab();
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
     const request = page.ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
-    const list = await env.swarmRequest();
-    env.core().respond(list.id, typedResult([{ name: 'blog', owner: OWNER_A }]));
     await until(() => env.prompts().length === 1, 'the prompt');
     expect(env.prompts()[0].view.publisher).toMatchObject({ id: 'app-scoped:a' });
     env.decide(env.prompts()[0].handle, true, {});
     if (feedGrant) {
-      const write = await env.swarmRequest(1);
+      const write = await env.swarmRequest();
       expect(write.params.approval).toBe('user');
       env.core().respond(write.id, typedResult({ reference: REF }));
     }

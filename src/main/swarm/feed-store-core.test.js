@@ -272,6 +272,10 @@ describe("feed-store.js's store cases on the simulated core", () => {
     expect(readStore(coreDir)).toEqual(readStore(referenceDir));
   });
 
+  // `getFeedSigningIdentity` is the core's own (freedom-core #756), with no
+  // reference function to play it against: the core's ops vectors pin it,
+  // and main's real-core suites read it (swarm-stores.integration).
+  const CORE_ONLY_OPS = new Set(['getFeedSigningIdentity']);
   test('the cases cover every op main relays or sends', () => {
     const { OPS } = require('../core/swarm-stores');
     const asked = new Set(
@@ -279,7 +283,7 @@ describe("feed-store.js's store cases on the simulated core", () => {
         kase.steps.flatMap(askedOf).map(([, op]) => op)
       )
     );
-    expect([...asked].sort()).toEqual(Object.keys(OPS['swarm.identities']).sort());
+    expect([...asked].sort()).toEqual(Object.keys(OPS['swarm.identities']).filter((op) => !CORE_ONLY_OPS.has(op)).sort());
   });
 });
 
@@ -370,6 +374,7 @@ describe("the feed store is the core's: main never opens its file", () => {
         'createAppScopedIdentityAt',
         'ensureAntWalletIdentity',
         'getEthereumWalletIdentityReferences',
+        'getFeedSigningIdentity',
         'getOriginIdentityStateWithOwners',
         'grantFeedAccess',
         'hasFeedGrant',

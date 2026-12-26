@@ -140,10 +140,7 @@ describe("a fixed feed's prompt and the requests main sent", () => {
           ...outcome,
           requests: [],
           prompts: [{ kind: 'swarm.feed', view, answer, submitted }],
-          sent: sent ?? [
-            { method: 'swarm_listFeeds', approval: null },
-            { method: 'swarm_updateFeed', approval: 'user' },
-          ],
+          sent: sent ?? [{ method: 'swarm_updateFeed', approval: 'user' }],
         },
       ],
     };
@@ -175,15 +172,11 @@ describe("a fixed feed's prompt and the requests main sent", () => {
     ]);
   });
 
-  test('the requests main sent: the feeds unlisted, another approval, or one more, fail', () => {
+  test('the requests main sent: none, another approval, or one more, fail', () => {
     for (const sent of [
-      [{ method: 'swarm_updateFeed', approval: 'user' }],
+      [],
+      [{ method: 'swarm_updateFeed', approval: 'auto' }],
       [
-        { method: 'swarm_listFeeds', approval: null },
-        { method: 'swarm_updateFeed', approval: 'auto' },
-      ],
-      [
-        { method: 'swarm_listFeeds', approval: null },
         { method: 'swarm_updateFeed', approval: 'auto' },
         { method: 'swarm_updateFeed', approval: 'user' },
       ],
@@ -206,10 +199,7 @@ describe("a fixed feed's prompt and the requests main sent", () => {
         answer: { closed: 'dismissed' },
         submitted: null,
         outcome: { error: { code: 4001, message: 'User rejected feed access' } },
-        sent: [
-          { method: 'swarm_writeFeedEntry', approval: 'auto' },
-          { method: 'swarm_listFeeds', approval: null },
-        ],
+        sent: [{ method: 'swarm_writeFeedEntry', approval: 'auto' }],
       });
     expect(problemsOf(kase, closed(BEE))).toEqual([]);
     const wrong = problemsOf(kase, closed({ ...BEE, id: 'wrong' }));
@@ -220,10 +210,7 @@ describe("a fixed feed's prompt and the requests main sent", () => {
       answer: { closed: 'dismissed' },
       submitted: null,
       outcome: { error: { code: 4001, message: 'User rejected feed access' } },
-      sent: [
-        { method: 'swarm_writeFeedEntry', approval: 'auto' },
-        { method: 'swarm_listFeeds', approval: null },
-      ],
+      sent: [{ method: 'swarm_writeFeedEntry', approval: 'auto' }],
     });
     expect(problemsOf(kase, missing)).toEqual(['step 0: the feed prompt for swarm_writeFeedEntry names no publisher']);
   });

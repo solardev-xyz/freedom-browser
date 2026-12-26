@@ -558,14 +558,8 @@ function stepFeedName(step) {
   return feedNameOf(typeof typed?.string === 'string' ? typed.string : undefined);
 }
 
-/**
- * The publisher main's prompt must name for a step's fixed feed, found
- * independently of main's own matching: the identity of `view` (main's
- * reading of the site's identities) that the case's feed store records as
- * the feed's (`identityId`), where its owner is the feed's stored owner; or
- * null where the feed, its identity or that owner isn't there.
- */
-function publisherWanted(kase, step, view) {
+/** The case's stored record of a step's fixed feed, or null. */
+function storedFeed(kase, step) {
   const name = stepFeedName(step);
   let feeds;
   try {
@@ -574,11 +568,24 @@ function publisherWanted(kase, step, view) {
     feeds = null;
   }
   const stored = name !== undefined ? feeds?.origins?.[kase.origin]?.feeds : null;
-  const feed = stored && Object.hasOwn(stored, name) ? stored[name] : null;
-  if (!feed || typeof feed.owner !== 'string') return null;
+  return stored && Object.hasOwn(stored, name) ? stored[name] : null;
+}
+
+/**
+ * The publisher main's prompt must name for a step's fixed feed, found
+ * independently of main: the identity of `view` (main's reading of the
+ * site's identities) that the feed's writes sign with as the case's feed
+ * store records it, its own (`identityId`) while the site still holds it,
+ * else the site's active one (fc-swarm-provider's `feed_identity`); null for
+ * no such feed. The feed's stored owner, which can name another key, plays
+ * no part (freedom-core #756).
+ */
+function publisherWanted(kase, step, view) {
+  const feed = storedFeed(kase, step);
+  if (!feed) return null;
   const identities = Array.isArray(view?.identities) ? view.identities : [];
-  const identity = identities.find((candidate) => candidate?.id === feed.identityId);
-  return identity && typeof identity.owner === 'string' && identity.owner.toLowerCase() === feed.owner.toLowerCase() ? identity : null;
+  const own = identities.find((candidate) => candidate?.id === feed.identityId && candidate.stored !== false);
+  return own ?? identities.find((candidate) => candidate?.id === view?.activeIdentityId) ?? null;
 }
 
 /**
@@ -659,18 +666,17 @@ function feedsWithoutFixedActivations(kase, feedsText) {
 
 /**
  * The `swarm.request`s main sends the core for a step, each its method and
- * approval: the feeds listed before each fixed feed's prompt (a valid name
- * only: page-swarm.js `feedPublisher`), then the step's own where the
- * reference's reached its backend (its `service` event, with the approval
- * the reference gave it; `swarm_unsubscribe` never reaches the core, D5).
- * A `MAIN_ASKS` case names its own.
+ * approval: the step's own where the reference's reached its backend (its
+ * `service` event, with the approval the reference gave it;
+ * `swarm_unsubscribe` never reaches the core, D5), but none for a fixed
+ * feed's write its prompt approved where main answers it itself (`quiet`:
+ * no such feed, or a publisher that can't sign; freedom-core #756). A
+ * `MAIN_ASKS` case names its own.
  */
-function sentWanted(step, asks) {
+function sentWanted(step, asks, quiet = false) {
   if (asks) return asks.sent;
   const out = [];
-  if (FIXED_PUBLISHER.has(step.method) && stepFeedName(step) !== undefined) {
-    for (const prompt of promptsOf(step)) if (prompt.kind === 'swarm.feed') out.push({ method: 'swarm_listFeeds', approval: null });
-  }
+  if (quiet) return out;
   const service = (step.events || []).find((event) => event.service)?.service;
   if (service && step.method !== 'swarm_unsubscribe') {
     // How main approved it: as the reference recorded it where it did;
@@ -749,7 +755,7 @@ const MAIN_ASKS = Object.freeze({
     answer: FEED_REJECTED,
     prompts: ['swarm.feed'],
     requests: 'reference',
-    sent: [{ method: 'swarm_writeFeedEntry', approval: 'auto' }, { method: 'swarm_listFeeds', approval: null }],
+    sent: [{ method: 'swarm_writeFeedEntry', approval: 'auto' }],
   },
   'write-soc-rule-off-before-write': {
     why: "the rule turned off mid-write: the core's late refusal, then this write's prompt (closed)",
@@ -993,7 +999,13 @@ function compareCase(kase, record) {
     // Every swarm.request main sent for the step, each its method and
     // approval, in order: nothing early-refused sent besides.
     const sent = (ran.sent || []).map(({ method, approval }) => ({ method, approval: approval ?? null }));
-    const wantSent = sentWanted(step, asks);
+    // A fixed feed's prompt main answers itself once approved: a valid name
+    // the case's store has no feed for, or a publisher that can't sign.
+    const fixedView = FIXED_PUBLISHER.has(step.method) ? ran.prompts.find((p) => p.kind === 'swarm.feed')?.view : null;
+    const quiet =
+      Boolean(fixedView) &&
+      ((stepFeedName(step) !== undefined && !storedFeed(kase, step)) || publisherWanted(kase, step, fixedView)?.unavailable === true);
+    const wantSent = sentWanted(step, asks, quiet);
     if (!isDeepStrictEqual(sent, wantSent)) problems.push(`step ${k} sent: ${show(sent)} against ${show(wantSent)}`);
     if (asks) {
       // Main's prompts, each closed: their kinds, a fixed feed's checked.

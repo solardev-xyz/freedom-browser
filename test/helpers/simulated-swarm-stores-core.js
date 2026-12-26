@@ -294,6 +294,30 @@ function simulatedSwarmStores({ moved = true, fetchManifest = null, fail = null 
         true,
         ({ feeds }, m) => feeds.getEthereumWalletIdentityReferences(m.wallet_index),
       ],
+      // The core's own (freedom-core #756, no reference function): the
+      // identity a write of feed `name` signs with (its own while the site
+      // has it, else the active one) and its owner, null where it can't
+      // sign; null for no such feed.
+      getFeedSigningIdentity: [
+        { key: S, name: S },
+        true,
+        async ({ feeds }, m) => {
+          const entry = feeds.getOriginEntry(m.key);
+          const feed = entry?.feeds && Object.hasOwn(entry.feeds, m.name) ? entry.feeds[m.name] : null;
+          if (!feed) return null;
+          const identityId = entry.identities?.[feed.identityId] ? feed.identityId : (entry.activeIdentityId ?? null);
+          if (!identityId) return { identityId: null, owner: null };
+          let owner;
+          try {
+            const state = await feeds.getOriginIdentityStateWithOwners(m.key);
+            const identity = state.identities.find((one) => one.id === identityId);
+            owner = identity && !identity.unavailable && typeof identity.owner === 'string' ? identity.owner : null;
+          } catch {
+            owner = null;
+          }
+          return { identityId, owner };
+        },
+      ],
     },
     'swarm.history': {
       list: [{}, false, ({ history }) => history.getEntries()],

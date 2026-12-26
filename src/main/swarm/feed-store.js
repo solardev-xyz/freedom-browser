@@ -149,6 +149,9 @@ const coreOps = Object.freeze({
   assertFeedGrantable: (key) => shellOp('assertFeedGrantable', { key }),
   getEthereumWalletIdentityReferences: (walletIndex) =>
     shellOp('getEthereumWalletIdentityReferences', { wallet_index: walletIndex }),
+  // `{ identityId, owner }` a write of feed `name` signs with (owner null
+  // where that identity can't sign), or null for no such feed (#756).
+  getFeedSigningIdentity: (key, name) => shellOp('getFeedSigningIdentity', { key, name }),
 });
 
 /**

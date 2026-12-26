@@ -933,6 +933,9 @@ describe('what each template shows and sends', () => {
     // One that can't sign: no "Always allow".
     const unavailable = render('swarm.feed', { ...fixed, publisher: { ...publisher, unavailable: true } });
     expect(inputs(unavailable.body, 'checkbox')).toEqual([]);
+    expect(texts(unavailable.body)).toContain(
+      "App identity 3 can't sign, so Freedom can't write this feed. Choose another publisher identity for this site."
+    );
     expect(unavailable.form.choices()).toEqual({});
   });
 

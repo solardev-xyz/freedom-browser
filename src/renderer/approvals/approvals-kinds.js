@@ -851,7 +851,10 @@
         const name = publisher.label || publisher.id;
         const shown = option(publisher, name);
         body.append(ui.own(shown.label, shown.detail));
-        if (publisher.unavailable) return { choices: () => ({}) };
+        if (publisher.unavailable) {
+          body.append(ui.note(`${name} can't sign, so Freedom can't write this feed. Choose another publisher identity for this site.`));
+          return { choices: () => ({}) };
+        }
         // What "Always allow" covers: this publisher's feeds; where it isn't
         // the site's active identity, it becomes it.
         if (publisher.id !== view.activeIdentityId) {
