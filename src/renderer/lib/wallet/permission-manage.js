@@ -507,19 +507,38 @@ function setSwarmControlError(control, message) {
 const swarmSwitchNotes = new Map();
 
 // What each status of a feed or signing rule says on its row
-// (`swarmRuleStatus`), or null for none; and whether it offers Remove.
+// (`swarmRuleStatus`), or null for none; and whether it offers Remove. A
+// feed rule saved for another identity doesn't come back by switching to it
+// in Permissions, which clears feed auto-approval (feed-store.js
+// `switchingSigner`); a signing rule does.
 const RULE_REASONS = {
-  'no-publisher': {
-    text: 'Saved with no publisher identity, so it applies to none and this site asks each time. “Always allow” on its next request turns it on for the active identity.',
-    remove: true,
+  feeds: {
+    'no-publisher': {
+      text: 'Saved with no publisher identity, so it applies to none and this site asks each time. “Always allow” on its next feed request turns it on for the selected identity.',
+      remove: true,
+    },
+    'other-publisher': {
+      text: 'Saved for another publisher identity, so this site asks each time. Switching identities here clears feed auto-approval; “Always allow” on a feed request allows the selected identity again.',
+      remove: true,
+    },
+    unconfirmed: {
+      text: 'Unconfirmed: unlock your vault to check that it covers this site’s publisher identity.',
+      remove: false,
+    },
   },
-  'other-publisher': {
-    text: 'Saved for another publisher identity, so this site asks each time. It applies again if that identity becomes this site’s active one.',
-    remove: true,
-  },
-  unconfirmed: {
-    text: 'Unconfirmed: unlock your vault to check that it covers this site’s publisher identity.',
-    remove: false,
+  signing: {
+    'no-publisher': {
+      text: 'Saved with no publisher identity, so it applies to none and this site asks each time. “Always allow” on its next signing request turns it on for the selected identity.',
+      remove: true,
+    },
+    'other-publisher': {
+      text: 'Saved for another publisher identity, so this site asks each time. It applies again if that identity becomes this site’s active one.',
+      remove: true,
+    },
+    unconfirmed: {
+      text: 'Unconfirmed: unlock your vault to check that it covers this site’s publisher identity.',
+      remove: false,
+    },
   },
 };
 
@@ -527,7 +546,7 @@ const RULE_REASONS = {
 function renderRuleReason(type, toggle, status) {
   const reason = swarmRuleReasons[type];
   if (!reason?.row) return;
-  const said = RULE_REASONS[status] ?? null;
+  const said = RULE_REASONS[type]?.[status] ?? null;
   reason.row.classList.toggle('hidden', !said);
   if (reason.text) reason.text.textContent = said ? said.text : '';
   reason.remove?.classList.toggle('hidden', !said?.remove);

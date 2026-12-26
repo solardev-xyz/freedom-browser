@@ -852,13 +852,13 @@
         const shown = option(publisher, name);
         body.append(ui.own(shown.label, shown.detail));
         if (publisher.unavailable) {
-          body.append(ui.note(`${name} can't sign, so Freedom can't write this feed. Choose another publisher identity for this site.`));
+          body.append(ui.note(`${name} can't sign, so Freedom can't write this feed. Publishing as another identity needs a new feed name.`));
           return { choices: () => ({}) };
         }
         // What "Always allow" covers: this publisher's feeds; where it isn't
         // the site's active identity, it becomes it.
         if (publisher.id !== view.activeIdentityId) {
-          body.append(ui.note(`This feed signs as ${name}. Always allow also uses ${name} for new feeds and signing on this site.`));
+          body.append(ui.note(`This feed signs as ${name}. Always allow also makes ${name} this site’s default for new feeds and signing.`));
         }
         const always = ui.checkbox(`Always allow feeds published by ${name}. Other publishers still ask.`);
         body.append(always.element);
@@ -870,6 +870,10 @@
       }
       const picker = ui.radios('identity', options, view.activeIdentityId);
       body.append(ui.section('Publisher identity'), picker.element);
+      // Picking another identity than the active one makes it the site's.
+      if (view.identities.length > 0 || view.newIdentity) {
+        body.append(ui.note('Choosing another identity than the active one makes it this site’s default for new feeds and signing.'));
+      }
       if (soc && view.identities.some((identity) => identity.shared)) {
         body.append(
           ui.note(
@@ -879,7 +883,7 @@
       }
       const always = ui.checkbox(
         feeds
-          ? 'Always allow this site to manage feeds without asking'
+          ? 'Always allow feeds published by the selected identity. Other publishers still ask.'
           : 'Always allow this site to sign and use its encryption key without asking'
       );
       body.append(always.element);

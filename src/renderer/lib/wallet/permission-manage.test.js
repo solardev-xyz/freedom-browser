@@ -1243,17 +1243,23 @@ describe('the Swarm auto-approve toggles: publish (PRQ-7c), feeds and signing (P
     expect(toggle.checked).toBe(false);
   });
 
-  test('another publisher says the rule applies again when that identity is active again', async () => {
+  // Codex's second look: a feed rule saved for another identity doesn't come
+  // back by switching to it here, which clears feed auto-approval; a signing
+  // rule does come back.
+  test.each([
+    ['feeds', 'Switching identities here clears feed auto-approval; “Always allow” on a feed request allows the selected identity again.'],
+    ['signing', 'It applies again if that identity becomes this site’s active one.'],
+  ])('a %s rule for another publisher says how it comes back', async (type, said) => {
     const ctx = await loadPermissionManage();
-    await showSwarm(ctx, true, 'feeds');
+    await showSwarm(ctx, true, type);
     global.window.swarmPermissions.getPermission.mockResolvedValue({
       origin: 'bzz://aaaa',
-      autoApprove: { feeds: true },
-      feedsSigner: `0x${'ab'.repeat(20)}`,
-      feedsSignerMatches: false,
+      autoApprove: { [type]: true },
+      [`${type}Signer`]: `0x${'ab'.repeat(20)}`,
+      [`${type}SignerMatches`]: false,
     });
     await ctx.mod.showSwarmPermissions('bzz://aaaa');
-    expect(ctx.elements['swarm-perms-feeds-reason-text'].textContent).toContain('It applies again if that identity becomes this site’s active one.');
+    expect(ctx.elements[`swarm-perms-${type}-reason-text`].textContent).toContain(said);
   });
 
   test.each(['publish', 'feeds', 'signing'])('%s: on can be turned off, and then shows disabled', async (type) => {

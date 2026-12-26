@@ -891,6 +891,15 @@ describe('what each template shows and sends', () => {
     expect(form.choices()).toBeNull();
     const feeds = render('swarm.feed', { ...VIEWS['swarm.feed'], method: 'swarm_createFeed', mode: 'feeds', name: 'blog', identifier: undefined });
     expect(feeds.heading).toBe('Feed Access');
+    // freedom-cored 0.49.0: "Always allow" covers the selected identity's
+    // feeds, and another pick changes the site's default.
+    const said = feeds.body.all().map((n) => n.text);
+    expect(said).toEqual(
+      expect.arrayContaining([
+        'Always allow feeds published by the selected identity. Other publishers still ask.',
+        'Choosing another identity than the active one makes it this site’s default for new feeds and signing.',
+      ])
+    );
   });
 
   // freedom-core #753: a feed's update or entry signs with the feed's own
@@ -921,7 +930,7 @@ describe('what each template shows and sends', () => {
     // Another than the active one: "Always allow" says it makes it active.
     const other = render('swarm.feed', { ...fixed, activeIdentityId: 'bee-wallet', publisher });
     expect(texts(other.body)).toContain(
-      'This feed signs as App identity 3. Always allow also uses App identity 3 for new feeds and signing on this site.'
+      'This feed signs as App identity 3. Always allow also makes App identity 3 this site’s default for new feeds and signing.'
     );
 
     // None found: said, and no "Always allow".
@@ -934,7 +943,7 @@ describe('what each template shows and sends', () => {
     const unavailable = render('swarm.feed', { ...fixed, publisher: { ...publisher, unavailable: true } });
     expect(inputs(unavailable.body, 'checkbox')).toEqual([]);
     expect(texts(unavailable.body)).toContain(
-      "App identity 3 can't sign, so Freedom can't write this feed. Choose another publisher identity for this site."
+      "App identity 3 can't sign, so Freedom can't write this feed. Publishing as another identity needs a new feed name."
     );
     expect(unavailable.form.choices()).toEqual({});
   });
