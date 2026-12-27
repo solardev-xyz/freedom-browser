@@ -49,6 +49,12 @@ function stubMainIpc(electronApp, acceptToOffer) {
       success: true,
       permissions: globalThis.__x402Permissions || [],
     }));
+    // The auto-pay screen reads a site's caps from the core here (its read
+    // says whether the caps file was read at all).
+    replace('x402:read-permissions', (_event, { origin } = {}) => ({
+      read: true,
+      permissions: (globalThis.__x402Permissions || []).filter((perm) => perm.origin === origin),
+    }));
     replace('x402:cancel', () => ({ success: true }));
     globalThis.__x402Updates = [];
     replace('x402:update-permission', (_event, patch) => {
