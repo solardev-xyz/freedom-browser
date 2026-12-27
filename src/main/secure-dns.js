@@ -14,9 +14,9 @@
  * - the bundled nodes (Swarm, IPFS, Radicle, Myotis), separate processes
  *   with their own resolvers.
  *
- * While Tor runs, `.onion` names reach no resolver here: the Tor PAC hands
+ * While Tor runs, `.onion` names reach no resolver here: the Tor proxy hands
  * them to Arti's SOCKS5 proxy, which resolves them inside Tor (tor-proxy.js),
- * and after a failed Tor start the PAC stays and they fail closed. With Tor
+ * and after a failed Tor start that proxy stays and they fail closed. With Tor
  * off (never started, or stopped on purpose) they go DIRECT, and Chromium
  * looks them up like any other name: through this DoH server, or the
  * system's DNS in Off or an Automatic fallback (probed on Electron 45.2.1;

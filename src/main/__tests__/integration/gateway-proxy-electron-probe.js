@@ -4,7 +4,7 @@
  * Runs inside a real Electron main process (Chromium's network stack is the
  * thing under test — it cannot be exercised from plain Jest/Node) and drives
  * the *real* modules: `src/main/ipfs/gateway-transport.js` for the transport
- * and `src/main/tor-proxy.js` for the PAC installed on the session.
+ * and `src/main/tor-proxy.js` for the `.onion` proxy installed on the session.
  *
  * It stands up three local servers:
  *   - an IPFS-gateway-shaped origin (a directory redirect, a gzipped file, a
@@ -26,7 +26,7 @@ const path = require('path');
 const zlib = require('zlib');
 
 const { gatewayFetch } = require('../../ipfs/gateway-transport');
-const { buildOnionPacScript, applyOnionProxy, clearOnionProxy } = require('../../tor-proxy');
+const { buildOnionProxyConfig, applyOnionProxy, clearOnionProxy } = require('../../tor-proxy');
 const { prefetchGatewayUrl } = require('../../ens-prefetch');
 const { updateService } = require('../../service-registry');
 
@@ -262,7 +262,8 @@ async function main() {
   // ---- Tor NOT up yet: the launch window (R2-F1) --------------------------
   // `startIpfs()` probes the configured gateway within ~1s of launch, while
   // `tor-manager` is still waiting for Arti's SOCKS bootstrap (seconds to
-  // ~120s), so no PAC is on the session yet and the onion URL resolves DIRECT.
+  // ~120s), so no Tor proxy is on the session yet and the onion URL resolves
+  // DIRECT.
   // The transport must refuse the dial outright: handing the name to Chromium
   // here is handing it to the system resolver.
   socksSeen.length = 0;
@@ -288,9 +289,9 @@ async function main() {
   beforeTor.originSeen = [...originSeen];
   results.onionGatewayBeforeTor = beforeTor;
 
-  // ---- Tor on: the real .onion PAC on the real session --------------------
+  // ---- Tor on: the real .onion proxy on the real session ------------------
   await applyOnionProxy(ses, `127.0.0.1:${socksPort}`);
-  results.pacScript = buildOnionPacScript(`127.0.0.1:${socksPort}`);
+  results.proxyConfig = buildOnionProxyConfig(`127.0.0.1:${socksPort}`);
   results.resolveProxy = {
     onionGateway: await ses.resolveProxy(`${onionGateway}${PROBE_PATH}`),
     remoteGateway: await ses.resolveProxy(`${remoteGateway}${PROBE_PATH}`),
@@ -328,7 +329,7 @@ async function main() {
     };
   }
 
-  // A loopback gateway is unaffected: same PAC, no proxy hop.
+  // A loopback gateway is unaffected: same proxy config, no proxy hop.
   socksSeen.length = 0;
   originSeen.length = 0;
   try {
