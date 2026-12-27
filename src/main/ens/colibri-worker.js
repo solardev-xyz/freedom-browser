@@ -14,6 +14,14 @@ const { isMainThread, parentPort, threadId, workerData } = require('node:worker_
 // threat model legible.
 const PRIVACY_MODE = 'basic';
 const MAX_LATEST_AGE_SECONDS = 60;
+// Colibri 3.2.5 refreshes its fork-epoch table from
+// `/eth/v1/config/fork_schedule` before a read, asking the package's built-in
+// public beacon APIs first and the prover last (#472 upstream). That contacts
+// third-party hosts the user never configured, which #1059 rules out for
+// every read. Skipping it keeps the fork epochs compiled into the pinned
+// build, as at 3.2.4: a fork scheduled after that build is picked up by the
+// Colibri bump that ships it, not from an unconfigured server.
+const SKIP_FORK_SCHEDULE = true;
 const MAX_ERROR_MESSAGE = 2000;
 // colibri-runtime.js's refusal on an instance retired after a trap.
 const RETIRED_RUNTIME_ERROR = /Colibri WASM runtime was retired after a trap/;
@@ -216,6 +224,7 @@ function createColibriService({ runtime, storageDir, post }) {
         privacy_mode: PRIVACY_MODE,
         proofStrategy: Strategy.VerifiedOnly,
         max_latest_age_seconds: MAX_LATEST_AGE_SECONDS,
+        skip_fork_schedule: SKIP_FORK_SCHEDULE,
       });
       clients.set(clientId, client);
     }

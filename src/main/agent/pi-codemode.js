@@ -1,15 +1,48 @@
 'use strict';
 
+// Pi 1.5 listed declarations within 3000 estimated tokens; Pi 1.10 defaults to
+// names only. Keep the catalogue the model sees unchanged.
+const CODEMODE_INLINE_BUDGET = 3000;
+
 // Use Pi's sandbox and nested-tool pipeline without loading filesystem extensions.
-// This factory only registers one tool; its small host API stays session-owned.
-function createFreedomCodemode(sdk, sessionManager, getSession) {
+// This factory registers one tool and one prompt hook; its small host API stays
+// session-owned. Freedom registers no pending namespaces and fixes each
+// session's tools at creation, so the `codemode` section that Pi would rebuild
+// before every prompt is computed once, by calling the extension's own hook.
+// `getAllTools` returns tools with Pi's `exposure`; `getActiveToolNames` names
+// the tools declared to the model, codemode included.
+function createFreedomCodemode(sdk, { sessionManager, getAllTools, getActiveToolNames }) {
   let tool;
-  sdk.createCodemodeExtension({ mode: 'on', models: false })({
+  let beforeAgentStart;
+  sdk.createCodemodeExtension({ mode: 'on', models: false, inlineBudget: CODEMODE_INLINE_BUDGET })({
     getSettings: () => ({}),
     registerTool: definition => { tool = definition; },
     appendEntry: (type, data) => sessionManager.appendCustomEntry(type, data),
-    getAllTools: () => getSession()?.getAllTools() || [],
+    getAllTools,
+    getActiveTools: getActiveToolNames,
+    getPendingNamespaces: () => [],
+    on: (event, handler) => {
+      // An unknown hook would silently change what the model sees; fail the
+      // pinned-version qualification instead.
+      if (event !== 'before_agent_start' || beforeAgentStart) {
+        throw new Error(`Freedom's codemode host does not support Pi event ${event}`);
+      }
+      beforeAgentStart = handler;
+    },
   });
+  if (!tool || !beforeAgentStart) throw new Error('Pi codemode extension did not register its tool and prompt hook');
+  // Pi points the model at its docs by absolute install path. Freedom's agent
+  // cannot read that file, and the path can name the user's account.
+  tool.description = tool.description.split('\n')
+    .filter(line => !line.startsWith('When a script does not work as described:')).join('\n');
+  if (tool.description.includes('codemode.md')) throw new Error('Pi codemode description still names its docs path');
+  // The `codemode` system prompt section: the tools and namespaces scripts can
+  // call beyond those declared to the model, or undefined when there are none.
+  const section = () => {
+    const systemPromptOptions = { sections: {} };
+    beforeAgentStart({ type: 'before_agent_start', systemPromptOptions });
+    return systemPromptOptions.sections.codemode;
+  };
   const execute = tool.execute.bind(tool);
   tool.execute = async (id, input, signal, onUpdate, ctx) => {
     const { parseCodemodeSource } = await import('@earendil-works/pi-codemode/source');
@@ -56,7 +89,12 @@ function createFreedomCodemode(sdk, sessionManager, getSession) {
     if (shortened) content.push({ type: 'text', text: '[Output limit reached; shortened in memory. No full output file was saved; print a smaller selection or read the scoped source again.]' });
     return { ...result, content };
   };
-  return tool;
+  return { tool, section };
+}
+
+// Pi renders custom system prompt sections as XML-style blocks.
+function renderCodemodeSection(section) {
+  return section ? `<codemode>\n${section}\n</codemode>` : '';
 }
 
 // Only these Freedom-owned readers can overlap. Browser calls share an active
@@ -88,4 +126,4 @@ const COMMON_CODEMODE_PROMPT = `Choose codemode yourself when batching tool call
 const CODEMODE_PROMPT = `${COMMON_CODEMODE_PROMPT} Use background helpers for parallel browser work in separate scopes. Use durable project or helper evidence after reopening a conversation.`;
 const HELPER_CODEMODE_PROMPT = `${COMMON_CODEMODE_PROMPT} Scripts can use only the tools supplied for your assignment, with the same file and tab scope as ordinary calls. Codemode does not grant commands, additional access or delegation. Ask the parent for missing capabilities. On a follow-up, recheck any retained evidence against your current assignment and scope.`;
 
-module.exports = { createFreedomCodemode, serializeSessionTools, CODEMODE_PROMPT, HELPER_CODEMODE_PROMPT };
+module.exports = { createFreedomCodemode, renderCodemodeSection, serializeSessionTools, CODEMODE_PROMPT, HELPER_CODEMODE_PROMPT };

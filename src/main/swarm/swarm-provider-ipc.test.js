@@ -56,6 +56,9 @@ jest.mock('./storage-service', () => {
     describeAddBatch: (...args) => mockStorage.describeAddBatch(...args),
     connectBatch: (...args) => mockStorage.connectBatch(...args),
     signIn: (...args) => mockStorage.signIn(...args),
+    // The param checks are the real ones: they read nothing.
+    checkAddBatchParams: actual.checkAddBatchParams,
+    checkSignInRequest: actual.checkSignInRequest,
   };
 });
 const mockGetStamps = jest.fn(async () => []);
@@ -138,6 +141,8 @@ jest.mock('./feed-service', () => ({
   writeFeedPayload: mockWriteFeedPayload,
   readFeedPayload: mockReadFeedPayload,
   buildTopicString: mockBuildTopicString,
+  unwritablePayloadError: () =>
+    Object.assign(new Error('A feed entry needs at least 1 byte of data'), { reason: 'payload_too_large' }),
 }));
 
 const mockPublishChunk = jest.fn();
@@ -148,6 +153,7 @@ const mockWriteSingleOwnerChunk = jest.fn();
 const mockReadSingleOwnerChunk = jest.fn();
 const mockGetSignerAddress = jest.fn();
 const mockPublishSignedSoc = jest.fn();
+const mockSignedSocError = jest.fn(() => null);
 jest.mock('./chunk-service', () => ({
   publishChunk: mockPublishChunk,
   readChunk: mockReadChunk,
@@ -155,6 +161,7 @@ jest.mock('./chunk-service', () => ({
   readData: mockReadData,
   writeSingleOwnerChunk: mockWriteSingleOwnerChunk,
   publishSignedSingleOwnerChunk: mockPublishSignedSoc,
+  signedSingleOwnerChunkError: mockSignedSocError,
   readSingleOwnerChunk: mockReadSingleOwnerChunk,
   getSignerAddress: mockGetSignerAddress,
 }));
@@ -216,6 +223,9 @@ global.fetch = jest.fn();
 
 const {
   registerSwarmProviderIpc,
+  checkSwarmRequestParams,
+  PARAM_CHECKS,
+  KNOWN_METHODS,
   checkSwarmPreFlight,
   checkBeeReachable,
   validateVirtualPath,
@@ -4145,6 +4155,184 @@ describe('swarm-provider-ipc', () => {
         listeners['destroyed']();
         expect(mockRegistryCancelByWebContents).toHaveBeenCalledTimes(2);
       });
+    });
+  });
+
+  // #1609: the chrome asks main for these checks before any prompt.
+  describe('param checks before a prompt (swarm:provider-check-params)', () => {
+    const HEX64 = 'a'.repeat(64);
+    const checkParams = (method, params, origin = 'https://app.example') =>
+      ipcHandlers['swarm:provider-check-params']({}, { method, params, origin });
+
+    // One request main refuses for its params alone, per method that has
+    // params and prompts.
+    const INVALID = {
+      swarm_publishData: { data: 'x' },
+      swarm_publishFiles: { files: [] },
+      swarm_getUploadStatus: { tagUid: 0 },
+      swarm_publishChunk: { data: '' },
+      swarm_publishSingleOwnerChunk: { owner: '0x12', identifier: HEX64, signature: 'b'.repeat(130), data: 'x' },
+      swarm_createFeed: { name: '' },
+      swarm_updateFeed: { feedId: 'feed', reference: 'xyz' },
+      swarm_writeFeedEntry: { name: 'feed' },
+      swarm_writeSingleOwnerChunk: { identifier: `0x${HEX64}`, data: 'x' },
+      swarm_deriveSharedSecrets: { publicKeys: [] },
+      swarm_sendPss: { topic: 't', recipient: 'zz', targets: 'abcd', data: 'x' },
+      swarm_sendGsoc: { topic: '', data: 'x' },
+      swarm_subscribe: { kind: 'chat', topic: 't' },
+      swarm_openAct: { reference: 'nope' },
+      swarm_addBatch: { batchId: 'nope' },
+      swarm_signIn: {},
+    };
+
+    test('registers swarm:provider-check-params', () => {
+      expect(ipcHandlers['swarm:provider-check-params']).toBeDefined();
+    });
+
+    test('every method that prompts has a check, or takes no params', () => {
+      const PUBLIC = [
+        'swarm_getCapabilities',
+        'swarm_readFeedEntry',
+        'swarm_readChunk',
+        'swarm_readData',
+        'swarm_readSingleOwnerChunk',
+        'swarm_listFeeds',
+        'swarm_unsubscribe',
+      ];
+      const NO_PARAMS = [
+        'swarm_requestAccess',
+        'swarm_getSigningIdentity',
+        'swarm_getEncryptionKey',
+        'swarm_getMessagingIdentity',
+        'swarm_getStorageOwner',
+        'swarm_getStorageStatus',
+      ];
+      const unaccounted = KNOWN_METHODS.filter(
+        (method) => !PUBLIC.includes(method) && !NO_PARAMS.includes(method) && !(method in PARAM_CHECKS)
+      );
+      expect(unaccounted).toEqual([]);
+      expect(Object.keys(INVALID).sort()).toEqual(Object.keys(PARAM_CHECKS).sort());
+    });
+
+    test.each(Object.entries(INVALID))('%s: an invalid request gets -32602', (method, params) => {
+      const error = checkParams(method, params);
+      expect(error).toEqual(expect.objectContaining({ code: -32602 }));
+      expect(typeof error.message).toBe('string');
+    });
+
+    test('the three requests from #1609 get main\'s exact errors', () => {
+      expect(checkParams('swarm_signIn', {})).toEqual({
+        code: -32602,
+        message: 'nonce must be at least 8 alphanumeric characters',
+        data: { reason: 'invalid_params' },
+      });
+      expect(checkParams('swarm_writeSingleOwnerChunk', { identifier: `0x${HEX64}`, data: 'x' })).toEqual({
+        code: -32602,
+        message: 'identifier must be a 64-character hex string',
+        data: { reason: 'invalid_identifier' },
+      });
+      mockSignedSocError.mockReturnValueOnce(
+        Object.assign(new Error('signature must end in a recovery byte of 27 or 28'), { reason: 'invalid_signature' })
+      );
+      expect(
+        checkParams('swarm_publishSingleOwnerChunk', {
+          owner: `0x${'1'.repeat(40)}`,
+          identifier: HEX64,
+          signature: `0x${'b'.repeat(128)}00`,
+          data: 'x',
+        })
+      ).toEqual({
+        code: -32602,
+        message: 'signature must end in a recovery byte of 27 or 28',
+        data: { reason: 'invalid_signature' },
+      });
+      expect(mockSignedSocError).toHaveBeenCalledWith(
+        expect.objectContaining({ owner: '1'.repeat(40), identifier: HEX64, signature: `0x${'b'.repeat(128)}00` })
+      );
+    });
+
+    // Two checks the handlers run later, at write time, are in the
+    // pre-prompt check too; execute keeps its own order for them.
+    test('an empty feed entry is refused before the prompt, as feed-service refuses it', () => {
+      expect(checkParams('swarm_writeFeedEntry', { name: 'feed', data: '' })).toEqual({
+        code: -32602,
+        message: 'A feed entry needs at least 1 byte of data',
+        data: { reason: 'payload_too_large' },
+      });
+      expect(checkParams('swarm_writeFeedEntry', { name: 'feed', data: 'x' })).toBeNull();
+    });
+
+    test('execute leaves the SOC signature check to the publish, after the owner checks', async () => {
+      mockGetPermission.mockReturnValue({ origin: 'myapp.eth', connectedAt: 1, lastUsed: 1, autoApprove: {} });
+      mockGetFreedomSigningAddresses.mockResolvedValue({ addresses: new Set(['1'.repeat(40)]), complete: true });
+      const result = await invokeProvider('swarm_publishSingleOwnerChunk', {
+        owner: `0x${'1'.repeat(40)}`,
+        identifier: HEX64,
+        signature: `0x${'b'.repeat(128)}00`,
+        data: 'x',
+      }, 'myapp.eth', { approval: 'user' });
+      expect(result.error).toEqual(expect.objectContaining({ code: 4100, data: { reason: 'freedom_identity' } }));
+      expect(mockSignedSocError).not.toHaveBeenCalled();
+    });
+
+    test('a sign-in from a page that cannot sign in is refused too', () => {
+      expect(checkParams('swarm_signIn', { nonce: 'abcdefgh' }, 'bzz://myapp.eth')).toEqual(
+        expect.objectContaining({ code: -32602, data: { reason: 'unsupported_origin' } })
+      );
+      expect(checkParams('swarm_signIn', { nonce: 'abcdefgh' }, 'https://app.example')).toBeNull();
+    });
+
+    test.each([
+      ['swarm_publishData', { data: 'hello', contentType: 'text/plain' }],
+      ['swarm_writeSingleOwnerChunk', { identifier: HEX64, data: 'x' }],
+      ['swarm_createFeed', { name: 'feed' }],
+      ['swarm_sendGsoc', { topic: 'room', data: 'x' }],
+      ['swarm_subscribe', { kind: 'gsoc', topic: 'room' }],
+      ['swarm_addBatch', { batchId: HEX64 }],
+      ['swarm_getSigningIdentity', undefined],
+      ['swarm_unknownMethod', { anything: true }],
+      ['toString', {}],
+    ])('%s: a request with nothing wrong in its params gets null', (method, params) => {
+      expect(checkParams(method, params)).toBeNull();
+    });
+
+    // Main still refuses on execute, with the same error: the check is the
+    // handlers' own first step, not a copy.
+    test.each(
+      Object.entries(INVALID).filter(([method]) =>
+        // Their handlers hand the params to the (mocked) storage-service,
+        // which runs the same check (storage-service.test.js); openAct
+        // refuses an unclassifiable sender first.
+        !['swarm_addBatch', 'swarm_signIn', 'swarm_openAct'].includes(method)
+      )
+    )('%s: execute answers with the same error', async (method, params) => {
+      mockGetPermission.mockReturnValue({ origin: 'myapp.eth', connectedAt: 1, lastUsed: 1, autoApprove: {} });
+      mockHasFeedGrant.mockReturnValue(true);
+      mockHasMessagingGrant.mockReturnValue(true);
+      const expected = checkParams(method, params);
+      const result = await invokeProvider(method, params, 'myapp.eth', { webContentsId: 7, approval: 'user' });
+      expect(result.error).toEqual(expected);
+      expect(mockGetPublishReadiness).not.toHaveBeenCalled();
+    });
+
+    test('an unconnected origin still gets 4100 from execute, before its params', async () => {
+      mockGetPermission.mockReturnValue(null);
+      const result = await invokeProvider('swarm_signIn', {}, 'myapp.eth');
+      expect(result.error.code).toBe(4100);
+    });
+
+    test('a check that throws leaves the decision to execute', () => {
+      mockSignedSocError.mockImplementationOnce(() => {
+        throw new Error('boom');
+      });
+      expect(
+        checkSwarmRequestParams('swarm_publishSingleOwnerChunk', {
+          owner: `0x${'1'.repeat(40)}`,
+          identifier: HEX64,
+          signature: `0x${'b'.repeat(128)}1b`,
+          data: 'x',
+        }, 'myapp.eth')
+      ).toBeNull();
     });
   });
 });

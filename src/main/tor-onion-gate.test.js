@@ -3,7 +3,7 @@ const { isOnionUrl, onionNoticeUrl, isOnionNotice, makeOnionGate } = require('./
 const ONION = 'http://exampleonionaddressxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion/';
 
 describe('.onion addresses outside Tor windows (#1248)', () => {
-  test('matches onion hosts the way the PAC does', () => {
+  test('matches onion hosts the way the Tor proxy does', () => {
     for (const url of [
       ONION,
       'https://sub.example.onion:8443/path?q=1',

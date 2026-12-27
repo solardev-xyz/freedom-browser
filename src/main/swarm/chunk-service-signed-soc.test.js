@@ -9,17 +9,21 @@ const { Bee, PrivateKey } = require('@ethersphere/bee-js');
 const { Wallet, keccak256, concat, getBytes } = require('ethers');
 
 const mockSelectBestBatch = jest.fn();
+const mockNode = { ready: true };
 jest.mock('./swarm-service', () => {
   const { Bee: RealBee } = jest.requireActual('@ethersphere/bee-js');
   const bee = new RealBee('http://127.0.0.1:1633');
   return {
-    getBee: () => bee,
+    getBee: () => {
+      if (!mockNode.ready) throw new Error('Swarm node is not ready');
+      return bee;
+    },
     selectBestBatch: (...args) => mockSelectBestBatch(...args),
     toHex: (value) => (value && typeof value.toHex === 'function' ? value.toHex() : String(value || '')),
   };
 });
 
-const { publishSignedSingleOwnerChunk } = require('./chunk-service');
+const { publishSignedSingleOwnerChunk, signedSingleOwnerChunkError } = require('./chunk-service');
 
 const BATCH = 'aa'.repeat(32);
 const KEY = '0x' + '42'.repeat(32);
@@ -55,6 +59,7 @@ function mockUploadOk(reference) {
 
 describe('publishSignedSingleOwnerChunk', () => {
   beforeEach(() => {
+    mockNode.ready = true;
     global.fetch = jest.fn();
     mockSelectBestBatch.mockReset().mockResolvedValue(BATCH);
   });
@@ -109,7 +114,7 @@ describe('publishSignedSingleOwnerChunk', () => {
   });
 
   const data = Buffer.from('payload');
-  test.each([
+  const TAMPERED = [
     ['another owner', (s) => ({ ...s, owner: new Wallet('0x' + '43'.repeat(32)).address })],
     ['another identifier', (s) => ({ ...s, identifier: '08'.repeat(32) })],
     ['other data', (s) => ({ ...s, data: Buffer.from('payloaD') })],
@@ -121,7 +126,8 @@ describe('publishSignedSingleOwnerChunk', () => {
     ['a recovery byte of 0', (s) => ({ ...s, signature: s.signature.slice(0, 128) + '00' })],
     ['a recovery byte of 29', (s) => ({ ...s, signature: s.signature.slice(0, 128) + '1d' })],
     ['a short signature', (s) => ({ ...s, signature: s.signature.slice(0, 128) })],
-  ])('refuses %s before choosing a batch or uploading', async (_label, tamper) => {
+  ];
+  test.each(TAMPERED)('refuses %s before choosing a batch or uploading', async (_label, tamper) => {
     const signed = { ...signWithBeeJs(data), data };
     const onVerified = jest.fn();
 
@@ -130,6 +136,31 @@ describe('publishSignedSingleOwnerChunk', () => {
     expect(onVerified).not.toHaveBeenCalled();
     expect(mockSelectBestBatch).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  // The check the chrome asks for before the publish prompt (#1609): the
+  // same refusal, with nothing sent anywhere.
+  describe('signedSingleOwnerChunkError', () => {
+    test.each(TAMPERED)('gives the publish\'s own error for %s', async (_label, tamper) => {
+      const params = tamper({ ...signWithBeeJs(data), data });
+      const error = signedSingleOwnerChunkError(params);
+      expect(error).toMatchObject({ reason: 'invalid_signature' });
+      await expect(publishSignedSingleOwnerChunk(params)).rejects.toThrow(error.message);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    test('passes a chunk that verifies, signed by bee-js or a wallet', () => {
+      expect(signedSingleOwnerChunkError({ ...signWithBeeJs(data), data })).toBeNull();
+      expect(signedSingleOwnerChunkError({ ...signWithWallet(data), data })).toBeNull();
+    });
+
+    test('checks only the recovery byte while the node is not ready', () => {
+      mockNode.ready = false;
+      const signed = { ...signWithBeeJs(data), data };
+      expect(signedSingleOwnerChunkError({ ...signed, signature: signed.signature.slice(0, 128) + '00' }))
+        .toMatchObject({ reason: 'invalid_signature', message: 'signature must end in a recovery byte of 27 or 28' });
+      expect(signedSingleOwnerChunkError({ ...signed, identifier: '08'.repeat(32) })).toBeNull();
+    });
   });
 
   test('a node answering another reference is an error', async () => {

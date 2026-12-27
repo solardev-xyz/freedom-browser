@@ -33,6 +33,7 @@ const { ipcMain, webContents } = require('electron');
 const log = require('../logger');
 const IPC = require('../../shared/ipc-channels');
 const { getToken, getTokenKey } = require('../token-registry');
+const { isVaultLockedError } = require('../wallet/vault-errors');
 const {
   requestManualApprovalForAutoPay,
   getDetectedPayment,
@@ -263,10 +264,12 @@ function registerX402Ipc() {
   // EIP-3009 authorization on a bare chrome call: there is no
   // param-bound confirmation token, and `webContentsId`,
   // `detectionId`, `selectedAcceptIndex` and `grant` are all taken from
-  // the renderer as-is. What bounds it is that the payment requirements
+  // the renderer. What bounds it is that the payment requirements
   // themselves are main-held (a detected 402, so the renderer can only
-  // pick among a seller's own `accepts[]`), and that the channel is
-  // exposed only through the chrome preload. Note the renderer also
+  // pick among a seller's own `accepts[]`), that sign-flow.js refuses an
+  // asset outside the token list, a grant that is not a valid cap for
+  // the charge, and a signature that differs from the approved accept,
+  // and that the channel is exposed only through the chrome preload. Note the renderer also
   // chooses *which* detection is signed: on the tab-keyed path (no
   // detectionId) `webContentsId` selects the tab, so a compromised
   // chrome can approve any tab's pending main-held 402, not just the
@@ -377,7 +380,9 @@ function registerX402Ipc() {
       });
       return { success: true };
     } catch (err) {
-      if (err.code === 'X402_CUSTODY_CHANGED' && resume)
+      // Any failure other than a vault that locked again hands the charge
+      // to the approval card, so a failed auto-payment is never silent.
+      if (resume && (err.code === 'X402_CUSTODY_CHANGED' || !isVaultLockedError(err)))
         requestManualApprovalForAutoPay(id, resume.detection);
       return { success: false, error: err.message };
     }

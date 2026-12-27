@@ -1140,6 +1140,22 @@ describe('tabs ui behavior', () => {
     expect(mod.getActiveTab().pendingAbortUrl).toBeFalsy();
   });
 
+  // #1622: Electron fires no `destroyed` for a removed <webview>, so the
+  // dApp/Swarm/Radicle providers would never drop the closed tab's requests
+  // or withdraw its open prompt.
+  test('closing a tab tells its webview listeners it is destroyed, before removing it', async () => {
+    const { mod } = await loadTabsModule();
+    mod.setLoadTargetHandler(jest.fn());
+    await mod.initTabs();
+    const tab = mod.createTab('https://example.test');
+    const seen = [];
+    tab.webview.addEventListener('destroyed', () => seen.push(Boolean(tab.webview.parentNode)));
+
+    mod.closeTab(tab.id);
+
+    expect(seen).toEqual([true]);
+  });
+
   test('closing a tab during the phantom-abort window cancels the safety timer', async () => {
     // The 1500 ms self-clearing timer set by `navigateToUrl` must be
     // cleared when the tab is closed before the timer fires — otherwise

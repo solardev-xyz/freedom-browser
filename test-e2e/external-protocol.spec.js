@@ -194,6 +194,73 @@ test('a magnet: URL typed into the address bar opens in its handler instead of s
   await window.screenshot({ path: '/tmp/ext-406-magnet-prompt-app.png' });
 });
 
+// #1582: `localhost:8000` typed without http:// used to be taken for an app
+// link with the scheme `localhost:` and refused, so Enter did nothing. A
+// typed host:port opens the server, while a `scheme:digits` app link with a
+// handler still opens in its app.
+test('a typed host:port (localhost, IPv4, IPv6, single-label, dotted) opens the server', async ({
+  window,
+  electronApp,
+}) => {
+  // The harness answers http:// itself (no network); a fixture per URL
+  // stands in for the local server.
+  const pages = {
+    'http://localhost:8000/path?q=1': 'served localhost',
+    'http://127.0.0.1:8000/ip': 'served 127.0.0.1',
+    'http://[::1]:8000/v6': 'served ::1',
+    'http://myhost:3000/single': 'served myhost',
+    'http://example.com:8080/x': 'served example.com',
+  };
+  for (const [url, text] of Object.entries(pages)) {
+    await electronApp.evaluate(
+      (_e, { url, body }) => globalThis.__FREEDOM_TEST_HARNESS__.setContentFixture(url, { body }),
+      { url, body: `<!doctype html><title>local</title><div id="out">${text}</div>` }
+    );
+  }
+  await electronApp.evaluate(() =>
+    globalThis.__FREEDOM_TEST_HARNESS__.setExternalHandler('tel', 'Phone')
+  );
+  const input = window.locator('[data-test="address-input"]');
+  const served = () => evalInWebview(window, "document.getElementById('out')?.textContent || null");
+
+  await input.click();
+  await input.fill('localhost:8000/path?q=1');
+  await input.press('Enter');
+  await expect.poll(served, { timeout: 10_000 }).toBe('served localhost');
+  await expect(input).toHaveValue('http://localhost:8000/path?q=1');
+  await window.screenshot({ path: test.info().outputPath('localhost-port.png') });
+
+  await input.click();
+  await input.fill('127.0.0.1:8000/ip');
+  await input.press('Enter');
+  await expect.poll(served, { timeout: 10_000 }).toBe('served 127.0.0.1');
+
+  await input.click();
+  await input.fill('[::1]:8000/v6');
+  await input.press('Enter');
+  await expect.poll(served, { timeout: 10_000 }).toBe('served ::1');
+
+  // Single-label and dotted names: main is asked first, finds no app for
+  // `myhost:` / `example.com:`, and the bar opens them as hosts.
+  await input.click();
+  await input.fill('myhost:3000/single');
+  await input.press('Enter');
+  await expect.poll(served, { timeout: 10_000 }).toBe('served myhost');
+
+  await input.click();
+  await input.fill('example.com:8080/x');
+  await input.press('Enter');
+  await expect.poll(served, { timeout: 10_000 }).toBe('served example.com');
+  expect(await opens(electronApp)).toEqual([]);
+
+  // An app link of the same shape still goes to its app, and the page stays.
+  await input.click();
+  await input.fill('tel:12345');
+  await input.press('Enter');
+  await expect.poll(() => opens(electronApp), { timeout: 5_000 }).toEqual(['tel:12345']);
+  expect(await served()).toBe('served example.com');
+});
+
 // R1-M2: a cross-origin iframe (an ad) that the user clicks can set
 // `top.location = 'magnet:…'` — framebusting is allowed after activation — and
 // the resulting request is a navigation of the *main* frame. If Electron

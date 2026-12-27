@@ -77,7 +77,7 @@ Step 4's "stop and report if suspicious" applies to all three kinds.
       modules for Electron's ABI.
 
    Separately, these locked packages declare their own install scripts, which
-   `--ignore-scripts` also skips: `@google/genai`, `esbuild`, `keccak`,
+   `--ignore-scripts` also skips: `esbuild`, `keccak`,
    `node-hid`, `protobufjs`, `usb`, and the dev-only `@parcel/watcher`,
    `electron-winstaller` and `unrs-resolver`. List the current set with
    `node -e 'for (const [k, v] of Object.entries(require("./package-lock.json").packages)) if (k && v.hasInstallScript) console.log(k, v.version)'`.
@@ -141,7 +141,7 @@ An update covers all three, not only npm:
   affects the pin.
 - **An exact pin does not freeze its siblings.** Older Pi releases (through 1.2) declared their own
   `@earendil-works/*` packages with caret ranges, so a plain `npm update` could
-  move them underneath the pinned agent. Pi 1.5.0 pins its siblings exactly;
+  move them underneath the pinned agent. Pi 1.5.0 and later pin their siblings exactly;
   still review every family entry in the lockfile rather than assuming this. Pass `npm update` the package
   names to update with the pinned family left out, and confirm the lockfile
   diff has no `@earendil-works/` version change.
@@ -163,9 +163,17 @@ An update covers all three, not only npm:
   `grep -o 'pi\.[a-zA-Z]*' node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/index.js | sort -u`
   in each tree; no output means a wrong path, not an unchanged host API.
 - **A transitive advisory under an exact pin takes an override.** When the
-  pinned package itself pins the vulnerable version (Pi pins `undici`
-  exactly), upgrading the parent does not help; add an `overrides` entry
-  scoped to that parent, within the same major.
+  pinned package itself pins the vulnerable version (Pi 1.10.0 pinned
+  `minimatch` 11.0.9 exactly; 1.11.0 caught up), upgrading the parent does not help; add an
+  `overrides` entry scoped to that parent, within the same major. When the
+  parent's own pin catches up, drop the override in the bump that does it:
+  a leftover caret range re-resolves to the newest release and moves the
+  package without review.
+- **Trace advisories, don't only count them.** "Same number as before" hides
+  fixable ones: a parent that pins an old version keeps it through every
+  refresh. For each advisory name the package it starts from, whether that
+  package ships, and whether a fix exists; take the fixes that exist, with an
+  override if a parent holds them back, and list the rest with the reason.
 - **Resolve with the npm CI uses** (Node 24, npm 11.19), as `release-process.md`
   § 2 explains (`nvm install 24` if the host's differs).
 - **npm rewrites `package.json`.** `npm install` reflows short arrays such as

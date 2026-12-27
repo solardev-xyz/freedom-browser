@@ -1031,8 +1031,13 @@ async function detectPaymentRequiredHandler(
             return detectPaymentRequiredHandler(details, { requireApproval: true, requestShape });
           }
           if (!isVaultLockedError(err)) {
+            // A failed auto-payment must not be silent (#1590): the page
+            // would just get its 402 back with the reason only in the
+            // log. Hand the charge to the approval card instead, where
+            // the user sees it and any error a retry hits.
             log.error(`[x402:auto-pay] sign failed: ${err.message}\n  stack: ${err.stack}`);
-            return null;
+            if (getDetectedPayment(id)?.detectionId !== detectionId) return null;
+            return detectPaymentRequiredHandler(details, { requireApproval: true, requestShape });
           }
           log.info(`[x402:auto-pay] vault locked — holding subresource open, requesting unlock for ${sanitizeUrlForLog(url)}`);
           notifyVaultUnlockNeeded(id, url);
@@ -1046,9 +1051,10 @@ async function detectPaymentRequiredHandler(
       }
     }
 
-    // MAINFRAME PATH (existing — unchanged). setImmediate so we don't
-    // block Chromium on the vault round-trip; original 402 renders
-    // briefly while wc.loadURL kicks off the retry.
+    // MAINFRAME PATH. setImmediate so we don't block Chromium on the
+    // vault round-trip; original 402 renders briefly while wc.loadURL
+    // kicks off the retry. A failure other than a locked vault hands the
+    // charge to the approval card (below).
     setImmediate(() => {
       // Lazy require to dodge the intercept ↔ sign-flow circular dep.
       const { signAndQueueRetry } = require('./sign-flow');
@@ -1069,6 +1075,8 @@ async function detectPaymentRequiredHandler(
           return;
         }
         log.error(`[x402:auto-pay] failed: ${err.message}\n  cause: ${err.cause?.message || '(none)'}\n  stack: ${err.stack}`);
+        // Not silent (#1590): the same charge goes to the approval card.
+        requestManualApprovalForAutoPay(id, detection);
       });
     });
     return null;
@@ -1201,10 +1209,14 @@ async function detectPaymentRequiredHandler(
   }
 }
 
+// An EVM transaction hash. The receipt row links it to a block explorer,
+// so anything else a server puts in the header is not stored as one.
+const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+
 // onHeadersReceived (chained after detect). On a successful retry the
-// server sends a PAYMENT-RESPONSE header carrying base64-encoded
-// settlement metadata (incl. txHash). The receipt logger persists this
-// to the Payments-tab ledger.
+// server sends a PAYMENT-RESPONSE header carrying a base64-encoded x402
+// SettleResponse (`success`, `transaction` = the tx hash, `network`,
+// `payer`). The receipt logger persists this to the Payments-tab ledger.
 //
 // Gated on `awaitingResponse` so we don't touch headers on every
 // subresource fetch — the Map.has check is the fast-path miss for
@@ -1216,7 +1228,7 @@ function paymentResponseLoggingHandler(details) {
   if (!expected) return null;
   awaitingResponse.delete(details.id);
 
-  const success = isStatus2xx(details.statusLine);
+  let success = isStatus2xx(details.statusLine);
   let txHash = null;
   // V1 servers ship the settlement header as `X-PAYMENT-RESPONSE`; V2 drops
   // the `X-` prefix. Prefer the version matching what we signed, fall back
@@ -1229,7 +1241,13 @@ function paymentResponseLoggingHandler(details) {
   if (value) {
     try {
       const decoded = JSON.parse(Buffer.from(value, 'base64').toString('utf-8'));
-      if (typeof decoded.txHash === 'string') txHash = decoded.txHash;
+      // An x402 `SettleResponse` names the hash `transaction` (V1 and V2
+      // alike); `txHash` is kept as a fallback for servers that used it.
+      // A failed settlement says `success: false` (and may carry an empty
+      // `transaction`): never a settled receipt, even on a 2xx.
+      if (decoded?.success === false) success = false;
+      const hash = decoded?.transaction || decoded?.txHash;
+      if (typeof hash === 'string' && TX_HASH_RE.test(hash)) txHash = hash;
     } catch {
       log.warn(
         `[x402:settled] PAYMENT-RESPONSE on ${sanitizeUrlForLog(details.url)} could not be decoded`
@@ -1237,6 +1255,13 @@ function paymentResponseLoggingHandler(details) {
     }
   }
 
+  // A refused payment keeps what it took from the auto-pay cap (the inject
+  // step already consumed it). The server still holds a valid signed
+  // authorization until `validBefore`, and a 402 or `success: false` does
+  // not prove it was never settled: a server can settle and still refuse.
+  // Giving the amount back safely needs, after `validBefore`, an on-chain
+  // read of the token's `authorizationState(from, nonce)`, persisted across
+  // restarts (#1595). Until then the cap errs on the user's side.
   let status;
   if (!success) status = PAYMENT_STATUSES.FAILED;
   else if (txHash) status = PAYMENT_STATUSES.SETTLED;

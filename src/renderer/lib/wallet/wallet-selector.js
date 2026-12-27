@@ -8,6 +8,7 @@ import { walletState } from './wallet-state.js';
 import { escapeHtml } from './wallet-utils.js';
 import { refreshBalances } from './balance-display.js';
 import { refreshSafeStatusCard } from './safe-status.js';
+import { isModalDialogOpen } from '../modal-dialog.js';
 
 // DOM references
 let walletSelectorBtn;
@@ -66,6 +67,43 @@ function setupWalletSelector() {
     }
   });
 
+  // Escape and a click into the page close it too, the way the trust
+  // popover's handlers in navigation.js do (#1624).
+  //
+  // The press is consumed (`preventDefault`) so navigation.js's window-level
+  // Escape doesn't also stop a loading page, and the keyboard goes back to
+  // the button. A modal <dialog> above the sidebar owns the press instead.
+  //
+  // Only a menu the user can actually see takes the press. The panel can
+  // be put away under an open menu (the view.toggleSidebar shortcut, full
+  // screen, a request screen taking the panel), and an invisible menu must
+  // not eat the Escape meant to stop a load: such a menu is just closed.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !isWalletDropdownOpen()) return;
+    if (!isWalletDropdownInView()) {
+      closeWalletDropdown();
+      return;
+    }
+    if (isModalDialogOpen()) return;
+    e.preventDefault();
+    closeWalletDropdown();
+    walletSelectorBtn?.focus?.();
+  });
+
+  // Closing the panel (its X, the shortcut, a request finishing) closes the
+  // menu with it, so it does not come back open with the panel.
+  document.addEventListener('sidebar-closed', () => {
+    if (isWalletDropdownOpen()) closeWalletDropdown();
+  });
+
+  // Clicks inside the <webview> never reach this document, but the guest
+  // taking focus blurs the window. Deliberately the raw `blur`, not
+  // `onWindowDeactivated`: this menu raises no `#menu-backdrop`, so the
+  // guest-focus blur is the signal that the user clicked into the page.
+  window.addEventListener('blur', () => {
+    if (isWalletDropdownOpen()) closeWalletDropdown();
+  });
+
   if (walletCreateBtn) {
     walletCreateBtn.addEventListener('click', () => {
       closeWalletDropdown();
@@ -108,6 +146,35 @@ function toggleWalletDropdown() {
     walletSelectorDropdown.classList.remove('hidden');
     renderWalletList();
   }
+}
+
+function isWalletDropdownOpen() {
+  return Boolean(walletSelectorDropdown && !walletSelectorDropdown.classList.contains('hidden'));
+}
+
+// Whether the open menu is on screen: it has a layout box (no ancestor is
+// display:none, e.g. body.agent-first-mode hiding the sidebar), nothing above
+// it is hidden, and the sidebar holding it is neither collapsed (width 0, so
+// the menu keeps a box) nor concealed by full screen.
+function isWalletDropdownInView() {
+  if (
+    typeof walletSelectorDropdown?.getClientRects === 'function' &&
+    walletSelectorDropdown.getClientRects().length === 0
+  ) {
+    return false;
+  }
+  for (let el = walletSelectorDropdown?.parentNode; el; el = el.parentNode) {
+    const classes = el.classList;
+    if (!classes) continue;
+    if (classes.contains('hidden')) return false;
+    if (
+      el.id === 'sidebar' &&
+      (classes.contains('collapsed') || classes.contains('fullscreen-concealed'))
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function closeWalletDropdown() {

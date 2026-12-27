@@ -2086,7 +2086,7 @@ describe('chain-data-router', () => {
       });
     });
 
-    // R2-M1: nothing proves an absence, whatever else answered. Colibri 3.0.3
+    // R2-M1: nothing proves an absence, whatever else answered. Colibri 3.2.5
     // answers a hash its prover holds as pending with success and no data.
     test.each([
       ['eth_getTransactionReceipt', null],
@@ -3042,7 +3042,7 @@ describe('Ant bridge cancellation', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
-  // Colibri 3.0.3 answers eth_gasPrice, eth_feeHistory and any read at a
+  // Colibri 3.2.5 answers eth_gasPrice, eth_feeHistory and any read at a
   // `pending` or `earliest` block from one of its default public RPC hosts,
   // unproven, as a success (#1046). It runs eth_call and eth_estimateGas
   // locally on contract code from one of them, unchecked, and a call that
@@ -3389,9 +3389,9 @@ describe('Ant bridge cancellation', () => {
       expect(global.fetch).not.toHaveBeenCalled();
     });
 
-    // eth_blockNumber takes no params. Colibri 3.0.3 skips its freshness gate
+    // eth_blockNumber takes no params. Colibri 3.2.5 skips its freshness gate
     // for any args[0] but `latest` and matches a tag like `finalized` with any
-    // proven block (verify_block.c:260-261), so a stale number would read as
+    // proven block (verify_block.c:312-313), so a stale number would read as
     // verified. Only a params-less read is Colibri's (R3-M1).
     test.each([
       ['no params', [], []],

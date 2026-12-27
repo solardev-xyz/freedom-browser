@@ -1079,12 +1079,12 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     [
       "the node's batch",
       null,
-      'Expires in 3 days. Keep it longer, or what you stored with it stops being kept on Swarm.',
+      'Expires in 3 days 1 hour. Keep it longer, or what you stored with it stops being kept on Swarm.',
     ],
     [
       "a site's batch",
       SITE,
-      'Expires in 3 days unless storage.example renews it. Check your subscription there.',
+      'Expires in 3 days 1 hour unless storage.example renews it. Check your subscription there.',
     ],
   ])('%s warns within a week of expiring', async (_label, fundedBy, text) => {
     const { elements } = await load({
@@ -1092,6 +1092,19 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
       stamps: [{ ...BATCH, fundedBy, ttlSeconds: 3 * 86400 + 3600 }],
     });
     expect(warnings(cards(elements)[0])).toEqual([text]);
+  });
+
+  // #1609: a 2-day batch bought a minute ago read "1 day" everywhere.
+  test('a fresh 2-day batch reads 1 day 23 hours, never more than is left', async () => {
+    const { elements } = await load({
+      state: withWallet(ready()),
+      stamps: [{ ...BATCH, ttlSeconds: 2 * 86400 - 60 }],
+    });
+    const [card] = cards(elements);
+    expect(rowValue(card, 'Time remaining')).toBe('1 day 23 hours');
+    expect(warnings(card)).toEqual([
+      'Expires in 1 day 23 hours. Keep it longer, or what you stored with it stops being kept on Swarm.',
+    ]);
   });
 
   test('an expired batch says so, and that its content is no longer kept', async () => {
@@ -1176,7 +1189,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
       'Keep Longer',
     ]);
     expect(warnings(card)).toEqual([
-      'Expires in 3 days. Keep it longer, or what you stored with it stops being kept on Swarm.',
+      'Expires in 3 days 1 hour. Keep it longer, or what you stored with it stops being kept on Swarm.',
       'Nearly full: once it is, nothing more can be stored with it. Buy more storage to store more.',
     ]);
 
@@ -1186,7 +1199,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     [card] = cards(loaded.elements);
     expect(buttons(card, '.stamp-batch-action-btn')).toHaveLength(0);
     expect(warnings(card)).toEqual([
-      'Expires in 3 days. After that, what you stored with it stops being kept on Swarm.',
+      'Expires in 3 days 1 hour. After that, what you stored with it stops being kept on Swarm.',
       'Nearly full: once it is, nothing more can be stored with it.',
     ]);
   });

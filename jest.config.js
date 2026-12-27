@@ -38,7 +38,8 @@ module.exports = {
     '^.+\\.js$': 'babel-jest',
   },
   // ESM-only dependencies jest has to transpile before it can require
-  // them (`aedes` went ESM-only in 1.x). Node's own unflagged require(esm)
+  // them (`aedes` went ESM-only in 1.x, and 2.x brings the ESM-only
+  // `mqtt-packet` 10 and `@platformatic/dynamic-buffer`). Node's own unflagged require(esm)
   // (v20.19/v22.12+) does not help here: jest's module registry intercepts
   // require(), and its native require(esm) path is gated on
   // `vm.SourceTextModule.prototype.hasAsyncGraph` — which needs *both*
@@ -48,6 +49,6 @@ module.exports = {
   // also covers a package's own nested copy, such as the @noble/hashes that
   // @ledgerhq/evm-tools keeps under its node_modules.
   transformIgnorePatterns: [
-    '/node_modules/(?!(.*/node_modules/)?(@scure|@noble|micro-key-producer|micro-packed|@openlv|websocket-mqtt|ts-pattern|aedes)/)',
+    '/node_modules/(?!(.*/node_modules/)?(@scure|@noble|micro-key-producer|micro-packed|@openlv|websocket-mqtt|ts-pattern|aedes|mqtt-packet|@platformatic/dynamic-buffer)/)',
   ],
 };

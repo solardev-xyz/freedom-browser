@@ -25,6 +25,16 @@ describe('createBeeConfig', () => {
     expect(content).toContain('api-addr: 127.0.0.1:1633');
     expect(content).not.toMatch(/cors-allowed-origins/);
   });
+
+  test('points the ENS resolver at the same PublicNode host as the Ant fallback', () => {
+    const configPath = createBeeConfig(dir, 'pw', 1633, 1634);
+    const content = fs.readFileSync(configPath, 'utf8');
+    const antYaml = fs.readFileSync(path.join(__dirname, '../../../config/ant.yaml'), 'utf8');
+    const antResolver = antYaml.match(/^resolver-options:\s*(\S+)$/m)[1];
+    expect(antResolver).toBe('https://ethereum-rpc.publicnode.com');
+    expect(content).toMatch(/^resolver-options: https:\/\/ethereum-rpc\.publicnode\.com$/m);
+    expect(content).not.toContain('https://ethereum.publicnode.com');
+  });
 });
 
 describe('key files are owner-only (K-3)', () => {

@@ -363,11 +363,18 @@ function registerWalletIpc() {
   // Estimate gas for a transaction
   ipcMain.handle('wallet:estimate-gas', async (_event, params) => {
     try {
-      const { from, to, value, data, chainId } = params;
+      const { from, to, value, data, chainId, includeL1Fee } = params;
       if (!from || !to || chainId === undefined) {
         return { success: false, error: 'Missing required parameters: from, to, chainId' };
       }
-      const result = await estimateGas({ from, to, value, data, chainId });
+      const result = await estimateGas({
+        from,
+        to,
+        value,
+        data,
+        chainId,
+        includeL1Fee: includeL1Fee === true,
+      });
       return { success: true, ...result };
     } catch (err) {
       console.error('[WalletIPC] Gas estimation failed:', err);

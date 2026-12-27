@@ -1662,6 +1662,8 @@ describe('injected provider request timeouts', () => {
   // A consent prompt blocks the response until the user decides. Timing that
   // out page-side rejects the dApp's promise while main still records the
   // grant and performs the write — the dApp retries and duplicates the COB.
+  // No deadline at all (#1622): the prompt, or the document going away
+  // (which dismisses it), ends the request.
   test.each([
     'radicle_requestAccess',
     'radicle_seed',
@@ -1671,8 +1673,8 @@ describe('injected provider request timeouts', () => {
     'radicle_commentIssue',
     'radicle_editIssueState',
     'radicle_commentPatch',
-  ])('radicle %s (can prompt) gets the 300s budget', (method) => {
-    expect(timeoutFor('RADICLE_INJECT_SOURCE', 'radicle', method)).toBe(300000);
+  ])('radicle %s (can prompt) arms no deadline', (method) => {
+    expect(timeoutFor('RADICLE_INJECT_SOURCE', 'radicle', method)).toBeNull();
   });
 
   test.each([
@@ -1710,7 +1712,7 @@ describe('injected provider request timeouts', () => {
     ]);
 
     for (const method of expectedPromptMethods) {
-      expect(timeoutFor('RADICLE_INJECT_SOURCE', 'radicle', method)).toBe(300000);
+      expect(timeoutFor('RADICLE_INJECT_SOURCE', 'radicle', method)).toBeNull();
     }
   });
 
@@ -1729,8 +1731,124 @@ describe('injected provider request timeouts', () => {
     }
   });
 
+  // Any method outside the renderer's PUBLIC_METHODS can wait on a prompt:
+  // its own, or the permission manifest sheet (#1622 found swarm_requestAccess
+  // and swarm_getUploadStatus on 60s while their prompt stayed open).
+  test('every swarm method that can prompt gets the 300s budget', () => {
+    const swarmProviderSource = fs.readFileSync(
+      require.resolve('../renderer/lib/swarm-provider'),
+      'utf8'
+    );
+    const publicMatch = swarmProviderSource.match(/const PUBLIC_METHODS = new Set\(\[([\s\S]*?)\]\);/);
+    expect(publicMatch).toBeTruthy();
+    const publicMethods = new Set([...publicMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+    const wrapped = [
+      ...extractScript('SWARM_INJECT_SOURCE').matchAll(/this\.request\(\{ method: '(swarm_\w+)'/g),
+    ].map((m) => m[1]);
+    const promptable = wrapped.filter((method) => !publicMethods.has(method));
+    expect(promptable).toEqual(expect.arrayContaining(['swarm_requestAccess', 'swarm_getUploadStatus']));
+
+    for (const method of promptable) {
+      expect([method, timeoutFor('SWARM_INJECT_SOURCE', 'swarm', method)]).toEqual([method, 300000]);
+    }
+  });
+
   test('swarm_readData gets the 300s budget: a multi-MiB join can outlast 60s', () => {
     expect(timeoutFor('SWARM_INJECT_SOURCE', 'swarm', 'swarm_readData')).toBe(300000);
+  });
+});
+
+// docs/swarm-provider-api.md promises that every method has a convenience
+// wrapper named after it minus the `swarm_` prefix. Four storage methods
+// shipped without one (#1583), so compare the wrappers against both the
+// methods main answers and the methods the doc lists.
+describe('window.swarm convenience wrappers', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const repoRoot = path.join(__dirname, '..', '..');
+  const preloadSource = fs.readFileSync(require.resolve('./webview-preload'), 'utf8');
+  const NON_WRAPPERS = new Set([
+    'request',
+    'on',
+    'addListener',
+    'removeListener',
+    'removeAllListeners',
+  ]);
+
+  function loadSwarm() {
+    const start = preloadSource.indexOf('const SWARM_INJECT_SOURCE = `');
+    expect(start).toBeGreaterThan(0);
+    const bodyStart = preloadSource.indexOf('`', start) + 1;
+    const bodyEnd = preloadSource.indexOf('\n`;', bodyStart);
+    const posted = [];
+    const sandboxWindow = {
+      postMessage: (msg) => posted.push(msg),
+      addEventListener: () => {},
+      location: { origin: 'https://dapp.example' },
+    };
+    new Function('window', 'setTimeout', 'Map', preloadSource.slice(bodyStart, bodyEnd))(
+      sandboxWindow,
+      () => {},
+      Map
+    );
+    return { swarm: sandboxWindow.swarm, posted };
+  }
+
+  function supportedMethods() {
+    const source = fs.readFileSync(require.resolve('./swarm/swarm-provider-ipc'), 'utf8');
+    const match = source.match(/const KNOWN_METHODS = \[([\s\S]*?)\];/);
+    expect(match).toBeTruthy();
+    return [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  }
+
+  function documentedMethods() {
+    const doc = fs.readFileSync(path.join(repoRoot, 'docs/swarm-provider-api.md'), 'utf8');
+    return [...new Set([...doc.matchAll(/^#### `(swarm_\w+)/gm)].map((m) => m[1]))];
+  }
+
+  const wrapperName = (method) => method.replace(/^swarm_/, '');
+
+  // Both lists feed test.each below: a parser miss must not shrink the table.
+  test('both method lists parse', () => {
+    for (const list of [supportedMethods(), documentedMethods()]) {
+      expect(list).toEqual(expect.arrayContaining(['swarm_requestAccess', 'swarm_signIn']));
+      expect(list.length).toBeGreaterThan(25);
+    }
+  });
+
+  test('the doc and main list the same methods', () => {
+    expect(documentedMethods().sort()).toEqual(supportedMethods().sort());
+  });
+
+  test.each([...new Set([...supportedMethods(), ...documentedMethods()])])(
+    '%s has a wrapper that sends that method',
+    (method) => {
+      const { swarm, posted } = loadSwarm();
+      const name = wrapperName(method);
+      expect(typeof swarm[name]).toBe('function');
+      const params = { probe: 1 };
+      swarm[name](params).catch(() => {});
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).toMatchObject({ type: 'FREEDOM_SWARM_REQUEST', method });
+    }
+  );
+
+  test('every wrapper names a supported method', () => {
+    const { swarm } = loadSwarm();
+    const supported = new Set(supportedMethods().map(wrapperName));
+    const wrappers = Object.keys(swarm).filter(
+      (key) => typeof swarm[key] === 'function' && !NON_WRAPPERS.has(key)
+    );
+    expect(wrappers.filter((name) => !supported.has(name))).toEqual([]);
+  });
+
+  test.each([
+    ['addBatch', 'swarm_addBatch', { batchId: 'ab'.repeat(32) }],
+    ['signIn', 'swarm_signIn', { nonce: 'n0nce' }],
+  ])('%s forwards its params', (name, method, params) => {
+    const { swarm, posted } = loadSwarm();
+    swarm[name](params).catch(() => {});
+    expect(posted[0]).toMatchObject({ method, params });
   });
 });
 

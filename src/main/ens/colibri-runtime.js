@@ -144,33 +144,45 @@ function resetPoisonedRuntime(runtime, err) {
 // freedom-core's design 0014). Freedom runs Colibri in remote-prover mode: the
 // configured prover builds each proof and this process only verifies it. But
 // when that first prover request fails (an HTTP error, every prover down),
-// 3.0.3's RPC context proves the read itself instead
-// (`rpc_handle_remote_proof`, `src/api/colibri_common.c:504-511`; `c4w.wasm`
-// links the prover). Its prover asks the package's built-in public beacon API
-// and RPC hosts, which the user never configured, for the read's account and
-// block data, and the proving runs in Colibri's worker. The answer is still
-// verified; what changes is who learns what the user reads, and where the work
-// runs.
+// 3.2.5's RPC context proves the read itself instead
+// (`rpc_handle_remote_proof`, `src/api/colibri_common.c:817-831` at upstream's
+// `v3.2.5` tag; `c4w.wasm` links the prover). Its prover asks the package's
+// built-in public beacon API and RPC hosts, which the user never configured,
+// for the read's account and block data, and the proving runs in Colibri's
+// worker. The answer is still verified; what changes is who learns what the
+// user reads, and where the work runs.
 //
-// The package has no setting for this: both prover modes that ask a remote
-// prover (`remote`, `proxy`) fall back, and the other modes prove locally from
-// the start. Refusing whole server types on the fetch side would break honest
-// reads: the verifier's own requests use the same types (the light-client sync
-// on `beacon_api`, a contract call's code and storage reads on `eth_rpc`), and
-// a local prover's request can look like one of those.
+// The package's JS `Colibri` config has no setting for this (3.2.5's C core
+// has one, see the end of this comment).
+// Both prover modes that ask a remote prover (`remote`, `proxy`) fall back,
+// and the other modes prove locally from the start. Refusing whole server
+// types on the fetch side would break honest reads: the verifier's own
+// requests use the same types (the light-client sync on `beacon_api`, a
+// contract call's code and storage reads on `eth_rpc`), and a local prover's
+// request can look like one of those.
 //
 // So the stop sits on the one transition into the fallback. A context that
 // starts with a remote proof (a proofable method in a remote mode, as the C
 // core decides with the same `getMethodType`) returns exactly that prover
-// request from its first execute. Once the host sets an error on it, the next
+// request from its first execute. (3.2.5 would first return a fork-schedule
+// request instead, which colibri-worker.js turns off with
+// `skip_fork_schedule`.) Once the host sets an error on it, the next
 // execute is where the C core would create the local prover; instead the
 // context ends with the remote error, and no prover is ever created. Every
 // other request passes through untouched, including the prover requests the
 // verifier makes itself (a contract call's proof, a transaction lookup's
 // cache), whose failures the verifier handles on its own.
+//
+// 3.2.5's C core has a stop of its own, `VERIFY_FLAG_NO_LOCAL_FALLBACK`
+// (bit 14, `src/verifier/verify.h`): with it, a failed remote proof ends the
+// context with this same error. The JS client never sets it, so it is set here
+// on every remote and proxy context. It covers what the first-execute rule
+// above can't see: a context that asks for something else (the fork schedule)
+// before the proof, where that rule tracks nothing.
 const PROVER_MODE_REMOTE = 1; // C4_PROVER_MODE_REMOTE (colibri_common.h)
 const PROVER_MODE_PROXY = 3; // C4_PROVER_MODE_PROXY
 const METHOD_PROOFABLE = 1; // MethodType.PROOFABLE (types.js)
+const VERIFY_FLAG_NO_LOCAL_FALLBACK = 1 << 14;
 const NO_LOCAL_PROVING_ERROR = 'remote proof failed (no local proving)';
 
 function refuseLocalProving(runtime) {
@@ -188,17 +200,18 @@ function refuseLocalProving(runtime) {
   return {
     ...runtime,
     createRpcCtx(method, paramsJson, chainId, proverFlags, verifyFlags, proverMode) {
+      const remote = proverMode === PROVER_MODE_REMOTE || proverMode === PROVER_MODE_PROXY;
       const ctx = runtime.createRpcCtx(
         method,
         paramsJson,
         chainId,
         proverFlags,
-        verifyFlags,
+        remote ? verifyFlags | VERIFY_FLAG_NO_LOCAL_FALLBACK : verifyFlags,
         proverMode
       );
       if (
         ctx &&
-        (proverMode === PROVER_MODE_REMOTE || proverMode === PROVER_MODE_PROXY) &&
+        remote &&
         runtime.getMethodType(chainId, method, paramsJson, verifyFlags) === METHOD_PROOFABLE
       ) {
         forget(ctx);
@@ -297,14 +310,15 @@ upstreamRuntime.setRuntimeProvider(provideRuntime);
 // Manual proof requests must advertise the installed verifier's version, too.
 // Upstream packs that number as three single-byte fields
 // (major << 16 | minor << 8 | patch): the installed build's own
-// `_c4w_get_current_version_number()` returns 196611 for 3.0.3 (verified
-// 2026-10-30 by calling that export on the shipped `c4w.wasm`; 3.0.2 gave
-// 196610), which is what the encoding below produces. A version outside that shape — a pre-release
-// tag, a part >= 256, a 2- or 4-part version — has no representation here, and
-// guessing one would hand the prover a wrong but plausible integer that passes
-// the worker's `Number.isSafeInteger` guard. Refuse instead: `null` fails that
-// guard closed (`CHECKPOINT_INCOMPATIBLE`), so such a bump has to re-derive the
-// encoding from the WASM export above rather than silently misroute proofs.
+// `_c4w_get_current_version_number()` returns 197125 for 3.2.5 (verified
+// 2026-12-22 by calling that export on the shipped `c4w.wasm`; 3.2.4 gave
+// 197124, 3.0.3 196611), which is what the encoding below produces. A version
+// outside that shape — a pre-release tag, a part >= 256, a 2- or 4-part version
+// — has no representation here, and guessing one would hand the prover a wrong
+// but plausible integer that passes the worker's `Number.isSafeInteger` guard.
+// Refuse instead: `null` fails that guard closed (`CHECKPOINT_INCOMPATIBLE`),
+// so such a bump has to re-derive the encoding from the WASM export above
+// rather than silently misroute proofs.
 const versionParts = /^(\d+)\.(\d+)\.(\d+)$/
   .exec(require('@corpus-core/colibri-stateless/package.json').version)
   ?.slice(1)

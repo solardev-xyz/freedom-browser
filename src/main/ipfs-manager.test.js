@@ -138,7 +138,7 @@ function loadIpfsManagerModule(options = {}) {
         getIpfsDataDir: jest.fn(() => options.ipfsDataDir || PROFILE_IPFS_DATA_DIR),
       }),
       // The gateway transport dials a loopback gateway with Node's `fetch` and
-      // a remote one through Chromium, so the session proxy (the Tor PAC)
+      // a remote one through Chromium, so the session proxy (the Tor proxy)
       // applies — see ipfs/gateway-transport.js and its own suite. Tests here
       // drive one mocked `global.fetch` whatever the endpoint looks like;
       // `realGatewayTransport: true` opts into the real dispatcher for the
@@ -2781,7 +2781,7 @@ describe('ipfs-manager', () => {
 //
 // `serveExternalGatewayRequest` and the probes used Node's global `fetch`
 // (undici), which has its own socket stack and never sees `session.setProxy` —
-// the PAC `src/main/tor-proxy.js` installs. A remote gateway now goes through
+// the proxy `src/main/tor-proxy.js` installs. A remote gateway now goes through
 // Chromium (`ipfs/gateway-transport.js`), so the session's proxy policy
 // applies; a loopback gateway keeps the transport it always had. These tests
 // use the *real* dispatcher (`realGatewayTransport: true`) with a fake
@@ -3076,7 +3076,7 @@ describe('external gateway transport', () => {
   });
 
   // R2-F1: dialling through Chromium only closes the onion-hostname leak once
-  // the session carries the Tor PAC, and at launch it does not — `startIpfs()`
+  // the session carries the Tor proxy, and at launch it does not — `startIpfs()`
   // runs within ~1s of the window opening while `tor-manager` is still waiting
   // for Arti's SOCKS bootstrap (seconds to ~120s). Two halves, both asserted
   // here end to end through the real transport: nothing is dialled while the
@@ -3089,7 +3089,7 @@ describe('external gateway transport', () => {
       for (let i = 0; i < 50; i += 1) await Promise.resolve();
     };
 
-    test('is not dialled before the PAC lands, then starts itself when it does', async () => {
+    test('is not dialled before the Tor proxy lands, then starts itself when it does', async () => {
       jest.useFakeTimers();
       const realFetch = global.fetch;
       // Node's fetch is the transport this path must never fall back to: it
@@ -3097,7 +3097,7 @@ describe('external gateway transport', () => {
       global.fetch = jest.fn();
       try {
         // What Chromium answers for the onion URL: DIRECT until Arti has
-        // bootstrapped and `applyOnionProxy` has installed the PAC.
+        // bootstrapped and `applyOnionProxy` has installed the proxy.
         let resolvedProxy = 'DIRECT';
         const net = gatewayNetMock();
         const ctx = loadIpfsManagerModule({
@@ -3142,7 +3142,7 @@ describe('external gateway transport', () => {
         );
         expect(jest.getTimerCount()).toBeGreaterThan(0);
 
-        // Arti finishes bootstrapping and tor-manager installs the PAC.
+        // Arti finishes bootstrapping and tor-manager installs the proxy.
         resolvedProxy = 'SOCKS5 127.0.0.1:9150';
         // Async advance, then one more tick: the fake `net` answers on a
         // `setImmediate` scheduled *by* the probe this advance fires, and fake

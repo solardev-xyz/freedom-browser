@@ -312,10 +312,10 @@ function virtualPathToWorkspaceRelative(filePath, options = {}) {
   return relative.split(path.sep).join('/');
 }
 
+// Paths are taken as written, like Pi's write and edit: a leading `@` is part of
+// the name (`@types/global.d.ts`), so every tool and label names the same file.
 function resolveVirtualToolPath(filePath) {
-  const normalized =
-    typeof filePath === 'string' && filePath.startsWith('@') ? filePath.slice(1) : filePath;
-  return path.resolve(VIRTUAL_AGENT_CWD, normalized);
+  return path.resolve(VIRTUAL_AGENT_CWD, filePath);
 }
 
 function modelPathLabel(filePath) {

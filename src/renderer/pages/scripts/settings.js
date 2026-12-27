@@ -1169,6 +1169,9 @@ const NODE_MODE_LABELS = {
 const PROFILE_NODE_SERVICES = [
   {
     protocol: 'bee',
+    // Profiles keep the Swarm node under its pre-Ant name, `bee`; the
+    // service registry tracks the running node as `ant` (#1581).
+    registryKey: 'ant',
     label: 'Swarm',
     modes: ['managed', 'external', 'disabled'],
     externalFields: [{ key: 'externalApi', label: 'API', placeholder: 'http://127.0.0.1:1633' }],
@@ -1332,7 +1335,7 @@ const renderProfileNodes = (profile, registry, settings) => {
   const rows = visibleProfileServices(settings).map((definition) => {
     const protocol = definition.protocol;
     const config = nodes[protocol] || {};
-    const service = registry?.[protocol] || {};
+    const service = registry?.[definition.registryKey || protocol] || {};
     // An uncommitted edit (an external switch still missing its endpoint,
     // or one the main process refused) outlives the periodic re-render, so
     // the row keeps showing what the user picked next to why it was not

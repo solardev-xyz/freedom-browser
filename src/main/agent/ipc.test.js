@@ -147,7 +147,7 @@ function register(overrides = {}) {
     thinkingLevel: 'low',
   }));
   const providerResolver = {
-    getStatus: jest.fn(() => ({ configured: false, secureStorageAvailable: true })),
+    getStatus: jest.fn(() => ({ configured: false })),
     getCatalog: jest.fn(async () => [{ providerId: 'openai', models: [] }]),
     refreshModels: jest.fn(async () => [{ providerId: 'venice', models: [] }]),
     setPreferences: jest.fn(() => ({ configured: true })),
@@ -1723,6 +1723,47 @@ test('page-action previews are single-flight and discard a removed binding', asy
   finish({ tools: [] });
   expect((await pending).ok).toBe(false);
   expect(previewPageTools).toHaveBeenCalledTimes(1);
+});
+
+describe('launch-time Agent reads and the keyring (#1579)', () => {
+  // The start page asks for the setup state as the first window opens, and
+  // the chrome reads the provider status. On Linux
+  // a synchronous safeStorage call is the keyring's first use: with no
+  // default keyring it holds the main process for as long as the keyring's
+  // password prompt is open, while Ant's keystore asks the same keyring
+  // asynchronously. Driven through the real resolver and store, on a
+  // profile that already holds encrypted credentials (an upgrade).
+  test('the setup state and provider status never call safeStorage', async () => {
+    const fs = require('fs'), os = require('os'), path = require('path');
+    const { AgentProviderStore } = require('./provider-store');
+    const { AgentProviderResolver } = require('./provider-resolver');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-agent-keyring-'));
+    try {
+      const seed = new AgentProviderStore({ dataDir: directory, userDataDir: directory, profileId: 'keyring-fixture', safeStorage: {
+        isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString(),
+      } });
+      seed.saveHosted({ providerId: 'openai', modelId: 'gpt-test', apiKey: 'fixture-key' });
+      await seed.createCredentialStore().modify('openai-codex', async () => ({
+        type: 'oauth', access: 'fixture-access', refresh: 'fixture-refresh', expires: Date.now() + 60000,
+      }));
+      const keyring = Object.fromEntries(['isEncryptionAvailable', 'encryptString', 'decryptString', 'getSelectedStorageBackend']
+        .map(name => [name, jest.fn(() => { throw new Error(`safeStorage.${name} at launch`); })]));
+      const store = new AgentProviderStore({ dataDir: directory, userDataDir: directory, profileId: 'keyring-fixture', safeStorage: keyring });
+      const runtime = { getModels: jest.fn(() => []), getModel: jest.fn(), registerProvider: jest.fn(), hasConfiguredAuth: jest.fn(() => false) };
+      const providerResolver = new AgentProviderResolver({
+        store, dataDir: directory, loadSdk: async () => ({ ModelRuntime: { create: async () => runtime } }),
+        discoverClaudeModels: async () => require('./claude-cli').CLAUDE_MODELS,
+        fetch: async () => new Response('{}', { status: 404 }),
+      });
+      const home = createSender();
+      const ctx = register({ providerResolver, isAgentLauncherSender: event => event.sender === home });
+      const call = (channel, sender = ctx.sender) => ctx.ipcMain.handlers.get(channel)({ sender });
+      expect(await call(IPC.AGENT_SETUP_STATE, home)).toEqual({ ok: true, configured: true, kept: true });
+      expect(await call(IPC.AGENT_PROVIDER_GET_STATUS)).toMatchObject({ ok: true, status: { configured: true, providerId: 'openai' } });
+      for (const method of Object.values(keyring)) expect(method).not.toHaveBeenCalled();
+      await ctx.dispose();
+    } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
 });
 
 describe('profile AI opt-in', () => {

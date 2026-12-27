@@ -297,6 +297,44 @@ describe('permission-manage x402 subscreen', () => {
     expect(ctx.elements['x402-perms-error'].classList.contains('hidden')).toBe(true);
   });
 
+  // #1589: caps below one token are normal for x402 (prices are often below
+  // a cent). The field shows the stored cap exactly and saves what is typed.
+  test('shows a cap below one token exactly and saves a decimal edit as typed', async () => {
+    const ctx = await loadPermissionManage({
+      permission: createPermission({ capAmount: '20000', spentAmount: '0' }),
+    });
+
+    await ctx.mod.showX402Permissions('https://pay.example');
+    const capInput = ctx.elements['x402-perms-list'].children[0].querySelector('input');
+    expect(capInput.value).toBe('0.02');
+
+    capInput.value = '0.5';
+    await capInput.fire('change');
+
+    expect(ctx.electronAPI.x402UpdatePermission).toHaveBeenCalledWith({
+      origin: 'https://pay.example',
+      chainId: 8453,
+      asset: '0xUSDC',
+      capAmount: '500000',
+    });
+  });
+
+  test('an invalid cap edit is not saved, not replaced, and says why', async () => {
+    const ctx = await loadPermissionManage();
+
+    await ctx.mod.showX402Permissions('https://pay.example');
+    const capInput = ctx.elements['x402-perms-list'].children[0].querySelector('input');
+
+    for (const typed of ['0', 'abc', '0.0000001', '', '1e3', '-1']) {
+      capInput.value = typed;
+      await capInput.fire('change');
+      expect(capInput.value).toBe(typed);
+      expect(ctx.elements['x402-perms-error'].classList.contains('hidden')).toBe(false);
+      expect(ctx.elements['x402-perms-error'].textContent).toMatch(/not changed/);
+    }
+    expect(ctx.electronAPI.x402UpdatePermission).not.toHaveBeenCalled();
+  });
+
   test('surfaces failed cap edits and refreshes the permission views', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const ctx = await loadPermissionManage({

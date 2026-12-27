@@ -80,7 +80,7 @@ function payState() {
   };
 }
 
-async function load({ state, openSendResult = { opened: true } }) {
+async function load({ state, openSendResult = { opened: true }, content = null }) {
   jest.resetModules();
   jest.useFakeTimers();
 
@@ -118,6 +118,11 @@ async function load({ state, openSendResult = { opened: true } }) {
   }));
   jest.doMock('../tabs.js', () => ({ createTab: jest.fn() }));
   jest.doMock('../sidebar.js', () => ({ isVisible: () => true }));
+
+  if (content) {
+    const screen = global.document.getElementById('sidebar-publish-setup');
+    screen.querySelector = (selector) => (selector === '.subscreen-content' ? content : null);
+  }
 
   const mod = await import('./publish-setup.js');
   mod.initPublishSetup();
@@ -427,6 +432,54 @@ describe('finished operations and refusals', () => {
     push(state);
     await flush();
     expect(window.publishSetup.getPlans).toHaveBeenCalledTimes(2);
+  });
+});
+
+// #1585: choosing a custom plan at the bottom of the plan list opened the
+// pay step scrolled as far down, with the amount to pay out of sight.
+describe('scroll position', () => {
+  const plansState = () => ({
+    canBuy: true,
+    readiness: readiness('needs-storage'),
+    plans: [],
+  });
+
+  async function openWithContent(state) {
+    const content = new FakeElement();
+    content.scrollTop = 0;
+    const ctx = await load({ state, content });
+    return { ...ctx, content };
+  }
+
+  test('a new view starts at its top, and a re-render of the same view stays put', async () => {
+    const { mod, content, visible } = await openWithContent(plansState());
+    await mod.openPublishSetup();
+    await flush();
+    expect(visible('publish-setup-plans')).toBe(true);
+
+    // The user scrolls down to the custom form and buys from there: main
+    // answers with the armed operation, and the pay step shows.
+    content.scrollTop = 640;
+    const push = window.publishSetup.onState.mock.calls[0][0];
+    push(payState());
+    expect(visible('publish-setup-pay')).toBe(true);
+    expect(content.scrollTop).toBe(0);
+
+    // Later pushes for the same step (balance, status) leave the scroll alone.
+    content.scrollTop = 120;
+    push(payState());
+    expect(content.scrollTop).toBe(120);
+  });
+
+  test('reopening the screen starts at the top', async () => {
+    const { mod, content } = await openWithContent(payState());
+    await mod.openPublishSetup();
+    await flush();
+    content.scrollTop = 300;
+    mod.closePublishSetup();
+    await mod.openPublishSetup();
+    await flush();
+    expect(content.scrollTop).toBe(0);
   });
 });
 

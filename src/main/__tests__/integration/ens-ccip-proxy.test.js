@@ -7,7 +7,7 @@
  * Electron main process — the unit suite (`src/main/ens/ccip-fetch.test.js`)
  * pins the wiring on a fake `net.request`, not Chromium's behaviour. This
  * spawns Electron on `ccip-proxy-electron-probe.js`, which drives the real
- * `ens/ccip-fetch.js` against the real PAC from `tor-proxy.js`, an HTTPS
+ * `ens/ccip-fetch.js` against the real `.onion` proxy from `tor-proxy.js`, an HTTPS
  * origin with a throwaway test certificate, and a local SOCKS5 proxy standing
  * in for Arti, and asserts the probe's report.
  *
@@ -88,7 +88,7 @@ describeWithElectron('ENS CCIP-Read gateway fetch in a real Electron process', (
     results = await runProbe();
   }, PROBE_TIMEOUT_MS);
 
-  test('the Tor PAC proxies an .onion CCIP gateway and leaves clearnet DIRECT', () => {
+  test('the Tor proxy takes an .onion CCIP gateway and leaves clearnet DIRECT', () => {
     expect(results.resolveProxy.onion).toMatch(/^SOCKS5 127\.0\.0\.1:\d+$/);
     expect(results.resolveProxy.clearnet).toBe('DIRECT');
   });
@@ -101,16 +101,16 @@ describeWithElectron('ENS CCIP-Read gateway fetch in a real Electron process', (
     ]);
   });
 
-  // The control: what `ccip-fetch.js` did before — undici never sees the PAC,
+  // The control: what `ccip-fetch.js` did before — undici never sees the proxy,
   // so the onion name goes to the system resolver instead of the proxy.
   test('the undici fetch it replaces bypasses the proxy for the same URL', () => {
     expect(results.onionViaNodeFetch.socksSeen).toEqual([]);
     expect(results.onionViaNodeFetch.error).toBeDefined();
   });
 
-  // The launch window: Arti still bootstrapping, no PAC on the session yet.
+  // The launch window: Arti still bootstrapping, no Tor proxy on the session yet.
   // The gateway fails like any other and the name never leaves the process.
-  test('before the PAC lands, an .onion gateway is refused, never dialled', () => {
+  test('before the Tor proxy lands, an .onion gateway is refused, never dialled', () => {
     expect(results.onionBeforeTor.resolveProxy).toBe('DIRECT');
     expect(results.onionBeforeTor.code).toBe('CCIP_GATEWAY_FAILED');
     expect(results.onionBeforeTor.chromiumSaw).toEqual([]);
@@ -118,7 +118,7 @@ describeWithElectron('ENS CCIP-Read gateway fetch in a real Electron process', (
     expect(results.onionBeforeTor.originSeen).toEqual([]);
   });
 
-  test('any proxy on the session is followed, not only the Tor PAC', () => {
+  test('any proxy on the session is followed, not only the Tor one', () => {
     expect(results.clearnetViaSessionProxy.value).toBe('0xcafe');
     expect(results.clearnetViaSessionProxy.socksSeen).toEqual([
       expect.stringMatching(/^ccip\.example\.test:\d+$/),

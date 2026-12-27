@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const IPC = require('../shared/ipc-channels');
 const { createIpcMainMock, loadMainModule } = require('../../test/helpers/main-process-test-utils');
+const { buildOnionProxyConfig } = require('./tor-proxy');
 
 const PROJECT_ROOT = path.join(__dirname, '..', '..');
 
@@ -515,9 +516,7 @@ describe('tor-manager IPC', () => {
 
     await mod.startTor({ targetSession });
 
-    expect(targetSession.setProxy).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: 'pac_script' })
-    );
+    expect(targetSession.setProxy).toHaveBeenCalledWith(buildOnionProxyConfig('127.0.0.1:9150'));
     expect(mod.getActivePort()).toBe(9150);
     await mod.stopTor();
   });
@@ -624,8 +623,12 @@ describe('tor-manager .onion routing across sessions', () => {
       },
     });
 
-  const pacCalls = (targetSession) =>
-    targetSession.setProxy.mock.calls.filter(([arg]) => arg?.mode === 'pac_script');
+  // The `.onion`-only route (a fixed proxy with the onion bypass list), as
+  // opposed to a Tor window's everything-through-Tor one.
+  const onionCalls = (targetSession) =>
+    targetSession.setProxy.mock.calls.filter(
+      ([arg]) => arg?.mode === 'fixed_servers' && arg.proxyBypassRules !== '<-loopback>'
+    );
 
   const directCalls = (targetSession) =>
     targetSession.setProxy.mock.calls.filter(([arg]) => arg?.mode === 'direct');
@@ -644,25 +647,25 @@ describe('tor-manager .onion routing across sessions', () => {
 
     // Without this, a private window resolves *.onion DIRECT and leaks the
     // onion hostname to the system resolver.
-    expect(pacCalls(privateSession)).toHaveLength(1);
-    expect(pacCalls(targetSession)).toHaveLength(1);
+    expect(onionCalls(privateSession)).toHaveLength(1);
+    expect(onionCalls(targetSession)).toHaveLength(1);
 
     await mod.stopTor();
     expect(directCalls(privateSession)).toHaveLength(1);
   });
 
-  test('a private window opened while Tor runs adopts the .onion PAC immediately', async () => {
+  test('a private window opened while Tor runs adopts the .onion proxy immediately', async () => {
     const targetSession = createSessionMock();
     const privateSession = createSessionMock();
     const { mod } = loadExternalTorManager();
 
     await mod.startTor({ targetSession });
-    expect(pacCalls(privateSession)).toHaveLength(0);
+    expect(onionCalls(privateSession)).toHaveLength(0);
 
     mod.registerOnionRoutingSession('private-late', privateSession);
     await flushMicrotasks();
 
-    expect(pacCalls(privateSession)).toHaveLength(1);
+    expect(onionCalls(privateSession)).toHaveLength(1);
     await mod.stopTor();
   });
 
@@ -707,15 +710,15 @@ describe('tor-manager .onion routing across sessions', () => {
       await mod.startTor({ targetSession });
       mod.registerOnionRoutingSession('private-crash', privateSession);
 
-      // Arti announces bootstrap, the 1s poller then applies the PAC.
+      // Arti announces bootstrap, the 1s poller then applies the .onion proxy.
       const onStdout = artiProcess.stdout.on.mock.calls[0][1];
       onStdout('Sufficiently bootstrapped\n');
       await new Promise((resolve) => setTimeout(resolve, 1500));
 
-      expect(pacCalls(targetSession)).toHaveLength(1);
-      expect(pacCalls(privateSession)).toHaveLength(1);
+      expect(onionCalls(targetSession)).toHaveLength(1);
+      expect(onionCalls(privateSession)).toHaveLength(1);
 
-      // Arti crashes. Clearing the PAC here would turn .onion into a DIRECT
+      // Arti crashes. Clearing the proxy here would turn .onion into a DIRECT
       // (DNS-leaking) lookup with no user action — fail open.
       artiProcess.emit('close', 1);
       await flushMicrotasks();
@@ -945,7 +948,7 @@ describe('tor-manager .onion addresses outside Tor windows (#1248)', () => {
     jest.restoreAllMocks();
   });
 
-  test('.onion is routed only while Tor runs, on a session whose PAC points there', async () => {
+  test('.onion is routed only while Tor runs, on a session whose proxy points there', async () => {
     const targetSession = createSessionMock();
     const privateSession = createSessionMock();
     const stranger = createSessionMock();
@@ -962,7 +965,7 @@ describe('tor-manager .onion addresses outside Tor windows (#1248)', () => {
     expect(mod.isOnionRouteLive(stranger)).toBe(false);
     expect(liveWhenTold).toEqual([true]);
 
-    // A private window opened while Tor runs: live once its PAC is in place,
+    // A private window opened while Tor runs: live once its proxy is in place,
     // and the held-back loads are told.
     mod.registerOnionRoutingSession('private-a', privateSession);
     expect(mod.isOnionRouteLive(privateSession)).toBe(false);
@@ -1132,7 +1135,7 @@ describe('tor-manager: an apply that completes after a stop or a restart', () =>
     return mod;
   };
   const bootstrap = (child) => child.stdout.on.mock.calls[0][1]('Sufficiently bootstrapped\n');
-  // A session whose first setProxy (run A's PAC) is held until `release()`.
+  // A session whose first setProxy (run A's .onion proxy) is held until `release()`.
   const heldFirstApply = () => {
     const held = {};
     held.session = {
@@ -1152,7 +1155,7 @@ describe('tor-manager: an apply that completes after a stop or a restart', () =>
     const privateSession = { setProxy: jest.fn().mockResolvedValue(undefined) };
     mod.registerOnionRoutingSession('private-window', privateSession);
 
-    // Run A bootstraps; its PAC is still being applied when Arti crashes.
+    // Run A bootstraps; its proxy is still being applied when Arti crashes.
     await mod.startTor({ targetSession: held.session });
     bootstrap(a);
     await jest.advanceTimersByTimeAsync(1000);
@@ -1160,7 +1163,7 @@ describe('tor-manager: an apply that completes after a stop or a restart', () =>
     a.emit('close', 1);
     expect(mod.getStatus().status).toBe('error');
 
-    // Run B starts, bootstraps and routes .onion through its PAC.
+    // Run B starts, bootstraps and routes .onion through its proxy.
     await mod.startTor({ targetSession: held.session });
     bootstrap(b);
     await jest.advanceTimersByTimeAsync(1000);
@@ -1171,7 +1174,7 @@ describe('tor-manager: an apply that completes after a stop or a restart', () =>
     await jest.advanceTimersByTimeAsync(0);
     for (const targetSession of [held.session, privateSession]) {
       expect(modes(targetSession)).not.toContain('direct');
-      expect(modes(targetSession).at(-1)).toBe('pac_script');
+      expect(modes(targetSession).at(-1)).toBe('fixed_servers');
     }
     expect(mod.getStatus().status).toBe('running');
 

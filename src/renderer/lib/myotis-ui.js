@@ -213,6 +213,8 @@ const recoveryFailureMessage = (reason) =>
     'quorum-unavailable': 'Not enough checkpoint sources could confirm a recent checkpoint. Check your connection and retry.',
     'quorum-conflict': 'Checkpoint sources disagree. Sync is paused. Retry to check again.',
     unavailable: 'Could not reach the checkpoint service. Check your connection and retry.',
+    'no-sync-proof':
+      'The checkpoint service didn’t send everything needed to verify a new checkpoint. Sync is paused; Freedom will keep trying.',
     stale: 'The checkpoint service returned an outdated checkpoint. Retry to get a recent one.',
     mismatch: 'Checkpoint could not be verified. Sync is paused.',
     clock: 'Check your computer’s date and time, then retry.',
@@ -240,7 +242,9 @@ const recoveryMessage = (status) => {
         ? 'Checkpoint is still out of date.'
         : recovery.reason === 'quorum-unavailable'
           ? 'Not enough checkpoint sources available.'
-          : 'Checkpoint service unavailable.';
+          : recovery.reason === 'no-sync-proof'
+            ? 'The checkpoint service didn’t send everything needed to verify a new checkpoint.'
+            : 'Checkpoint service unavailable.';
     return seconds > 0 ? `${reason} Retrying in ${seconds}s…` : `${reason} Waiting to retry…`;
   }
   if (recovery?.phase === 'restarting') {

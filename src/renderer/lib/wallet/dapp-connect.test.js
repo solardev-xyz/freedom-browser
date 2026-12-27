@@ -278,6 +278,64 @@ describe('dapp-connect prompt', () => {
     expect(guard.isDappPromptShowing()).toBe(false);
   });
 
+  // #1622: the page waits on the prompt with no deadline; when its
+  // document goes, the prompt goes with it instead of staying up to grant.
+  test('its page going away withdraws the prompt with a 4001, granting nothing', async () => {
+    const { mod, elements, grantPermission, openConnect, guard } = await loadDappConnectPrompt();
+    const first = openConnect('https://app.example');
+
+    mod.dismissDappConnect(first.webview);
+
+    expect(first).toMatchObject({ state: 'rejected', value: { code: 4001 } });
+    expect(elements['sidebar-dapp-connect'].classList.contains('hidden')).toBe(true);
+    expect(guard.isDappPromptShowing()).toBe(false);
+    elements['dapp-connect-approve'].dispatch('click');
+    await flush();
+    expect(grantPermission).not.toHaveBeenCalled();
+  });
+
+  test("another tab's page going away leaves the prompt alone", async () => {
+    const { mod, elements, openConnect, tab } = await loadDappConnectPrompt();
+    const first = openConnect('https://app.example');
+
+    mod.dismissDappConnect(tab('https://other.example'));
+
+    expect(first.state).toBe('pending');
+    expect(elements['sidebar-dapp-connect'].classList.contains('hidden')).toBe(false);
+  });
+
+  test('a grant already being written is left to finish when its page goes away', async () => {
+    const { mod, elements, grantPermission, openConnect } = await loadDappConnectPrompt();
+    let finishGrant;
+    grantPermission.mockReturnValueOnce(new Promise((resolve) => (finishGrant = resolve)));
+    const first = openConnect('https://app.example');
+    elements['dapp-connect-approve'].dispatch('click');
+    await flush();
+
+    mod.dismissDappConnect(first.webview);
+    expect(first.state).toBe('pending');
+
+    finishGrant({ success: true });
+    await flush();
+    expect(first.state).toBe('resolved');
+  });
+
+  // #1622: see dapp-sign.test.js.
+  test('another screen taking the sidebar answers the connect request on screen with 4001', async () => {
+    const { elements, grantPermission, openConnect, hideForOtherScreen } = await loadDappConnectPrompt();
+    const first = openConnect('https://app.example');
+
+    hideForOtherScreen();
+
+    expect(first).toMatchObject({
+      state: 'rejected',
+      value: { code: 4001, message: 'Request cancelled: another prompt took its place' },
+    });
+    elements['dapp-connect-approve'].dispatch('click');
+    await flush();
+    expect(grantPermission).not.toHaveBeenCalled();
+  });
+
   test('a prompt another screen hid holds off nothing', async () => {
     const { openConnect, hideForOtherScreen } = await loadDappConnectPrompt();
     openConnect('https://app.example');

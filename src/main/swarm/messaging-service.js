@@ -279,7 +279,7 @@ async function pssSendHttpError(method, url, response) {
  * into plain objects, so the query carried `recipient=[object Object]`. The
  * bundled Ant reads the recipient as SEC1 (33 or 65 bytes) and refused that
  * with 400 `invalid recipient public key`. This sends the compressed key the
- * page gave, as 66 hex.
+ * page gave, as 66 hex; bee-js 14 sends the same (ethersphere/bee-js#1333).
  *
  * Everything else is what bee-js sent: Node's `fetch` to the same node URL
  * (so, as before, no Electron session, proxy or Tor: #360), the same headers

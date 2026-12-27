@@ -28,6 +28,24 @@ async function transcribe(service, owner, { id, audio }) {
   return service.finish(owner, { id });
 }
 
+test('the dictation choices are read without touching the keyring (#1579)', () => {
+  // state() runs when the window's dictation menu loads; a synchronous
+  // safeStorage call there is the Linux keyring's first use at launch.
+  const { AgentProviderStore } = require('./provider-store');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-keyring-'));
+  try {
+    new AgentProviderStore({ dataDir: root, userDataDir: root, profileId: 'keyring-fixture', safeStorage: {
+      isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString(),
+    } }).saveHosted({ providerId: 'venice', modelId: 'venice-test', apiKey: 'fixture-key' });
+    const keyring = Object.fromEntries(['isEncryptionAvailable', 'encryptString', 'decryptString', 'getSelectedStorageBackend']
+      .map(name => [name, jest.fn(() => { throw new Error(`safeStorage.${name} at launch`); })]));
+    const providerStore = new AgentProviderStore({ dataDir: root, userDataDir: root, profileId: 'keyring-fixture', safeStorage: keyring });
+    const service = new DictationService({ dataDir: root, providerStore, local: { supported: false, ready: () => false }, assertEnabled: () => {} });
+    expect(service.state().options.map(option => option.providerId)).toEqual(['local', 'venice']);
+    for (const method of Object.values(keyring)) expect(method).not.toHaveBeenCalled();
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 describe('dictation service', () => {
   let root, service, store, local, owner, fetchImpl, enabled, events;
   beforeEach(() => {

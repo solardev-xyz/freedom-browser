@@ -401,6 +401,69 @@ describe('screen sharing (#951)', () => {
       expect(tabs.sources).toHaveLength(1);
     });
 
+    // #1585: on Wayland, getSources is GNOME's own picker, and cancelling it
+    // rejects like a failure. The pane must not call that a failure.
+    describe('when listing windows or screens fails', () => {
+      const realEnv = { ...process.env };
+      const WAYLAND = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' };
+      afterEach(() => {
+        process.env = { ...realEnv };
+        jest.restoreAllMocks();
+      });
+
+      // `afterMs`: how long getSources took to reject, as the clock sees it.
+      const listAfterFailure = async (env, { kind = 'screen', afterMs = 4000 } = {}) => {
+        load();
+        setPlatform('linux');
+        process.env = { ...realEnv, XDG_SESSION_TYPE: '', WAYLAND_DISPLAY: '', ...env };
+        let clock = 1000;
+        jest.spyOn(performance, 'now').mockImplementation(() => clock);
+        desktopCapturer.getSources.mockImplementation(async () => {
+          clock += afterMs;
+          throw new Error('Failed to get sources.');
+        });
+        const host = makeHost();
+        ask(tabFor(host));
+        const { id } = openedPicker(host);
+        return invoke(IPC.SCREEN_SHARE_LIST_SOURCES, host, { id, kind });
+      };
+
+      test.each(['screen', 'window'])(
+        'on Wayland, closing the system picker reads as dismissed (%s)',
+        async (kind) => {
+          expect(await listAfterFailure(WAYLAND, { kind })).toEqual({
+            kind,
+            sources: [],
+            dismissed: true,
+          });
+        }
+      );
+
+      // Electron rejects a cancel and a portal/PipeWire failure the same way.
+      // A rejection before anyone could have answered a dialog is a failure.
+      test.each([
+        [0, { error: true }],
+        [499, { error: true }],
+        [500, { dismissed: true }],
+      ])('on Wayland, a rejection after %i ms reads as %o', async (afterMs, expected) => {
+        expect(await listAfterFailure(WAYLAND, { afterMs })).toEqual({
+          kind: 'screen',
+          sources: [],
+          ...expected,
+        });
+      });
+
+      // Without both, WebRTC lists sources itself and no system picker shows,
+      // so a rejection is a failure.
+      test.each([
+        [{ XDG_SESSION_TYPE: 'x11' }],
+        [{ XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }],
+        [{ XDG_SESSION_TYPE: 'wayland' }],
+      ])('elsewhere it is still an error (%o)', async (env) => {
+        expect(await listAfterFailure(env)).toEqual({ kind: 'screen', sources: [], error: true });
+      });
+    });
+
     test('a Mac that declines the first Screen Recording prompt gets the same notice', async () => {
       load({ screenAccess: 'not-determined', sources: [] });
       setPlatform('darwin');

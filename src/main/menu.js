@@ -440,6 +440,9 @@ function buildViewSubmenu({
         }
       },
     },
+    // F5 on Windows and Linux: a menu accelerator, so it reloads while the
+    // page has the keyboard too.
+    ...aliasMenuItems('page.reload', 'Reload This Page', 'page:reload'),
     {
       label: 'Force Reload This Page',
       accelerator: acc('page.hardReload'),

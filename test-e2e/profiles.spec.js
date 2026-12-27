@@ -430,6 +430,74 @@ test('Nodes commit on change, and an external switch waits for its endpoint (#27
   await expect(mode).toHaveValue('managed');
 });
 
+// #1581: each Nodes row reads its status from the live service registry. The
+// profile keys Swarm as `bee` while the registry tracks it as `ant`, so the
+// Swarm row looked up a key that never exists and always said "Not running".
+// Seed every key the real registry has (no hand-built shape) with a status of
+// its own and check each visible row shows the one for its node.
+test('Nodes: every row shows the status its node has in the service registry (#1581)', async ({
+  window,
+  electronApp,
+}) => {
+  const registryKeys = await electronApp.evaluate(() => {
+    const registry = process.mainModule.require('./src/main/service-registry');
+    const keys = Object.keys(registry.getRegistry());
+    for (const key of keys) {
+      registry.updateService(key, {
+        mode: 'bundled',
+        statusMessage: `status of ${key}`,
+        tempMessage: null,
+      });
+    }
+    // The Swarm row's endpoint line reads the running node's API from the
+    // same lookup.
+    registry.updateService('ant', { api: 'http://127.0.0.1:41633' });
+    return keys;
+  });
+  // The row's data-protocol (profile node key) → the registry key it reads.
+  const rowRegistryKey = {
+    bee: 'ant',
+    ipfs: 'ipfs',
+    myotis: 'myotis',
+    radicle: 'radicle',
+    tor: 'tor',
+  };
+  expect(registryKeys.sort()).toEqual(Object.values(rowRegistryKey).sort());
+
+  const input = window.locator('[data-test="address-input"]');
+  await input.click();
+  await input.fill('freedom://settings/nodes');
+  await input.press('Enter');
+
+  let page;
+  await expect
+    .poll(() => {
+      page = electronApp.windows().find((p) => p.url().includes('/pages/settings.html'));
+      return Boolean(page);
+    })
+    .toBe(true);
+
+  const statusOf = (protocol) =>
+    page.locator(`.profile-node[data-protocol="${protocol}"] .profile-node-status-line`);
+  // Swarm, IPFS, Myotis and Radicle always have a row; Tor only once its
+  // integration is enabled.
+  for (const protocol of ['bee', 'ipfs', 'myotis', 'radicle']) {
+    await expect(statusOf(protocol)).toHaveText(`status of ${rowRegistryKey[protocol]}`);
+  }
+  await expect(
+    page.locator('.profile-node[data-protocol="bee"] .profile-node-detail').first()
+  ).toHaveText('http://127.0.0.1:41633');
+  if ((await page.locator('.profile-node[data-protocol="tor"]').count()) > 0) {
+    await expect(statusOf('tor')).toHaveText('status of tor');
+  }
+
+  // A stopped Swarm node still reads as not running (on the 5s refresh).
+  await electronApp.evaluate(() =>
+    process.mainModule.require('./src/main/service-registry').clearService('ant')
+  );
+  await expect(statusOf('bee')).toHaveText('Not running', { timeout: 15_000 });
+});
+
 // Three edges of the Nodes commit path: a write that landed but whose apply
 // step threw is reported as saved, a refusal that isn't about the endpoint
 // doesn't flag the endpoint field, and an older refresh landing after a

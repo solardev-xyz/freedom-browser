@@ -221,3 +221,48 @@ test('a background tab is attributed to its own site, never the visible one', as
   await expect(win.locator('#dapp-connection-site')).toHaveText(TRUSTED_KEY);
   void electronApp;
 });
+
+// #1622: a prompted request has no page-side deadline, so its prompt must go
+// with the document that asked. Electron fires no `destroyed` for a
+// <webview> the chrome removes, so the tab-close leg needs the real app.
+test('an open signing prompt is withdrawn when its page navigates or its tab closes', async ({
+  window: win,
+  harness,
+}) => {
+  test.setTimeout(120_000);
+  for (const [url, title] of [[TRUSTED_URL, 'dapp one'], [OTHER_URL, 'dapp two']]) {
+    await harness.setContentFixture(url, {
+      contentType: 'text/html; charset=utf-8',
+      body: `<!doctype html><title>${title}</title><h1>${title}</h1>`,
+    });
+  }
+  expect((await win.evaluate((pw) => window.identity.unlock(pw), VAULT_PASSWORD)).success).toBe(true);
+  const account = (await win.evaluate(() => window.wallet.getDerivedWallets())).wallets[0].address;
+  await win.evaluate(
+    (key) => window.dappPermissions.grantPermission(key, 0, 100),
+    TRUSTED_KEY
+  );
+  // Navigating away takes the prompt down.
+  await openIn(win, TRUSTED_URL);
+  await request(win, TRUSTED_URL, 'nav', 'personal_sign', [MESSAGE, account]);
+  await expect(win.locator('#sidebar-dapp-sign')).toBeVisible({ timeout: 15_000 });
+  await openIn(win, OTHER_URL);
+  await expect(win.locator('#sidebar-dapp-sign')).toBeHidden({ timeout: 15_000 });
+
+  // So does closing its tab, from a second tab.
+  await win.locator('[data-test="new-tab-btn"]').click();
+  await openIn(win, TRUSTED_URL);
+  await request(win, TRUSTED_URL, 'close', 'personal_sign', [MESSAGE, account]);
+  await expect(win.locator('#sidebar-dapp-sign')).toBeVisible({ timeout: 15_000 });
+  await win.locator('[data-test="tab"].active [data-test="tab-close"]').click();
+  await expect(win.locator('[data-test="tab"]')).toHaveCount(1);
+  await expect(win.locator('#sidebar-dapp-sign')).toBeHidden({ timeout: 15_000 });
+
+  // The screen is free again: the remaining tab's next request gets a prompt.
+  await win.evaluate((key) => window.dappPermissions.grantPermission(key, 0, 100), OTHER_KEY);
+  await request(win, OTHER_URL, 'next', 'personal_sign', [MESSAGE, account]);
+  await expect(win.locator('#sidebar-dapp-sign')).toBeVisible({ timeout: 15_000 });
+  await expect(win.locator('#dapp-sign-site')).toHaveText(OTHER_KEY);
+  await win.click('#dapp-sign-reject');
+  await expect.poll(async () => (await outcome(win, OTHER_URL, 'next'))?.code).toBe(4001);
+});

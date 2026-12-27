@@ -178,6 +178,43 @@ describe('createX402Client', () => {
   });
 });
 
+// #1590: the library's own spend controls (at most $1, default assets only)
+// refused payments the user had approved. They are off; Freedom's approval
+// and cap, checked in sign-flow.js, are the limit.
+describe('library spend controls', () => {
+  const paymentFor = (network, asset, amount, name) => ({
+    x402Version: 2,
+    resource: { url: 'https://api.example/article' },
+    accepts: [
+      {
+        scheme: 'exact',
+        network,
+        amount,
+        asset,
+        payTo: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+        maxTimeoutSeconds: 60,
+        extra: { name, version: '2' },
+      },
+    ],
+  });
+
+  test('signs a payment above 1 USDC', async () => {
+    const client = await createX402Client(0);
+    const result = await client.createPaymentPayload(
+      paymentFor('eip155:8453', '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', '5000000', 'USD Coin')
+    );
+    expect(result.payload.authorization.value).toBe('5000000');
+  });
+
+  test('signs a token outside the library defaults (EURC on Ethereum)', async () => {
+    const client = await createX402Client(0);
+    const result = await client.createPaymentPayload(
+      paymentFor('eip155:1', '0x1aBaEA1f7C830bD89Acc67eC4af516284b1bC33c', '100000', 'Euro Coin')
+    );
+    expect(result.payload.authorization.value).toBe('100000');
+  });
+});
+
 test('the signing boundary revalidates custody after client construction, before private-key signing', async () => {
   const beforeSign = jest.fn(() => {
     throw Object.assign(new Error('custody changed'), { code: 'X402_CUSTODY_CHANGED' });

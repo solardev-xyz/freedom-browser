@@ -619,7 +619,8 @@ jobs:
       # Issue #556 rides along: Next/Previous Tab must switch on every press from
       # a focused page. Same shape — a main-process-delivered press on all three
       # platforms (the leg that runs on macOS, where #556 was reported), real X11
-      # presses via xdotool on Linux.
+      # presses via xdotool on Linux. F5 reloading on Windows and Linux (#1585)
+      # is checked the same way, in reload-shortcut.spec.js.
       # xdotool sends the real Ctrl+W: Playwright's own key dispatch goes
       # through CDP into the renderer and never reaches a menu accelerator.
       # setxkbmap (x11-xkb-utils) switches the xvfb display to the French and
@@ -636,9 +637,9 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js
+            xvfb-run -a npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js test-e2e/reload-shortcut.spec.js
           else
-            npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js
+            npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js test-e2e/reload-shortcut.spec.js
           fi
 
       # ── was the `e2e-profiles` job ──
@@ -969,8 +970,6 @@ jobs:
   # e2e-not-in-ci: agent-ollama-live.spec.js — requires an explicitly configured local Ollama model; exercised manually
   # e2e-not-in-ci: claude-subscription.spec.js — opt-in qualification with a locally authenticated Claude subscription
   # e2e-not-in-ci: claude-subscription-spike.spec.js — opt-in experiment using an authenticated local Claude subscription; no account credentials in CI
-  # e2e-not-in-ci: safe-phone.spec.js — the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the co-signature never arrives, #452
-  # e2e-not-in-ci: remote-signing.spec.js — the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the handshake never completes, #452
 
   # Grouped job; see the note above `native-addons`.
   #
@@ -1008,19 +1007,20 @@ jobs:
         uses: ./.github/actions/install-playwright-deps
 
       # ── was the `ipfs-gateway-proxy` job ──
-      # Whether a request honours `session.setProxy` — the `.onion` PAC in
+      # Whether a request honours `session.setProxy` — the `.onion` proxy in
       # `src/main/tor-proxy.js` — is decided by Chromium's network stack, which no
       # jest mock can stand in for (that is exactly how #355 happened: the external
       # IPFS gateway proxy used undici, whose sockets never see the session). This
       # runs the suites that spawn a real Electron process to check it — the IPFS
       # gateway transport and, since #359, ENS CCIP-Read gateway fetches over the
-      # same transport. The suites self-skip wherever the Electron binary cannot be
-      # resolved; `FREEDOM_ELECTRON_NET_TEST=1` makes a missing binary a failure
-      # here rather than a silent skip. (`--ignore-scripts` is not what decides that: the
+      # same transport, plus (#1580) requests made by bzz/ipfs/ipns pages. The
+      # suites self-skip wherever the Electron binary cannot be resolved;
+      # `FREEDOM_ELECTRON_NET_TEST=1` makes a missing binary a failure here
+      # rather than a silent skip. (`--ignore-scripts` is not what decides that: the
       # `electron` package has no postinstall, so `require('electron')` downloads
       # the binary on first use in whichever job asks for it — including the
       # `test` job, where it lands uncached.)
-      # Before jest: both suites below resolve the binary through
+      # Before jest: the suites below resolve the binary through
       # `require('electron')`, and two workers racing that first-use download
       # fail with `spawn ETXTBSY` (seen on this job when #359 added the second
       # suite).
@@ -1035,6 +1035,7 @@ jobs:
         run: >-
           npx jest src/main/__tests__/integration/ipfs-gateway-proxy.test.js
           src/main/__tests__/integration/ens-ccip-proxy.test.js
+          src/main/__tests__/integration/tor-dweb-proxy.test.js
 
       # ── was the `e2e-wallet` job ──
       # Wallet approval surfaces, driven through the real sidebar renderer with the
@@ -1043,6 +1044,9 @@ jobs:
       # else can hide or cancel it: a dApp transaction (`dapp-tx-ledger-confirm`),
       # a send (`send-ledger-confirm`), an x402 payment (`x402-payment-in-flight`)
       # and the sidebar chrome above them (`sidebar-in-flight-chrome`).
+      # `x402-spend-cap.spec.js` (#1589) keeps the payment card's auto-pay cap
+      # exactly as typed through the real blur on Pay, and Pay disabled while
+      # the cap is invalid.
       # `safe-send-chain.spec.js` keeps a Safe's send screen on the one chain it
       # is deployed on, and `publisher-identity-selector.spec.js` renders
       # unusable publisher identities as inert. `browsing-credit.spec.js` (#488)
@@ -1064,8 +1068,13 @@ jobs:
       # with a BIP-39 passphrase through the real onboarding screens and checks
       # the keys against ethers. `wallet-account-list.spec.js` (#1037) exports
       # the account list and imports one from another computer, adding only
-      # what the real vault's seed proves. The anvil-backed Safe specs run in
-      # `e2e-safe` below.
+      # what the real vault's seed proves. `wallet-touch-id-rows.spec.js`
+      # (#1585) leaves Touch ID out of the wallet screens where the platform
+      # has none. `sidebar-unlock-fit.spec.js` (#1584) keeps every vault unlock
+      # row's Unlock button inside the 320px sidebar.
+      # `safe-status-buttons.spec.js` (#1623) keeps the Safe card's and signing
+      # board's filled primary buttons on their accent in both themes. The
+      # anvil-backed Safe specs run in `e2e-safe` below.
       - name: Run wallet approval E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
@@ -1075,8 +1084,10 @@ jobs:
             test-e2e/siwe-http-auth.spec.js \
             test-e2e/send-ledger-confirm.spec.js \
             test-e2e/x402-payment-in-flight.spec.js \
+            test-e2e/x402-spend-cap.spec.js \
             test-e2e/sidebar-in-flight-chrome.spec.js \
             test-e2e/safe-send-chain.spec.js \
+            test-e2e/safe-status-buttons.spec.js \
             test-e2e/publisher-identity-selector.spec.js \
             test-e2e/browsing-credit.spec.js \
             test-e2e/publish-setup-rediscovery.spec.js \
@@ -1084,7 +1095,9 @@ jobs:
             test-e2e/publish-text-shortcut.spec.js \
             test-e2e/wallet-derivation-path.spec.js \
             test-e2e/wallet-passphrase.spec.js \
-            test-e2e/wallet-account-list.spec.js
+            test-e2e/wallet-account-list.spec.js \
+            test-e2e/wallet-touch-id-rows.spec.js \
+            test-e2e/sidebar-unlock-fit.spec.js
 
       # ── was the `e2e-safe` job ──
       # Safe (multi-owner account) lifecycle through the real UI against an anvil
@@ -1101,7 +1114,8 @@ jobs:
       # proxy that moves a stalled or failed read on to another provider
       # (test-e2e/gnosis-fork.js, #536), and attaches anvil-fork.log to a failed
       # test. FREEDOM_SAFE_E2E_REQUIRED=1 turns an outage of every provider into
-      # a failure rather than a green skip. `safe-phone.spec.js` stays on the not-in-CI list for #452.
+      # a failure rather than a green skip. `safe-phone.spec.js` runs in the
+      # phone signing step below, as it also needs the bridge page.
       #
       # The fixtures read Gnosis from the fork only (a proof source verifies the
       # live chain), so the specs no longer pass through Colibri on chain 100; the
@@ -1147,6 +1161,44 @@ jobs:
           xvfb-run -a npm run test:e2e -- --output=test-results/e2e-safe \
             test-e2e/safe-accounts.spec.js \
             test-e2e/safe-dapp.spec.js
+
+      # Phone (remote) accounts over the real openlv stack (#452): the "phone"
+      # is the freedom-bridge page, served from a checkout of its own repo and
+      # signing with a test key in a plain Chromium, paired with Freedom
+      # through a local MQTT relay and real WebRTC. `remote-signing.spec.js`
+      # connects a phone account and signs a dApp's personal_sign through the
+      # sign screen; `safe-phone.spec.js` has a phone owner co-sign a Safe send
+      # on the anvil fork above. The bridge is pinned to a commit (the merge of
+      # https://github.com/solardev-xyz/freedom-bridge/pull/3, openlv 0.2.0),
+      # so a bridge change reaches CI only by bumping the ref here.
+      # FREEDOM_BRIDGE_E2E_REQUIRED=1 makes a missing checkout a failure rather
+      # than a green skip, as FREEDOM_SAFE_E2E_REQUIRED does for the fork.
+      - name: Check out the freedom-bridge page
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: solardev-xyz/freedom-bridge
+          ref: 259eab1f28d8876dfb8aec9649db6fa08aa206f8
+          path: freedom-bridge
+          persist-credentials: false
+
+      # The "phone" runs in Playwright's own headless Chromium, which no other
+      # job needs (the rest drive Electron), so only this step fetches it: the
+      # headless shell alone, at the build the locked @playwright/test names.
+      - name: Install Playwright's headless Chromium for the phone page
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npx playwright install --only-shell chromium
+
+      - name: Run phone signing E2E
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        env:
+          FREEDOM_BRIDGE_DIR: ${{ github.workspace }}/freedom-bridge
+          FREEDOM_BRIDGE_E2E_REQUIRED: '1'
+          FREEDOM_SAFE_E2E_REQUIRED: '1'
+        run: |
+          xvfb-run -a npm run test:e2e -- --output=test-results/e2e-phone \
+            test-e2e/remote-signing.spec.js \
+            test-e2e/safe-phone.spec.js
 
       # ── was the `e2e-settings` job ──
       # Settings navigation, persistence, and chain policy are shipped control
@@ -1336,7 +1388,8 @@ jobs:
       # rest of the transfer (`downloads`, #309), the application menu's
       # History menu, which reads private-window state (`history-menu`, #584),
       # and the Swarm ACT prompt a page's `window.swarm.openAct` raises
-      # (`swarm-open-act`, #648). `screen-share.spec.js` (#951) drives the
+      # (`swarm-open-act`, #648), and the Confirm Publish prompt's owner row
+      # (`swarm-publish-owner-row`, #1585). `screen-share.spec.js` (#951) drives the
       # screen-share picker from a real click on a guest, shares a real tab and
       # checks a page that skips the picker is stopped: the gesture gate, the
       # display-media handover and tab capture only exist in a running app.
@@ -1355,6 +1408,7 @@ jobs:
             test-e2e/onion-start-tor.spec.js \
             test-e2e/page-providers-early.spec.js \
             test-e2e/swarm-open-act.spec.js \
+            test-e2e/swarm-publish-owner-row.spec.js \
             test-e2e/private-tab-color.spec.js \
             test-e2e/chrome-input-focus.spec.js \
             test-e2e/sidebar-subscreen-headers.spec.js \

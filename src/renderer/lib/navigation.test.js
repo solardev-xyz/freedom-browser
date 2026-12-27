@@ -261,8 +261,14 @@ const loadNavigationModule = async (options = {}) => {
       return { level: trust.level, name, trust };
     }),
   };
+  const actualUrlUtils = jest.requireActual('./url-utils.js');
   const urlUtilsMocks = {
-    formatBzzUrl: jest.fn((input, prefix) => {
+    formatBzzUrl: jest.fn((input, prefix, options) => {
+      // Typed `host:port` (#1582) goes through the real parser, so the
+      // tests below exercise what navigation actually asks it for.
+      if (actualUrlUtils.hostPortAddressUrl(input, { allowSchemeLikeHost: true })) {
+        return actualUrlUtils.formatBzzUrl(input, prefix, options);
+      }
       if (!input.startsWith('bzz://')) return null;
       const hashAndPath = input.slice(6);
       const hash = hashAndPath.split('/')[0];
@@ -272,7 +278,11 @@ const loadNavigationModule = async (options = {}) => {
         baseUrl: `${prefix}${hash}/`,
       };
     }),
-    formatIpfsUrl: jest.fn((input, prefix) => {
+    formatIpfsUrl: jest.fn((input, prefix, options) => {
+      // A scheme-less gateway address (#1582) goes through the real parser.
+      if (actualUrlUtils.hostPortAddressUrl(input, { allowSchemeLikeHost: true })) {
+        return actualUrlUtils.formatIpfsUrl(input, prefix, options);
+      }
       // Both `ipfs://` and `ipns://` are 7-char schemes, so slice(7) is shared.
       if (!input.startsWith('ipfs://') && !input.startsWith('ipns://')) return null;
       return {
@@ -287,6 +297,7 @@ const loadNavigationModule = async (options = {}) => {
       if (/^bzz:/i.test(raw)) return true;
       return /^[a-fA-F0-9]{64}([a-fA-F0-9]{64})?$/.test(raw.split('/')[0]);
     }),
+    hostPortAddressUrl: jest.fn((...args) => actualUrlUtils.hostPortAddressUrl(...args)),
     isOnionAddress: jest.fn((input) =>
       /^(?:https?:\/\/)?[a-z0-9.-]+\.onion(?::\d+)?(?:[/?#]|$)/i.test((input || '').trim())
     ),
@@ -1977,6 +1988,111 @@ describe('navigation', () => {
       ctx.mod.loadTarget('about:blank', null, null, { commitsAddressBar: true });
 
       expect(global.window.externalProtocol.openFromAddressBar).not.toHaveBeenCalled();
+    });
+
+    // #1582: `localhost:8000` used to be asked about as an app link with the
+    // scheme `localhost:`, declined, and then loaded as that scheme, which
+    // main refused — so Enter did nothing.
+    test('a typed localhost:port opens as http:// without asking main', async () => {
+      const ctx = await load({ opened: true });
+
+      ctx.mod.loadTarget('localhost:8000/path', null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+
+      expect(global.window.externalProtocol.openFromAddressBar).not.toHaveBeenCalled();
+      expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith('http://localhost:8000/path');
+    });
+
+    test('a typed IPv4 or IPv6 host:port opens as http://', async () => {
+      const ctx = await load({ opened: true });
+
+      ctx.mod.loadTarget('127.0.0.1:8080', null, null, { commitsAddressBar: true });
+      ctx.mod.loadTarget('[::1]:3000/x', null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+
+      expect(global.window.externalProtocol.openFromAddressBar).not.toHaveBeenCalled();
+      expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith('http://127.0.0.1:8080');
+      expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith('http://[::1]:3000/x');
+    });
+
+    test('a typed name:port no app claims opens as http://', async () => {
+      const ctx = await load({ opened: false, reason: 'no-handler' });
+
+      ctx.mod.loadTarget('myhost:3000', null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+      ctx.mod.loadTarget('example.com:8080/x', null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+
+      expect(global.window.externalProtocol.openFromAddressBar).toHaveBeenCalledWith('myhost:3000');
+      expect(global.window.externalProtocol.openFromAddressBar).toHaveBeenCalledWith(
+        'example.com:8080/x'
+      );
+      expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith('http://myhost:3000');
+      expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith('http://example.com:8080/x');
+    });
+
+    test.each([
+      ['blocked', { opened: false, reason: 'blocked' }],
+      ['launch-failed', { opened: false, reason: 'launch-failed' }],
+      ['a failed IPC', new Error('boom')],
+    ])('name:port declined as %s is not turned into a host', async (_label, result) => {
+      const ctx = await load(result);
+
+      ctx.mod.loadTarget('myhost:3000', null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+
+      expect(global.window.externalProtocol.openFromAddressBar).toHaveBeenCalledWith('myhost:3000');
+      expect(ctx.activeRef.tab.webview.loadURL).not.toHaveBeenCalledWith('http://myhost:3000');
+    });
+
+    // R1-M1: the scheme-less spelling of a gateway URL is IPFS, like its
+    // `http://` spelling, not a plain http page.
+    test('a typed gateway host:port/ipfs/<cid> loads as IPFS', async () => {
+      const ctx = await load({ opened: false, reason: 'no-handler' });
+      const cid = 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
+      const gateway = `127.0.0.1:8080/ipfs/${cid}/docs`;
+      ctx.state.ipfsRoutePrefix = 'http://127.0.0.1:8080/ipfs/';
+
+      ctx.mod.loadTarget(gateway, null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+
+      expect(global.window.externalProtocol.openFromAddressBar).not.toHaveBeenCalled();
+      expect(ctx.urlUtilsMocks.formatIpfsUrl).toHaveReturnedWith(
+        expect.objectContaining({ protocol: 'ipfs', displayValue: `ipfs://${cid}/docs` })
+      );
+      expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith(`ipfs://${cid}/docs`);
+      expect(ctx.activeRef.tab.webview.loadURL).not.toHaveBeenCalledWith(`http://${gateway}`);
+      expect(ctx.elements.addressInput.value).toBe(`ipfs://${cid}/docs`);
+
+      ctx.mod.loadTarget(`myhost:8080/ipfs/${cid}`, null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+
+      expect(global.window.externalProtocol.openFromAddressBar).toHaveBeenCalledWith(
+        `myhost:8080/ipfs/${cid}`
+      );
+      // Another gateway than the node's own: IPFS too, shown as its URL.
+      expect(ctx.urlUtilsMocks.formatIpfsUrl).toHaveLastReturnedWith(
+        expect.objectContaining({ protocol: 'ipfs', baseUrl: `http://myhost:8080/ipfs/${cid}/` })
+      );
+    });
+
+    test('a scheme:digits app link with a handler still opens in its app', async () => {
+      const ctx = await load({ opened: true });
+
+      ctx.mod.loadTarget('tel:12345', null, null, { commitsAddressBar: true });
+      await flushMicrotasks();
+
+      expect(global.window.externalProtocol.openFromAddressBar).toHaveBeenCalledWith('tel:12345');
+      expect(ctx.activeRef.tab.webview.loadURL).not.toHaveBeenCalled();
+    });
+
+    test('name:port from anything but a declined commit keeps its old reading', async () => {
+      const ctx = await load({ opened: true });
+
+      ctx.mod.loadTarget('myhost:3000');
+      ctx.mod.loadTarget('myhost:3000', null, null, { pageInitiated: true });
+
+      expect(ctx.activeRef.tab.webview.loadURL).not.toHaveBeenCalledWith('http://myhost:3000');
     });
 
     test('input with spaces is a query, never an external URL', async () => {
@@ -4022,7 +4138,8 @@ describe('navigation', () => {
 
       expect(ctx.urlUtilsMocks.formatIpfsUrl).toHaveBeenCalledWith(
         rawHref,
-        ctx.state.ipfsRoutePrefix
+        ctx.state.ipfsRoutePrefix,
+        { allowSchemeLikeHost: false }
       );
       expect(ctx.tabsMocks.createTab).not.toHaveBeenCalled();
     });
@@ -4167,7 +4284,8 @@ describe('navigation', () => {
       expect(ctx.electronAPI.openUrlInNewWindow).not.toHaveBeenCalled();
       expect(ctx.urlUtilsMocks.formatIpfsUrl).toHaveBeenCalledWith(
         rawHref,
-        ctx.state.ipfsRoutePrefix
+        ctx.state.ipfsRoutePrefix,
+        { allowSchemeLikeHost: false }
       );
     });
   });

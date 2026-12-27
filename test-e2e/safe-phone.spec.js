@@ -6,7 +6,6 @@
 // QR row end to end.
 
 const { Wallet, getBytes, parseEther } = require('ethers');
-const { bridgeAvailable } = require('../scripts/serve-bridge');
 const {
   test,
   expect,
@@ -16,7 +15,7 @@ const {
 } = require('./safe-phone-fixtures');
 
 test.skip(
-  !bridgeAvailable() || !safePhoneE2eAvailable(),
+  !safePhoneE2eAvailable(),
   'needs the freedom-bridge sibling checkout, anvil (foundry), and Gnosis fork RPC access'
 );
 

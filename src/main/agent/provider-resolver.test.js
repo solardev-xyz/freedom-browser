@@ -868,3 +868,73 @@ test('a disabled-generation discovery cannot save a connection after AI is re-en
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   expect(store.saveOllama).not.toHaveBeenCalled();
 });
+
+test('Freedom sessions send Anthropic every request without a server-held message thread', () => {
+  const { execFileSync } = require('node:child_process');
+  const script = String.raw`
+(async () => {
+  const assert = require('node:assert/strict');
+  const { loadPiSdk } = require('./src/main/agent/pi-sdk');
+  const { AgentProviderResolver } = require('./src/main/agent/provider-resolver');
+  const { createIsolatedPiSession } = require('./src/main/agent/pi-session-factory');
+  const sdk = await loadPiSdk();
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) });
+    const events = [
+      ['message_start', { type: 'message_start', message: { id: 'msg_' + requests.length, type: 'message', role: 'assistant', model: 'fixture',
+        content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } }],
+      ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+      ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Ready' } }],
+      ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+      ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }],
+      ['message_stop', { type: 'message_stop' }],
+    ];
+    return new Response(events.map(([event, data]) => 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n').join(''),
+      { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const runtimeFor = async bound => {
+    const runtime = await sdk.ModelRuntime.create({ credentials: { read: async () => undefined, list: async () => [] },
+      modelsPath: null, modelsStorePath: null, refreshOnCreate: false, allowModelNetwork: false });
+    await runtime.setRuntimeApiKey('anthropic', 'fixture-not-a-credential');
+    const selection = { kind: 'hosted', providerId: 'anthropic', apiKey: 'fixture-not-a-credential' };
+    if (bound) AgentProviderResolver.prototype.bindConnection.call({ credentialBindings: new Map(),
+      store: { getSelection: () => selection }, fetch: globalThis.fetch }, runtime, selection);
+    return runtime;
+  };
+  const converse = async bound => {
+    requests.length = 0;
+    const runtime = await runtimeFor(bound);
+    const model = runtime.getModel('anthropic', 'claude-haiku-4-5');
+    assert.equal(model.baseUrl, 'https://api.anthropic.com');
+    const { session } = await createIsolatedPiSession({ sdk, model, modelRuntime: runtime, customTools: [] });
+    await session.prompt('First');
+    await session.prompt('Second');
+    session.dispose();
+    assert.equal(requests.length, 2);
+    return requests.map(request => ({ thread: request.body.thread, beta: request.headers.get('anthropic-beta') || '',
+      messages: request.body.messages.length }));
+  };
+
+  // Pi 1.10 on its own asks Anthropic to hold every request in a thread.
+  // (Freedom's request-only clock changes the prefix, so each one is a new thread.)
+  const upstream = await converse(false);
+  for (const request of upstream) {
+    assert.equal(request.thread.type, 'create');
+    assert.match(request.beta, /message-threads/);
+  }
+
+  // Through Freedom's runtime, both requests are self-contained, as with Pi 1.5.
+  const freedom = await converse(true);
+  for (const request of freedom) {
+    assert.equal(request.thread, undefined);
+    assert.doesNotMatch(request.beta, /message-threads/);
+  }
+  assert(freedom[1].messages > freedom[0].messages);
+  process.stdout.write('passed');
+})().catch(error => { console.error(error); process.exit(1); });
+`;
+  expect(execFileSync(process.execPath, ['-e', script], {
+    cwd: require('node:path').resolve(__dirname, '../../..'), encoding: 'utf8', timeout: 20000,
+  })).toBe('passed');
+}, 25000);

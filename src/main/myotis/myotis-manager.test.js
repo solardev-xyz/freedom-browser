@@ -87,7 +87,7 @@ describe('myotis-manager', () => {
     expect(clients.map((client) => client.options.dataDir)).toEqual([
       path.join(dataDir, 'mainnet', 'initial'), path.join(dataDir, 'gnosis', 'initial'),
     ]);
-    expect(mod.publicStatus()).toMatchObject({ state: 'ready', version: '0.1.18', abi: 50, snapPeers: 2, snapServingPeers: 1 });
+    expect(mod.publicStatus()).toMatchObject({ state: 'ready', version: '0.1.25', abi: 62, snapPeers: 2, snapServingPeers: 1 });
     await mod.stopMyotis(100);
     expect(mod.publicStatus(100).state).toBe('off');
     expect(mod.isReady(1)).toBe(true);
@@ -393,7 +393,7 @@ describe('myotis-manager', () => {
     expect(ctx.store.replaceCheckpoint).not.toHaveBeenCalled();
   });
 
-  test.each(['CHECKPOINT_UNAVAILABLE', 'CHECKPOINT_QUORUM_UNAVAILABLE', 'CHECKPOINT_RACE', 'CHECKPOINT_STALE'])('retries %s quickly, then every five minutes; manual retry and stop work', async (code) => {
+  test.each(['CHECKPOINT_UNAVAILABLE', 'CHECKPOINT_QUORUM_UNAVAILABLE', 'CHECKPOINT_RACE', 'CHECKPOINT_STALE', 'CHECKPOINT_NO_SYNC_PROOF'])('retries %s quickly, then every five minutes; manual retry and stop work', async (code) => {
     const ctx = loadManager();
     ctx.acquireCheckpoint.mockRejectedValue(Object.assign(new Error('offline'), { code }));
     ctx.status.beaconState = 'STALE_ANCHOR';
@@ -416,6 +416,22 @@ describe('myotis-manager', () => {
     await jest.advanceTimersByTimeAsync(600000);
     expect(ctx.acquireCheckpoint).toHaveBeenCalledTimes(5);
     expect(ctx.mod.publicStatus(100).state).toBe('off');
+  });
+
+  test('a proof without sync data waits as no-sync-proof, retried in the background, never imported', async () => {
+    const ctx = loadManager();
+    ctx.acquireCheckpoint.mockRejectedValue(Object.assign(new Error('no sync data'), { code: 'CHECKPOINT_NO_SYNC_PROOF' }));
+    ctx.status.beaconState = 'STALE_ANCHOR';
+    await ctx.mod.startMyotis({ chainId: 100 }); await flush();
+    expect(ctx.mod.publicStatus(100)).toMatchObject({
+      state: 'recovering',
+      recovery: { phase: 'waiting', reason: 'no-sync-proof', canRetry: true },
+    });
+    await jest.advanceTimersByTimeAsync(15000 + 60000 + 300000);
+    expect(ctx.acquireCheckpoint).toHaveBeenCalledTimes(4);
+    expect(ctx.store.replaceCheckpoint).not.toHaveBeenCalled();
+    expect(ctx.mod.publicStatus(100).recovery).toMatchObject({ phase: 'waiting', reason: 'no-sync-proof' });
+    await expect(ctx.mod.getAccount('0xabc', 100)).rejects.toThrow('not ready');
   });
 
   test.each([

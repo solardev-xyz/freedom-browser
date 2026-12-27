@@ -356,9 +356,23 @@ the existing Ant startup-error state, not a silent bypass of configured policy.
 Requests require the exact loopback Host and secret path, JSON POST and no
 Origin or Fetch Metadata. There is no CORS response or OPTIONS support. Batch
 requests and notifications are refused. The bridge bounds bodies at 256 KiB,
-responses at 16 MiB, active requests at eight, sockets at sixteen and request
-lifetime at two minutes. Capacity remains occupied until routed work settles,
-even if its client has disconnected. Abort prevents further source fallback;
+responses at 16 MiB, active requests at eight, connections at 32 and request
+lifetime at two minutes. A request past the eight active ones waits in a
+first-come, first-served queue of at most 16 for at most 10 s, and gets the
+next free slot (#1587: Make Bigger and Keep Longer ask Ant for 13 quotes at
+once). A request that finds the queue full, or waits its 10 s out, is refused
+with 503 `{"error":"Chain bridge busy"}`, which Ant reports as "unknown RPC
+error" and does not retry. Connections past 32 are dropped by Node unanswered.
+Each request holds its own connection, so 32 leaves room for the 24 running
+and waiting plus a few to carry refusals. Refusals are logged at warn, the
+first at once and the rest of a 10 s window as one line with a count per
+reason, for example `[Ant chain] Refused 6 requests: 5 queue full, 1 too many
+connections (8 running, 16 waiting at most)`. The 10 s wait sits inside Ant's
+30 s per-read timeout, but Freedom's 30 s quote timeout (`QUOTE_TIMEOUT_MS`)
+covers about seven reads, each of which can wait in the queue. An active slot
+stays occupied until its routed work settles, even if its client has
+disconnected; a queued request whose client disconnects leaves the queue and
+is never routed. Abort prevents further source fallback;
 direct HTTP requests are cancelled. Already-running native/Colibri operations
 may settle later under their own bounds; a submitted transaction cannot be
 recalled by closing the connection.

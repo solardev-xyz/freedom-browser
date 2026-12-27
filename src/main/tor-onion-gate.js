@@ -1,7 +1,7 @@
 // `.onion` addresses in normal and private windows (#1248).
 //
 // Those windows send `.onion` hosts, and only those, through Tor
-// (tor-proxy.js's PAC). While Tor isn't running there is no route: the
+// (tor-proxy.js's `.onion` proxy). While Tor isn't running there is no route: the
 // session goes DIRECT, Chromium hands the onion name to the system resolver,
 // and the page fails with the generic error page. So this gate cancels every
 // `.onion` request a session can't send through a running Tor, and a page
@@ -47,9 +47,9 @@ const ONION_WAITING_NOTICES = new Set(['waiting', 'ask', 'failed']);
 const ONION_GATED_URL = /^(https?|wss?):/i;
 
 /**
- * Whether `hostname` is an onion service's, as the PAC matches it. Every
- * trailing dot goes, not just one: `abc.onion..` parses as that host and would
- * otherwise slip past both this gate and the PAC (#1248).
+ * Whether `hostname` is an onion service's, as the Tor proxy matches it.
+ * Every trailing dot goes, not just one: `abc.onion..` parses as that host
+ * and would otherwise slip past this gate (#1248); the proxy sends it to Tor.
  */
 function isOnionHost(hostname) {
   const host = String(hostname || '')

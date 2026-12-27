@@ -1,9 +1,10 @@
 > The original ABI 22 / Electron 43 campaign below is historical evidence.
-> This branch uses official Myotis v0.1.18 / ABI 50 and locked Electron 44.7.0
-> (the runs recorded below were made on 44.3.0, the same
-> `NODE_MODULE_VERSION` 149 — see #346 for the bump and its addon-load proofs).
-> Use those exact artifacts for new runs; this short Quit driver does not
-> qualify cold sync or grant stale-anchor consent.
+> This branch uses official Myotis v0.1.25 / ABI 62 and locked Electron 45.8.1
+> (`NODE_MODULE_VERSION` 150). The runs recorded below were made on Electron
+> 44.3.0 (`NODE_MODULE_VERSION` 149, see #346 for that bump and its addon-load
+> proofs), so they do not qualify the Electron 45 line; re-run against the
+> locked artifacts above. This short Quit driver does not qualify cold sync or
+> grant stale-anchor consent.
 
 # Standalone PR #295 Mac app driver
 

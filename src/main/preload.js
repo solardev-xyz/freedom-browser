@@ -1201,6 +1201,10 @@ contextBridge.exposeInMainWorld('swarmProvider', {
   // webview's webContentsId for swarm_subscribe message delivery).
   execute: (method, params, origin, meta) =>
     ipcRenderer.invoke('swarm:provider-execute', { method, params, origin, meta }),
+  // Main's own check of a request's params, asked before any prompt: null,
+  // or the -32602 error execute would answer with.
+  checkParams: (method, params, origin) =>
+    ipcRenderer.invoke('swarm:provider-check-params', { method, params, origin }),
 });
 
 // Page-facing Radicle provider plumbing. Distinct from the host-chrome

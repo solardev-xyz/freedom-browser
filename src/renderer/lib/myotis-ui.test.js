@@ -659,6 +659,23 @@ describe('myotis-ui', () => {
     expect(ctx.elements.recoveryMessage.hidden).toBe(true);
   });
 
+  test('a proof without sync data says so while waiting, not that the service is unreachable', async () => {
+    const ctx = await loadMyotisUi();
+    ctx.mod.initMyotisUi();
+    await flushMicrotasks();
+    ctx.getStatusHandler()(
+      recoveryStatus(1, {
+        state: 'recovering',
+        recovery: { phase: 'waiting', reason: 'no-sync-proof', attempt: 3, canRetry: true, nextRetryAt: Date.now() + 300000 },
+      })
+    );
+    expect(ctx.elements.recoveryMessage.textContent).toMatch(
+      /^The checkpoint service didn’t send everything needed to verify a new checkpoint\. Retrying in \d+s…$/
+    );
+    expect(ctx.elements.recoveryMessage.classList.contains('warning')).toBe(false);
+    expect(ctx.elements.retryCheckpoint.hidden).toBe(false);
+  });
+
   test.each(['blocked', 'waiting'])('a failed retry remains actionable during %s and explains failure', async phase => {
     const ctx = await loadMyotisUi();
     ctx.mod.initMyotisUi();
@@ -715,6 +732,7 @@ describe('myotis-ui', () => {
     ['quorum-conflict', 'Checkpoint sources disagree'],
     ['unavailable', 'connection'],
     ['stale', 'outdated checkpoint'],
+    ['no-sync-proof', 'didn’t send everything needed to verify a new checkpoint'],
   ])('gives an actionable explanation for %s', async (reason, text) => {
     const ctx = await loadMyotisUi();
     ctx.mod.initMyotisUi();

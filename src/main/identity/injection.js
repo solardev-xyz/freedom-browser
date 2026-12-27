@@ -159,7 +159,7 @@ swap-enable: false
 mainnet: true
 full-node: false
 skip-postage-snapshot: true
-resolver-options: https://ethereum.publicnode.com
+resolver-options: https://ethereum-rpc.publicnode.com
 storage-incentives-enable: false
 data-dir: ${dataDir}
 ${password ? `password: ${password}\n` : ''}`;

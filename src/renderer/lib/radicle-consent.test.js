@@ -12,9 +12,12 @@ const originalDocument = global.document;
 const loadConsent = async () => {
   jest.resetModules();
 
+  // hideAllSubscreens runs every registered hider, as the real one does, so
+  // prompt()'s own call goes through this module's hider.
+  const hiders = [];
   const walletStateMocks = {
-    registerScreenHider: jest.fn(),
-    hideAllSubscreens: jest.fn(),
+    registerScreenHider: jest.fn((fn) => hiders.push(fn)),
+    hideAllSubscreens: jest.fn(() => hiders.forEach((fn) => fn())),
     walletState: { identityView: createElement('div') },
   };
   const sidebarMocks = {
@@ -46,7 +49,7 @@ const loadConsent = async () => {
   const mod = await import('./radicle-consent.js');
   mod.initRadicleConsent();
 
-  return { mod, elementsById, sidebarMocks };
+  return { mod, elementsById, sidebarMocks, walletStateMocks };
 };
 
 describe('radicle-consent owner binding', () => {
@@ -67,6 +70,68 @@ describe('radicle-consent owner binding', () => {
       message: 'User rejected the request',
     });
     expect(elementsById['sidebar-radicle-consent'].classList.contains('hidden')).toBe(true);
+  });
+
+  // #1622: the consent methods have no page-side deadline, so a prompt
+  // another screen hides must be answered, or the page waits forever and
+  // every later Radicle prompt is refused as "already open".
+  test('another screen taking the sidebar answers the prompt on screen', async () => {
+    const { mod, elementsById, sidebarMocks, walletStateMocks } = await loadConsent();
+    const owner = createElement('webview');
+    const { identityView } = walletStateMocks.walletState;
+
+    // Opening a prompt runs hideAllSubscreens() itself: that is not a replacement.
+    const promptPromise = mod.showRadicleSignedWriteApproval(
+      'https://app.example',
+      'radicle_commentIssue',
+      { rid: 'rad:zExample', issueId: 'cccc', body: 'Hi' },
+      owner,
+      { alwaysAllow: true }
+    );
+    let settled = false;
+    promptPromise.catch(() => {}).finally(() => (settled = true));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(elementsById['sidebar-radicle-consent'].classList.contains('hidden')).toBe(false);
+
+    // The user unticks the rule, then another screen (a Swarm prompt, say) takes over.
+    elementsById['radicle-consent-always'].checked = false;
+    walletStateMocks.hideAllSubscreens();
+
+    // The user decided nothing: no "rejected" wording and no rule change.
+    await expect(promptPromise).rejects.toEqual({
+      code: 4001,
+      message: 'Request cancelled: another prompt took its place',
+    });
+    expect(elementsById['sidebar-radicle-consent'].classList.contains('hidden')).toBe(true);
+    // The sidebar belongs to the screen taking over: not closed, and the
+    // identity view is not painted under it.
+    expect(sidebarMocks.close).not.toHaveBeenCalled();
+    expect(identityView.classList.contains('hidden')).toBe(true);
+
+    // The next prompt is not refused as "already open".
+    const next = mod.showRadicleConnect('https://app.example', owner);
+    expect(elementsById['sidebar-radicle-consent'].classList.contains('hidden')).toBe(false);
+    elementsById['radicle-consent-approve'].dispatch('click');
+    await expect(next).resolves.toBeUndefined();
+  });
+
+  test('a prompt refused because a signature is in flight leaves the slot free', async () => {
+    const { mod, elementsById, walletStateMocks } = await loadConsent();
+    const owner = createElement('webview');
+    walletStateMocks.hideAllSubscreens.mockImplementationOnce(() => {
+      throw Object.assign(new Error('A signature is in progress'), { code: -32002 });
+    });
+
+    await expect(mod.showRadicleConnect('https://app.example', owner)).rejects.toMatchObject({
+      code: -32002,
+    });
+    expect(elementsById['sidebar-radicle-consent'].classList.contains('hidden')).toBe(true);
+
+    const next = mod.showRadicleConnect('https://app.example', owner);
+    elementsById['radicle-consent-approve'].dispatch('click');
+    await expect(next).resolves.toBeUndefined();
   });
 
   test('dismissRadicleConsent with a different owner is a no-op', async () => {

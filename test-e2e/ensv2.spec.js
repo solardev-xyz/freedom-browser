@@ -33,6 +33,18 @@ for (const theme of ['dark', 'light']) {
           };
           resolver.invalidateCachedProvider();
           globalThis.__ensv2Requests = [];
+          // Send reads the balances afresh when it opens (#1585): answer
+          // with the ones this spec seeds.
+          ipcMain.removeHandler('wallet:get-balances');
+          ipcMain.handle('wallet:get-balances', () => ({
+            success: true,
+            balances: {
+              'base-native': { formatted: '1.0', symbol: 'ETH' },
+              'eth-native': { formatted: '1.0', symbol: 'ETH' },
+            },
+          }));
+          ipcMain.removeHandler('wallet:clear-balance-cache');
+          ipcMain.handle('wallet:clear-balance-cache', () => ({ success: true }));
           ipcMain.removeHandler('ens:resolve-address');
           ipcMain.handle('ens:resolve-address', async (_event, payload) => {
             globalThis.__ensv2Requests.push(payload);

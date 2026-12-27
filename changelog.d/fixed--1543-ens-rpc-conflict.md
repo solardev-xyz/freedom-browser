@@ -1,1 +1,0 @@
-- ENS names no longer fail with "RPC servers disagreed" when one built-in public RPC can't read the pinned block ([#1543](https://github.com/solardev-xyz/freedom-browser/issues/1543))

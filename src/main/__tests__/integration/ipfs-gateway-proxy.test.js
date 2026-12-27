@@ -8,7 +8,7 @@
  * the `external gateway transport` block in `src/main/ipfs-manager.test.js`)
  * but not the network stack's behaviour. This spawns Electron on
  * `gateway-proxy-electron-probe.js`, which drives the real
- * `ipfs/gateway-transport.js` against the real PAC from `tor-proxy.js` with a
+ * `ipfs/gateway-transport.js` against the real `.onion` proxy from `tor-proxy.js` with a
  * local SOCKS5 proxy standing in for Arti, and asserts the probe's report.
  *
  * Skipped when the Electron binary cannot be resolved — e.g. a checkout whose
@@ -98,12 +98,12 @@ describeWithElectron('external IPFS gateway transport in a real Electron process
     results = await runProbe();
   }, PROBE_TIMEOUT_MS);
 
-  // The scope question #355 asks to settle first: the PAC tor-proxy.js installs
-  // routes `.onion` through Arti and returns DIRECT for everything else. So a
+  // The scope question #355 asks to settle first: the proxy tor-proxy.js
+  // installs routes `.onion` through Arti and everything else DIRECT. So a
   // clearnet gateway is not "outside Tor" — Tor never claimed it. A gateway on
   // a `.onion` host is the case that genuinely breaks.
-  test('the Tor PAC proxies .onion and leaves every other gateway DIRECT', () => {
-    expect(results.pacScript).toContain('SOCKS5');
+  test('the Tor proxy takes .onion and leaves every other gateway DIRECT', () => {
+    expect(results.proxyConfig.proxyRules).toMatch(/^socks5:\/\/127\.0\.0\.1:\d+$/);
     expect(results.resolveProxy.onionGateway).toMatch(/^SOCKS5 127\.0\.0\.1:\d+$/);
     expect(results.resolveProxy.remoteGateway).toBe('DIRECT');
     expect(results.resolveProxy.loopbackGateway).toBe('DIRECT');
@@ -113,7 +113,7 @@ describeWithElectron('external IPFS gateway transport in a real Electron process
   // configured gateway within ~1s while Arti is still bootstrapping, so the
   // session resolves the onion URL DIRECT — dialling it there hands the
   // hostname to the system resolver, the leak this transport exists to close.
-  test('before the PAC lands, an .onion gateway is refused rather than resolved', () => {
+  test('before the Tor proxy lands, an .onion gateway is refused rather than resolved', () => {
     expect(results.onionGatewayBeforeTor.resolveProxy).toBe('DIRECT');
     expect(results.onionGatewayBeforeTor.transport.error).toMatch(/not routed through a proxy/);
     // The control — the same Chromium dial with no guard — is what the leak

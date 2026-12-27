@@ -421,3 +421,116 @@ test('imports a list from another computer: renames, adds what the seed proves, 
     await expect(win.locator('.wallet-selector-item', { hasText: name })).toBeVisible();
   }
 });
+
+// The account menu closes the way the chrome's other menus do (#1624): on
+// Escape, which it consumes and answers by handing the keyboard back to its
+// button, and on a click anywhere outside it, the web page included. A click
+// in the page never reaches the chrome's document, so only a real click on
+// the guest shows it.
+test('the account menu closes on Escape and on a click in the page', async ({ window: win }) => {
+  test.setTimeout(60_000);
+  const menu = win.locator('#wallet-selector-dropdown');
+  await win.click('#wallet-toggle-btn');
+  await expect(win.locator('#wallet-selector-btn')).toBeVisible();
+
+  await win.click('#wallet-selector-btn');
+  await expect(menu).toBeVisible();
+  // Read on `window`, after every chrome Escape handler on `document` has run.
+  await win.evaluate(() => {
+    window.addEventListener(
+      'keydown',
+      (event) => (window.__escapeConsumed = event.defaultPrevented),
+      {
+        once: true,
+      }
+    );
+  });
+  await win.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  // Consumed, so navigation.js's Escape doesn't also stop a loading page.
+  expect(await win.evaluate(() => window.__escapeConsumed)).toBe(true);
+  await expect(win.locator('#wallet-selector-btn')).toBeFocused();
+
+  await win.click('#wallet-selector-btn');
+  await expect(menu).toBeVisible();
+  const page = await win.locator('webview:visible').first().boundingBox();
+  await win.mouse.click(page.x + page.width / 2, page.y + page.height / 2);
+  await expect(menu).toBeHidden();
+});
+
+// The Multi-Owner Account form keeps the same gap between the owner list and
+// the name field that the Ledger form has between its list and its field.
+test('the Multi-Owner Account form leaves a gap above the name field', async ({ window: win }) => {
+  await win.click('#wallet-toggle-btn');
+  await win.click('#wallet-selector-btn');
+  await win.click('#wallet-create-safe-btn');
+  await expect(
+    win.locator('#create-safe-owner-list .connect-ledger-account').first()
+  ).toBeVisible();
+  const gap = await win.evaluate(() => {
+    const list = document.getElementById('create-safe-owner-list').getBoundingClientRect();
+    const name = document.getElementById('create-safe-name-input').getBoundingClientRect();
+    return name.top - list.bottom;
+  });
+  expect(gap).toBe(12);
+});
+
+// Putting the panel away under an open menu (the view.toggleSidebar shortcut
+// collapses it with no click or blur) must not leave an invisible menu that
+// eats the next Escape, which navigation.js needs to stop a loading page; and
+// the panel comes back with the menu closed.
+test('an account menu left open in a closed sidebar does not take Escape', async ({
+  window: win,
+}) => {
+  test.setTimeout(60_000);
+  const menu = win.locator('#wallet-selector-dropdown');
+  await win.click('#wallet-toggle-btn');
+  await win.click('#wallet-selector-btn');
+  await expect(menu).toBeVisible();
+
+  await win.keyboard.press('Control+Shift+W');
+  await expect(win.locator('#sidebar')).toHaveClass(/collapsed/);
+
+  await win.evaluate(() => {
+    window.addEventListener(
+      'keydown',
+      (event) => (window.__escapeConsumed = event.defaultPrevented),
+      { once: true }
+    );
+  });
+  await win.keyboard.press('Escape');
+  expect(await win.evaluate(() => window.__escapeConsumed)).toBe(false);
+
+  await win.click('#wallet-toggle-btn');
+  await expect(win.locator('#wallet-selector-btn')).toBeVisible();
+  await expect(menu).toBeHidden();
+});
+
+// Agent-first mode hides the whole sidebar with display:none
+// (body.agent-first-mode, agent.css) and can be entered from the keyboard,
+// with no click, blur or sidebar-closed; no class on the menu's own ancestors
+// changes, so only its missing layout box tells the Escape handler it is gone.
+test('an account menu hidden by Agent-first mode does not take Escape', async ({ window: win }) => {
+  test.setTimeout(60_000);
+  const menu = win.locator('#wallet-selector-dropdown');
+  await win.click('#wallet-toggle-btn');
+  await win.click('#wallet-selector-btn');
+  await expect(menu).toBeVisible();
+
+  // The class agent-ui.js toggles on entering Agent-first mode.
+  await win.evaluate(() => document.body.classList.add('agent-first-mode'));
+  await expect(win.locator('#sidebar')).toBeHidden();
+
+  await win.evaluate(() => {
+    window.addEventListener(
+      'keydown',
+      (event) => (window.__escapeConsumed = event.defaultPrevented),
+      { once: true }
+    );
+  });
+  await win.keyboard.press('Escape');
+  expect(await win.evaluate(() => window.__escapeConsumed)).toBe(false);
+
+  await win.evaluate(() => document.body.classList.remove('agent-first-mode'));
+  await expect(menu).toBeHidden();
+});

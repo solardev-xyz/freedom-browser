@@ -3,6 +3,9 @@ const { EventEmitter } = require('node:events');
 const { Wallet } = require('ethers');
 const {
   startAntChainBridge,
+  MAX_ACTIVE,
+  MAX_QUEUED,
+  MAX_CONNECTIONS,
   antShrinksLogScanOn,
   rankLogScanError,
   logScanRangeCap,
@@ -611,25 +614,199 @@ test('a capability straddling the truncation point is redacted, never partially 
   }
 });
 
-test('bounds simultaneous requests including work still settling', async () => {
-  let count = 0;
-  let entered;
-  const began = new Promise((resolve) => {
-    entered = resolve;
-  });
+// Router calls held open until the test lets them answer, in call order.
+function holdRouter() {
+  const held = [];
+  let waiters = [];
   router.request.mockImplementation(
-    (_c, _m, _p, { signal }) =>
-      new Promise((_resolve, reject) => {
+    (_c, _m, params, { signal }) =>
+      new Promise((resolve, reject) => {
+        held.push({ params, resolve, signal });
         signal.addEventListener('abort', () => reject(new Error('stopped')));
-        if (++count === 8) entered();
+        waiters = waiters.filter((w) => (held.length >= w.n ? (w.resolve(), false) : true));
       })
   );
-  const pending = Array.from({ length: 8 }, () => post(bridge.url, rpc()).catch(() => null));
-  await began;
-  expect((await post(bridge.url, rpc())).status).toBe(503);
-  expect(router.request).toHaveBeenCalledTimes(8);
+  return {
+    held,
+    reached: (n) =>
+      held.length >= n ? Promise.resolve() : new Promise((resolve) => waiters.push({ n, resolve })),
+  };
+}
+const balanceOf = (n) => rpc('eth_getBalance', [`0x${n.toString(16)}`, 'latest']);
+// Real time, so a loopback request has reached the server (and the queue).
+const arrive = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+test('bounds simultaneous requests including work still settling', async () => {
+  const { reached } = holdRouter();
+  // Two more than run and wait together: exactly those two are refused,
+  // whichever order they arrive in.
+  const outcomes = Array.from({ length: MAX_ACTIVE + MAX_QUEUED + 2 }, () =>
+    post(bridge.url, rpc()).then(
+      (r) => r.status,
+      () => 'closed'
+    )
+  );
+  await reached(MAX_ACTIVE);
+  const refused = [];
+  for (const outcome of outcomes) outcome.then((status) => status === 503 && refused.push(status));
+  while (refused.length < 2) await arrive();
+  expect(router.request).toHaveBeenCalledTimes(MAX_ACTIVE);
+  expect(log.warn).toHaveBeenCalledWith(
+    `[Ant chain] Refused 1 request: queue full (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`
+  );
   await bridge.close();
-  await Promise.all(pending);
+  expect((await Promise.all(outcomes)).filter((o) => o === 503)).toHaveLength(2);
+  // Queued requests were dropped on close, never routed.
+  expect(router.request).toHaveBeenCalledTimes(MAX_ACTIVE);
+});
+
+// Make Bigger and Keep Longer price 13 options at once; each Ant quote is a
+// chain read at a time, so 13 reads arrive together. Past MAX_ACTIVE they
+// used to get 503 "Chain bridge busy", which Ant reports as "unknown RPC
+// error" and the option showed no price (#1587).
+test('a burst past the active limit waits for a slot instead of being refused (#1587)', async () => {
+  const { held, reached } = holdRouter();
+  const responses = Array.from({ length: 13 }, (_, n) => post(bridge.url, balanceOf(n)));
+  await reached(MAX_ACTIVE);
+  await arrive();
+  expect(router.request).toHaveBeenCalledTimes(MAX_ACTIVE);
+  // Answer in turn; each freed slot goes to the oldest waiter.
+  for (let answered = 0; answered < 13; answered += 1) {
+    await reached(answered + 1);
+    held[answered].resolve({ result: '0x1', source: 'direct' });
+  }
+  const results = await Promise.all(responses);
+  expect(results.map((r) => r.status)).toEqual(Array(13).fill(200));
+  expect(results.every((r) => r.body.result === '0x1')).toBe(true);
+  expect(log.warn).not.toHaveBeenCalled();
+});
+
+test('queued requests are admitted first come, first served', async () => {
+  const { held, reached } = holdRouter();
+  const first = Array.from({ length: MAX_ACTIVE }, (_, n) => post(bridge.url, balanceOf(n)));
+  await reached(MAX_ACTIVE);
+  const queued = [];
+  for (let n = 100; n < 104; n += 1) {
+    queued.push(post(bridge.url, balanceOf(n)));
+    // Each one in the queue before the next arrives.
+    await arrive();
+  }
+  for (let i = 0; i < 4; i += 1) {
+    held[i].resolve({ result: '0x1' });
+    await reached(MAX_ACTIVE + i + 1);
+  }
+  expect(held.slice(MAX_ACTIVE).map((h) => h.params[0])).toEqual(['0x64', '0x65', '0x66', '0x67']);
+  for (const h of held.slice(4)) h.resolve({ result: '0x1' });
+  await Promise.all([...first, ...queued]);
+});
+
+test('a request that waits too long for a slot is refused and logged', async () => {
+  await bridge.close();
+  bridge = await startAntChainBridge({ router, log, queueWaitMs: 30 });
+  const { held, reached } = holdRouter();
+  const first = Array.from({ length: MAX_ACTIVE }, () => post(bridge.url, rpc()));
+  await reached(MAX_ACTIVE);
+  expect(await post(bridge.url, rpc())).toEqual({
+    status: 503,
+    body: { error: 'Chain bridge busy' },
+  });
+  expect(router.request).toHaveBeenCalledTimes(MAX_ACTIVE);
+  expect(log.warn).toHaveBeenCalledWith(
+    `[Ant chain] Refused 1 request: waited 30 ms for a slot (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`
+  );
+  for (const h of held) h.resolve({ result: '0x1' });
+  await Promise.all(first);
+  // Its expired wait left no slot or queue entry behind.
+  router.request.mockResolvedValue({ result: '0x12' });
+  expect((await post(bridge.url, rpc())).status).toBe(200);
+});
+
+test('a window of mixed refusals is logged with a count per reason', async () => {
+  await bridge.close();
+  // A fixed clock keeps every refusal after the first inside one log window.
+  bridge = await startAntChainBridge({ router, log, queueWaitMs: 1000, now: () => 0 });
+  const { held, reached } = holdRouter();
+  const first = Array.from({ length: MAX_ACTIVE }, () => post(bridge.url, rpc()));
+  await reached(MAX_ACTIVE);
+  // A full queue plus two: those two are refused at once, the queued ones
+  // after their wait.
+  const waiting = Array.from({ length: MAX_QUEUED + 2 }, () => post(bridge.url, rpc()));
+  expect((await Promise.all(waiting)).map((r) => r.status)).toEqual(
+    Array(MAX_QUEUED + 2).fill(503)
+  );
+  await bridge.close();
+  expect(log.warn.mock.calls.map(([line]) => line)).toEqual([
+    `[Ant chain] Refused 1 request: queue full (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`,
+    `[Ant chain] Refused ${MAX_QUEUED + 1} requests: 1 queue full, ${MAX_QUEUED} waited 1000 ms for a slot (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`,
+  ]);
+  for (const h of held) h.resolve({ result: '0x1' });
+  await Promise.allSettled(first);
+});
+
+test('a client that gives up while queued leaves the queue unrouted', async () => {
+  const { held, reached } = holdRouter();
+  const first = Array.from({ length: MAX_ACTIVE }, (_, n) => post(bridge.url, balanceOf(n)));
+  await reached(MAX_ACTIVE);
+  const gone = http.request(bridge.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+  });
+  gone.on('error', () => {});
+  gone.end(JSON.stringify(balanceOf(200)));
+  await arrive();
+  const after = post(bridge.url, balanceOf(201));
+  await arrive();
+  gone.destroy();
+  await arrive();
+  held[0].resolve({ result: '0x1' });
+  await reached(MAX_ACTIVE + 1);
+  // The freed slot went to the request behind it, not the abandoned one.
+  expect(held[MAX_ACTIVE].params[0]).toBe('0xc9');
+  for (const h of held.slice(1)) h.resolve({ result: '0x1' });
+  expect((await after).status).toBe(200);
+  await Promise.all(first);
+  expect(router.request).toHaveBeenCalledTimes(MAX_ACTIVE + 1);
+  expect(log.warn).not.toHaveBeenCalled();
+});
+
+test('connections past the cap are logged when Node drops them', async () => {
+  const net = require('node:net');
+  const { port } = new URL(bridge.url);
+  const sockets = [];
+  try {
+    for (let i = 0; i < MAX_CONNECTIONS + 1; i += 1) {
+      const socket = net.connect(Number(port), '127.0.0.1');
+      socket.on('error', () => {});
+      sockets.push(socket);
+    }
+    while (!log.warn.mock.calls.length) await arrive();
+    expect(log.warn).toHaveBeenCalledWith(
+      `[Ant chain] Refused 1 request: too many connections (${MAX_ACTIVE} running, ${MAX_QUEUED} waiting at most)`
+    );
+  } finally {
+    for (const socket of sockets) socket.destroy();
+  }
+});
+
+test('closing the bridge ends queued requests without routing them', async () => {
+  await bridge.close();
+  bridge = await startAntChainBridge({ router, log, queueWaitMs: 50 });
+  const { reached } = holdRouter();
+  const pending = Array.from({ length: MAX_ACTIVE + 3 }, () =>
+    post(bridge.url, rpc()).then(
+      (r) => r.status,
+      () => 'reset'
+    )
+  );
+  await reached(MAX_ACTIVE);
+  await arrive();
+  await bridge.close();
+  const outcomes = await Promise.all(pending);
+  expect(outcomes).not.toContain(200);
+  // Past the queue wait: a wait timer left running would log a refusal now.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(router.request).toHaveBeenCalledTimes(MAX_ACTIVE);
+  expect(log.warn).not.toHaveBeenCalled();
 });
 
 // A connection Ant reused just as the bridge dropped it was reset, failing

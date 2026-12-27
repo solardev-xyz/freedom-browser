@@ -248,6 +248,85 @@ describe('checkpoint proof/finality policy', () => {
     expect(f.fetch).toHaveBeenCalledTimes(1);
   });
 
+  // Colibri asks for the head finality only to bootstrap when the proof
+  // carried no sync data (#1541): its own class, retried, never sent.
+  const HEAD_FINALITY = '/eth/v1/beacon/states/head/finality_checkpoints';
+  test.each([
+    ['the verification then fails', false],
+    ['the runtime then claims success', true],
+  ])("the head finality (a proof without sync data) stays refused and is no-sync-proof when %s", async (_label, swallow) => {
+    const f = fixture();
+    if (swallow) {
+      f.runtime.Colibri.prototype.verifyProof = async function verifyProof() {
+        await f.clientConfig.fetch(f.config.source + HEAD_FINALITY).catch(() => {});
+        return { number: '0x1' };
+      };
+    } else {
+      f.trustUrl(f.config.source + HEAD_FINALITY);
+    }
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_NO_SYNC_PROOF',
+    });
+    // Nothing was sent for it: the proof request alone.
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  // Only the exact request Colibri sends gets the class: the source and path
+  // as one string, a GET or no method, no body. 3.2.5's http.js sends
+  // `{ method: 'GET', body: undefined, headers }`.
+  const askWith = (f, url, options) => {
+    f.runtime.Colibri.prototype.verifyProof = async function verifyProof() {
+      await f.clientConfig.fetch(url, options);
+      return { number: '0x1' };
+    };
+  };
+  test.each([
+    ['as Colibri sends it', { method: 'GET', body: undefined, headers: { Accept: 'application/json' } }],
+    ['with a null body', { method: 'GET', body: null }],
+    ['with no method', {}],
+  ])('the head finality GET %s is no-sync-proof', async (_label, options) => {
+    const f = fixture();
+    askWith(f, f.config.source + HEAD_FINALITY, options);
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_NO_SYNC_PROOF',
+    });
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['another path', (f) => f.config.source + '/eth/v1/beacon/states/head/fork', undefined],
+    ['the head finality with a query', (f) => f.config.source + HEAD_FINALITY + '?x=1', undefined],
+    ['the head finality with an empty query', (f) => f.config.source + HEAD_FINALITY + '?', undefined],
+    ['the head finality with an empty fragment', (f) => f.config.source + HEAD_FINALITY + '#', undefined],
+    ['the head finality through a dot segment', (f) => f.config.source + '/eth/v1/beacon/states/./head/finality_checkpoints', undefined],
+    ['the head finality through a parent segment', (f) => f.config.source + '/eth/v1/beacon/x/../states/head/finality_checkpoints', undefined],
+    ['the head finality with a doubled slash', (f) => f.config.source + '/' + HEAD_FINALITY, undefined],
+    ['the head finality from another origin', (f) => f.config.prover + HEAD_FINALITY, undefined],
+    ['the head finality with an empty method', (f) => f.config.source + HEAD_FINALITY, { method: '' }],
+    ['the head finality with a lowercase method', (f) => f.config.source + HEAD_FINALITY, { method: 'get' }],
+    ['the head finality as a POST', (f) => f.config.source + HEAD_FINALITY, { method: 'POST' }],
+    ['the head finality with a body', (f) => f.config.source + HEAD_FINALITY, { method: 'GET', body: '{}' }],
+  ])('any other refused request is still a mismatch: %s', async (_label, url, options) => {
+    const f = fixture();
+    askWith(f, url(f), options);
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_MISMATCH',
+    });
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('the first refused request decides: an earlier mismatch stays a mismatch', async () => {
+    const f = fixture();
+    f.runtime.Colibri.prototype.verifyProof = async function verifyProof() {
+      await f.clientConfig.fetch(f.config.source + '/eth/v1/beacon/states/head/fork').catch(() => {});
+      await f.clientConfig.fetch(f.config.source + HEAD_FINALITY);
+      return { number: '0x1' };
+    };
+    await expect(verifyCheckpoint(1, f.dependencies)).rejects.toMatchObject({
+      code: 'CHECKPOINT_MISMATCH',
+    });
+  });
+
   test('a later finalized root is retryable, not reported as a proof conflict', async () => {
     const f = fixture();
     f.finality.data.finalized.epoch = String(Number(f.finality.data.finalized.epoch) + 1);
@@ -654,10 +733,10 @@ describe('bounded HTTP bodies', () => {
 describe('captured proofs with the real Colibri WASM', () => {
   beforeAll(() => {
     // These captures qualify this exact verifier/API, not a semver-compatible build.
-    expect(require('@corpus-core/colibri-stateless/package.json').version).toBe('3.0.3');
+    expect(require('@corpus-core/colibri-stateless/package.json').version).toBe('3.2.5');
   });
   test('real Gnosis proof requires PublicNode historical finality when Gnosis Checkpointz is offline', () => {
-    const dir = path.resolve(__dirname, '../../../docs/audits/evidence/gnosis-recovery-2026-09/capture');
+    const dir = path.resolve(__dirname, '../../../docs/audits/evidence/gnosis-recovery-2026-09/capture-3.2.5');
     const script = `
       const fs = require('node:fs');
       const path = require('node:path');
@@ -696,9 +775,16 @@ describe('captured proofs with the real Colibri WASM', () => {
     expect(result.corrupt).toBe('CHECKPOINT_MISMATCH');
   }, 40000);
   test.each(['mainnet', 'gnosis'])(
-    '%s proof verifies; corruption, wrong chain, stale and legacy proofs reject',
+    '%s proof verifies; corruption, wrong chain, stale, legacy and pre-rotation proofs reject',
     (network) => {
       const dir = path.resolve(
+        __dirname,
+        '../../../docs/audits/evidence/colibri-v3-2026-09/captures-3.2.5/' + network
+      );
+      // Captured on 3.0.0, before the provers rotated the ZK sync guest
+      // (Colibri 3.2.5 pins the new program). Replayed at its own capture
+      // time with its own quorum answers, it must no longer verify.
+      const preRotationDir = path.resolve(
         __dirname,
         '../../../docs/audits/evidence/colibri-v3-2026-09/captures/' + network
       );
@@ -714,8 +800,8 @@ describe('captured proofs with the real Colibri WASM', () => {
       const path = require('node:path');
       const {verifyCheckpoint} = require(${JSON.stringify(workerPath)});
       const dir = ${JSON.stringify(dir)};
+      const preRotationDir = ${JSON.stringify(preRotationDir)};
       const original = JSON.parse(fs.readFileSync(path.join(dir, 'verified-checkpoint.json')));
-      Date.now = () => original.verifiedAt;
       const proof = fs.readFileSync(path.join(dir, 'proof.ssz'));
       const responses = JSON.parse(fs.readFileSync(path.join(dir, 'responses.json')));
       const prover = require('./src/main/myotis/checkpoint-verifier').CHECKPOINT_NETWORKS[original.chainId].prover;
@@ -726,6 +812,21 @@ describe('captured proofs with the real Colibri WASM', () => {
         return new Response(response.body, {status: response.status});
       };
       (async () => {
+        let preRotation;
+        {
+          const old = JSON.parse(fs.readFileSync(path.join(preRotationDir, 'verified-checkpoint.json')));
+          const oldProof = fs.readFileSync(path.join(preRotationDir, 'proof.ssz'));
+          const oldResponses = JSON.parse(fs.readFileSync(path.join(preRotationDir, 'responses.json')));
+          Date.now = () => old.verifiedAt;
+          const oldFetch = async (url) => {
+            if (url === prover) return new Response(oldProof);
+            const response = oldResponses[url];
+            if (!response) throw new Error('Uncaptured request: ' + url);
+            return new Response(response.body, {status: response.status});
+          };
+          try { await verifyCheckpoint(old.chainId, {fetch: oldFetch}); } catch(e) { preRotation=e.code; }
+        }
+        Date.now = () => original.verifiedAt;
         const good = await verifyCheckpoint(original.chainId, {fetch});
         let corrupt, wrongChain, stale, legacy;
         const malformed = [];
@@ -749,7 +850,7 @@ describe('captured proofs with the real Colibri WASM', () => {
         try { await verifyCheckpoint(original.chainId, {fetch: async () => new Response(legacyProof)}); } catch(e) { legacy=e.code; }
         Date.now = () => original.verifiedAt + 120000;
         try { await verifyCheckpoint(original.chainId, {fetch}); } catch(e) { stale=e.code; }
-        console.log(JSON.stringify({good, corrupt, wrongChain, stale, legacy, malformed}));
+        console.log(JSON.stringify({good, corrupt, wrongChain, stale, legacy, malformed, preRotation}));
       })().catch(e => { console.error(e); process.exitCode=1; });
     `;
       const result = JSON.parse(
@@ -764,6 +865,7 @@ describe('captured proofs with the real Colibri WASM', () => {
       expect(result.corrupt).toBe('CHECKPOINT_MISMATCH');
       expect(result.stale).toBe('CHECKPOINT_STALE');
       expect(result.legacy).toBe('CHECKPOINT_UNAVAILABLE');
+      expect(result.preRotation).toBe('CHECKPOINT_MISMATCH');
       expect(result.malformed).toEqual(Array(3).fill('CHECKPOINT_UNAVAILABLE'));
       // Wrong-network metadata may fail the quorum clock check before the proof check.
       expect(['CHECKPOINT_MISMATCH', 'CHECKPOINT_CLOCK']).toContain(result.wrongChain);

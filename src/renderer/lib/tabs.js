@@ -2061,6 +2061,13 @@ export const closeTab = (tabId, { focus = true } = {}) => {
   // Remove event listeners before removing webview (prevents memory leak)
   cleanupWebview(tab.webview);
 
+  // Electron fires no `destroyed` on a <webview> the page removes, so the
+  // providers' own teardown (dapp-, swarm-, radicle-provider.js) would never
+  // run: their in-flight requests stay live and an open Connect, Sign, Send
+  // or consent prompt stays up to act for a page that is gone (#1622). Tell
+  // them, through the event they already listen for.
+  tab.webview?.dispatchEvent?.(new Event('destroyed'));
+
   // Remove the owned surface and invalidate any pending viewer read.
   tab.onClose?.();
   tab.content?.remove();

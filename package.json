@@ -1,6 +1,6 @@
 {
   "name": "freedom-browser",
-  "version": "0.8.9-dev",
+  "version": "0.8.9",
   "license": "MPL-2.0",
   "description": "Freedom – A browser for the decentralized web, with Swarm, IPFS, onchain apps, and ENS as first-class protocols.",
   "author": {
@@ -427,14 +427,14 @@
     "node": ">=24.11.0 <25"
   },
   "devDependencies": {
-    "@babel/core": "^8.0.10",
+    "@babel/core": "^8.1.9",
     "@babel/preset-env": "^8.0.7",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.60.0",
-    "aedes": "^1.1.2",
+    "aedes": "^2.1.0",
     "babel-jest": "^30.4.1",
     "dotenv-cli": "^11.0.0",
-    "electron": "^45.2.1",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.1",
     "eslint": "^10.12.0",
@@ -445,18 +445,18 @@
   },
   "dependencies": {
     "@adraffy/ens-normalize": "^1.11.1",
-    "@corpus-core/colibri-stateless": "3.0.3",
-    "@earendil-works/pi-coding-agent": "1.5.0",
+    "@corpus-core/colibri-stateless": "3.2.5",
+    "@earendil-works/pi-coding-agent": "1.12.0",
     "@ensdomains/content-hash": "^3.0.0",
-    "@ethersphere/bee-js": "^13.0.0",
+    "@ethersphere/bee-js": "^14.0.0",
     "@ghostery/adblocker": "^2.18.1",
     "@ledgerhq/hw-app-eth": "^7.10.0",
     "@ledgerhq/hw-transport-node-hid": "^6.33.5",
     "@metamask/browser-passworder": "^6.0.0",
     "@openlv/core": "^0.2.0",
     "@openlv/session": "^0.2.0",
-    "@phala/dcap-qvl": "0.7.1",
-    "@safe-global/protocol-kit": "^8.0.3",
+    "@phala/dcap-qvl": "0.7.5",
+    "@safe-global/protocol-kit": "^9.0.0",
     "@scure/bip39": "^2.2.0",
     "@x402/core": "^2.28.0",
     "@x402/evm": "^2.28.0",
@@ -464,15 +464,12 @@
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.3",
     "ethers": "^6.17.0",
-    "micro-key-producer": "^0.10.0",
+    "micro-key-producer": "^0.11.0",
     "pdfjs-dist": "6.5.438",
     "proper-lockfile": "^4.1.2",
     "qrcode": "^1.5.4"
   },
   "overrides": {
-    "@earendil-works/pi-coding-agent": {
-      "undici": "^8.12.3"
-    },
     "@ledgerhq/domain-service": {
       "axios": "^1.20.0"
     },
@@ -480,10 +477,23 @@
       "axios": "^1.20.0"
     },
     "@ledgerhq/hw-app-eth": {
-      "axios": "^1.20.0"
+      "axios": "^1.20.0",
+      "semver": "^7.8.6"
+    },
+    "@ledgerhq/hw-transport-node-hid": {
+      "semver": "^7.8.6"
+    },
+    "@ledgerhq/hw-transport-node-hid-noevents": {
+      "semver": "^7.8.6"
     },
     "@metamask/utils": {
       "uuid": "^14.0.0"
+    },
+    "app-builder-lib": {
+      "semver@7": "^7.8.6"
+    },
+    "electron-updater": {
+      "semver": "^7.8.6"
     },
     "ethers": {
       "ws": "^8.22.0"

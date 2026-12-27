@@ -10,7 +10,7 @@
  *
  * `serveExternalGatewayRequest` and the gateway probes used Node's global
  * `fetch` (undici). undici has its own socket stack, so it never sees
- * `session.setProxy` — the PAC `src/main/tor-proxy.js` installs on every
+ * `session.setProxy` — the proxy `src/main/tor-proxy.js` installs on every
  * tracked session. `ens-prefetch.js` dialled the same endpoints with a bare
  * `net.request`, so the same request class took three different routes
  * depending on which file issued it (#355). A bare `net.request` is not
@@ -19,14 +19,14 @@
  * resolves DIRECT, leaking the name to the system resolver), and it reads and
  * writes Chromium's on-disk HTTP cache.
  *
- * The PAC's scope is `.onion`-only (see `buildOnionPacScript`): a clearnet
+ * The Tor proxy's scope is `.onion`-only (see `buildOnionProxyConfig`): a clearnet
  * gateway resolves DIRECT with Tor on or off, so the everyday remote gateway
  * is a consistency gap rather than a live leak. A gateway *on* a `.onion`
  * host is the case that actually breaks today: undici hands the onion name to
  * the system resolver (a DNS leak of the endpoint the user configured) and the
  * load then fails, because only Tor can resolve it. Routing through Chromium
  * makes the gateway follow whatever proxy policy the session carries — today's
- * onion PAC and anything installed on that session later.
+ * onion proxy and anything installed on that session later.
  *
  * WHY `net.request` AND NOT `net.fetch`
  *
@@ -61,7 +61,7 @@
  * WHY AN `.onion` GATEWAY IS CHECKED BEFORE IT IS DIALLED
  *
  * Routing through Chromium only helps once the session actually carries the
- * PAC. At launch it does not: `startIpfs()` probes the configured gateway
+ * Tor proxy. At launch it does not: `startIpfs()` probes the configured gateway
  * immediately, while `tor-manager` is still waiting for Arti's SOCKS listener
  * to bootstrap (seconds, up to ~120s). Measured on Electron 44.3.0,
  * `session.resolveProxy` answers `DIRECT` for the onion URL in that window and
@@ -71,7 +71,7 @@
  * session resolves it through a proxy: no name leaves the machine, and the
  * caller sees a failed request it can retry (`ipfs-manager.js` keeps its
  * health check armed for exactly that, so the node completes its start once
- * the PAC lands).
+ * the Tor proxy lands).
  */
 
 const LOOPBACK_IPV4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
@@ -98,9 +98,9 @@ function isLoopbackGatewayUrl(url) {
   }
 }
 
-// The PAC's own host test, mirrored (`dnsDomainIs(host, ".onion") || host ===
-// "onion"` in src/main/tor-proxy.js), so the two cannot disagree about what
-// counts as an onion address. Trailing dots are stripped, all of them:
+// What the Tor proxy treats as onion (src/main/tor-proxy.js's bypass rules:
+// `onion` or anything ending in `.onion`, any number of trailing dots), so the
+// two cannot disagree about what counts as an onion address. Trailing dots are stripped, all of them:
 // `abc.onion.` is the same name to Chromium and to the resolver, and
 // `abc.onion..` must not slip past the check by carrying one more.
 function isOnionHostname(hostname) {
@@ -131,7 +131,7 @@ async function defaultResolveProxy(url) {
   return targetSession.resolveProxy(url);
 }
 
-// Chromium answers with the PAC result list: `SOCKS5 127.0.0.1:9150`,
+// Chromium answers with a PAC-style result list: `SOCKS5 127.0.0.1:9150`,
 // `PROXY host:port`, `DIRECT`, or a fallback chain (`SOCKS5 host:port;DIRECT`).
 // Only an all-proxy list counts as routed — a chain that can fall back to
 // DIRECT resolves the name locally the moment the proxy is unreachable, which

@@ -88,7 +88,7 @@ beforeAll(async () => {
         registeredDisconnectListener = listener;
       }),
     },
-    swarmProvider: { execute: jest.fn() },
+    swarmProvider: { execute: jest.fn(), checkParams: jest.fn().mockResolvedValue(null) },
   };
   await flush();
 });
@@ -1242,5 +1242,182 @@ describe('storage extension (#1405)', () => {
     expect(window.swarmProvider.execute).not.toHaveBeenCalled();
     const [, { error }] = responsesSentTo(webview).at(-1);
     expect(error).toMatchObject({ code: 4001 });
+  });
+});
+
+// #1609: a request main refuses for its params is refused before any sheet
+// or prompt, with main's own error.
+describe("main's param checks run before any prompt", () => {
+  let setupSwarmProvider;
+  let wallet;
+  const INVALID = {
+    code: -32602,
+    message: 'nonce must be at least 8 alphanumeric characters',
+    data: { reason: 'invalid_params' },
+  };
+  // Every method that prompts and takes params, with the grants each needs
+  // granted and its auto-approve rule on, and the vault locked: the paths
+  // that would otherwise show the least before main is asked.
+  const PROMPTING = [
+    'swarm_publishData',
+    'swarm_publishFiles',
+    'swarm_getUploadStatus',
+    'swarm_publishChunk',
+    'swarm_publishSingleOwnerChunk',
+    'swarm_createFeed',
+    'swarm_updateFeed',
+    'swarm_writeFeedEntry',
+    'swarm_writeSingleOwnerChunk',
+    'swarm_deriveSharedSecrets',
+    'swarm_sendPss',
+    'swarm_sendGsoc',
+    'swarm_subscribe',
+    'swarm_openAct',
+    'swarm_addBatch',
+    'swarm_signIn',
+  ];
+  const SHOWS = [
+    'showSwarmConnect',
+    'showSwarmPublishApproval',
+    'showSwarmFeedApproval',
+    'showSwarmMessagingApproval',
+    'showSwarmStorageApproval',
+    'showSwarmActApproval',
+    'showVaultUnlock',
+  ];
+
+  beforeAll(async () => {
+    ({ setupSwarmProvider } = require('./swarm-provider.js'));
+    wallet = require('./wallet-ui.js');
+    await flush();
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockIsTabAgentOwned.mockReset().mockReturnValue(false);
+    window.swarmManifest.check.mockResolvedValue({
+      kind: 'consent',
+      token: 'opaque-token',
+      model: { origin: 'app.eth', changed: [{ key: 'publish' }], removed: [] },
+    });
+    window.swarmPermissions.getPermission.mockResolvedValue({
+      origin: 'app.eth',
+      autoApprove: { publish: true },
+    });
+    window.swarmPermissions.getAutoApprove = jest.fn().mockResolvedValue(true);
+    window.swarmPermissions.hasMessagingGrant = jest.fn().mockResolvedValue(true);
+    window.swarmPermissions.hasStorageGrant = jest.fn().mockResolvedValue(true);
+    window.swarmPermissions.describeStorageBatch = jest.fn();
+    window.swarmPermissions.describeActRequest = jest.fn();
+    window.swarmPermissions.describeSharedSecretsRequest = jest.fn();
+    window.swarmFeedStore = { hasFeedGrant: jest.fn().mockResolvedValue(true) };
+    window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: false }) };
+    window.swarmProvider.execute.mockResolvedValue({ result: { ok: true } });
+    window.swarmProvider.checkParams.mockResolvedValue(null);
+  });
+
+  afterAll(() => {
+    delete window.swarmFeedStore;
+    delete window.identity;
+    window.swarmProvider.checkParams.mockResolvedValue(null);
+  });
+
+  const call = async (method, params) => {
+    const webview = setUp(setupSwarmProvider);
+    webview.dataset = { tabId: '3' };
+    sendRequest(webview, { id: 1, method, params });
+    for (let i = 0; i < 8; i += 1) await flush();
+    return webview;
+  };
+
+  test.each(PROMPTING)("%s: main's -32602 and nothing else", async (method) => {
+    window.swarmProvider.checkParams.mockResolvedValue(INVALID);
+    const params = { bad: true };
+    const webview = await call(method, params);
+
+    expect(window.swarmProvider.checkParams).toHaveBeenCalledWith(method, params, 'app.eth');
+    expect(responsesSentTo(webview)).toEqual([
+      ['swarm:provider-response', { id: 1, result: null, error: INVALID }],
+    ]);
+    for (const show of SHOWS) expect(wallet[show]).not.toHaveBeenCalled();
+    expect(mockShowPermissionManifest).not.toHaveBeenCalled();
+    expect(window.swarmManifest.check).not.toHaveBeenCalled();
+    expect(window.swarmProvider.execute).not.toHaveBeenCalled();
+    expect(window.swarmPermissions.describeStorageBatch).not.toHaveBeenCalled();
+    expect(window.swarmPermissions.describeActRequest).not.toHaveBeenCalled();
+    expect(window.swarmPermissions.describeSharedSecretsRequest).not.toHaveBeenCalled();
+  });
+
+  test('an unconnected site goes on as before: its params are not checked, it gets 4100', async () => {
+    window.swarmProvider.checkParams.mockResolvedValue(INVALID);
+    window.swarmPermissions.getPermission.mockResolvedValue(null);
+    window.swarmManifest.check.mockResolvedValue({ kind: 'legacy' });
+    const webview = await call('swarm_signIn', {});
+
+    const [, { error }] = responsesSentTo(webview).at(-1);
+    expect(error).toEqual({
+      code: 4100,
+      message: 'Origin not authorized. Call swarm_requestAccess first.',
+      data: undefined,
+    });
+    expect(window.swarmProvider.checkParams).not.toHaveBeenCalled();
+    expect(window.swarmManifest.check).toHaveBeenCalled();
+    for (const show of SHOWS) expect(wallet[show]).not.toHaveBeenCalled();
+  });
+
+  test('a site the manifest sheet connects is checked right after it, before any prompt', async () => {
+    window.swarmProvider.checkParams.mockResolvedValue(INVALID);
+    // Not connected until the sheet is allowed.
+    let connected = false;
+    window.swarmPermissions.getPermission.mockImplementation(async () =>
+      connected ? { origin: 'app.eth', autoApprove: {} } : null
+    );
+    mockShowPermissionManifest.mockImplementation(async () => {
+      connected = true;
+      return 'allow';
+    });
+    window.swarmManifest.decide.mockResolvedValue({ allowed: true, mode: 'allow' });
+    window.swarmPermissions.hasStorageGrant.mockResolvedValue(false);
+    const webview = await call('swarm_signIn', {});
+
+    expect(mockShowPermissionManifest).toHaveBeenCalledTimes(1);
+    expect(window.swarmProvider.checkParams).toHaveBeenCalledTimes(1);
+    const [, { error }] = responsesSentTo(webview).at(-1);
+    expect(error).toEqual(INVALID);
+    for (const show of SHOWS) expect(wallet[show]).not.toHaveBeenCalled();
+    expect(window.swarmProvider.execute).not.toHaveBeenCalled();
+  });
+
+  test('a valid request goes on to its sheet and prompt as before', async () => {
+    window.swarmManifest.check.mockResolvedValue({ kind: 'fresh' });
+    window.swarmPermissions.getAutoApprove.mockResolvedValue(false);
+    wallet.showSwarmStorageApproval.mockImplementation((_key, _details, resolve) => resolve());
+    const params = { nonce: 'abcdefgh' };
+    await call('swarm_signIn', params);
+
+    expect(window.swarmProvider.checkParams).toHaveBeenCalledWith('swarm_signIn', params, 'app.eth');
+    expect(window.swarmManifest.check).toHaveBeenCalled();
+    expect(wallet.showSwarmStorageApproval).toHaveBeenCalledTimes(1);
+    expect(window.swarmProvider.execute).toHaveBeenCalledWith(
+      'swarm_signIn', params, 'app.eth', { webContentsId: 41, approval: 'user' }
+    );
+  });
+
+  test('if main cannot be asked, execute decides as before', async () => {
+    window.swarmManifest.check.mockResolvedValue({ kind: 'fresh' });
+    window.swarmProvider.checkParams.mockRejectedValue(new Error('no handler'));
+    const params = { data: 'x', contentType: 'text/plain' };
+    await call('swarm_publishData', params);
+    expect(window.swarmProvider.execute).toHaveBeenCalledWith(
+      'swarm_publishData', params, 'app.eth', { webContentsId: 41, approval: 'auto' }
+    );
+  });
+
+  test('public reads and requestAccess are not checked', async () => {
+    window.swarmManifest.check.mockResolvedValue({ kind: 'fresh' });
+    for (const method of ['swarm_readChunk', 'swarm_getCapabilities', 'swarm_requestAccess']) {
+      await call(method, {});
+    }
+    expect(window.swarmProvider.checkParams).not.toHaveBeenCalled();
   });
 });

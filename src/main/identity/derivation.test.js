@@ -158,6 +158,36 @@ describe('derivation', () => {
       expect(radiclePrivHex).not.toBe(ipfsPrivHex);
     });
 
+    test('matches the SLIP-0010 Ed25519 test vector 1', () => {
+      const vectorSeed = Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex');
+      const key = deriveEd25519Key(vectorSeed, "m/0'/1'/2'/2'/1000000000'");
+
+      expect(Buffer.from(key.privateKey).toString('hex')).toBe(
+        '8f94d394a8e8fd6b1bc2f3f49f5c47e385281d5c17e65324b0f62483e37e8793'
+      );
+      expect(Buffer.from(key.publicKey).toString('hex')).toBe(
+        '3c24da049451555d51a7014a37337aa4e12d41e485abccfa46b47dfb2af54b7a'
+      );
+    });
+
+    // Pinned so a library bump that moved existing users' Radicle or IPFS
+    // identities fails here rather than in their nodes.
+    test('derives the pinned Radicle and IPFS keys', () => {
+      const hex = (path) => {
+        const key = deriveEd25519Key(seed, path);
+        return [Buffer.from(key.privateKey).toString('hex'), Buffer.from(key.publicKey).toString('hex')];
+      };
+
+      expect(hex(PATHS.RADICLE)).toEqual([
+        'b262e62fc6a558fd045ca68dd7000e30a135f678bc0816935e13ebe6a97e14bd',
+        '1fbc19d1e386f9969c5e7925d71ce5b332b399ee632b17f4743a3248823e248b',
+      ]);
+      expect(hex(PATHS.IPFS)).toEqual([
+        '6d7c32198dff963096b93296acb383c9b4f2bd85a4e52c123bfee1e5cd00c749',
+        '91237ad5959a25e025487deebe7bbae444e5ac2dfcd6fd10442d43dd87ef5647',
+      ]);
+    });
+
     test('is deterministic - same seed gives same keys', () => {
       const key1 = deriveEd25519Key(seed, PATHS.RADICLE);
       const key2 = deriveEd25519Key(seed, PATHS.RADICLE);

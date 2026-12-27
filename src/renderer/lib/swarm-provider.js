@@ -4,7 +4,8 @@
  * Handles Swarm provider requests from webviews:
  * - Routes swarm_requestAccess through connection approval UI
  * - Forwards validated requests to main process (the authority)
- * - Fast-fail checks for feature gate and basic validation
+ * - Fast-fail checks for feature gate, and main's param checks before any
+ *   prompt
  *
  * Communication flow:
  * webview (window.swarm) → renderer (this) → main (swarm-provider-ipc.js)
@@ -213,8 +214,23 @@ async function handleSwarmRequest(webview, request) {
       if (capabilities?.extensions?.pssHistory === false) throw PSS_HISTORY_UNAVAILABLE;
     }
 
+    // Main's param checks, before any sheet or prompt (#1609). A site the
+    // manifest sheet has just connected is checked right after it, before
+    // any grant, approval or unlock prompt.
+    const checksParams = !PUBLIC_METHODS.has(method) && method !== 'swarm_requestAccess';
+    let paramsChecked = false;
+    if (checksParams) {
+      paramsChecked = await refuseInvalidParams(method, params, permissionKey);
+      if (getNavigationGeneration(webview) !== generation) return;
+    }
+
     if (!PUBLIC_METHODS.has(method)) {
       await ensureManifestFresh(webview, displayUrl, permissionKey, method === 'swarm_requestAccess');
+    }
+
+    if (checksParams && !paramsChecked) {
+      await refuseInvalidParams(method, params, permissionKey);
+      if (getNavigationGeneration(webview) !== generation) return;
     }
 
     if (method === 'swarm_requestAccess') {
@@ -305,6 +321,30 @@ async function handleSwarmRequest(webview, request) {
       data: error.data,
     });
   }
+}
+
+/**
+ * A request main would refuse for its params alone is refused here, before
+ * any sheet or prompt (permission manifest, grant, approval, vault unlock),
+ * with main's own error (#1609). Main runs the check (its handlers' own
+ * first step, swarm-provider-ipc.js PARAM_CHECKS), so there is one set of
+ * rules, and main runs it again on execute: this is not the boundary.
+ *
+ * Only for a connected site: an unconnected one's params never reach the
+ * check, and its request goes on exactly as before (manifest sheet, then
+ * 4100). Resolves to whether the check ran. If main can't be asked, execute
+ * decides, as before.
+ */
+async function refuseInvalidParams(method, params, permissionKey) {
+  let invalid;
+  try {
+    if (!(await window.swarmPermissions.getPermission(permissionKey))) return false;
+    invalid = await window.swarmProvider.checkParams(method, params, permissionKey);
+  } catch {
+    return true;
+  }
+  if (invalid) throw invalid;
+  return true;
 }
 
 async function ensureManifestFresh(webview, committedUrl, permissionKey, eager) {

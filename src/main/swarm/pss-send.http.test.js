@@ -9,8 +9,9 @@
  * HTTP. The fake answers `POST /pss/send` the way Ant v0.5.78 does, and is
  * held to answers recorded from that release
  * (test/fixtures/ant-pss-send/v0.5.78.json). Ant reads the recipient as a
- * SEC1 key, 33 or 65 bytes; bee-js 13.2.0's own `pssSend` sends something
- * else, which Ant refuses, so main builds the request itself.
+ * SEC1 key, 33 or 65 bytes; bee-js 13.2.0's own `pssSend` sent something
+ * else, which Ant refused, so main builds the request itself. bee-js 14.0.0
+ * sends the compressed key too (ethersphere/bee-js#1333).
  */
 
 jest.mock('electron', () => ({
@@ -164,7 +165,7 @@ function answerAll(status, body, contentType = 'application/json') {
   });
 }
 
-/** What bee-js 13.2.0's own pssSend threw for the node's current answer. */
+/** What bee-js's own pssSend threw for the node's current answer, or null. */
 async function beeJsPssSendError() {
   const bee = new Bee(mockAntUrl);
   return bee.messaging
@@ -234,14 +235,13 @@ describe('swarm_sendPss against the node', () => {
     expect(ant.requests[0].body).toHaveLength(0);
   });
 
-  test('bee-js 13.2.0 pssSend does not send the key, and the node refuses it', async () => {
-    // Why main builds the request: the same send through bee-js.
+  test('bee-js 14 pssSend sends the same compressed key as main, and the node takes it', async () => {
+    // bee-js 13.2.0 sent `[object Object]` here and the node refused it with
+    // 400 `invalid recipient public key` (#1062); main's own request stays.
     const err = await beeJsPssSendError();
-    expect(err).not.toBeNull();
-    expect(err.status).toBe(400);
-    expect(err.message).toBe('Bad Request: {"code":400,"message":"invalid recipient public key"}');
+    expect(err).toBeNull();
     const url = new URL(ant.requests[0].url, 'http://ant.invalid');
-    expect(url.searchParams.get('recipient')).not.toBe(RECIPIENT);
+    expect(url.searchParams.get('recipient')).toBe(RECIPIENT);
   });
 
   test('the form a bee-js PublicKey holds (128 hex, x ‖ y) is refused by the node', async () => {
