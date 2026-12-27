@@ -198,7 +198,7 @@ describe('NamingDriver', () => {
   // disagreed about a block, beside its message, which stays as before.
   test("a thrown resolution's block_disagreement leaves its message as it was", async () => {
     const failed = resolutionFailed('No enabled name-resolution method could resolve x.eth');
-    failed.data.block_disagreement = { largest: 3, answered: 4, needed: 3 };
+    failed.data.block_disagreement = { largest: 2, answered: 4, needed: 3 };
     const { driver } = setUp(() => Promise.reject(failed));
     await expect(driver.resolveContent('x.eth')).rejects.toThrow(
       /^No enabled name-resolution method could resolve x\.eth$/
@@ -510,7 +510,7 @@ describe('NamingDriver.open (dweb.open, freedom-core design 0006)', () => {
   // cored 0.50.0 (freedom-core #710): beside a plan, a lookup's
   // `block_disagreement`; the plan is used as it is.
   test('a plan with block_disagreement beside it is used as any plan', async () => {
-    const reply = planned({ error: { status: 504 } }, { block_disagreement: { largest: 2, answered: 3, needed: 2 } });
+    const reply = planned({ error: { status: 504 } }, { block_disagreement: { largest: 2, answered: 4, needed: 3 } });
     const { driver } = setUp(() => reply);
     const use = jest.fn((answer) => answer.plan);
     expect(await driver.open(params('bzz://x.eth/'), { use })).toEqual({ error: { status: 504 } });

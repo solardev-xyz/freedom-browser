@@ -10,7 +10,7 @@
  * sent (the transport spy). Every reply is read by the core's own reader
  * (test/helpers/fake-ledger-core.js, reply.rs at b4e0cef4), and none is a
  * protocol error.
- * - **Every honest stream** (all 147: discovery with its records, adding,
+ * - **Every honest stream** (all 149: discovery with its records, adding,
  *   transactions, messages, typed data field by field and hash-only, the
  *   three x402 forms through `x402.settle`) is admitted and reaches the
  *   device byte for byte on one device, opened at its first APDU and closed
