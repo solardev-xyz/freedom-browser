@@ -81,6 +81,10 @@ const DEVICE = 'device';
 const METHOD_CLASSES = Object.freeze({
   'core.hello': IMMEDIATE,
   'core.shutdown': IMMEDIATE,
+  // cored-v0.50.0 (freedom-core #707): an app's report that it went to the
+  // background or came back, which locks the vault after five minutes
+  // away. It is the engine's in an app; a desktop main never sends it.
+  'host.lifecycle': IMMEDIATE,
   'vault.status': IMMEDIATE,
   'vault.lock': IMMEDIATE,
   'vault.touch': IMMEDIATE,
