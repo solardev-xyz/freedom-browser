@@ -2403,6 +2403,8 @@ jobs:
       # imports one from another computer, adding only what the real vault's
       # seed proves. `wallet-touch-id-rows.spec.js` (#1585) leaves Touch ID
       # out of the wallet screens where the platform has none.
+      # `sidebar-unlock-fit.spec.js` (#1584) keeps every vault unlock row's
+      # Unlock button inside the 320px sidebar.
       - name: Run wallet approval E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
@@ -2428,7 +2430,8 @@ jobs:
             test-e2e/wallet-derivation-path.spec.js \
             test-e2e/wallet-passphrase.spec.js \
             test-e2e/wallet-account-list.spec.js \
-            test-e2e/wallet-touch-id-rows.spec.js
+            test-e2e/wallet-touch-id-rows.spec.js \
+            test-e2e/sidebar-unlock-fit.spec.js
 
       # ── was the `e2e-safe` job ──
       # Safe (multi-owner account) lifecycle through the real UI against an anvil
