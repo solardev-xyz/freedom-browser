@@ -1,0 +1,1 @@
+- A contract call that reverts, or an RPC's reason such as "insufficient funds", reaches the wallet and sites instead of "All chain sources failed" ([#1644](https://github.com/solardev-xyz/freedom-browser/pull/1644))

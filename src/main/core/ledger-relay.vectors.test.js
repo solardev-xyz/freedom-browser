@@ -10,7 +10,7 @@
  * sent (the transport spy). Every reply is read by the core's own reader
  * (test/helpers/fake-ledger-core.js, reply.rs at b4e0cef4), and none is a
  * protocol error.
- * - **Every honest stream** (all 147: discovery with its records, adding,
+ * - **Every honest stream** (all 149: discovery with its records, adding,
  *   transactions, messages, typed data field by field and hash-only, the
  *   three x402 forms through `x402.settle`) is admitted and reaches the
  *   device byte for byte on one device, opened at its first APDU and closed
@@ -233,9 +233,9 @@ describeIfVectors('the relay against the pinned grammar (ledger-grammar.json)', 
       'ledger.add': 3,
       'sign.transaction': 36,
       'sign.message': 11,
-      'sign.typed_data': 82,
+      'sign.typed_data': 84,
     });
-    expect(apduCount).toBe(2095);
+    expect(apduCount).toBe(2135);
     // One refusal per case: its last APDU sent again.
     expect(refusals()).toHaveLength(grammar.honest.length);
     expect(

@@ -77,8 +77,10 @@
  *   before ethers normalizes anything (typed-data-subset.js, whose table
  *   gives each `check` its fc-evm source): `name-ascii` for a type or field
  *   name outside 0002's identifiers (`[A-Za-z_$][A-Za-z0-9_$]*`, at most 256
- *   characters), so a name's one-byte length is its byte count (deviation
- *   `name-ascii`, F-2), or `__proto__`, which neither side can carry;
+ *   characters; a type's name may also hold `:` after its first character,
+ *   from cored-v0.50.0), so a name's one-byte length is its byte count
+ *   (deviation `name-ascii`, F-2), or `__proto__`, which neither side can
+ *   carry;
  *   `typed-data` for every other rule of fc-evm's (a quantity string such as
  *   `"+1"`, a bool that isn't a boolean, a struct that isn't an object, 257
  *   fields, nesting past 32, a view past the core's bound…), of the params'

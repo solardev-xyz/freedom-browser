@@ -390,6 +390,18 @@ function dataBytes(value) {
   return null;
 }
 
+/**
+ * The byte length `dataBytes` gives `value` (a string's UTF-8, a lone
+ * surrogate as U+FFFD's three bytes), without copying it; null for a value
+ * that keeps its plain tag, which the core's data reader refuses.
+ */
+function dataLength(value) {
+  if (typeof value === 'string') return Buffer.byteLength(value, 'utf-8');
+  if (value instanceof Uint8Array || value instanceof ArrayBuffer) return value.byteLength;
+  if (isBufferJson(value)) return value.data.length;
+  return null;
+}
+
 /** Base64 of a view's own bytes (never the rest of its buffer). */
 const base64Of = (view) => Buffer.from(view.buffer, view.byteOffset, view.byteLength).toString('base64');
 
@@ -500,6 +512,7 @@ module.exports = {
   INLINE_TOTAL,
   SwarmData,
   TypedFormError,
+  dataLength,
   isNullish,
   param,
   readPlain,

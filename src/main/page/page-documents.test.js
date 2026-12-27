@@ -159,6 +159,10 @@ describe('transportKeyOf: the Keys table', () => {
     ['an ens: display URL', 'ens://name.eth/'],
     ['no URL', ''],
     ['not a URL', 'name.eth/x'],
+    // The core's own origin for a paired phone's requests (freedom-cored
+    // 0.50.0, #737), which it refuses from a page: no page is keyed so.
+    ['an openlv: URL', 'openlv://remote'],
+    ['an openlv: URL with a path', 'openlv://remote/x'],
   ])('%s gets no key', (_label, url) => {
     expect(transportKeyOf(url)).toBeNull();
   });
@@ -206,6 +210,8 @@ describe('transportKeyOf: the Keys table', () => {
       'about:blank',
       'file:///etc/passwd',
       'javascript:alert(1)',
+      // The core's reserved origin (freedom-cored 0.50.0, #737).
+      'openlv://remote',
     ]) {
       expect([key, isPageKey(key)]).toEqual([key, false]);
     }

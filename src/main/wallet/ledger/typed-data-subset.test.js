@@ -386,9 +386,60 @@ const RULES = [
         'a field a b of a type the named one doesn’t reach',
         mailBeside({ U: [{ name: 'a b', type: 'uint8' }] }),
       ],
+      // cored 0.50.0 (#712): a `:` only in a type's name, never first, and
+      // nothing encodeType delimits with beside it; never in a field's.
+      ['a type :T', typed({ ':T': [] }, {})],
+      ['a type :', typed({ ':': [] }, {})],
+      ['a type 1:T', typed({ '1:T': [] }, {})],
+      ['a type T:U V', typed({ 'T:U V': [] }, {})],
+      ['a type T:U(', typed({ 'T:U(': [] }, {})],
+      ['a type T:é', typed({ 'T:é': [] }, {})],
+      ['a type T;U', typed({ 'T;U': [] }, {})],
+      ['a type T.U', typed({ 'T.U': [] }, {})],
+      ['a field a:b', typed({ T: [{ name: 'a:b', type: 'uint8' }] }, { 'a:b': 1 })],
+      ['a type of 257 characters with a :', typed({ [`T${':'.repeat(256)}`]: [] }, {})],
     ],
     accepted: [
       ['$_ and _9', typed({ $_: [{ name: '_9', type: 'uint8' }] }, { _9: 1 })],
+      // cored 0.50.0 (#712): Hyperliquid's user-signed actions.
+      [
+        'a type HyperliquidTransaction:Withdraw',
+        typed(
+          { 'HyperliquidTransaction:Withdraw': [{ name: 'destination', type: 'string' }] },
+          { destination: 'x' }
+        ),
+      ],
+      [
+        'a type A:B, referred to as A:B[] and A:B[2]',
+        typed(
+          {
+            T: [
+              { name: 'all', type: 'A:B[]' },
+              { name: 'two', type: 'A:B[2]' },
+            ],
+            'A:B': [{ name: 'v', type: 'uint8' }],
+          },
+          { all: [{ v: 1 }], two: [{ v: 2 }, { v: 3 }] }
+        ),
+      ],
+      [
+        'a type A:, a::b and $:_',
+        typed(
+          {
+            T: [
+              { name: 'a', type: 'A:' },
+              { name: 'b', type: 'a::b' },
+              { name: 'c', type: '$:_' },
+            ],
+            'A:': [],
+            'a::b': [],
+            '$:_': [],
+          },
+          { a: {}, b: {}, c: {} }
+        ),
+      ],
+      ['a type uint7:x, no primitive', typed({ 'uint7:x': [] }, {})],
+      ['a type of 255 characters with a :', typed({ [`T${':'.repeat(254)}`]: [] }, {})],
       ['a type of 255 characters', typed({ ['T'.repeat(255)]: [] }, {})],
       ['a type of 256, past the device', typed({ ['T'.repeat(256)]: [] }, {}), 'name_bytes'],
       [

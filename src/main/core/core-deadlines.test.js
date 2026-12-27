@@ -620,6 +620,24 @@ describe("the check against the core's file", () => {
     for (const edit of fails) expect(() => checkSchema(edited(edit))).toThrow();
   });
 
+  test("an app's host.lifecycle (cored-v0.50.0): immediate, after core.shutdown", () => {
+    const names = Object.keys(METHOD_CLASSES);
+    expect(names.slice(0, 4)).toEqual(['core.hello', 'core.shutdown', 'host.lifecycle', 'vault.status']);
+    expect(METHOD_CLASSES['host.lifecycle']).toBe('immediate');
+    expect(watchdogMs('host.lifecycle')).toBe(15_000);
+    // A file before 0.50.0 (as 0.49.0's), the row elsewhere, or with a
+    // deadline.
+    const fails = [
+      (methods) => methods.splice(at(methods, 'host.lifecycle'), 1),
+      (methods) => {
+        const i = at(methods, 'host.lifecycle');
+        methods.splice(i, 2, methods[i + 1], methods[i]);
+      },
+      (methods) => (methods[at(methods, 'host.lifecycle')].deadline_ms = VAULT_DEADLINE_MS),
+    ];
+    for (const edit of fails) expect(() => checkSchema(edited(edit))).toThrow();
+  });
+
   test("0013's bounded intent reads (cored-v0.48.0): immediate, after intents.void_refusal", () => {
     const names = Object.keys(METHOD_CLASSES);
     const from = names.indexOf('intents.void_refusal');

@@ -3047,6 +3047,18 @@ describe("Ant's start through the core (0013, PRF-7k)", () => {
       coreError('storage', { kind: 'pending_recovery' }),
       /identity core/,
     ],
+    // cored 0.50.0 (#758): a new key's record not durable, so no key made;
+    // and a secrets file that can't be read, before any save.
+    [
+      "the secrets file's write (a new key's record not durable)",
+      coreError('storage', { kind: 'other', file: 'secrets' }),
+      /^Swarm node not started: Freedom couldn't read or save the node's password record in this profile's secrets file \(secrets\.json, in its identity folder\)\. Start the node again/,
+    ],
+    [
+      'a damaged secrets file',
+      coreError('storage', { kind: 'malformed', file: 'secrets' }),
+      /^Swarm node not started: Freedom couldn't read or save the node's password record/,
+    ],
     ['a lost core', coreError('core_unavailable'), /identity core/],
   ])(
     '%s stops the start with its own error; nothing is rewritten',

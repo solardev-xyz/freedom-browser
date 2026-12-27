@@ -227,7 +227,8 @@ function quantityOf(value, field) {
  * The page's transaction, checked for form (design 0011, "What a prompt
  * shows"): `to` an address (a contract creation can't be sent, as before),
  * `value` a quantity, `data` hex, and the page's own `gas`, the gas limit
- * used if the estimate gives none. Every other field is the wallet's.
+ * used if the estimate gives none. Every other field is the wallet's, but
+ * for a `chainId` JSON can't carry as itself (below).
  */
 function txOf(params) {
   const raw = Array.isArray(params) ? params[0] : undefined;
@@ -237,12 +238,18 @@ function txOf(params) {
   }
   const data = raw.data === undefined || raw.data === null || raw.data === '' ? '0x' : raw.data;
   if (typeof data !== 'string' || !HEX_DATA.test(data)) throw new Error('Invalid transaction data');
-  return {
-    to: raw.to,
-    value: quantityOf(raw.value, 'value') ?? '0',
-    data,
-    gas: quantityOf(raw.gas, 'gas'),
-  };
+  const value = quantityOf(raw.value, 'value') ?? '0';
+  const gas = quantityOf(raw.gas, 'gas');
+  // The page's own `chainId`, which the core holds to the chain in use
+  // (freedom-cored 0.50.0, freedom-core #736): NaN or an infinity would
+  // reach it as JSON's null, which names no chain, and a BigInt not at
+  // all, so main refuses them, in the core's words for any other malformed
+  // one.
+  const { chainId } = raw;
+  if (typeof chainId === 'bigint' || (typeof chainId === 'number' && !Number.isFinite(chainId))) {
+    throw new Error('Invalid transaction chainId');
+  }
+  return { to: raw.to, value, data, gas };
 }
 
 /** The record context of a dApp payment: an ERC-20 transfer's recipient and amount. */

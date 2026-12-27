@@ -73,7 +73,7 @@ const manifestCases = require('../../../test/helpers/permission-manifest-cases')
 const historyCases = require('../../../test/helpers/publish-history-cases');
 const { sitePublisherAddress } = require('../../../test/helpers/site-publisher-keys');
 const IPC = require('../../shared/ipc-channels');
-const { id } = require('ethers');
+const { getAddress, id } = require('ethers');
 
 // A core per case, and a run of 10,003 rows.
 jest.setTimeout(180_000);
@@ -1438,10 +1438,13 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
     // feed's own identity and its owner; for a record whose stored owner
     // names another key than its identity's (the reference's own
     // update-feed-ethereum-wallet-feed shape), that identity, with no owner
-    // where it can't sign; null for no such feed.
-    test("the feed-identity read: a coherent feed's identity and owner, an incoherent one's identity, and none", async () => {
+    // where it can't sign; null for no such feed. Each with the owner its
+    // record names (cored 0.50.0, #744: `storedOwner`, checksummed), which
+    // for another wallet's feed differs from the signer's.
+    test("the feed-identity read: a coherent feed's identity and owner, an incoherent one's identity, another wallet's feed, and none", async () => {
       const place = profileIn('root', 'feed-signer');
       const bee = '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0';
+      const other = '0x' + 'ab'.repeat(20);
       const feed = (identityId, owner) => ({ topic: 'ab'.repeat(32), owner, manifestReference: 'cd'.repeat(32), identityId, createdAt: 1, lastUpdated: null, lastReference: null });
       fs.writeFileSync(
         path.join(place.root, FEEDS_FILE),
@@ -1458,7 +1461,11 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
                 },
                 feedGranted: true,
                 grantedAt: 1,
-                feeds: { coherent: feed('bee-wallet', bee), incoherent: feed('ethereum-wallet:0', bee) },
+                feeds: {
+                  coherent: feed('bee-wallet', bee),
+                  incoherent: feed('ethereum-wallet:0', bee),
+                  elsewhere: feed('bee-wallet', other),
+                },
               },
             },
           },
@@ -1472,12 +1479,14 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       try {
         await importVault(core);
         const read = (name) => world.main.feeds.coreOps.getFeedSigningIdentity(BLOG, name);
-        expect(await read('coherent')).toEqual({ identityId: 'bee-wallet', owner: bee });
-        expect(await read('incoherent')).toEqual({ identityId: 'ethereum-wallet:0', owner: null });
+        expect(await read('coherent')).toEqual({ identityId: 'bee-wallet', owner: bee, storedOwner: bee });
+        expect(await read('incoherent')).toEqual({ identityId: 'ethereum-wallet:0', owner: null, storedOwner: bee });
+        expect(await read('elsewhere')).toEqual({ identityId: 'bee-wallet', owner: bee, storedOwner: getAddress(other) });
         expect(await read('missing')).toBeNull();
-        // Locked, no owner can be read.
+        // Locked, no owner can be read; the record's owner still is.
         await core.request('vault.lock', {}, shell);
-        expect(await read('coherent')).toEqual({ identityId: 'bee-wallet', owner: null });
+        expect(await read('coherent')).toEqual({ identityId: 'bee-wallet', owner: null, storedOwner: bee });
+        expect(await read('elsewhere')).toEqual({ identityId: 'bee-wallet', owner: null, storedOwner: getAddress(other) });
       } finally {
         await core.stop();
         expect(mainTouchesSince(mark)).toEqual([]);
