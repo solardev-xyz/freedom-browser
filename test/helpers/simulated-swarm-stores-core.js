@@ -70,6 +70,7 @@
 const { CoreError, SWARM_STORES } = require('../../src/main/core/core-client');
 const { createSwarmStores } = require('../../src/main/core/swarm-stores');
 const { readPlain, writeTyped } = require('../../src/main/core/swarm-typed');
+const { getAddress } = require('ethers');
 
 const ERROR_NAMES = new Set(['Error', 'TypeError', 'RangeError']);
 const FEED_GRANT_REFUSED = 'Swarm feed access is granted only from its own prompt';
@@ -297,7 +298,8 @@ function simulatedSwarmStores({ moved = true, fetchManifest = null, fail = null 
       // The core's own (freedom-core #756, no reference function): the
       // identity a write of feed `name` signs with (its own while the site
       // has it, else the active one) and its owner, null where it can't
-      // sign; null for no such feed.
+      // sign; and (cored 0.50.0, #744) the owner the feed's record names,
+      // checksummed, null where it names none; null for no such feed.
       getFeedSigningIdentity: [
         { key: S, name: S },
         true,
@@ -305,8 +307,11 @@ function simulatedSwarmStores({ moved = true, fetchManifest = null, fail = null 
           const entry = feeds.getOriginEntry(m.key);
           const feed = entry?.feeds && Object.hasOwn(entry.feeds, m.name) ? entry.feeds[m.name] : null;
           if (!feed) return null;
+          // fc-swarm-provider's `recorded_owner`: 40 hex digits, `0x` or not.
+          const digits = typeof feed.owner === 'string' ? feed.owner.replace(/^0x/i, '').toLowerCase() : '';
+          const storedOwner = /^[0-9a-f]{40}$/.test(digits) ? getAddress(`0x${digits}`) : null;
           const identityId = entry.identities?.[feed.identityId] ? feed.identityId : (entry.activeIdentityId ?? null);
-          if (!identityId) return { identityId: null, owner: null };
+          if (!identityId) return { identityId: null, owner: null, storedOwner };
           let owner;
           try {
             const state = await feeds.getOriginIdentityStateWithOwners(m.key);
@@ -315,7 +320,7 @@ function simulatedSwarmStores({ moved = true, fetchManifest = null, fail = null 
           } catch {
             owner = null;
           }
-          return { identityId, owner };
+          return { identityId, owner, storedOwner };
         },
       ],
     },

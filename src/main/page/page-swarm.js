@@ -667,6 +667,17 @@ function sameOwner(a, b) {
 }
 
 /**
+ * Whether a fixed feed's signer (`feedPublisher`'s reading) is another
+ * wallet's feed (freedom-cored 0.50.0, freedom-core #744, deviation
+ * `feed-other-owner`): the key its writes sign with and the owner its record
+ * names are both addresses, and differ, in any case. Either missing decides
+ * nothing: the core compares only owners it has.
+ */
+function ownedElsewhere(signer) {
+  return typeof signer?.owner === 'string' && typeof signer.storedOwner === 'string' && !sameOwner(signer.owner, signer.storedOwner);
+}
+
+/**
  * Whether `err` is the vault's being locked, as the core and its stores say
  * it: `vault_locked` (a rule's grant refused `rule_signer_locked`, with
  * nothing written), or an identity read's or op's own words for it.
@@ -1720,26 +1731,46 @@ function createSwarmDispatchers(deps = {}) {
    * it, from the core's own reading of the identity the feed's writes sign
    * with (`getFeedSigningIdentity`, freedom-core #756; never the stored
    * owner `swarm_listFeeds` gives, which can name another key):
-   * `{ identityId, owner }`, the identity found in `view` (fresh identity
-   * state) as `publisher`, and `owner` lowercase, or null where that
-   * identity can't sign (an Ethereum wallet identity, no key it names, a
-   * vault that can't derive it). A publisher that can't sign is shown so
-   * (`unavailable`). `{ identityId: null }` for no such feed, or no feed
-   * name the core takes (`fixedFeedName`): the prompt names no publisher.
-   * Never the active identity for want of one.
+   * `{ identityId, owner, storedOwner }`, the identity found in `view`
+   * (fresh identity state) as `publisher`, and `owner` lowercase, or null
+   * where that identity can't sign (an Ethereum wallet identity, no key it
+   * names, a vault that is locked or can't derive it). `storedOwner` is the
+   * owner the feed's record names (freedom-cored 0.50.0, #744), lowercase,
+   * or null where it names none: where both are there and differ, the core
+   * refuses every write of the feed (`ownedElsewhere`). A publisher that
+   * can't sign is shown so (`unavailable`). `{ identityId: null }` for no
+   * such feed, or no feed name the core takes (`fixedFeedName`): the prompt
+   * names no publisher. Never the active identity for want of one.
    */
   async function feedPublisher(key, method, params, view) {
-    const none = { identityId: null, owner: null, publisher: null };
+    const none = { identityId: null, owner: null, storedOwner: null, publisher: null };
     const name = fixedFeedName(method, params);
     if (name === undefined) return none;
     let read = feedSigningIdentity(key, name);
     if (isThenable(read)) read = await read;
     if (!read || typeof read !== 'object' || typeof read.identityId !== 'string') return none;
-    const owner = typeof read.owner === 'string' && OWNER_ADDRESS.test(read.owner) ? read.owner.toLowerCase() : null;
+    const address = (value) => (typeof value === 'string' && OWNER_ADDRESS.test(value) ? value.toLowerCase() : null);
+    const owner = address(read.owner);
     const shown = view.identities.find((identity) => identity.id === read.identityId) ?? null;
     const publisher = shown && owner === null && !shown.unavailable ? { ...shown, unavailable: true } : shown;
-    return { identityId: read.identityId, owner, publisher };
+    return { identityId: read.identityId, owner, storedOwner: address(read.storedOwner), publisher };
   }
+
+  /**
+   * What the core answers every write of a fixed feed whose record names
+   * another owner than the key its writes sign with (freedom-cored 0.50.0,
+   * freedom-core #744, deviation `feed-other-owner`; fc-swarm-provider's
+   * feed_write.rs): no reader of the feed would find the update. Main gives
+   * it in the core's words, without asking: no approval makes the write
+   * go. The feed goes on once its wallet is back.
+   */
+  const feedOwnedElsewhere = (name) => ({
+    error: {
+      code: -32602,
+      message: `This feed belongs to another wallet: ${name}`,
+      data: { reason: 'feed_owner_changed' },
+    },
+  });
 
   // What a fixed feed's write answers when the feed isn't there: the core's
   // own words for each method (fc-swarm-provider's feed_write.rs).
@@ -1843,6 +1874,9 @@ function createSwarmDispatchers(deps = {}) {
   // A fixed feed approved once for a site without feed access, whose active
   // identity can't take it: the publisher's ways forward, nothing changed.
   const ACTIVE_CANNOT_PUBLISH = 'active_cannot_publish';
+  // A fixed feed whose record came to name another owner than its signer's
+  // under the lock (`ownedElsewhere`): the core's refusal, nothing changed.
+  const OWNED_ELSEWHERE = 'owned_elsewhere';
   const shownChanged = (message) => Object.assign(new Error(message), { code: SHOWN_CHANGED });
 
   /**
@@ -1880,10 +1914,18 @@ function createSwarmDispatchers(deps = {}) {
    *   on main's prompt (none if another window unlocked it meanwhile), then
    *   the choice is checked against the site again and tried once more. No
    *   other failure is tried again.
+   * - A fixed feed whose record names another owner than the key its writes
+   *   sign with (`ownedElsewhere`, freedom-cored 0.50.0) is refused in the
+   *   core's words (`feedOwnedElsewhere`), with no prompt and nothing
+   *   changed: read before the prompt, once the vault is unlocked (a locked
+   *   one reads no owner), and again under the lock after it.
    */
   async function promptForWrite(context, { method, promptParams, nameCheck, rule }) {
     const key = context.requester.key;
     const fixed = FIXED_PUBLISHER.has(method);
+    const feedNamed = fixed ? fixedFeedName(method, promptParams) : undefined;
+    // A write the core refuses before it looks the feed up gets that refusal.
+    const lookedUp = fixed && !refusedBeforeLookup(method, promptParams);
     let ruleTurnedOff = false;
     const noted = (answer) =>
       ruleTurnedOff && answer?.error
@@ -1911,6 +1953,8 @@ function createSwarmDispatchers(deps = {}) {
               if (unlocked) return noted(unlocked);
               continue;
             }
+            // Another wallet's feed: refused, never asked.
+            if (lookedUp && ownedElsewhere(feedSigner)) return noted(feedOwnedElsewhere(feedNamed));
             // A publisher that can sign is shown as a row of the site's
             // identities with that very owner, or nothing is asked: the two
             // reads read again together, once, then refused.
@@ -1938,17 +1982,17 @@ function createSwarmDispatchers(deps = {}) {
       if (decision.error) return noted({ error: decision.error });
       if (decision.closed || decision.approve !== true) return noted(error(FEED_REJECTED));
       const { identity: picked, alwaysAllow } = decision.choices;
-      const feedNamed = fixed ? fixedFeedName(method, promptParams) : undefined;
-      const lookedUp = fixed && !refusedBeforeLookup(method, promptParams);
       // The identity the write signs with once the choices are made, as the
       // prompt showed it: the one picked, or the fixed feed's publisher.
       const signer = fixed
         ? view.publisher
         : [...view.identities, view.newIdentity].find((identity) => identity.id === picked);
       // The fixed feed's signing identity as the prompt showed it, read
-      // again under the lock: another identity or owner since is asked again.
+      // again under the lock: another identity or owner since is asked again,
+      // and another wallet's feed by now is refused, with nothing changed.
       const sameFeedSigner = async () => {
         const now = await feedPublisher(key, method, promptParams, view);
+        if (lookedUp && ownedElsewhere(now)) throw Object.assign(new Error('feed owned elsewhere'), { code: OWNED_ELSEWHERE });
         return now.identityId === feedSigner.identityId && sameOwner(now.owner, feedSigner.owner);
       };
       // Whether the prompt said "Always allow" makes the publisher active.
@@ -2030,6 +2074,7 @@ function createSwarmDispatchers(deps = {}) {
             return noted(error(IDENTITY_CHANGED_ELSEWHERE));
           }
           if (err?.code === FEED_MISSING) return noted(feedMissing(method, feedNamed));
+          if (err?.code === OWNED_ELSEWHERE) return noted(feedOwnedElsewhere(feedNamed));
           if (err?.code === CANNOT_SIGN) return noted(publisherCannotSign(view.publisher));
           if (err?.code === ACTIVE_CANNOT_PUBLISH) return noted(activeCannotPublish(view.publisher));
           if (err?.code === OWNER_UNSHOWN) return noted(error(OWNER_UNCONFIRMED));

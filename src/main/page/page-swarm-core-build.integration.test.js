@@ -893,10 +893,11 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(socs).toEqual([expect.stringMatching(new RegExp(`^POST /soc/${ownerA.slice(2)}/`))]);
 
     // The core's reading of each feed's signing identity: blog's own (A),
-    // news's (B); none for a feed the site doesn't have.
+    // news's (B), each record naming that same owner (cored 0.50.0's
+    // `storedOwner`, #744); none for a feed the site doesn't have.
     const signerOf = (name) => main.stores.identities('getFeedSigningIdentity', { key: KEY, name });
-    expect(await signerOf('blog')).toEqual({ identityId: first.id, owner: first.owner });
-    expect(await signerOf('news')).toEqual({ identityId: second.id, owner: second.owner });
+    expect(await signerOf('blog')).toEqual({ identityId: first.id, owner: first.owner, storedOwner: first.owner });
+    expect(await signerOf('news')).toEqual({ identityId: second.id, owner: second.owner, storedOwner: second.owner });
     expect(await signerOf('missing')).toBeNull();
     state.owners = { first, second, ownerA, ownerB };
   });
@@ -958,6 +959,71 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     // The one SOC this request uploaded: A's, none of B's.
     const socs = world.node.calls.slice(callsBefore).filter((call) => call.startsWith('POST /soc/'));
     expect(socs).toEqual([expect.stringMatching(new RegExp(`^POST /soc/${ownerA.slice(2)}/`))]);
+  });
+
+  // freedom-cored 0.50.0 (freedom-core #744, deviation `feed-other-owner`):
+  // after a change of the wallet, `blog`'s record still names A's old owner
+  // while its writes would sign with the new seed's key. Main reads both
+  // (`storedOwner`) and refuses an entry in the core's words, with no
+  // prompt and nothing sent; a write the rule answers, the core refuses
+  // itself, before the rule's check, and the page gets that, never asked.
+  // With the wallet back, the feed's writes are asked for as before.
+  test("another wallet's feed: refused in the core's words, by main before any prompt and by the core on the rule's write; asked again once the wallet is back", async () => {
+    const { first, ownerA } = state.owners;
+    const permissions = require(SRC_PATH('swarm/swarm-permissions.js'));
+    const page = { origin: KEY, top_origin: KEY, frame: 1, navigation: 1, agent: false };
+    const OTHER_SEED = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
+    const importSeed = (mnemonic) =>
+      world.client.request(
+        'vault.import',
+        { password_b64: b64(PASSWORD), mnemonic_b64: b64(mnemonic), overwrite: true, user_knows_password: true },
+        shell
+      );
+    const signerOf = (name) => main.stores.identities('getFeedSigningIdentity', { key: KEY, name });
+    const OWNED_ELSEWHERE = {
+      error: { code: -32602, message: 'This feed belongs to another wallet: blog', data: { reason: 'feed_owner_changed' } },
+    };
+    const prompts = [];
+    const record = async ({ kind }) => {
+      prompts.push(kind);
+      return { closed: true };
+    };
+    const callsBefore = world.node.calls.length;
+    const active = (await main.stores.identities('getOriginIdentityStateWithOwners', { key: KEY })).activeIdentityId;
+    expect(active).toBe(first.id);
+    await importSeed(OTHER_SEED);
+    try {
+      const now = await signerOf('blog');
+      expect(now).toEqual({ identityId: first.id, owner: expect.any(String), storedOwner: first.owner });
+      expect(now.owner.toLowerCase()).not.toBe(ownerA);
+
+      // The user's path: refused before the prompt.
+      const asked = await ask('swarm_writeFeedEntry', { name: 'blog', data: 'by another wallet' }, record);
+      expect(asked).toEqual({ answer: OWNED_ELSEWHERE, requests: 0 });
+      expect(prompts).toEqual([]);
+
+      // The rule's path: the rule bound to the active signer now, so the
+      // write goes `auto`, and the core's own refusal reaches the page.
+      await permissions.setAutoApprove(KEY, 'feeds', true, { page });
+      expect(await permissions.confirmPermission(KEY)).toMatchObject({ feedsSignerMatches: true });
+      const ruled = await ask('swarm_writeFeedEntry', { name: 'blog', data: 'by another wallet' }, record);
+      expect(ruled).toEqual({ answer: OWNED_ELSEWHERE, requests: 1 });
+      expect(prompts).toEqual([]);
+      expect(world.node.calls.slice(callsBefore).filter((call) => call.startsWith('POST /soc/'))).toEqual([]);
+    } finally {
+      await importSeed(ABANDON);
+    }
+    // The wallet back: the record's owner is the signer's again, and the
+    // entry is asked for (the prompt closed here, nothing written).
+    expect(await signerOf('blog')).toEqual({ identityId: first.id, owner: first.owner, storedOwner: first.owner });
+    await permissions.setAutoApprove(KEY, 'feeds', true, { page });
+    expect(await permissions.confirmPermission(KEY)).toMatchObject({ feedsSigner: ownerA, feedsSignerMatches: true });
+    await permissions.setAutoApprove(KEY, 'feeds', false, { page });
+    const back = await ask('swarm_writeFeedEntry', { name: 'blog', data: 'by its own wallet' }, record);
+    expect(back.requests).toBe(0);
+    expect(back.answer.error).toMatchObject({ code: 4001 });
+    expect(prompts).toEqual(['swarm.feed']);
+    await permissions.setAutoApprove(KEY, 'feeds', true, { page });
   });
 
   test('messaging: the identity, a PSS and a GSOC subscription, a delivery, a GSOC send, an unsubscribe', async () => {
