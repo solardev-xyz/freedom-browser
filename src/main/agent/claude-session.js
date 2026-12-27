@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('crypto');
 const { startClaudeProcess, cliError } = require('./claude-cli');
-const { createFreedomCodemode, serializeSessionTools } = require('./pi-codemode');
+const { createFreedomCodemode, renderCodemodeSection, serializeSessionTools } = require('./pi-codemode');
 const { isRecoveredToolResult } = require('./tool-error-recovery');
 
 async function createClaudeSession(options) {
@@ -71,12 +71,15 @@ async function createClaudeSession(options) {
     async dispose() { disposed = true; queue = []; await session.abort(); listeners.clear(); },
   };
   if (options.enableCodemode) {
-    const codemode = createFreedomCodemode(options.sdk, sessionManager, () => session);
+    // Every Freedom tool is listed for scripts, as Pi lists `codemode` exposure.
+    const { tool: codemode, section } = createFreedomCodemode(options.sdk, { sessionManager,
+      getAllTools: () => tools.map(tool => ({ ...tool, exposure: tool.name === 'codemode' ? 'model-only' : 'codemode' })),
+      getActiveToolNames: () => [...tools.map(tool => tool.name), 'codemode'] });
+    // The Claude CLI receives tools over MCP and Freedom's own system prompt, so
+    // the catalogue that Pi puts in its system prompt travels with the tool.
     // MCP uses JSON input, including {code}, rather than provider-specific grammars.
-    const prepared = codemode.prepareLoadout({ declared: tools, callable: tools,
-      getExposure: () => 'codemode', getNamespace: () => undefined,
-      getPromptGuidelines: name => tools.find(tool => tool.name === name)?.promptGuidelines || [] });
-    tools.push({ ...codemode, description: prepared.descriptions.codemode });
+    const catalogue = renderCodemodeSection(section());
+    tools.push({ ...codemode, description: catalogue ? `${codemode.description}\n\n${catalogue}` : codemode.description });
   }
   const inventory = new Map(tools.map(tool => [tool.name, tool]));
   async function execute(name, args, signal, parentToolCallId) {

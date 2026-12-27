@@ -112,3 +112,129 @@ The calls Freedom makes (`getCollateral(PHALA_PCCS_URL, quote)`,
 optional. The worker now reports `dcap-qvl/0.7.5`, and stored sessions keep
 their 0.6.5 and 0.7.1 verifier labels. The unit suite passed; no live
 attestation against a provider was run in this review.
+
+# Pi 1.5.0 → 1.10.0 review — 2026-12-17
+
+Approved by the releaser for 0.8.9. Reviewed before installation: the eight
+`@earendil-works/*` tarballs of both versions were fetched with
+`npm pack --ignore-scripts` and compared, the lockfile was resolved with
+`npm install --package-lock-only --ignore-scripts`, and the changed
+transitives were fetched and compared the same way. Only then was the tree
+installed with `npm ci --ignore-scripts` and the repository's three postinstall
+steps run by hand. No lifecycle script of a new or changed package ran; none
+of them declares one, and `@google/genai` 3.6.1 drops the no-op `preinstall`
+that 2.21.0 had.
+
+## Provenance
+
+All eight family packages (pi-coding-agent, pi-agent-core, pi-ai, pi-codemode,
+pi-mcp, pi-schema, pi-telemetry, pi-tui) were published 2026-12-11 by GitHub
+Actions over OIDC, with SLSA provenance naming `earendil-works/pi`
+`refs/tags/v1.10.0`, commit `23b38e60d3506a7fefc2b31db65e680f4d7a8350`, built by
+`.github/workflows/build-binaries.yml`, the same workflow that built 1.5.0. The
+upstream tag resolves to that commit, a "Release v1.10.0" commit by Armin
+Ronacher, and the GitHub release was created by `github-actions[bot]`. The
+registry maintainer list (mitsuhiko, badlogic, rwachtler) is unchanged from
+1.5.0. Pi's four published advisories (GHSA-7v5m-pr3q-6453, GHSA-r95r-rj6r-c39x,
+GHSA-jfgx-wxx8-mp94, GHSA-mqxh-6gq7-558m) affect only releases before 0.79.0.
+
+After installation `npm audit signatures` verified registry signatures for all
+1,113 installed packages and provenance attestations for 374.
+
+## Resolved tree
+
+Every `@earendil-works/*` entry moves to 1.10.0; Pi pins its siblings and its
+own direct dependencies exactly. Of the other changed entries:
+
+- `@google/genai` 2.21.0 → 3.6.1 (major, Pi-ai's pin) and `openai` 7.19.0 →
+  7.59.0. Compared for new hosts, environment reads and process execution:
+  genai adds only a `GOOGLE_GENAI_API_VERSION` read and an `aistudio` help URL;
+  its v3 default API version change does not reach Pi, which sets the version
+  itself. openai adds regional `api.openai.com` hosts and an opt-in Vertex
+  provider (`GOOGLE_CLOUD_PROJECT`, Google auth) that Freedom does not configure.
+  openai is signed with provenance; genai, as before, is published by
+  `google-wombot` without it.
+- `grok-mermaid` 0.2.3 is replaced by `lovely-mermaid` 0.3.3, same author, with
+  provenance, published 2026-08-15. Its code is string layout only, with no
+  imports beyond its own modules.
+- `standardwebhooks` 1.1.1 → 1.4.2 (openai's) now bundles its base64 and
+  SHA-256 code, so `fast-sha256` and `@stablelib/base64` leave the tree. No new
+  dependencies, no I/O.
+- `cross-spawn` 7.0.6 → 7.1.2 at the top level: Pi now pins 7.1.2 itself and
+  npm dedupes the development tools (electron-builder, eslint, execa, …) onto
+  it. 7.1.2 was already in the tree under the old override and fixes
+  GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f.
+- AWS SDK and Smithy patch releases follow Pi-ai's new exact pin of
+  `@aws-sdk/credential-provider-node` 3.972.82. The `@aws-sdk/*` ones are
+  published by `aws-sdk-bot` without provenance, as before, several only on
+  2026-12-16; the `@smithy/*` ones carry provenance. None adds a host,
+  environment read or process execution. `bowser` and `@babel/runtime` move by
+  a patch.
+
+Overrides: Pi now pins `cross-spawn` 7.1.2 and `undici` 8.12.4, both at or above
+what the scoped overrides asked for, so those overrides are removed. Keeping
+the `undici` one would have re-resolved its caret to 8.14.1, an unreviewed move
+inside this change; without it `undici` stays at 8.12.4. Pi pins
+`minimatch` 11.0.9, which GHSA-3924-r96c-gp9w (fixed in 11.0.10) affects, so
+the scoped `minimatch` override stays and keeps 11.0.13. `npm audit` goes from
+46 findings (9 low, 35 moderate, 1 high, 1 critical) to 45 (9 low, 35 moderate,
+1 high, 0 critical): the critical was the top-level `cross-spawn` 7.0.6.
+
+## Source changes inspected
+
+Pi's family was diffed for new hosts, environment variables and process
+execution. New hosts are the regional OpenAI endpoints, Google OAuth for a
+"Google AI Ultra" subscription provider and renamed Qwen gateways, all reached
+only when a user selects those providers. pi-mcp gains loopback OAuth
+client-settings validation and a Windows `taskkill` on stdio shutdown; Freedom
+uses Streamable HTTP only. Install telemetry (`/api/report-install`,
+`enableInstallTelemetry`, `PI_TELEMETRY`) is removed upstream. The
+openai-chatgpt OAuth flow that Freedom's login mirrors changes only in a comment.
+
+The breaking changes in 1.5.1 to 1.10.0 were checked against Freedom's use:
+`GrepOperations.readFile`, `getShellConfig()`, `SessionManager.open()`, the
+`openrouter-images` rename, `showCacheMissNotices` and extension `render()`
+are not used. Freedom's grep, find and ls replace Pi's `execute()` and keep
+their own glob rules, which already match Pi's new description (a pattern
+without `/` matches file names at any depth). Edit now preserves untouched
+line endings; Freedom does not read its result details.
+
+## Codemode port
+
+Pi 1.10's codemode extension also registers a `before_agent_start` hook and
+reads `getActiveTools()` and `getPendingNamespaces()`, so the minimal host in
+`pi-codemode.js` failed with `pi.on is not a function`. That broke codemode for
+the main agent and every helper (helpers always enable it), which is why the
+installed-Pi delegation tests saw the child make no request and no read. The
+list of tools scripts can call also moved from the tool's description into a
+`codemode` system prompt section written by that hook. Freedom loads no Pi
+extensions, so the host now captures the hook and calls it once per session:
+Pi sessions get the section in their system prompt, the Claude CLI gets it in
+the codemode tool's description, as in 1.5. Freedom keeps 1.5's 3,000-token
+declaration budget and drops the line pointing at Pi's docs by install path.
+Unit tests assert what reaches the model on both paths.
+
+## Limits
+
+The full unit suite, the agent harness end-to-end specs including the native
+Electron codemode/MCP and ASAR worker round-trip (`agent-mcp.spec.js`), and lint
+passed on Linux. No live paid provider requests, macOS or Windows runs, or
+packaged smoke were performed. These checks reduce risk; they cannot establish
+that every upstream line or release workflow is free of malicious code.
+
+## Anthropic message threads
+
+Pi 1.10 turns on Anthropic message threads for every model whose base URL is
+`api.anthropic.com` (`compat.supportsMessageThreads` defaults to true there):
+requests carry `thread: { type: "create" }` or a `continue` with the previous
+reply's ID and the `message-threads-2026-08-12` beta, and Anthropic holds the
+thread for a few minutes. By the releaser's decision Freedom turns them off.
+`provider-resolver.js` already wraps every `stream`, `streamSimple`, `complete`
+and `completeSimple` call of each runtime it hands out, so the main agent, its
+helpers and the classifiers all pass through it; there it sets
+`compat.supportsMessageThreads: false` on any `anthropic-messages` model. Each
+request then carries the whole conversation and neither the `thread` field nor
+the beta, as with Pi 1.5. A unit test runs a real Pi session against a fake
+Anthropic endpoint and asserts both: without Freedom's runtime wrapper Pi sends
+`thread: { type: "create" }` and the beta, and with it neither appears. The
+Claude subscription path runs the Claude CLI and makes no Pi request.

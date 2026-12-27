@@ -467,7 +467,7 @@
   },
   "dependencies": {
     "@adraffy/ens-normalize": "^1.11.1",
-    "@earendil-works/pi-coding-agent": "1.5.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "@ensdomains/content-hash": "^3.0.0",
     "@ghostery/adblocker": "^2.18.1",
     "@ledgerhq/hw-transport-node-hid-noevents": "^6.36.0",
@@ -487,12 +487,7 @@
   },
   "overrides": {
     "@earendil-works/pi-coding-agent": {
-      "cross-spawn": "^7.1.2",
-      "minimatch": "^11.0.13",
-      "undici": "^8.12.3"
-    },
-    "@earendil-works/pi-mcp": {
-      "cross-spawn": "^7.1.2"
+      "minimatch": "^11.0.13"
     },
     "@metamask/utils": {
       "uuid": "^14.0.0"

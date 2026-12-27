@@ -38,6 +38,14 @@ const OLLAMA_DEFAULT_BASE_URL = 'http://127.0.0.1:11434/v1';
 const ZERO_COST = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 const MAX_TRACKED_CREDENTIAL_REFRESHES = 32;
 
+// Pi 1.10 continues Anthropic conversations in server-held message threads on
+// api.anthropic.com. Freedom keeps every request self-contained, as with Pi 1.5:
+// each one carries the whole conversation and Anthropic holds no thread state.
+function withoutMessageThreads(model) {
+  if (model?.api !== 'anthropic-messages' || model.compat?.supportsMessageThreads === false) return model;
+  return { ...model, compat: { ...model.compat, supportsMessageThreads: false } };
+}
+
 class AgentProviderError extends Error {
   constructor(code, message) {
     super(message);
@@ -882,7 +890,7 @@ class AgentProviderResolver {
         runtime.assertConnectionCurrent();
         if (method === 'createFreedomSession') return Reflect.apply(original, runtime, args);
         const [model, context, options = {}] = args;
-        return Reflect.apply(original, runtime, [model, context, { ...options,
+        return Reflect.apply(original, runtime, [withoutMessageThreads(model), context, { ...options,
           onPayload: (...values) => { runtime.assertConnectionCurrent(); return options.onPayload?.(...values); },
           fetch: (...values) => { runtime.assertConnectionCurrent(); return (options.fetch || this.fetch)(...values); },
         }]);
@@ -972,6 +980,7 @@ class AgentProviderResolver {
 
 module.exports = {
   HOSTED_PROVIDERS,
+  withoutMessageThreads,
   SUBSCRIPTION_PROVIDERS,
   OLLAMA_DEFAULT_BASE_URL,
   AgentProviderError,
