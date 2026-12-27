@@ -268,7 +268,7 @@ async function freshWorld(kase, name) {
   sim.calls.length = 0;
   sim.unnormalized.length = 0;
   fetched.length = 0;
-  // As the pinned core (0.49.0): a feed or signing rule records the signer
+  // As the pinned core (0.50.0): a feed or signing rule records the signer
   // it was turned on for, here the site's active identity in the core's
   // feed store (its id standing for its owner).
   const grantCore = await useSimulatedGrantCore(
@@ -522,7 +522,7 @@ async function startStoresCore({ pool = new SwarmIoPool() } = {}) {
         id: message.id,
         result: {
           protocol: 2,
-          core_version: '0.49.0',
+          core_version: '0.50.0',
           safe3: true,
           capabilities: ['vault.status', 'fragments', 'streams'],
           store_moved: message.params.store_moved,
