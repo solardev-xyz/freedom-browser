@@ -207,6 +207,7 @@ function payerOf(payload) {
   const from = inner?.authorization?.from ?? inner?.permit2Authorization?.from;
   return typeof from === 'string' ? from : null;
 }
+const { getToken, getTokenKey } = require('../token-registry');
 
 /**
  * Runway an EIP-3009 authorization must still have when we hand it to the
@@ -233,6 +234,48 @@ function authorizationRunwaySeconds(payload) {
   const validBefore = Number(payload?.payload?.authorization?.validBefore);
   if (!Number.isFinite(validBefore)) return null;
   return validBefore - Math.floor(Date.now() / 1000);
+}
+
+/**
+ * Freedom's own spending check on the entry a payment's token names, run
+ * in main before the core is asked (#1590): only an EIP-155 payment in an
+ * asset from the wallet's token list is payable (the approval card shows
+ * nothing else as payable either). The core builds the payment from that
+ * very entry, so the amount, recipient and asset it signs are the ones
+ * approved (freedom-core design 0012, "x402"), and it charges a cap only
+ * while the cap covers it, read when it signs.
+ */
+function assertPayableAccept(accept) {
+  const tuple = tupleFromAccept(accept);
+  if (!tuple) throw new Error('Refusing to pay: unsupported payment network');
+  if (!getToken(getTokenKey(tuple.chainId, tuple.asset))) {
+    throw new Error('Refusing to pay: this site asks for an asset Freedom does not recognise');
+  }
+  return tuple;
+}
+
+/**
+ * Refuse an auto-pay grant that is not exactly a cap the user could have
+ * typed for this charge (#1589): a positive atomic amount (digit string)
+ * that covers the payment being approved, and a positive window. Checked
+ * before the core is asked, so a bad grant stops the payment with a
+ * message on the card instead of the core signing it and adding no cap.
+ * Takes the grant as the card sends it (`capAmount`, `windowSeconds`) or
+ * as the token binds it (`cap_amount`, `window_seconds`).
+ */
+function assertValidGrant(grant, tuple) {
+  if (!tuple) throw new Error('Refusing to pay: auto-pay is not available for this payment');
+  const capAmount = grant?.capAmount ?? grant?.cap_amount;
+  const windowSeconds = grant?.windowSeconds ?? grant?.window_seconds;
+  if (typeof capAmount !== 'string' || !/^\d+$/.test(capAmount) || BigInt(capAmount) === 0n) {
+    throw new Error('Refusing to pay: the spend cap must be more than 0');
+  }
+  if (BigInt(capAmount) < BigInt(tuple.amount)) {
+    throw new Error('Refusing to pay: the spend cap must cover this payment');
+  }
+  if (!Number.isFinite(windowSeconds) || windowSeconds <= 0) {
+    throw new Error('Refusing to pay: invalid auto-pay window');
+  }
 }
 
 /**
@@ -558,7 +601,13 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
     const expect = require('../wallet/approved-accounts').expectFor(confirmation.token);
     if (expect) params.expect = expect;
     params.accept_index = confirmation.payload?.accept_index;
-    if (confirmation.payload?.grant) params.grant = confirmation.payload.grant;
+    // The entry the token names: payable, and any allowance granted with it
+    // a valid cap for it, before the core is asked (#1589, #1590).
+    const tuple = assertPayableAccept(detected.requirements?.accepts?.[params.accept_index]);
+    if (confirmation.payload?.grant) {
+      assertValidGrant(confirmation.payload.grant, tuple);
+      params.grant = confirmation.payload.grant;
+    }
   }
   // The entry a Ledger's payment may pay (`ledgerEntry`): a cap's, or the
   // one the token binds.
@@ -986,6 +1035,8 @@ async function settleLedgerEntry(webContentsId, detected, reply, held, ledger, a
 
 module.exports = {
   signAndQueueRetry,
+  assertPayableAccept,
+  assertValidGrant,
   isCapNotCoveredError,
   isCustodyChangedError,
   isPayerChangedError,

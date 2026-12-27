@@ -52,6 +52,7 @@ const { ipcMain, webContents } = require('electron');
 const log = require('../logger');
 const IPC = require('../../shared/ipc-channels');
 const { getToken, getTokenKey } = require('../token-registry');
+const { isVaultLockedError } = require('../wallet/vault-errors');
 const {
   requestManualApprovalForAutoPay,
   getDetectedPayment,
@@ -79,7 +80,14 @@ const {
   narrow: narrowPermission,
 } = require('./caps');
 const paymentHistory = require('../payment-history');
-const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError, isPayerChangedError } = require('./sign-flow');
+const {
+  signAndQueueRetry,
+  isCapNotCoveredError,
+  isCustodyChangedError,
+  isPayerChangedError,
+  assertPayableAccept,
+  assertValidGrant,
+} = require('./sign-flow');
 const { tupleFromAccept, coverageForAccept } = require('./payment-utils');
 const {
   KINDS: CONFIRM_KINDS,
@@ -337,13 +345,19 @@ function paymentApprovalRequest(sender, payload = {}) {
   const acceptIndex = payload.acceptIndex ?? 0;
   const accept = Number.isInteger(acceptIndex) && acceptIndex >= 0 ? record.requirements?.accepts?.[acceptIndex] : undefined;
   if (!accept) throw new Error('No such payment option for this payment');
+  // Refused as sign-flow.js refuses them before the core is asked (#1589,
+  // #1590): an entry outside the token list or off EIP-155, and an
+  // allowance that is no valid cap for this charge.
+  const tuple = assertPayableAccept(accept);
+  const grant = grantOf(payload.grant);
+  if (grant) assertValidGrant(grant, tuple);
   return {
     webContentsId: record.webContentsId,
     detectionId,
     url: record.url,
     acceptIndex,
     accept,
-    grant: grantOf(payload.grant),
+    grant,
   };
 }
 
@@ -735,6 +749,11 @@ function registerX402Ipc() {
         webContents.fromId(id)?.loadURL(resume.detection.url).catch((navErr) => {
           log.error(`[x402:resume-unlock] reload failed: ${navErr.message}`);
         });
+      } else if (resume && !isVaultLockedError(err)) {
+        // Any other failure but a vault that locked again hands the charge
+        // to the approval card, so a failed auto-payment is never silent
+        // (#1590).
+        requestManualApprovalForAutoPay(id, resume.detection);
       }
       return { success: false, error: err.message, ...(err.code ? { code: err.code } : {}) };
     }

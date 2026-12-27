@@ -206,7 +206,7 @@ beforeEach(async () => {
   mockGetBalancesWithCache.mockReset().mockResolvedValue({ balances: {}, fromCache: true });
   mockGetAllBalances.mockReset().mockResolvedValue({});
   mockClearBalanceCache.mockReset();
-  mockGetToken.mockReset();
+  mockGetToken.mockReset().mockReturnValue({ symbol: 'USDC', decimals: 6 });
   mockGetRecentReceipts.mockReset().mockReturnValue([]);
   log.warn.mockClear();
   await loadCaps();
@@ -1466,16 +1466,17 @@ describe('x402:approve permission interactions', () => {
     expect(settles()).toEqual([]);
   });
 
-  test('a grant the core does not add does not block the sign / pay flow', async () => {
-    const result = await approveAsCard(42, {
-      grant: { capAmount: '10000000', windowSeconds: -1 },
-    });
-    expect(result.success).toBe(true);
-    // The core signed the payment and added no cap.
-    expect(signed).toHaveLength(1);
+  // #1589: an allowance that is not a valid cap for this charge refuses the
+  // payment, with the reason on the card, before the core is asked.
+  test.each([
+    ['a window that is not positive', { capAmount: '10000000', windowSeconds: -1 }, /window/],
+    ['a zero cap', { capAmount: '0', windowSeconds: 3600 }, /more than 0/],
+    ['a cap below the charge', { capAmount: '1', windowSeconds: 3600 }, /cover this payment/],
+  ])('an invalid grant (%s) refuses the payment before signing', async (_label, grant, message) => {
+    const result = await approveAsCard(42, { grant });
+    expect(result).toEqual(expect.objectContaining({ success: false, error: expect.stringMatching(message) }));
+    expect(signed).toHaveLength(0);
     expect(mockCore.cap(ORIGIN, 8453, USDC)).toBeNull();
-    expect(log.warn).toHaveBeenCalledWith(expect.stringMatching(/grant not added \(invalid\)/));
-    expect(inject()?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
   });
 });
 

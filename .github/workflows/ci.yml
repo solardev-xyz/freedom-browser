@@ -2355,6 +2355,9 @@ jobs:
       # fixtures' start-up barrier, and keeps that click from being dropped
       # unseen. A page's dApp transaction on a Ledger is
       # `page-sends.spec.js`'s, through main's prompt (freedom-core 0011).
+      # `x402-spend-cap.spec.js` (#1589) keeps the payment card's auto-pay cap
+      # exactly as typed through the real blur on Pay, and Pay disabled while
+      # the cap is invalid.
       # `safe-send-chain.spec.js` keeps a Safe's send screen on the one chain it
       # is deployed on, and `publisher-identity-selector.spec.js` renders
       # unusable publisher identities as inert. `browsing-credit.spec.js` (#488)
@@ -2407,6 +2410,7 @@ jobs:
             test-e2e/ledger-hash-only-notice.spec.js \
             test-e2e/phone-panel-layout.spec.js \
             test-e2e/x402-payment-in-flight.spec.js \
+            test-e2e/x402-spend-cap.spec.js \
             test-e2e/sidebar-in-flight-chrome.spec.js \
             test-e2e/wallet-toggle-early-start.spec.js \
             test-e2e/safe-send-chain.spec.js \

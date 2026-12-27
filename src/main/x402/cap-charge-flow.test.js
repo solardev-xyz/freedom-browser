@@ -62,7 +62,8 @@ jest.mock('../wallet/balance-service', () => ({
   clearBalanceCache: () => {},
 }));
 jest.mock('../webrequest-dispatcher', () => ({ registerWebRequestHandler: jest.fn() }));
-jest.mock('../token-registry', () => ({ getToken: () => null, getTokenKey: (c, a) => `${c}:${a}` }));
+// Every asset is in the wallet's token list (#1590).
+jest.mock('../token-registry', () => ({ getToken: () => ({ symbol: 'USDC', decimals: 6 }), getTokenKey: (c, a) => `${c}:${a}` }));
 jest.mock('../payment-history', () => ({
   getRecent: () => [],
   appendOnce: jest.fn(),
@@ -267,13 +268,18 @@ describe('the core charges an auto-pay as it signs it (#1024)', () => {
     expect(signatures()).toBe(1);
   });
 
-  test('a signature the core fails to make leaves the cap uncharged', async () => {
+  test('a signature the core fails to make leaves the cap uncharged, and the charge goes to the card', async () => {
     await grantCap('20000');
     mockSigner.mockImplementationOnce(() => {
       throw new Error('device unplugged');
     });
-    await expect(detect(42, { id: 5 })).resolves.toBeNull();
+    const pending = detect(42, { id: 5 });
+    await settle();
     expect(spent()).toBe('0');
+    // Not silent (#1590): the same charge waits on the approval card.
+    expect(cardsRaised()).toEqual(['req-5']);
+    intercept.cleanupWebContents(42);
+    await expect(pending).resolves.toBeNull();
   });
 
   test("a signature main can't send (its runway ran out) gives the charge back", async () => {
@@ -283,11 +289,15 @@ describe('the core charges an auto-pay as it signs it (#1024)', () => {
       payload: { authorization: { validBefore: String(Math.floor(Date.now() / 1000) + 2) }, signature: '0xabc' },
       accepted: accept,
     }));
-    await expect(detect(42, { id: 15 })).resolves.toBeNull();
+    const pending = detect(42, { id: 15 });
     await settle();
     expect(settles()).toEqual([{ reservation: expect.any(String), outcome: 'withheld' }]);
     expect(spent()).toBe('0');
     expect(await retry(42, `${ORIGIN}/seg/15`, 25)).toBeNull();
+    // Not silent (#1590): the same charge waits on the approval card.
+    expect(cardsRaised()).toEqual(['req-15']);
+    intercept.cleanupWebContents(42);
+    await expect(pending).resolves.toBeNull();
   });
 
   test('a locked vault charges nothing while the user unlocks it; unlocked, the core charges it and signs', async () => {

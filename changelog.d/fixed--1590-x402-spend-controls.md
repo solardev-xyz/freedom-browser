@@ -1,0 +1,2 @@
+- x402 payments above 1 USDC, or in tokens such as EURC, no longer fail after you approve them ([#1590](https://github.com/solardev-xyz/freedom-browser/issues/1590))
+  - A failed auto-payment opens the payment card instead of failing silently

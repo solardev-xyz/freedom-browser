@@ -123,6 +123,13 @@ jest.mock('../wallet/signers', () => ({
   }),
 }));
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));
+// The wallet's token list (#1590): every asset is in it unless a test says
+// otherwise.
+const mockGetToken = jest.fn();
+jest.mock('../token-registry', () => ({
+  getToken: (key) => mockGetToken(key),
+  getTokenKey: (chainId, address) => `${chainId}:${address.toLowerCase()}`,
+}));
 
 // Real intercept module: setPendingPayment stashes into the real Map,
 // which the test reads back through the injector.
@@ -201,6 +208,7 @@ function lockVault() {
 }
 
 beforeEach(async () => {
+  mockGetToken.mockReset().mockReturnValue({ symbol: 'USDC', decimals: 6 });
   intercept.clearAllPendingPayments();
   intercept.clearAllDetectedPayments();
   intercept.clearAllAwaitingResponse();
@@ -1372,6 +1380,61 @@ describe("signAndQueueRetry — the account is the core's answer (#1566)", () =>
     const [{ params }] = corePayments();
     expect(params).toMatchObject({ account: 100, device: { kind: 'ledger', address: mockDeviceKey.address } });
     expect(mockDevice.asked).toEqual([]);
+  });
+});
+
+// #1590: with the library's spend controls off, main is the limit on what
+// gets signed, whatever the renderer sends.
+// #1590: the entry a token names is payable only on EIP-155 and in an
+// asset from the wallet's token list, checked before the core is asked.
+// The core builds the payment from that very entry (its amount, recipient
+// and asset bound by construction) and re-reads a cap as it charges it.
+describe('signAndQueueRetry — Freedom spending checks', () => {
+  test('an asset outside the wallet token list is refused before the core is asked', async () => {
+    mockGetToken.mockReturnValue(null);
+    const detection = detectionFor(URL_, [baseAccept]);
+    const confirmation = await approved(detection);
+    await expect(signAndQueueRetry(7, { detection, confirmation })).rejects.toThrow(/does not recognise/);
+    expect(mockGetToken).toHaveBeenCalledWith(`8453:${BASE_USDC}`);
+    expect(corePayments()).toEqual([]);
+    expect(await consumePending(7, URL_)).toBeNull();
+  });
+
+  test('a non-EIP-155 payment is refused before the core is asked', async () => {
+    const detection = detectionFor(URL_, [{ ...baseAccept, network: 'base' }]);
+    const confirmation = await approved(detection);
+    await expect(signAndQueueRetry(7, { detection, confirmation })).rejects.toThrow(/unsupported payment network/);
+    expect(corePayments()).toEqual([]);
+    expect(await consumePending(7, URL_)).toBeNull();
+  });
+});
+
+// #1589: the grant from the approval card is checked in main before the
+// core is asked. A cap the user could not have typed for this charge stops
+// the payment with a message, instead of the core signing it and adding no
+// cap.
+describe('signAndQueueRetry — auto-pay grant', () => {
+  const DAY = 24 * 60 * 60;
+
+  test('stores a cap below one token exactly as given', async () => {
+    const detection = detectionFor(URL_, [baseAccept]);
+    const confirmation = await approved(detection, { grant: { capAmount: '20000', windowSeconds: DAY } });
+    await signAndQueueRetry(7, { detection, confirmation });
+    expect(corePayments()[0].params.grant).toEqual({ cap_amount: '20000', window_seconds: DAY });
+    expect(mockCore.cap(ORIGIN, 8453, BASE_USDC)).toMatchObject({ capAmount: '20000', spentAmount: '10000' });
+  });
+
+  test.each([
+    [{ capAmount: '0', windowSeconds: DAY }, /more than 0/],
+    [{ capAmount: '9999', windowSeconds: DAY }, /cover this payment/],
+    [{ capAmount: '20000', windowSeconds: 0 }, /window/],
+  ])('refuses grant %p before the core is asked', async (grant, message) => {
+    const detection = detectionFor(URL_, [baseAccept]);
+    const confirmation = await approved(detection, { grant });
+    await expect(signAndQueueRetry(7, { detection, confirmation })).rejects.toThrow(message);
+    expect(corePayments()).toEqual([]);
+    expect(mockCore.cap(ORIGIN, 8453, BASE_USDC)).toBeNull();
+    expect(await consumePending(7, URL_)).toBeNull();
   });
 });
 
