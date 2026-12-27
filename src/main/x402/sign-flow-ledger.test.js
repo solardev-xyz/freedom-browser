@@ -72,6 +72,12 @@ const mockState = {
   window: null,
 };
 
+// Every asset is in the wallet's token list (#1590).
+jest.mock('../token-registry', () => ({
+  getToken: () => ({ symbol: 'USDC', decimals: 6 }),
+  getTokenKey: (chainId, address) => `${chainId}:${String(address).toLowerCase()}`,
+}));
+
 jest.mock('electron', () => ({
   app: { isPackaged: false },
   webContents: {

@@ -238,17 +238,19 @@ function authorizationRunwaySeconds(payload) {
 
 /**
  * Freedom's own spending check on the entry a payment's token names, run
- * in main before the core is asked (#1590): only an EIP-155 payment in an
- * asset from the wallet's token list is payable (the approval card shows
- * nothing else as payable either). The core builds the payment from that
- * very entry, so the amount, recipient and asset it signs are the ones
- * approved (freedom-core design 0012, "x402"), and it charges a cap only
- * while the cap covers it, read when it signs.
+ * in main before the core is asked (#1590): an EIP-155 entry is payable
+ * only in an asset from the wallet's token list (the approval card shows
+ * nothing else as payable either). An x402 V1 entry, a string network with
+ * no tuple here, stays the core's to judge by its V1 rules, as before: the
+ * core pays one (freedom-core design 0016's Ledger vectors do), where main
+ * now refuses it. The core builds the payment from the entry, so the
+ * amount, recipient and asset it signs are the ones approved (design
+ * 0012, "x402"), and it charges a cap only while the cap covers it, read
+ * when it signs. Returns the entry's tuple, or null for a V1 entry.
  */
 function assertPayableAccept(accept) {
   const tuple = tupleFromAccept(accept);
-  if (!tuple) throw new Error('Refusing to pay: unsupported payment network');
-  if (!getToken(getTokenKey(tuple.chainId, tuple.asset))) {
+  if (tuple && !getToken(getTokenKey(tuple.chainId, tuple.asset))) {
     throw new Error('Refusing to pay: this site asks for an asset Freedom does not recognise');
   }
   return tuple;

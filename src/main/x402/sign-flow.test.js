@@ -1400,12 +1400,22 @@ describe('signAndQueueRetry — Freedom spending checks', () => {
     expect(await consumePending(7, URL_)).toBeNull();
   });
 
-  test('a non-EIP-155 payment is refused before the core is asked', async () => {
+  // main refuses an x402 V1 entry (a string network) now; here the core
+  // judges one by its V1 rules, as before, so the token list isn't asked.
+  test('a string-network entry is left to the core, not checked against the token list', async () => {
+    mockGetToken.mockReturnValue(null);
     const detection = detectionFor(URL_, [{ ...baseAccept, network: 'base' }]);
     const confirmation = await approved(detection);
-    await expect(signAndQueueRetry(7, { detection, confirmation })).rejects.toThrow(/unsupported payment network/);
+    await signAndQueueRetry(7, { detection, confirmation }).catch(() => {});
+    expect(mockGetToken).not.toHaveBeenCalled();
+    expect(corePayments()).toHaveLength(1);
+  });
+
+  test('a grant on a string-network entry is refused before the core is asked', async () => {
+    const detection = detectionFor(URL_, [{ ...baseAccept, network: 'base' }]);
+    const confirmation = await approved(detection, { grant: { capAmount: '20000', windowSeconds: 86400 } });
+    await expect(signAndQueueRetry(7, { detection, confirmation })).rejects.toThrow(/auto-pay is not available/);
     expect(corePayments()).toEqual([]);
-    expect(await consumePending(7, URL_)).toBeNull();
   });
 });
 
