@@ -60,6 +60,7 @@ const {
 } = require('./caps');
 const { checkLedgerAuthorization, nonceOf } = require('./ledger-authorization');
 const { tupleFromAccept } = require('./payment-utils');
+const { getToken, getTokenKey } = require('../token-registry');
 const { holdIfCovered, releaseHold, awaitSpend } = require('./cap-holds');
 const { createLedgerError } = require('../wallet/ledger/errors');
 const {
@@ -207,7 +208,6 @@ function payerOf(payload) {
   const from = inner?.authorization?.from ?? inner?.permit2Authorization?.from;
   return typeof from === 'string' ? from : null;
 }
-const { getToken, getTokenKey } = require('../token-registry');
 
 /**
  * Runway an EIP-3009 authorization must still have when we hand it to the
