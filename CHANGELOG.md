@@ -2,7 +2,7 @@
 
 All notable changes to Freedom will be documented in this file.
 
-## [Unreleased]
+## [0.8.9] - 2026-12-27 "Faro"
 
 ### Added
 
