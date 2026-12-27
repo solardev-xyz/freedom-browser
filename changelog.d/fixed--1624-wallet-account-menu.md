@@ -1,0 +1,1 @@
+- The wallet's account menu closes on Escape and on a click in the page, like the other menus ([#1624](https://github.com/solardev-xyz/freedom-browser/issues/1624))
