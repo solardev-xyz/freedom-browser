@@ -335,8 +335,9 @@ jobs:
       - name: Run lint
         run: npm run lint
 
-      # Five suites spawn a real Electron (`ipfs-gateway-proxy`, `ens-ccip-proxy`,
-      # `colibri-fetch-proxy`, `swarm-post-proxy`, `swarm-shell-proxy`) and
+      # Six suites spawn a real Electron (`ipfs-gateway-proxy`, `ens-ccip-proxy`,
+      # `colibri-fetch-proxy`, `swarm-post-proxy`, `swarm-shell-proxy`,
+      # `tor-dweb-proxy`) and
       # electron 44 downloads its binary on the first `require('electron')`.
       # Left to the tests, parallel jest workers both start that download and
       # one spawns the binary while the other is still writing it
