@@ -33,6 +33,15 @@
  * ethers' rule, the single root. No other rule changed from b4e0cef4 to
  * 1a83e3e5; the table's other line numbers are b4e0cef4's.
  *
+ * **A `:` in a type's name** (cored-v0.50.0, freedom-core #712, 03ece4e1;
+ * design 0002, "A `:` in a type's name"): a type's name, and so a field's
+ * type that names it (its arrays' included), may hold `:` after its first
+ * character, as Hyperliquid's `HyperliquidTransaction:Withdraw` does
+ * (`isTypeName`). A field's name may not: it is an identifier still. Both
+ * refusals stay `identifier`. `encodeType` delimits names with `(`, `)`, `,`
+ * and a space, and a field's type ends at its first `[`, so a `:` can't make
+ * two sets of types print the same.
+ *
  * Every rule, in the core's order (freedom-core b4e0cef4; `eip712.rs`,
  * `u256.rs`, `hex.rs`, `address.rs` and `json.rs` are `crates/fc-evm/src/`,
  * `signing.rs` is `crates/freedom-cored/src/`, serde_json is 1.0.154 as the
@@ -55,7 +64,8 @@
  * | domain-type-name  | eip712.rs:226-228          | a type named EIP712Domain                        |
  * | proto-name        | eip712.rs:229-231          | a type named __proto__                           |
  * | identifier        | eip712.rs:232-237,         | a type name not `[A-Za-z_$][A-Za-z0-9_$]*` of at |
- * |                   | 107-116, 58                | most 256 chars                                   |
+ * |                   | 107-116, 58; 03ece4e1's    | most 256 chars, a `:` allowed after the first    |
+ * |                   | `is_type_name`             | (cored-v0.50.0, below)                           |
  * | primitive-name    | eip712.rs:238-243, 152-179 | a type named like a primitive (`bool`, `uint7`,  |
  * |                   |                            | `bytes33`)                                       |
  * | field-list        | eip712.rs:250-252          | a type's fields not an array                     |
@@ -256,9 +266,15 @@ function checkObject(typedData, primaryType) {
   if (primaryType !== UNNAMED) checkJson(primaryType, 1);
 }
 
-/** eip712.rs:107-116. */
+/** eip712.rs:107-116: a field's name. */
 function isIdentifier(name) {
   return name.length <= LIMITS.name && IDENTIFIER.test(name);
+}
+
+/** 03ece4e1's `is_type_name`: a type's name, an identifier that may also
+ * hold `:` after its first character. */
+function isTypeName(name) {
+  return !name.startsWith(':') && isIdentifier(name.replaceAll(':', '_'));
 }
 
 /**
@@ -320,7 +336,7 @@ function parseTypes(types, named) {
   for (const name of names) {
     if (name === DOMAIN_TYPE) refuse('domain-type-name');
     if (name === PROTO_NAME) refuse('proto-name');
-    if (!isIdentifier(name)) refuse('identifier');
+    if (!isTypeName(name)) refuse('identifier');
     if (PRIMITIVE_NAME.test(name)) refuse('primitive-name');
   }
   const fields = new Map();

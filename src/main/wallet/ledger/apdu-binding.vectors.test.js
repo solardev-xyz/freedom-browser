@@ -4,9 +4,9 @@
  * Vectors; LDG-3's row: "for every typed-data case of ledger.json, main's
  * own stream equals the vector's APDUs byte for byte"), every case and every
  * family, not a sample (R6: main's encoder and fc-evm's must not drift):
- * - `vectors/ledger.json`'s 242 `sign.typed_data` cases: the 36 the core
+ * - `vectors/ledger.json`'s 244 `sign.typed_data` cases: the 36 the core
  *   refuses before its first APDU refused too, for the same deviation and
- *   bound; the 82 the grammar file streams honestly (`honest`, the core's
+ *   bound; the 84 the grammar file streams honestly (`honest`, the core's
  *   stream, the hash-only ones through their `6D00`) equal byte for byte,
  *   and those without a deviation the recorded APDUs too; the 124 a fault
  *   ends (a status, a disconnect, a faulty answer, another app) a prefix,
@@ -16,7 +16,7 @@
  * - `vectors/ledger-grammar.json`'s typed-data families, each APDU refused
  *   `payload` against main's own stream, before the device: the
  *   `typed-data-byte` family (each data byte of each `E0 1A` and `E0 1C` of
- *   each honest stream, XOR 0x01; 15,620), `same_shape` (76), `name_ascii`
+ *   each honest stream, XOR 0x01; 16,014), `same_shape` (78), `name_ascii`
  *   (24) and `safe_changes` (15);
  * - main's own SafeTx and SafeMessage (SAFE-3's PR 8, `safeTxTypedData` and
  *   `safeMessageTypedData`), built from a pending entry's fields and a
@@ -27,7 +27,7 @@
  *   first APDU in both branches;
  * - `BOUNDS` and the rows' headers, the file's;
  * - fc-evm's own typed-data vectors (`vectors/signing.json`'s `typedData`,
- *   `typedDataText` and `typedDataReports`, 711 cases), each report case
+ *   `typedDataText` and `typedDataReports`, 723 cases), each report case
  *   with its `primary_type` as the request names it, and answered as the
  *   core answers it (`core` where it is marked `named-primary`, cored
  *   0.40.0's named primary type, else ethers' `result`): each the core
@@ -287,13 +287,13 @@ describeIfVectors(
       expect(wrong).toStrictEqual([]);
       expect(tally).toStrictEqual({
         refused: 36,
-        honest: 82,
-        recorded: 78,
+        honest: 84,
+        recorded: 80,
         fault: 124,
         fallback: 7,
       });
-      expect(typedCases).toHaveLength(242);
-      expect(honest.size).toBe(82);
+      expect(typedCases).toHaveLength(244);
+      expect(honest.size).toBe(84);
     });
 
     test("every honest typed-data stream's typed APDUs with one data byte changed: refused payload (typed-data-byte)", () => {
@@ -318,7 +318,7 @@ describeIfVectors(
       }
       expect(wrong).toStrictEqual([]);
       expect(count).toBe(family.count);
-      expect(count).toBe(15620);
+      expect(count).toBe(16014);
     });
 
     test('another schema and message of the same shape: refused payload at its first typed APDU (same_shape)', () => {
@@ -338,7 +338,7 @@ describeIfVectors(
         }
       }
       expect(wrong).toStrictEqual([]);
-      expect(grammar.same_shape).toHaveLength(76);
+      expect(grammar.same_shape).toHaveLength(78);
     });
 
     test("the reference's definitions for the name-ascii cases (UTF-16 lengths): refused payload, main has no stream (name_ascii)", () => {
@@ -514,8 +514,10 @@ describeIfSigning(
       expect(wrong).toStrictEqual([]);
       // 0.39.0's 366, and cored 0.40.0's named primary type's 72: the 33
       // report cases naming a type other than the root (now refused, 30 of
-      // them for the name), and 39 new.
-      expect(Object.values(checks).reduce((a, b) => a + b, 0)).toBe(438);
+      // them for the name), and 39 new; and cored 0.50.0's 6 (#712): a `:`
+      // in a field's name, and as a type name's first character, for each
+      // of three accounts.
+      expect(Object.values(checks).reduce((a, b) => a + b, 0)).toBe(444);
       expect(checks['named-primary']).toBe(33);
     });
 
@@ -537,8 +539,10 @@ describeIfSigning(
       expect(wrong).toStrictEqual([]);
       // 0.39.0's 291, less the 33 named cases now refused, and the 12 a
       // named primary type makes bindable (MetaMask's test dApp's request, an
-      // unused type, a named non-root type, a cycle it doesn't reach).
-      expect(tally).toStrictEqual({ bound: 270, 'device-bounds': 0, 'not-canonical': 3 });
+      // unused type, a named non-root type, a cycle it doesn't reach); and
+      // cored 0.50.0's 6 (#712): a type's name with a `:`, itself and as an
+      // array's type, for each of three accounts.
+      expect(tally).toStrictEqual({ bound: 276, 'device-bounds': 0, 'not-canonical': 3 });
     });
 
     test("MetaMask's test dApp's v4 request names Mail: bound under eth-sig-util's hash, Group never defined; without the name, refused", () => {

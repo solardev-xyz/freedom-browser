@@ -233,9 +233,9 @@ describeIfVectors('the relay against the pinned grammar (ledger-grammar.json)', 
       'ledger.add': 3,
       'sign.transaction': 36,
       'sign.message': 11,
-      'sign.typed_data': 82,
+      'sign.typed_data': 84,
     });
-    expect(apduCount).toBe(2095);
+    expect(apduCount).toBe(2135);
     // One refusal per case: its last APDU sent again.
     expect(refusals()).toHaveLength(grammar.honest.length);
     expect(
