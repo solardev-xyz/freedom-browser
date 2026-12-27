@@ -114,6 +114,10 @@ All notable changes to Freedom will be documented in this file.
 - Linux systems too old for the IPFS node get a message saying so ([#350](https://github.com/solardev-xyz/freedom-browser/issues/350))
 - Settings > Nodes refuses a `.onion` address for an external Swarm node ([#360](https://github.com/solardev-xyz/freedom-browser/issues/360))
 - Settings > Nodes no longer always says the Swarm node is not running ([#1581](https://github.com/solardev-xyz/freedom-browser/issues/1581))
+- Sending MAX of a network's own coin (ETH, xDAI) no longer fails with "Insufficient funds" ([#1608](https://github.com/solardev-xyz/freedom-browser/issues/1608))
+- Storage bought for a few days no longer shows a day less than it has left, and shows hours under a week ([#1609](https://github.com/solardev-xyz/freedom-browser/issues/1609))
+- A site's Swarm request with invalid parameters is refused without asking you first ([#1609](https://github.com/solardev-xyz/freedom-browser/issues/1609))
+- The x402 payment card says correctly what paying more than a site's remaining allowance does to it ([#1609](https://github.com/solardev-xyz/freedom-browser/issues/1609))
 
 ### Security
 
