@@ -1,1 +1,0 @@
-- Settings > Nodes shows the Swarm node's status again instead of always saying "Not running" ([#1581](https://github.com/solardev-xyz/freedom-browser/issues/1581))

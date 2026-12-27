@@ -1,1 +1,0 @@
-- Wallet screens on Windows and Linux leave out Touch ID, which only Macs have ([#1585](https://github.com/solardev-xyz/freedom-browser/issues/1585))

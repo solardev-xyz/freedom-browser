@@ -1,2 +1,0 @@
-- Swarm and IPFS sites can reach ordinary web servers while Tor is on, on Linux ([#1580](https://github.com/solardev-xyz/freedom-browser/issues/1580))
-  - Their requests failed with `ERR_MANDATORY_PROXY_CONFIGURATION_FAILED`; `.onion` addresses still go only through Tor

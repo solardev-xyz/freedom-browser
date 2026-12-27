@@ -1,1 +1,0 @@
-- F5 reloads the page on Windows and Linux, as Ctrl+R does ([#1585](https://github.com/solardev-xyz/freedom-browser/issues/1585))

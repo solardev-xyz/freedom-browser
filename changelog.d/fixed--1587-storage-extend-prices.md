@@ -1,1 +1,0 @@
-- Make Bigger and Keep Longer no longer show some storage options without a price ([#1587](https://github.com/solardev-xyz/freedom-browser/issues/1587))

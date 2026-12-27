@@ -64,17 +64,26 @@ All notable changes to Freedom will be documented in this file.
 
 - Signing in to Google no longer ends on "This browser or app may not be secure" ([#1326](https://github.com/solardev-xyz/freedom-browser/issues/1326))
 - ENS names no longer fail with "RPC servers disagreed" when one public RPC can't answer ([#1543](https://github.com/solardev-xyz/freedom-browser/issues/1543))
-- Myotis syncs again after its checkpoint goes stale ([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541))
+- Myotis syncs again after its checkpoint goes stale, and keeps retrying if the proof it gets is incomplete ([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541))
 - Finding your existing Swarm storage takes seconds again, not most of an hour ([#596](https://github.com/solardev-xyz/freedom-browser/issues/596)):
   - The full history comes from one Gnosis Chain server, unverified
 - Buying or extending storage survives a dropped Gnosis Chain connection ([#992](https://github.com/solardev-xyz/freedom-browser/issues/992))
 - Keep Longer no longer runs out of gas ([#1462](https://github.com/solardev-xyz/freedom-browser/pull/1462))
 - Buy More Storage opens the plans, not a page that leads back ([#1257](https://github.com/solardev-xyz/freedom-browser/issues/1257))
+- Make Bigger and Keep Longer show a price for every option ([#1587](https://github.com/solardev-xyz/freedom-browser/issues/1587))
 - Swarm files stored with redundancy no longer stop downloading part-way ([#1174](https://github.com/solardev-xyz/freedom-browser/issues/1174))
 - Files published to Swarm at some sizes read back whole ([#1174](https://github.com/solardev-xyz/freedom-browser/issues/1174)):
   - Republish one published before if its end reads back wrong
 - Unfinished Safe transactions survive a damaged or unreadable file ([#1068](https://github.com/solardev-xyz/freedom-browser/issues/1068), thanks @GauravPatil2515!)
 - Typed data a Ledger would receive garbled is refused with a clear message ([#1064](https://github.com/solardev-xyz/freedom-browser/issues/1064))
+- The Send screen shows your current balance, not the one before your last payment ([#1585](https://github.com/solardev-xyz/freedom-browser/issues/1585))
+- x402 payments above 1 USDC, or in tokens such as EURC, no longer fail after you approve them ([#1590](https://github.com/solardev-xyz/freedom-browser/issues/1590))
+- An x402 auto-pay cap below 1 USDC is kept as typed instead of becoming 10 ([#1589](https://github.com/solardev-xyz/freedom-browser/issues/1589))
+- The x402 payment card names the network, not its chain ID ([#1585](https://github.com/solardev-xyz/freedom-browser/issues/1585))
+- Settled x402 payments show as settled on the Payments page, with a link to the transaction ([#1591](https://github.com/solardev-xyz/freedom-browser/issues/1591))
+- The Payments page shows amounts paid in a chain's own coin, such as 0.1 ETH ([#1501](https://github.com/solardev-xyz/freedom-browser/pull/1501))
+- The wallet sidebar's Unlock button no longer runs off the edge ([#1584](https://github.com/solardev-xyz/freedom-browser/issues/1584))
+- Wallet screens on Windows and Linux leave out Touch ID ([#1585](https://github.com/solardev-xyz/freedom-browser/issues/1585))
 - Wallet requests from a tab Agent controlled no longer open after its task ends ([#1115](https://github.com/solardev-xyz/freedom-browser/issues/1115))
 - Freedom Agent registers and renews `.eth` names again since ENSv2, paying in USDC or DAI ([#1005](https://github.com/solardev-xyz/freedom-browser/issues/1005))
 - Ollama models without tool support are flagged before an Agent chat starts ([#1240](https://github.com/solardev-xyz/freedom-browser/pull/1240))
@@ -93,13 +102,18 @@ All notable changes to Freedom will be documented in this file.
 - `window.swarm` calls wait for a restarting Swarm node instead of failing ([#988](https://github.com/solardev-xyz/freedom-browser/issues/988))
 - `HEAD` requests on `bzz://` pages report `Accept-Ranges: bytes` ([#169](https://github.com/solardev-xyz/freedom-browser/issues/169))
 - A Radicle unseed request no longer times out while you decide ([#1001](https://github.com/solardev-xyz/freedom-browser/issues/1001), also @GauravPatil2515)
+- Radicle seed requests with an invalid repository ID are refused without asking you ([#1585](https://github.com/solardev-xyz/freedom-browser/issues/1585))
 - Re-creating your identity no longer leaves Ant and Radicle on different identities ([#958](https://github.com/solardev-xyz/freedom-browser/issues/958))
 - A tab no longer keeps the previous site's icon ([#1131](https://github.com/solardev-xyz/freedom-browser/pull/1131))
 - A tab no longer keeps loading after its Settings link switches to an open Settings tab ([#1493](https://github.com/solardev-xyz/freedom-browser/issues/1493))
 - Right-clicking linked images, video and audio offers both link and media actions ([#979](https://github.com/solardev-xyz/freedom-browser/issues/979), also @GauravPatil2515)
+- Addresses typed with a port, such as `localhost:8000`, open the page ([#1582](https://github.com/solardev-xyz/freedom-browser/issues/1582))
+- F5 reloads the page on Windows and Linux ([#1585](https://github.com/solardev-xyz/freedom-browser/issues/1585))
+- Swarm and IPFS sites on Linux reach ordinary web servers while Tor is on ([#1580](https://github.com/solardev-xyz/freedom-browser/issues/1580))
 - Sidebar approval prompts show their intended hover and label colours ([#1198](https://github.com/solardev-xyz/freedom-browser/issues/1198))
 - Linux systems too old for the IPFS node get a message saying so ([#350](https://github.com/solardev-xyz/freedom-browser/issues/350))
 - Settings > Nodes refuses a `.onion` address for an external Swarm node ([#360](https://github.com/solardev-xyz/freedom-browser/issues/360))
+- Settings > Nodes no longer always says the Swarm node is not running ([#1581](https://github.com/solardev-xyz/freedom-browser/issues/1581))
 
 ### Security
 

@@ -1,1 +1,0 @@
-- The Send screen shows what the wallet holds now, not the balance from before your last payment ([#1585](https://github.com/solardev-xyz/freedom-browser/issues/1585))
