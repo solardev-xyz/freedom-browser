@@ -765,6 +765,35 @@ describe('Pi managed workspace tools', () => {
     expect(failure.message).not.toContain('private');
   });
 
+  test('every file tool takes a leading @ as part of the path it names', async () => {
+    const controller = createController();
+    const onToolOutcome = jest.fn();
+    const tools = await createWorkspaceTools({
+      sdk: createSdk(),
+      controller,
+      conversationId: 'conversation_one',
+      requestApproval: jest.fn(),
+      onToolOutcome,
+    });
+    const run = (name, params) =>
+      tools.find((tool) => tool.name === name).execute(`call_${name}`, params);
+    const file = '@types/global.d.ts';
+
+    await run('read', { path: file });
+    expect(controller.readFile.mock.calls.at(-1)[1]).toBe(file);
+    await run('write', { path: file, content: 'hello' });
+    expect(controller.writeFile.mock.calls.at(-1)[1]).toBe(file);
+    expect(onToolOutcome).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspace: expect.objectContaining({ command: `Write ${file}` }),
+      })
+    );
+    await run('edit', { path: file, edits: [{ oldText: 'hello', newText: 'bye' }] });
+    expect(controller.writeFile.mock.calls.at(-1)[1]).toBe(file);
+    await run('ls', { path: '@types' });
+    expect(controller.listDirectory.mock.calls.at(-1)[1]).toBe('@types');
+  });
+
   test('only an explicit startup-busy refusal is described as not started', () => {
     expect(safeWorkspaceError(new Error('SDK failure'), { operation: 'bash',
       receipt: { state: 'failed', exitCode: null, error: { code: 'WORKSPACE_STARTUP_BUSY' } } }).message)

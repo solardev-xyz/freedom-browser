@@ -11,7 +11,7 @@ user's connected model provider. One conversation can research in browser tabs,
 use website-provided WebMCP tools, work in a managed workspace or an explicitly
 attached local project, build and preview an app, and publish approved content
 to Swarm. Background helpers share existing capabilities through bounded scopes;
-the user still interacts with one main agent. Pi is pinned to 1.10.0. Main and helper
+the user still interacts with one main agent. Pi is pinned to 1.11.0. Main and helper
 sessions can use sandboxed codemode scripts through their existing scoped tools;
 remote MCP services have independent connection management in the composer + menu.
 

@@ -205,7 +205,7 @@
     },
     {
       "name": "electron",
-      "version": "45.8.1",
+      "version": "45.8.2",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/electron/electron" },
@@ -549,7 +549,7 @@
     },
     {
       "name": "ethers",
-      "version": "6.17.0",
+      "version": "6.18.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/ethers-io/ethers.js" },
@@ -603,7 +603,7 @@
     },
     {
       "name": "@ensdomains/content-hash",
-      "version": "3.2.0",
+      "version": "3.2.1",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/ensdomains/content-hash" },
@@ -654,7 +654,7 @@
     },
     {
       "name": "@x402/core",
-      "version": "2.34.0",
+      "version": "2.35.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/x402-foundation/x402" },
@@ -677,7 +677,7 @@
     },
     {
       "name": "@x402/evm",
-      "version": "2.34.0",
+      "version": "2.35.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/x402-foundation/x402" },
@@ -848,7 +848,7 @@
     },
     {
       "name": "@earendil-works/pi-coding-agent",
-      "version": "1.10.0",
+      "version": "1.11.0",
       "type": "direct",
       "scope": "runtime",
       "source": {
@@ -867,7 +867,7 @@
       "issues": [
         {
           "kind": "note",
-          "details": "Exact pin at the qualified version. The package ships no licence file of its own; its package.json declares MIT, as do its @earendil-works/* siblings (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-schema, pi-telemetry, pi-tui), all 1.10.0; pi-mcp and pi-schema carry the MIT texts of the code they vendor in THIRD_PARTY_NOTICES/ (pi-schema: TypeBox). dist/core/export-html/vendor/ carries highlight.js 11.9.0 (BSD-3-Clause), marked 18.0.11 and marked-cjk-friendly 0.1.2 (MIT), each with its licence banner. examples/, which holds a doomgeneric WebAssembly build, is a top-level example directory electron-builder never packs. It pulls in the model provider SDKs openai and @google/genai (Apache-2.0), @anthropic-ai/sdk (MIT) and @aws-sdk/client-bedrock-runtime with its @aws-sdk/* and @smithy/* helpers (Apache-2.0), and the terminal Mermaid renderer lovely-mermaid (Apache-2.0); none ships a NOTICE file. package.json overrides its exact minimatch pin to ^11.0.13.",
+          "details": "Exact pin at the qualified version. The package ships no licence file of its own; its package.json declares MIT, as do its @earendil-works/* siblings (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-schema, pi-telemetry, pi-tui), all 1.11.0; pi-mcp and pi-schema carry the MIT texts of the code they vendor in THIRD_PARTY_NOTICES/ (pi-schema: TypeBox). dist/core/export-html/vendor/ carries highlight.js 11.9.0 (BSD-3-Clause), marked 18.0.11 and marked-cjk-friendly 0.1.2 (MIT), each with its licence banner. examples/, which holds a doomgeneric WebAssembly build, is a top-level example directory electron-builder never packs. It pulls in the model provider SDKs openai and @google/genai (Apache-2.0), @anthropic-ai/sdk (MIT) and @aws-sdk/client-bedrock-runtime with its @aws-sdk/* and @smithy/* helpers (Apache-2.0), and the terminal Mermaid renderer lovely-mermaid (Apache-2.0); none ships a NOTICE file.",
           "recommended_fix": null
         }
       ]
@@ -1134,7 +1134,7 @@
     },
     {
       "kind": "notice",
-      "component": "@x402/core and @x402/evm NOTICE files (2.29.0 in 0.8.8, 2.34.0 now)",
+      "component": "@x402/core and @x402/evm NOTICE files (2.29.0 in 0.8.8, 2.35.0 now)",
       "details": "Both packages ship an Apache-2.0 NOTICE file, packed into app.asar, that NOTICES never reproduced. The 0.8.8 re-derivation looked for NOTICE files only in packages new to that release, and x402 was not.",
       "resolution": "NOTICES reproduces both texts since the 0.8.9-rc.1 re-derivation, which read every production package directory for NOTICE files; these two are the only ones."
     }

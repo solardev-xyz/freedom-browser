@@ -238,3 +238,67 @@ the beta, as with Pi 1.5. A unit test runs a real Pi session against a fake
 Anthropic endpoint and asserts both: without Freedom's runtime wrapper Pi sends
 `thread: { type: "create" }` and the beta, and with it neither appears. The
 Claude subscription path runs the Claude CLI and makes no Pi request.
+
+# Pi 1.10.0 → 1.11.0 and dependency refresh review — 2026-12-23
+
+Requested by the releaser for the next 0.8.9 candidate ("latest versions" is
+the pre-1.0 policy). Reviewed before installation: the tarballs of both
+versions of every moved package were fetched with `npm pack --ignore-scripts`,
+checked against the lockfile's SHA-512 integrity and compared; the lockfile was
+resolved with `--package-lock-only`. Only then was the tree installed with
+`npm ci --ignore-scripts` and the repository's postinstall steps run by hand.
+No moved package adds a lifecycle script.
+
+## Provenance
+
+All eight Pi family packages were published 2026-12-21 by GitHub Actions over
+OIDC, with SLSA provenance naming `earendil-works/pi` `refs/tags/v1.11.0`,
+commit `968e93846beaa5c881d32ed95dd8b7be072e323f`, built by
+`.github/workflows/build-binaries.yml`. The upstream tag resolves to that
+commit, "Release v1.11.0" by Armin Ronacher; the GitHub release was created by
+`github-actions[bot]` and the maintainer list is unchanged. Pi's four published
+advisories affect only releases before 0.79.0.
+
+`electron`, `ethers`, `ws`, `aedes`, `globals`, the Safe packages and the
+`@aws-sdk/*` packages carry registry signatures but no build provenance, as
+before. `jwa` and `multiformats` are now published by GitHub Actions from their
+own repositories; `safe-modules-deployments` 3.1.0 comes from a different
+listed maintainer than 3.0.15. aedes, x402, globals, Pi and protocol-kit were
+one to three days old when reviewed. `npm audit signatures` verified registry
+signatures for all 1,113 packages and attestations for 375. `npm audit` stays
+at 41 findings (9 low, 31 moderate, 1 high, 0 critical).
+
+## Source changes inspected
+
+Read as diffs: Pi's file tools, codemode, SDK entry, model registry,
+sign-in flows and Anthropic adapter; `ws` 8 and 7; `ethers`; `content-hash`;
+`@x402/core`; `protocol-kit` and `types-kit`; `globals`; `jwa`. Scanned only
+for new hosts, environment reads, process execution and `eval`: the rest of
+Pi, `aedes`, `multiformats`, Playwright, `@x402/evm` and the AWS/Smithy
+patches. Nothing unexpected was found. Electron ships as a prebuilt binary and
+was checked by its published checksum only.
+
+- Pi's file tools no longer strip a leading `@` from paths. Freedom's own
+  read, grep, find, ls and approval labels did the same strip, so a write to
+  `@types/x` would have been shown and recorded as `types/x`. Freedom now
+  takes the path as written too, with a test across the tools.
+- Pi's edit tries other spellings (decomposed accents, curly apostrophe,
+  special spaces) when a path is absent, which it recognises only by the code
+  `ENOENT`. Freedom's controller reports `WORKSPACE_PATH_NOT_FOUND`, so the
+  lookup stops at the path as written and the approved file is the edited one.
+- Pi sends its client name only to `pi.dev`; other providers see version and
+  platform. The ChatGPT flow Freedom's login mirrors changes one page text.
+- Pi pins `minimatch` 11.0.13 itself, so the scoped override is removed.
+- protocol-kit 9 is a major release. The calls Freedom makes keep their
+  behaviour: the wallet suites pass, including deploy and execute against a
+  local fork of Gnosis Chain.
+
+`@openlv/core` and `@openlv/session` 0.3 were reviewed for compatibility and
+not installed: 0.3 changes the pairing encryption, so a 0.2 and a 0.3 peer never
+link. They move together with the bridge page and the mobile apps.
+
+## Limits
+
+Linux only. No live paid provider requests, no hardware wallet, no packaged
+smoke, and no macOS or Windows run beyond CI. These checks reduce risk; they
+cannot establish that every upstream line is free of malicious code.

@@ -445,7 +445,7 @@
     "node": ">=24.11.0 <25"
   },
   "devDependencies": {
-    "@babel/core": "^8.1.8",
+    "@babel/core": "^8.1.9",
     "@babel/preset-env": "^8.0.7",
     "@eslint/js": "^10.0.1",
     "@ethersphere/core-sdk": "^0.2.2",
@@ -455,7 +455,7 @@
     "aedes": "^2.1.0",
     "babel-jest": "^30.4.1",
     "dotenv-cli": "^11.0.0",
-    "electron": "^45.8.1",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.1",
     "eslint": "^10.12.0",
@@ -467,7 +467,7 @@
   },
   "dependencies": {
     "@adraffy/ens-normalize": "^1.11.1",
-    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "@ensdomains/content-hash": "^3.0.0",
     "@ghostery/adblocker": "^2.18.1",
     "@ledgerhq/hw-transport-node-hid-noevents": "^6.36.0",
@@ -486,9 +486,6 @@
     "qrcode": "^1.5.4"
   },
   "overrides": {
-    "@earendil-works/pi-coding-agent": {
-      "minimatch": "^11.0.13"
-    },
     "@metamask/utils": {
       "uuid": "^14.0.0"
     },
