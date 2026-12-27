@@ -1,13 +1,13 @@
 # License Audit Report for Freedom Browser
 
 **Intended License:** MPL-2.0 (Mozilla Public License 2.0)
-**Audit Date:** 2026-10-31
-**Baseline:** `0.8.8`
+**Audit Date:** 2026-12-17
+**Baseline:** `0.8.9-rc.1`
 **Auditor:** Automated analysis, re-derived from the installed tree
 
 > **DISCLAIMER:** This is a practical engineering audit, not legal advice. For final licensing decisions, consult a qualified attorney.
 
-> **What changed in this revision.** Re-derived for the 0.8.8-rc.1 cut against the installed tree. The production walk below went from 273 to 388 unique `name@version` entries. The same walk over a v0.8.7 install counts 113 package names that are new in 0.8.8, almost all of them the agent's npm stack: `@earendil-works/pi-coding-agent` 1.0.2 and its siblings (MIT), the model provider SDKs `openai`, `@google/genai` and `@aws-sdk/client-bedrock-runtime` with its `@aws-sdk/*`/`@smithy/*` helpers (Apache-2.0) and `@anthropic-ai/sdk` (MIT), `@phala/dcap-qvl` 0.6.5 (Apache-2.0), `protobufjs` (BSD-3-Clause) and `pdfjs-dist` 6.3.289. Every one declares a licence; none is GPL or AGPL by its licence field, the new licence families are `Unlicense` (`fast-sha256`) and `BSD-2-Clause` (`webidl-conversions`), and no new Apache-2.0 package ships a `NOTICE` file. Reading inside the packages found what the licence fields hide: `pdfjs-dist` shipped **GPL-2.0 Liberation Sans 1.x fonts**, and its optional dependency `@napi-rs/canvas` packaged a Skia addon Freedom never loads. Per the maintainer's decision in [#962](https://github.com/solardev-xyz/freedom-browser/issues/962) both are now left out of the package (_pdfjs-dist_ below), Liberation Sans 2.1.5 (OFL-1.1) ships in `src/renderer/assets/pdf-fonts/` instead, and `NOTICES` attributes pdfjs-dist's remaining bundled parts. Shipped components that moved since 0.8.7, each licence re-read at the version being shipped: npm `electron` 44.7.0 → 45.2.1 (MIT), `@ghostery/adblocker` 2.18.2 → 2.20.3 (MPL-2.0), Ethersphere's Swarm JavaScript client 13.1.0 → 13.2.0 (BSD-3-Clause; removed since, see below), `@ledgerhq/hw-app-eth` 7.10.0 → 7.11.1 (Apache-2.0), `@safe-global/protocol-kit` 8.0.7 → 8.0.11 (MIT), `@x402/core` and `@x402/evm` 2.28.0 → 2.29.0 (Apache-2.0), `electron-updater` 6.8.9 → 6.8.11 (MIT), `@corpus-core/colibri-stateless` 3.0.2 → 3.0.3 (MIT; up to 3.0.2 its WASM compiled in an `op_zstd` wrapper marked PolyForm-Noncommercial, which 3.0.3 relicenses to MIT, corpus-core/colibri-stateless#403); bundled Ant v0.5.61 → v0.5.77 and freedom-ipfs v0.4.5 → v0.4.6 (`MIT OR Apache-2.0`, license files unchanged across the range), Myotis v0.1.14 → v0.1.18 (see the dated updates below). Arti 2.7.0 and libradicle 0.8.0 did not move. whisper.cpp and the Codex Windows sandbox are new in this cycle and were recorded when they landed.
+> **What changed in this revision.** Re-derived for the 0.8.9-rc.1 cut against the installed tree (`npm ci` with Node 24.24.0 and npm 11.21.3, as CI runs it, on Linux x64). The production walk below went from 388 to 383 unique `name@version` entries: the same walk over a v0.8.8 install drops 70 entries and adds 65, almost all of them version moves. Three package names are new, `@earendil-works/pi-schema` and `marked-cjk-friendly` (MIT) and `@isaacs/nonrecursive-glob-match` (BlueOak-1.0.0), all from Pi 1.5.0 (see the addendum below). Nine names are gone: `@earendil-works/chord`, `esbuild` with its `@esbuild/<platform>` package, `cafe-utility`, `isomorphic-ws`, `proxy-from-env`, and the `node-fetch` 2.7.0 chain `whatwg-url`, `tr46` and `webidl-conversions`. Every package declares a licence and none is GPL or AGPL by its licence field. No licence family is new; `BSD-2-Clause` leaves the table with `webidl-conversions`. No new or moved Apache-2.0 package gained a `NOTICE` file, but reading every package directory found two that had shipped one since before 0.8.8 without attribution: **`@x402/core` and `@x402/evm`**, whose `NOTICE` texts `NOTICES` now reproduces (see _x402_ below). Reading inside the packages also found one weak-copyleft component the licence fields hide, shipping since the Ledger transport landed before 0.8.5: **`usb` 2.9.0 statically links libusb 1.0.26 (LGPL-2.1-or-later)** into its native addon. It is now recorded under _Native Addons_ and attributed in `NOTICES`; the §6 position there is an open item for the maintainer, not a decision. Shipped components that moved since 0.8.8, each licence re-read at the version being shipped: npm `electron` 45.2.1 → 45.8.1 (MIT, `LICENSE` identical), `better-sqlite3` 13.0.3 → 13.2.0 (MIT), `@ethersphere/bee-js` 13.2.0 → 14.0.0 with `@ethersphere/core-sdk` 0.2.2 → 2.1.1 (BSD-3-Clause, licence files identical; the browser bundle's `LEGAL.txt` names only the MIT `@noble/*` code it inlines), `micro-key-producer` 0.10.2 → 0.11.0 with `micro-packed` 0.12.0 and `@noble/*`/`@scure/*` 2.5 (MIT), `@phala/dcap-qvl` 0.6.5 → 0.7.5 (Apache-2.0, still no licence or `NOTICE` file), `@earendil-works/pi-coding-agent` and its siblings 1.0.2 → 1.5.0 (MIT), `pdfjs-dist` 6.3.289 → 6.5.438 (Apache-2.0; see _pdfjs-dist_), `@x402/core` and `@x402/evm` 2.29.0 → 2.34.0 (Apache-2.0, `NOTICE` files byte-identical across the range), `@ledgerhq/hw-app-eth` 7.11.1 → 7.15.0 (Apache-2.0), `@safe-global/protocol-kit` 8.0.11 → 8.0.13, `@ensdomains/content-hash` 3.1.1 → 3.2.0, `@scure/bip39` 2.4.0 → 2.5.0, `ws` 8.22.0 → 8.23.3 and 7.5.13 → 7.5.15, `axios` 1.21.0 → 1.22.0 (all MIT, licence files identical), and the `cross-spawn` 7.1.2 and `minimatch` 11.0.13 overrides under Pi (MIT, BlueOak-1.0.0); bundled Ant v0.5.77 → v0.5.81 (`MIT OR Apache-2.0`, `LICENSE-MIT` and `LICENSE-APACHE` blob-identical, `Cargo.toml` licence unchanged), Arti 2.7.0 → 2.9.0 (`MIT OR Apache-2.0` in the crate at both ends, `LICENSE-MIT` and `LICENSE-APACHE` byte-identical at the `arti-v2.7.0` and `arti-v2.9.0` tags, no upstream `NOTICE`; its `Cargo.lock` adds five crate names, `core_detect`, `shake`, `strobe-rs`, `tor-bin-common` and `utf_types`, all `MIT OR Apache-2.0` on crates.io, and drops six), Myotis v0.1.18 → v0.1.25 (see the dated update below; `NOTICE` sha256 re-checked at v0.1.25). freedom-ipfs v0.4.6, libradicle 0.8.0, whisper.cpp 1.9.5, the Codex Windows sandbox pin, the AppImage runtime 20251108, `@corpus-core/colibri-stateless` 3.0.3 and the vendored renderer bundles did not move. Packaging behaviour this revision relies on (`examples/` left out of every package, `@x402/*/NOTICE` packed into `app.asar`, and the `usb/libusb/` sources shipped beside it in `app.asar.unpacked`, since electron-builder unpacks the whole `usb` package for its `.node` files) was checked against the `app.asar` and `app.asar.unpacked` of the 2026-12-17 nightly `.deb`, which is built from `main`, not from this branch. Not re-verified here: Ant's own Rust dependency tree (as in earlier revisions, only its licence files and `Cargo.toml`), the licences of Arti's new crates beyond their crates.io metadata, and platform-specific optional packages other than Linux x64's.
 >
 > **integration/rust-core, on merging 0.8.8 (2026-11-05):** on this branch the vault and identity run in freedom-cored, so `@metamask/browser-passworder`, `@scure/bip39` and `micro-key-producer` are dev dependencies (only the legacy identity tests use them). With the transitive packages only they reached, among them the MPL-2.0 `@ethereumjs/{rlp,tx,util}`, they leave the production walk: 28 `name@version` entries, from 388 to 360 (MIT 21, ISC 2, MPL-2.0 3, Apache-2.0 1, 0BSD 1). freedom-cored and freedom-ipfsd join the shipped binaries (_freedom-cored_ and _freedom-ipfsd_ below).
 >
@@ -103,6 +103,8 @@
 >
 > **integration/rust-core, freedom-cored 0.47.0 (2026-12-21):** the pin moves to `cored-v0.47.0`, from freedom-core `a1585461` (#698): `accounts.resolve` answers which account the core signs as (#696), and an oversized reply no longer ends the core: a change whose answer won't fit comes back as `state: "unknown"` (#697). No third-party crate moved: between the tags the root `Cargo.lock` changes only in freedom-core's own 25 path crates' versions (0.46.0 → 0.47.0), and `LICENSE`, `THIRD-PARTY-NOTICES` and `release.yml` are unchanged in freedom-core's sources (`scripts/third-party-notices.py` changed only for freedom-colibrid, #695). The Windows binary was built on the same image as `cored-v0.46.0`, `windows-2025-vs2026` 20261213.340.1 (the release run's log). Unlike the earlier pins, the archives were not downloaded and read here: the fetch checks every archive against the pinned `SHA256SUMS` digest, and CI's e2e-desktop job reads the pinned Windows executable's import tables with `scripts/check-static-msvc-runtime.test.js`. `NOTICES`' source pointer, the pin and the MSVC entry move to the tag. The verdict stays OK TO SHIP.
 >
+> **integration/rust-core, on merging 0.8.9 (2026-12-27):** the 0.8.9-rc.1 re-derivation above describes main's tree. Its x402 `NOTICE` texts and node-hid's hidapi licence choice hold here too and are taken (`NOTICES`, _x402_ and _node-hid_ below). Its `usb` entry does not: `usb` reaches main only through `@ledgerhq/hw-transport-node-hid`, which this branch dropped with the Ledger move (above), so libusb ships in no build of this branch, and main's open LGPL-2.1 item for it is not recorded here. The production walk's counts below are still this branch's from before the merge, not re-derived for it.
+>
 > **2026-12-17 update (v0.1.25):** Myotis is now pinned to v0.1.25, and the upstream repository moved to `VesperBats/myotis` in v0.1.21 (the old URLs redirect). `LICENSE` and `NOTICE` are byte-identical to v0.1.18 (`NOTICE` sha256 still `ee84afd3…`), so the existing attribution still applies. The addon is built with `cargo build -p myotis-node` and no features, so the optional Swarm reader (the embedded Ant node) and Tor routing are not linked. Its Rust dependency tree moves 106 crate versions; 21 crate names are new, all under licences already in the tree except one: `webpki-roots` 1.0.11, Mozilla's CA root store as data, under **CDLA-Permissive-2.0**, which `myotis-net` now links for TLS to the checkpoint-sync servers. CDLA-Permissive-2.0 asks that the agreement's text or a link to it travel with the data; `NOTICES` links it under Myotis. The other new names are MIT, Apache-2.0 or `Unlicense OR MIT` (`jiff`).
 >
 > **2026-10-25 update (v0.1.18):** Myotis is now pinned to v0.1.18. `LICENSE` and `NOTICE` are byte-identical to v0.1.16 (`git diff v0.1.16 v0.1.18 -- LICENSE NOTICE` is empty; `NOTICE` sha256 still `ee84afd3…`), so the existing attribution still applies. The addon's Rust lockfile changes only upstream's own crate versions (0.1.16 to 0.1.18) and gives `myotis-engine` a direct dependency on `libc`, already in the lock; no crate is added or removed.
@@ -140,7 +142,8 @@ The scoped Pi 1.5.0, DCAP 0.7.1 and PDF.js 6.5.438 upgrade adds
 plus `@isaacs/nonrecursive-glob-match` 1.1.0 and Pi’s nested `minimatch`
 11.0.3 (BlueOak-1.0.0). Package licence declarations and shipped licence files were checked. Pi-schema
 declares MIT and includes the vendored TypeBox MIT licence. This is a
-scoped addendum, not a re-derivation of the release-wide counts below. Existing
+scoped addendum when written; the 0.8.9-rc.1 re-derivation folds it into the
+release-wide counts below. Existing
 PDF packaging exclusions for Liberation Sans 1.x and `@napi-rs/canvas` stay in
 place; the new PDF renderer is unused by Freedom.
 
@@ -167,6 +170,7 @@ place; the new PDF renderer is unused by Freedom.
 | Microsoft's static C runtime and C++ library in freedom-core's Windows executables              | 4 binaries  | Accepted as standard practice — **decided** (the maintainer, 2026-12-06; see _Distribution Model_)                      |
 | Weak copyleft (LGPL-3.0)                                                                        | 5 packages  | Compatible via the isolated OpenLV bundle                                                                               |
 | Weak copyleft (LGPL-2.1) in the Linux AppImage runtime                                          | 1 library   | Separate program, upstream source — **decided** (see below)                                                             |
+| Apache-2.0 `NOTICE` files reproduced in `NOTICES`                                               | 3 sources   | Myotis, `@x402/core`, `@x402/evm`                                                                                       |
 
 ### Resolved during this audit: a GPL-3.0 library was shipping
 
@@ -190,6 +194,7 @@ Freedom Browser is distributed as:
 - **Native addons** unpacked from asar, shipped under `resources/`:
   - `better-sqlite3`
   - `myotis-node.node` (`resources/myotis-node/`)
+  - `node-hid`'s `HID.node` / `HID_hidraw.node` (main's Ledger HID host's addons, under `app.asar.unpacked/node_modules/`)
 - **External binaries** shipped in `resources/`:
   - Ant (`antd`, Swarm node)
   - `freedom-cored` (Rust identity core) — the vault, keys and signing of every build; MPL-2.0; see below
@@ -386,22 +391,29 @@ Electron's dist also carries its MIT `LICENSE` beside the executable. electron-b
 ### node-hid
 
 - **Version:** 2.1.2, a direct dependency (main's Ledger HID host, `src/main/wallet/ledger/hid-host.js`), the version `@ledgerhq/hw-transport-node-hid-noevents` 6.36.0 pins
-- **License:** MIT OR X11
+- **License:** MIT OR X11. Its addons (`HID.node`, `HID_hidraw.node`) compile in hidapi, which upstream offers under a choice of GPL-3.0, BSD-3-Clause or the original HIDAPI licence; Freedom takes the BSD arm, whose text ships as `node-hid/hidapi/LICENSE-bsd.txt`. On Linux `HID.node` links the system libusb dynamically, so no libusb ships through node-hid.
 - **Risk:** Green
 
 ### pdfjs-dist — _new in 0.8.8_
 
-- **Version:** 6.3.289 (exact pin), the agent's PDF processor
-- **License:** Apache-2.0 for PDF.js itself. The package also ships, each with its licence text beside it: PDFium's JBIG2 decoder (`wasm/jbig2.wasm`), BSD-3-Clause; OpenJPEG (`wasm/openjpeg.wasm`), BSD-2-Clause; qcms and QuickJS (`wasm/qcms_bg.wasm`, `wasm/quickjs-eval.wasm`), MIT; Adobe CMaps (`cmaps/`), BSD-3-Clause; ICC profiles (`iccs/`), CC0-1.0
+- **Version:** 6.5.438 (exact pin), the agent's PDF processor
+- **License:** Apache-2.0 for PDF.js itself. The package also ships, each with its licence text beside it: PDFium's JBIG2 decoder (`wasm/jbig2.wasm`), BSD-3-Clause; OpenJPEG (`wasm/openjpeg.wasm`), BSD-2-Clause; qcms and QuickJS (`wasm/qcms_bg.wasm`, `wasm/quickjs-eval.wasm`), MIT; Adobe CMaps (`cmaps/`), BSD-3-Clause; ICC profiles (`iccs/`), CC0-1.0. Since 6.5.438 QuickJS's own licence ships too (`wasm/LICENSE_QUICKJS`, Fabrice Bellard and Charlie Gordon, MIT), with `wasm/LICENSE_PDFJS_QUICKJS` (MIT, Mozilla Foundation) for PDF.js's wrapper around it, beside the existing `wasm/LICENSE_PDFJS_{JBIG2,OPENJPEG,QCMS}` for the other wrappers; the licence files 6.3.289 already shipped are byte-identical. The new `build/pdf.renderer*.mjs` is Apache-2.0 PDF.js code that Freedom does not load
 - **Risk:** Green
 - **Excluded from the package:** `standard_fonts/`, whose Liberation Sans 1.x is **GPL-2.0** with a font exception that covers documents embedding the font, not redistributing the font files; and the optional dependency `@napi-rs/canvas`, a Skia addon of about 37 MB per platform that the PDF processor never loads (it runs PDF.js in a sandboxed `BrowserWindow` on Chromium's canvas). npm still installs both, so `build.files` leaves them out in the top-level list and every platform list, and `scripts/check-asar-contents.js` fails a build that packs either. `licenses-audit.test.js` could not have seen the fonts: it reads each package's licence field (Apache-2.0 here) and the files under `src/`, not files inside packages. Decided in [#962](https://github.com/solardev-xyz/freedom-browser/issues/962).
 - **Standard fonts it uses instead:** `src/renderer/assets/pdf-fonts/` (see _Assets_), set as `standardFontDataUrl`. With `useSystemFonts` on, PDF.js fetches only Symbol and ZapfDingbats outright and names the Liberation Sans files as the `@font-face` fallback for Helvetica.
+
+### x402 (`@x402/core`, `@x402/evm`)
+
+- **Version:** 2.34.0
+- **License:** Apache-2.0, Copyright 2026 x402 Foundation
+- **Risk:** Yellow (requires notice)
+- **Notes:** Both packages ship a `NOTICE` file, and did at 2.29.0, the version 0.8.8 shipped: Apache-2.0 §4(d) obliges us to reproduce it, and until this revision `NOTICES` did not. `@x402/evm`'s adds that its auth-capture scheme was contributed by the x402r team and incorporates code from `@agentokratia/x402-escrow` (MIT). Both files are packed into `app.asar` unchanged, and `NOTICES` now reproduces them. Re-read them on every `@x402/*` bump; the test does not compare them.
 
 ---
 
 ## Production Dependency License Distribution
 
-Walk of `package.json` `dependencies` and `optionalDependencies` plus their transitive `dependencies`, `optionalDependencies` and `peerDependencies` in the installed tree, deduplicated by `name@version`. The optional and peer arms matter: npm installs both on a production install, and eight packages (`@peculiar/*`, `asn1js`, `pvtsutils`, `pvutils`, `webcrypto-core`, reached through `gun`'s optional `@peculiar/webcrypto`) ship in `app.asar` without appearing in any `dependencies` chain.
+Walk of `package.json` `dependencies` and `optionalDependencies` plus their transitive `dependencies`, `optionalDependencies` and `peerDependencies` in the installed tree, deduplicated by `name@version`. The optional and peer arms matter: npm installs both on a production install, and eight packages (`@peculiar/*`, `asn1js`, `pvtsutils`, `pvutils`, `webcrypto-core`, reached through `gun`'s optional `@peculiar/webcrypto`) ship in `app.asar` without appearing in any `dependencies` chain. Counted on a Linux x64 install, leaving out `@napi-rs/canvas` and its platform package, which npm installs but `build.files` excludes. Counts follow each package's declared licence field, so code a package compiles in under another licence (hidapi in `node-hid`) is recorded on its entry above instead.
 
 | License                           | Count   |
 | --------------------------------- | ------- |
@@ -419,7 +431,6 @@ Walk of `package.json` `dependencies` and `optionalDependencies` plus their tran
 | MIT OR WTFPL                      | 1       |
 | BSD-2-Clause OR MIT OR Apache-2.0 | 1       |
 | Zlib OR MIT OR Apache-2.0         | 1       |
-| BSD-2-Clause                      | 1       |
 | Python-2.0                        | 1       |
 | Unlicense                         | 1       |
 | **Total**                         | **287** |
@@ -499,6 +510,7 @@ Notable: **caniuse-lite** is CC-BY-4.0 (attribution required if distributed — 
 13. **AppImage runtime** (Linux `.AppImage` only) — MIT runtime with statically linked LGPL-2.1 libfuse, BSD squashfuse/zstd, MIT musl/mimalloc and Zlib zlib; not checked by `licenses-audit.test.js`, see _AppImage runtime_
 14. **pdfjs-dist** — Apache-2.0, plus its bundled JBIG2, OpenJPEG, qcms, QuickJS, CMaps and ICC profiles (see _pdfjs-dist_)
 15. **PDF standard fonts** in `src/renderer/assets/pdf-fonts/` — Liberation Sans 2.1.5 under OFL-1.1 with its Reserved Font Name, and the two Foxit fonts under BSD-3-Clause
+16. **x402** (`@x402/core`, `@x402/evm`) — Apache-2.0, _with both upstream `NOTICE` texts reproduced_ (§4(d)); not checked by `licenses-audit.test.js`, see _x402_
 
 freedom-core's own license, which covers freedom-cored, freedom-ipfsd, freedom-radicled and freedom-colibrid, is MPL-2.0 (the maintainer's decision, 2026-12-06), and every pinned release carries it: freedom-radicled's since `radicled-v0.4.3` (whose MPL-2.0 permits what LGPL-2.1 §6 asks; see _freedom-radicled_), freedom-cored's since `cored-v0.40.0`, freedom-ipfsd's since `ipfsd-v0.6.2` and freedom-colibrid's since `colibrid-v0.2.1`. `NOTICES` names the license, its text in `resources/LICENSE` and each service's source at its pinned tag (§3.2(a)), and must keep them on the releases that ship. `NOTICES` must also keep the source pointers for freedom-ipfsd's MPL-2.0 crate, `attohttpc` 0.30.1, and freedom-radicled's, `colored` 2.2.0 (§3.2(a)), and freedom-radicled's libgit2 and LibXDiff source and relinking pointers (§6; see _freedom-ipfsd_ and _freedom-radicled_).
 
@@ -583,7 +595,7 @@ Freedom Browser can be released under MPL-2.0 (the verdict; the release blocker 
 - **Zero GPL/AGPL code ships** — true only after removing `qrious.min.js`; the one GPL-licensed library left, libgit2 in freedom-radicled, ships under libgit2's linking exception
 - **Weak copyleft (MPL-2.0, LGPL-3.0) is present and handled**, not absent; **LGPL-2.1 in the Linux AppImage runtime** is attributed, and §6 is met by upstream's published source (decided); **glibc's LGPL-2.1+ startup objects in freedom-ipfsd's, freedom-radicled's and freedom-colibrid's Linux binaries** are under glibc's linking exception, attribution only; **LGPL-2.1+ LibXDiff in freedom-radicled** has its source and relinking pointers in `NOTICES`, and freedom-radicled's MPL-2.0 (since `radicled-v0.4.3`) meets the rest of §6
 - **All runtime binaries and native addons in `resources/` are permissively licensed** (the AppImage runtime and freedom-radicled's libgit2 and LibXDiff are the exceptions above; freedom-core's own four binaries are MPL-2.0, as every pinned release carries its license; Microsoft's Visual C++ runtime, as DLLs beside some Windows binaries and linked statically into freedom-core's, is proprietary and ships under Microsoft's distribution terms; no Microsoft term names MSVC's static libraries linked into freedom-core's executables, and the maintainer accepted them as standard practice on 2026-12-06 — "re microsoft runtime: Accept it as standard practice." — see _Distribution Model_)
-- **Myotis requires its upstream `NOTICE` reproduced**, per Apache-2.0 §4(d)
+- **Myotis and x402 require their upstream `NOTICE` reproduced**, per Apache-2.0 §4(d)
 - **Assets are original works**, except the CC BY-SA filter-list data and the third-party chain/token marks
 
 ### Checklist Before Release
@@ -592,6 +604,7 @@ Freedom Browser can be released under MPL-2.0 (the verdict; the release blocker 
 - [x] `package.json` `license` field is `MPL-2.0`
 - [x] `NOTICES` names every shipped binary, addon and vendor bundle
 - [x] Myotis's upstream `NOTICE` reproduced verbatim
+- [x] `@x402/core`'s and `@x402/evm`'s upstream `NOTICE` files reproduced verbatim
 - [x] LGPL relinking instructions present in `NOTICES`
 - [x] Maintainer decision recorded for the AppImage runtime's LGPL-2.1 libfuse
 - [x] No GPL/AGPL code in the packaged artifact, but for libgit2 under its linking exception (freedom-radicled)
@@ -603,4 +616,4 @@ Freedom Browser can be released under MPL-2.0 (the verdict; the release blocker 
 
 ---
 
-_Re-derived from the installed tree on 2026-10-31 against `0.8.8`. Kept honest by `licenses-audit.test.js`._
+_Re-derived from the installed tree on 2026-12-17 against `0.8.9-rc.1`. Kept honest by `licenses-audit.test.js`._
