@@ -477,9 +477,12 @@ function colibriFetchHandler({
     logRefusal(generation, { chain: op?.chain ?? null, type, rule });
     // The open operation hears of it, if it asks (a checkpoint's check),
     // with the variant a `variant` refusal's path names, so it can tell a
-    // proof without sync data (`finality`) from anything else.
+    // proof without sync data (`finality`) from anything else: only in the
+    // form Colibri asks for it, a GET with no payload (main's b521fe311);
+    // any other is a mismatch.
     if (op && !op.ended && typeof op.onRefused === 'function') {
-      const variant = rule === 'variant' ? checkpointPathVariant(params?.type, params?.path) : null;
+      const asked = params?.method === 'get' && !Object.hasOwn(params ?? {}, 'payload');
+      const variant = rule === 'variant' && asked ? checkpointPathVariant(params?.type, params?.path) : null;
       try {
         op.onRefused(rule, type, variant);
       } catch (err) {

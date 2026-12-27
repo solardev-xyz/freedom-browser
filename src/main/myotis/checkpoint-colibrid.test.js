@@ -362,6 +362,25 @@ describe("main's fetches for the check", () => {
     expect(f.fetch).toHaveBeenCalledTimes(1 + 2 * f.config.participants);
   });
 
+  // Only Colibri's own form of it, a GET with no payload (main's b521fe311):
+  // the head finality asked any other way is the check's mismatch.
+  test.each([
+    ['a POST', { method: 'post' }],
+    ['a GET with a payload', { payload: {} }],
+  ])("the head finality asked as %s is the check's mismatch", async (_what, extra) => {
+    const f = checkpointFixture();
+    const { promise, fake } = start(f, {
+      script: verifying(f, async (lookup) => {
+        await lookup('eth/v1/beacon/states/head/finality_checkpoints', extra).catch(() => {});
+        await lookup(f.verifier.rootPath);
+        return { number: '0x1' };
+      }),
+    });
+    await expect(promise).rejects.toMatchObject({ code: 'CHECKPOINT_MISMATCH' });
+    const [refused] = fake.children[0].fetches.filter((ask) => ask.params.type === 'checkpointz');
+    expect(refused.outcome).toEqual({ error: 'Colibri fetch refused' });
+  });
+
   test('a refusal before the head finality keeps its own class: the first refused checkpointz fetch decides', async () => {
     const f = checkpointFixture();
     const { promise } = start(f, {

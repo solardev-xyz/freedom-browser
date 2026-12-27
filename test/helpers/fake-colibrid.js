@@ -777,10 +777,12 @@ function checkpointCheck(message, child, { decode, verify, exit = true } = {}) {
     }
     child.stepped(id);
     if (decoded === undefined) return failed('decode', 'Unknown proof format');
-    const lookup = async (path) => {
+    // `extra`: fields of the fetch other than a GET's (a test's other verb
+    // or a payload).
+    const lookup = async (path, extra = {}) => {
       const answer = await child.fetch(
         id,
-        { type: 'checkpointz', method: 'get', path, accept: 'json' },
+        { type: 'checkpointz', method: 'get', path, accept: 'json', ...extra },
         { maxBody: 64 * 1024 }
       ).done;
       if (answer.error !== undefined) throw new Error(answer.error);
