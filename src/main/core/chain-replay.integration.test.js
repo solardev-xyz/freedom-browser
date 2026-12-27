@@ -669,6 +669,17 @@ const relabelled = (level) => (_call, result) => {
   if (level) want.value.trust.level = level;
   return want;
 };
+/** A revert m quorum members report alike (deviation `revert-agreement`,
+ * freedom-core #711): the error the core rebuilds for it, `execution
+ * reverted` with the revert's code 3 and its data, in that order. */
+const reverted = (data) => () => ({
+  thrown: {
+    class: 'Error',
+    name: 'Error',
+    message: 'execution reverted',
+    props: { code: 3, data },
+  },
+});
 /** A Direct fee quote (deviation `fee-combination`, freedom-core #179):
  * the reference's quote, with the count of endpoints whose quotes Direct
  * combined appended, as the core reports it. */
@@ -800,6 +811,29 @@ const DEVIATIONS = new Map([
     'tx-lookup-all-sources-fail',
     ['adapter-error-text', [[1, 0, failed('Colibri request failed')]]],
   ],
+  // freedom-core #711 (cored 0.50.0): members that report the same revert
+  // agree on it as on a result (replay.rs). The reference counted each as a
+  // member failure: with no source after the quorum, the caller lost the
+  // revert's data.
+  ['cancel-quorum-reverts-aggregate', ['revert-agreement', reverted('0xdeadbeef')]],
+  // The reference's own reply, now from the quorum: Direct's endpoint isn't
+  // asked (EXACT_IO), so nothing of the result changes.
+  ['boundary-quorum-reverts-direct-untried', ['revert-agreement', []]],
+  // Two of three report the revert, `Error("boom")`: it is the answer, and the
+  // third is cancelled. The reference waited for the third and returned its
+  // result, unverified.
+  [
+    'boundary-quorum-reverts-one-answer',
+    [
+      'revert-agreement',
+      reverted(
+        '0x08c379a0' +
+          (32).toString(16).padStart(64, '0') +
+          (4).toString(16).padStart(64, '0') +
+          Buffer.from('boom').toString('hex').padEnd(64, '0')
+      ),
+    ],
+  ],
   // freedom-core #108: a quorum with m = 1 is one endpoint's answer, which
   // the router called verified. The same requests and results, labelled as
   // Direct would label a: unverified, then user-configured once a source
@@ -833,6 +867,11 @@ const EXACT_IO = new Map([
   ['boundary-colibri-undefined-result', []],
   // endpoint-dedup: a, listed twice, is asked once.
   ['boundary-quorum-duplicate-endpoint', ['rpc https://a.example eth_call (step 0)']],
+  // revert-agreement (replay.rs): the quorum's members asked as the
+  // reference asked them, and Direct's endpoint not at all once two agree.
+  ['cancel-quorum-reverts-aggregate', []],
+  ['boundary-quorum-reverts-direct-untried', ['rpc https://d.example eth_call (step 0)']],
+  ['boundary-quorum-reverts-one-answer', []],
 ]);
 
 /** The reference's result as `{ value }` or `{ thrown }`, in the shape
