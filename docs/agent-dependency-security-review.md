@@ -302,3 +302,52 @@ link. They move together with the bridge page and the mobile apps.
 Linux only. No live paid provider requests, no hardware wallet, no packaged
 smoke, and no macOS or Windows run beyond CI. These checks reduce risk; they
 cannot establish that every upstream line is free of malicious code.
+
+# Pi 1.11.0 → 1.12.0 and semver review — 2026-12-25
+
+Requested by the releaser after 0.8.9-rc.6. Reviewed before installation: the
+tarballs of both versions of the moved packages were fetched with
+`npm pack --ignore-scripts` and compared, and the lockfile was resolved with
+`--package-lock-only`. Only then was the tree installed with
+`npm ci --ignore-scripts` and the repository's postinstall steps run by hand.
+No moved package adds a lifecycle script.
+
+## Provenance
+
+Pi 1.12.0 was published 2026-12-25 by GitHub Actions with SLSA provenance
+naming `earendil-works/pi`; the tag `v1.12.0` resolves to commit
+`145f6b3a1f9239e82e587ad60a17290227ae1b55`, "Release v1.12.0" by Armin
+Ronacher, and the maintainer list is unchanged. It was hours old when reviewed.
+`semver` 7.8.6, 6.3.2 and 5.7.3 and `tar` 7.5.24 carry GitHub Actions
+provenance; `glob` 13.0.7 was published by its author without one.
+`npm audit signatures` verified registry signatures for all 1,109 packages and
+attestations for 377.
+
+## Source changes inspected
+
+- Pi: the readable sources were read as diffs. Changes are reworded sign-in and
+  MCP messages, the shell tool counting its run time from when `spawn()`
+  returned, one more optional field in the Radius sign-in, model data, and
+  `semver` 7.8.6. The minified bundle was compared for hosts, environment reads,
+  process execution and `eval`: no difference. The ChatGPT flow Freedom's login
+  mirrors is unchanged.
+- `semver`: the fix for GHSA-rfgr-cjwv-66j6 replaces the whitespace regular
+  expression with a scanner.
+- `glob`, `tar`, `minimatch` 11.0.26 and `@isaacs/nonrecursive-glob-match` 1.1.13:
+  read in part; hardening and formatting changes, no network, process or new
+  environment access found.
+
+## Advisories
+
+`npm audit` goes from 41 (9 low, 31 moderate, 1 high) to 34 (10 low, 23
+moderate, 1 high), and the production tree from 17 (9 low, 8 moderate) to 10
+(all low). `semver` below 7.8.6 caused every moderate finding in the production
+tree. `electron-updater`, `app-builder-lib` and the Ledger packages ask for older
+versions, so they need `overrides`; drop each one when its parent catches up.
+
+What remains:
+
+- `elliptic` 6.6.1 (low), under `@phala/dcap-qvl` and `@ethersproject/signing-key`.
+  No fixed version exists.
+- `glob`, `minimatch` and `tar` (one high) in build and test tools only, not
+  shipped. The rest of their fixes need newer majors than their parents accept.

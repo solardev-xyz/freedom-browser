@@ -467,7 +467,7 @@
   },
   "dependencies": {
     "@adraffy/ens-normalize": "^1.11.1",
-    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
     "@ensdomains/content-hash": "^3.0.0",
     "@ghostery/adblocker": "^2.18.1",
     "@ledgerhq/hw-transport-node-hid-noevents": "^6.36.0",
@@ -486,8 +486,17 @@
     "qrcode": "^1.5.4"
   },
   "overrides": {
+    "@ledgerhq/hw-transport-node-hid-noevents": {
+      "semver": "^7.8.6"
+    },
     "@metamask/utils": {
       "uuid": "^14.0.0"
+    },
+    "app-builder-lib": {
+      "semver@7": "^7.8.6"
+    },
+    "electron-updater": {
+      "semver": "^7.8.6"
     },
     "ethers": {
       "ws": "^8.22.0"
