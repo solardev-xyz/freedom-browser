@@ -542,13 +542,14 @@ const KEYSTORE_CHANGED_MESSAGE =
   "Swarm's keystore changed while Freedom started the node. Start the node again.";
 
 // The secrets file the core keeps the node's password key record in
-// (`storage` with `data.file: "secrets"`): from cored 0.50.0 (freedom-core
+// (`storage` with `data.file: "secrets"`): a file it can't read (damaged, of
+// another kind, not allowed) or write, and from cored 0.50.0 (freedom-core
 // #758) also where the directory flush of a new key's record fails, before
 // any key is made, and the next start goes through. The core's error would
 // read as quick unlock's (key-store-messages.js), which this start isn't.
 const SECRETS_FILE_MESSAGE =
-  "Swarm node not started: Freedom couldn't save the node's password record in this profile's " +
-  'secrets file (secrets.json, in its identity folder). ' +
+  "Swarm node not started: Freedom couldn't read or save the node's password record in this " +
+  "profile's secrets file (secrets.json, in its identity folder). " +
   'Start the node again, and contact support if it keeps failing.';
 
 /**
