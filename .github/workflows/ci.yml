@@ -2405,6 +2405,8 @@ jobs:
       # out of the wallet screens where the platform has none.
       # `sidebar-unlock-fit.spec.js` (#1584) keeps every vault unlock row's
       # Unlock button inside the 320px sidebar.
+      # `safe-status-buttons.spec.js` (#1623) keeps the Safe card's filled
+      # Activate button on its accent in both themes.
       - name: Run wallet approval E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
@@ -2420,6 +2422,7 @@ jobs:
             test-e2e/sidebar-in-flight-chrome.spec.js \
             test-e2e/wallet-toggle-early-start.spec.js \
             test-e2e/safe-send-chain.spec.js \
+            test-e2e/safe-status-buttons.spec.js \
             test-e2e/publisher-identity-selector.spec.js \
             test-e2e/browsing-credit.spec.js \
             test-e2e/publish-setup-rediscovery.spec.js \
