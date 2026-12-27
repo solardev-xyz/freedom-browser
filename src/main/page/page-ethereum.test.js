@@ -755,4 +755,17 @@ describe("a send's form (txOf)", () => {
     expect(txOf([{ to: CONTRACT, value: 16, gas: '0x5208' }])).toEqual({ to: CONTRACT, value: '16', data: '0x', gas: '21000' });
     expect(txOf([{ to: CONTRACT }])).toEqual({ to: CONTRACT, value: '0', data: '0x', gas: null });
   });
+
+  // freedom-cored 0.50.0 (#736): the core refuses a malformed chainId; one
+  // JSON can't carry as itself never reaches it.
+  test('a chainId of NaN, an infinity or a BigInt is refused in the core\'s words; any other is the core\'s to judge', () => {
+    for (const chainId of [NaN, Infinity, -Infinity, 1n, 100n]) {
+      expect(() => txOf([{ to: CONTRACT, chainId }])).toThrow(/^Invalid transaction chainId$/);
+    }
+    for (const chainId of [undefined, null, '', '0x64', 100, 'mainnet', -1, 1.5, true]) {
+      expect(txOf([{ to: CONTRACT, chainId }])).toEqual({ to: CONTRACT, value: '0', data: '0x', gas: null });
+    }
+    // The fields before it are checked first, as the core does.
+    expect(() => txOf([{ to: CONTRACT, value: 'x', chainId: NaN }])).toThrow(/^Invalid transaction value$/);
+  });
 });

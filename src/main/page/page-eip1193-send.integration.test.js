@@ -968,6 +968,13 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
     // nothing signed.
     expect(paid.replies).toEqual(refusals.map(([, error]) => ({ error })));
     expect({ turns: paid.turns, signed: paid.signed }).toEqual({ turns: [], signed: [] });
+    // NaN, an infinity or a BigInt, which JSON can't carry as themselves:
+    // main refuses them in the core's words, and nothing reaches the core.
+    for (const chainId of [NaN, Infinity, 1n]) {
+      const label = String(chainId);
+      expect([label, await page.ask('eth_sendTransaction', [{ ...CALL, chainId }])]).toEqual([label, { error: MALFORMED }]);
+    }
+    expect(paid.replies).toHaveLength(refusals.length);
 
     // "Always allow" on the call: the rule doesn't answer one for another
     // network either.
