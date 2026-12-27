@@ -114,6 +114,10 @@ let isOpen = false;
 // Which opening of the screen this is: a reason written after an await
 // goes only on the visit it was meant for.
 let setupVisit = 0;
+// The screen's scrolling body, and the view it last showed: a new view
+// starts at its top (#1585).
+let contentEl;
+let renderedView = null;
 let setupState = null;
 // The user asked for the plan list although the node can already publish.
 let showPlans = false;
@@ -166,6 +170,7 @@ let renderedQrUri = null;
 
 export function initPublishSetup() {
   screen = document.getElementById('sidebar-publish-setup');
+  contentEl = screen?.querySelector('.subscreen-content');
   titleEl = document.getElementById('publish-setup-title');
   backBtn = document.getElementById('publish-setup-back');
   originNote = document.getElementById('publish-setup-origin');
@@ -367,6 +372,7 @@ export async function openPublishSetup({
     refusedOpen = { opId: about.id, ids: [], phase: about.phase ?? null, visit, tied: true, named: true };
   }
   shownFinishedOpId = null;
+  renderedView = null;
   show(payWalletError, false);
   void window.publishSetup?.watch('publish-setup', true);
 
@@ -595,6 +601,15 @@ function render() {
   show(executingView, view === 'executing');
   show(doneView, view === 'done');
   show(failedView, view === 'failed');
+  // A step reached from far down the previous one (the custom plan form is
+  // at the bottom of the plan list) would otherwise open scrolled past its
+  // own top, with the amount to pay out of sight. Only on a change of view:
+  // render() runs on every state push, and the pay step's own updates must
+  // leave the user where they are.
+  if (view !== renderedView) {
+    renderedView = view;
+    if (contentEl) contentEl.scrollTop = 0;
+  }
 
   if (view === 'node') renderNode(state);
   if (view === 'plans') renderPlans();

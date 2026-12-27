@@ -1,0 +1,1 @@
+- A Radicle seed request with an invalid repository ID is refused without asking you first ([#1585](https://github.com/solardev-xyz/freedom-browser/issues/1585))

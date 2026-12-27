@@ -655,6 +655,9 @@ export async function openSend(options = {}) {
   showSendInputView();
   // Focus goes to this screen's form, if it is still the one up.
   const screen = sendEpoch;
+  // Known balances can predate the last payment: read them afresh (#1585).
+  // Unknown ones are being read already (above).
+  if (balancesKnown()) void refreshAvailableBalance(screen);
   setTimeout(() => {
     if (screen !== sendEpoch) return;
     if (options.recipient) {
@@ -1046,7 +1049,10 @@ async function handleSendRetry() {
   }
   sendFailedIntent = null;
   showSendSuccessView(result.explorerUrl, result.outcome);
-  setTimeout(() => refreshBalances(), 3000);
+  // As after a first send (#1585): refreshed once mined, when the reply
+  // names the transaction.
+  if (result.hash) void refreshBalancesOnceMined(result.hash, intent.chainId ?? sendTxState.chainId);
+  else setTimeout(() => refreshBalances(), 3000);
 }
 
 // ============================================
@@ -1481,6 +1487,33 @@ function selectSendAsset(token) {
 
   updateSendBalanceHint();
   updateSendContinueButton();
+}
+
+/**
+ * Read the balances afresh for the screen just opened. Those in hand can
+ * predate the last payment: the Wallet tab refreshes them only while it is
+ * on screen, and main answers from a 30-second cache, so a Send opened from
+ * elsewhere (a storage top-up) said "Available" with money already spent
+ * (#1585).
+ */
+async function refreshAvailableBalance(screen = sendEpoch) {
+  await refreshBalances(true);
+  // Only for the screen it was read for, if it is still up.
+  if (screen !== sendEpoch || !sendScreen || sendScreen.classList.contains('hidden')) return;
+  updateSendBalanceHint();
+}
+
+/**
+ * Refresh the balances once a sent transaction is mined. A fixed delay could
+ * read them before it was, and that reading would then be cached as fresh.
+ */
+async function refreshBalancesOnceMined(hash, chainId) {
+  try {
+    await window.wallet.waitForTransaction(hash, chainId);
+  } catch (err) {
+    console.warn('[WalletUI] Could not follow the transaction:', err?.message || err);
+  }
+  await refreshBalances(true);
 }
 
 function updateSendBalanceHint() {
@@ -2537,7 +2570,7 @@ async function handleSendConfirm() {
         },
       })
     );
-    setTimeout(() => refreshBalances(), 3000);
+    void refreshBalancesOnceMined(result.hash, form.chainId);
   } catch (err) {
     // Another screen has it now: its views are not this flow's.
     if (superseded()) return;

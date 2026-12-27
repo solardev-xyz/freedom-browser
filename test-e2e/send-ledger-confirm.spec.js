@@ -114,6 +114,13 @@ function stubQuotesAndNonce(electronApp) {
     }));
     replace('ens:resolve-reverse', () => ({ success: false }));
     replace('identity:get-status', () => ({ isUnlocked: true }));
+    // Send reads the balances afresh when it opens (#1585): answer with the
+    // ones openSendOnLedger seeds, not whatever the network says.
+    replace('wallet:get-balances', () => ({
+      success: true,
+      balances: { 'base-native': { formatted: '1.0', symbol: 'ETH' } },
+    }));
+    replace('wallet:clear-balance-cache', () => ({ success: true }));
     const chainData = process.mainModule.require(`${args.root}/src/main/networks/chain-data`);
     const read = chainData.request;
     chainData.request = (chainId, method, params, options) =>
