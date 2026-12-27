@@ -339,19 +339,27 @@ unavailable`, so Ant does not halve its window on a throttle.
    waiting for its remaining members, up to its budget.
 
 Only `eth_getLogs` is ranked. Ant's other reads and all wallet/app reads and
-broadcasts go without the Ant profile, so for them nothing is ranked or ends
-early. Since cored 0.50.0 (freedom-core #711, design 0005's Quorum), a quorum's
-`eth_call` and `eth_estimateGas` keep what its members said, Ant's and every
-other caller's: m members that report the same contract error (the same code,
-3 or a node's revert code, and the same data) are the quorum's answer, so the
-read fails with that revert and its data at once and no later source is asked
-(deviation `revert-agreement`); and where the round ends without a result, one
-member's JSON-RPC error with an integer code that isn't a revert (no data, no
-code 3, no "revert" in its text) becomes the read's error with its code,
-unless a later source has its own (`member-errors`), so "insufficient funds"
-reaches Ant as itself. For every other read a quorum member's own error still
-never replaces the aggregate "all chain sources failed" error, and a broadcast
-reports the last endpoint's error. A broadcast
+broadcasts go without the Ant profile, so the ranking above, and its early end
+on a range limit, don't apply to them. Since cored 0.50.0 (freedom-core #711,
+design 0005's Quorum), `eth_call` and `eth_estimateGas` keep what a quorum's
+members said, Ant's and every other caller's, in two cases:
+- **A shared revert** (deviation `revert-agreement`), only for a verifying
+  quorum (m > 1): m members that report the same eligible contract error within
+  the round's verification window (code 3, or a node's revert code with
+  ABI-encoded data; the same code and the same bytes) are the quorum's answer.
+  The read fails with that revert and its data, the other members are
+  cancelled, and no later source is asked. With m = 1, or past the window, a
+  revert stays a member failure, as before.
+- **No result** (`member-errors`): where the round ends without one, an
+  eligible member's JSON-RPC error (an integer code, at most 2 KiB, and no
+  revert: no data, no code 3, no "revert" in its text), the last such in
+  registry order within the round, becomes the read's error with its code,
+  unless a later source has its own. So "insufficient funds" reaches Ant as
+  itself.
+
+For every other read a quorum member's own error still never replaces the
+aggregate "all chain sources failed" error, and a broadcast reports the last
+endpoint's error. A broadcast
 whose outcome is uncertain reaches Ant as the bridge's own reply, `-32002`
 "Broadcast outcome uncertain; reconcile the signed transaction", whatever the
 endpoint said. One change does reach every direct/quorum caller:
