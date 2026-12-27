@@ -936,6 +936,57 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
     expect(paid.signed).toEqual([]);
   });
 
+  // freedom-cored 0.50.0 (freedom-core #736, deviation `send-network`): a
+  // send whose own `chainId` names another chain than the one it would go
+  // on is refused, `-32602` without data, before any prompt, rule or
+  // account check; one that is no quantity is refused too. Main passes the
+  // refusal to the page as the core gives it. Missing, null or empty, it
+  // names none, and the send goes on as before (`send-page-fields-ignored`,
+  // the reference case it changes, has no replay in the browser).
+  test('a send naming another network is the core\'s -32602 before any prompt or rule; a malformed chainId too; the chain in use, or none named, goes on', async () => {
+    const OTHER_NETWORK = {
+      code: -32602,
+      message: 'The transaction is for another network than chain 100, the one in use. Switch networks first.',
+    };
+    const MALFORMED = { code: -32602, message: 'Invalid transaction chainId' };
+    const site = key('5');
+    const page = await env.connected(`${site}/app`, 0);
+    // No rule yet: an ordinary send of this call would be asked.
+    const refusals = [
+      ['0x1', OTHER_NETWORK],
+      [1, OTHER_NETWORK],
+      ['0xa', OTHER_NETWORK],
+      ['mainnet', MALFORMED],
+      [-1, MALFORMED],
+      [true, MALFORMED],
+    ];
+    for (const [chainId, error] of refusals) {
+      expect([chainId, await page.ask('eth_sendTransaction', [{ ...CALL, chainId }])]).toEqual([chainId, { error }]);
+    }
+    expect(env.prompts().filter((shown) => shown.kind === 'eth.send')).toEqual([]);
+    // The core's own answers, each the page's as it is; no site turn taken,
+    // nothing signed.
+    expect(paid.replies).toEqual(refusals.map(([, error]) => ({ error })));
+    expect({ turns: paid.turns, signed: paid.signed }).toEqual({ turns: [], signed: [] });
+
+    // "Always allow" on the call: the rule doesn't answer one for another
+    // network either.
+    const ticked = await env.send(page, { alwaysAllow: true }, [{ ...CALL, chainId: '0x64' }]);
+    expect(ticked.answer.result).toMatch(HASH);
+    const prompted = env.prompts().length;
+    expect(await page.ask('eth_sendTransaction', [{ ...CALL, chainId: '0x1' }])).toEqual({ error: OTHER_NETWORK });
+    expect(paid.signed).toHaveLength(1);
+    expect(paid.ruleChecks).toEqual([]);
+    // The chain in use, or none named (null, an empty string): the rule
+    // answers, as before.
+    for (const chainId of [100, null, '']) {
+      const ruled = await page.ask('eth_sendTransaction', [{ ...CALL, chainId }]);
+      expect([chainId, ruled.result]).toEqual([chainId, paid.signed.at(-1).hash]);
+    }
+    expect(paid.signed).toHaveLength(4);
+    expect(env.prompts()).toHaveLength(prompted);
+  });
+
   test('a keyless document gets the core\'s 4100 for a send, with no prompt', async () => {
     const keyless = env.tab('data:text/html,<h1>keyless</h1>');
     expect(await keyless.ask('eth_sendTransaction', [CALL])).toEqual({ error: NO_ADDRESS });
