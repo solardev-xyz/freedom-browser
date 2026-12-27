@@ -386,6 +386,8 @@ async function loadSendScreen({
   tokens = null,
   // Whether the account's balances are read yet (balance-display.js).
   balancesKnown = true,
+  token: tokenOverride = null,
+  extraTokens = [],
 } = {}) {
   const balanceListeners = [];
   const failureListeners = [];
@@ -439,7 +441,7 @@ async function loadSendScreen({
   };
   global.CustomEvent = class { constructor(type, init) { this.type = type; Object.assign(this, init); } };
 
-  const token = { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null };
+  const token = tokenOverride || { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null };
   const refreshBalances = jest.fn();
   jest.doMock('./balance-display.js', () => ({
     refreshBalances,
@@ -447,7 +449,7 @@ async function loadSendScreen({
     balancesKnown: jest.fn(() => balancesKnown),
     onBalancesShown: jest.fn((fn) => balanceListeners.push(fn)),
     onBalancesFailed: jest.fn((fn) => failureListeners.push(fn)),
-    getTokensWithBalance: jest.fn(() => tokens || [token]),
+    getTokensWithBalance: jest.fn(() => tokens || [token, ...extraTokens]),
     getChainsWithBalance: jest.fn(() => chains),
     sortTokens: jest.fn((tokens) => tokens),
   }));
@@ -2459,7 +2461,9 @@ describe('round 18: one sidebar handoff, one review at a time', () => {
 
     await continueToReview(elements);
     expect(window.wallet.parseAmount).toHaveBeenLastCalledWith(max, 18);
-    expect(elements['send-review-amount'].textContent).toBe(`${max} xDAI`);
+    // Continue fixes a native MAX from the gas it is sent with (#1608): the
+    // review and the field show the same figure, MAX's estimate refined.
+    expect(elements['send-review-amount'].textContent).toBe(`${elements['send-amount'].value} xDAI`);
   });
 
   test('Continue pressed while MAX works out its figure takes the amount on the form: MAX writes nothing after, and its button is ready', async () => {
@@ -3700,5 +3704,288 @@ describe('round 19: one account per Send, from open to result', () => {
     expect(elements['send-asset-name'].textContent).toBe('xDAI');
     expect(elements['send-amount'].value).toBe('0.5');
     expect(elements['send-amount-error'].classList.contains('hidden')).toBe(true);
+  });
+});
+
+// #1608: MAX of a native coin kept back 21000 gas x maxFeePerGas + 10%, while
+// the transaction went out with the estimated limit + 20%, so every such send
+// failed with "insufficient funds".
+describe('send MAX of a native coin', () => {
+  const { parseUnits, formatUnits } = require('ethers');
+  const BALANCE = 1_000_000_000_000_000_000n; // 1 xDAI
+  // The fee and limits measured in the issue.
+  const FEE = 50_000_024n;
+  const eip1559 = (maxFeePerGas) => ({
+    success: true,
+    type: 'eip1559',
+    maxFeePerGas: String(maxFeePerGas),
+    maxPriorityFeePerGas: '50000000',
+    effectiveGasPrice: String(maxFeePerGas),
+  });
+
+  afterEach(() => {
+    jest.dontMock('./balance-display.js');
+    jest.dontMock('../tabs.js');
+    delete global.document;
+    delete global.window;
+    delete global.CustomEvent;
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  async function openMaxScreen(options = {}) {
+    const screen = await loadSendScreen(options);
+    const token = options.token || { key: 'gnosis-native', decimals: 18 };
+    screen.state.walletState.currentBalances = {
+      [token.key]: options.balance || { formatted: formatUnits(BALANCE, 18), raw: BALANCE.toString() },
+      ...options.extraBalances,
+    };
+    // Exact decimal-to-wei, like main's parseAmount, so what is sent is
+    // what the amount field and the review say.
+    window.wallet.parseAmount = jest.fn(async (amount, decimals) => ({
+      success: true,
+      value: parseUnits(amount, decimals).toString(),
+    }));
+    window.wallet.getGasPrice = jest.fn().mockResolvedValue(eip1559(FEE));
+    window.wallet.estimateGas = jest.fn().mockResolvedValue({ success: true, gasLimit: '25200' });
+    await screen.mod.openSend({ chainId: options.chainId || 100, tokenKey: token.key });
+    return screen;
+  }
+
+  const clickMax = async (elements) => {
+    elements['send-max-btn'].dispatch('click');
+    await flush();
+  };
+
+  const continueAndConfirm = async (elements, recipient = ADDRESS) => {
+    elements['send-recipient'].value = recipient;
+    elements['send-continue-btn'].dispatch('click');
+    await flush();
+    await flush();
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
+    elements['send-confirm-btn'].dispatch('click');
+    await flush();
+    expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+    return window.wallet.sendTransaction.mock.calls[0][0];
+  };
+
+  const feeOf = (tx) => BigInt(tx.gasLimit) * BigInt(tx.maxFeePerGas || tx.gasPrice);
+
+  test('value + gas limit x maxFeePerGas fits the balance, recipient entered after MAX', async () => {
+    const { elements } = await openMaxScreen();
+    await clickMax(elements);
+    const tx = await continueAndConfirm(elements);
+
+    expect(tx.gasLimit).toBe('25200');
+    expect(BigInt(tx.value) + feeOf(tx)).toBe(BALANCE);
+    // What the review showed is what was sent.
+    expect(elements['send-review-amount'].textContent).toBe(`${formatUnits(tx.value, 18)} xDAI`);
+    expect(elements['send-amount'].value).toBe(formatUnits(tx.value, 18));
+    expect(window.wallet.estimateGas).toHaveBeenCalledWith(expect.objectContaining({ includeL1Fee: true }));
+  });
+
+  test('a fee that rises between MAX and Continue is kept back at its new height', async () => {
+    const { elements } = await openMaxScreen();
+    await clickMax(elements);
+    window.wallet.getGasPrice.mockResolvedValue(eip1559(FEE * 3n));
+    const tx = await continueAndConfirm(elements);
+
+    expect(tx.maxFeePerGas).toBe(String(FEE * 3n));
+    expect(BigInt(tx.value) + feeOf(tx)).toBe(BALANCE);
+  });
+
+  test('a contract recipient that needs more gas for the final value gets the larger limit', async () => {
+    const { elements } = await openMaxScreen();
+    window.wallet.estimateGas
+      .mockResolvedValueOnce({ success: true, gasLimit: '60000', l1Fee: '0' })
+      .mockResolvedValueOnce({ success: true, gasLimit: '65000' });
+    await clickMax(elements);
+    const tx = await continueAndConfirm(elements);
+
+    expect(tx.gasLimit).toBe('65000');
+    expect(BigInt(tx.value) + feeOf(tx)).toBe(BALANCE);
+  });
+
+  test('the L1 data fee is kept back on an OP-stack chain', async () => {
+    const l1Fee = 3_000_000_000n;
+    const { elements } = await openMaxScreen({ chains: [{ chainId: 8453, name: 'Base' }], chainId: 8453 });
+    window.wallet.estimateGas.mockResolvedValue({ success: true, gasLimit: '25200', l1Fee: String(l1Fee) });
+    await clickMax(elements);
+    const tx = await continueAndConfirm(elements);
+
+    expect(BigInt(tx.value) + feeOf(tx) + l1Fee).toBe(BALANCE);
+  });
+
+  test('without a gas price at MAX, Continue still fixes the amount from the real fee', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { elements } = await openMaxScreen();
+    window.wallet.getGasPrice.mockResolvedValueOnce({ success: false, error: 'no price' });
+    await clickMax(elements);
+    expect(elements['send-amount'].value).toBe('0.9999');
+
+    const tx = await continueAndConfirm(elements);
+    expect(BigInt(tx.value) + feeOf(tx)).toBe(BALANCE);
+  });
+
+  test('an amount typed after MAX is sent exactly as typed', async () => {
+    const { elements } = await openMaxScreen();
+    await clickMax(elements);
+    elements['send-amount'].value = '0.5';
+    elements['send-amount'].dispatch('input');
+    const tx = await continueAndConfirm(elements);
+
+    expect(tx.value).toBe(parseUnits('0.5', 18).toString());
+    expect(window.wallet.estimateGas).toHaveBeenCalledTimes(1);
+    expect(window.wallet.estimateGas).not.toHaveBeenCalledWith(expect.objectContaining({ includeL1Fee: true }));
+  });
+
+  test.each([false, true])(
+    'MAX to a name: typing while it resolves refuses the stale MAX amount (typed: %s)',
+    async (typed) => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const { elements } = await openMaxScreen();
+      const resolving = deferred();
+      window.electronAPI.resolveEnsAddress = jest.fn(() => resolving.promise);
+      await clickMax(elements);
+      const maxAmount = elements['send-amount'].value;
+      // The fee rises before Continue, so a fixed MAX differs from MAX's.
+      window.wallet.getGasPrice.mockResolvedValue(eip1559(FEE * 3n));
+
+      elements['send-recipient'].value = 'vitalik.eth';
+      elements['send-continue-btn'].dispatch('click');
+      await flush();
+      expect(window.electronAPI.resolveEnsAddress).toHaveBeenCalled();
+      if (typed) {
+        elements['send-amount'].value = '0.5';
+        elements['send-amount'].dispatch('input');
+      }
+      resolving.resolve({ success: true, name: 'vitalik.eth', address: ADDRESS });
+      await flush();
+      await flush();
+
+      if (typed) {
+        // Typing abandons the preparation here, quietly (as without MAX):
+        // no review, no error, and the typed amount stays.
+        expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+        expect(elements['send-general-error'].classList.contains('hidden')).toBe(true);
+        expect(elements['send-amount'].value).toBe('0.5');
+        expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+        return;
+      }
+      expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
+      expect(elements['send-amount'].value).not.toBe(maxAmount);
+      elements['send-confirm-btn'].dispatch('click');
+      await flush();
+      const tx = window.wallet.sendTransaction.mock.calls[0][0];
+      expect(BigInt(tx.value) + feeOf(tx)).toBe(BALANCE);
+    },
+  );
+
+  describe('switching asset after Continue on a native MAX', () => {
+    const BZZ = {
+      key: 'gnosis-bzz', symbol: 'BZZ', decimals: 16,
+      address: '0x3333333333333333333333333333333333333333',
+    };
+    const openWithBzz = () => openMaxScreen({
+      extraTokens: [BZZ],
+      extraBalances: { [BZZ.key]: { formatted: '50', raw: '500000000000000000' } },
+    });
+    // Through the real asset dropdown: index 0 is xDAI, 1 is BZZ.
+    const pickAsset = (elements, index) => {
+      elements['send-asset-btn'].dispatch('click');
+      elements['send-asset-list'].children[index].dispatch('click');
+    };
+    const pickBzz = (elements) => pickAsset(elements, 1);
+    // Here a switch abandons the preparation and takes MAX's amount with it
+    // (a maximum of one asset is never another's, #1599): no review, and
+    // nothing derived from the other asset.
+    const expectRefused = (elements) => {
+      expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+      expect(elements['send-amount'].value).toBe('');
+      expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+      // No estimate ever carried a native value computed against BZZ.
+      for (const [params] of window.wallet.estimateGas.mock.calls) {
+        if (params.to === BZZ.address) expect(params.value).toBe('0');
+      }
+    };
+
+    test('while the recipient name resolves', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const { elements } = await openWithBzz();
+      window.wallet.buildErc20Data = jest.fn().mockResolvedValue({ success: true, data: '0xa9059cbb' });
+      const resolving = deferred();
+      window.electronAPI.resolveEnsAddress = jest.fn(() => resolving.promise);
+      await clickMax(elements);
+
+      elements['send-recipient'].value = 'vitalik.eth';
+      elements['send-continue-btn'].dispatch('click');
+      await flush();
+      pickBzz(elements);
+      resolving.resolve({ success: true, name: 'vitalik.eth', address: ADDRESS });
+      await flush();
+      await flush();
+
+      expectRefused(elements);
+    });
+
+    test('while the gas is estimated', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const { elements } = await openWithBzz();
+      const estimating = deferred();
+      await clickMax(elements);
+      window.wallet.estimateGas.mockImplementationOnce(() => estimating.promise);
+
+      elements['send-recipient'].value = ADDRESS;
+      elements['send-continue-btn'].dispatch('click');
+      await flush();
+      expect(window.wallet.estimateGas).toHaveBeenCalledTimes(1);
+      pickBzz(elements);
+      estimating.resolve({ success: true, gasLimit: '25200' });
+      await flush();
+      await flush();
+
+      expectRefused(elements);
+    });
+
+    // main's third case (back to xDAI, MAX's old amount sent as typed)
+    // can't arise here: the switch to BZZ already emptied the field, as this
+    // branch's own asset tests check.
+  });
+
+  test('a balance the fee has outgrown by review never reaches review', async () => {
+    const { elements } = await openMaxScreen({ balance: { formatted: '0.000001', raw: '1000000000000' } });
+    window.wallet.getGasPrice.mockResolvedValueOnce(eip1559(1n));
+    await clickMax(elements);
+    expect(BigInt(parseUnits(elements['send-amount'].value, 18))).toBeGreaterThan(0n);
+
+    elements['send-recipient'].value = ADDRESS;
+    elements['send-continue-btn'].dispatch('click');
+    await flush();
+    await flush();
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+    expect(elements['send-general-error'].textContent).toBe('Not enough xDAI to pay the network fee');
+    expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  test('a Safe sends its whole native balance: the executor pays the fee', async () => {
+    const { state, elements } = await openMaxScreen();
+    state.walletState.derivedWallets = [{ index: 0, type: 'safe' }];
+    await clickMax(elements);
+
+    expect(elements['send-amount'].value).toBe(formatUnits(BALANCE, 18));
+    expect(window.wallet.getGasPrice).not.toHaveBeenCalled();
+  });
+
+  test('token MAX still sends the whole balance', async () => {
+    const usdc = { key: 'gnosis-usdc', symbol: 'USDC', decimals: 6, address: '0x2222222222222222222222222222222222222222' };
+    const { elements } = await openMaxScreen({
+      token: usdc,
+      balance: { formatted: '123.456789', raw: '123456789' },
+    });
+    window.wallet.buildErc20Data = jest.fn().mockResolvedValue({ success: true, data: '0xa9059cbb' });
+    await clickMax(elements);
+    await continueAndConfirm(elements);
+
+    expect(window.wallet.buildErc20Data).toHaveBeenLastCalledWith(ADDRESS, '123456789');
   });
 });

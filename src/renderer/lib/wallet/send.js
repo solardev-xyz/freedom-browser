@@ -238,6 +238,10 @@ let sendTxState = {
   // clearing one half can't leak a stale other half.
   recipientResolution: null,
   amount: '',
+  // { tokenKey, chainId, amount } while the amount field holds what MAX put
+  // there for a native coin; null once the user types. Review recomputes such
+  // an amount from the gas limit and fee the transaction is really sent with.
+  maxIntent: null,
   gasLimit: null,
   maxFeePerGas: null,
   maxPriorityFeePerGas: null,
@@ -423,6 +427,8 @@ function setupSendScreen() {
       touchSendField('amount');
       // Typed: the user's figure now, not a MAX of the asset before.
       sendMaxFor = null;
+      // A typed amount is the user's, never MAX's to recompute (#1608).
+      sendTxState.maxIntent = null;
       clearSendError('amount');
       // A typed (or deleted) amount replaces the one a preparation on its
       // way has taken, and a MAX still being worked out: Review shows only
@@ -744,6 +750,7 @@ function resetSendState() {
     recipient: '',
     recipientResolution: null,
     amount: '',
+    maxIntent: null,
     gasLimit: null,
     maxFeePerGas: null,
     maxPriorityFeePerGas: null,
@@ -1476,6 +1483,8 @@ function selectSendAsset(token) {
   }
   sendMaxFor = null;
 
+  // MAX's amount belongs to the asset it was taken from.
+  if (sendTxState.selectedToken?.key !== token?.key) sendTxState.maxIntent = null;
   sendTxState.selectedToken = token;
 
   if (sendAssetName) sendAssetName.textContent = token.symbol;
@@ -1566,8 +1575,11 @@ async function handleSendMax() {
     // MAX edits the amount, so it ends a preparation on its way, as typing
     // does: Review shows only what a Continue took from the form.
     abandonSendPrep();
-    // For ERC-20 tokens, use full balance: at once, so nothing waits.
-    if (sendTxState.selectedToken.address !== null) {
+    sendTxState.maxIntent = null;
+    // Tokens pay no gas from their own balance, and a Safe's execution fee is
+    // paid by the executor account, not by the Safe: both send it all, at
+    // once, so nothing waits.
+    if (sendTxState.selectedToken.address !== null || activeSafeWallet()) {
       abandonSendMax();
       sendAmountInput.value = balance.formatted;
       sendMaxFor = tokenKey;
@@ -1583,12 +1595,15 @@ async function handleSendMax() {
     sendMaxRun = run;
     const epoch = sendEpoch;
     const token = sendTxState.selectedToken;
-    const current = () => sendMaxRun === run && epoch === sendEpoch && sendTxState.selectedToken === token;
+    const chainId = sendTxState.chainId;
+    const current = () =>
+      sendMaxRun === run && epoch === sendEpoch && sendTxState.selectedToken === token && sendTxState.chainId === chainId;
 
-    // For native tokens, estimate actual gas cost
-    const chainId = sendTxState.selectedToken.chainId;
+    // Native coin: this fills in an estimate. The final amount is fixed on
+    // Continue (see applyMaxIntent), once the real gas limit and fee are
+    // known (#1608).
     const balanceWei = BigInt(balance.raw || '0');
-
+    let maxWei;
     try {
       if (sendMaxBtn) {
         sendMaxBtn.textContent = '…';
@@ -1600,20 +1615,13 @@ async function handleSendMax() {
       // Main's own failure answer names no price: the fallback below, not a
       // gas cost of zero.
       if (gasPrices?.success === false) throw new Error(gasPrices.error || 'No gas price');
-      const gasLimit = 21000n;
-      const gasPrice = BigInt(gasPrices.maxFeePerGas || gasPrices.gasPrice || '0');
-      const gasCost = (gasLimit * gasPrice * 110n) / 100n;
-      const maxWei = balanceWei > gasCost ? balanceWei - gasCost : 0n;
-
-      const decimals = token.decimals || 18;
-      const maxAmount = formatWeiToDecimal(maxWei, decimals);
-
-      sendAmountInput.value = maxAmount;
+      const feePerGas = BigInt(gasPrices.maxFeePerGas || gasPrices.gasPrice || '0');
+      // A plain transfer, with the same 20% buffer estimateGas adds.
+      maxWei = maxNativeSendWei(balanceWei, (PLAIN_TRANSFER_GAS * 120n) / 100n, feePerGas);
     } catch (err) {
       if (!current()) return;
       console.error('[WalletUI] Failed to estimate gas for MAX:', err);
-      const fallbackMax = Math.max(0, parseFloat(balance.formatted) - 0.0001);
-      sendAmountInput.value = fallbackMax.toString();
+      maxWei = maxNativeSendWei(balanceWei, 0n, 0n, MAX_FALLBACK_RESERVE_WEI);
     } finally {
       if (sendMaxBtn && current()) {
         sendMaxBtn.textContent = 'MAX';
@@ -1622,11 +1630,24 @@ async function handleSendMax() {
     }
     if (!current()) return;
     sendMaxRun = null;
+    const amount = formatWeiToDecimal(maxWei, token.decimals || 18);
+    sendAmountInput.value = amount;
     sendMaxFor = tokenKey;
+    sendTxState.maxIntent = { tokenKey, chainId, amount };
 
     clearSendError('amount');
     updateSendContinueButton();
   }
+}
+
+const PLAIN_TRANSFER_GAS = 21000n;
+// Kept back when no gas price can be read; Continue replaces it anyway.
+const MAX_FALLBACK_RESERVE_WEI = 100_000_000_000_000n; // 0.0001
+
+/** Balance minus gasLimit x fee per gas minus any extra fee, floored at 0. */
+function maxNativeSendWei(balanceWei, gasLimit, feePerGas, extraFeeWei = 0n) {
+  const reserve = gasLimit * feePerGas + extraFeeWei;
+  return balanceWei > reserve ? balanceWei - reserve : 0n;
 }
 
 // The asset a MAX amount on the form was worked out for (null: the amount
@@ -1774,6 +1795,10 @@ async function handleSendContinue() {
   if (!recipientClass.ok || !validateAmount()) {
     return;
   }
+  // Read MAX's intent together with the amount it belongs to, before any
+  // await: typing during name resolution clears it, and applyMaxIntent then
+  // refuses the stale amount instead of reviewing it unfixed.
+  const maxIntent = liveMaxIntent();
 
   if (sendContinueBtn) {
     sendContinueBtn.disabled = true;
@@ -1821,7 +1846,7 @@ async function handleSendContinue() {
     if (sendContinueBtn) sendContinueBtn.textContent = 'Loading…';
     // Safe sends: the executor pays the (execTransaction) fee, quoted
     // after signatures exist — there is no meaningful estimate here.
-    const gasEstimate = activeSafeWallet() ? Promise.resolve() : estimateTransactionGas(stale);
+    const gasEstimate = activeSafeWallet() ? Promise.resolve() : estimateTransactionGas(stale, maxIntent);
     const [, reverseResult] = await Promise.all([gasEstimate, reverseLookup]);
     if (stale()) return;
     if (resolutionChainId !== sendTxState.chainId) {
@@ -1982,9 +2007,19 @@ async function resolveRecipientEns(name, isStale = () => false) {
 }
 
 
-async function estimateTransactionGas(isStale = () => false) {
+/**
+ * @param {Function} isStale whether this preparation has been abandoned.
+ * @param {object|null} maxIntent MAX's intent as read when Continue was
+ *   pressed (see handleSendContinue), not re-read here after its awaits.
+ */
+async function estimateTransactionGas(isStale = () => false, maxIntent = null) {
   const token = sendTxState.selectedToken;
   if (!token) throw new Error('No token selected');
+  // The asset was switched after Continue was pressed (while a name
+  // resolved): MAX's native amount must not be applied to another asset.
+  if (maxIntent && (token.key !== maxIntent.tokenKey || token.address !== null)) {
+    throw new Error('The asset changed. Press Continue again.');
+  }
 
   const from = walletState.fullAddresses.wallet;
   const to = sendTxState.recipient;
@@ -2001,6 +2036,7 @@ async function estimateTransactionGas(isStale = () => false) {
   if (token.address === null) {
     estimateParams.to = to;
     estimateParams.value = amountWei;
+    if (maxIntent) estimateParams.includeL1Fee = true;
   } else {
     const dataResult = await window.wallet.buildErc20Data(to, amountWei);
     if (!dataResult.success) {
@@ -2034,10 +2070,87 @@ async function estimateTransactionGas(isStale = () => false) {
     sendTxState.maxPriorityFeePerGas = null;
   }
 
+  if (maxIntent) {
+    await applyMaxIntent(maxIntent, token, estimateParams, BigInt(gasResult.l1Fee || '0'), isStale);
+    if (isStale()) return;
+  }
+
   const effectiveGasPrice = BigInt(priceResult.effectiveGasPrice || priceResult.gasPrice || '0');
   const gasLimit = BigInt(sendTxState.gasLimit);
   const estimatedFeeWei = effectiveGasPrice * gasLimit;
   sendTxState.estimatedFee = estimatedFeeWei.toString();
+}
+
+/** The MAX intent, if the amount about to be reviewed is still MAX's. */
+function liveMaxIntent() {
+  const intent = sendTxState.maxIntent;
+  const token = sendTxState.selectedToken;
+  if (!intent || !token || token.address !== null || activeSafeWallet()) return null;
+  if (
+    intent.tokenKey !== token.key ||
+    intent.chainId !== sendTxState.chainId ||
+    intent.amount !== sendTxState.amount
+  ) {
+    return null;
+  }
+  return intent;
+}
+
+/**
+ * Fix a native MAX amount from the gas limit and fee this transaction is
+ * signed with: balance - gasLimit x (maxFeePerGas or gasPrice) - the
+ * OP-stack L1 data and operator fee, so the sum never exceeds the balance
+ * (#1608). The result replaces
+ * the amount the review shows and Confirm sends, and the amount field.
+ */
+async function applyMaxIntent(intent, token, estimateParams, l1FeeWei, isStale = () => false) {
+  // The asset the estimate was made for; a switch since then is refused
+  // below, never answered with this asset's balance under another's name.
+  if (token.key !== intent.tokenKey || token.address !== null) {
+    throw new Error('The asset changed. Press Continue again.');
+  }
+  const balance = walletState.currentBalances[token.key];
+  if (!balance?.raw) throw new Error('Balance unavailable. Try again.');
+  const balanceWei = BigInt(balance.raw);
+  const feePerGas = BigInt(sendTxState.maxFeePerGas || sendTxState.gasPrice || '0');
+  if (feePerGas <= 0n) throw new Error('Failed to get gas price');
+
+  let gasLimit = BigInt(sendTxState.gasLimit);
+  let maxWei = maxNativeSendWei(balanceWei, gasLimit, feePerGas, l1FeeWei);
+  if (maxWei > 0n && maxWei.toString() !== String(estimateParams.value)) {
+    // Estimated for a different value: ask again for the one that is sent
+    // (a contract recipient can use more gas for it) and keep the larger.
+    const again = await window.wallet.estimateGas({ ...estimateParams, value: maxWei.toString() });
+    // An abandoned preparation (the user typed, changed asset or network,
+    // or pressed MAX again) writes nothing.
+    if (isStale()) return;
+    if (!again.success) throw new Error(again.error || 'Gas estimation failed');
+    if (BigInt(again.gasLimit) > gasLimit) {
+      gasLimit = BigInt(again.gasLimit);
+      sendTxState.gasLimit = again.gasLimit;
+    }
+    // An OP-stack operator fee grows with the gas limit.
+    const againL1FeeWei = BigInt(again.l1Fee || '0');
+    if (againL1FeeWei > l1FeeWei) l1FeeWei = againL1FeeWei;
+    maxWei = maxNativeSendWei(balanceWei, gasLimit, feePerGas, l1FeeWei);
+  }
+  if (maxWei <= 0n) {
+    throw new Error(`Not enough ${token.symbol || 'balance'} to pay the network fee`);
+  }
+  // A network change is refused by handleSendContinue after this returns.
+  if (sendTxState.chainId !== intent.chainId) return;
+  // The user changed asset, or typed, while this was estimated.
+  if (sendTxState.selectedToken !== token) {
+    throw new Error('The asset changed. Press Continue again.');
+  }
+  if (sendTxState.maxIntent !== intent) {
+    throw new Error('The amount changed. Press Continue again.');
+  }
+
+  const amount = formatWeiToDecimal(maxWei, token.decimals || 18);
+  sendTxState.amount = amount;
+  intent.amount = amount;
+  if (sendAmountInput) sendAmountInput.value = amount;
 }
 
 function populateSendReview(review) {
