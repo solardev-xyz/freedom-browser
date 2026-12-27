@@ -1,0 +1,26 @@
+{
+  "https://checkpoint.gnosischain.com/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"1986264\",\"root\":\"0x3ac79b807c5d0fe4227003640f37d9402f6400691d83086c68e174e30fba083f\"},\"current_justified\":{\"epoch\":\"1986265\",\"root\":\"0xb94526b0b78359c35548505f52141d2ee598cc19176a8656991c55828937c2a6\"},\"previous_justified\":{\"epoch\":\"1986264\",\"root\":\"0x3ac79b807c5d0fe4227003640f37d9402f6400691d83086c68e174e30fba083f\"}}}"
+  },
+  "https://checkpoint.gnosischain.com/eth/v1/beacon/blocks/31780223/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"3ac79b807c5d0fe4227003640f37d9402f6400691d83086c68e174e30fba083f\"}}"
+  },
+  "https://gnosis-beacon-api.publicnode.com/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"execution_optimistic\":false,\"finalized\":false,\"data\":{\"previous_justified\":{\"epoch\":\"1986264\",\"root\":\"0x3ac79b807c5d0fe4227003640f37d9402f6400691d83086c68e174e30fba083f\"},\"current_justified\":{\"epoch\":\"1986265\",\"root\":\"0xb94526b0b78359c35548505f52141d2ee598cc19176a8656991c55828937c2a6\"},\"finalized\":{\"epoch\":\"1986264\",\"root\":\"0x3ac79b807c5d0fe4227003640f37d9402f6400691d83086c68e174e30fba083f\"}}}"
+  },
+  "https://checkpoint-sync-gnosis.dappnode.net/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"1986264\",\"root\":\"0x3ac79b807c5d0fe4227003640f37d9402f6400691d83086c68e174e30fba083f\"},\"current_justified\":{\"epoch\":\"1986265\",\"root\":\"0xb94526b0b78359c35548505f52141d2ee598cc19176a8656991c55828937c2a6\"},\"previous_justified\":{\"epoch\":\"1986264\",\"root\":\"0x3ac79b807c5d0fe4227003640f37d9402f6400691d83086c68e174e30fba083f\"}}}"
+  },
+  "https://gnosis-beacon-api.publicnode.com/eth/v1/beacon/blocks/31780223/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"0x3ac79b807c5d0fe4227003640f37d9402f6400691d83086c68e174e30fba083f\"},\"execution_optimistic\":false,\"finalized\":true}"
+  },
+  "https://checkpoint-sync-gnosis.dappnode.net/eth/v1/beacon/blocks/31780223/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"3ac79b807c5d0fe4227003640f37d9402f6400691d83086c68e174e30fba083f\"}}"
+  }
+}
