@@ -1,6 +1,6 @@
 {
   "name": "freedom-browser",
-  "version": "0.8.9-dev",
+  "version": "0.8.9-rc.1",
   "license": "MPL-2.0",
   "description": "Freedom – A browser for the decentralized web, with Swarm, IPFS, onchain apps, and ENS as first-class protocols.",
   "author": {
@@ -455,7 +455,7 @@
     "aedes": "^1.1.2",
     "babel-jest": "^30.4.1",
     "dotenv-cli": "^11.0.0",
-    "electron": "^45.2.1",
+    "electron": "^45.8.0",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.1",
     "eslint": "^10.12.0",
@@ -487,7 +487,12 @@
   },
   "overrides": {
     "@earendil-works/pi-coding-agent": {
+      "cross-spawn": "^7.1.2",
+      "minimatch": "^11.0.13",
       "undici": "^8.12.3"
+    },
+    "@earendil-works/pi-mcp": {
+      "cross-spawn": "^7.1.2"
     },
     "@metamask/utils": {
       "uuid": "^14.0.0"

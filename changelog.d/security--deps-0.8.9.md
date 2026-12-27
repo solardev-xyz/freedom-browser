@@ -1,0 +1,11 @@
+- Updated runtime dependencies:
+  - Electron 45.2.1 to 45.8.0 (Chromium 156.0.8078.75 to 156.0.8078.149, Node 24.22.1 to 24.24.0)
+  - `@ensdomains/content-hash` 3.1.1 to 3.2.0
+  - `@ledgerhq/hw-app-eth` 7.11.1 to 7.15.0
+  - `@safe-global/protocol-kit` 8.0.11 to 8.0.13
+  - `@scure/bip39` 2.4.0 to 2.5.0
+  - `@x402/core` 2.29.0 to 2.34.0
+  - `@x402/evm` 2.29.0 to 2.34.0
+  - `better-sqlite3` 13.0.3 to 13.2.0
+  - `ws` 8.22.0 to 8.23.3
+  - `cross-spawn` 7.0.6 to 7.1.2 in the AI agent
