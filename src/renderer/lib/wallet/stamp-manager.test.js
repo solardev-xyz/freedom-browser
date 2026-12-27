@@ -1253,13 +1253,13 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
       null,
       // When its coverage ends, a fact; Keep Longer stays its action, never
       // advised (round 35).
-      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then.",
+      "This batch's coverage ends in 3 days 1 hour. Uploads no other storage pays for stop being kept on Swarm then.",
     ],
     [
       "a site's batch",
       SITE,
       // Who added it, never that the site renews it (round 35).
-      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then. storage.example added it.",
+      "This batch's coverage ends in 3 days 1 hour. Uploads no other storage pays for stop being kept on Swarm then. storage.example added it.",
     ],
   ])('%s says when its coverage ends, within a week of it', async (_label, fundedBy, text) => {
     const { elements } = await load({
@@ -1267,6 +1267,19 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
       stamps: [{ ...BATCH, fundedBy, ttlSeconds: 3 * 86400 + 3600 }],
     });
     expect(warnings(cards(elements)[0])).toEqual([text]);
+  });
+
+  // #1609: a 2-day batch bought a minute ago read "1 day" everywhere.
+  test('a fresh 2-day batch reads 1 day 23 hours, never more than is left', async () => {
+    const { elements } = await load({
+      state: withWallet(ready()),
+      stamps: [{ ...BATCH, ttlSeconds: 2 * 86400 - 60 }],
+    });
+    const [card] = cards(elements);
+    expect(rowValue(card, 'Time remaining')).toBe('1 day 23 hours');
+    expect(warnings(card)).toEqual([
+      "This batch's coverage ends in 1 day 23 hours. Uploads no other storage pays for stop being kept on Swarm then.",
+    ]);
   });
 
   test('an expired batch says so, and that its content is no longer kept', async () => {
@@ -1453,7 +1466,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
       'Keep Longer',
     ]);
     expect(warnings(card)).toEqual([
-      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then.",
+      "This batch's coverage ends in 3 days 1 hour. Uploads no other storage pays for stop being kept on Swarm then.",
       'Nearly full: once it is, Freedom stores nothing more with it.',
     ]);
 
@@ -1463,7 +1476,7 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     [card] = cards(loaded.elements);
     expect(buttons(card, '.stamp-batch-action-btn')).toHaveLength(0);
     expect(warnings(card)).toEqual([
-      "This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then.",
+      "This batch's coverage ends in 3 days 1 hour. Uploads no other storage pays for stop being kept on Swarm then.",
       'Nearly full: once it is, Freedom stores nothing more with it.',
     ]);
   });
@@ -2165,7 +2178,7 @@ describe('moving uploads to another batch (#1406)', () => {
     await open({ state: state(), stamps: [EXPIRING, ...others()], node: node(uploads()) });
     const card = cards(screen.elements)[0];
     const advice = card.querySelectorAll('.ui-callout__body').map((body) => body.textContent).filter((text) => text.includes('coverage ends'));
-    expect(advice).toEqual(["This batch's coverage ends in 3 days. Uploads no other storage pays for stop being kept on Swarm then."]);
+    expect(advice).toEqual(["This batch's coverage ends in 3 days 1 hour. Uploads no other storage pays for stop being kept on Swarm then."]);
     expect(card.textContent ?? '').not.toMatch(/only it keeps|relies on it alone/);
     expect(button(card, 'Keep Longer')).toBeDefined();
   });

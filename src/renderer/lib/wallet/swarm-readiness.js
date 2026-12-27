@@ -48,6 +48,23 @@ export function formatDays(days) {
   return days === 1 ? '1 day' : `${days} days`;
 }
 
+/**
+ * How long a postage batch has left, from its TTL in seconds (> 0). Every
+ * unit is rounded down, so it never reads as more time than is left; under a
+ * week the hours stand next to the days, so a 2-day batch bought a minute
+ * ago reads "1 day 23 hours", not "1 day" (#1609).
+ */
+export function formatTimeLeft(seconds) {
+  const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+  const days = Math.floor(seconds / 86_400);
+  if (days >= 7) return count(days, 'day');
+  const hours = Math.floor((seconds % 86_400) / 3_600);
+  if (days > 0) return hours > 0 ? `${count(days, 'day')} ${count(hours, 'hour')}` : count(days, 'day');
+  if (hours > 0) return count(hours, 'hour');
+  const minutes = Math.floor(seconds / 60);
+  return minutes > 0 ? count(minutes, 'minute') : 'less than a minute';
+}
+
 export function describePlan(plan) {
   return `Up to ${formatStorageSize(plan.usableBytes)} for ${formatDays(plan.days)}`;
 }

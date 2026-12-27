@@ -1,0 +1,1 @@
+- Storage bought for a few days no longer shows a day less than it has left, and shows hours under a week ([#1609](https://github.com/solardev-xyz/freedom-browser/issues/1609))
