@@ -2525,8 +2525,11 @@ jobs:
       # account (0012's "The phone panel (PHN-3)"). Every session
       # and its code run in the window's phone panel, a view main owns, and
       # the specs read the code there. The page is checked out at a pinned commit:
-      # freedom-bridge#2's merge, the first that speaks openlv 0.2.0 as the app
-      # does (the 0.0.3 page before it never completes the handshake).
+      # freedom-bridge#3's merge, which main's phone step pins too (#1539). It
+      # speaks openlv 0.2.0 as the app does, as since freedom-bridge#2 (the
+      # 0.0.3 page before it never completes the handshake), and says
+      # "Connected" rather than "Disconnected" once Freedom ends a session the
+      # phone approved.
       # FREEDOM_PHONE_E2E_REQUIRED=1 turns a missing checkout, anvil or fork
       # RPC into a failure, not a green skip; a missing Chromium already fails
       # the phone fixture's launch.
@@ -2535,7 +2538,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-bridge
-          ref: b40d9a3b80dfcda81dfe9d05240f44251d4ade9c
+          ref: 259eab1f28d8876dfb8aec9649db6fa08aa206f8
           path: .freedom-bridge
           persist-credentials: false
 
