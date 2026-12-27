@@ -541,6 +541,16 @@ class KeyringUnansweredError extends Error {
 const KEYSTORE_CHANGED_MESSAGE =
   "Swarm's keystore changed while Freedom started the node. Start the node again.";
 
+// The secrets file the core keeps the node's password key record in
+// (`storage` with `data.file: "secrets"`): from cored 0.50.0 (freedom-core
+// #758) also where the directory flush of a new key's record fails, before
+// any key is made, and the next start goes through. The core's error would
+// read as quick unlock's (key-store-messages.js), which this start isn't.
+const SECRETS_FILE_MESSAGE =
+  "Swarm node not started: Freedom couldn't save the node's password record in this profile's " +
+  'secrets file (secrets.json, in its identity folder). ' +
+  'Start the node again, and contact support if it keeps failing.';
+
 /**
  * Why a start's password step stops, from one of the core's errors: a dead
  * credential takes #946's re-inject message (the key gone or refused), a
@@ -554,6 +564,9 @@ function keystoreStartError(err) {
   if (verdict === 'unanswered') return new KeyringUnansweredError(err);
   if (err?.code === 'not_found' && err.data?.reason === 'keystore_changed') {
     return new Error(KEYSTORE_CHANGED_MESSAGE, { cause: err });
+  }
+  if (err?.code === 'storage' && err.data?.file === 'secrets') {
+    return new Error(SECRETS_FILE_MESSAGE, { cause: err });
   }
   return new Error(
     `Could not get the node's keystore password from the identity core: ${err?.message || err}`,
