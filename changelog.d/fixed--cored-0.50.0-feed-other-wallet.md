@@ -1,1 +1,1 @@
-- A site's Swarm feed update after you changed wallets is refused without asking, instead of publishing what no reader of the feed finds ([#PR](https://github.com/solardev-xyz/freedom-browser/pull/PR))
+- A site's Swarm feed update after you changed wallets is refused without asking, instead of publishing what no reader of the feed finds ([#1644](https://github.com/solardev-xyz/freedom-browser/pull/1644))

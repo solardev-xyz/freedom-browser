@@ -1,1 +1,1 @@
-- A site's payment that names another network than the one in use is refused before any prompt, and asks the site to switch networks first ([#PR](https://github.com/solardev-xyz/freedom-browser/pull/PR))
+- A site's payment that names another network than the one in use is refused before any prompt, and asks the site to switch networks first ([#1644](https://github.com/solardev-xyz/freedom-browser/pull/1644))
