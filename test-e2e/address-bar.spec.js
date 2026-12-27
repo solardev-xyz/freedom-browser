@@ -33,6 +33,38 @@ for (const gateway of ['ipfs.io', 'dweb.link', '127.0.0.1', 'localhost:8080']) {
   });
 }
 
+// #1582 R1-M1: a gateway address typed without `http://` is read like its
+// `http://` spelling, as IPFS, not as a plain http page on the gateway host.
+// With the node stopped that difference is visible: IPFS input gets the
+// "node is not running" page, a plain http page would just load.
+test('a scheme-less gateway host:port/ipfs/<cid> is IPFS, like its http:// spelling', async ({
+  window,
+  electronApp,
+}) => {
+  const cid = 'QmbWqxBEKC3P8tqsKc98xmWNzrzDtRLMiMPL8wBuTGsMnR';
+  await electronApp.evaluate(() => {
+    const registry = process.mainModule.require('./src/main/service-registry');
+    registry.updateService('ipfs', { mode: 'disabled' });
+  });
+  const input = window.locator('[data-test="address-input"]');
+  const pageText = () => evalInActiveWebview(window, 'document.body?.innerText || ""');
+  const outcome = async (typed) => {
+    await input.click();
+    await input.fill(typed);
+    await input.press('Enter');
+    await expect.poll(pageText).toMatch(/IPFS node is not running/);
+    return input.inputValue();
+  };
+
+  await outcome(`ipfs://${cid}`);
+  const withScheme = await outcome(`http://127.0.0.1:8080/ipfs/${cid}`);
+  for (const gateway of ['127.0.0.1:8080', 'localhost:8080', '[::1]:8080']) {
+    const shown = await outcome(`${gateway}/ipfs/${cid}`);
+    expect(shown).toBe(withScheme.replace('127.0.0.1:8080', gateway));
+  }
+  await window.screenshot({ path: test.info().outputPath('scheme-less-gateway.png') });
+});
+
 const evalInActiveWebview = (window, snippet) =>
   window.evaluate(async (source) => {
     const webview = document.querySelector('webview:not(.hidden)');

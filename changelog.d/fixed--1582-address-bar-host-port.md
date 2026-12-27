@@ -1,0 +1,2 @@
+- An address typed with a port and no `http://`, such as `localhost:8000/path`, opens the page ([#1582](https://github.com/solardev-xyz/freedom-browser/issues/1582))
+  - `localhost:8000` and `nas.lan:5000` did nothing, and `127.0.0.1:8080` or `[::1]:3000` went to the search engine
