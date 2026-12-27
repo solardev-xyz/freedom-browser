@@ -1,1 +1,0 @@
-- A tab no longer keeps loading after a Settings link on its page switches to the Settings tab that is already open ([#1493](https://github.com/solardev-xyz/freedom-browser/issues/1493))
