@@ -118,6 +118,14 @@ All notable changes to Freedom will be documented in this file.
 - Storage bought for a few days no longer shows a day less than it has left, and shows hours under a week ([#1609](https://github.com/solardev-xyz/freedom-browser/issues/1609))
 - A site's Swarm request with invalid parameters is refused without asking you first ([#1609](https://github.com/solardev-xyz/freedom-browser/issues/1609))
 - The x402 payment card says correctly what paying more than a site's remaining allowance does to it ([#1609](https://github.com/solardev-xyz/freedom-browser/issues/1609))
+- ENS names no longer land on the "Resolution not cross-checked" warning because built-in Ethereum servers refused to answer ([#1621](https://github.com/solardev-xyz/freedom-browser/issues/1621)):
+  - Pocket Network, BlockTailor, Blockmachine, BlockPI and Sentio join PublicNode
+  - Cloudflare, LlamaRPC, Merkle, Flashbots, 1RPC, Blast API and dRPC's keyless server are gone
+- A site no longer gives up on a wallet request while its prompt is still open ([#1622](https://github.com/solardev-xyz/freedom-browser/issues/1622)):
+  - The prompt closes when the site navigates away or its tab closes
+- Filled buttons on multi-owner accounts, such as Activate, are readable in the light theme ([#1623](https://github.com/solardev-xyz/freedom-browser/issues/1623))
+- The wallet's account menu closes on Escape and on a click in the page ([#1624](https://github.com/solardev-xyz/freedom-browser/issues/1624))
+- The Multi-Owner Account form has a gap between the owner list and the name field ([#1624](https://github.com/solardev-xyz/freedom-browser/issues/1624))
 
 ### Security
 
