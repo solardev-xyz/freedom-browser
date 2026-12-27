@@ -307,8 +307,8 @@ function simulatedSwarmStores({ moved = true, fetchManifest = null, fail = null 
           const entry = feeds.getOriginEntry(m.key);
           const feed = entry?.feeds && Object.hasOwn(entry.feeds, m.name) ? entry.feeds[m.name] : null;
           if (!feed) return null;
-          // fc-swarm-provider's `recorded_owner`: 40 hex digits, `0x` or not.
-          const digits = typeof feed.owner === 'string' ? feed.owner.replace(/^0x/i, '').toLowerCase() : '';
+          // fc-swarm-provider's `recorded_owner`: 40 hex digits, after a lowercase `0x` or none.
+          const digits = typeof feed.owner === 'string' ? feed.owner.replace(/^0x/, '').toLowerCase() : '';
           const storedOwner = /^[0-9a-f]{40}$/.test(digits) ? getAddress(`0x${digits}`) : null;
           const identityId = entry.identities?.[feed.identityId] ? feed.identityId : (entry.activeIdentityId ?? null);
           if (!identityId) return { identityId: null, owner: null, storedOwner };

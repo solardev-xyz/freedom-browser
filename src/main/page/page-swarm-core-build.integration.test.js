@@ -1002,6 +1002,21 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       expect(asked).toEqual({ answer: OWNED_ELSEWHERE, requests: 0 });
       expect(prompts).toEqual([]);
 
+      // An entry the core refuses before it looks the feed up (here its
+      // index) is asked as before, and once approved gets the core's own
+      // refusal, not this one.
+      const approved = [];
+      const approve = async ({ kind }) => {
+        approved.push(kind);
+        return { approve: true, choices: {} };
+      };
+      const invalid = await ask('swarm_writeFeedEntry', { name: 'blog', data: 'by another wallet', index: -1 }, approve);
+      expect(invalid).toEqual({
+        answer: { error: { code: -32602, message: 'index must be a non-negative integer', data: { reason: 'invalid_params' } } },
+        requests: 1,
+      });
+      expect(approved).toEqual(['swarm.feed']);
+
       // The rule's path: the rule bound to the active signer now, so the
       // write goes `auto`, and the core's own refusal reaches the page.
       await permissions.setAutoApprove(KEY, 'feeds', true, { page });
@@ -1009,6 +1024,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       const ruled = await ask('swarm_writeFeedEntry', { name: 'blog', data: 'by another wallet' }, record);
       expect(ruled).toEqual({ answer: OWNED_ELSEWHERE, requests: 1 });
       expect(prompts).toEqual([]);
+      expect(approved).toEqual(['swarm.feed']);
       expect(world.node.calls.slice(callsBefore).filter((call) => call.startsWith('POST /soc/'))).toEqual([]);
     } finally {
       await importSeed(ABANDON);

@@ -715,17 +715,32 @@ function fixedFeedName(method, params) {
   return feedName(params?.name);
 }
 
+// A feed entry's largest data, publishData's (fc-swarm-provider's
+// `MAX_DATA_BYTES`, deviation `feed-entry-bound`): past it, `payload_too_large`.
+const FEED_ENTRY_MAX_BYTES = 10 * 1024 * 1024;
+
 /**
  * Whether the core refuses a fixed write's params before it looks up the
- * feed or signs anything: no feed it names (`fixedFeedName`), or an update
- * whose reference isn't 64 hex digits (`invalid_reference`, checked before
- * the feed). Main answers no such write itself (no missing feed, no
- * publisher that can't sign): the core's own refusal comes first. Only such
- * a write can go without the owner it would sign as.
+ * feed or signs anything (fc-swarm-provider's feed_write.rs, `update` and
+ * `entry`, in their order): no feed it names (`fixedFeedName`); an update
+ * whose reference isn't 64 hex digits (`invalid_reference`); an entry with
+ * no data, data of no form the core reads (`dataLength`: a string, a
+ * `Uint8Array`, an `ArrayBuffer`, a `{ type: 'Buffer', data }`), more than
+ * 10 MiB of it (`payload_too_large`), or an index that isn't nullish or a
+ * non-negative integer. Main answers no such write itself (no missing feed,
+ * no publisher that can't sign, no other wallet's feed): the core's own
+ * refusal comes first. Only such a write can go without the owner it would
+ * sign as.
  */
 function refusedBeforeLookup(method, params) {
   if (fixedFeedName(method, params) === undefined) return true;
-  return method === 'swarm_updateFeed' && !(typeof params?.reference === 'string' && /^[0-9a-fA-F]{64}$/.test(params.reference));
+  if (method === 'swarm_updateFeed') {
+    return !(typeof params?.reference === 'string' && /^[0-9a-fA-F]{64}$/.test(params.reference));
+  }
+  const size = require('../core/swarm-typed').dataLength(params.data);
+  if (size === null || size > FEED_ENTRY_MAX_BYTES) return true;
+  const { index } = params;
+  return !(index === undefined || index === null || (Number.isInteger(index) && index >= 0));
 }
 
 /**

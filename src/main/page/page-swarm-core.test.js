@@ -50,6 +50,7 @@ const { spanBytes, wireAddress } = require('../core/swarm-tree');
 const { createPageDocuments } = require('./page-documents');
 const { createPageRequests } = require('./page-requests');
 const { methodRow } = require('./page-methods');
+const { measurePageRequest } = require('../../shared/page-request-bounds');
 const { createSwarmDispatchers } = require('./page-swarm');
 const { swarmCoreDependencies, createSwarmCoreExecute, VAULT_TIMER_METHODS } = require('./page-swarm-core');
 const { createCoreRequests } = require('./page-core-requests');
@@ -230,6 +231,7 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     ruleGrantFails: null,
     unlocked: true,
     unlocks: 0,
+    inLock: 0,
     decides: [],
     nextIndex: null,
     grantableAsked: 0,
@@ -356,7 +358,15 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
       state.ruleGrants.push({ key, type, enabled, extra });
       return state.grants.has(key);
     },
-    lockOrigin: (_key, task) => task(),
+    // The site's lock, run at once; `state.inLock` counts the tasks holding it.
+    lockOrigin: async (_key, task) => {
+      state.inLock += 1;
+      try {
+        return await task();
+      } finally {
+        state.inLock -= 1;
+      }
+    },
     // A manifest's consent, once per document (`manifest`), and each decide
     // main sent, with whether the vault was unlocked then.
     checkManifest: async () => manifest ?? { kind: 'legacy' },
@@ -435,7 +445,11 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
       nonce: n,
       navigation: greeted.navigation,
       document: `${guest.id}:${greeted.navigation}`,
-      ask: (method, params) => requests.request(eventFrom(guest), { nonce: n, provider: 'swarm', method, params }),
+      ask: (method, params, ticket) =>
+        requests.request(eventFrom(guest), { nonce: n, provider: 'swarm', method, params, ...(ticket ? { ticket } : {}) }),
+      // A ticket for a request of publishData's size class (its measured size).
+      reserve: (method, params) =>
+        requests.reserve(eventFrom(guest), { nonce: n, method, bytes: measurePageRequest({ nonce: n, provider: 'swarm', method, params }, Infinity).size }),
     };
   }
 
@@ -2429,47 +2443,115 @@ describe("another wallet's feed (freedom-cored 0.50.0, freedom-core #744)", () =
     expect(await asked).toEqual({ result: { reference: REF } });
   });
 
-  test('a write the core can refuse before it looks the feed up gets that refusal, not this one', async () => {
+  // A write the core refuses before it looks the feed up (feed_write.rs's
+  // `update` and `entry`, in their order) gets that refusal, after the
+  // prompt as before: an update's reference, and an entry's data, its size
+  // and its index.
+  const MiB = 1024 * 1024;
+  test.each([
+    [
+      'an update whose reference isn\'t 64 hex digits',
+      'swarm_updateFeed',
+      { feedId: 'blog', reference: 'nope' },
+      { code: -32602, message: 'reference must be a 64-character hex string', data: { reason: 'invalid_reference' } },
+    ],
+    [
+      'an entry with no data',
+      'swarm_writeFeedEntry',
+      { name: 'blog' },
+      { code: -32602, message: 'data is required', data: { reason: 'invalid_params' } },
+    ],
+    [
+      'an entry whose data is a number',
+      'swarm_writeFeedEntry',
+      { name: 'blog', data: 42 },
+      { code: -32602, message: 'data must be a string, Uint8Array, or ArrayBuffer', data: { reason: 'invalid_params' } },
+    ],
+    [
+      'an entry of 10 MiB + 1',
+      'swarm_writeFeedEntry',
+      { name: 'blog', data: new Uint8Array(10 * MiB + 1) },
+      {
+        code: -32602,
+        message: 'Payload exceeds maximum size of 10485760 bytes',
+        data: { reason: 'payload_too_large', limit: 10485760, actual: 10485761 },
+      },
+    ],
+    ...[-1, 1.5, '1', NaN].map((index) => [
+      `an entry whose index is ${String(index)}`,
+      'swarm_writeFeedEntry',
+      { name: 'blog', data: 'text', index },
+      { code: -32602, message: 'index must be a non-negative integer', data: { reason: 'invalid_params' } },
+    ]),
+  ])('%s, of another wallet\'s feed: the core\'s earlier refusal, not this one', async (_what, method, params, refusal) => {
     const env = await setup({ rules: { ...RULES, feeds: false } });
     env.state.identities = identities('app-scoped:b');
     env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A, storedOwner: OWNER_C } };
-    // An update whose reference isn't 64 hex digits: the core's own refusal
-    // comes first, after the prompt as before.
-    const asked = env.tab().ask('swarm_updateFeed', { feedId: 'blog', reference: 'nope' });
+    const page = env.tab();
+    const big = params.data instanceof Uint8Array;
+    const ticket = big ? (await page.reserve(method, params)).ticket : undefined;
+    if (big) expect(ticket).toMatch(/^[0-9a-f]{64}$/);
+    const asked = page.ask(method, params, ticket);
     await until(() => env.prompts().length === 1, 'the prompt');
     env.decide(env.prompts()[0].handle, true, {});
     const write = await env.swarmRequest();
-    const refusal = { code: -32602, message: 'Invalid reference', data: { reason: 'invalid_reference' } };
     env.core().respond(write.id, { error_typed: writeTyped(refusal) });
     expect(await asked).toEqual({ error: refusal });
-  });
+    expect(methodsOf(env)).toEqual([method]);
+  }, 30_000);
 
-  test('a locked vault reads no owner: unlocked first, then read again and refused, with no feed prompt', async () => {
+  test.each([
+    ['an index of 0', 0],
+    ['an index of 3', 3],
+    ['a null index', null],
+  ])('an entry with %s of another wallet\'s feed is refused, as any valid one', async (_what, index) => {
     const env = await setup({ rules: { ...RULES, feeds: false } });
     env.state.identities = identities('app-scoped:b');
-    env.state.unlocked = false;
-    env.state.feedSigners = () => ({ identityId: 'app-scoped:a', owner: env.state.unlocked ? OWNER_A : null, storedOwner: OWNER_C });
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A, storedOwner: OWNER_C } };
+    expect(await env.tab().ask('swarm_writeFeedEntry', { name: 'blog', data: new Uint8Array([1]), index })).toEqual(OWNED_ELSEWHERE);
+    expect({ prompts: env.prompts().length, sent: methodsOf(env) }).toEqual({ prompts: 0, sent: [] });
+  });
+
+  test('the vault locking as the signer is read: no owner, unlocked, then read again and refused, with no feed prompt', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    // The first read finds the vault locked by then; the second, after the
+    // unlock, the key's owner beside the record's other one.
+    const reads = [];
+    env.state.feedSigners = () => {
+      if (reads.length === 0) env.state.unlocked = false;
+      const read = { identityId: 'app-scoped:a', owner: env.state.unlocked ? OWNER_A : null, storedOwner: OWNER_C };
+      reads.push(read);
+      return read;
+    };
     const asked = env.tab().ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
     await until(() => env.prompts().length === 1, 'the unlock');
     expect(env.prompts()[0]).toMatchObject({ kind: 'vault.unlock', view: { reason: 'feeds' } });
     env.decide(env.prompts()[0].handle, true, { password: 'pw' });
     expect(await asked).toEqual(OWNED_ELSEWHERE);
+    expect(reads).toEqual([
+      { identityId: 'app-scoped:a', owner: null, storedOwner: OWNER_C },
+      { identityId: 'app-scoped:a', owner: OWNER_A, storedOwner: OWNER_C },
+    ]);
     expect({ prompts: env.prompts().map((p) => p.kind), sent: methodsOf(env) }).toEqual({ prompts: ['vault.unlock'], sent: [] });
   });
 
   test("a record that names another owner by the time the choice is made: refused under the lock, the choice's steps not taken", async () => {
     const env = await setup({ rules: { ...RULES, feeds: false } });
     env.state.identities = identities('app-scoped:b');
-    let reads = 0;
+    // Each read, and whether a task held the site's lock as it was made.
+    const reads = [];
     env.state.feedSigners = () => {
-      reads += 1;
-      return { identityId: 'app-scoped:a', owner: OWNER_A, storedOwner: reads === 1 ? OWNER_A : OWNER_C };
+      reads.push(env.state.inLock > 0);
+      return { identityId: 'app-scoped:a', owner: OWNER_A, storedOwner: reads.length === 1 ? OWNER_A : OWNER_C };
     };
     const asked = env.tab().ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
     await until(() => env.prompts().length === 1, 'the prompt');
     // "Always allow" would make the publisher active and turn the rule on.
     env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
     expect(await asked).toEqual(OWNED_ELSEWHERE);
+    // The prompt's read outside the lock, the one that refused under it.
+    expect(reads).toEqual([false, true]);
     expect({ sent: methodsOf(env), steps: env.state.signerSteps, grants: env.state.ruleGrants }).toEqual({ sent: [], steps: [], grants: [] });
   });
 
