@@ -214,3 +214,52 @@ test('a background tab is attributed to its own site, never the visible one', as
   await decideInPanel(electronApp, { approve: false, panel, windowId });
   await expect.poll(async () => (await outcome(win, OTHER_URL, 'sig2'))?.code).toBe(4001);
 });
+
+// #1622: a prompt that shows has no deadline (freedom-core design 0011), so
+// it must go with the document that asked. On this branch main ends the
+// document's requests when it navigates or its guest is destroyed
+// (page-requests.js), and the window's approvals panel withdraws the prompt.
+// The tab-close leg needs the real app.
+test('an open signing prompt is withdrawn when its page navigates or its tab closes', async ({
+  electronApp,
+  window: win,
+  harness,
+}) => {
+  test.setTimeout(120_000);
+  for (const [url, title] of [[TRUSTED_URL, 'dapp one'], [OTHER_URL, 'dapp two']]) {
+    await harness.setContentFixture(url, {
+      contentType: 'text/html; charset=utf-8',
+      body: `<!doctype html><title>${title}</title><h1>${title}</h1>`,
+    });
+  }
+  expect((await win.evaluate((pw) => window.identity.unlock(pw), VAULT_PASSWORD)).success).toBe(true);
+  const account = (await win.evaluate(() => window.wallet.getDerivedWallets())).wallets[0].address;
+  const windowId = await chromeWindowId(electronApp);
+  const panelShows = async () => (await approvalsState(electronApp))[windowId]?.shown ?? null;
+
+  // Navigating away takes the prompt down.
+  await openIn(win, TRUSTED_URL);
+  expect(await connectByPrompt(electronApp, (js) => inTab(win, TRUSTED_URL, js), { windowId })).toBe(account);
+  await request(win, TRUSTED_URL, 'nav', 'personal_sign', [MESSAGE, account]);
+  await expect.poll(panelShows, { timeout: 15_000 }).not.toBeNull();
+  await openIn(win, OTHER_URL);
+  await expect.poll(panelShows, { timeout: 15_000 }).toBeNull();
+
+  // So does closing its tab, from a second tab.
+  await win.locator('[data-test="new-tab-btn"]').click();
+  await openIn(win, TRUSTED_URL);
+  await request(win, TRUSTED_URL, 'close', 'personal_sign', [MESSAGE, account]);
+  await expect.poll(panelShows, { timeout: 15_000 }).not.toBeNull();
+  await win.locator('[data-test="tab"].active [data-test="tab-close"]').click();
+  await expect(win.locator('[data-test="tab"]')).toHaveCount(1);
+  await expect.poll(panelShows, { timeout: 15_000 }).toBeNull();
+
+  // The panel is free again: the remaining tab's next request gets a prompt.
+  expect(await connectByPrompt(electronApp, (js) => inTab(win, OTHER_URL, js), { windowId })).toBe(account);
+  await request(win, OTHER_URL, 'next', 'personal_sign', [MESSAGE, account]);
+  const panel = await approvalsPage(electronApp);
+  await expect(panel.locator('#heading')).toHaveText('Sign Message', { timeout: 15_000 });
+  await expect(panel.locator('#site')).toHaveText(OTHER_KEY);
+  await decideInPanel(electronApp, { approve: false, panel, windowId });
+  await expect.poll(async () => (await outcome(win, OTHER_URL, 'next'))?.code).toBe(4001);
+});
