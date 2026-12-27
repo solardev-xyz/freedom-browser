@@ -1,0 +1,1 @@
+- The wallet locks after its idle time also when the computer's clock was set back while it slept ([#PR](https://github.com/solardev-xyz/freedom-browser/pull/PR))

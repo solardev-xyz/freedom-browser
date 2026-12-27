@@ -1,0 +1,1 @@
+- A Swarm node start that can't save the node's password record says so, instead of naming Touch ID unlock ([#PR](https://github.com/solardev-xyz/freedom-browser/pull/PR))

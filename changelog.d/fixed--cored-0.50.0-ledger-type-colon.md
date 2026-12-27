@@ -1,0 +1,1 @@
+- A Ledger account can sign typed data whose type names hold a colon, such as Hyperliquid's actions ([#PR](https://github.com/solardev-xyz/freedom-browser/pull/PR))
