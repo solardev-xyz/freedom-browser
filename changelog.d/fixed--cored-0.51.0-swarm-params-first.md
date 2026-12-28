@@ -1,0 +1,1 @@
+- A Swarm request with invalid details is refused before any prompt, so a failed storage sign-in or batch no longer leaves access behind ([#766](https://github.com/solardev-xyz/freedom-core/pull/766))

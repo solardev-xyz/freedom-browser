@@ -1,0 +1,1 @@
+- Payments over $1, or in tokens other than USDC, are no longer refused after you approve them; auto-pay pays only in your wallet's tokens ([#763](https://github.com/solardev-xyz/freedom-core/pull/763))
