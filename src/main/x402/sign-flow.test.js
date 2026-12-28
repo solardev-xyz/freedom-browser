@@ -1738,7 +1738,7 @@ describe('signAndQueueRetry — authorization freshness', () => {
 // device's settle and says so, never as a failed flush of a charge.
 describe("signAndQueueRetry — a caps file the core can't read", () => {
   const log = require('../logger');
-  const UNCHARGED = "[x402:sign] paid without charging the site's auto-pay cap: the identity core couldn't read the caps file";
+  const UNCHARGED = "[x402:sign] the payment went through, but the site's auto-pay allowance could not be checked or saved: the identity core couldn't read the caps file";
   const FLUSH = '[x402:sign] the cap change may not survive a power loss yet (the flush after the rename failed)';
   const capConsumed = () => mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:cap-consumed');
   const unread = (reply) => ({ ...reply, charged: false, durable: false, caps_unread: true });
@@ -1775,6 +1775,22 @@ describe("signAndQueueRetry — a caps file the core can't read", () => {
     expect(capConsumed()).toEqual([]);
     expect(log.warn).toHaveBeenCalledWith(UNCHARGED);
     expect(log.warn).not.toHaveBeenCalledWith(FLUSH);
+  });
+
+  test('an allowance the core did not add: the payment went through, and the allowance is said not saved', async () => {
+    const authorize = mockCore.x402.authorize;
+    jest
+      .spyOn(mockCore.x402, 'authorize')
+      .mockImplementation(async (...args) => ({ ...(await authorize(...args)), grant: { added: false, reason: 'caps_unread' } }));
+    const detection = detectionFor(URL_, [baseAccept]);
+    const confirmation = await approved(detection, { grant: { capAmount: '20000', windowSeconds: 86400 } });
+
+    await signAndQueueRetry(7, { detection, confirmation });
+
+    expect(decodedHeader(await consumePending(7, URL_))).not.toBeNull();
+    expect(log.warn).toHaveBeenCalledWith(
+      '[x402:sign] the payment went through, but its auto-pay allowance could not be saved (caps_unread)'
+    );
   });
 
   test('a failed flush alone is still said as one', async () => {

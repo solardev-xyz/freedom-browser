@@ -962,7 +962,7 @@ describeIfVectors('a Ledger payment on the core: settled', () => {
     expect(setPendingPayment.mock.calls[0][2]).toMatchObject({ reservation: reservations[0], charged: false });
     expect(sendToHost.mock.calls.filter(([, channel]) => channel === 'x402:cap-consumed')).toEqual([]);
     expect(log.warn).toHaveBeenCalledWith(
-      "[x402:sign] paid without charging the site's auto-pay cap: the identity core couldn't read the caps file"
+      "[x402:sign] the payment went through, but the site's auto-pay allowance could not be checked or saved: the identity core couldn't read the caps file"
     );
     expect(log.warn.mock.calls.flat().some((line) => String(line).includes('flush after the rename failed'))).toBe(false);
   });

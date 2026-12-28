@@ -697,15 +697,19 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   else if (device) {
     reply = await signedByPhone(webContentsId, walletIndex, reply, held, params.expect ?? { address: device.address, kind: 'phone' });
   }
+  // The payment goes through whatever became of its allowance: said so,
+  // with what couldn't be done (Codex on #1648).
   if (reply?.grant && reply.grant.added === false) {
-    log.warn(`[x402:sign] grant not added (${reply.grant.reason ?? 'unknown'})`);
+    log.warn(`[x402:sign] the payment went through, but its auto-pay allowance could not be saved (${reply.grant.reason ?? 'unknown'})`);
   }
   // A token's payment whose caps file the core couldn't read (freedom-core
   // #701, cored 0.48.0): paid, its cap not charged (`caps_unread: true`,
   // `charged: false`, `durable: false`). Said as such, never as a failed
   // flush of a charge that was never made.
   if (reply?.caps_unread === true) {
-    log.warn("[x402:sign] paid without charging the site's auto-pay cap: the identity core couldn't read the caps file");
+    log.warn(
+      "[x402:sign] the payment went through, but the site's auto-pay allowance could not be checked or saved: the identity core couldn't read the caps file"
+    );
   } else if (reply?.durable === false) {
     log.warn('[x402:sign] the cap change may not survive a power loss yet (the flush after the rename failed)');
   }
