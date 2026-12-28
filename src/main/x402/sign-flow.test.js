@@ -1400,22 +1400,56 @@ describe('signAndQueueRetry — Freedom spending checks', () => {
     expect(await consumePending(7, URL_)).toBeNull();
   });
 
-  // main refuses an x402 V1 entry (a string network) now; here the core
-  // judges one by its V1 rules, as before, so the token list isn't asked.
-  test('a string-network entry is left to the core, not checked against the token list', async () => {
+  // An x402 V1 entry as a V1 seller sends it (`maxAmountRequired`, a string
+  // network, Base USDC): main refuses V1 now; here the core judges it by its
+  // V1 rules, as before, so the token list isn't asked and the core's
+  // payment goes out under V1's header.
+  const v1Accept = {
+    scheme: 'exact', network: 'base', maxAmountRequired: '10000', resource: URL_,
+    description: '', mimeType: '', payTo: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+    maxTimeoutSeconds: 60, asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+    extra: { name: 'USD Coin', version: '2' },
+  };
+  const v1Detection = () => ({ ...detectionFor(URL_, [v1Accept]), requirements: { x402Version: 1, accepts: [v1Accept] } });
+
+  test('a V1 entry is left to the core, not checked against the token list, and its payment goes out', async () => {
     mockGetToken.mockReturnValue(null);
-    const detection = detectionFor(URL_, [{ ...baseAccept, network: 'base' }]);
+    const detection = v1Detection();
     const confirmation = await approved(detection);
-    await signAndQueueRetry(7, { detection, confirmation }).catch(() => {});
+    await expect(signAndQueueRetry(7, { detection, confirmation })).resolves.toBeUndefined();
     expect(mockGetToken).not.toHaveBeenCalled();
-    expect(corePayments()).toHaveLength(1);
+    expect(corePayments().map(({ params }) => params)).toEqual([
+      expect.objectContaining({ requirements: detection.requirements, accept_index: 0, authorization: { token: confirmation.token } }),
+    ]);
+    const injected = await consumePending(7, URL_);
+    const header = JSON.parse(Buffer.from(injected.requestHeaders['X-PAYMENT'], 'base64').toString());
+    expect(header).toMatchObject({ x402Version: 1, accepted: v1Accept });
+    expect(injected.requestHeaders).not.toHaveProperty('PAYMENT-SIGNATURE');
   });
 
-  test('a grant on a string-network entry is refused before the core is asked', async () => {
-    const detection = detectionFor(URL_, [{ ...baseAccept, network: 'base' }]);
+  test('a grant on a V1 entry is refused before the core is asked', async () => {
+    const detection = v1Detection();
     const confirmation = await approved(detection, { grant: { capAmount: '20000', windowSeconds: 86400 } });
     await expect(signAndQueueRetry(7, { detection, confirmation })).rejects.toThrow(/auto-pay is not available/);
     expect(corePayments()).toEqual([]);
+  });
+
+  // Codex on #1648: a V2 entry with no EIP-155 tuple is no V1 entry.
+  test.each([
+    ['a string network', { ...baseAccept, network: 'base' }],
+    ['another CAIP-2 network', { ...baseAccept, network: 'solana:5eykt4UsFv8P8NkJTREjXzBdLhKH' }],
+    ['no amount', { ...baseAccept, amount: undefined, maxAmountRequired: '10000' }],
+  ])('a V2 entry with %s is refused before the core is asked, with or without a grant', async (_label, accept) => {
+    const detection = detectionFor(URL_, [accept]);
+    await expect(signAndQueueRetry(7, { detection, confirmation: await approved(detection) })).rejects.toThrow(
+      'Refusing to pay: unsupported payment network'
+    );
+    const granted = await approved(detection, { grant: { capAmount: '20000', windowSeconds: 86400 } });
+    await expect(signAndQueueRetry(7, { detection, confirmation: granted })).rejects.toThrow(
+      'Refusing to pay: unsupported payment network'
+    );
+    expect(corePayments()).toEqual([]);
+    expect(await consumePending(7, URL_)).toBeNull();
   });
 });
 

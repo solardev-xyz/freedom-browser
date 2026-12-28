@@ -238,19 +238,23 @@ function authorizationRunwaySeconds(payload) {
 
 /**
  * Freedom's own spending check on the entry a payment's token names, run
- * in main before the core is asked (#1590): an EIP-155 entry is payable
- * only in an asset from the wallet's token list (the approval card shows
- * nothing else as payable either). An x402 V1 entry, a string network with
- * no tuple here, stays the core's to judge by its V1 rules, as before: the
- * core pays one (freedom-core design 0016's Ledger vectors do), where main
- * now refuses it. The core builds the payment from the entry, so the
- * amount, recipient and asset it signs are the ones approved (design
- * 0012, "x402"), and it charges a cap only while the cap covers it, read
- * when it signs. Returns the entry's tuple, or null for a V1 entry.
+ * in main before the core is asked (#1590), by the requirements' x402
+ * version (`version`): a V2 entry is payable only on EIP-155 and in an
+ * asset from the wallet's token list (the approval card shows nothing else
+ * as payable either); any other V2 entry (another CAIP-2 network, or no
+ * tuple at all) is refused, as on main. An x402 V1 entry (a string network
+ * and `maxAmountRequired`, no tuple here) stays the core's to judge by its
+ * V1 rules: the core pays one (freedom-core design 0016's Ledger vectors
+ * do), where main refuses it. The core builds the payment from the entry,
+ * so the amount, recipient and asset it signs are the ones approved
+ * (design 0012, "x402"), and it charges a cap only while the cap covers
+ * it, read when it signs. Returns the entry's tuple, or null for V1.
  */
-function assertPayableAccept(accept) {
-  const tuple = tupleFromAccept(accept);
-  if (tuple && !getToken(getTokenKey(tuple.chainId, tuple.asset))) {
+function assertPayableAccept(accept, version) {
+  if (version === 1) return null;
+  const tuple = version === 2 ? tupleFromAccept(accept) : null;
+  if (!tuple) throw new Error('Refusing to pay: unsupported payment network');
+  if (!getToken(getTokenKey(tuple.chainId, tuple.asset))) {
     throw new Error('Refusing to pay: this site asks for an asset Freedom does not recognise');
   }
   return tuple;
@@ -262,11 +266,12 @@ function assertPayableAccept(accept) {
  * that covers the payment being approved, and a positive window. Checked
  * before the core is asked, so a bad grant stops the payment with a
  * message on the card instead of the core signing it and adding no cap.
+ * No grant goes with an x402 V1 payment (`version`), which no cap covers.
  * Takes the grant as the card sends it (`capAmount`, `windowSeconds`) or
  * as the token binds it (`cap_amount`, `window_seconds`).
  */
-function assertValidGrant(grant, tuple) {
-  if (!tuple) throw new Error('Refusing to pay: auto-pay is not available for this payment');
+function assertValidGrant(grant, tuple, version) {
+  if (version !== 2 || !tuple) throw new Error('Refusing to pay: auto-pay is not available for this payment');
   const capAmount = grant?.capAmount ?? grant?.cap_amount;
   const windowSeconds = grant?.windowSeconds ?? grant?.window_seconds;
   if (typeof capAmount !== 'string' || !/^\d+$/.test(capAmount) || BigInt(capAmount) === 0n) {
@@ -605,9 +610,10 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
     params.accept_index = confirmation.payload?.accept_index;
     // The entry the token names: payable, and any allowance granted with it
     // a valid cap for it, before the core is asked (#1589, #1590).
-    const tuple = assertPayableAccept(detected.requirements?.accepts?.[params.accept_index]);
+    const version = detected.requirements?.x402Version;
+    const tuple = assertPayableAccept(detected.requirements?.accepts?.[params.accept_index], version);
     if (confirmation.payload?.grant) {
-      assertValidGrant(confirmation.payload.grant, tuple);
+      assertValidGrant(confirmation.payload.grant, tuple, version);
       params.grant = confirmation.payload.grant;
     }
   }

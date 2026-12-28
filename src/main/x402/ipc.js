@@ -346,11 +346,13 @@ function paymentApprovalRequest(sender, payload = {}) {
   const accept = Number.isInteger(acceptIndex) && acceptIndex >= 0 ? record.requirements?.accepts?.[acceptIndex] : undefined;
   if (!accept) throw new Error('No such payment option for this payment');
   // Refused as sign-flow.js refuses them before the core is asked (#1589,
-  // #1590): an EIP-155 entry outside the token list, and an allowance that
-  // is no valid cap for this charge (none is, on a V1 entry).
-  const tuple = assertPayableAccept(accept);
+  // #1590), by the requirements' version: a V2 entry off EIP-155 or outside
+  // the token list, and an allowance that is no valid cap for this charge
+  // (none is, on a V1 entry).
+  const version = record.requirements?.x402Version;
+  const tuple = assertPayableAccept(accept, version);
   const grant = grantOf(payload.grant);
-  if (grant) assertValidGrant(grant, tuple);
+  if (grant) assertValidGrant(grant, tuple, version);
   return {
     webContentsId: record.webContentsId,
     detectionId,
