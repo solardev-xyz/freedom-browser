@@ -76,6 +76,8 @@ const mockState = {
 jest.mock('../token-registry', () => ({
   getToken: () => ({ symbol: 'USDC', decimals: 6 }),
   getTokenKey: (chainId, address) => `${chainId}:${String(address).toLowerCase()}`,
+  // The wallet's tokens a cap's `assets` names (freedom-core #763).
+  getTokens: () => ({ '8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': { symbol: 'USDC' }, '8453:native': { symbol: 'ETH' } }),
 }));
 
 jest.mock('electron', () => ({
@@ -964,7 +966,7 @@ describeIfVectors('a Ledger payment on the core: settled', () => {
     expect(error).toBeUndefined();
     expect(requests('x402.authorize')[0]).toMatchObject({
       now_s: c.x402.now_s,
-      authorization: { cap: { agent: false, attributable: true } },
+      authorization: { cap: { agent: false, attributable: true, assets: ['8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'] } },
     });
     expect(sendToHost).toHaveBeenCalledWith(TAB, 'x402:cap-consumed', { origin: ORIGIN });
     expect(setPendingPayment.mock.calls[0][2]).toMatchObject({ reservation: reservations[0], charged: true });

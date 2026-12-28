@@ -63,7 +63,9 @@
  *     `x402.authorize` (main only) pays with a token, spent against exactly
  *     the tab, detection, URL, entry, account and grant it binds (the grant
  *     written after the signature, then a covering cap charged), or under
- *     `{ cap: { agent, attributable } }` the first entry a live cap covers,
+ *     `{ cap: { agent, attributable, assets? } }` the first entry a live cap
+ *     covers, among those in a listed asset where `assets` names the
+ *     wallet's tokens (cored 0.51.0),
  *     charged before the signature (`agent` is `custody`, not attributable
  *     `no_rule`, none covering `cap`; a locked vault charges nothing), and
  *     replies `{ payload, reservation, accept_index, charged, grant? }`;
@@ -549,9 +551,23 @@ function simulatedApprovals() {
         }
         if (authorization.cap.agent === true) throw refused('custody');
         if (authorization.cap.attributable !== true) throw refused('no_rule');
+        // The wallet's token list (cored 0.51.0, freedom-core #763): only an
+        // entry in a listed asset is a candidate, compared in lowercase with
+        // the entry's `<chain id>:<asset>`; any other is passed over before
+        // its cap is read. Anything but an array of strings is refused.
+        const { assets } = authorization.cap;
+        if (assets !== undefined && (!Array.isArray(assets) || !assets.every((a) => typeof a === 'string'))) {
+          throw coded('cap.assets: expected an array of strings', 'invalid_argument');
+        }
+        const listed = assets === undefined ? null : new Set(assets.map((a) => a.toLowerCase()));
+        const candidate = (accept) => {
+          if (!listed) return true;
+          const tuple = tupleOf(accept);
+          return Boolean(tuple) && listed.has(`${tuple.chainId}:${tuple.asset}`);
+        };
         // A device's payment uses no key: a locked vault doesn't stop it.
         if (x402Locked && !device) throw new Error(VAULT_LOCKED_MESSAGE);
-        const index = accepts.findIndex((accept) => covering(origin, accept));
+        const index = accepts.findIndex((accept) => candidate(accept) && covering(origin, accept));
         if (index < 0) throw refused('cap');
         // The charge comes first: nothing is signed without it.
         const reservation = chargeCap(origin, accepts[index], { byCap: true });

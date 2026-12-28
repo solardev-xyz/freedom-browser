@@ -126,9 +126,14 @@ jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));
 // The wallet's token list (#1590): every asset is in it unless a test says
 // otherwise.
 const mockGetToken = jest.fn();
+// The list itself (`getTokens`), which a cap's payment sends the core as
+// its `assets` (freedom-core #763): Base's USDC and Gnosis's USDC.e, and
+// the two chains' native coins, unless a test says otherwise.
+const mockGetTokens = jest.fn();
 jest.mock('../token-registry', () => ({
   getToken: (key) => mockGetToken(key),
   getTokenKey: (chainId, address) => `${chainId}:${address.toLowerCase()}`,
+  getTokens: () => mockGetTokens(),
 }));
 
 // Real intercept module: setPendingPayment stashes into the real Map,
@@ -147,6 +152,16 @@ const { metaOf, SET_ASIDE } = require('../../../test/helpers/accounts-resolve-co
 // Lowercase canonical — matches what `tupleFromAccept` emits.
 const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 const GNOSIS_USDCE = '0x2a22f9c3b484c3629090feed35f17ff8f88f76f0';
+// The registry's list, by `getTokenKey`: `assets` leaves the native coins out.
+const listedTokens = (extra = {}) => ({
+  [`8453:${BASE_USDC}`]: { symbol: 'USDC' },
+  [`100:${GNOSIS_USDCE}`]: { symbol: 'USDC.e' },
+  '8453:native': { symbol: 'ETH' },
+  '100:native': { symbol: 'xDAI' },
+  ...extra,
+});
+// What a cap's payment sends the core as `assets`: the list's ERC-20 keys.
+const WALLET_ASSETS = [`8453:${BASE_USDC}`, `100:${GNOSIS_USDCE}`];
 const ORIGIN = 'https://api.example';
 const URL_ = `${ORIGIN}/article`;
 
@@ -209,6 +224,7 @@ function lockVault() {
 
 beforeEach(async () => {
   mockGetToken.mockReset().mockReturnValue({ symbol: 'USDC', decimals: 6 });
+  mockGetTokens.mockReset().mockImplementation(() => listedTokens());
   intercept.clearAllPendingPayments();
   intercept.clearAllDetectedPayments();
   intercept.clearAllAwaitingResponse();
@@ -273,7 +289,7 @@ describe('signAndQueueRetry — the core picks and signs the entry', () => {
     await signAndQueueRetry(7, { detection: detectionFor(), authorizedBy: 'cap' });
 
     const [{ params }] = corePayments();
-    expect(params.authorization).toEqual({ cap: { agent: false, attributable: true } });
+    expect(params.authorization).toEqual({ cap: { agent: false, attributable: true, assets: WALLET_ASSETS } });
     expect(params).not.toHaveProperty('accept_index');
     expect(params).not.toHaveProperty('grant');
     expect(mockCore.cap(ORIGIN, 100, GNOSIS_USDCE).spentAmount).toBe('20000');
@@ -282,6 +298,45 @@ describe('signAndQueueRetry — the core picks and signs the entry', () => {
     expect(decodedHeader(injected).accepted).toEqual(gnosisAccept);
     // The header went out: its charge is kept.
     expect(settles()).toEqual([{ reservation: expect.stringMatching(/^[0-9a-f]{32}$/), outcome: 'sent' }]);
+  });
+
+  // freedom-core #763 (cored 0.51.0): a cap's payment sends the wallet's
+  // token list as `assets`, read when the core is asked, and the core
+  // picks only among entries in a listed asset, past any a hold has taken.
+  test("a cap's payment sends the token list as it reads when the core is asked, its native coins left out", async () => {
+    mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
+    await loadCaps();
+    const detection = detectionFor(URL_, [baseAccept]);
+    // A token added to the list after the 402 came.
+    const ADDED = '1:0x6b175474e89094c44da98b954eedeac495271d0f';
+    mockGetTokens.mockImplementation(() => listedTokens({ [ADDED]: { symbol: 'DAI' }, '1:native': { symbol: 'ETH' } }));
+
+    await signAndQueueRetry(7, { detection, authorizedBy: 'cap' });
+
+    expect(corePayments()[0].params.authorization).toEqual({
+      cap: { agent: false, attributable: true, assets: [...WALLET_ASSETS, ADDED] },
+    });
+  });
+
+  test('a delisted first choice, a held second and a payable third: the core pays the third', async () => {
+    const DELISTED = '0x1111111111111111111111111111111111111111';
+    const delistedAccept = { ...baseAccept, asset: DELISTED };
+    mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: DELISTED, capAmount: '50000' });
+    mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '10000' });
+    mockCore.seedCap({ origin: ORIGIN, chainId: 100, asset: GNOSIS_USDCE, capAmount: '50000' });
+    await loadCaps();
+    // Another of the site's payments holds Base's cap: authorized, stashed
+    // for its retry, not yet sent.
+    const held = detectionFor(`${ORIGIN}/held`, [baseAccept], { detectionId: 'req-held' });
+    await signAndQueueRetry(7, { detection: held, authorizedBy: 'cap' });
+    expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('10000');
+
+    await signAndQueueRetry(7, { detection: detectionFor(URL_, [delistedAccept, baseAccept, gnosisAccept]), authorizedBy: 'cap' });
+
+    expect(decodedHeader(await consumePending(7, URL_)).accepted).toEqual(gnosisAccept);
+    expect(mockCore.cap(ORIGIN, 8453, DELISTED).spentAmount).toBe('0');
+    expect(mockCore.cap(ORIGIN, 8453, BASE_USDC).spentAmount).toBe('10000');
+    expect(mockCore.cap(ORIGIN, 100, GNOSIS_USDCE).spentAmount).toBe('20000');
   });
 
   test('an auto-pay no cap covers is refused by the core: nothing signed, stashed or charged', async () => {
@@ -304,7 +359,7 @@ describe('signAndQueueRetry — the core picks and signs the entry', () => {
 
     await signAndQueueRetry(7, { detection, authorizedBy: 'cap', confirmation });
 
-    expect(corePayments()[0].params.authorization).toEqual({ cap: { agent: false, attributable: true } });
+    expect(corePayments()[0].params.authorization).toEqual({ cap: { agent: false, attributable: true, assets: WALLET_ASSETS } });
     expect(mockCore.calls.filter(({ method }) => method === 'approval.discard').map(({ params }) => params))
       .toEqual([{ token: confirmation.token }]);
     expect(mockCore.outstanding()).toBe(0);
@@ -738,7 +793,7 @@ describe('signAndQueueRetry — device accounts', () => {
     expect(corePayments()[0].params).toMatchObject({
       account: 101,
       device: { kind: 'phone', address: mockDeviceKey.address },
-      authorization: { cap: { agent: false, attributable: true } },
+      authorization: { cap: { agent: false, attributable: true, assets: WALLET_ASSETS } },
     });
     expect(spentWhenAsked).toBe('10000');
     expect(mockHostSend).toHaveBeenCalledWith('x402:cap-consumed', { origin: ORIGIN });
