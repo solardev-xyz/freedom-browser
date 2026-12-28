@@ -939,11 +939,6 @@ function storageParamsRefusal(method, params, origin, now = Date.now()) {
     : invalidStorageParams('unsupported_origin', 'Only web pages can sign in');
 }
 
-// The core's refusal of an add's own params (add_batch.rs `add_params`,
-// `validate_relay`): -32602 for a key it doesn't take, a batch id or a relay.
-const STORAGE_PARAM_REASONS = new Set(['unsupported_option', 'invalid_batch_id', 'invalid_relay']);
-const paramsRefusal = (err) => err?.code === -32602 && STORAGE_PARAM_REASONS.has(err?.data?.reason);
-
 /**
  * Whether the core refused a write the user approved because it would sign
  * as another owner than the approved one (freedom-core #756): 4100
@@ -1011,7 +1006,9 @@ function defaultDependencies() {
     // Before the site's signer can change: its feed rule off, confirmed.
     feedRuleOffFirst: (key, page) => permissions().feedRuleOffFirst(key, { page }),
     grantPermission: (key, page) => permissions().grantPermission(key, { page }),
-    updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
+    // `beforeWrite`: the request's last check, right before the core's
+    // write (`writeUnderKey`'s guard), where a caller has one.
+    updateLastUsed: (key, page, beforeWrite) => permissions().updateLastUsed(key, { page, beforeWrite }),
     grantMessaging: (key, page) => permissions().grantMessaging(key, { page }),
     describeActRequest: (key, params, record) => permissions().describeActRequest(key, params, record),
     hasActGrant: (key, publisher) => permissions().hasActGrant(key, publisher),
@@ -1020,9 +1017,6 @@ function defaultDependencies() {
     // `beforeWrite`: the request's last check, right before the core's
     // write (`writeUnderKey`'s guard).
     grantStorage: (key, page, beforeWrite) => permissions().grantStorage(key, { page, beforeWrite }),
-    // A storage grant the request just made, taken back when the core then
-    // refused its params (swarm-permissions.js `takeBackStorage`).
-    takeBackStorage: (key, page) => permissions().takeBackStorage(key, { page }),
     // The core's `swarm.describe` of an add (page-swarm-core.js, freedom-core
     // #681), under the request's PageContext.
     describeAddBatch: (params, key, request) => backend().describeAddBatch(params, key, request),
@@ -1093,7 +1087,6 @@ function createSwarmDispatchers(deps = {}) {
     grantActPublisher,
     revokeActPublisher,
     grantStorage,
-    takeBackStorage,
     describeAddBatch,
     getAutoApprove,
     setAutoApprove,
@@ -1258,7 +1251,7 @@ function createSwarmDispatchers(deps = {}) {
       const arrival = outcome.ok && !eager ? claimConnection(requester.key, mark) : 0;
       if (arrival) announceConnect(context, arrival);
       // A sheet was shown: a wait, after which what a request read before it
-      // is read again (storage's add).
+      // is read again (storage's add, `manifestFresh`'s `sheetShown`).
       return { ...outcome, sheet: true };
     } finally {
       signal?.removeEventListener?.('abort', release);
@@ -1315,12 +1308,19 @@ function createSwarmDispatchers(deps = {}) {
     armDocument(context);
     let cached = manifestChecks.get(document);
     if (!cached || (eager && !cached.eager)) {
-      cached = { eager, promise: refreshManifest(context, keyless, eager) };
+      const entry = { eager, settled: false };
+      entry.promise = refreshManifest(context, keyless, eager).finally(() => {
+        entry.settled = true;
+      });
+      cached = entry;
       manifestChecks.set(document, cached);
     }
+    // Whether this call waited for a sheet: its own check's, or one still
+    // under way when it came; never an earlier call's settled one.
+    const waited = !cached.settled;
     const outcome = await cached.promise;
     if (outcome.error && !outcome.keep && manifestChecks.get(document) === cached) manifestChecks.delete(document);
-    return outcome;
+    return { ...outcome, sheetShown: waited && outcome.sheet === true };
   }
 
   /**
@@ -1839,16 +1839,14 @@ function createSwarmDispatchers(deps = {}) {
     // first, before the sheet and anything written, and the core's refusal
     // is the answer. The core describes an add only for a site with storage
     // access (`Describe::start`: `storage_not_granted`): for any other, the
-    // add is described after its grant, and a grant this request made is
-    // taken back if the core then refuses the params (below; a freedom-core
-    // follow-up lets the core judge them first).
-    let storageAtStart = false;
+    // add is described after its grant, which an add the core then refuses
+    // can leave behind; freedom-core #766's params check, which needs no
+    // storage grant, judges it first once it is pinned.
     let firstBatch = null;
     if (method === 'swarm_addBatch') {
       const start = await observeGrant(context, keyless);
       if (start.refused) return start.refused;
-      storageAtStart = Boolean(start.record?.storage?.grantedAt);
-      if (storageAtStart) {
+      if (start.record?.storage?.grantedAt) {
         let described;
         try {
           described = await describeAddBatch(params, key, { context });
@@ -1894,7 +1892,7 @@ function createSwarmDispatchers(deps = {}) {
     let ruled = false;
     if (perCall) {
       let batch = null;
-      if (method === 'swarm_addBatch' && firstBatch && heldBefore && !manifest.sheet) {
+      if (method === 'swarm_addBatch' && firstBatch && heldBefore && !manifest.sheetShown) {
         // Described first, and nothing waited since: that reading is the
         // prompt's.
         batch = firstBatch;
@@ -1909,19 +1907,7 @@ function createSwarmDispatchers(deps = {}) {
         } catch (err) {
           return { error: failure(err, 'Could not read the batch') };
         }
-        if (described?.error) {
-          // Params only the core could judge, refused after this request
-          // gave the site storage access (its prompt, or its sheet's Allow
-          // all): that access goes again.
-          if (!storageAtStart && paramsRefusal(described.error)) {
-            try {
-              await writeUnderKey(context, keyless, (page) => takeBackStorage(key, page));
-            } catch (err) {
-              console.warn('[Swarm] a storage grant made for an add the core refused could not be taken back:', err?.message || err);
-            }
-          }
-          return { error: described.error };
-        }
+        if (described?.error) return { error: described.error };
         batch = storageBatch(described?.result);
         if (!batch) return { error: { code: INTERNAL_ERROR_CODE, message: 'Could not read the batch' } };
         if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
@@ -1964,9 +1950,16 @@ function createSwarmDispatchers(deps = {}) {
         }
       }
     }
-    // The site's last use, as the chrome marked it before each call.
+    // The site's last use, as the chrome marked it before each call: not
+    // for a call whose params went stale meanwhile (a sign-in's expiry),
+    // read again right before the core's write.
     try {
-      const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
+      const refused = await writeUnderKey(
+        context,
+        keyless,
+        (page, beforeWrite) => updateLastUsed(key, page, beforeWrite),
+        refusedParams
+      );
       if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.

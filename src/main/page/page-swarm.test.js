@@ -612,7 +612,7 @@ describe("a sign-in's expiry that passes while its approval is being written", (
   });
   afterEach(() => jest.restoreAllMocks());
 
-  async function signIn({ storage }) {
+  async function signIn({ storage, alwaysAllow = true }) {
     await permissions.grantPermission(SITE, { page: testPage(SITE) });
     if (storage) await permissions.grantStorage(SITE, { page: testPage(SITE) });
     const expiry = clock + 60_000;
@@ -646,7 +646,7 @@ describe("a sign-in's expiry that passes while its approval is being written", (
         if (shown.length > 1) return { closed: 'dismissed' };
         clock = expiry - 10;
         reads = core.holdKeyReads();
-        return { approve: true, choices: spec.view?.grantMode ? {} : { alwaysAllow: true } };
+        return { approve: true, choices: spec.view?.grantMode ? {} : { alwaysAllow } };
       },
       pageContext: () => testPage(SITE),
       signal: new AbortController().signal,
@@ -673,6 +673,14 @@ describe("a sign-in's expiry that passes while its approval is being written", (
     expect(shown).toEqual(['grant']);
     expect(core.entries.swarm[SITE].storage?.grantedAt).toBeUndefined();
     expect(core.calls.filter((call) => call.method === 'approval.grant' && call.params?.change?.op === 'storage')).toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test('a one-time approval with access held: no last use written, nothing sent', async () => {
+    const { answer, shown, execute } = await signIn({ storage: true, alwaysAllow: false });
+    expect(answer).toEqual({ error: PAST });
+    expect(shown).toEqual(['sign-in']);
+    expect(core.calls.filter((call) => call.method === 'approval.touch')).toEqual([]);
     expect(execute).not.toHaveBeenCalled();
   });
 
