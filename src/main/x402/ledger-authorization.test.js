@@ -178,6 +178,16 @@ describe('rebuildLedgerAuthorization: the three forms, as @x402/evm builds them'
   // against the installed package itself, member order included.
   const VARIANTS = [
     ['EIP-3009, version 2', FORM_CASES[0]],
+    // freedom-core #763: the chain as `getEvmChainId` reads it, leading
+    // zeros read as nothing, up to 32 digits, as the core reads it.
+    [
+      'EIP-3009, version 2, a padded chain (eip155:08453)',
+      { form: FORMS.EIP3009, x402Version: 2, accept: { ...V2_EIP3009, network: 'eip155:08453' } },
+    ],
+    [
+      'Permit2, a padded chain of 32 digits',
+      { form: FORMS.PERMIT2, x402Version: 2, accept: { ...V2_PERMIT2, network: `eip155:${'0'.repeat(28)}8453` } },
+    ],
     ['EIP-3009, version 1 (base)', FORM_CASES[1]],
     ['Permit2', FORM_CASES[2]],
     [
@@ -333,6 +343,18 @@ describe('rebuildLedgerAuthorization: the three forms, as @x402/evm builds them'
     }
   );
 
+  // The chain as the core reads it (fc-approval x402.rs `v2_chain`): its
+  // digits' Number, a safe integer, chain 0 and 2^53 - 1 included.
+  test.each([
+    ['eip155:0', 0],
+    ['eip155:000', 0],
+    ['eip155:9007199254740991', 2 ** 53 - 1],
+    [`eip155:${'0'.repeat(31)}1`, 1],
+  ])('%s is chain %d, as the core reads it', (network, chainId) => {
+    const { typedData } = rebuilt(inputFor(FORM_CASES[0], { accept: { ...V2_EIP3009, network } }));
+    expect(typedData.domain.chainId).toBe(chainId);
+  });
+
   test("the version-1 networks are the package's chains for them", async () => {
     for (const [network, chainId] of Object.entries(V1_NETWORKS)) {
       const reference = await x402EvmBuild({
@@ -391,11 +413,12 @@ describe('rebuildLedgerAuthorization: what it refuses, with its reason', () => {
     ],
     ['another scheme', withAccept(v2, { ...V2_EIP3009, scheme: 'upto' }), REFUSALS.SCHEME],
     [
-      'a padded chain',
-      withAccept(v2, { ...V2_EIP3009, network: 'eip155:08453' }),
+      'a chain of 33 digits',
+      withAccept(v2, { ...V2_EIP3009, network: `eip155:${'0'.repeat(29)}8453` }),
       REFUSALS.NETWORK,
     ],
-    ['chain 0', withAccept(v2, { ...V2_EIP3009, network: 'eip155:0' }), REFUSALS.NETWORK],
+    ['no chain digits', withAccept(v2, { ...V2_EIP3009, network: 'eip155:' }), REFUSALS.NETWORK],
+    ['a signed chain', withAccept(v2, { ...V2_EIP3009, network: 'eip155:+8453' }), REFUSALS.NETWORK],
     [
       'a chain past 2^53',
       withAccept(v2, { ...V2_EIP3009, network: 'eip155:9007199254740993' }),

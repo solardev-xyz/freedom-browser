@@ -168,7 +168,6 @@ const FORM_REFUSALS = {
   'v2-amount-decimal': REFUSALS.AMOUNT,
   'v2-amount-negative': REFUSALS.AMOUNT,
   'v2-asset-upper-x': REFUSALS.ASSET,
-  'v2-network-padded': REFUSALS.NETWORK,
   'v2-network-solana': REFUSALS.NETWORK,
   'v2-scheme-other': REFUSALS.SCHEME,
   'v2-no-version': REFUSALS.DOMAIN,
@@ -181,10 +180,19 @@ const FORM_REFUSALS = {
 };
 // ...or by the payment's policy, which is the core's alone (`x402.authorize`
 // refuses it before any typed data exists): the rebuild has a form to build.
-const POLICY_REFUSALS = {
+// The reference's four spend-control refusals are no longer the core's
+// either (design 0012's deviation `x402-wallet-limits`, freedom-core #763,
+// cored 0.51.0): with the wallet's token list as the limit, the core pays
+// them, and the rebuild builds them as the package's scheme does, the
+// padded chain `eip155:08453` read as 8453. The vector keeps the
+// reference's refusals.
+const WALLET_LIMITS = {
   'v2-amount-over-limit': "the client's $1 limit",
   'v2-asset-not-default': "the client's default assets",
   'v2-network-not-default': "the client's default assets",
+  'v2-network-padded': "the client's default assets (the padded chain's)",
+};
+const POLICY_REFUSALS = {
   'v2-flow-unknown': 'an unknown paymentFlow',
   'v2-runway-19': 'the 20 s runway',
   'v1-runway-19': 'the 20 s runway',
@@ -235,10 +243,16 @@ describeIf(X402)("approvals.json's x402 cases", () => {
     }
   );
 
-  test('each refused case is a form refusal or the core policy', () => {
+  test("each refused case is a form refusal, the core policy, or one of x402-wallet-limits' four", () => {
     const ids = refused.map((c) => c.id).sort();
-    expect(ids).toEqual([...Object.keys(FORM_REFUSALS), ...Object.keys(POLICY_REFUSALS)].sort());
+    expect(ids).toEqual(
+      [...Object.keys(FORM_REFUSALS), ...Object.keys(POLICY_REFUSALS), ...Object.keys(WALLET_LIMITS)].sort()
+    );
     for (const c of refused) expect(c.core).toBe('refused');
+    // The four are the reference's spend controls' refusals.
+    for (const id of Object.keys(WALLET_LIMITS)) {
+      expect(refused.find((c) => c.id === id).js.error).toMatch(/spendControls/);
+    }
   });
 
   test.each(refused.filter((c) => FORM_REFUSALS[c.id]).map((c) => [c.id, c]))(
@@ -250,7 +264,9 @@ describeIf(X402)("approvals.json's x402 cases", () => {
   );
 
   test.each(
-    refused.filter((c) => POLICY_REFUSALS[c.id]).map((c) => [c.id, POLICY_REFUSALS[c.id], c])
+    refused
+      .filter((c) => POLICY_REFUSALS[c.id] || WALLET_LIMITS[c.id])
+      .map((c) => [c.id, POLICY_REFUSALS[c.id] ?? `x402-wallet-limits: ${WALLET_LIMITS[c.id]}`, c])
   )(
     "%s (%s, the core's): the rebuild builds what the package's scheme hands its signer",
     async (_id, _policy, c) => {

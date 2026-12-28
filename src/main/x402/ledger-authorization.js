@@ -35,7 +35,8 @@
  * - **EIP-3009, x402 version 2** (`extra.assetTransferMethod` anything but
  *   `"permit2"`): domain `{ name: extra.name, version: extra.version,
  *   chainId, verifyingContract: asset }`, the chain from the network
- *   `eip155:<id>`; `TransferWithAuthorization(address from, address to,
+ *   `eip155:<id>` (1 to 32 decimal digits, leading zeros read as nothing,
+ *   a safe integer); `TransferWithAuthorization(address from, address to,
  *   uint256 value, uint256 validAfter, uint256 validBefore, bytes32 nonce)`;
  *   message `{ from, to: payTo, value: amount, validAfter: "0", validBefore:
  *   now_s + maxTimeoutSeconds, nonce }`.
@@ -131,7 +132,11 @@ const V1_VALID_AFTER_BACK_S = 600;
 const TIME_LIMIT = 2 ** 53;
 
 const UINT256_LIMIT = 2n ** 256n;
-const EIP155_NETWORK = /^eip155:([1-9][0-9]*)$/;
+// `@x402/evm`'s `getEvmChainId` (`/^eip155:(\d+)$/`, its `Number` a safe
+// integer), at most 32 digits as `@x402/core` 2.29.0's network pattern
+// takes them, as the core reads it (fc-approval x402.rs `v2_chain`,
+// freedom-core #763): `eip155:08453` is chain 8453.
+const EIP155_NETWORK = /^eip155:([0-9]{1,32})$/;
 const HEX_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const BYTES32_NONCE = /^0x[0-9a-f]{64}$/;
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
