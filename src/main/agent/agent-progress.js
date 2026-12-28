@@ -1909,6 +1909,22 @@ function buildAgentOutcomeFromReceipts(activity, status, error, options = {}) {
       counts,
     });
   }
+  if (failureCode === 'MODEL_OUTPUT_LIMIT') {
+    return Object.freeze({
+      kind: 'recovery',
+      verification: counts.successful ? 'partial' : 'none',
+      tone: 'caution',
+      headline: 'Agent reached the response limit',
+      detail: `The model ran out of room for this response. Your conversation is kept.${browserState ? ` ${browserState}` : ''}${destinationNote}`.trim(),
+      destinations,
+      nextStep: retryNeedsReview
+        ? 'Review the recorded actions, then continue this conversation. Agent should check what already completed before taking more actions.'
+        : 'Continue this conversation to finish in smaller steps. You do not need to restart Freedom or clear the chat.',
+      retrySafety: retryNeedsReview ? 'review' : 'safe',
+      canRetry: false,
+      counts,
+    });
+  }
   const failureExplanation = providerPresentation?.summaryMessage || errorExplanation(failureCode);
   return Object.freeze({
     kind: 'recovery',

@@ -1,0 +1,1 @@
+- Agent now offers **Continue** in the same chat when a response reaches its length limit ([#1573](https://github.com/solardev-xyz/freedom-browser/issues/1573))
