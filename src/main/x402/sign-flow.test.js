@@ -1400,31 +1400,82 @@ describe('signAndQueueRetry — Freedom spending checks', () => {
     expect(await consumePending(7, URL_)).toBeNull();
   });
 
-  // An x402 V1 entry as a V1 seller sends it (`maxAmountRequired`, a string
-  // network, Base USDC): main refuses V1 now; here the core judges it by its
-  // V1 rules, as before, so the token list isn't asked and the core's
-  // payment goes out under V1's header.
-  const v1Accept = {
-    scheme: 'exact', network: 'base', maxAmountRequired: '10000', resource: URL_,
-    description: '', mimeType: '', payTo: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
-    maxTimeoutSeconds: 60, asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
-    extra: { name: 'USD Coin', version: '2' },
+  // An x402 V1 payment as freedom-core's pinned vectors have the core make
+  // it (`vectors/approvals.json`, x402 payload `v1-base`, at cored-v0.50.0):
+  // the seller's V1 requirements (`maxAmountRequired`, network `base`, Base
+  // USDC) and the core's payment for them, which carries `scheme` and
+  // `network` at its top and no `accepted` (fc-approval x402.rs: only V2's
+  // has one). Main refuses V1 now; here the core judges it by its V1 rules,
+  // as before, so the token list isn't asked, and its payment goes out
+  // under V1's header as the core made it. Held to the vectors below where
+  // they are found.
+  const V1_BASE = {
+    requirements: {
+      x402Version: 1,
+      accepts: [
+        {
+          scheme: 'exact', network: 'base', maxAmountRequired: '10000', resource: 'https://paid.example/v1',
+          description: '', payTo: '0x209693bc6afc0c5328ba36faf03c514ef312287c', maxTimeoutSeconds: 60,
+          asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', extra: { name: 'USD Coin', version: '2' },
+        },
+      ],
+    },
+    now: 1762000000,
+    payload: {
+      x402Version: 1,
+      scheme: 'exact',
+      network: 'base',
+      payload: {
+        authorization: {
+          from: '0x9858EfFD232B4033E47d90003D41EC34EcaEda94',
+          to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+          value: '10000',
+          validAfter: '1761999400',
+          validBefore: '1762000060',
+          nonce: '0x0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186',
+        },
+        signature:
+          '0x60b20baa51a37b15c98617b4a182b6055c30d6e7f055bd78a405349da2eca7d401ee76b39e9b09010ab6af536b987d17c135a2ad91e59f076c13a56e9e963ec41c',
+      },
+    },
   };
-  const v1Detection = () => ({ ...detectionFor(URL_, [v1Accept]), requirements: { x402Version: 1, accepts: [v1Accept] } });
+  const v1Detection = () => ({ ...detectionFor(URL_, V1_BASE.requirements.accepts), requirements: V1_BASE.requirements });
 
-  test('a V1 entry is left to the core, not checked against the token list, and its payment goes out', async () => {
-    mockGetToken.mockReturnValue(null);
-    const detection = v1Detection();
-    const confirmation = await approved(detection);
-    await expect(signAndQueueRetry(7, { detection, confirmation })).resolves.toBeUndefined();
-    expect(mockGetToken).not.toHaveBeenCalled();
-    expect(corePayments().map(({ params }) => params)).toEqual([
-      expect.objectContaining({ requirements: detection.requirements, accept_index: 0, authorization: { token: confirmation.token } }),
-    ]);
-    const injected = await consumePending(7, URL_);
-    const header = JSON.parse(Buffer.from(injected.requestHeaders['X-PAYMENT'], 'base64').toString());
-    expect(header).toMatchObject({ x402Version: 1, accepted: v1Accept });
-    expect(injected.requestHeaders).not.toHaveProperty('PAYMENT-SIGNATURE');
+  test("a V1 entry is left to the core, not checked against the token list, and the core's payment goes out as it made it", async () => {
+    // At the vector's clock, so its payment has the runway it was made with.
+    jest.spyOn(Date, 'now').mockReturnValue(V1_BASE.now * 1000 + 1000);
+    mockCore.setX402Signer(() => structuredClone(V1_BASE.payload));
+    try {
+      mockGetToken.mockReturnValue(null);
+      const detection = v1Detection();
+      const confirmation = await approved(detection);
+      await expect(signAndQueueRetry(7, { detection, confirmation })).resolves.toBeUndefined();
+      expect(mockGetToken).not.toHaveBeenCalled();
+      expect(corePayments().map(({ params }) => params)).toEqual([
+        expect.objectContaining({ requirements: V1_BASE.requirements, accept_index: 0, authorization: { token: confirmation.token } }),
+      ]);
+      const injected = await consumePending(7, URL_);
+      const header = JSON.parse(Buffer.from(injected.requestHeaders['X-PAYMENT'], 'base64').toString());
+      expect(header).toEqual(V1_BASE.payload);
+      expect(header).toMatchObject({ x402Version: 1, scheme: 'exact', network: 'base' });
+      expect(header).not.toHaveProperty('accepted');
+      expect(injected.requestHeaders).not.toHaveProperty('PAYMENT-SIGNATURE');
+    } finally {
+      mockCore.setX402Signer(null);
+      jest.restoreAllMocks();
+    }
+  });
+
+  // The copy above, held to the vectors where they are found (CI's Ledger
+  // run names them: FREEDOM_CORE_LEDGER_VECTORS).
+  const approvalsVectors = (() => {
+    const dir = process.env.FREEDOM_CORE_LEDGER_VECTORS;
+    const file = dir && require('path').join(dir, 'approvals.json');
+    return file && require('fs').existsSync(file) ? JSON.parse(require('fs').readFileSync(file, 'utf8')) : null;
+  })();
+  (approvalsVectors ? test : test.skip)("the V1 payment above is the pinned vectors' v1-base", () => {
+    const pinned = approvalsVectors.x402.payloads.find((one) => one.id === 'v1-base');
+    expect({ requirements: pinned.requirements, now: pinned.now, payload: JSON.parse(pinned.js.payload) }).toEqual(V1_BASE);
   });
 
   test('a grant on a V1 entry is refused before the core is asked', async () => {
@@ -1738,7 +1789,7 @@ describe('signAndQueueRetry — authorization freshness', () => {
 // device's settle and says so, never as a failed flush of a charge.
 describe("signAndQueueRetry — a caps file the core can't read", () => {
   const log = require('../logger');
-  const UNCHARGED = "[x402:sign] the payment went through, but the site's auto-pay allowance could not be checked or saved: the identity core couldn't read the caps file";
+  const UNCHARGED = "[x402:sign] the payment was authorized, but the site's auto-pay allowance could not be checked or saved: the identity core couldn't read the caps file";
   const FLUSH = '[x402:sign] the cap change may not survive a power loss yet (the flush after the rename failed)';
   const capConsumed = () => mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:cap-consumed');
   const unread = (reply) => ({ ...reply, charged: false, durable: false, caps_unread: true });
@@ -1777,7 +1828,7 @@ describe("signAndQueueRetry — a caps file the core can't read", () => {
     expect(log.warn).not.toHaveBeenCalledWith(FLUSH);
   });
 
-  test('an allowance the core did not add: the payment went through, and the allowance is said not saved', async () => {
+  test('an allowance the core did not add: the payment is said authorized, and the allowance not saved', async () => {
     const authorize = mockCore.x402.authorize;
     jest
       .spyOn(mockCore.x402, 'authorize')
@@ -1789,7 +1840,7 @@ describe("signAndQueueRetry — a caps file the core can't read", () => {
 
     expect(decodedHeader(await consumePending(7, URL_))).not.toBeNull();
     expect(log.warn).toHaveBeenCalledWith(
-      '[x402:sign] the payment went through, but its auto-pay allowance could not be saved (caps_unread)'
+      '[x402:sign] the payment was authorized, but its auto-pay allowance could not be saved (caps_unread)'
     );
   });
 
