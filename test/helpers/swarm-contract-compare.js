@@ -986,6 +986,65 @@ function deviationAfter(kase, how, answer, beforeAnyNode = false) {
   return { feeds: kase.after.feeds, history: kase.after.history.map(failed) };
 }
 
+/**
+ * The cases whose one step main refuses before any prompt, sheet or write:
+ * a storage helper's params the core refuses (page-swarm.js
+ * `storageParamsRefusal`, the core's own checks mirrored until it offers a
+ * params-only one; Codex on #1648). The reference recorded its storage
+ * prompt and the core's refusal after it; such a step shows main nothing
+ * and sends the core nothing, with the same answer: the reference's, or
+ * the core's in a deviation's place (`sign-in-expiry-impossible`). Pinned
+ * here, not read from the mirror, so a check taken out of it fails these
+ * cases instead of bringing back the old expectations; the compare test
+ * holds the mirror to exactly this list.
+ */
+const MAIN_REFUSES_FIRST = Object.freeze(
+  new Set([
+  'add-batch-params-null',
+  'add-batch-params-string',
+  'add-batch-unknown-key',
+  'add-batch-unknown-key-first',
+  'add-batch-batch-id-missing',
+  'add-batch-batch-id-number',
+  'add-batch-batch-id-short',
+  'add-batch-batch-id-non-hex',
+  'add-batch-batch-id-0X',
+  'add-batch-batch-id-invalid-relay-bad',
+  'add-batch-relay-number',
+  'add-batch-relay-not-url',
+  'add-batch-relay-empty',
+  'add-batch-relay-https',
+  'add-batch-relay-ws-public',
+  'add-batch-relay-ws-127-2',
+  'add-batch-relay-path',
+  'add-batch-relay-trailing-slash',
+  'add-batch-relay-query',
+  'add-batch-relay-hash',
+  'add-batch-relay-userinfo',
+  'add-batch-relay-user',
+  'add-batch-relay-percent',
+  'sign-in-params-null',
+  'sign-in-params-string',
+  'sign-in-unknown-key',
+  'sign-in-nonce-missing',
+  'sign-in-nonce-short',
+  'sign-in-nonce-symbol',
+  'sign-in-nonce-number',
+  'sign-in-expiry-number',
+  'sign-in-expiry-null',
+  'sign-in-expiry-date-only',
+  'sign-in-expiry-lowercase-z',
+  'sign-in-expiry-past',
+  'sign-in-expiry-now',
+  'sign-in-expiry-impossible',
+  'sign-in-http-public',
+  'sign-in-ens-name',
+  ])
+);
+
+/** Whether main refuses the case's step `k` first (`MAIN_REFUSES_FIRST`). */
+const mainRefusesFirst = (kase, k) => k === 0 && MAIN_REFUSES_FIRST.has(kase.id);
+
 function compareCase(kase, record) {
   const problems = [];
   const deviation = deviationOf(kase);
@@ -1033,6 +1092,9 @@ function compareCase(kase, record) {
         else wantRequests = wantRequests.slice(0, at + 1);
       }
     }
+    // Main's own refusal before any prompt: no node request either.
+    const refusedFirst = !asks && (how === 'reference' || how === 'exact') && mainRefusesFirst(kase, k);
+    if (refusedFirst) wantRequests = [];
     let cancelledHere = false;
     if (how === 'cancelled' && k === last) {
       cancelledHere = true;
@@ -1086,7 +1148,7 @@ function compareCase(kase, record) {
       fixedPrompt &&
       stepLooksUp(step) &&
       (!storedFeed(kase, step) || publisherWanted(kase, step, record.mainWallet)?.unavailable === true);
-    const wantSent = sentWanted(step, asks, quiet);
+    const wantSent = refusedFirst ? [] : sentWanted(step, asks, quiet);
     if (!isDeepStrictEqual(sent, wantSent)) problems.push(`step ${k} sent: ${show(sent)} against ${show(wantSent)}`);
     if (!model() && ran.prompts.some((p) => p.kind === 'swarm.feed')) {
       problems.push(`step ${k}: keys.json wasn't found, so the feed prompt's identities can't be modelled`);
@@ -1106,7 +1168,7 @@ function compareCase(kase, record) {
       if (!isDeepStrictEqual(kinds, asks.prompts)) problems.push(`step ${k} prompts: ${show(kinds)} against ${show(asks.prompts)}`);
       return;
     }
-    const wantPrompts = promptsOf(step).map((p) => wantedPrompt(p, step));
+    const wantPrompts = refusedFirst ? [] : promptsOf(step).map((p) => wantedPrompt(p, step));
     const gotPrompts = ran.prompts.map((p, i) => {
       walletRowsHeld(p, { kase, step, k, problems, mainWallet: record.mainWallet });
       return walletLabels(gotPrompt(p, { kase, step, k, problems, mainWallet: record.mainWallet }), wantPrompts[i], record.mainWallet);
@@ -1190,6 +1252,7 @@ module.exports = {
   KNOWN_CORE_VECTOR_DIFFERENCES,
   LEFT_OUT_ON_CORE,
   MAIN_ASKS,
+  MAIN_REFUSES_FIRST,
   closesPrompts,
   compareCase,
   coreWants,

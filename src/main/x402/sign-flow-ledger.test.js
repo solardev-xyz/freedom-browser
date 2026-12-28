@@ -72,6 +72,12 @@ const mockState = {
   window: null,
 };
 
+// Every asset is in the wallet's token list (#1590).
+jest.mock('../token-registry', () => ({
+  getToken: () => ({ symbol: 'USDC', decimals: 6 }),
+  getTokenKey: (chainId, address) => `${chainId}:${String(address).toLowerCase()}`,
+}));
+
 jest.mock('electron', () => ({
   app: { isPackaged: false },
   webContents: {
@@ -956,7 +962,7 @@ describeIfVectors('a Ledger payment on the core: settled', () => {
     expect(setPendingPayment.mock.calls[0][2]).toMatchObject({ reservation: reservations[0], charged: false });
     expect(sendToHost.mock.calls.filter(([, channel]) => channel === 'x402:cap-consumed')).toEqual([]);
     expect(log.warn).toHaveBeenCalledWith(
-      "[x402:sign] paid without charging the site's auto-pay cap: the identity core couldn't read the caps file"
+      "[x402:sign] the payment was authorized, but the site's auto-pay allowance could not be checked or saved: the identity core couldn't read the caps file"
     );
     expect(log.warn.mock.calls.flat().some((line) => String(line).includes('flush after the rename failed'))).toBe(false);
   });

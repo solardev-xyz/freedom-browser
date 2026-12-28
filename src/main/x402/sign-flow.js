@@ -60,6 +60,7 @@ const {
 } = require('./caps');
 const { checkLedgerAuthorization, nonceOf } = require('./ledger-authorization');
 const { tupleFromAccept } = require('./payment-utils');
+const { getToken, getTokenKey } = require('../token-registry');
 const { holdIfCovered, releaseHold, awaitSpend } = require('./cap-holds');
 const { createLedgerError } = require('../wallet/ledger/errors');
 const {
@@ -233,6 +234,55 @@ function authorizationRunwaySeconds(payload) {
   const validBefore = Number(payload?.payload?.authorization?.validBefore);
   if (!Number.isFinite(validBefore)) return null;
   return validBefore - Math.floor(Date.now() / 1000);
+}
+
+/**
+ * Freedom's own spending check on the entry a payment's token names, run
+ * in main before the core is asked (#1590), by the requirements' x402
+ * version (`version`): a V2 entry is payable only on EIP-155 and in an
+ * asset from the wallet's token list (the approval card shows nothing else
+ * as payable either); any other V2 entry (another CAIP-2 network, or no
+ * tuple at all) is refused, as on main. An x402 V1 entry (a string network
+ * and `maxAmountRequired`, no tuple here) stays the core's to judge by its
+ * V1 rules: the core pays one (freedom-core design 0016's Ledger vectors
+ * do), where main refuses it. The core builds the payment from the entry,
+ * so the amount, recipient and asset it signs are the ones approved
+ * (design 0012, "x402"), and it charges a cap only while the cap covers
+ * it, read when it signs. Returns the entry's tuple, or null for V1.
+ */
+function assertPayableAccept(accept, version) {
+  if (version === 1) return null;
+  const tuple = version === 2 ? tupleFromAccept(accept) : null;
+  if (!tuple) throw new Error('Refusing to pay: unsupported payment network');
+  if (!getToken(getTokenKey(tuple.chainId, tuple.asset))) {
+    throw new Error('Refusing to pay: this site asks for an asset Freedom does not recognise');
+  }
+  return tuple;
+}
+
+/**
+ * Refuse an auto-pay grant that is not exactly a cap the user could have
+ * typed for this charge (#1589): a positive atomic amount (digit string)
+ * that covers the payment being approved, and a positive window. Checked
+ * before the core is asked, so a bad grant stops the payment with a
+ * message on the card instead of the core signing it and adding no cap.
+ * No grant goes with an x402 V1 payment (`version`), which no cap covers.
+ * Takes the grant as the card sends it (`capAmount`, `windowSeconds`) or
+ * as the token binds it (`cap_amount`, `window_seconds`).
+ */
+function assertValidGrant(grant, tuple, version) {
+  if (version !== 2 || !tuple) throw new Error('Refusing to pay: auto-pay is not available for this payment');
+  const capAmount = grant?.capAmount ?? grant?.cap_amount;
+  const windowSeconds = grant?.windowSeconds ?? grant?.window_seconds;
+  if (typeof capAmount !== 'string' || !/^\d+$/.test(capAmount) || BigInt(capAmount) === 0n) {
+    throw new Error('Refusing to pay: the spend cap must be more than 0');
+  }
+  if (BigInt(capAmount) < BigInt(tuple.amount)) {
+    throw new Error('Refusing to pay: the spend cap must cover this payment');
+  }
+  if (!Number.isFinite(windowSeconds) || windowSeconds <= 0) {
+    throw new Error('Refusing to pay: invalid auto-pay window');
+  }
 }
 
 /**
@@ -558,7 +608,14 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
     const expect = require('../wallet/approved-accounts').expectFor(confirmation.token);
     if (expect) params.expect = expect;
     params.accept_index = confirmation.payload?.accept_index;
-    if (confirmation.payload?.grant) params.grant = confirmation.payload.grant;
+    // The entry the token names: payable, and any allowance granted with it
+    // a valid cap for it, before the core is asked (#1589, #1590).
+    const version = detected.requirements?.x402Version;
+    const tuple = assertPayableAccept(detected.requirements?.accepts?.[params.accept_index], version);
+    if (confirmation.payload?.grant) {
+      assertValidGrant(confirmation.payload.grant, tuple, version);
+      params.grant = confirmation.payload.grant;
+    }
   }
   // The entry a Ledger's payment may pay (`ledgerEntry`): a cap's, or the
   // one the token binds.
@@ -640,15 +697,20 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   else if (device) {
     reply = await signedByPhone(webContentsId, walletIndex, reply, held, params.expect ?? { address: device.address, kind: 'phone' });
   }
+  // The core authorized the payment whatever became of its allowance: said
+  // so, with what couldn't be done (Codex on #1648). Authorized, not sent:
+  // the runway and the page are checked after this.
   if (reply?.grant && reply.grant.added === false) {
-    log.warn(`[x402:sign] grant not added (${reply.grant.reason ?? 'unknown'})`);
+    log.warn(`[x402:sign] the payment was authorized, but its auto-pay allowance could not be saved (${reply.grant.reason ?? 'unknown'})`);
   }
   // A token's payment whose caps file the core couldn't read (freedom-core
   // #701, cored 0.48.0): paid, its cap not charged (`caps_unread: true`,
   // `charged: false`, `durable: false`). Said as such, never as a failed
   // flush of a charge that was never made.
   if (reply?.caps_unread === true) {
-    log.warn("[x402:sign] paid without charging the site's auto-pay cap: the identity core couldn't read the caps file");
+    log.warn(
+      "[x402:sign] the payment was authorized, but the site's auto-pay allowance could not be checked or saved: the identity core couldn't read the caps file"
+    );
   } else if (reply?.durable === false) {
     log.warn('[x402:sign] the cap change may not survive a power loss yet (the flush after the rename failed)');
   }
@@ -986,6 +1048,8 @@ async function settleLedgerEntry(webContentsId, detected, reply, held, ledger, a
 
 module.exports = {
   signAndQueueRetry,
+  assertPayableAccept,
+  assertValidGrant,
   isCapNotCoveredError,
   isCustodyChangedError,
   isPayerChangedError,

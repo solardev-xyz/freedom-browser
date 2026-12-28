@@ -1,14 +1,18 @@
 {
   "project_license": "MPL-2.0",
-  "generated_at": "2026-10-31T00:00:00.000Z",
-  "audit_baseline": "0.8.8",
+  "generated_at": "2026-12-27T00:00:00.000Z",
+  "audit_baseline": "0.8.9",
   "notes": "Regenerated for the 0.8.5 release. The 2026-08-19 revision of this file described a pre-0.8.5 tree (electron 39.2.7, ant v0.5.21, libradicle 0.3.0, no Myotis, no Arti) and reported zero copyleft dependencies, which was already untrue. Bundled-component inventory is derived from package.json build.extraResources and src/renderer/vendor/; licenses-audit.test.js fails if this file drifts from either.",
   "distribution_model": {
     "packaging": "electron-builder",
     "bundles_node_modules": true,
     "bundles_in_asar": true,
     "ships_external_binaries": true,
-    "native_addons": ["better-sqlite3", "myotis-node.node"],
+    "native_addons": [
+      "better-sqlite3",
+      "myotis-node.node",
+      "HID.node, HID_hidraw.node (node-hid, compiles in hidapi under its BSD arm)"
+    ],
     "external_binaries": ["antd", "arti", "myotis-supervisor", "whisper-cli"],
     "vendored_renderer_bundles": [
       "src/renderer/vendor/openlv.esm.js",
@@ -201,7 +205,7 @@
     },
     {
       "name": "electron",
-      "version": "45.2.1",
+      "version": "45.8.2",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/electron/electron" },
@@ -272,7 +276,7 @@
     },
     {
       "name": "arti",
-      "version": "2.8.0",
+      "version": "2.9.0",
       "type": "binary",
       "scope": "runtime",
       "source": { "ecosystem": "crates.io", "url": "https://gitlab.torproject.org/tpo/core/arti" },
@@ -453,7 +457,7 @@
     },
     {
       "name": "better-sqlite3",
-      "version": "13.0.3",
+      "version": "13.2.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/WiseLibs/better-sqlite3" },
@@ -545,7 +549,7 @@
     },
     {
       "name": "ethers",
-      "version": "6.17.0",
+      "version": "6.18.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/ethers-io/ethers.js" },
@@ -599,7 +603,7 @@
     },
     {
       "name": "@ensdomains/content-hash",
-      "version": "3.1.1",
+      "version": "3.2.1",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/ensdomains/content-hash" },
@@ -650,37 +654,49 @@
     },
     {
       "name": "@x402/core",
-      "version": "2.29.0",
+      "version": "2.35.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/x402-foundation/x402" },
       "license": {
         "spdx": ["Apache-2.0"],
         "raw": "Apache-2.0",
-        "license_files": ["LICENSE"],
+        "license_files": ["LICENSE", "NOTICE"],
         "notice_required": true
       },
       "bundled_with_app": true,
       "linking_or_integration": "js-import",
-      "risk": "green",
-      "issues": []
+      "risk": "yellow",
+      "issues": [
+        {
+          "kind": "notice",
+          "details": "Ships a NOTICE file (Copyright 2026 x402 Foundation), as it already did at 2.29.0, the version 0.8.8 shipped. Apache-2.0 section 4(d) requires reproducing it; NOTICES does since the 0.8.9-rc.1 re-derivation, which found the gap. The file is packed into app.asar unchanged. Re-read it on every bump.",
+          "recommended_fix": null
+        }
+      ]
     },
     {
       "name": "@x402/evm",
-      "version": "2.29.0",
+      "version": "2.35.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/x402-foundation/x402" },
       "license": {
         "spdx": ["Apache-2.0"],
         "raw": "Apache-2.0",
-        "license_files": ["LICENSE"],
+        "license_files": ["LICENSE", "NOTICE"],
         "notice_required": true
       },
       "bundled_with_app": true,
       "linking_or_integration": "js-import",
-      "risk": "green",
-      "issues": []
+      "risk": "yellow",
+      "issues": [
+        {
+          "kind": "notice",
+          "details": "Ships a NOTICE file, unchanged since 2.29.0: the x402 Foundation copyright plus a section crediting the x402r team for the auth-capture scheme and stating that it incorporates code from @agentokratia/x402-escrow (MIT). Apache-2.0 section 4(d) requires reproducing it; NOTICES does since the 0.8.9-rc.1 re-derivation, which found the gap. Re-read it on every bump.",
+          "recommended_fix": null
+        }
+      ]
     },
     {
       "name": "proper-lockfile",
@@ -814,19 +830,25 @@
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/node-hid/node-hid" },
       "license": {
-        "spdx": ["MIT", "X11"],
-        "raw": "(MIT OR X11)",
-        "license_files": ["LICENSE.md"],
+        "spdx": ["MIT", "X11", "BSD-3-Clause"],
+        "raw": "(MIT OR X11); HID.node and HID_hidraw.node compile in hidapi, offered under GPL-3.0, BSD-3-Clause or the original HIDAPI licence, used under BSD-3-Clause",
+        "license_files": ["LICENSE.md", "hidapi/LICENSE-bsd.txt"],
         "notice_required": false
       },
       "bundled_with_app": true,
       "linking_or_integration": "native-addon",
       "risk": "green",
-      "issues": []
+      "issues": [
+        {
+          "kind": "note",
+          "details": "hidapi's licence choice is upstream's (hidapi/LICENSE.txt); Freedom takes the BSD arm, whose text ships in app.asar.unpacked/node_modules/node-hid/hidapi/LICENSE-bsd.txt. On Linux HID.node links the system libusb dynamically, so no libusb ships through node-hid.",
+          "recommended_fix": null
+        }
+      ]
     },
     {
       "name": "@earendil-works/pi-coding-agent",
-      "version": "1.0.2",
+      "version": "1.12.0",
       "type": "direct",
       "scope": "runtime",
       "source": {
@@ -845,14 +867,14 @@
       "issues": [
         {
           "kind": "note",
-          "details": "Exact pin at the qualified version. The package ships no licence file of its own; its package.json declares MIT, as do its @earendil-works/* siblings (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-telemetry, pi-tui, chord), all 1.0.2. It pulls in the model provider SDKs openai and @google/genai (Apache-2.0), @anthropic-ai/sdk (MIT) and @aws-sdk/client-bedrock-runtime with its @aws-sdk/* and @smithy/* helpers (Apache-2.0); none ships a NOTICE file. package.json overrides its exact undici pin to ^8.12.3.",
+          "details": "Exact pin at the qualified version. The package ships no licence file of its own; its package.json declares MIT, as do its @earendil-works/* siblings (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-schema, pi-telemetry, pi-tui), all 1.12.0; pi-mcp and pi-schema carry the MIT texts of the code they vendor in THIRD_PARTY_NOTICES/ (pi-schema: TypeBox). dist/core/export-html/vendor/ carries highlight.js 11.9.0 (BSD-3-Clause), marked 18.0.11 and marked-cjk-friendly 0.1.2 (MIT), each with its licence banner. examples/, which holds a doomgeneric WebAssembly build, is a top-level example directory electron-builder never packs. It pulls in the model provider SDKs openai and @google/genai (Apache-2.0), @anthropic-ai/sdk (MIT) and @aws-sdk/client-bedrock-runtime with its @aws-sdk/* and @smithy/* helpers (Apache-2.0), and the terminal Mermaid renderer lovely-mermaid (Apache-2.0); none ships a NOTICE file.",
           "recommended_fix": null
         }
       ]
     },
     {
       "name": "@phala/dcap-qvl",
-      "version": "0.6.5",
+      "version": "0.7.5",
       "type": "direct",
       "scope": "runtime",
       "source": {
@@ -878,7 +900,7 @@
     },
     {
       "name": "pdfjs-dist",
-      "version": "6.3.289",
+      "version": "6.5.438",
       "type": "direct",
       "scope": "runtime",
       "source": {
@@ -887,12 +909,17 @@
       },
       "license": {
         "spdx": ["Apache-2.0", "BSD-3-Clause", "BSD-2-Clause", "MIT", "CC0-1.0"],
-        "raw": "Apache-2.0 (PDF.js); bundles PDFium's JBIG2 decoder (BSD-3-Clause), OpenJPEG (BSD-2-Clause), qcms and QuickJS (MIT), Adobe CMaps (BSD-3-Clause) and ICC profiles (CC0-1.0)",
+        "raw": "Apache-2.0 (PDF.js); bundles PDFium's JBIG2 decoder (BSD-3-Clause), OpenJPEG (BSD-2-Clause), qcms and QuickJS (MIT), Adobe CMaps (BSD-3-Clause) and ICC profiles (CC0-1.0); PDF.js's WebAssembly wrappers carry their own licence files (wasm/LICENSE_PDFJS_*)",
         "license_files": [
           "LICENSE",
           "wasm/LICENSE_JBIG2",
           "wasm/LICENSE_OPENJPEG",
           "wasm/LICENSE_QCMS",
+          "wasm/LICENSE_QUICKJS",
+          "wasm/LICENSE_PDFJS_JBIG2",
+          "wasm/LICENSE_PDFJS_OPENJPEG",
+          "wasm/LICENSE_PDFJS_QCMS",
+          "wasm/LICENSE_PDFJS_QUICKJS",
           "cmaps/LICENSE",
           "iccs/LICENSE"
         ],
@@ -911,27 +938,25 @@
     }
   ],
   "production_license_distribution": {
-    "unique_packages": 287,
+    "unique_packages": 278,
     "counts": {
-      "MIT": 172,
+      "MIT": 167,
       "Apache-2.0": 48,
-      "ISC": 22,
+      "ISC": 20,
       "BSD-3-Clause": 15,
       "MPL-2.0": 10,
       "LGPL-3.0-only": 4,
       "LGPL-3.0": 1,
-      "Apache-2.0 OR MIT": 3,
-      "BlueOak-1.0.0": 3,
+      "Apache-2.0 OR MIT": 2,
+      "BlueOak-1.0.0": 4,
       "0BSD": 2,
       "(MIT OR X11)": 1,
       "(MIT OR WTFPL)": 1,
       "(BSD-2-Clause OR MIT OR Apache-2.0)": 1,
       "(Zlib OR MIT OR Apache-2.0)": 1,
-      "BSD-2-Clause": 1,
-      "Python-2.0": 1,
-      "Unlicense": 1
+      "Python-2.0": 1
     },
-    "method": "walk of package.json `dependencies` and `optionalDependencies` plus their transitive `dependencies`, `optionalDependencies` and `peerDependencies` in the installed tree, deduplicated by name@version. npm installs optional and auto-installed peer dependencies on a production install, so they ship in app.asar too: eight packages (@peculiar/*, asn1js, pvtsutils, pvutils, webcrypto-core, reached through gun's optional @peculiar/webcrypto) appear in no `dependencies` chain at all. Counted on a Linux x64 install, leaving out @napi-rs/canvas and its platform package, which npm installs but build.files excludes. Counts follow each package's declared licence field, so files a package bundles under another licence (pdfjs-dist's fonts) are recorded on its dependencies entry instead"
+    "method": "walk of package.json `dependencies` and `optionalDependencies` plus their transitive `dependencies`, `optionalDependencies` and `peerDependencies` in the installed tree, deduplicated by name@version. npm installs optional and auto-installed peer dependencies on a production install, so they ship in app.asar too: eight packages (@peculiar/*, asn1js, pvtsutils, pvutils, webcrypto-core, reached through gun's optional @peculiar/webcrypto) appear in no `dependencies` chain at all. Counted on a Linux x64 install, leaving out @napi-rs/canvas and its platform package, which npm installs but build.files excludes. Counts follow each package's declared licence field, so files a package bundles under another licence (pdfjs-dist's fonts, hidapi in node-hid's) are recorded on its dependencies entry instead"
   },
   "dev_dependencies_summary": {
     "risk_assessment": "Dev dependencies are not shipped with the application and do not affect the license of the distributed product. Notable: caniuse-lite is CC-BY-4.0 but is never distributed.",
@@ -1081,8 +1106,8 @@
     }
   ],
   "summary": {
-    "green": 281,
-    "yellow": 6,
+    "green": 270,
+    "yellow": 8,
     "orange": 6,
     "red": 0,
     "unknown": 0
@@ -1106,6 +1131,12 @@
       "component": "freedom-cored, freedom-ipfsd, freedom-radicled and freedom-colibrid (freedom-core's license)",
       "details": "The release blocker freedom-core-license: the four freedom-core services every build ships carried no license while freedom-core had none. freedom-core chose MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), and only its releases cut since carry it.",
       "resolution": "Every pin moved to a release whose archives carry freedom-core's LICENSE, byte-identical to Freedom's own resources/LICENSE: radicled-v0.4.3, cored-v0.40.0, ipfsd-v0.6.2 and colibrid-v0.2.1. Each entry records MPL-2.0, and NOTICES names the license, its text in resources/LICENSE and each service's source at its pinned tag, as MPL-2.0 section 3.2(a) asks of an executable."
+    },
+    {
+      "kind": "notice",
+      "component": "@x402/core and @x402/evm NOTICE files (2.29.0 in 0.8.8, 2.35.0 now)",
+      "details": "Both packages ship an Apache-2.0 NOTICE file, packed into app.asar, that NOTICES never reproduced. The 0.8.8 re-derivation looked for NOTICE files only in packages new to that release, and x402 was not.",
+      "resolution": "NOTICES reproduces both texts since the 0.8.9-rc.1 re-derivation, which read every production package directory for NOTICE files; these two are the only ones."
     }
   ],
   "verdict": {
@@ -1122,6 +1153,11 @@
       "priority": "required",
       "action": "Reproduce Myotis's upstream NOTICE",
       "details": "Apache-2.0 section 4(d). Re-read https://github.com/VesperBats/myotis/blob/<tag>/NOTICE on every version bump and copy any change into NOTICES."
+    },
+    {
+      "priority": "required",
+      "action": "Reproduce the @x402/core and @x402/evm NOTICE files",
+      "details": "Apache-2.0 section 4(d). Re-read node_modules/@x402/{core,evm}/NOTICE on every @x402/* bump and copy any change into NOTICES; licenses-audit.test.js does not compare them."
     },
     {
       "priority": "required",

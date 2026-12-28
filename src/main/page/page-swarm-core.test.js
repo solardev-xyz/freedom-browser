@@ -62,6 +62,9 @@ const KIB = 1024;
 const CHROME_URL = 'file:///app/src/renderer/index.html';
 const KEY = `bzz://${'a'.repeat(64)}`;
 const OTHER_KEY = `bzz://${'b'.repeat(64)}`;
+// A web origin: the core signs in only https pages (and http on loopback).
+const WEB_KEY = 'https://app.example';
+const WEB_URL = `${WEB_KEY}/app`;
 const IPNS_KEY = 'k51qzi5uqu5dlvj2baxnqndepeb86cbk3ng7n3i46uzyxzyqj2xjonzllnv0v8';
 const OTHER_IPNS_KEY = 'k51qzi5uqu5dh71qgwangrt6r0nd4094i88nsady6qgd1dhjcyfsaqmpp143ab';
 const NAME = 'example.com';
@@ -198,7 +201,11 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
   const names = new Map();
   const resolver = { held: null };
   const state = {
-    grants: new Map([[KEY, { autoApprove: { ...rules } }], [OTHER_KEY, { autoApprove: { ...rules } }]]),
+    grants: new Map([
+      [KEY, { autoApprove: { ...rules } }],
+      [OTHER_KEY, { autoApprove: { ...rules } }],
+      [WEB_KEY, { autoApprove: { ...rules } }],
+    ]),
     messaging: true,
     // The site's ACT grant for the publisher it asks for (#1187), and each
     // change main wrote.
@@ -209,6 +216,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     // The storage grant (#1416), and each one main wrote.
     storage: true,
     storageWrites: [],
+    // Each last-use write main made.
+    lastUsedWrites: 0,
     feedGrant: true,
     // The site's identities as the core holds them (`identityState`), and
     // each step of a signer change main made, in order, the feed rule as it
@@ -238,8 +247,22 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     notGrantable: false,
     feedSigners: {},
     feedSignerReads: 0,
+    // Keys whose record the mirror hides for now (a narrowing write out), as
+    // the core last confirmed connected: their grant is asked of the core
+    // (`confirmPermission`), counted.
+    hidden: new Set(),
+    confirms: 0,
   };
   const feedsOf = (key) => state.grants.get(key)?.autoApprove?.feeds === true;
+  const recordOf = (key) => {
+    const grant = state.grants.get(key);
+    if (!grant) return null;
+    return {
+      ...grant,
+      ...(state.messaging ? { messaging: { grantedAt: 1 } } : {}),
+      ...(state.storage ? { storage: { grantedAt: 1 } } : {}),
+    };
+  };
   const switched = (key) => {
     if (state.identityFails) throw state.identityFails;
     return state.signerSteps.push(['identity op', feedsOf(key)]);
@@ -282,22 +305,17 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     // The site's record, its messaging and storage tiers in it as the core's
     // are: main decides a tier's prompt from the record it checked the
     // connection with.
-    getPermission: (key) => {
-      const grant = state.grants.get(key);
-      if (!grant) return null;
-      return {
-        ...grant,
-        ...(state.messaging ? { messaging: { grantedAt: 1 } } : {}),
-        ...(state.storage ? { storage: { grantedAt: 1 } } : {}),
-      };
-    },
-    wasConnected: () => false,
+    getPermission: (key) => (state.hidden.has(key) ? null : recordOf(key)),
+    wasConnected: (key) => state.hidden.has(key),
     grantPermission: async (key) => state.grants.set(key, { autoApprove: {} }),
     // Each grant write answers as swarm-permissions.js's: false, with
     // nothing written, for a site without a connection.
-    updateLastUsed: async (key) => {
+    updateLastUsed: async (key, _page, beforeWrite) => {
       if (state.lastUsedFails) throw new Error('The identity core gave no answer');
-      return state.grants.has(key);
+      if (!state.grants.has(key)) return false;
+      if (beforeWrite && beforeWrite() === false) return false;
+      state.lastUsedWrites += 1;
+      return true;
     },
     hasMessagingGrant: () => state.messaging,
     grantMessaging: async (key) => {
@@ -325,8 +343,9 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
       return true;
     },
     hasStorageGrant: () => state.storage,
-    grantStorage: async (key, page) => {
+    grantStorage: async (key, page, beforeWrite) => {
       if (!state.grants.has(key)) return false;
+      if (beforeWrite && beforeWrite() === false) return false;
       state.storageWrites.push({ key, page });
       state.storage = true;
       return true;
@@ -336,6 +355,7 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     // feed or signing rule on with whether it covers the active signer
     // (`state.covers`), and each grant of one main sent.
     confirmPermission: async (key) => {
+      state.confirms += 1;
       const grant = state.grants.get(key);
       if (!grant) return null;
       const covers = (rule) => (grant.autoApprove?.[rule] === true ? { [`${rule}SignerMatches`]: state.covers[rule] } : {});
@@ -553,7 +573,9 @@ const METHODS = [
 describe("each window.swarm method goes to the core as swarm.request (0015's protocol, D5)", () => {
   test.each(METHODS)('%s', async (method, params, approval) => {
     const env = await setup();
-    const page = env.tab();
+    // A sign-in from a web page: the core signs in no other.
+    const key = method === 'swarm_signIn' ? WEB_KEY : KEY;
+    const page = env.tab(`${key}/app`);
     const asked = page.ask(method, params);
     const request = await env.swarmRequest();
     const timer = methodRow('swarm', method).timeoutMs;
@@ -565,7 +587,7 @@ describe("each window.swarm method goes to the core as swarm.request (0015's pro
     // Under `page`, with the request's PageContext.
     expect(request.context).toEqual({
       caller: 'page',
-      page: { origin: KEY, top_origin: KEY, frame: 1000 + page.guest.id, navigation: page.navigation, agent: false },
+      page: { origin: key, top_origin: key, frame: 1000 + page.guest.id, navigation: page.navigation, agent: false },
     });
     // Its parent, opened as it was sent, with everything the core's calls
     // may use: the row the params give, those params read back, the key,
@@ -576,7 +598,7 @@ describe("each window.swarm method goes to the core as swarm.request (0015's pro
     const back = readTyped(request.params.params);
     expect(capture.row).toBe(rowFor(method, back));
     expect(capture.params).toEqual(back);
-    expect(capture.key).toBe(KEY);
+    expect(capture.key).toBe(key);
     expect(capture.backend).toBe(env.node);
     expect(capture.signal).toBeInstanceOf(AbortSignal);
     expect(capture.deadlineAt).toBe(NOW + timer);
@@ -838,12 +860,12 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     expect(env.vaultTimer).not.toHaveBeenCalled();
   });
 
-  test("an add the core refuses gets the core's error, and no prompt and no request", async () => {
+  test("an add the core refuses when it describes it gets the core's error, and no prompt and no request", async () => {
     const env = await setup();
     const page = env.tab();
-    const asked = page.ask('swarm_addBatch', { batchId: 'x' });
+    const asked = page.ask('swarm_addBatch', ADD);
     const described = await describeRequest(env);
-    const error = { code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'invalid_params' } };
+    const error = { code: -32602, message: 'This batch is not on Gnosis', data: { reason: 'unknown_batch' } };
     env.core().respond(described.id, { error_typed: writeTyped(error) });
     expect(await asked).toEqual({ error });
     expect(env.prompts()).toEqual([]);
@@ -893,17 +915,313 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     await held;
   });
 
-  test('without the grant: its prompt first, written for the page, then the sign-in\'s own prompt, which the rule of a fresh grant never answers', async () => {
+  // #1600, #1611 (Codex on #1648): a storage helper's invalid params get the
+  // core's own refusal (fc-swarm-provider storage.rs `sign_in_params`,
+  // add_batch.rs `add_params`) before any sheet, prompt or write, so a later
+  // valid request still asks. page-swarm.js `storageParamsRefusal`.
+  test.each([
+    ['a short nonce', 'swarm_signIn', { nonce: 'n0nce' },
+      { code: -32602, message: 'nonce must be at least 8 alphanumeric characters', data: { reason: 'invalid_params' } }],
+    ['an unknown key', 'swarm_signIn', { nonce: 'k7Xf2Qp9rTz4', domain: 'x' },
+      { code: -32602, message: 'unknown parameter "domain"', data: { reason: 'unsupported_option', option: 'domain' } }],
+    ['an expiry in the past', 'swarm_signIn', { nonce: 'k7Xf2Qp9rTz4', expirationTime: '2020-01-01T00:00:00Z' },
+      { code: -32602, message: 'expirationTime is in the past', data: { reason: 'invalid_params' } }],
+    ['a batch id that is no hex', 'swarm_addBatch', { batchId: 'x' },
+      { code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'invalid_batch_id' } }],
+    ['a relay that is no wss:// URL', 'swarm_addBatch', { batchId: BATCH, relay: 'https://relay.example/chunks/stream' },
+      { code: -32602, message: 'relay must be a wss:// URL', data: { reason: 'invalid_relay' } }],
+    ['params of a string', 'swarm_addBatch', 'x',
+      { code: -32602, message: 'unknown parameter "0"', data: { reason: 'unsupported_option', option: '0' } }],
+    // Bytes, a BigInt and a Buffer's JSON form, as the page may send them
+    // (Codex's second look at #1648): the core reads the bytes' first index
+    // as a key, a BigInt as no key, and `{ type, data }` as an object.
+    ['params of bytes', 'swarm_signIn', new Uint8Array([1]),
+      { code: -32602, message: 'unknown parameter "0"', data: { reason: 'unsupported_option', option: '0' } }],
+    ['params of a BigInt', 'swarm_signIn', 5n,
+      { code: -32602, message: 'nonce must be at least 8 alphanumeric characters', data: { reason: 'invalid_params' } }],
+    ["params of a Buffer's JSON form", 'swarm_signIn', { type: 'Buffer', data: [1] },
+      { code: -32602, message: 'unknown parameter "type"', data: { reason: 'unsupported_option', option: 'type' } }],
+    ['a nonce of bytes', 'swarm_signIn', { nonce: new Uint8Array(12) },
+      { code: -32602, message: 'nonce must be at least 8 alphanumeric characters', data: { reason: 'invalid_params' } }],
+    ['params of bytes', 'swarm_addBatch', new Uint8Array([1]),
+      { code: -32602, message: 'unknown parameter "0"', data: { reason: 'unsupported_option', option: '0' } }],
+    ['params of a BigInt', 'swarm_addBatch', 5n,
+      { code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'invalid_batch_id' } }],
+    ['a batch id of bytes', 'swarm_addBatch', { batchId: new Uint8Array(32) },
+      { code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'invalid_batch_id' } }],
+  ])('without storage access, %s: the core\'s refusal, no prompt, nothing written, nothing sent; a valid call still asks', async (_label, method, params, refusal) => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.state.storage = false;
+    const page = env.tab(WEB_URL);
+    expect(await page.ask(method, params)).toEqual({ error: refusal });
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.storageWrites).toEqual([]);
+    expect(env.state.ruleGrants).toEqual([]);
+    expect(env.core().requests('swarm.describe')).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+    // The next valid call of the same helper still gets the grant's prompt.
+    const valid = method === 'swarm_signIn' ? { nonce: 'k7Xf2Qp9rTz4' } : ADD;
+    void page.ask(method, valid);
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { method, grantMode: true } });
+  });
+
+  test("a page that isn't https gets the core's unsupported_origin for a sign-in, before the grant's prompt", async () => {
     const env = await setup();
     env.state.storage = false;
     const page = env.tab();
+    expect(await page.ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4' })).toEqual({
+      error: { code: -32602, message: 'Only https pages can sign in', data: { reason: 'unsupported_origin' } },
+    });
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.storageWrites).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test("with storage access and the rule on, an invalid sign-in is refused, and the rule isn't what answers it", async () => {
+    const env = await setup();
+    const page = env.tab(WEB_URL);
+    expect(await page.ask('swarm_signIn', { nonce: 'short' })).toEqual({
+      error: { code: -32602, message: 'nonce must be at least 8 alphanumeric characters', data: { reason: 'invalid_params' } },
+    });
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test("an unconnected site's invalid params get main's not_connected, as the core checks the connection first", async () => {
+    const env = await setup();
+    env.state.grants.delete(WEB_KEY);
+    const page = env.tab(WEB_URL);
+    expect(await page.ask('swarm_signIn', { nonce: 'n0nce' })).toEqual({
+      error: { code: 4100, message: 'Origin not authorized. Call swarm_requestAccess first.' },
+    });
+    expect(env.prompts()).toEqual([]);
+  });
+
+  // Codex's second look at #1648: an invalid call shows no manifest sheet,
+  // whose consent could connect the site and grant storage and its rule
+  // (Allow all), and a record the mirror hides for now is asked of the core
+  // first, so a connected site gets the core's refusal and a disconnected
+  // one main's not_connected.
+  const consentSheet = (origin) => ({
+    kind: 'consent',
+    token: 't',
+    model: {
+      origin,
+      name: 'App',
+      description: '',
+      changed: [{ key: 'storage', label: 'Storage', detail: 'd', why: 'w' }],
+      removed: [],
+      createsIdentity: false,
+      preservedIdentity: true,
+      isUpdate: false,
+    },
+  });
+  const SHORT_NONCE = { code: -32602, message: 'nonce must be at least 8 alphanumeric characters', data: { reason: 'invalid_params' } };
+  const NOT_CONNECTED = { code: 4100, message: 'Origin not authorized. Call swarm_requestAccess first.' };
+
+  test.each([
+    ['a first-contact sheet, the site not connected', false, NOT_CONNECTED],
+    ['a sheet for a connected site (its Allow all would grant storage and the rule)', true, SHORT_NONCE],
+  ])('%s: an invalid call shows no sheet and writes nothing; a valid one still shows it', async (_label, connected, answer) => {
+    const env = await setup({ rules: { ...RULES, storage: false }, manifest: consentSheet(WEB_KEY) });
+    env.state.storage = false;
+    if (!connected) env.state.grants.delete(WEB_KEY);
+    const page = env.tab(WEB_URL);
+    expect(await page.ask('swarm_signIn', { nonce: 'n0nce' })).toEqual({ error: answer });
+    expect(await page.ask('swarm_addBatch', new Uint8Array([1]))).toEqual({
+      error: connected
+        ? { code: -32602, message: 'unknown parameter "0"', data: { reason: 'unsupported_option', option: '0' } }
+        : NOT_CONNECTED,
+    });
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.decides).toEqual([]);
+    expect(env.state.storageWrites).toEqual([]);
+    expect(env.state.ruleGrants).toEqual([]);
+    expect(env.core().requests('swarm.describe')).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+    // A valid call still gets the sheet first.
+    void page.ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4' });
+    await until(() => env.prompts().length === 1, 'the sheet');
+    expect(env.prompts()[0].kind).toBe('swarm.manifest');
+  });
+
+  test.each([
+    ['still connected', true, SHORT_NONCE],
+    ['disconnected meanwhile', false, NOT_CONNECTED],
+  ])('a record the mirror hides for now, the site %s: asked of the core first, then answered with no sheet', async (_label, connected, answer) => {
+    const env = await setup({ manifest: consentSheet(WEB_KEY) });
+    env.state.hidden.add(WEB_KEY);
+    if (!connected) env.state.grants.delete(WEB_KEY);
+    const page = env.tab(WEB_URL);
+    expect(await page.ask('swarm_signIn', { nonce: 'n0nce' })).toEqual({ error: answer });
+    expect(env.state.confirms).toBe(1);
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.decides).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  // Codex's third look at #1648: a relay host only the core's IDNA reading
+  // refuses (bidi), which the mirror lets through. A site holding storage
+  // access has its add described before the sheet, and the core's refusal
+  // is the answer; for one without, the add is described after its grant
+  // (the core describes only for a site with storage access), which the
+  // refusal leaves: freedom-core #766's params check closes that.
+  const BIDI_ADD = { batchId: BATCH, relay: 'wss://xn--0ca24w.example/chunks/stream' };
+  const NOT_A_URL = { code: -32602, message: 'relay is not a URL', data: { reason: 'invalid_relay' } };
+  const describeAt = async (env, n) => {
+    await until(() => env.core().requests('swarm.describe').length > n, `swarm.describe #${n}`);
+    return env.core().requests('swarm.describe')[n];
+  };
+
+  test("with storage access, an add the core's description refuses: no sheet, no prompt, nothing written or sent", async () => {
+    const env = await setup({ manifest: consentSheet(WEB_KEY) });
+    const page = env.tab(WEB_URL);
+    const asked = page.ask('swarm_addBatch', BIDI_ADD);
+    env.core().respond((await describeAt(env, 0)).id, { error_typed: writeTyped(NOT_A_URL) });
+    expect(await asked).toEqual({ error: NOT_A_URL });
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.decides).toEqual([]);
+    expect(env.state.ruleGrants).toEqual([]);
+    expect(env.core().requests('swarm.describe')).toHaveLength(1);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test("without storage access, an add the core refuses after its grant: the core's error and no add prompt; the grant the user approved stays (until freedom-core #766)", async () => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.state.storage = false;
+    const page = env.tab(WEB_URL);
+    const asked = page.ask('swarm_addBatch', BIDI_ADD);
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { grantMode: true } });
+    env.decide(env.prompts()[0].handle, true, {});
+    env.core().respond((await describeAt(env, 0)).id, { error_typed: writeTyped(NOT_A_URL) });
+    expect(await asked).toEqual({ error: NOT_A_URL });
+    expect(env.state.storageWrites).toHaveLength(1);
+    expect(env.state.storage).toBe(true);
+    expect(env.prompts()).toHaveLength(1);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test("a bidi-valid IDN relay with storage access: described once, its prompt shows the core's reading", async () => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    const page = env.tab(WEB_URL);
+    const add = { batchId: BATCH, relay: 'wss://xn--mnchen-3ya.example/chunks/stream' };
+    const asked = page.ask('swarm_addBatch', add);
+    const shown = description({ relay: add.relay, relayHost: 'xn--mnchen-3ya.example' });
+    env.core().respond((await describeAt(env, 0)).id, typedResult(shown));
+    await until(() => env.prompts().length === 1, 'the add prompt');
+    expect(env.prompts()[0].view).toEqual({ method: 'swarm_addBatch', grantMode: false, batch: shown });
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: false });
+    const request = await env.swarmRequest();
+    env.core().respond(request.id, typedResult({ added: true }));
+    expect(await asked).toEqual({ result: { added: true } });
+    expect(env.core().requests('swarm.describe')).toHaveLength(1);
+  });
+
+  test("with storage access and a sheet shown: described before the sheet, and again for the prompt after it", async () => {
+    const env = await setup({ rules: { ...RULES, storage: false }, manifest: consentSheet(WEB_KEY) });
+    const page = env.tab(WEB_URL);
+    const asked = page.ask('swarm_addBatch', ADD);
+    env.core().respond((await describeAt(env, 0)).id, typedResult(description()));
+    await until(() => env.prompts().length === 1, 'the sheet');
+    expect(env.prompts()[0].kind).toBe('swarm.manifest');
+    env.decide(env.prompts()[0].handle, true, { outcome: 'individual' });
+    env.core().respond((await describeAt(env, 1)).id, typedResult(description({ depth: 22 })));
+    await until(() => env.prompts().length === 2, 'the add prompt');
+    expect(env.prompts()[1].view.batch).toEqual(description({ depth: 22 }));
+    env.decide(env.prompts()[1].handle, false, {});
+    expect((await asked).error.code).toBe(4001);
+  });
+
+  // Codex's fourth look at #1648: the document's manifest check is kept for
+  // its later calls; an add after it, with no sheet shown in its own call,
+  // is described once.
+  test('a later add on the same document, its sheet shown before: described once', async () => {
+    const env = await setup({ rules: { ...RULES, storage: false }, manifest: consentSheet(WEB_KEY) });
+    const page = env.tab(WEB_URL);
+    const first = page.ask('swarm_addBatch', ADD);
+    env.core().respond((await describeAt(env, 0)).id, typedResult(description()));
+    await until(() => env.prompts().length === 1, 'the sheet');
+    env.decide(env.prompts()[0].handle, true, { outcome: 'individual' });
+    env.core().respond((await describeAt(env, 1)).id, typedResult(description()));
+    await until(() => env.prompts().length === 2, 'the first add prompt');
+    env.decide(env.prompts()[1].handle, false, {});
+    await first;
+    const second = page.ask('swarm_addBatch', ADD);
+    env.core().respond((await describeAt(env, 2)).id, typedResult(description({ depth: 23 })));
+    await until(() => env.prompts().length === 3, 'the second add prompt');
+    expect(env.prompts()[2]).toMatchObject({ kind: 'swarm.storage', view: { batch: description({ depth: 23 }) } });
+    expect(env.core().requests('swarm.describe')).toHaveLength(3);
+    env.decide(env.prompts()[2].handle, false, {});
+    expect((await second).error.code).toBe(4001);
+    expect(env.core().requests('swarm.describe')).toHaveLength(3);
+  });
+
+  // A sign-in whose expiry passes while a prompt is open: refused in the
+  // core's words at the write, with nothing written.
+  describe('an expiry that passes while the user decides', () => {
+    let clock;
+    beforeEach(() => {
+      clock = Date.now();
+      jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    });
+    afterEach(() => jest.restoreAllMocks());
+    const PAST = { code: -32602, message: 'expirationTime is in the past', data: { reason: 'invalid_params' } };
+    const expiring = () => ({ nonce: 'k7Xf2Qp9rTz4', expirationTime: new Date(clock + 60_000).toISOString() });
+
+    test("during the grant's prompt: no storage access written, and nothing sent", async () => {
+      const env = await setup({ rules: { ...RULES, storage: false } });
+      env.state.storage = false;
+      const page = env.tab(WEB_URL);
+      const asked = page.ask('swarm_signIn', expiring());
+      await until(() => env.prompts().length === 1, 'the grant prompt');
+      expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { grantMode: true } });
+      clock += 120_000;
+      env.decide(env.prompts()[0].handle, true, {});
+      expect(await asked).toEqual({ error: PAST });
+      expect(env.state.storageWrites).toEqual([]);
+      expect(env.state.ruleGrants).toEqual([]);
+      expect(env.core().requests('swarm.request')).toEqual([]);
+    });
+
+    test("during the sign-in's own prompt, a one-time approval: no last use written, nothing sent", async () => {
+      const env = await setup({ rules: { ...RULES, storage: false } });
+      const page = env.tab(WEB_URL);
+      const asked = page.ask('swarm_signIn', expiring());
+      await until(() => env.prompts().length === 1, 'the sign-in prompt');
+      clock += 120_000;
+      env.decide(env.prompts()[0].handle, true, { alwaysAllow: false });
+      expect(await asked).toEqual({ error: PAST });
+      expect(env.state.lastUsedWrites).toBe(0);
+      expect(env.core().requests('swarm.request')).toEqual([]);
+    });
+
+    test('during the sign-in\'s own prompt, with "Always allow": no rule written', async () => {
+      const env = await setup({ rules: { ...RULES, storage: false } });
+      const page = env.tab(WEB_URL);
+      const asked = page.ask('swarm_signIn', expiring());
+      await until(() => env.prompts().length === 1, 'the sign-in prompt');
+      expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { grantMode: false } });
+      clock += 120_000;
+      env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
+      expect(await asked).toEqual({ error: PAST });
+      expect(env.state.ruleGrants).toEqual([]);
+      expect(env.core().requests('swarm.request')).toEqual([]);
+    });
+  });
+
+  test('without the grant: its prompt first, written for the page, then the sign-in\'s own prompt, which the rule of a fresh grant never answers', async () => {
+    const env = await setup();
+    env.state.storage = false;
+    const page = env.tab(WEB_URL);
     const asked = page.ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4' });
     await until(() => env.prompts().length === 1, 'the grant prompt');
     expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { method: 'swarm_signIn', grantMode: true } });
     env.decide(env.prompts()[0].handle, true, {});
     await until(() => env.prompts().length === 2, 'the sign-in prompt');
     expect(env.state.storageWrites).toEqual([
-      { key: KEY, page: expect.objectContaining({ origin: KEY, navigation: page.navigation }) },
+      { key: WEB_KEY, page: expect.objectContaining({ origin: WEB_KEY, navigation: page.navigation }) },
     ]);
     expect(env.prompts()[1]).toMatchObject({ kind: 'swarm.storage', view: { method: 'swarm_signIn', grantMode: false } });
     env.decide(env.prompts()[1].handle, true, { alwaysAllow: false });
@@ -1061,10 +1379,10 @@ describe("the core's own batch reads for a site's add reach the read boundary", 
     await until(() => env.prompts().length === 1, 'the add prompt');
     env.decide(env.prompts()[0].handle, false, { alwaysAllow: false });
     await other.catch(() => {});
-    const invalid = page.ask('swarm_addBatch', { batchId: 'x' });
-    const refused = await describeRequest(env, 1);
-    env.core().respond(refused.id, { error_typed: writeTyped({ code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'batch_expired' } }) });
-    await invalid;
+    // An ID that is none: main refuses it as the core would, before any
+    // description (page-swarm.js `storageParamsRefusal`).
+    expect((await page.ask('swarm_addBatch', { batchId: 'x' })).error.data).toEqual({ reason: 'invalid_batch_id' });
+    expect(env.core().requests('swarm.describe')).toHaveLength(1);
     expect(seen).toEqual([]);
     expect(coreBatchAnswer(BATCH, { error: { code: 1, message: 'm', data: { reason: 'wallet_mismatch' } } })).toBeNull();
     expect(coreBatchAnswer(BATCH, { result: { added: true, batch: { batchId: BATCH } } })).toBeNull();

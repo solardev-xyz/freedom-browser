@@ -34,6 +34,38 @@ function createStore(options = {}) {
 }
 
 describe('AgentProviderStore', () => {
+  // A safeStorage whose every synchronous call fails the test: on Linux the
+  // first one is the keyring's first use, and with no default keyring it
+  // holds the main process while the keyring asks for a password (#1579).
+  function keyringUntouched() {
+    const fail = (name) => jest.fn(() => {
+      throw new Error(`safeStorage.${name} called from a status read`);
+    });
+    return {
+      isEncryptionAvailable: fail('isEncryptionAvailable'),
+      encryptString: fail('encryptString'),
+      decryptString: fail('decryptString'),
+      getSelectedStorageBackend: fail('getSelectedStorageBackend'),
+    };
+  }
+
+  test('the public status never touches the keyring, with saved credentials too (#1579)', async () => {
+    const { store, dataDir } = createStore();
+    store.saveHosted({ providerId: 'openai', modelId: 'gpt-test', apiKey: 'fixture-key' });
+    store.saveCompatible({ providerId: 'custom-11111111-1111-4111-8111-111111111111', name: 'Custom', baseUrl: 'https://llm.example/v1',
+      models: [{ id: 'm' }], modelId: 'm', apiKey: 'fixture-custom-key', activate: false });
+    await store.createCredentialStore().modify('openai-codex', async () => ({
+      type: 'oauth', access: 'fixture-access', refresh: 'fixture-refresh', expires: Date.now() + 60000,
+    }));
+    const safeStorage = keyringUntouched();
+    const reopened = createStore({ dataDir, safeStorage }).store;
+    const status = reopened.getPublicStatus();
+    expect(status).toMatchObject({ configured: true, providerId: 'openai' });
+    expect(status).not.toHaveProperty('secureStorageAvailable');
+    expect(status.connections.map((item) => item.providerId)).toEqual(['openai', 'custom-11111111-1111-4111-8111-111111111111']);
+    for (const method of Object.values(safeStorage)) expect(method).not.toHaveBeenCalled();
+  });
+
   test('Ollama capability updates preserve selection, favorites, other connections and legacy stores', () => {
     const { store, dataDir, safeStorage } = createStore();
     const baseUrl = 'http://127.0.0.1:11434/v1';
@@ -157,7 +189,6 @@ describe('AgentProviderStore', () => {
     store.saveHosted({ providerId: 'anthropic', modelId: 'claude-test', apiKey: 'sk-secret' });
 
     expect(store.getPublicStatus()).toEqual({
-      secureStorageAvailable: true,
       configured: true,
       connections: [
         {
@@ -262,7 +293,6 @@ describe('AgentProviderStore', () => {
       baseUrl: 'http://127.0.0.1:11434/v1',
     });
     expect(store.getPublicStatus()).toMatchObject({
-      secureStorageAvailable: false,
       configured: true,
       kind: 'ollama',
     });

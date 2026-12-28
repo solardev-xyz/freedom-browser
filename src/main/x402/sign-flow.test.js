@@ -123,6 +123,13 @@ jest.mock('../wallet/signers', () => ({
   }),
 }));
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));
+// The wallet's token list (#1590): every asset is in it unless a test says
+// otherwise.
+const mockGetToken = jest.fn();
+jest.mock('../token-registry', () => ({
+  getToken: (key) => mockGetToken(key),
+  getTokenKey: (chainId, address) => `${chainId}:${address.toLowerCase()}`,
+}));
 
 // Real intercept module: setPendingPayment stashes into the real Map,
 // which the test reads back through the injector.
@@ -201,6 +208,7 @@ function lockVault() {
 }
 
 beforeEach(async () => {
+  mockGetToken.mockReset().mockReturnValue({ symbol: 'USDC', decimals: 6 });
   intercept.clearAllPendingPayments();
   intercept.clearAllDetectedPayments();
   intercept.clearAllAwaitingResponse();
@@ -1375,6 +1383,156 @@ describe("signAndQueueRetry — the account is the core's answer (#1566)", () =>
   });
 });
 
+// #1590: with the library's spend controls off, main is the limit on what
+// gets signed, whatever the renderer sends.
+// #1590: the entry a token names is payable only on EIP-155 and in an
+// asset from the wallet's token list, checked before the core is asked.
+// The core builds the payment from that very entry (its amount, recipient
+// and asset bound by construction) and re-reads a cap as it charges it.
+describe('signAndQueueRetry — Freedom spending checks', () => {
+  test('an asset outside the wallet token list is refused before the core is asked', async () => {
+    mockGetToken.mockReturnValue(null);
+    const detection = detectionFor(URL_, [baseAccept]);
+    const confirmation = await approved(detection);
+    await expect(signAndQueueRetry(7, { detection, confirmation })).rejects.toThrow(/does not recognise/);
+    expect(mockGetToken).toHaveBeenCalledWith(`8453:${BASE_USDC}`);
+    expect(corePayments()).toEqual([]);
+    expect(await consumePending(7, URL_)).toBeNull();
+  });
+
+  // An x402 V1 payment as freedom-core's pinned vectors have the core make
+  // it (`vectors/approvals.json`, x402 payload `v1-base`, at cored-v0.50.0):
+  // the seller's V1 requirements (`maxAmountRequired`, network `base`, Base
+  // USDC) and the core's payment for them, which carries `scheme` and
+  // `network` at its top and no `accepted` (fc-approval x402.rs: only V2's
+  // has one). Main refuses V1 now; here the core judges it by its V1 rules,
+  // as before, so the token list isn't asked, and its payment goes out
+  // under V1's header as the core made it. Held to the vectors below where
+  // they are found.
+  const V1_BASE = {
+    requirements: {
+      x402Version: 1,
+      accepts: [
+        {
+          scheme: 'exact', network: 'base', maxAmountRequired: '10000', resource: 'https://paid.example/v1',
+          description: '', payTo: '0x209693bc6afc0c5328ba36faf03c514ef312287c', maxTimeoutSeconds: 60,
+          asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', extra: { name: 'USD Coin', version: '2' },
+        },
+      ],
+    },
+    now: 1762000000,
+    payload: {
+      x402Version: 1,
+      scheme: 'exact',
+      network: 'base',
+      payload: {
+        authorization: {
+          from: '0x9858EfFD232B4033E47d90003D41EC34EcaEda94',
+          to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+          value: '10000',
+          validAfter: '1761999400',
+          validBefore: '1762000060',
+          nonce: '0x0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186',
+        },
+        signature:
+          '0x60b20baa51a37b15c98617b4a182b6055c30d6e7f055bd78a405349da2eca7d401ee76b39e9b09010ab6af536b987d17c135a2ad91e59f076c13a56e9e963ec41c',
+      },
+    },
+  };
+  const v1Detection = () => ({ ...detectionFor(URL_, V1_BASE.requirements.accepts), requirements: V1_BASE.requirements });
+
+  test("a V1 entry is left to the core, not checked against the token list, and the core's payment goes out as it made it", async () => {
+    // At the vector's clock, so its payment has the runway it was made with.
+    jest.spyOn(Date, 'now').mockReturnValue(V1_BASE.now * 1000 + 1000);
+    mockCore.setX402Signer(() => structuredClone(V1_BASE.payload));
+    try {
+      mockGetToken.mockReturnValue(null);
+      const detection = v1Detection();
+      const confirmation = await approved(detection);
+      await expect(signAndQueueRetry(7, { detection, confirmation })).resolves.toBeUndefined();
+      expect(mockGetToken).not.toHaveBeenCalled();
+      expect(corePayments().map(({ params }) => params)).toEqual([
+        expect.objectContaining({ requirements: V1_BASE.requirements, accept_index: 0, authorization: { token: confirmation.token } }),
+      ]);
+      const injected = await consumePending(7, URL_);
+      const header = JSON.parse(Buffer.from(injected.requestHeaders['X-PAYMENT'], 'base64').toString());
+      expect(header).toEqual(V1_BASE.payload);
+      expect(header).toMatchObject({ x402Version: 1, scheme: 'exact', network: 'base' });
+      expect(header).not.toHaveProperty('accepted');
+      expect(injected.requestHeaders).not.toHaveProperty('PAYMENT-SIGNATURE');
+    } finally {
+      mockCore.setX402Signer(null);
+      jest.restoreAllMocks();
+    }
+  });
+
+  // The copy above, held to the vectors where they are found (CI's Ledger
+  // run names them: FREEDOM_CORE_LEDGER_VECTORS).
+  const approvalsVectors = (() => {
+    const dir = process.env.FREEDOM_CORE_LEDGER_VECTORS;
+    const file = dir && require('path').join(dir, 'approvals.json');
+    return file && require('fs').existsSync(file) ? JSON.parse(require('fs').readFileSync(file, 'utf8')) : null;
+  })();
+  (approvalsVectors ? test : test.skip)("the V1 payment above is the pinned vectors' v1-base", () => {
+    const pinned = approvalsVectors.x402.payloads.find((one) => one.id === 'v1-base');
+    expect({ requirements: pinned.requirements, now: pinned.now, payload: JSON.parse(pinned.js.payload) }).toEqual(V1_BASE);
+  });
+
+  test('a grant on a V1 entry is refused before the core is asked', async () => {
+    const detection = v1Detection();
+    const confirmation = await approved(detection, { grant: { capAmount: '20000', windowSeconds: 86400 } });
+    await expect(signAndQueueRetry(7, { detection, confirmation })).rejects.toThrow(/auto-pay is not available/);
+    expect(corePayments()).toEqual([]);
+  });
+
+  // Codex on #1648: a V2 entry with no EIP-155 tuple is no V1 entry.
+  test.each([
+    ['a string network', { ...baseAccept, network: 'base' }],
+    ['another CAIP-2 network', { ...baseAccept, network: 'solana:5eykt4UsFv8P8NkJTREjXzBdLhKH' }],
+    ['no amount', { ...baseAccept, amount: undefined, maxAmountRequired: '10000' }],
+  ])('a V2 entry with %s is refused before the core is asked, with or without a grant', async (_label, accept) => {
+    const detection = detectionFor(URL_, [accept]);
+    await expect(signAndQueueRetry(7, { detection, confirmation: await approved(detection) })).rejects.toThrow(
+      'Refusing to pay: unsupported payment network'
+    );
+    const granted = await approved(detection, { grant: { capAmount: '20000', windowSeconds: 86400 } });
+    await expect(signAndQueueRetry(7, { detection, confirmation: granted })).rejects.toThrow(
+      'Refusing to pay: unsupported payment network'
+    );
+    expect(corePayments()).toEqual([]);
+    expect(await consumePending(7, URL_)).toBeNull();
+  });
+});
+
+// #1589: the grant from the approval card is checked in main before the
+// core is asked. A cap the user could not have typed for this charge stops
+// the payment with a message, instead of the core signing it and adding no
+// cap.
+describe('signAndQueueRetry — auto-pay grant', () => {
+  const DAY = 24 * 60 * 60;
+
+  test('stores a cap below one token exactly as given', async () => {
+    const detection = detectionFor(URL_, [baseAccept]);
+    const confirmation = await approved(detection, { grant: { capAmount: '20000', windowSeconds: DAY } });
+    await signAndQueueRetry(7, { detection, confirmation });
+    expect(corePayments()[0].params.grant).toEqual({ cap_amount: '20000', window_seconds: DAY });
+    expect(mockCore.cap(ORIGIN, 8453, BASE_USDC)).toMatchObject({ capAmount: '20000', spentAmount: '10000' });
+  });
+
+  test.each([
+    [{ capAmount: '0', windowSeconds: DAY }, /more than 0/],
+    [{ capAmount: '9999', windowSeconds: DAY }, /cover this payment/],
+    [{ capAmount: '20000', windowSeconds: 0 }, /window/],
+  ])('refuses grant %p before the core is asked', async (grant, message) => {
+    const detection = detectionFor(URL_, [baseAccept]);
+    const confirmation = await approved(detection, { grant });
+    await expect(signAndQueueRetry(7, { detection, confirmation })).rejects.toThrow(message);
+    expect(corePayments()).toEqual([]);
+    expect(mockCore.cap(ORIGIN, 8453, BASE_USDC)).toBeNull();
+    expect(await consumePending(7, URL_)).toBeNull();
+  });
+});
+
 // The SDK stamps validBefore before it asks the signer to sign, so a slow
 // on-device confirmation can outlive the authorization. Anything the
 // facilitator would refuse (`validBefore < now + 6`) must not be dispatched.
@@ -1631,7 +1789,7 @@ describe('signAndQueueRetry — authorization freshness', () => {
 // device's settle and says so, never as a failed flush of a charge.
 describe("signAndQueueRetry — a caps file the core can't read", () => {
   const log = require('../logger');
-  const UNCHARGED = "[x402:sign] paid without charging the site's auto-pay cap: the identity core couldn't read the caps file";
+  const UNCHARGED = "[x402:sign] the payment was authorized, but the site's auto-pay allowance could not be checked or saved: the identity core couldn't read the caps file";
   const FLUSH = '[x402:sign] the cap change may not survive a power loss yet (the flush after the rename failed)';
   const capConsumed = () => mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:cap-consumed');
   const unread = (reply) => ({ ...reply, charged: false, durable: false, caps_unread: true });
@@ -1668,6 +1826,22 @@ describe("signAndQueueRetry — a caps file the core can't read", () => {
     expect(capConsumed()).toEqual([]);
     expect(log.warn).toHaveBeenCalledWith(UNCHARGED);
     expect(log.warn).not.toHaveBeenCalledWith(FLUSH);
+  });
+
+  test('an allowance the core did not add: the payment is said authorized, and the allowance not saved', async () => {
+    const authorize = mockCore.x402.authorize;
+    jest
+      .spyOn(mockCore.x402, 'authorize')
+      .mockImplementation(async (...args) => ({ ...(await authorize(...args)), grant: { added: false, reason: 'caps_unread' } }));
+    const detection = detectionFor(URL_, [baseAccept]);
+    const confirmation = await approved(detection, { grant: { capAmount: '20000', windowSeconds: 86400 } });
+
+    await signAndQueueRetry(7, { detection, confirmation });
+
+    expect(decodedHeader(await consumePending(7, URL_))).not.toBeNull();
+    expect(log.warn).toHaveBeenCalledWith(
+      '[x402:sign] the payment was authorized, but its auto-pay allowance could not be saved (caps_unread)'
+    );
   });
 
   test('a failed flush alone is still said as one', async () => {

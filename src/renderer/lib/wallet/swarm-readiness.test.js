@@ -72,6 +72,25 @@ describe('swarm-readiness view helpers', () => {
     expect(mod.formatDays(1)).toBe('1 day');
   });
 
+  // #1609: never more than is left, and hours beside the days under a week.
+  test.each([
+    [1, 'less than a minute'],
+    [59, 'less than a minute'],
+    [60, '1 minute'],
+    [3_599, '59 minutes'],
+    [3_600, '1 hour'],
+    [86_399, '23 hours'],
+    [86_400, '1 day'],
+    [90_000, '1 day 1 hour'],
+    [2 * 86_400 - 60, '1 day 23 hours'],
+    [2 * 86_400, '2 days'],
+    [7 * 86_400 - 1, '6 days 23 hours'],
+    [7 * 86_400, '7 days'],
+    [30 * 86_400 + 3_600, '30 days'],
+  ])('formatTimeLeft(%i) is %s', (seconds, text) => {
+    expect(mod.formatTimeLeft(seconds)).toBe(text);
+  });
+
   test('describes plans and the armed operation', () => {
     expect(mod.describePlan(PLANS[0])).toBe('Up to 688 MB for 1 month');
     expect(

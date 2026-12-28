@@ -190,23 +190,75 @@ describe('migrateLegacyConfig — the 11-case matrix', () => {
     ]);
   });
 
-  test('a list naming only servers that left the builtins leaves every builtin on', () => {
+  test('a list naming only servers that left the builtins still drops what it left out', () => {
+    // PublicNode is off the list, so it stays off, the same as with an own
+    // URL beside the departed servers; the builtins added since stay on.
+    const departedOnly = run({
+      ensPublicRpcProviders: [
+        'https://cloudflare-eth.com',
+        'https://eth-mainnet.public.blastapi.io',
+      ],
+    });
+    expect(departedOnly).toEqual({ ...EMPTY, removedSources: ['eth-publicnode'] });
+    const withOwn = run({
+      ensPublicRpcProviders: [
+        'https://cloudflare-eth.com',
+        'https://eth-mainnet.public.blastapi.io',
+        'https://my-own-rpc.example',
+      ],
+    });
+    expect(withOwn.removedSources).toEqual(departedOnly.removedSources);
+    // Naming PublicNode beside them keeps it.
     expect(
       run({
-        ensPublicRpcProviders: [
-          'https://cloudflare-eth.com',
-          'https://eth-mainnet.public.blastapi.io',
-        ],
+        ensPublicRpcProviders: ['https://cloudflare-eth.com', 'https://ethereum.publicnode.com'],
       })
     ).toEqual(EMPTY);
+  });
+
+  test('the legacy default minus PublicNode takes PublicNode off', () => {
+    const result = run({
+      ensPublicRpcProviders: DEFAULT_LIST.filter(
+        (url) => url !== 'https://ethereum.publicnode.com'
+      ),
+    });
+    expect(result).toEqual({ ...EMPTY, removedSources: ['eth-publicnode'] });
+  });
+
+  test('a list naming only Ankr reads as empty and keeps every builtin, as on release/0.8.9', () => {
+    // release/0.8.9 dropped Ankr (retired, keyed) before diffing, so this
+    // list was empty there and changed nothing.
+    expect(run({ ensPublicRpcProviders: ['https://rpc.ankr.com/eth'] })).toEqual(EMPTY);
+    expect(run({ ensPublicRpcProviders: [' https://rpc.ankr.com/eth ', ''] })).toEqual(EMPTY);
+    expect(
+      migrateLegacyConfig({
+        settings: { ensPublicRpcProviders: ['https://rpc.ankr.com/eth'] },
+        builtinSources: SHIPPED_SOURCES,
+      })
+    ).toEqual(EMPTY);
+    // Beside another departed server it still counts for nothing: that list
+    // takes PublicNode off, exactly as without Ankr.
+    expect(
+      run({ ensPublicRpcProviders: ['https://rpc.ankr.com/eth', 'https://cloudflare-eth.com'] })
+    ).toEqual({ ...EMPTY, removedSources: ['eth-publicnode'] });
   });
 
   test('against the shipped catalog, the legacy default list migrates to nothing', () => {
     const shipped = (settings) => migrateLegacyConfig({ settings, builtinSources: SHIPPED_SOURCES });
     expect(shipped({ ensPublicRpcProviders: DEFAULT_LIST })).toEqual(EMPTY);
-    expect(shipped({ ensPublicRpcProviders: ['https://eth-mainnet.public.blastapi.io'] })).toEqual(
-      EMPTY
-    );
+    // A list that left PublicNode out keeps it off, even when the rest of it
+    // names only servers that left the builtins.
+    expect(
+      shipped({
+        ensPublicRpcProviders: DEFAULT_LIST.filter(
+          (url) => url !== 'https://ethereum.publicnode.com'
+        ),
+      })
+    ).toEqual({ ...EMPTY, removedSources: ['eth-publicnode'] });
+    expect(shipped({ ensPublicRpcProviders: ['https://eth-mainnet.public.blastapi.io'] })).toEqual({
+      ...EMPTY,
+      removedSources: ['eth-publicnode'],
+    });
     // Only what the legacy default named can come off; the rest stays on.
     const edited = shipped({ ensPublicRpcProviders: ['https://my-own-rpc.example'] });
     expect(edited.removedSources).toEqual(['eth-publicnode']);

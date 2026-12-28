@@ -42,6 +42,6 @@ test.each(['TDRelaunchAdvised', 'TDRelaunchAdvisedConfigurationNeeded'])(
     const authenticated = Buffer.concat([Buffer.from(address, 'hex'), Buffer.alloc(12), Buffer.from(nonce, 'hex')]);
     const report = { intel_quote: '00'.repeat(200), signing_algo: 'ecdsa', signing_address: '0x' + address, request_nonce: nonce };
     const result = await runWorker(report, nonce, authenticated, status);
-    expect(result).toMatchObject({ status: 'advisory', verifier: 'dcap-qvl/0.7.1', reports: [{ status: 'advisory', tcb: status }] });
+    expect(result).toMatchObject({ status: 'advisory', verifier: 'dcap-qvl/0.7.5', reports: [{ status: 'advisory', tcb: status }] });
   }
 );

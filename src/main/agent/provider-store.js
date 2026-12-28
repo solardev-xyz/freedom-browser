@@ -207,11 +207,16 @@ class AgentProviderStore {
     return this.safeStorage.isEncryptionAvailable() === true;
   }
 
+  // Read at launch (the start page's setup state, Settings, dictation), so
+  // it never touches safeStorage: on Linux the synchronous check is the
+  // first keyring use, and with no default keyring it holds the main
+  // process for as long as the keyring's "Choose password" prompt is open,
+  // while Ant's sealed keystore password asks the same keyring through the
+  // asynchronous API (#1579). Credential reads and writes still check.
   getPublicStatus() {
     const payload = this.#read();
     const connection = payload.connections[payload.activeProviderId];
     return {
-      secureStorageAvailable: this.isEncryptionAvailable(),
       configured: Boolean(connection),
       connections: Object.values(payload.connections).map((candidate) => ({
         kind: candidate.kind,

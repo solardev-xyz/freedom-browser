@@ -117,22 +117,26 @@ jobs:
   # dispatch passes on the self-hosted runners.
   # `scripts/ci/ci-gate.test.js` pins all of this.
   #
-  # Where the macOS jobs run. On the same three events, and only on a run's
-  # first attempt, `e2e-agent`, `e2e-automation`, the macOS leg of
-  # `e2e-desktop` and `native-addons (mac-arm64)` run on Blacksmith's macOS
-  # runners (`blacksmith-6vcpu-macos-26`, Apple Silicon, macOS 26 like
-  # GitHub's `macos-latest`) instead of GitHub's:
+  # Where the macOS jobs run. On the same three events and on a pull request
+  # from a branch of this repository (not a fork's), and only on a run's first
+  # attempt, `e2e-agent`, `e2e-automation`, the macOS leg of `e2e-desktop` and
+  # `native-addons (mac-arm64)` run on Blacksmith's macOS runners
+  # (`blacksmith-6vcpu-macos-26`, Apple Silicon, macOS 26 like GitHub's
+  # `macos-latest`) instead of GitHub's:
   #
-  #   runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+  #   runs-on: ${{ (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
   #
   # GitHub's macOS fleet was the queue's bottleneck: in the 2026-12-14 to 16
   # batch 36 macOS jobs never got a runner and were cancelled after 15
   # minutes, while the 2026-12-16/17 Blacksmith trial picked every job up in
   # under 40 s and ran `e2e-agent` in about 9 minutes instead of 17-23
   # (https://github.com/solardev-xyz/freedom-org/issues/28). The account is
-  # paid, so a `pull_request` run (which can carry a fork's code) keeps its
-  # GitHub runners, by the same allowlist and with the same caveat as the
-  # Linux runners above. `native-addons (mac-x64)` stays on `macos-15-intel`:
+  # paid, so a fork's `pull_request` run keeps its GitHub runners, with the
+  # same caveat as the Linux runners above. Pushing a branch here needs write
+  # access, which already allows a dispatch of the same code; a deleted fork
+  # has no `head.repo`, which compares unequal and stays on GitHub too. The
+  # Linux jobs do not follow: a pull request's stay on `ubuntu-latest`, its
+  # own branch or not. `native-addons (mac-x64)` stays on `macos-15-intel`:
   # Blacksmith has no Intel Macs. `release.yml`'s `mac-arm64` build stays on
   # GitHub, since it holds the signing secrets; only its `smoke-mac-arm64`
   # job, which holds none, goes to Blacksmith, with a watchdog of its own.
@@ -331,8 +335,9 @@ jobs:
       - name: Run lint
         run: npm run lint
 
-      # Five suites spawn a real Electron (`ipfs-gateway-proxy`, `ens-ccip-proxy`,
-      # `colibri-fetch-proxy`, `swarm-post-proxy`, `swarm-shell-proxy`) and
+      # Six suites spawn a real Electron (`ipfs-gateway-proxy`, `ens-ccip-proxy`,
+      # `colibri-fetch-proxy`, `swarm-post-proxy`, `swarm-shell-proxy`,
+      # `tor-dweb-proxy`) and
       # electron 44 downloads its binary on the first `require('electron')`.
       # Left to the tests, parallel jest workers both start that download and
       # one spawns the binary while the other is still writing it
@@ -532,7 +537,7 @@ jobs:
             myotis: win32-x64
             myotis_addon: myotis-bin/win-x64/myotis-node.node
     name: native-addons (${{ matrix.target }})
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || matrix.os == 'macos-15' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || matrix.os == 'macos-15' && (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     # The two freedom-ipfsd sections (integration/rust-core's former
     # freedom-ipfsd-contract and freedom-ipfsd-smoke jobs, 20 minutes each)
     # ride along, so the budget is 15 minutes above main's; window.swarm's
@@ -829,10 +834,10 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.code-changed.outputs.full_matrix == 'false' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
-    # The macOS leg runs on Blacksmith on attempt 1 of a trusted event; the
+    # The macOS leg runs on Blacksmith on attempt 1, except for a fork; the
     # matrix value stays `macos-latest`, so the job is still named
     # `e2e-desktop (macos-latest)`. See "Where the macOS jobs run" above.
-    runs-on: ${{ matrix.os == 'macos-latest' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     timeout-minutes: 45
 
     steps:
@@ -1531,7 +1536,8 @@ jobs:
       # Issue #556 rides along: Next/Previous Tab must switch on every press from
       # a focused page. Same shape — a main-process-delivered press on all three
       # platforms (the leg that runs on macOS, where #556 was reported), real X11
-      # presses via xdotool on Linux.
+      # presses via xdotool on Linux. F5 reloading on Windows and Linux (#1585)
+      # is checked the same way, in reload-shortcut.spec.js.
       # xdotool sends the real Ctrl+W: Playwright's own key dispatch goes
       # through CDP into the renderer and never reaches a menu accelerator.
       # setxkbmap (x11-xkb-utils) switches the xvfb display to the French and
@@ -1548,9 +1554,9 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js
+            xvfb-run -a npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js test-e2e/reload-shortcut.spec.js
           else
-            npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js
+            npm run test:e2e -- --output=test-results/e2e-close-tab-shortcut test-e2e/close-tab-shortcut.spec.js test-e2e/tab-switch-shortcut.spec.js test-e2e/reload-shortcut.spec.js
           fi
 
       # ── was the `e2e-profiles` job ──
@@ -2288,19 +2294,20 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
       # ── was the `ipfs-gateway-proxy` job ──
-      # Whether a request honours `session.setProxy` — the `.onion` PAC in
+      # Whether a request honours `session.setProxy` — the `.onion` proxy in
       # `src/main/tor-proxy.js` — is decided by Chromium's network stack, which no
       # jest mock can stand in for (that is exactly how #355 happened: the external
       # IPFS gateway proxy used undici, whose sockets never see the session). This
       # runs the suites that spawn a real Electron process to check it — the IPFS
       # gateway transport and, since #359, ENS CCIP-Read gateway fetches over the
-      # same transport. The suites self-skip wherever the Electron binary cannot be
-      # resolved; `FREEDOM_ELECTRON_NET_TEST=1` makes a missing binary a failure
-      # here rather than a silent skip. (`--ignore-scripts` is not what decides that: the
+      # same transport, plus (#1580) requests made by bzz/ipfs/ipns pages. The
+      # suites self-skip wherever the Electron binary cannot be resolved;
+      # `FREEDOM_ELECTRON_NET_TEST=1` makes a missing binary a failure here
+      # rather than a silent skip. (`--ignore-scripts` is not what decides that: the
       # `electron` package has no postinstall, so `require('electron')` downloads
       # the binary on first use in whichever job asks for it — including the
       # `test` job, where it lands uncached.)
-      # Before jest: both suites below resolve the binary through
+      # Before jest: the suites below resolve the binary through
       # `require('electron')`, and two workers racing that first-use download
       # fail with `spawn ETXTBSY` (seen on this job when #359 added the second
       # suite).
@@ -2339,6 +2346,7 @@ jobs:
           src/main/__tests__/integration/colibri-fetch-proxy.test.js
           src/main/__tests__/integration/swarm-post-proxy.test.js
           src/main/__tests__/integration/swarm-shell-proxy.test.js
+          src/main/__tests__/integration/tor-dweb-proxy.test.js
 
       # ── was the `e2e-wallet` job ──
       # Wallet approval surfaces, driven through the real sidebar renderer with the
@@ -2351,6 +2359,9 @@ jobs:
       # fixtures' start-up barrier, and keeps that click from being dropped
       # unseen. A page's dApp transaction on a Ledger is
       # `page-sends.spec.js`'s, through main's prompt (freedom-core 0011).
+      # `x402-spend-cap.spec.js` (#1589) keeps the payment card's auto-pay cap
+      # exactly as typed through the real blur on Pay, and Pay disabled while
+      # the cap is invalid.
       # `safe-send-chain.spec.js` keeps a Safe's send screen on the one chain it
       # is deployed on, and `publisher-identity-selector.spec.js` renders
       # unusable publisher identities as inert. `browsing-credit.spec.js` (#488)
@@ -2391,7 +2402,12 @@ jobs:
       # a real vault and the real webRequest hooks.
       # `wallet-account-list.spec.js` (#1037) exports the account list and
       # imports one from another computer, adding only what the real vault's
-      # seed proves.
+      # seed proves. `wallet-touch-id-rows.spec.js` (#1585) leaves Touch ID
+      # out of the wallet screens where the platform has none.
+      # `sidebar-unlock-fit.spec.js` (#1584) keeps every vault unlock row's
+      # Unlock button inside the 320px sidebar.
+      # `safe-status-buttons.spec.js` (#1623) keeps the Safe card's filled
+      # Activate button on its accent in both themes.
       - name: Run wallet approval E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
@@ -2403,9 +2419,11 @@ jobs:
             test-e2e/ledger-hash-only-notice.spec.js \
             test-e2e/phone-panel-layout.spec.js \
             test-e2e/x402-payment-in-flight.spec.js \
+            test-e2e/x402-spend-cap.spec.js \
             test-e2e/sidebar-in-flight-chrome.spec.js \
             test-e2e/wallet-toggle-early-start.spec.js \
             test-e2e/safe-send-chain.spec.js \
+            test-e2e/safe-status-buttons.spec.js \
             test-e2e/publisher-identity-selector.spec.js \
             test-e2e/browsing-credit.spec.js \
             test-e2e/publish-setup-rediscovery.spec.js \
@@ -2415,7 +2433,9 @@ jobs:
             test-e2e/publish-text-shortcut.spec.js \
             test-e2e/wallet-derivation-path.spec.js \
             test-e2e/wallet-passphrase.spec.js \
-            test-e2e/wallet-account-list.spec.js
+            test-e2e/wallet-account-list.spec.js \
+            test-e2e/wallet-touch-id-rows.spec.js \
+            test-e2e/sidebar-unlock-fit.spec.js
 
       # ── was the `e2e-safe` job ──
       # Safe (multi-owner account) lifecycle through the real UI against an anvil
@@ -2510,7 +2530,9 @@ jobs:
       # in-test MQTT relay and real WebRTC to the app. `remote-signing.spec.js`
       # connects a phone account in one scan (0012's "One scan": the account
       # the phone answered, added unchecked), then makes it a Safe owner, which
-      # the core refuses until the Safe screen's Check on Phone has matched it;
+      # the core refuses until the Safe screen's Check on Phone has matched it,
+      # and has a real page's personal_sign with the phone account approved in
+      # the approvals panel and signed on the phone (#1539);
       # `safe-phone.spec.js` has the
       # phone co-sign a 2-of-3 Safe send on the anvil fork through the real
       # freedom-cored, picked in the approvals panel's board;
@@ -2521,8 +2543,11 @@ jobs:
       # account (0012's "The phone panel (PHN-3)"). Every session
       # and its code run in the window's phone panel, a view main owns, and
       # the specs read the code there. The page is checked out at a pinned commit:
-      # freedom-bridge#2's merge, the first that speaks openlv 0.2.0 as the app
-      # does (the 0.0.3 page before it never completes the handshake).
+      # freedom-bridge#3's merge, which main's phone step pins too (#1539). It
+      # speaks openlv 0.2.0 as the app does, as since freedom-bridge#2 (the
+      # 0.0.3 page before it never completes the handshake), and says
+      # "Connected" rather than "Disconnected" once Freedom ends a session the
+      # phone approved.
       # FREEDOM_PHONE_E2E_REQUIRED=1 turns a missing checkout, anvil or fork
       # RPC into a failure, not a green skip; a missing Chromium already fails
       # the phone fixture's launch.
@@ -2531,7 +2556,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-bridge
-          ref: b40d9a3b80dfcda81dfe9d05240f44251d4ade9c
+          ref: 259eab1f28d8876dfb8aec9649db6fa08aa206f8
           path: .freedom-bridge
           persist-credentials: false
 
@@ -2972,8 +2997,8 @@ jobs:
   e2e-agent:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.full_matrix != 'false' }}
-    # Blacksmith on attempt 1 of a trusted event; see "Where the macOS jobs run".
-    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+    # Blacksmith on attempt 1, except for a fork; see "Where the macOS jobs run".
+    runs-on: ${{ (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - name: Check out repository
@@ -3071,8 +3096,8 @@ jobs:
   e2e-automation:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.full_matrix != 'false' }}
-    # Blacksmith on attempt 1 of a trusted event; see "Where the macOS jobs run".
-    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+    # Blacksmith on attempt 1, except for a fork; see "Where the macOS jobs run".
+    runs-on: ${{ (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
     timeout-minutes: 40
     permissions:
       contents: read
@@ -3651,7 +3676,8 @@ jobs:
   # `runs-on` line resolves to its GitHub label. It exits as soon as every
   # watched job has a runner, and never cancels a run whose watched jobs have
   # all started. It runs only where Blacksmith can be in use: attempt 1 of a
-  # trusted event with `MACOS_RUNNER` not set to `github`.
+  # trusted event, or of a pull request from this repository's own branches,
+  # with `MACOS_RUNNER` not set to `github`.
   #
   # It has no `needs`, so it starts with the run and is watching before the
   # macOS jobs are even queued. It must not turn `ci-ok` red on a healthy run:
@@ -3663,7 +3689,7 @@ jobs:
   # `scripts/ci/ci-gate.test.js` to the jobs whose `runs-on` can name
   # Blacksmith; the decision table is in `scripts/ci/blacksmith-watchdog.test.js`.
   blacksmith-watchdog:
-    if: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' }}
+    if: ${{ (contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' }}
     runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
     # Every step is bounded and `continue-on-error`, so neither a failed
     # checkout/setup on the self-hosted container nor a stalled API call can

@@ -31,7 +31,7 @@ import {
   escapeHtml,
   formatRawTokenBalance,
   truncateAddress,
-  toAtomicUnits,
+  validateSpendCap,
   X402_WINDOW_OPTIONS,
   isDeviceAccount,
   deviceLabel,
@@ -73,6 +73,7 @@ let insufficientFooterEl;
 let insufficientRefreshBtn;
 let warningEl;
 let warningTextEl;
+let warningReserveEl;
 let unlockBlock;
 let touchIdBtn;
 let passwordLink;
@@ -86,10 +87,11 @@ let grantToggle;
 let ledgerNoteEl;
 let grantCapInput;
 let grantCapSymbol;
+let grantCapError;
+let grantCapErrorReserve;
 let grantWindowSelect;
 let rejectBtn;
 let approveBtn;
-let lastValidGrantCap = String(DEFAULT_GRANT_CAP_USDC);
 
 // Approval state for the currently-displayed card. `null` when idle.
 let pending = null;
@@ -120,6 +122,7 @@ export function initDappX402() {
   insufficientRefreshBtn = document.getElementById('x402-approval-insufficient-refresh');
   warningEl = document.getElementById('x402-approval-warning');
   warningTextEl = document.getElementById('x402-approval-warning-text');
+  warningReserveEl = document.getElementById('x402-approval-warning-reserve');
   unlockBlock = document.getElementById('x402-approval-unlock');
   touchIdBtn = document.getElementById('x402-approval-touchid-btn');
   passwordLink = document.getElementById('x402-approval-password-link');
@@ -133,6 +136,8 @@ export function initDappX402() {
   ledgerNoteEl = document.getElementById('x402-approval-ledger-note');
   grantCapInput = document.getElementById('x402-approval-grant-cap-input');
   grantCapSymbol = document.getElementById('x402-approval-grant-cap-symbol');
+  grantCapError = document.getElementById('x402-approval-grant-cap-error');
+  grantCapErrorReserve = document.getElementById('x402-approval-grant-cap-error-reserve');
   grantWindowSelect = document.getElementById('x402-approval-grant-window-select');
   rejectBtn = document.getElementById('x402-approval-reject');
   approveBtn = document.getElementById('x402-approval-approve');
@@ -267,10 +272,10 @@ async function handleAutoPayUnlock(webContentsId, origin) {
   }
 }
 
-// Populate cap input default + window options at init; snap invalid
-// cap input back to the prior valid value on `change` so the live
-// state is always meaningful. Avoids the "silent fallback at Pay
-// click" anti-pattern.
+// Populate cap input default + window options at init. The cap field is
+// never rewritten behind the user's back: whatever it shows is what Pay
+// stores, and while it holds something that is not a valid cap (with the
+// toggle ticked) Pay stays disabled and the reason shows under the field.
 function wireGrantEditor() {
   resetGrantEditor();
   if (grantWindowSelect) {
@@ -283,21 +288,75 @@ function wireGrantEditor() {
       grantWindowSelect.appendChild(o);
     }
   }
-  grantCapInput?.addEventListener('change', () => {
-    const whole = grantCapInput.value.trim();
-    if (/^\d+$/.test(whole) && whole !== '0') {
-      lastValidGrantCap = whole;
-    } else {
-      grantCapInput.value = lastValidGrantCap;
-    }
+  grantCapInput?.addEventListener('input', updatePayButton);
+  grantToggle?.addEventListener('change', () => {
+    updatePayButton();
+    updateOverCapWarning();
   });
 }
 
 function resetGrantEditor() {
-  lastValidGrantCap = String(DEFAULT_GRANT_CAP_USDC);
   if (grantToggle) grantToggle.checked = false;
-  if (grantCapInput) grantCapInput.value = lastValidGrantCap;
+  if (grantCapInput) grantCapInput.value = String(DEFAULT_GRANT_CAP_USDC);
   if (grantWindowSelect) grantWindowSelect.value = String(DEFAULT_GRANT_WINDOW_SECONDS);
+  showGrantCapError('');
+}
+
+// The grant the card would store if Pay were clicked now, read from the
+// live inputs: `{ grant: undefined }` when auto-pay is not being granted,
+// `{ grant: { capAmount, windowSeconds } }` for a valid cap, `{ error }`
+// otherwise. The cap must be positive, have no more decimals than the
+// selected asset, and cover the charge being approved (that payment is
+// counted against it). `ticked` reads the inputs as if the box were ticked.
+function readGrantFromInputs({ ticked = Boolean(grantToggle?.checked) } = {}) {
+  if (!ticked || !pending) return { grant: undefined };
+  const entry = pending.accepts?.[pending.selectedAcceptIndex];
+  const decimals = entry?.asset?.decimals;
+  if (typeof decimals !== 'number') return { grant: undefined };
+  const accept = entry.accept || {};
+  const charge = entry.tuple?.amount ?? accept.amount ?? accept.maxAmountRequired ?? null;
+  const result = validateSpendCap(grantCapInput?.value, decimals, {
+    minAtomic: typeof charge === 'string' && /^\d+$/.test(charge) ? charge : null,
+    symbol: entry.asset.symbol,
+  });
+  if (result.error) return { error: result.error };
+  const windowSeconds = Number(grantWindowSelect?.value) || DEFAULT_GRANT_WINDOW_SECONDS;
+  return { grant: { capAmount: result.capAmount, windowSeconds } };
+}
+
+function showGrantCapError(message) {
+  if (!grantCapError) return;
+  grantCapError.textContent = message || '';
+  grantCapError.classList.toggle('hidden', !message);
+  grantCapInput?.setAttribute?.('aria-invalid', message ? 'true' : 'false');
+}
+
+// Unticked, the error ticking would show is laid out invisibly in the same
+// place, so the tick that shows it does not push Pay down under the pointer
+// (#1624). Ticked, the live error above holds the space itself.
+function reserveGrantCapError() {
+  if (!grantCapErrorReserve) return;
+  const reserved = grantToggle?.checked ? '' : readGrantFromInputs({ ticked: true }).error || '';
+  grantCapErrorReserve.textContent = reserved;
+  grantCapErrorReserve.classList.toggle('hidden', !reserved);
+}
+
+// Single owner of Pay's enabled state on an open card: the selected
+// entry must be payable (set by renderCard) and, with auto-pay ticked,
+// the cap must be valid. A locked vault or an in-flight signature keeps
+// it disabled regardless.
+function updatePayButton() {
+  const { error } = readGrantFromInputs();
+  showGrantCapError(error);
+  reserveGrantCapError();
+  if (!pending || pending.signing) return;
+  // A request main has ended stays unpayable whatever the editor says
+  // (#1599; Codex on #1648): `approve` refuses it too.
+  if (pending.ended || screen?.classList.contains('is-locked')) {
+    approveBtn.disabled = true;
+    return;
+  }
+  approveBtn.disabled = !pending.payable || !!error;
 }
 
 function wireChooser() {
@@ -806,6 +865,7 @@ function paintCard() {
   if (accepts.length === 0) {
     // Unreachable per the zod schema (`accepts: …min(1)`); defensive.
     showInsufficientState([]);
+    pending.payable = false;
     approveBtn.disabled = true;
     grantRow.classList.add('hidden');
     showError('This site requested payment but offered no payable assets.');
@@ -818,6 +878,7 @@ function paintCard() {
     // escape hatch. Single-accept paywalls with insufficient balance
     // surface here too.
     showInsufficientState(accepts);
+    pending.payable = false;
     approveBtn.disabled = true;
     grantRow.classList.add('hidden');
     hideError();
@@ -853,29 +914,60 @@ function paintCard() {
   // pinned even if it becomes unfundable — we show the row as-selected
   // and surface the reason inline so they re-pick deliberately.
   if (!selectedFundable) {
-    approveBtn.disabled = true;
+    pending.payable = false;
     showError('Your selected option is no longer fundable — pick another or top up.');
   } else if (!entry.asset || typeof entry.asset.decimals !== 'number') {
-    approveBtn.disabled = true;
+    pending.payable = false;
     showError('This site asks for payment in an asset we don’t recognise.');
   } else {
-    approveBtn.disabled = false;
+    pending.payable = true;
     hideError();
   }
+  // Re-validates the cap too: the selected asset (and so its decimals
+  // and the charge the cap must cover) may just have changed.
+  updatePayButton();
 
   // A live device prompt outranks every re-derived button state above:
   // the signature cannot be recalled, so nothing may hand the user a
   // second Pay (or a Reject/Back that tears the card down) underneath it.
   if (pending.signing) lockCardForFlight();
 
-  // Over-cap warning for the SELECTED entry's autoPay state.
-  if (entry?.autoPay?.kind === 'over-cap') {
-    warningTextEl.textContent =
-      'This charge exceeds your remaining allowance for this site; approving will reset the allowance for the next 30 days.';
-    warningEl.classList.remove('hidden');
-  } else {
+  updateOverCapWarning();
+}
+
+const OVER_CAP_REPLACES =
+  'This charge is more than your remaining allowance for this site. Paying replaces that allowance with the spend cap below, starting now, and counts this charge against it.';
+const OVER_CAP_COVERS_ONLY =
+  'This charge is more than your remaining allowance for this site. Paying covers this charge only; your allowance stays as it is.';
+
+// Over-cap warning for the SELECTED entry's autoPay state, worded for what
+// Pay does with the Auto-pay box as it is now (the core's x402.authorize,
+// freedom-core design 0012):
+// unticked, this one charge is paid and the stored allowance (cap, amount
+// spent, end date) is left as it is, since the charge does not fit in it;
+// ticked, the allowance is replaced by the one set below, starting now, and
+// this charge is counted against it.
+function updateOverCapWarning() {
+  if (!warningEl || !warningTextEl) return;
+  const entry = pending?.accepts?.[pending.selectedAcceptIndex];
+  if (entry?.autoPay?.kind !== 'over-cap') {
     warningEl.classList.add('hidden');
+    return;
   }
+  const grantOffered = !grantRow.classList.contains('hidden');
+  const replacing = Boolean(grantToggle?.checked) && grantOffered;
+  warningTextEl.textContent = replacing ? OVER_CAP_REPLACES : OVER_CAP_COVERS_ONLY;
+  // The other wording, laid out invisibly under this one, so the callout is
+  // as tall as the longer of the two and ticking the box moves nothing below
+  // it (#1624). Without the box there is nothing to tick.
+  if (warningReserveEl) {
+    warningReserveEl.textContent = !grantOffered
+      ? ''
+      : replacing
+        ? OVER_CAP_COVERS_ONLY
+        : OVER_CAP_REPLACES;
+  }
+  warningEl.classList.remove('hidden');
 }
 
 function showDetailRows(entry) {
@@ -886,7 +978,9 @@ function showDetailRows(entry) {
   const rawAmount = accept.amount ?? accept.maxAmountRequired ?? '';
   toEl.textContent = truncateAddress(accept.payTo || '');
   toEl.title = accept.payTo || '';
-  networkEl.textContent = String(accept.network || '—');
+  // The chain's name ("Base"), as the chooser and the insufficient-funds
+  // state already show it; the raw CAIP-2 id only when the chain is unknown.
+  networkEl.textContent = networkLabel(entry);
 
   if (entry.asset && typeof entry.asset.decimals === 'number') {
     const pretty = formatRawTokenBalance(rawAmount, entry.asset.decimals);
@@ -1081,26 +1175,6 @@ async function refreshInsufficientBalances() {
   }
 }
 
-// Read the live cap-amount + window inputs at Pay-click time. Returns
-// undefined when the user hasn't ticked the grant checkbox or when the
-// selected accept has no recognised asset (no decimals to convert
-// with). Cap input is snap-back-validated on `change` (see
-// wireGrantEditor) so the live value is always a positive whole, no
-// silent fallback needed here.
-function buildGrantPayloadFromInputs() {
-  if (!grantToggle?.checked) return undefined;
-  const accept = pending?.accepts?.[pending.selectedAcceptIndex];
-  const decimals = accept?.asset?.decimals;
-  if (typeof decimals !== 'number') return undefined;
-
-  const capWhole = grantCapInput?.value?.trim() || String(DEFAULT_GRANT_CAP_USDC);
-  const windowSeconds = Number(grantWindowSelect?.value) || DEFAULT_GRANT_WINDOW_SECONDS;
-  return {
-    capAmount: toAtomicUnits(capWhole, decimals),
-    windowSeconds,
-  };
-}
-
 // `isCurrent`: whether what is read is still to be shown, on the card it
 // was read for. Read first, written after (#1599): an answer for an older
 // card or turn changes nothing of the card up now.
@@ -1223,6 +1297,15 @@ async function approve() {
   // whichever finishes first settle the other one's flight.
   if (!pending || pending.signing || pending.ended) return;
 
+  // Read the grant before anything else, from the same inputs the user
+  // is looking at. An invalid cap refuses the click (Pay should already
+  // be disabled); nothing on the card is rewritten on the way.
+  const { grant, error: grantError } = readGrantFromInputs();
+  if (grantError) {
+    updatePayButton();
+    return;
+  }
+
   const request = pending;
   request.signing = true;
   // Claim the sidebar for the whole flight: no other approval surface may
@@ -1232,7 +1315,6 @@ async function approve() {
   lockCardForFlight();
   hideError();
 
-  const grant = buildGrantPayloadFromInputs();
   let result;
   try {
     // This click is the confirmation (O-7): main signs nothing for
@@ -1367,9 +1449,9 @@ function restoreCardWithError(request, error) {
     return;
   }
   approveBtn.textContent = 'Pay';
-  approveBtn.disabled = false;
   rejectBtn.disabled = false;
   if (backBtn) backBtn.disabled = false;
+  updatePayButton();
   showError(error || 'Payment failed.');
   if (/locked/i.test(error || '')) {
     checkUnlockState(() => pending === request);

@@ -459,13 +459,16 @@ function getAllPermissions() {
  * Update the last used timestamp for an origin: a page's own use, under
  * `page` (the core takes it from no other caller).
  * @param {string} origin
- * @param {{ page?: object }} [options]
+ * @param {{ page?: object, beforeWrite?: () => boolean }} [options] the page,
+ *   and the caller's last check before the write
  * @returns {Promise<boolean>} True if updated
  */
-async function updateLastUsed(origin, { page = null } = {}) {
+async function updateLastUsed(origin, { page = null, beforeWrite = null } = {}) {
   const key = normalizeOrigin(origin);
   if (!page || !(await confirmPermission(key))) return false;
   if (page.origin !== key) throw new Error('A page changes only its own Swarm grant');
+  // The caller's last check, after this function's read (as grantStorage's).
+  if (beforeWrite && beforeWrite() === false) return false;
   await store().touch(page);
   return true;
 }
@@ -522,6 +525,10 @@ async function setAutoApprove(origin, type, enabled, options = {}) {
   const bound = SIGNER_MATCHES[type];
   const covers = !bound || (record[bound] === true && options.signerActive === true);
   if (on && record.autoApprove?.[type] === true && covers && !unsavedNarrowings.has(narrowingKey(key, type))) return true;
+  // The caller's own last check, after this function's read: false, and
+  // nothing is written (`beforeWrite`, a request whose params went stale
+  // meanwhile, page-swarm.js).
+  if (on && options.beforeWrite && options.beforeWrite() === false) return false;
   if (on) {
     await store().grant(withKey({ op: 'flag', flag: type }, caller, key), caller);
     unsavedNarrowings.delete(narrowingKey(key, type));
@@ -605,7 +612,8 @@ function hasStorageGrant(origin) {
  * the core takes it from (freedom-core design 0012, "A page's storage
  * grant"). The batches the origin added before stay as they were.
  * @param {string} origin
- * @param {{ page: object }} options the requester's PageContext
+ * @param {{ page: object, beforeWrite?: () => boolean }} options the
+ *   requester's PageContext, and the caller's last check before the write
  * @returns {Promise<boolean>} True if granted
  */
 async function grantStorage(origin, options = {}) {
@@ -616,6 +624,9 @@ async function grantStorage(origin, options = {}) {
   const caller = callerFor(key, options, true);
   // Held already, as the core holds it: no second grant.
   if (record.storage?.grantedAt) return true;
+  // The caller's own last check, after this function's read (`beforeWrite`,
+  // as setAutoApprove's): false, and nothing is written.
+  if (options.beforeWrite && options.beforeWrite() === false) return false;
   await store().grant({ op: 'storage' }, caller);
   notifyManifestMutation(key, 'storageGrant');
   console.log('[SwarmPermissions] Storage granted for:', key);

@@ -1,7 +1,7 @@
 'use strict';
 const { withToolErrorRecovery, isRecoveredToolResult } = require('./tool-error-recovery');
 
-const { createFreedomCodemode, serializeSessionTools, CODEMODE_PROMPT, HELPER_CODEMODE_PROMPT } = require('./pi-codemode');
+const { createFreedomCodemode, renderCodemodeSection, serializeSessionTools, CODEMODE_PROMPT, HELPER_CODEMODE_PROMPT } = require('./pi-codemode');
 const { loadPiSdk, validatePiSdk } = require('./pi-sdk');
 const { createBuiltInSkillReadTool, getBuiltInSkills } = require('./builtin-skills');
 const { isTrustedBuiltInToolOverride } = require('./pi-trusted-tools');
@@ -315,10 +315,24 @@ When asked which model or provider you are using, report these configured identi
   );
 
   let liveSession;
+  let piResourceLoader = resourceLoader;
   if (options.enableCodemode) {
     sessionTools = serializeSessionTools(sessionTools);
-    sessionTools.push(createFreedomCodemode(sdk, sessionManager, () => liveSession));
     toolNames.push('codemode');
+    // Before the session exists, list the definitions Freedom passes to Pi;
+    // Pi treats a tool without an exposure as `direct`.
+    const { tool, section } = createFreedomCodemode(sdk, { sessionManager,
+      getAllTools: () => liveSession?.getAllTools() ?? sessionTools,
+      getActiveToolNames: () => liveSession?.getActiveToolNames() ?? toolNames });
+    sessionTools.push(tool);
+    // Without extensions, Pi emits no before_agent_start, so Freedom adds the
+    // section to the prompt it owns. The session's tools never change.
+    const catalogue = renderCodemodeSection(section());
+    if (catalogue) {
+      piResourceLoader = createNoDiscoveryResourceLoader(sdk, `${resourceLoader.getSystemPrompt()}\n\n${catalogue}`, {
+        enableBuiltInSkills,
+      });
+    }
   }
   const result = await sdk.createAgentSession({
     cwd: VIRTUAL_AGENT_CWD,
@@ -329,7 +343,7 @@ When asked which model or provider you are using, report these configured identi
     noTools: 'builtin',
     tools: toolNames,
     customTools: sessionTools,
-    resourceLoader,
+    resourceLoader: piResourceLoader,
     sessionManager,
     settingsManager,
   });
@@ -350,7 +364,7 @@ When asked which model or provider you are using, report these configured identi
 
   return {
     ...result,
-    resourceLoader,
+    resourceLoader: piResourceLoader,
     sessionManager,
     settingsManager,
     toolNames,

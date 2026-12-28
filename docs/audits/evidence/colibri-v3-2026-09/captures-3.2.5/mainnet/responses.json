@@ -1,0 +1,26 @@
+{
+  "https://beaconstate-mainnet.chainsafe.io/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"497577\",\"root\":\"0x90c2d0a8bba1ab4111379fb1aaf2a1e2b77f97b963ed533b8a3ed7d8be1fca40\"},\"current_justified\":{\"epoch\":\"497578\",\"root\":\"0xd363a4ebbd9d8ec675e8f5313a6ffe9611f5429a77ec2d18306a9c4d3bffdcfa\"},\"previous_justified\":{\"epoch\":\"497577\",\"root\":\"0x90c2d0a8bba1ab4111379fb1aaf2a1e2b77f97b963ed533b8a3ed7d8be1fca40\"}}}"
+  },
+  "https://beaconstate-mainnet.chainsafe.io/eth/v1/beacon/blocks/15922464/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"90c2d0a8bba1ab4111379fb1aaf2a1e2b77f97b963ed533b8a3ed7d8be1fca40\"}}"
+  },
+  "https://beaconstate.ethstaker.cc/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"497577\",\"root\":\"0x90c2d0a8bba1ab4111379fb1aaf2a1e2b77f97b963ed533b8a3ed7d8be1fca40\"},\"current_justified\":{\"epoch\":\"497578\",\"root\":\"0xd363a4ebbd9d8ec675e8f5313a6ffe9611f5429a77ec2d18306a9c4d3bffdcfa\"},\"previous_justified\":{\"epoch\":\"497577\",\"root\":\"0x90c2d0a8bba1ab4111379fb1aaf2a1e2b77f97b963ed533b8a3ed7d8be1fca40\"}}}"
+  },
+  "https://beaconstate.ethstaker.cc/eth/v1/beacon/blocks/15922464/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"90c2d0a8bba1ab4111379fb1aaf2a1e2b77f97b963ed533b8a3ed7d8be1fca40\"}}"
+  },
+  "https://mainnet.checkpoint.sigp.io/eth/v1/beacon/blocks/15922464/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"90c2d0a8bba1ab4111379fb1aaf2a1e2b77f97b963ed533b8a3ed7d8be1fca40\"}}"
+  },
+  "https://mainnet.checkpoint.sigp.io/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"497577\",\"root\":\"0x90c2d0a8bba1ab4111379fb1aaf2a1e2b77f97b963ed533b8a3ed7d8be1fca40\"},\"current_justified\":{\"epoch\":\"497578\",\"root\":\"0xd363a4ebbd9d8ec675e8f5313a6ffe9611f5429a77ec2d18306a9c4d3bffdcfa\"},\"previous_justified\":{\"epoch\":\"497577\",\"root\":\"0x90c2d0a8bba1ab4111379fb1aaf2a1e2b77f97b963ed533b8a3ed7d8be1fca40\"}}}"
+  }
+}

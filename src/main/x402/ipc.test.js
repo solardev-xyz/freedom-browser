@@ -206,7 +206,7 @@ beforeEach(async () => {
   mockGetBalancesWithCache.mockReset().mockResolvedValue({ balances: {}, fromCache: true });
   mockGetAllBalances.mockReset().mockResolvedValue({});
   mockClearBalanceCache.mockReset();
-  mockGetToken.mockReset();
+  mockGetToken.mockReset().mockReturnValue({ symbol: 'USDC', decimals: 6 });
   mockGetRecentReceipts.mockReset().mockReturnValue([]);
   log.warn.mockClear();
   await loadCaps();
@@ -1466,16 +1466,17 @@ describe('x402:approve permission interactions', () => {
     expect(settles()).toEqual([]);
   });
 
-  test('a grant the core does not add does not block the sign / pay flow', async () => {
-    const result = await approveAsCard(42, {
-      grant: { capAmount: '10000000', windowSeconds: -1 },
-    });
-    expect(result.success).toBe(true);
-    // The core signed the payment and added no cap.
-    expect(signed).toHaveLength(1);
+  // #1589: an allowance that is not a valid cap for this charge refuses the
+  // payment, with the reason on the card, before the core is asked.
+  test.each([
+    ['a window that is not positive', { capAmount: '10000000', windowSeconds: -1 }, /window/],
+    ['a zero cap', { capAmount: '0', windowSeconds: 3600 }, /more than 0/],
+    ['a cap below the charge', { capAmount: '1', windowSeconds: 3600 }, /cover this payment/],
+  ])('an invalid grant (%s) refuses the payment before signing', async (_label, grant, message) => {
+    const result = await approveAsCard(42, { grant });
+    expect(result).toEqual(expect.objectContaining({ success: false, error: expect.stringMatching(message) }));
+    expect(signed).toHaveLength(0);
     expect(mockCore.cap(ORIGIN, 8453, USDC)).toBeNull();
-    expect(log.warn).toHaveBeenCalledWith(expect.stringMatching(/grant not added \(invalid\)/));
-    expect(inject()?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
   });
 });
 
@@ -2726,6 +2727,63 @@ describe('the panel asks for a payment as main holds it', () => {
     detectOn(42, { id: 8305 });
     intercept.claimApproval('req-8305', 42);
     expect(() => paymentApprovalRequest(CHROME, { webContentsId: 42, detectionId: 'req-8305' })).toThrow('already been approved');
+  });
+});
+
+// Codex on #1648: the panel's request refuses, before any prompt or
+// confirmation, what sign-flow.js refuses before the core is asked, by the
+// requirements' x402 version: a V2 entry with no EIP-155 tuple or outside
+// the token list, and an allowance no V1 payment takes or that is no valid
+// cap for this charge. A V1 entry goes on to the core's V1 rules.
+describe("the panel's request checks the entry and the allowance before anything is asked", () => {
+  const V2_ACCEPT = v2Detected().requirements.accepts[0];
+  const V1_ACCEPT = {
+    scheme: 'exact', network: 'base', maxAmountRequired: '10000', resource: 'https://api.example/article',
+    description: '', mimeType: '', payTo: V2_ACCEPT.payTo, maxTimeoutSeconds: 60, asset: V2_ACCEPT.asset,
+    extra: { name: 'USD Coin', version: '2' },
+  };
+  const detectWith = (id, requirements, header = 'PAYMENT-REQUIRED') =>
+    detectPagePayment({
+      id,
+      webContentsId: 42,
+      url: 'https://api.example/article',
+      statusLine: 'HTTP/1.1 402 Payment Required',
+      resourceType: 'mainFrame',
+      responseHeaders: { [header]: [Buffer.from(JSON.stringify(requirements)).toString('base64')] },
+    });
+  const ask = (id, grant) => () => paymentApprovalRequest(CHROME, { webContentsId: 42, detectionId: `req-${id}`, grant });
+  const DAY = 86400;
+
+  test('a V2 entry off EIP-155 is refused, with or without an allowance', () => {
+    detectWith(8401, { ...v2Detected().requirements, accepts: [{ ...V2_ACCEPT, network: 'solana:5eykt4UsFv8P8NkJTREjXzBdLhKH' }] });
+    expect(intercept.getDetectedPayment(42)).toBeTruthy();
+    expect(ask(8401)).toThrow('Refusing to pay: unsupported payment network');
+    expect(ask(8401, { capAmount: '20000', windowSeconds: DAY })).toThrow('Refusing to pay: unsupported payment network');
+  });
+
+  test('a V2 entry outside the token list is refused', () => {
+    detectWith(8402, v2Detected().requirements);
+    mockGetToken.mockReturnValue(undefined);
+    expect(ask(8402)).toThrow(/does not recognise/);
+  });
+
+  test.each([
+    [{ capAmount: '0', windowSeconds: DAY }, 'Refusing to pay: the spend cap must be more than 0'],
+    [{ capAmount: '9999', windowSeconds: DAY }, 'Refusing to pay: the spend cap must cover this payment'],
+  ])('a V2 allowance that is no cap for this charge is refused: %j', (grant, message) => {
+    detectWith(8403, v2Detected().requirements);
+    expect(ask(8403, grant)).toThrow(message);
+    expect(ask(8403, { capAmount: '10000', windowSeconds: DAY })()).toMatchObject({ grant: { capAmount: '10000', windowSeconds: DAY } });
+  });
+
+  test("a V1 entry goes on to the core's V1 rules, but takes no allowance", () => {
+    detectWith(8404, { x402Version: 1, accepts: [V1_ACCEPT] }, 'X-PAYMENT-REQUIRED');
+    mockGetToken.mockReturnValue(undefined);
+    expect(ask(8404)()).toMatchObject({ detectionId: 'req-8404', acceptIndex: 0, accept: V1_ACCEPT, grant: null });
+    expect(mockGetToken).not.toHaveBeenCalled();
+    expect(ask(8404, { capAmount: '20000', windowSeconds: DAY })).toThrow(
+      'Refusing to pay: auto-pay is not available for this payment'
+    );
   });
 });
 

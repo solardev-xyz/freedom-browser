@@ -173,7 +173,8 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
       clearBalanceCache: () => {},
     }));
     jest.doMock('../webrequest-dispatcher', () => ({ registerWebRequestHandler() {} }));
-    jest.doMock('../token-registry', () => ({ getToken: () => null, getTokenKey: (c, a) => `${c}:${a}` }));
+    // Every asset is in the wallet's token list (#1590).
+    jest.doMock('../token-registry', () => ({ getToken: () => ({ symbol: 'USDC', decimals: 6 }), getTokenKey: (c, a) => `${c}:${a}` }));
     jest.doMock('../payment-history', () => ({
       getRecent: () => [],
       appendOnce: () => {},

@@ -390,6 +390,26 @@ describe('swarm-permissions', () => {
       onRevoke(null);
     });
 
+    // The caller's last check, after the writer's own read: false, and the
+    // core is asked for no write.
+    test('grantStorage, setAutoApprove and updateLastUsed write nothing when the caller\'s last check fails after their read', async () => {
+      await grantPermission(SITE, page(SITE));
+      core.calls.length = 0;
+      expect(await grantStorageAs(SITE, { ...page(SITE), beforeWrite: () => false })).toBe(false);
+      expect(hasStorageGrant(SITE)).toBe(false);
+      await grantStorage();
+      expect(await setAutoApprove(SITE, 'storage', true, { ...page(SITE), beforeWrite: () => false })).toBe(false);
+      expect(getAutoApprove(SITE, 'storage')).toBe(false);
+      expect(core.calls.filter((call) => call.method === 'approval.grant' && call.caller !== 'page')).toEqual([]);
+      expect(core.calls.filter((call) => call.method === 'approval.grant').map((call) => call.params.change)).toEqual([{ op: 'storage' }]);
+      // A page's last use too.
+      core.calls.length = 0;
+      expect(await updateLastUsed(SITE, { ...page(SITE), beforeWrite: () => false })).toBe(false);
+      expect(core.calls.filter((call) => call.method === 'approval.touch')).toEqual([]);
+      expect(await updateLastUsed(SITE, page(SITE))).toBe(true);
+      expect(core.calls.filter((call) => call.method === 'approval.touch')).toHaveLength(1);
+    });
+
     // Main's own write of the grant, from the user's approval on its storage
     // prompt (page-swarm.js): under `page` alone, for that page's key.
     test('grantStorage is a page\'s own grant: never the chrome\'s, a manifest\'s or another page\'s', async () => {

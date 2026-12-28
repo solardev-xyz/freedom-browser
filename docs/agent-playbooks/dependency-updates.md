@@ -77,7 +77,7 @@ Step 4's "stop and report if suspicious" applies to all three kinds.
       modules for Electron's ABI.
 
    Separately, these locked packages declare their own install scripts, which
-   `--ignore-scripts` also skips: `@google/genai`, `esbuild`, `keccak`,
+   `--ignore-scripts` also skips: `esbuild`, `keccak`,
    `node-hid`, `protobufjs`, `usb`, and the dev-only `@parcel/watcher`,
    `electron-winstaller` and `unrs-resolver`. List the current set with
    `node -e 'for (const [k, v] of Object.entries(require("./package-lock.json").packages)) if (k && v.hasInstallScript) console.log(k, v.version)'`.
@@ -89,6 +89,32 @@ A successful `npm audit`, signature check or test run does not establish that a
 package is free of malicious code. The PR must summarise provenance, source/tree
 review, scripts executed and remaining uncertainty. Never claim a retrospective
 review happened before installation.
+
+## Target version: the latest, until 1.0
+
+Until Freedom 1.0, every update goes to the latest version, new majors and
+exactly pinned packages included, and the update fixes whatever that breaks in
+Freedom. A breaking change is work to plan, not a reason to stay behind.
+
+- **Latest means the newest finished release**: npm's `latest` tag, or the
+  newest upstream release for a bundled binary. No alphas, betas or release
+  candidates. (Myotis publishes only pre-releases; see [Scope](#scope).)
+- **Holding a package back needs a named reason**: a failing native build, a
+  regression with a link or a failing test, a finding from the security gate,
+  or another product that has to move at the same time (`@openlv/*` changes how
+  phones pair, so the bridge page and the mobile apps move with it). "It is a
+  major" or "it is pinned" is not a reason. Say what would unblock it, and open
+  or link an issue so the next release picks it up.
+- **Big jumps go in early.** Majors and anything that needs a port land on
+  `main` at the start of a release cycle, not in the release branch's refresh. Once a release has its first rc, take in-range
+  updates and security fixes only, and move the rest to the start of the next
+  cycle.
+- **Let a new npm version age a few days** before proposing it, so a
+  compromised release has time to be found and pulled. Security fixes don't
+  wait.
+
+This changes which version to propose. The security gate above and the user's
+approval (`AGENTS.md` rule 9) still apply to every update.
 
 ## Scope
 
@@ -106,14 +132,16 @@ An update covers all three, not only npm:
 
 ## Pitfalls
 
-- **Exact pins are held back, not refreshed.** `@earendil-works/pi-coding-agent`,
-  `@phala/dcap-qvl` and `pdfjs-dist` are pinned exactly because each is
-  qualified or approved at that version. List them in the "held back" table
-  with their latest version and whether an advisory affects the pin; bump one
-  only on request, in its own change.
+- **Exact pins move on purpose, never as part of a refresh.**
+  `@earendil-works/pi-coding-agent`, `@phala/dcap-qvl` and `pdfjs-dist` are pinned exactly because each is
+  qualified or approved at that version, so `npm update` must leave them
+  alone. Check each for a newer version all the same, and propose the bump as
+  its own change with its own qualification. If one stays, list it in the "held
+  back" table with its latest version, the reason and whether an advisory
+  affects the pin.
 - **An exact pin does not freeze its siblings.** Older Pi releases (through 1.2) declared their own
   `@earendil-works/*` packages with caret ranges, so a plain `npm update` could
-  move them underneath the pinned agent. Pi 1.5.0 pins its siblings exactly;
+  move them underneath the pinned agent. Pi 1.5.0 and later pin their siblings exactly;
   still review every family entry in the lockfile rather than assuming this. Pass `npm update` the package
   names to update with the pinned family left out, and confirm the lockfile
   diff has no `@earendil-works/` version change.
@@ -135,9 +163,17 @@ An update covers all three, not only npm:
   `grep -o 'pi\.[a-zA-Z]*' node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/index.js | sort -u`
   in each tree; no output means a wrong path, not an unchanged host API.
 - **A transitive advisory under an exact pin takes an override.** When the
-  pinned package itself pins the vulnerable version (Pi pins `undici`
-  exactly), upgrading the parent does not help; add an `overrides` entry
-  scoped to that parent, within the same major.
+  pinned package itself pins the vulnerable version (Pi 1.10.0 pinned
+  `minimatch` 11.0.9 exactly; 1.11.0 caught up), upgrading the parent does not help; add an
+  `overrides` entry scoped to that parent, within the same major. When the
+  parent's own pin catches up, drop the override in the bump that does it:
+  a leftover caret range re-resolves to the newest release and moves the
+  package without review.
+- **Trace advisories, don't only count them.** "Same number as before" hides
+  fixable ones: a parent that pins an old version keeps it through every
+  refresh. For each advisory name the package it starts from, whether that
+  package ships, and whether a fix exists; take the fixes that exist, with an
+  override if a parent holds them back, and list the rest with the reason.
 - **Resolve with the npm CI uses** (Node 24, npm 11.19), as `release-process.md`
   § 2 explains (`nvm install 24` if the host's differs).
 - **npm rewrites `package.json`.** `npm install` reflows short arrays such as
@@ -156,7 +192,8 @@ One commit per kind of change, so each can be reverted alone:
 
 1. `chore(deps): refresh in-range bumps, …`: the in-range npm refresh.
 2. `build(electron): upgrade Electron to <version>`: an Electron major, with
-   any code it forces.
+   any code it forces. Any other major, or an exact pin, likewise gets its own
+   commit.
 3. One commit per bundled binary, in that binary's own commit style.
 4. `fix(deps): …`: overrides for transitive advisories.
 
@@ -188,9 +225,9 @@ Open the description with version tables, before any prose:
   ([`release-process.md`](release-process.md), "Security release
   (Electron)"). Don't add a bundled table to that pull request or flag it as
   missing.
-- Under the tables: the Electron Chromium/Node versions, the held-back exact
-  pins (current, latest, advisory at the pin), then one paragraph per commit,
-  the `npm audit` count before and after with what remains, and a Testing
+- Under the tables: the Electron Chromium/Node versions, everything held
+  back (current, latest, the reason, advisory at the current version), then one
+  paragraph per commit, the `npm audit` count before and after with what remains, and a Testing
   section that names what was **not** run (other platforms, packaged smoke,
   screenshots).
 

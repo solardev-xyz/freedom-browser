@@ -169,7 +169,8 @@ describeIfReady('LDG-3 gates: an x402 payment from a Ledger on the core, against
       clearBalanceCache: () => {},
     }));
     jest.doMock('../webrequest-dispatcher', () => ({ registerWebRequestHandler() {} }));
-    jest.doMock('../token-registry', () => ({ getToken: () => null, getTokenKey: (chain, asset) => `${chain}:${asset}` }));
+    // Every asset is in the wallet's token list (#1590).
+    jest.doMock('../token-registry', () => ({ getToken: () => ({ symbol: 'USDC', decimals: 6 }), getTokenKey: (chain, asset) => `${chain}:${asset}` }));
     jest.doMock('../payment-history', () => ({
       getRecent: () => [],
       appendOnce: () => {},

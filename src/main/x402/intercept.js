@@ -358,6 +358,10 @@ const lastCommits = new Map(); // webContentsId -> { url, status }
 // count from when its 402 came too (`startMark`), its own navigation's
 // start already in it (#1599).
 const startCounts = new Map(); // webContentsId -> count
+// webContentsId -> the main-frame detection whose card waits for its 402's
+// own commit (`requestManualApprovalForAutoPay`): an auto-pay that failed
+// before the 402 it was for had committed.
+const cardsAwaitingCommit = new Map();
 
 /** Tab `webContentsId`'s main-frame commits so far: a payment's mark. */
 function navigationMark(webContentsId) {
@@ -377,6 +381,8 @@ function navigationStarts(webContentsId) {
  */
 function noteNavigationStart(webContentsId) {
   startCounts.set(webContentsId, navigationStarts(webContentsId) + 1);
+  // A newer navigation: a card waiting for the old one's commit is dropped.
+  dropCardAwaitingCommit(webContentsId);
 }
 
 /** Where tab `webContentsId`'s navigations stand: the marks a payment carries from its 402. */
@@ -425,6 +431,13 @@ function settlePendingPaymentsOnNavigation(webContentsId, url, httpResponseCode 
   const target = withoutFragment(url);
   commitCounts.set(webContentsId, navigationMark(webContentsId) + 1);
   lastCommits.set(webContentsId, { url: target, status: Number.isInteger(httpResponseCode) ? httpResponseCode : null });
+  // A card waiting for its 402's commit: this one is it, or a newer page.
+  const waiting = cardsAwaitingCommit.get(webContentsId);
+  if (waiting) {
+    cardsAwaitingCommit.delete(webContentsId);
+    if (pageSnapshotLeft(webContentsId, waiting)) dropCardAwaitingCommit(webContentsId, waiting);
+    else deliverManualApproval(webContentsId, waiting);
+  }
   if (pendingPayments.size === 0) return;
   const prefix = `${webContentsId}|`;
   for (const [key, bucket] of [...pendingPayments]) {
@@ -500,6 +513,7 @@ function clearAllPendingPayments() {
 
 function clearAllDetectedPayments() {
   detectedPayments.clear();
+  cardsAwaitingCommit.clear();
 }
 
 function clearAllAwaitingResponse() {
@@ -934,6 +948,7 @@ function notifyApprovalCardsCancelled(webContentsId, error) {
 function cleanupWebContents(webContentsId) {
   commitCounts.delete(webContentsId);
   startCounts.delete(webContentsId);
+  cardsAwaitingCommit.delete(webContentsId);
   lastCommits.delete(webContentsId);
   notifyApprovalCardsCancelled(webContentsId, 'The tab that requested this payment was closed.');
   detectedPayments.delete(webContentsId);
@@ -1164,20 +1179,61 @@ function requestVaultUnlockForAutoPay(webContentsId, detection, url) {
 
 // A held main-frame auto-payment whose custody changed becomes an ordinary
 // exact approval. Never overwrite a newer charge's card on the same tab.
+// The tab must be on the page that asked: its 402's document. One whose
+// 402 hasn't committed yet (a navigation to it, an auto-pay that failed
+// before its response did) keeps the charge for that commit
+// (`cardsAwaitingCommit`): the card goes up then, and a newer navigation,
+// another charge on the tab or its close drops it (Codex on #1648). The
+// commit is read before the URL: a reload's old document has the 402's URL
+// too, and is not the page that asked.
 function requestManualApprovalForAutoPay(webContentsId, detection) {
   const current = getDetectedPayment(webContentsId);
   if (!current || current.chargeId !== detection.chargeId) return false;
   const guest = webContents.fromId(webContentsId);
-  // webRequest URLs never carry a #fragment; the guest's committed URL
-  // does. Compare without it so /article#intro is still "this page".
-  if (
-    !guest ||
-    guest.isDestroyed?.() ||
-    withoutFragment(guest.getURL?.()) !== withoutFragment(detection.url)
-  ) {
+  if (!guest || guest.isDestroyed?.()) {
     clearDetectedPayment(webContentsId);
     return false;
   }
+  if (awaitsOwnCommit(webContentsId, detection)) {
+    cardsAwaitingCommit.set(webContentsId, detection);
+    return true;
+  }
+  // webRequest URLs never carry a #fragment; the guest's committed URL
+  // does. Compare without it so /article#intro is still "this page".
+  if (withoutFragment(guest.getURL?.()) !== withoutFragment(detection.url)) {
+    clearDetectedPayment(webContentsId);
+    return false;
+  }
+  return deliverManualApproval(webContentsId, detection);
+}
+
+// Whether `detection`, a main-frame 402, is still the tab's navigation
+// with no commit since it came: its own document is still to commit.
+function awaitsOwnCommit(webContentsId, detection) {
+  return (
+    detection?.resourceType === 'mainFrame' &&
+    Number.isInteger(detection.navigationMark) &&
+    navigationMark(webContentsId) === detection.navigationMark &&
+    !pageSnapshotLeft(webContentsId, detection)
+  );
+}
+
+// The card waiting for a commit dropped: its charge is the tab's no more.
+function dropCardAwaitingCommit(webContentsId, waiting = cardsAwaitingCommit.get(webContentsId)) {
+  cardsAwaitingCommit.delete(webContentsId);
+  if (waiting && getDetectedPayment(webContentsId)?.chargeId === waiting.chargeId) clearDetectedPayment(webContentsId);
+}
+
+// The card for `detection`'s charge, on the page that asked.
+function deliverManualApproval(webContentsId, detection) {
+  const current = getDetectedPayment(webContentsId);
+  if (!current || current.chargeId !== detection.chargeId) return false;
+  const guest = webContents.fromId(webContentsId);
+  if (!guest || guest.isDestroyed?.()) {
+    clearDetectedPayment(webContentsId);
+    return false;
+  }
+  cardsAwaitingCommit.delete(webContentsId);
   const detectionId = mintDetectionId({});
   abortPendingApprovalsForTab(webContentsId, new Error('superseded by manual approval'));
   releaseApprovalClaimsForTab(webContentsId);
@@ -1434,8 +1490,15 @@ async function detectPaymentRequiredHandler(details) {
             break;
           }
           if (!isVaultLockedError(err)) {
+            // A failed auto-payment must not be silent (#1590): the page
+            // would just get its 402 back with the reason only in the
+            // log. The charge goes to the approval card below instead,
+            // where the user sees it and any error a retry hits, unless
+            // the request is no longer the tab's to ask about.
             log.error(`[x402:auto-pay] sign failed: ${err.message}\n  stack: ${err.stack}`);
-            return null;
+            if (obsolete()) return null;
+            overCap = true;
+            break;
           }
           log.info(`[x402:auto-pay] vault locked — holding subresource open, requesting unlock for ${sanitizeUrlForLog(url)}`);
           notifyVaultUnlockNeeded(id, url);
@@ -1498,6 +1561,8 @@ async function detectPaymentRequiredHandler(details) {
             return;
           }
           log.error(`[x402:auto-pay] failed: ${err.message}\n  cause: ${err.cause?.message || '(none)'}\n  stack: ${err.stack}`);
+          // Not silent (#1590): the same charge goes to the approval card.
+          requestManualApprovalForAutoPay(id, detection);
         });
       });
       return null;
@@ -1685,10 +1750,14 @@ async function detectPaymentRequiredHandler(details) {
   }
 }
 
+// An EVM transaction hash. The receipt row links it to a block explorer,
+// so anything else a server puts in the header is not stored as one.
+const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+
 // onHeadersReceived (chained after detect). On a successful retry the
-// server sends a PAYMENT-RESPONSE header carrying base64-encoded
-// settlement metadata (incl. txHash). The receipt logger persists this
-// to the Payments-tab ledger.
+// server sends a PAYMENT-RESPONSE header carrying a base64-encoded x402
+// SettleResponse (`success`, `transaction` = the tx hash, `network`,
+// `payer`). The receipt logger persists this to the Payments-tab ledger.
 //
 // Gated on `awaitingResponse` so we don't touch headers on every
 // subresource fetch — the Map.has check is the fast-path miss for
@@ -1700,7 +1769,7 @@ function paymentResponseLoggingHandler(details) {
   if (!expected) return null;
   awaitingResponse.delete(details.id);
 
-  const success = isStatus2xx(details.statusLine);
+  let success = isStatus2xx(details.statusLine);
   let txHash = null;
   // V1 servers ship the settlement header as `X-PAYMENT-RESPONSE`; V2 drops
   // the `X-` prefix. Prefer the version matching what we signed, fall back
@@ -1713,7 +1782,13 @@ function paymentResponseLoggingHandler(details) {
   if (value) {
     try {
       const decoded = JSON.parse(Buffer.from(value, 'base64').toString('utf-8'));
-      if (typeof decoded.txHash === 'string') txHash = decoded.txHash;
+      // An x402 `SettleResponse` names the hash `transaction` (V1 and V2
+      // alike); `txHash` is kept as a fallback for servers that used it.
+      // A failed settlement says `success: false` (and may carry an empty
+      // `transaction`): never a settled receipt, even on a 2xx.
+      if (decoded?.success === false) success = false;
+      const hash = decoded?.transaction || decoded?.txHash;
+      if (typeof hash === 'string' && TX_HASH_RE.test(hash)) txHash = hash;
     } catch {
       log.warn(
         `[x402:settled] PAYMENT-RESPONSE on ${sanitizeUrlForLog(details.url)} could not be decoded`
@@ -1721,6 +1796,13 @@ function paymentResponseLoggingHandler(details) {
     }
   }
 
+  // A refused payment keeps what it took from the auto-pay cap (the core
+  // charged it as it signed). The server still holds a valid signed
+  // authorization until `validBefore`, and a 402 or `success: false` does
+  // not prove it was never settled: a server can settle and still refuse.
+  // Giving the amount back safely needs, after `validBefore`, an on-chain
+  // read of the token's `authorizationState(from, nonce)`, persisted across
+  // restarts (#1595). Until then the cap errs on the user's side.
   let status;
   if (!success) status = PAYMENT_STATUSES.FAILED;
   else if (txHash) status = PAYMENT_STATUSES.SETTLED;

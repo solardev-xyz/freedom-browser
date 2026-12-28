@@ -35,7 +35,7 @@ const {
 // The nodes panel's count of the gateway's verification failures (0009).
 const { verificationFailures } = require('./dweb/verify-failures');
 // Every dial of the configured gateway goes through this one transport, so a
-// remote endpoint follows the session's proxy policy (the Tor PAC) instead of
+// remote endpoint follows the session's proxy policy (the Tor proxy) instead of
 // undici's own socket stack, which never sees it. See ipfs/gateway-transport.js.
 const { gatewayFetch, isLoopbackHostname, isOnionHostname } = require('./ipfs/gateway-transport');
 const { normalizeHttpEndpoint } = require('../shared/http-endpoint');
@@ -838,7 +838,7 @@ async function startExternalIpfs(config) {
     // not have to: the standby state recovers on its own within one interval of
     // the gateway answering, exactly as the running→error path already does
     // (#356) — which is also how an `.onion` gateway finishes its start by
-    // itself once Tor's PAC lands.
+    // itself once Tor's proxy lands.
     enterExternalStandby(url);
     const hint = unreachableEndpointHint(url);
     updateState(STATUS.ERROR, `External IPFS gateway is unreachable${hint}`);

@@ -17,6 +17,7 @@ import { homeUrl } from './page-urls.js';
 import { matchesShortcut } from './shortcuts.js';
 import { close as closeWalletSidebar, isVisible as isWalletSidebarVisible } from './sidebar.js';
 import { isSignatureInFlight, onSignatureFlightChange } from './wallet/signature-flight.js';
+import { formatTimeLeft } from './wallet/swarm-readiness.js';
 
 let aiEnabled = false;
 let openAiSettings = () => {};
@@ -2640,12 +2641,7 @@ function resetPublicationNotices() {
 
 function publicationDuration(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0) return 'expired';
-  const days = Math.floor(seconds / 86_400);
-  if (days > 0) return `${days} day${days === 1 ? '' : 's'}`;
-  const hours = Math.floor(seconds / 3_600);
-  if (hours > 0) return `${hours} hour${hours === 1 ? '' : 's'}`;
-  const minutes = Math.max(1, Math.floor(seconds / 60));
-  return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+  return formatTimeLeft(seconds);
 }
 
 // G: the batch this upload will use. Everything is in the cell text; the

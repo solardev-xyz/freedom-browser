@@ -4,7 +4,7 @@
  * Runs inside a real Electron main process and drives the *real*
  * `shell.gateway` executor (`src/main/core/naming-shell.js`, its default hop:
  * `makeHop()` over `netGatewayFetch` in `src/main/ipfs/gateway-transport.js`)
- * against the *real* PAC from `src/main/tor-proxy.js` — the sibling of
+ * against the *real* `.onion` proxy from `src/main/tor-proxy.js` — the sibling of
  * `gateway-proxy-electron-probe.js`, which does the same for the external IPFS
  * gateway path. The naming core builds each CCIP-Read gateway request and asks
  * for it through `shell.gateway`; the probe sends the requests as the core
@@ -321,7 +321,7 @@ async function main() {
     originSeen: [...originSeen],
   };
 
-  // ---- Tor on: the real .onion PAC on the real session --------------------
+  // ---- Tor on: the real .onion proxy on the real session ------------------
   await applyOnionProxy(ses, `127.0.0.1:${socksPort}`);
   results.resolveProxy = {
     onion: await ses.resolveProxy(`${onion}/ok/0x`),
@@ -335,7 +335,7 @@ async function main() {
     originSeen: [...originSeen],
   };
 
-  // The transport this replaces: Node's own fetch never sees the PAC, so the
+  // The transport this replaces: Node's own fetch never sees the proxy, so the
   // same URL goes to the system resolver instead of to the proxy.
   reset();
   try {

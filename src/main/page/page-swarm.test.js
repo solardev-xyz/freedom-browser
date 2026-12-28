@@ -590,3 +590,105 @@ describe('connect after a permission manifest sheet (#1158)', () => {
     }
   );
 });
+
+// Codex's third look at #1648: a sign-in whose expiry passes after the
+// user's approval, while the grant's writer reads the site's record again
+// (swarm-permissions.js `grantStorage`, `setAutoApprove`): main's last check
+// runs right before the core's write, after that read, so nothing is
+// written, and no second prompt opens. Main's own permissions over the
+// simulated identity core, its key's read held across the expiry.
+describe("a sign-in's expiry that passes while its approval is being written", () => {
+  const permissions = require('../swarm/swarm-permissions');
+  const { testPage } = require('../../../test/helpers/simulated-grant-core');
+  const SITE = 'https://notes.example';
+  const PAST = { code: -32602, message: 'expirationTime is in the past', data: { reason: 'invalid_params' } };
+  let core;
+  let clock;
+
+  beforeEach(async () => {
+    clock = Date.now();
+    jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    core = await useSimulatedGrantCore();
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  async function signIn({ storage, alwaysAllow = true }) {
+    await permissions.grantPermission(SITE, { page: testPage(SITE) });
+    if (storage) await permissions.grantStorage(SITE, { page: testPage(SITE) });
+    const expiry = clock + 60_000;
+    const execute = jest.fn(async () => ({ result: { signed: true } }));
+    const dispatchers = createSwarmDispatchers({
+      identityWalletEnabled: () => true,
+      checkManifest: async () => ({ kind: 'legacy' }),
+      execute,
+      guestContents: () => ({ isDestroyed: () => false }),
+      inCustody: () => false,
+    });
+    const requester = Object.freeze({
+      guest: 1, window: 1, frame: 1, navigation: 1, url: `${SITE}/`, key: SITE, transportKey: SITE, topKey: SITE,
+    });
+    const shown = [];
+    let reads = null;
+    const context = {
+      id: 1,
+      requester,
+      provider: 'swarm',
+      method: 'swarm_signIn',
+      params: { nonce: 'k7Xf2Qp9rTz4', expirationTime: new Date(expiry).toISOString() },
+      isCurrent: () => true,
+      nameHolds: async () => true,
+      keylessOnceUnheld: () => {},
+      holdsKey: () => true,
+      // Approved 10 ms before the expiry, the writer's read then held.
+      prompt: async (spec) => {
+        shown.push(spec.view?.grantMode ? 'grant' : 'sign-in');
+        // Any prompt after the first is closed.
+        if (shown.length > 1) return { closed: 'dismissed' };
+        clock = expiry - 10;
+        reads = core.holdKeyReads();
+        return { approve: true, choices: spec.view?.grantMode ? {} : { alwaysAllow } };
+      },
+      pageContext: () => testPage(SITE),
+      signal: new AbortController().signal,
+      afterAnswer: () => {},
+      inGrantOrder: () => {},
+      whenAnswered: async () => ({ delivered: true, ok: true }),
+      liveDocuments: () => [requester],
+      sendEvent: async () => ({ ok: true }),
+      onDocumentEnded: () => () => {},
+      copied: () => {},
+    };
+    const answer = dispatchers['swarm:swarm_signIn'](context);
+    // The read is let go 10 ms after the expiry.
+    for (let i = 0; i < 50 && !(reads && reads.count > 0); i += 1) await flush();
+    expect(reads?.count).toBeGreaterThan(0);
+    clock = expiry + 10;
+    reads.release();
+    return { answer: await answer, shown, execute };
+  }
+
+  test("the storage grant's write: nothing written, and the sign-in's prompt never opens", async () => {
+    const { answer, shown, execute } = await signIn({ storage: false });
+    expect(answer).toEqual({ error: PAST });
+    expect(shown).toEqual(['grant']);
+    expect(core.entries.swarm[SITE].storage?.grantedAt).toBeUndefined();
+    expect(core.calls.filter((call) => call.method === 'approval.grant' && call.params?.change?.op === 'storage')).toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test('a one-time approval with access held: no last use written, nothing sent', async () => {
+    const { answer, shown, execute } = await signIn({ storage: true, alwaysAllow: false });
+    expect(answer).toEqual({ error: PAST });
+    expect(shown).toEqual(['sign-in']);
+    expect(core.calls.filter((call) => call.method === 'approval.touch')).toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test('"Always allow" with access held: no rule written, nothing sent', async () => {
+    const { answer, shown, execute } = await signIn({ storage: true });
+    expect(answer).toEqual({ error: PAST });
+    expect(shown).toEqual(['sign-in']);
+    expect(core.entries.swarm[SITE].autoApprove.storage).toBe(false);
+    expect(execute).not.toHaveBeenCalled();
+  });
+});

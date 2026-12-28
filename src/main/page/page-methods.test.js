@@ -175,7 +175,8 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
   test('every method a page-facing provider names has a row', () => {
     for (const method of pageMethods(SWARM_SOURCE, 'swarm')) expect(methodRow('swarm', method)).not.toBeNull();
     for (const method of pageMethods(RADICLE_SOURCE, 'radicle')) expect(methodRow('radicle', method)).not.toBeNull();
-    expect(pageMethods(SWARM_SOURCE, 'swarm')).toHaveLength(25);
+    // The storage extension's four wrappers among them (#1583).
+    expect(pageMethods(SWARM_SOURCE, 'swarm')).toHaveLength(29);
     expect(pageMethods(RADICLE_SOURCE, 'radicle')).toHaveLength(14);
   });
 

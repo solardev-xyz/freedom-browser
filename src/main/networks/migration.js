@@ -87,6 +87,12 @@ const FORMER_BUILTIN_RPC_URLS = {
   'eth-llamarpc': { '1': 'https://eth.llamarpc.com' },
 };
 
+// Former builtin public RPCs already retired on release/0.8.9, before the
+// registry, because they no longer answer without an API key. That branch's
+// migration dropped them from a saved list before diffing it, so they count
+// for nothing in it here either.
+const RETIRED_PUBLIC_RPC_URLS = new Set(['https://rpc.ankr.com/eth']);
+
 // The source id that carried `url` on chain 1 before, or null.
 function formerBuiltinId(url) {
   const entry = Object.entries(FORMER_BUILTIN_RPC_URLS).find(([, coverage]) => coverage['1'] === url);
@@ -117,7 +123,14 @@ function isFormerBuiltinCopy(id, source) {
 //   - A URL of a builtin that has left the builtins is not one the user
 //     added: the legacy default named it.
 //   - Only a builtin the legacy default named can have been taken off it.
-//     One added to the builtins since was never on the list.
+//     One added to the builtins since was never on the list, so it stays on
+//     whatever the list holds: a list naming only servers that left the
+//     builtins still takes off a builtin it leaves out (PublicNode), the
+//     same as it would with an own URL beside them, and never empties the
+//     pool.
+//   - Ankr was already retired on release/0.8.9 (it asks for an API key),
+//     which dropped it from the list before diffing, so it does not count as
+//     an entry: a list naming only Ankr reads as empty and keeps the builtins.
 function diffPublicRpcList(userList, builtinSources) {
   if (!Array.isArray(userList)) return null;
 
@@ -134,7 +147,9 @@ function diffPublicRpcList(userList, builtinSources) {
     return builtinIds.has(formerId) ? formerId : null;
   };
 
-  const userUrls = new Set(userList.map((u) => (u || '').trim()).filter(Boolean));
+  const userUrls = new Set(
+    userList.map((u) => (u || '').trim()).filter((u) => u && !RETIRED_PUBLIC_RPC_URLS.has(u))
+  );
 
   // An empty list is not "the user removed every RPC" — the legacy resolver
   // fell back to the default set when ensPublicRpcProviders was empty, so an
@@ -148,11 +163,6 @@ function diffPublicRpcList(userList, builtinSources) {
     if (id) kept.add(id);
     else if (!formerBuiltinId(url)) own.push(url);
   }
-  // A list that names only servers which have left the builtins holds no
-  // endpoint to keep: like an empty one, it leaves the builtins as they are
-  // rather than taking them all off.
-  if (kept.size === 0 && own.length === 0) return null;
-
   const onLegacyDefault = new Set(
     LEGACY_DEFAULT_PUBLIC_RPC_URLS.map(builtinIdOf).filter(Boolean)
   );

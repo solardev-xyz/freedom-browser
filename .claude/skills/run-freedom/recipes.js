@@ -252,6 +252,13 @@ async function stubWalletIpc({ app }) {
     // The confirmation the approvals panel would mint on the user's approval
     // (freedom-core design 0011), so no panel prompt covers the sidebar.
     replace('wallet:confirm-signing', () => ({ success: true, token: 'stub-confirmation' }));
+    // Send reads the balances afresh when it opens (#1585): answer with the
+    // ones sendForm seeds.
+    replace('wallet:get-balances', () => ({
+      success: true,
+      balances: { 'base-native': { formatted: '1.0', symbol: 'ETH' } },
+    }));
+    replace('wallet:clear-balance-cache', () => ({ success: true }));
     globalThis.__resolveLedgerSend = null;
     replace(
       'wallet:send-transaction',

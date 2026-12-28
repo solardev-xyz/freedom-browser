@@ -8,12 +8,11 @@ const cache = require('./balance-cache');
 
 beforeEach(() => { jest.clearAllMocks(); balances.clearBalanceCache(); });
 
-test('coalesces overlapping foreground, forced, and background refreshes for the same address', async () => {
+test('coalesces overlapping foreground and background refreshes for the same address', async () => {
   let finish;
   chainData.request.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   cache.getBalancesFromCache.mockReturnValue({ lastUpdated: 'previous' });
   const first = balances.getAllBalances('0xabc');
-  balances.clearBalanceCache('0xabc');
   const second = balances.getAllBalances('0xABC');
   await balances.getBalancesWithCache('0xabc');
   expect(first).toBe(second);
@@ -22,6 +21,32 @@ test('coalesces overlapping foreground, forced, and background refreshes for the
   await expect(first).resolves.toMatchObject({ '1:native': { raw: '1' } });
   expect(cache.setCachedBalances).toHaveBeenCalledTimes(1);
 });
+
+// Codex on #1648: a forced refresh (a cleared cache, as after a mined
+// payment) while an older read is out starts its own read; the older one,
+// answering last, writes neither cache.
+test.each([['for the address', '0xABC'], ['for all', undefined]])(
+  'a cache cleared %s mid-read: the next read is a new one, and the older answer is never cached',
+  async (_label, cleared) => {
+    const replies = [];
+    chainData.request.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
+    const before = balances.getAllBalances('0xabc');
+    balances.clearBalanceCache(cleared);
+    const after = balances.getAllBalances('0xabc');
+    expect(after).not.toBe(before);
+    expect(chainData.request).toHaveBeenCalledTimes(2);
+    // The newer read answers first (5), the older one after it (10).
+    replies[1]({ result: '0x5' });
+    await expect(after).resolves.toMatchObject({ '1:native': { raw: '5' } });
+    replies[0]({ result: '0xa' });
+    await expect(before).resolves.toMatchObject({ '1:native': { raw: '10' } });
+    expect(cache.setCachedBalances).toHaveBeenCalledTimes(1);
+    expect(cache.setCachedBalances).toHaveBeenLastCalledWith('0xabc', expect.objectContaining({ '1:native': expect.objectContaining({ raw: '5' }) }));
+    // The memory cache holds the newer answer: the next read is served from it.
+    await expect(balances.getAllBalances('0xabc')).resolves.toMatchObject({ '1:native': { raw: '5' } });
+    expect(chainData.request).toHaveBeenCalledTimes(2);
+  }
+);
 
 test('different addresses remain independent and subsequent refresh can run', async () => {
   chainData.request.mockResolvedValue({ result: '0x2' });

@@ -51,6 +51,27 @@ write_files:
     content: "yes"
     owner: tester:tester
     defer: true
+  # Auto-login never types a password, so GNOME neither creates nor unlocks a
+  # login keyring, and the first app to use it gets a "Choose password for new
+  # keyring" prompt nobody answers: the bundled Ant node then never starts. A
+  # keyring without a password is open from login on, like the one of a user who
+  # logs in by typing their password.
+  - path: /home/tester/.local/share/keyrings/Default_keyring.keyring
+    content: |
+      [keyring]
+      display-name=Default keyring
+      ctime=0
+      mtime=0
+      lock-on-idle=false
+      lock-after=false
+    owner: tester:tester
+    permissions: "0600"
+    defer: true
+  - path: /home/tester/.local/share/keyrings/default
+    content: Default_keyring
+    owner: tester:tester
+    permissions: "0600"
+    defer: true
 runcmd:
   - dconf update
   # Noble's update-notifier pops an "upgrade to the next LTS" dialog over the

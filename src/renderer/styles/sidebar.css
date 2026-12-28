@@ -627,6 +627,12 @@
   color: var(--muted);
 }
 
+/* Touch ID is a Mac feature. Elsewhere the row could only ever say "Not
+   available", so it is left out (#1585). A Mac without the sensor keeps it. */
+html:not([data-platform='darwin']) #sidebar-touchid-status {
+  display: none;
+}
+
 .security-value {
   font-size: 12px;
   font-weight: 500;
@@ -869,6 +875,13 @@
   color: var(--muted);
 }
 
+/* "or enter password" only reads right under the Touch ID button it is an
+   alternative to; with that button hidden the password field stands alone
+   (#1585). */
+.unlock-touchid-btn.hidden + .password-section .section-divider {
+  display: none;
+}
+
 .password-section {
   margin-top: 8px;
 }
@@ -880,6 +893,10 @@
 
 .password-input {
   flex: 1;
+  /* A text input's automatic minimum width is its default 20-character size
+     (about 207px with this padding), so in a row beside an Unlock button it
+     would not shrink and pushed the button past the 320px sidebar (#1584). */
+  min-width: 0;
   padding: 12px;
   font-size: 14px;
   color: var(--text);
@@ -2953,12 +2970,6 @@
   width: 130px;
 }
 
-.x402-perm-input::-webkit-outer-spin-button,
-.x402-perm-input::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-
 .x402-perm-input-suffix {
   position: absolute;
   right: 10px;
@@ -3032,7 +3043,7 @@
   align-items: center;
 }
 
-.x402-grant input[type="number"],
+.x402-grant input[type="text"],
 .x402-grant-select {
   background: rgba(127, 127, 127, 0.08);
   border: 1px solid var(--border);
@@ -3043,8 +3054,8 @@
   font-family: inherit;
 }
 
-.x402-grant input[type="number"] {
-  width: 100px;
+.x402-grant input[type="text"] {
+  width: 130px;
   padding-right: 56px;
   text-align: right;
 }
@@ -3053,10 +3064,27 @@
   width: 130px;
 }
 
-.x402-grant input[type="number"]::-webkit-outer-spin-button,
-.x402-grant input[type="number"]::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
+.x402-grant-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+/* Reserved space (#1624): the over-cap warning above the auto-pay box and
+   the cap error below it both change with the box. Each lays out the text it
+   would show with the box the other way, invisibly, so ticking or unticking
+   moves neither the box nor Pay. */
+.x402-warning-texts {
+  display: grid;
+}
+
+.x402-warning-texts > * {
+  grid-area: 1 / 1;
+}
+
+.x402-warning-reserve,
+.x402-grant-error-reserve {
+  visibility: hidden;
 }
 
 .x402-grant-input-suffix {
@@ -6443,6 +6471,12 @@
   display: flex;
   gap: 8px;
   margin-bottom: 12px;
+}
+
+/* The gap between the owner list and the name field, the same 12px the
+   Ledger form leaves under its list (#1624). */
+#create-safe-owner-list {
+  margin-bottom: var(--space-3);
 }
 
 .safe-preset {

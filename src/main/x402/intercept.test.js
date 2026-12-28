@@ -570,15 +570,142 @@ describe('detectPaymentRequiredHandler', () => {
     expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
   });
 
-  test('subresource cap-covered: non-vault-locked sign failure returns null without entering the retry loop', async () => {
+  // #1590: a failed auto-payment is not silent. Anything but a locked vault
+  // hands the same charge to the approval card (no unlock loop), and the
+  // page only gets its 402 if the user then rejects it.
+  test('subresource cap-covered: non-vault-locked sign failure falls back to the approval card', async () => {
     await coverWithCap();
     mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(new Error('signTypedData reverted'));
 
-    const result = await detectPaymentRequiredHandler(detail({ resourceType: 'xhr' }));
-    expect(result).toBeNull();
+    const handlerPromise = detectPaymentRequiredHandler(detail({ resourceType: 'xhr' }));
+    await flushRetryMicrotasks();
+
+    expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
     expect(hasPendingUnlockWait(7)).toBe(false);
     expect(mockHostSend).not.toHaveBeenCalledWith('x402:unlock-needed', expect.anything());
+    expect(mockHostSend).toHaveBeenCalledWith('x402:approval-needed', expect.objectContaining({
+      webContentsId: 7,
+      detectionId: 'req-1',
+      resourceType: 'xhr',
+    }));
+    expect(hasPendingApproval('req-1')).toBe(true);
+
+    settlePendingApproval('req-1', { approved: false });
+    expect(await handlerPromise).toBeNull();
     expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
+  });
+
+  test('mainFrame cap-covered: non-vault-locked sign failure falls back to the approval card', async () => {
+    const guest = { hostWebContents: { send: mockHostSend }, getURL: () => 'https://api.example/article' };
+    webContents.fromId.mockImplementation(() => guest);
+    await coverWithCap();
+    mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(new Error('signTypedData reverted'));
+
+    await detectPaymentRequiredHandler(detail({ resourceType: 'mainFrame' }));
+    // The 402's own page commits.
+    settlePendingPaymentsOnNavigation(7, 'https://api.example/article', 402);
+    await new Promise((resolve) => setImmediate(resolve));
+    await flushRetryMicrotasks();
+
+    expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
+    expect(mockHostSend).toHaveBeenCalledWith('x402:approval-needed', expect.objectContaining({
+      webContentsId: 7,
+      url: 'https://api.example/article',
+    }));
+    expect(getDetectedPayment(7)?.authorizedBy).toBe('manual');
+  });
+
+  // Codex on #1648: a navigation from another page to a covered 402 whose
+  // auto-pay fails before that 402 commits. The card waits for the 402's
+  // own commit, in either order, and a newer navigation, another charge on
+  // the tab or its close drops it.
+  describe('mainFrame cap-covered: a sign failure before the 402 commits', () => {
+    const ARTICLE = 'https://api.example/article';
+    let committed;
+    const cards = () => mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:approval-needed');
+
+    beforeEach(async () => {
+      cleanupWebContents(7);
+      committed = 'https://elsewhere.example/';
+      // One guest object: custody is read per guest.
+      const guest = { hostWebContents: { send: mockHostSend }, getURL: () => committed };
+      webContents.fromId.mockImplementation(() => guest);
+      await coverWithCap();
+    });
+    afterEach(() => cleanupWebContents(7));
+
+    // A navigation to the 402 starts, its headers come and the auto-pay
+    // fails at once; `commitFirst`: the 402's document commits before that.
+    async function failFast({ commitFirst = false, id = 5101 } = {}) {
+      noteNavigationStart(7);
+      mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(new Error('Payment::new refused the asset'));
+      await detectPaymentRequiredHandler(detail({ id, resourceType: 'mainFrame' }));
+      if (commitFirst) {
+        committed = ARTICLE;
+        settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      await flushRetryMicrotasks();
+      expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
+    }
+
+    test('the 402 commits after the failure: the card goes up at that commit', async () => {
+      await failFast();
+      expect(cards()).toEqual([]);
+      expect(getDetectedPayment(7)?.url).toBe(ARTICLE);
+      committed = ARTICLE;
+      settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      expect(cards()).toEqual([['x402:approval-needed', expect.objectContaining({ webContentsId: 7, url: ARTICLE })]]);
+      expect(getDetectedPayment(7)?.authorizedBy).toBe('manual');
+    });
+
+    // A reload: the old document has the 402's URL too, and is not the
+    // page that asked; the card waits for the 402's commit all the same.
+    test('a reload of the same URL: no card on the old document, the card at the 402\'s commit', async () => {
+      committed = ARTICLE;
+      await failFast();
+      expect(cards()).toEqual([]);
+      expect(getDetectedPayment(7)?.url).toBe(ARTICLE);
+      settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      expect(cards()).toEqual([['x402:approval-needed', expect.objectContaining({ webContentsId: 7, url: ARTICLE })]]);
+      expect(getDetectedPayment(7)?.authorizedBy).toBe('manual');
+    });
+
+    test('the 402 commits before the failure: the card goes up at once', async () => {
+      await failFast({ commitFirst: true });
+      expect(cards()).toEqual([['x402:approval-needed', expect.objectContaining({ webContentsId: 7, url: ARTICLE })]]);
+      expect(getDetectedPayment(7)?.authorizedBy).toBe('manual');
+      // Nothing waits for a later commit.
+      settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      expect(cards()).toHaveLength(1);
+    });
+
+    test.each([
+      ['a newer navigation starts', () => noteNavigationStart(7)],
+      ['another page commits', () => settlePendingPaymentsOnNavigation(7, 'https://other.example/', 200)],
+      ['the tab closes', () => cleanupWebContents(7)],
+    ])('%s before the 402 commits: no card, and the charge is dropped', async (_label, then) => {
+      await failFast();
+      then();
+      committed = ARTICLE;
+      settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      expect(cards()).toEqual([]);
+      expect(getDetectedPayment(7)?.authorizedBy).not.toBe('manual');
+    });
+
+    test("another charge takes the tab before the 402 commits: no card for the old one", async () => {
+      await failFast();
+      const old = getDetectedPayment(7).chargeId;
+      // A newer 402 of the tab's (its auto-pay held open), then a commit.
+      mockSignAndQueueRetry.mockReset().mockReturnValueOnce(new Promise(() => {}));
+      await detectPaymentRequiredHandler(detail({ id: 5102, resourceType: 'mainFrame' }));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
+      expect(getDetectedPayment(7).chargeId).not.toBe(old);
+      committed = ARTICLE;
+      settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      expect(cards()).toEqual([]);
+    });
   });
 
   test('a tab in Agent custody never auto-pays from a covering cap; the charge goes to the approval card', async () => {
@@ -2306,7 +2433,7 @@ describe('clearRequestContextHandler', () => {
       url: 'https://x.example/m',
       statusLine: 'HTTP/1.1 200 OK',
       responseHeaders: {
-        'PAYMENT-RESPONSE': [Buffer.from(JSON.stringify({ txHash: '0xtx' })).toString('base64')],
+        'PAYMENT-RESPONSE': [Buffer.from(JSON.stringify({ txHash: '0xabababababababababababababababababababababababababababababababab' })).toString('base64')],
       },
     });
 
@@ -2363,7 +2490,7 @@ describe('clearRequestContextHandler', () => {
     // The second is answered as its own.
     lateResponse(1020);
     expect(mockAppendReceipt).toHaveBeenCalledTimes(2);
-    expect(mockAppendReceipt).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'settled', txHash: '0xtx' }));
+    expect(mockAppendReceipt).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'settled', txHash: '0xabababababababababababababababababababababababababababababababab' }));
     expect(mockAppendSlots).toEqual([first, second]);
   });
 
@@ -2660,7 +2787,18 @@ describe('installX402Interception', () => {
 });
 
 describe('paymentResponseLoggingHandler', () => {
-  const responseB64 = Buffer.from(JSON.stringify({ txHash: '0xabc', success: true })).toString('base64');
+  // A real x402 SettleResponse, encoded the way @x402/core's server does
+  // it. The hash field is `transaction` (#1591), not `txHash`.
+  const { encodePaymentResponseHeader } = require('@x402/core/http');
+  const TX = '0x' + 'ab'.repeat(32);
+  const settleResponse = (overrides = {}) => ({
+    success: true,
+    payer: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
+    transaction: TX,
+    network: 'eip155:8453',
+    ...overrides,
+  });
+  const responseB64 = encodePaymentResponseHeader(settleResponse());
 
   test('short-circuits without iterating headers when no injection is awaiting', async () => {
     // Set a header that would otherwise be picked up. The handler must
@@ -2711,8 +2849,60 @@ describe('paymentResponseLoggingHandler', () => {
       chainId: 8453,
       asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
       amount: '10000',
-      txHash: '0xabc',
+      txHash: TX,
       status: 'settled',
+    }));
+  });
+
+  test('still reads a legacy `txHash` field', () => {
+    armInjection();
+    paymentResponseLoggingHandler({
+      webContentsId: 7,
+      url: 'https://api.example/article',
+      statusLine: 'HTTP/1.1 200 OK',
+      responseHeaders: {
+        'PAYMENT-RESPONSE': [Buffer.from(JSON.stringify({ success: true, txHash: TX })).toString('base64')],
+      },
+    });
+    expect(mockAppendReceipt).toHaveBeenCalledWith(expect.objectContaining({
+      txHash: TX,
+      status: 'settled',
+    }));
+  });
+
+  test('a failed settlement (`success: false`) on a 200 is listed as failed, not settled', () => {
+    armInjection();
+    paymentResponseLoggingHandler({
+      webContentsId: 7,
+      url: 'https://api.example/article',
+      statusLine: 'HTTP/1.1 200 OK',
+      responseHeaders: {
+        'PAYMENT-RESPONSE': [encodePaymentResponseHeader(settleResponse({
+          success: false,
+          errorReason: 'insufficient_funds',
+          transaction: '',
+        }))],
+      },
+    });
+    expect(mockAppendReceipt).toHaveBeenCalledWith(expect.objectContaining({
+      txHash: null,
+      status: 'failed',
+    }));
+  });
+
+  test('a `transaction` that is not a transaction hash is not stored as one', () => {
+    armInjection();
+    paymentResponseLoggingHandler({
+      webContentsId: 7,
+      url: 'https://api.example/article',
+      statusLine: 'HTTP/1.1 200 OK',
+      responseHeaders: {
+        'PAYMENT-RESPONSE': [encodePaymentResponseHeader(settleResponse({ transaction: 'javascript:alert(1)' }))],
+      },
+    });
+    expect(mockAppendReceipt).toHaveBeenCalledWith(expect.objectContaining({
+      txHash: null,
+      status: 'no-receipt',
     }));
   });
 
@@ -2742,6 +2932,37 @@ describe('paymentResponseLoggingHandler', () => {
       status: 'failed',
       txHash: null,
     }));
+  });
+
+  // Deliberate (#1585, follow-up #1595): a refused payment keeps its cap
+  // spend, because the server holds a valid authorization until it expires
+  // and a refusal does not prove it was never settled. See the handler.
+  // Here the core charged the cap as it signed, and nothing on the response
+  // side gives it back.
+  test('a refused automatic payment is listed as failed and keeps what it took from the cap', async () => {
+    await coverWithCap({ capAmount: '20000' });
+    const reservation = await coreCharge();
+    setPendingPayment(7, 'https://api.example/article', {
+      header: X402_HEADERS.SIGNATURE_V2, value: 'sig',
+      origin: 'https://api.example', chainId: 8453,
+      asset: USDC, amount: '10000', authorizedBy: 'cap',
+      reservation, charged: true,
+      custodyVersion: userPageCustodyVersion(7),
+    });
+    await injectPaymentSignatureHandler({ webContentsId: 7, url: 'https://api.example/article', requestHeaders: {} });
+    expect(spentOnCap()).toBe('10000');
+    paymentResponseLoggingHandler({
+      webContentsId: 7,
+      url: 'https://api.example/article',
+      statusLine: 'HTTP/1.1 402 Payment Required',
+      responseHeaders: {},
+    });
+    expect(mockAppendReceipt).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed',
+      amount: '10000',
+    }));
+    await flushRetryMicrotasks();
+    expect(spentOnCap()).toBe('10000');
   });
 
   test('one-shot: a second response to the same URL does not write a duplicate', () => {
@@ -2823,7 +3044,7 @@ describe('paymentResponseLoggingHandler', () => {
       responseHeaders: { 'X-PAYMENT-RESPONSE': [responseB64] },
     });
     expect(mockAppendReceipt).toHaveBeenCalledWith(expect.objectContaining({
-      txHash: '0xabc',
+      txHash: TX,
       status: 'settled',
     }));
   });
@@ -2838,7 +3059,7 @@ describe('paymentResponseLoggingHandler', () => {
       responseHeaders: { 'PAYMENT-RESPONSE': [responseB64] },
     });
     expect(mockAppendReceipt).toHaveBeenCalledWith(expect.objectContaining({
-      txHash: '0xabc',
+      txHash: TX,
       status: 'settled',
     }));
   });
