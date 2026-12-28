@@ -37,6 +37,7 @@ const {
   hasStorageGrant,
   grantStorage: grantStorageAs,
   revokeStorage,
+  takeBackStorage,
   onRevoke,
   registerSwarmPermissionsIpc,
 } = require('./swarm-permissions');
@@ -388,6 +389,45 @@ describe('swarm-permissions', () => {
       expect(await revokeStorage(SITE)).toBe(false);
       expect(listener).not.toHaveBeenCalled();
       onRevoke(null);
+    });
+
+    // Codex on #1648: a grant main's request just made, taken back when the
+    // core refused the request's own params (page-swarm.js): under the page,
+    // the claims kept, and none of a user's revoke's side effects (the site's
+    // live subscriptions stay).
+    test('takeBackStorage: the grant and its rule go under the page, the listeners hear nothing, the claims stay', async () => {
+      const listener = jest.fn();
+      onRevoke(listener);
+      await grantPermission(SITE, page(SITE));
+      await grantStorage();
+      core.entries.swarm[SITE].storage.batches = claimed();
+      core.calls.length = 0;
+      expect(await takeBackStorage(SITE, page(SITE))).toBe(true);
+      expect(core.calls).toEqual([
+        { method: 'approval.revoke', params: { store: 'swarm', key: SITE, what: 'storage' }, caller: 'page' },
+      ]);
+      expect(hasStorageGrant(SITE)).toBe(false);
+      expect(getPermission(SITE).storage).toEqual({ batches: claimed() });
+      expect(listener).not.toHaveBeenCalled();
+      // Nothing held: nothing sent.
+      core.calls.length = 0;
+      expect(await takeBackStorage(SITE, page(SITE))).toBe(false);
+      expect(core.calls).toEqual([]);
+      onRevoke(null);
+    });
+
+    // The caller's last check, after the writer's own read: false, and the
+    // core is asked for no write.
+    test('grantStorage and setAutoApprove write nothing when the caller\'s last check fails after their read', async () => {
+      await grantPermission(SITE, page(SITE));
+      core.calls.length = 0;
+      expect(await grantStorageAs(SITE, { ...page(SITE), beforeWrite: () => false })).toBe(false);
+      expect(hasStorageGrant(SITE)).toBe(false);
+      await grantStorage();
+      expect(await setAutoApprove(SITE, 'storage', true, { ...page(SITE), beforeWrite: () => false })).toBe(false);
+      expect(getAutoApprove(SITE, 'storage')).toBe(false);
+      expect(core.calls.filter((call) => call.method === 'approval.grant' && call.caller !== 'page')).toEqual([]);
+      expect(core.calls.filter((call) => call.method === 'approval.grant').map((call) => call.params.change)).toEqual([{ op: 'storage' }]);
     });
 
     // Main's own write of the grant, from the user's approval on its storage

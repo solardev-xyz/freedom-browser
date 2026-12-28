@@ -384,4 +384,3 @@ describeWithVectors(['swarm.json'], "the storage helpers' steps main refuses fir
     expect(wrong).toEqual([]);
   });
 });
-

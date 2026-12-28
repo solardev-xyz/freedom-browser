@@ -1134,6 +1134,24 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
         });
       }
     }
+    // A relay host whose IDNA reading the core refuses under its bidi rules
+    // (`àא`, a left-to-right and a right-to-left letter), which WHATWG's URL
+    // and so the mirror take: the core's description refuses it, and main,
+    // which describes a site's add before anything else while the site has
+    // storage access, answers that with no prompt and nothing sent. A
+    // bidi-valid IDN passes the core's params check.
+    const BIDI = { batchId: ID, relay: 'wss://xn--0ca24w.example/chunks/stream' };
+    expect(storageParamsRefusal('swarm_addBatch', BIDI, KEY)).toBeNull();
+    const coreBidi = await coreAnswer('swarm_addBatch', BIDI);
+    expect(coreBidi).toEqual({ error: { code: -32602, message: 'relay is not a URL', data: { reason: 'invalid_relay' } } });
+    const eventsBefore = world.events.length;
+    const asked = await ask('swarm_addBatch', BIDI);
+    expect(asked).toEqual({ answer: coreBidi, requests: 0 });
+    expect(world.events.slice(eventsBefore).filter((event) => event.prompt)).toEqual([]);
+    for (const relay of ['wss://xn--mnchen-3ya.example/chunks/stream', 'wss://xn--4dbrk0ce.example/chunks/stream']) {
+      const valid = await coreAnswer('swarm_addBatch', { batchId: ID, relay });
+      expect({ relay, error: valid.error ?? null }).not.toEqual({ relay, error: expect.objectContaining({ data: { reason: 'invalid_relay' } }) });
+    }
     // An expiry the core reads as the next day's midnight, where Node's
     // Date.parse reads none: main lets it through, and so does the core's
     // check of the params (its answer is no -32602).

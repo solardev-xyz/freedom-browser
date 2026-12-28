@@ -216,6 +216,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     // The storage grant (#1416), and each one main wrote.
     storage: true,
     storageWrites: [],
+    // Each storage grant main took back (an add the core refused after it).
+    storageTakeBacks: [],
     feedGrant: true,
     // The site's identities as the core holds them (`identityState`), and
     // each step of a signer change main made, in order, the feed rule as it
@@ -338,10 +340,16 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
       return true;
     },
     hasStorageGrant: () => state.storage,
-    grantStorage: async (key, page) => {
+    grantStorage: async (key, page, beforeWrite) => {
       if (!state.grants.has(key)) return false;
+      if (beforeWrite && beforeWrite() === false) return false;
       state.storageWrites.push({ key, page });
       state.storage = true;
+      return true;
+    },
+    takeBackStorage: async (key, page) => {
+      state.storageTakeBacks.push({ key, page });
+      state.storage = false;
       return true;
     },
     getAutoApprove: (key, type) => state.grants.get(key)?.autoApprove?.[type] === true,
@@ -1053,6 +1061,93 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     expect(env.prompts()).toEqual([]);
     expect(env.state.decides).toEqual([]);
     expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  // Codex's third look at #1648: a relay host only the core's IDNA reading
+  // refuses (bidi), which the mirror lets through. A site holding storage
+  // access has its add described before the sheet, and the core's refusal
+  // is the answer; for one without, the add is described after its grant,
+  // which goes again when the core refuses the params.
+  const BIDI_ADD = { batchId: BATCH, relay: 'wss://xn--0ca24w.example/chunks/stream' };
+  const NOT_A_URL = { code: -32602, message: 'relay is not a URL', data: { reason: 'invalid_relay' } };
+  const describeAt = async (env, n) => {
+    await until(() => env.core().requests('swarm.describe').length > n, `swarm.describe #${n}`);
+    return env.core().requests('swarm.describe')[n];
+  };
+
+  test("with storage access, an add the core's description refuses: no sheet, no prompt, nothing written or sent", async () => {
+    const env = await setup({ manifest: consentSheet(WEB_KEY) });
+    const page = env.tab(WEB_URL);
+    const asked = page.ask('swarm_addBatch', BIDI_ADD);
+    env.core().respond((await describeAt(env, 0)).id, { error_typed: writeTyped(NOT_A_URL) });
+    expect(await asked).toEqual({ error: NOT_A_URL });
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.decides).toEqual([]);
+    expect(env.state.ruleGrants).toEqual([]);
+    expect(env.core().requests('swarm.describe')).toHaveLength(1);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('without storage access, an add the core refuses after its grant: the grant goes again, and no add prompt', async () => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.state.storage = false;
+    const page = env.tab(WEB_URL);
+    const asked = page.ask('swarm_addBatch', BIDI_ADD);
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { grantMode: true } });
+    env.decide(env.prompts()[0].handle, true, {});
+    env.core().respond((await describeAt(env, 0)).id, { error_typed: writeTyped(NOT_A_URL) });
+    expect(await asked).toEqual({ error: NOT_A_URL });
+    expect(env.state.storageWrites).toHaveLength(1);
+    expect(env.state.storageTakeBacks).toEqual([{ key: WEB_KEY, page: expect.objectContaining({ origin: WEB_KEY }) }]);
+    expect(env.state.storage).toBe(false);
+    expect(env.prompts()).toHaveLength(1);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('a refusal that is not about the params (no such batch) keeps the grant the user gave', async () => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.state.storage = false;
+    const page = env.tab(WEB_URL);
+    const asked = page.ask('swarm_addBatch', ADD);
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    env.decide(env.prompts()[0].handle, true, {});
+    const missing = { code: -32602, message: 'No such batch on chain', data: { reason: 'batch_not_found' } };
+    env.core().respond((await describeAt(env, 0)).id, { error_typed: writeTyped(missing) });
+    expect(await asked).toEqual({ error: missing });
+    expect(env.state.storageTakeBacks).toEqual([]);
+    expect(env.state.storage).toBe(true);
+  });
+
+  test("a bidi-valid IDN relay with storage access: described once, its prompt shows the core's reading", async () => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    const page = env.tab(WEB_URL);
+    const add = { batchId: BATCH, relay: 'wss://xn--mnchen-3ya.example/chunks/stream' };
+    const asked = page.ask('swarm_addBatch', add);
+    const shown = description({ relay: add.relay, relayHost: 'xn--mnchen-3ya.example' });
+    env.core().respond((await describeAt(env, 0)).id, typedResult(shown));
+    await until(() => env.prompts().length === 1, 'the add prompt');
+    expect(env.prompts()[0].view).toEqual({ method: 'swarm_addBatch', grantMode: false, batch: shown });
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: false });
+    const request = await env.swarmRequest();
+    env.core().respond(request.id, typedResult({ added: true }));
+    expect(await asked).toEqual({ result: { added: true } });
+    expect(env.core().requests('swarm.describe')).toHaveLength(1);
+  });
+
+  test("with storage access and a sheet shown: described before the sheet, and again for the prompt after it", async () => {
+    const env = await setup({ rules: { ...RULES, storage: false }, manifest: consentSheet(WEB_KEY) });
+    const page = env.tab(WEB_URL);
+    const asked = page.ask('swarm_addBatch', ADD);
+    env.core().respond((await describeAt(env, 0)).id, typedResult(description()));
+    await until(() => env.prompts().length === 1, 'the sheet');
+    expect(env.prompts()[0].kind).toBe('swarm.manifest');
+    env.decide(env.prompts()[0].handle, true, { outcome: 'individual' });
+    env.core().respond((await describeAt(env, 1)).id, typedResult(description({ depth: 22 })));
+    await until(() => env.prompts().length === 2, 'the add prompt');
+    expect(env.prompts()[1].view.batch).toEqual(description({ depth: 22 }));
+    env.decide(env.prompts()[1].handle, false, {});
+    expect((await asked).error.code).toBe(4001);
   });
 
   // A sign-in whose expiry passes while a prompt is open: refused in the

@@ -522,6 +522,10 @@ async function setAutoApprove(origin, type, enabled, options = {}) {
   const bound = SIGNER_MATCHES[type];
   const covers = !bound || (record[bound] === true && options.signerActive === true);
   if (on && record.autoApprove?.[type] === true && covers && !unsavedNarrowings.has(narrowingKey(key, type))) return true;
+  // The caller's own last check, after this function's read: false, and
+  // nothing is written (`beforeWrite`, a request whose params went stale
+  // meanwhile, page-swarm.js).
+  if (on && options.beforeWrite && options.beforeWrite() === false) return false;
   if (on) {
     await store().grant(withKey({ op: 'flag', flag: type }, caller, key), caller);
     unsavedNarrowings.delete(narrowingKey(key, type));
@@ -605,7 +609,8 @@ function hasStorageGrant(origin) {
  * the core takes it from (freedom-core design 0012, "A page's storage
  * grant"). The batches the origin added before stay as they were.
  * @param {string} origin
- * @param {{ page: object }} options the requester's PageContext
+ * @param {{ page: object, beforeWrite?: () => boolean }} options the
+ *   requester's PageContext, and the caller's last check before the write
  * @returns {Promise<boolean>} True if granted
  */
 async function grantStorage(origin, options = {}) {
@@ -616,6 +621,9 @@ async function grantStorage(origin, options = {}) {
   const caller = callerFor(key, options, true);
   // Held already, as the core holds it: no second grant.
   if (record.storage?.grantedAt) return true;
+  // The caller's own last check, after this function's read (`beforeWrite`,
+  // as setAutoApprove's): false, and nothing is written.
+  if (options.beforeWrite && options.beforeWrite() === false) return false;
   await store().grant({ op: 'storage' }, caller);
   notifyManifestMutation(key, 'storageGrant');
   console.log('[SwarmPermissions] Storage granted for:', key);
@@ -642,6 +650,27 @@ async function revokeStorage(origin, options = {}) {
   if (reply?.saved === false) throw new Error(`Storage access was ${RULE_NOT_SAVED}`);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'storageGrant');
   console.log('[SwarmPermissions] Storage revoked for:', key);
+  return true;
+}
+
+/**
+ * Take back a storage grant the page's own request just made, when the core
+ * then refused that request's params (an add whose relay only the core's
+ * URL reading refuses, page-swarm.js): the grant and its rule go, as
+ * `revokeStorage`, under the request's `page`. Nothing else came with the
+ * grant, so the site's live subscriptions stay, unlike a user's revoke, and
+ * no manifest projection is touched. Rejects when the core applied the
+ * revoke but couldn't save it.
+ * @param {string} origin
+ * @param {{ page: object }} options the requester's PageContext
+ * @returns {Promise<boolean>} True if taken back
+ */
+async function takeBackStorage(origin, options = {}) {
+  const key = normalizeOrigin(origin);
+  if (!(await confirmPermission(key))?.storage?.grantedAt) return false;
+  const reply = await store().revoke(key, 'storage', callerFor(key, options));
+  if (reply?.saved === false) throw new Error(`Storage access was ${RULE_NOT_SAVED}`);
+  console.log('[SwarmPermissions] Storage taken back for:', key);
   return true;
 }
 
@@ -937,6 +966,7 @@ module.exports = {
   hasStorageGrant,
   grantStorage,
   revokeStorage,
+  takeBackStorage,
   onRevoke,
   onManifestMutation,
   registerSwarmPermissionsIpc,
