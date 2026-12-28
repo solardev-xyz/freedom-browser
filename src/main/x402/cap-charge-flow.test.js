@@ -182,14 +182,19 @@ const settles = () => mockCore.calls.filter(({ method }) => method === 'x402.set
 const detect = (tabId, { id, resourceType = 'xhr', url = `${ORIGIN}/seg/${id}`, requestHeaders = {} } = {}) => {
   const request = { id, webContentsId: tabId, url, method: 'GET', resourceType, requestHeaders };
   intercept.captureRequestContextHandler(request);
-  if (resourceType === 'mainFrame') mockTabs.get(tabId).getURL = () => url;
-  return intercept.detectPaymentRequiredHandler({
+  const detected = intercept.detectPaymentRequiredHandler({
     ...request,
     statusLine: 'HTTP/1.1 402 Payment Required',
     responseHeaders: {
       'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(REQUIREMENTS)).toString('base64')],
     },
   });
+  // A page's 402 commits its own document, as the tab reports it.
+  if (resourceType === 'mainFrame') {
+    mockTabs.get(tabId).getURL = () => url;
+    intercept.settlePendingPaymentsOnNavigation(tabId, url, 402);
+  }
+  return detected;
 };
 const retry = (tabId, url, id) =>
   intercept.injectPaymentSignatureHandler({ id, webContentsId: tabId, url, requestHeaders: {} });
@@ -465,9 +470,8 @@ describe('a held auto-pay does not pay from the cap once its tab is in Agent cus
       await detect(42, { id: 60, resourceType: 'mainFrame', url: `${ORIGIN}/j` });
       await settle();
     } else {
-      // The 402's page had committed, and the tab is on another address
-      // now, with no navigation of its own (a pushState).
-      intercept.settlePendingPaymentsOnNavigation(42, `${ORIGIN}/i`, 402);
+      // The tab is on another address now, with no navigation of its own
+      // (a pushState) after its 402's page committed.
       mockTabs.get(42).getURL = () => `${ORIGIN}/elsewhere`;
     }
     mockHostSend.mockClear();

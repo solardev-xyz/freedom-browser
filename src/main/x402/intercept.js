@@ -1183,7 +1183,9 @@ function requestVaultUnlockForAutoPay(webContentsId, detection, url) {
 // 402 hasn't committed yet (a navigation to it, an auto-pay that failed
 // before its response did) keeps the charge for that commit
 // (`cardsAwaitingCommit`): the card goes up then, and a newer navigation,
-// another charge on the tab or its close drops it (Codex on #1648).
+// another charge on the tab or its close drops it (Codex on #1648). The
+// commit is read before the URL: a reload's old document has the 402's URL
+// too, and is not the page that asked.
 function requestManualApprovalForAutoPay(webContentsId, detection) {
   const current = getDetectedPayment(webContentsId);
   if (!current || current.chargeId !== detection.chargeId) return false;
@@ -1192,13 +1194,13 @@ function requestManualApprovalForAutoPay(webContentsId, detection) {
     clearDetectedPayment(webContentsId);
     return false;
   }
+  if (awaitsOwnCommit(webContentsId, detection)) {
+    cardsAwaitingCommit.set(webContentsId, detection);
+    return true;
+  }
   // webRequest URLs never carry a #fragment; the guest's committed URL
   // does. Compare without it so /article#intro is still "this page".
   if (withoutFragment(guest.getURL?.()) !== withoutFragment(detection.url)) {
-    if (awaitsOwnCommit(webContentsId, detection)) {
-      cardsAwaitingCommit.set(webContentsId, detection);
-      return true;
-    }
     clearDetectedPayment(webContentsId);
     return false;
   }

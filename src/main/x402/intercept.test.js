@@ -602,6 +602,8 @@ describe('detectPaymentRequiredHandler', () => {
     mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(new Error('signTypedData reverted'));
 
     await detectPaymentRequiredHandler(detail({ resourceType: 'mainFrame' }));
+    // The 402's own page commits.
+    settlePendingPaymentsOnNavigation(7, 'https://api.example/article', 402);
     await new Promise((resolve) => setImmediate(resolve));
     await flushRetryMicrotasks();
 
@@ -652,6 +654,18 @@ describe('detectPaymentRequiredHandler', () => {
       expect(cards()).toEqual([]);
       expect(getDetectedPayment(7)?.url).toBe(ARTICLE);
       committed = ARTICLE;
+      settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      expect(cards()).toEqual([['x402:approval-needed', expect.objectContaining({ webContentsId: 7, url: ARTICLE })]]);
+      expect(getDetectedPayment(7)?.authorizedBy).toBe('manual');
+    });
+
+    // A reload: the old document has the 402's URL too, and is not the
+    // page that asked; the card waits for the 402's commit all the same.
+    test('a reload of the same URL: no card on the old document, the card at the 402\'s commit', async () => {
+      committed = ARTICLE;
+      await failFast();
+      expect(cards()).toEqual([]);
+      expect(getDetectedPayment(7)?.url).toBe(ARTICLE);
       settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
       expect(cards()).toEqual([['x402:approval-needed', expect.objectContaining({ webContentsId: 7, url: ARTICLE })]]);
       expect(getDetectedPayment(7)?.authorizedBy).toBe('manual');
