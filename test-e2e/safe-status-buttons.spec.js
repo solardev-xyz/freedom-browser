@@ -1,6 +1,6 @@
 // The filled `.safe-status-btn.primary` button, Activate on a new
 // multi-owner account, keeps its accent fill in both themes, at rest, under
-// the pointer and with keyboard focus (#1623). On this branch the signing
+// the pointer, with keyboard focus and while disabled (#1623, #1625). On this branch the signing
 // board, with main's "Ledger detected" and execute-retry buttons, is the
 // approvals panel's (its own `.panel-actions` styles), so it isn't here, and
 // a hovered primary keeps full opacity: 90% would take its white label below
@@ -216,6 +216,14 @@ for (const theme of ['dark', 'light']) {
     await shoot(window, `safe-activate-${theme}`);
     await checkPrimary(window, activate, 'Activate', `safe-activate-focus-${theme}`);
 
+    // While the activation is asked for in the approvals panel (the stub
+    // never answers), the button is disabled and keeps its fill, dimmed.
+    await window.click(activate);
+    await expect(window.locator(activate)).toBeDisabled();
+    await expect(window.locator(activate)).toHaveText('Activating…');
+    await window.mouse.move(0, 0);
+    await expectFilled(window, activate, 'Activate disabled', { opacity: '0.5' });
+    await shoot(window, `safe-activate-disabled-${theme}`);
   });
 
   test(`plain Safe status buttons keep their look in ${theme}`, async ({ window, electronApp }) => {
