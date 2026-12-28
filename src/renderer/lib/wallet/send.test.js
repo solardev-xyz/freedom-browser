@@ -612,7 +612,7 @@ describe('send screen sidebar ownership', () => {
     });
 
     await mod.openSend({ recipient: ADDRESS, chainId: 100 });
-    expect(refreshBalances).toHaveBeenCalledWith(true);
+    expect(refreshBalances.mock.calls).toEqual([[true]]);
     expect(elements['send-balance-hint'].textContent).toBe('Available: 0.35 xDAI');
 
     fresh.resolve();
@@ -3133,11 +3133,14 @@ describe('round 19: one account per Send, from open to result', () => {
     balanceListeners.forEach((fn) => fn());
   };
 
-  test('a form opened while the balances load reads them now, the Wallet tab shown or not', async () => {
+  // Codex on #1648: a window with no balances yet can open Send while main
+  // still caches a read from before the last payment: the form's read is a
+  // forced one, as with balances in hand, and so is each retry.
+  test('a form opened while the balances load reads them now, afresh, the Wallet tab shown or not', async () => {
     const { mod } = await loadSendScreen({ balancesKnown: false, tokens: [] });
     const balances = await import('./balance-display.js');
     await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '0.45' });
-    expect(balances.refreshBalances).toHaveBeenCalled();
+    expect(balances.refreshBalances.mock.calls).toEqual([[true]]);
   });
 
   test("a form waiting on balances whose read fails says so and reads again, a few times, then says to reopen", async () => {
@@ -3150,6 +3153,7 @@ describe('round 19: one account per Send, from open to result', () => {
       expect(elements['send-balance-hint'].textContent).toBe("Your balances couldn't be read yet. Trying again…");
       jest.advanceTimersByTime(4000);
       expect(balances.refreshBalances).toHaveBeenCalledTimes(2 + i);
+      expect(balances.refreshBalances).toHaveBeenLastCalledWith(true);
     }
     failureListeners.forEach((fn) => fn());
     expect(elements['send-balance-hint'].textContent).toBe("Your balances couldn't be read. Close Send and open it again to try once more.");

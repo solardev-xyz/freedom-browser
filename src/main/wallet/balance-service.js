@@ -18,8 +18,18 @@ const ERC20_INTERFACE = new Interface(ERC20_ABI);
 
 // In-memory balance cache (for fast repeated lookups within session)
 const balanceCache = new Map();
+// address (lowercase) -> { promise, generation }: the read under way, which
+// reads of the same generation join.
 const balanceRefreshes = new Map();
 const CACHE_TTL_MS = 30000; // 30 seconds
+// A cleared cache starts a new generation (per address, or for all): a read
+// begun before the clear is not joined after it, and writes neither cache
+// when it answers, so balances read before a payment was mined can't come
+// back as fresh (#1598; Codex on #1648).
+const balanceGenerations = new Map();
+let allBalancesGeneration = 0;
+const cacheKeyOf = (address) => `all:${address.toLowerCase()}`;
+const generationOf = (key) => `${allBalancesGeneration}:${balanceGenerations.get(key) ?? 0}`;
 
 /**
  * Get native token balance for an address on a chain
@@ -79,14 +89,19 @@ async function getTokenBalance(address, tokenAddress, chainId, tokenInfo) {
  */
 function getAllBalances(address) {
   const key = address.toLowerCase();
-  if (balanceRefreshes.has(key)) return balanceRefreshes.get(key);
-  const refresh = fetchAllBalances(address).finally(() => balanceRefreshes.delete(key));
-  balanceRefreshes.set(key, refresh);
-  return refresh;
+  const generation = generationOf(key);
+  const running = balanceRefreshes.get(key);
+  if (running && running.generation === generation) return running.promise;
+  const promise = fetchAllBalances(address, () => generationOf(key) === generation).finally(() => {
+    if (balanceRefreshes.get(key)?.promise === promise) balanceRefreshes.delete(key);
+  });
+  balanceRefreshes.set(key, { promise, generation });
+  return promise;
 }
 
-async function fetchAllBalances(address) {
-  const cacheKey = `all:${address}`;
+/** `current`: whether the cache generation the read began in still stands. */
+async function fetchAllBalances(address, current = () => true) {
+  const cacheKey = cacheKeyOf(address);
   const cached = balanceCache.get(cacheKey);
 
   if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
@@ -155,6 +170,10 @@ async function fetchAllBalances(address) {
 
   await Promise.all(fetchPromises);
 
+  // A cache cleared since this read began: its answer is for its own
+  // callers only, never cached (above).
+  if (!current()) return balances;
+
   // Cache the result (in-memory)
   balanceCache.set(cacheKey, {
     data: balances,
@@ -178,7 +197,7 @@ async function fetchAllBalances(address) {
  */
 async function getBalancesWithCache(address, fetchFresh = true) {
   // Check in-memory cache first
-  const cacheKey = `all:${address}`;
+  const cacheKey = cacheKeyOf(address);
   const memoryCached = balanceCache.get(cacheKey);
 
   if (memoryCached && Date.now() - memoryCached.timestamp < CACHE_TTL_MS) {
@@ -213,11 +232,14 @@ async function getBalancesWithCache(address, fetchFresh = true) {
  */
 function clearBalanceCache(address) {
   if (address) {
-    balanceCache.delete(`all:${address}`);
+    const key = address.toLowerCase();
+    balanceCache.delete(cacheKeyOf(address));
+    balanceGenerations.set(key, (balanceGenerations.get(key) ?? 0) + 1);
     // Note: We don't clear persistent cache on normal refresh,
     // only in-memory cache. Persistent cache is for startup display.
   } else {
     balanceCache.clear();
+    allBalancesGeneration += 1;
   }
 }
 

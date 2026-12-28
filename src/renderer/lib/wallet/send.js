@@ -637,11 +637,10 @@ export async function openSend(options = {}) {
   sendOpenOptions = options;
   sendTouched = UNTOUCHED;
   applySendOpenOptions(options);
-  // The account's balances not read yet: read now, wherever the sidebar is
-  // (the Wallet tab's own reads wait for it to show), so the form doesn't
+  // The balances are read afresh below, known or not, wherever the sidebar
+  // is (the Wallet tab's own reads wait for it to show), so the form doesn't
   // say "Loading…" for the whole visit (#1599).
   sendBalanceRetries = 0;
-  if (!balancesKnown()) void refreshBalances();
   sendCloseCallback = typeof options.onClose === 'function' ? options.onClose : null;
   sendOwnKey =
     options.ownKey === true && typeof options.recipient === 'string' && Number.isInteger(options.chainId)
@@ -661,9 +660,9 @@ export async function openSend(options = {}) {
   showSendInputView();
   // Focus goes to this screen's form, if it is still the one up.
   const screen = sendEpoch;
-  // Known balances can predate the last payment: read them afresh (#1585).
-  // Unknown ones are being read already (above).
-  if (balancesKnown()) void refreshAvailableBalance(screen);
+  // Balances in hand can predate the last payment (#1585), and so can main's
+  // cache when the window has none yet: always read afresh (Codex on #1648).
+  void refreshAvailableBalance(screen);
   setTimeout(() => {
     if (screen !== sendEpoch) return;
     if (options.recipient) {
@@ -1242,7 +1241,7 @@ function retryBalancesForForm() {
   sendBalanceRetries += 1;
   if (sendBalanceHint) sendBalanceHint.textContent = "Your balances couldn't be read yet. Trying again…";
   setTimeout(() => {
-    if (screen === sendEpoch && !balancesKnown()) void refreshBalances();
+    if (screen === sendEpoch && !balancesKnown()) void refreshBalances(true);
   }, BALANCE_RETRY_MS);
 }
 
