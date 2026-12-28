@@ -358,6 +358,10 @@ const lastCommits = new Map(); // webContentsId -> { url, status }
 // count from when its 402 came too (`startMark`), its own navigation's
 // start already in it (#1599).
 const startCounts = new Map(); // webContentsId -> count
+// webContentsId -> the main-frame detection whose card waits for its 402's
+// own commit (`requestManualApprovalForAutoPay`): an auto-pay that failed
+// before the 402 it was for had committed.
+const cardsAwaitingCommit = new Map();
 
 /** Tab `webContentsId`'s main-frame commits so far: a payment's mark. */
 function navigationMark(webContentsId) {
@@ -377,6 +381,8 @@ function navigationStarts(webContentsId) {
  */
 function noteNavigationStart(webContentsId) {
   startCounts.set(webContentsId, navigationStarts(webContentsId) + 1);
+  // A newer navigation: a card waiting for the old one's commit is dropped.
+  dropCardAwaitingCommit(webContentsId);
 }
 
 /** Where tab `webContentsId`'s navigations stand: the marks a payment carries from its 402. */
@@ -425,6 +431,13 @@ function settlePendingPaymentsOnNavigation(webContentsId, url, httpResponseCode 
   const target = withoutFragment(url);
   commitCounts.set(webContentsId, navigationMark(webContentsId) + 1);
   lastCommits.set(webContentsId, { url: target, status: Number.isInteger(httpResponseCode) ? httpResponseCode : null });
+  // A card waiting for its 402's commit: this one is it, or a newer page.
+  const waiting = cardsAwaitingCommit.get(webContentsId);
+  if (waiting) {
+    cardsAwaitingCommit.delete(webContentsId);
+    if (pageSnapshotLeft(webContentsId, waiting)) dropCardAwaitingCommit(webContentsId, waiting);
+    else deliverManualApproval(webContentsId, waiting);
+  }
   if (pendingPayments.size === 0) return;
   const prefix = `${webContentsId}|`;
   for (const [key, bucket] of [...pendingPayments]) {
@@ -500,6 +513,7 @@ function clearAllPendingPayments() {
 
 function clearAllDetectedPayments() {
   detectedPayments.clear();
+  cardsAwaitingCommit.clear();
 }
 
 function clearAllAwaitingResponse() {
@@ -934,6 +948,7 @@ function notifyApprovalCardsCancelled(webContentsId, error) {
 function cleanupWebContents(webContentsId) {
   commitCounts.delete(webContentsId);
   startCounts.delete(webContentsId);
+  cardsAwaitingCommit.delete(webContentsId);
   lastCommits.delete(webContentsId);
   notifyApprovalCardsCancelled(webContentsId, 'The tab that requested this payment was closed.');
   detectedPayments.delete(webContentsId);
@@ -1164,20 +1179,59 @@ function requestVaultUnlockForAutoPay(webContentsId, detection, url) {
 
 // A held main-frame auto-payment whose custody changed becomes an ordinary
 // exact approval. Never overwrite a newer charge's card on the same tab.
+// The tab must be on the page that asked: its 402's document. One whose
+// 402 hasn't committed yet (a navigation to it, an auto-pay that failed
+// before its response did) keeps the charge for that commit
+// (`cardsAwaitingCommit`): the card goes up then, and a newer navigation,
+// another charge on the tab or its close drops it (Codex on #1648).
 function requestManualApprovalForAutoPay(webContentsId, detection) {
   const current = getDetectedPayment(webContentsId);
   if (!current || current.chargeId !== detection.chargeId) return false;
   const guest = webContents.fromId(webContentsId);
-  // webRequest URLs never carry a #fragment; the guest's committed URL
-  // does. Compare without it so /article#intro is still "this page".
-  if (
-    !guest ||
-    guest.isDestroyed?.() ||
-    withoutFragment(guest.getURL?.()) !== withoutFragment(detection.url)
-  ) {
+  if (!guest || guest.isDestroyed?.()) {
     clearDetectedPayment(webContentsId);
     return false;
   }
+  // webRequest URLs never carry a #fragment; the guest's committed URL
+  // does. Compare without it so /article#intro is still "this page".
+  if (withoutFragment(guest.getURL?.()) !== withoutFragment(detection.url)) {
+    if (awaitsOwnCommit(webContentsId, detection)) {
+      cardsAwaitingCommit.set(webContentsId, detection);
+      return true;
+    }
+    clearDetectedPayment(webContentsId);
+    return false;
+  }
+  return deliverManualApproval(webContentsId, detection);
+}
+
+// Whether `detection`, a main-frame 402, is still the tab's navigation
+// with no commit since it came: its own document is still to commit.
+function awaitsOwnCommit(webContentsId, detection) {
+  return (
+    detection?.resourceType === 'mainFrame' &&
+    Number.isInteger(detection.navigationMark) &&
+    navigationMark(webContentsId) === detection.navigationMark &&
+    !pageSnapshotLeft(webContentsId, detection)
+  );
+}
+
+// The card waiting for a commit dropped: its charge is the tab's no more.
+function dropCardAwaitingCommit(webContentsId, waiting = cardsAwaitingCommit.get(webContentsId)) {
+  cardsAwaitingCommit.delete(webContentsId);
+  if (waiting && getDetectedPayment(webContentsId)?.chargeId === waiting.chargeId) clearDetectedPayment(webContentsId);
+}
+
+// The card for `detection`'s charge, on the page that asked.
+function deliverManualApproval(webContentsId, detection) {
+  const current = getDetectedPayment(webContentsId);
+  if (!current || current.chargeId !== detection.chargeId) return false;
+  const guest = webContents.fromId(webContentsId);
+  if (!guest || guest.isDestroyed?.()) {
+    clearDetectedPayment(webContentsId);
+    return false;
+  }
+  cardsAwaitingCommit.delete(webContentsId);
   const detectionId = mintDetectionId({});
   abortPendingApprovalsForTab(webContentsId, new Error('superseded by manual approval'));
   releaseApprovalClaimsForTab(webContentsId);

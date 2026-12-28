@@ -613,6 +613,87 @@ describe('detectPaymentRequiredHandler', () => {
     expect(getDetectedPayment(7)?.authorizedBy).toBe('manual');
   });
 
+  // Codex on #1648: a navigation from another page to a covered 402 whose
+  // auto-pay fails before that 402 commits. The card waits for the 402's
+  // own commit, in either order, and a newer navigation, another charge on
+  // the tab or its close drops it.
+  describe('mainFrame cap-covered: a sign failure before the 402 commits', () => {
+    const ARTICLE = 'https://api.example/article';
+    let committed;
+    const cards = () => mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:approval-needed');
+
+    beforeEach(async () => {
+      cleanupWebContents(7);
+      committed = 'https://elsewhere.example/';
+      // One guest object: custody is read per guest.
+      const guest = { hostWebContents: { send: mockHostSend }, getURL: () => committed };
+      webContents.fromId.mockImplementation(() => guest);
+      await coverWithCap();
+    });
+    afterEach(() => cleanupWebContents(7));
+
+    // A navigation to the 402 starts, its headers come and the auto-pay
+    // fails at once; `commitFirst`: the 402's document commits before that.
+    async function failFast({ commitFirst = false, id = 5101 } = {}) {
+      noteNavigationStart(7);
+      mockSignAndQueueRetry.mockReset().mockRejectedValueOnce(new Error('Payment::new refused the asset'));
+      await detectPaymentRequiredHandler(detail({ id, resourceType: 'mainFrame' }));
+      if (commitFirst) {
+        committed = ARTICLE;
+        settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      await flushRetryMicrotasks();
+      expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
+    }
+
+    test('the 402 commits after the failure: the card goes up at that commit', async () => {
+      await failFast();
+      expect(cards()).toEqual([]);
+      expect(getDetectedPayment(7)?.url).toBe(ARTICLE);
+      committed = ARTICLE;
+      settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      expect(cards()).toEqual([['x402:approval-needed', expect.objectContaining({ webContentsId: 7, url: ARTICLE })]]);
+      expect(getDetectedPayment(7)?.authorizedBy).toBe('manual');
+    });
+
+    test('the 402 commits before the failure: the card goes up at once', async () => {
+      await failFast({ commitFirst: true });
+      expect(cards()).toEqual([['x402:approval-needed', expect.objectContaining({ webContentsId: 7, url: ARTICLE })]]);
+      expect(getDetectedPayment(7)?.authorizedBy).toBe('manual');
+      // Nothing waits for a later commit.
+      settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      expect(cards()).toHaveLength(1);
+    });
+
+    test.each([
+      ['a newer navigation starts', () => noteNavigationStart(7)],
+      ['another page commits', () => settlePendingPaymentsOnNavigation(7, 'https://other.example/', 200)],
+      ['the tab closes', () => cleanupWebContents(7)],
+    ])('%s before the 402 commits: no card, and the charge is dropped', async (_label, then) => {
+      await failFast();
+      then();
+      committed = ARTICLE;
+      settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      expect(cards()).toEqual([]);
+      expect(getDetectedPayment(7)?.authorizedBy).not.toBe('manual');
+    });
+
+    test("another charge takes the tab before the 402 commits: no card for the old one", async () => {
+      await failFast();
+      const old = getDetectedPayment(7).chargeId;
+      // A newer 402 of the tab's (its auto-pay held open), then a commit.
+      mockSignAndQueueRetry.mockReset().mockReturnValueOnce(new Promise(() => {}));
+      await detectPaymentRequiredHandler(detail({ id: 5102, resourceType: 'mainFrame' }));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
+      expect(getDetectedPayment(7).chargeId).not.toBe(old);
+      committed = ARTICLE;
+      settlePendingPaymentsOnNavigation(7, ARTICLE, 402);
+      expect(cards()).toEqual([]);
+    });
+  });
+
   test('a tab in Agent custody never auto-pays from a covering cap; the charge goes to the approval card', async () => {
     const { setAgentPageCustody } = require('../wallet/agent-tab-custody');
     const guest = { hostWebContents: { send: mockHostSend } };

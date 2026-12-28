@@ -465,6 +465,9 @@ describe('a held auto-pay does not pay from the cap once its tab is in Agent cus
       await detect(42, { id: 60, resourceType: 'mainFrame', url: `${ORIGIN}/j` });
       await settle();
     } else {
+      // The 402's page had committed, and the tab is on another address
+      // now, with no navigation of its own (a pushState).
+      intercept.settlePendingPaymentsOnNavigation(42, `${ORIGIN}/i`, 402);
       mockTabs.get(42).getURL = () => `${ORIGIN}/elsewhere`;
     }
     mockHostSend.mockClear();
