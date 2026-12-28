@@ -350,7 +350,9 @@ function updatePayButton() {
   showGrantCapError(error);
   reserveGrantCapError();
   if (!pending || pending.signing) return;
-  if (screen?.classList.contains('is-locked')) {
+  // A request main has ended stays unpayable whatever the editor says
+  // (#1599; Codex on #1648): `approve` refuses it too.
+  if (pending.ended || screen?.classList.contains('is-locked')) {
     approveBtn.disabled = true;
     return;
   }

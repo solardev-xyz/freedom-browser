@@ -2250,6 +2250,20 @@ describe('dapp-x402 approval card lifecycle', () => {
     await pay.fire('click');
     expect(ctx.wallet.confirmSigning).not.toHaveBeenCalled();
 
+    // The grant editor's events, each with a valid cap: Auto-pay ticked,
+    // then the cap edited. Neither gives Pay back (Codex on #1648).
+    const toggle = ctx.elements['x402-approval-grant-toggle'];
+    const cap = ctx.elements['x402-approval-grant-cap-input'];
+    toggle.checked = true;
+    await toggle.fire('change');
+    expect(pay.disabled).toBe(true);
+    cap.value = '25';
+    await cap.fire('input');
+    expect(pay.disabled).toBe(true);
+    expect(ctx.elements['x402-approval-error'].textContent).toBe('Approval expired. Reload the resource to retry.');
+    await pay.fire('click');
+    expect(ctx.wallet.confirmSigning).not.toHaveBeenCalled();
+
     await ctx.elements['x402-approval-reject'].fire('click');
     expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(true);
   });
