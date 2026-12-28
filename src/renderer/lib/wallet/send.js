@@ -1575,11 +1575,14 @@ async function handleSendMax() {
     // MAX edits the amount, so it ends a preparation on its way, as typing
     // does: Review shows only what a Continue took from the form.
     abandonSendPrep();
-    sendTxState.maxIntent = null;
+    // The amount on the form keeps its own MAX intent until this MAX
+    // replaces the amount: a Continue while this one still works out its
+    // figure reviews that amount, fixed as a MAX (Codex on #1648).
     // Tokens pay no gas from their own balance, and a Safe's execution fee is
     // paid by the executor account, not by the Safe: both send it all, at
     // once, so nothing waits.
     if (sendTxState.selectedToken.address !== null || activeSafeWallet()) {
+      sendTxState.maxIntent = null;
       abandonSendMax();
       sendAmountInput.value = balance.formatted;
       sendMaxFor = tokenKey;

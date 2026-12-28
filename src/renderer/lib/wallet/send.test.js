@@ -2484,6 +2484,28 @@ describe('round 18: one sidebar handoff, one review at a time', () => {
     expect(elements['send-amount'].value).toBe('2');
   });
 
+  test('Continue pressed while a second MAX works out its figure takes the first MAX on the form, fixed as a MAX', async () => {
+    const { mod, state, elements } = await loadSendScreen();
+    state.walletState.currentBalances = { 'gnosis-native': BALANCE };
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '' });
+    elements['send-max-btn'].dispatch('click');
+    await settle();
+    expect(elements['send-amount'].value).not.toBe('');
+    const gas = deferred();
+    window.wallet.getGasPrice.mockImplementationOnce(() => gas.promise);
+    elements['send-max-btn'].dispatch('click');
+    expect(elements['send-max-btn'].disabled).toBe(true);
+    await continueToReview(elements);
+    // Still a MAX: its fee, the L1 fee included, is kept back from the gas
+    // it is sent with, and the review and the field show the same figure.
+    expect(window.wallet.estimateGas).toHaveBeenCalledWith(expect.objectContaining({ includeL1Fee: true }));
+    expect(elements['send-review-amount'].textContent).toBe(`${elements['send-amount'].value} xDAI`);
+    const reviewed = elements['send-amount'].value;
+    gas.resolve({ gasPrice: '1' });
+    await settle();
+    expect(elements['send-amount'].value).toBe(reviewed);
+  });
+
   // 2 · MAX left disabled
   test('a typed amount while MAX waits for its gas price frees MAX at once; the old answer neither writes nor frees a newer, busy MAX', async () => {
     const { mod, state, elements } = await loadSendScreen();
@@ -3814,6 +3836,22 @@ describe('send MAX of a native coin', () => {
     const tx = await continueAndConfirm(elements);
 
     expect(BigInt(tx.value) + feeOf(tx) + l1Fee).toBe(BALANCE);
+  });
+
+  // Codex on #1648: a second MAX still reading its price when Continue is
+  // pressed leaves the first MAX's amount on the form, and its intent: the
+  // fee and the L1 data fee are kept back as for one MAX.
+  test('a second MAX still pending at Continue keeps the first MAX\'s reserve, the L1 data fee included', async () => {
+    const l1Fee = 3_000_000_000n;
+    const { elements } = await openMaxScreen({ chains: [{ chainId: 8453, name: 'Base' }], chainId: 8453 });
+    window.wallet.estimateGas.mockResolvedValue({ success: true, gasLimit: '25200', l1Fee: String(l1Fee) });
+    await clickMax(elements);
+    window.wallet.getGasPrice.mockImplementationOnce(() => new Promise(() => {}));
+    elements['send-max-btn'].dispatch('click');
+    const tx = await continueAndConfirm(elements);
+
+    expect(BigInt(tx.value) + feeOf(tx) + l1Fee).toBe(BALANCE);
+    expect(window.wallet.estimateGas).toHaveBeenCalledWith(expect.objectContaining({ includeL1Fee: true }));
   });
 
   test('without a gas price at MAX, Continue still fixes the amount from the real fee', async () => {
