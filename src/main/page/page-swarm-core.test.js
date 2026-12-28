@@ -245,8 +245,22 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     notGrantable: false,
     feedSigners: {},
     feedSignerReads: 0,
+    // Keys whose record the mirror hides for now (a narrowing write out), as
+    // the core last confirmed connected: their grant is asked of the core
+    // (`confirmPermission`), counted.
+    hidden: new Set(),
+    confirms: 0,
   };
   const feedsOf = (key) => state.grants.get(key)?.autoApprove?.feeds === true;
+  const recordOf = (key) => {
+    const grant = state.grants.get(key);
+    if (!grant) return null;
+    return {
+      ...grant,
+      ...(state.messaging ? { messaging: { grantedAt: 1 } } : {}),
+      ...(state.storage ? { storage: { grantedAt: 1 } } : {}),
+    };
+  };
   const switched = (key) => {
     if (state.identityFails) throw state.identityFails;
     return state.signerSteps.push(['identity op', feedsOf(key)]);
@@ -289,16 +303,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     // The site's record, its messaging and storage tiers in it as the core's
     // are: main decides a tier's prompt from the record it checked the
     // connection with.
-    getPermission: (key) => {
-      const grant = state.grants.get(key);
-      if (!grant) return null;
-      return {
-        ...grant,
-        ...(state.messaging ? { messaging: { grantedAt: 1 } } : {}),
-        ...(state.storage ? { storage: { grantedAt: 1 } } : {}),
-      };
-    },
-    wasConnected: () => false,
+    getPermission: (key) => (state.hidden.has(key) ? null : recordOf(key)),
+    wasConnected: (key) => state.hidden.has(key),
     grantPermission: async (key) => state.grants.set(key, { autoApprove: {} }),
     // Each grant write answers as swarm-permissions.js's: false, with
     // nothing written, for a site without a connection.
@@ -343,6 +349,7 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     // feed or signing rule on with whether it covers the active signer
     // (`state.covers`), and each grant of one main sent.
     confirmPermission: async (key) => {
+      state.confirms += 1;
       const grant = state.grants.get(key);
       if (!grant) return null;
       const covers = (rule) => (grant.autoApprove?.[rule] === true ? { [`${rule}SignerMatches`]: state.covers[rule] } : {});
@@ -919,6 +926,23 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
       { code: -32602, message: 'relay must be a wss:// URL', data: { reason: 'invalid_relay' } }],
     ['params of a string', 'swarm_addBatch', 'x',
       { code: -32602, message: 'unknown parameter "0"', data: { reason: 'unsupported_option', option: '0' } }],
+    // Bytes, a BigInt and a Buffer's JSON form, as the page may send them
+    // (Codex's second look at #1648): the core reads the bytes' first index
+    // as a key, a BigInt as no key, and `{ type, data }` as an object.
+    ['params of bytes', 'swarm_signIn', new Uint8Array([1]),
+      { code: -32602, message: 'unknown parameter "0"', data: { reason: 'unsupported_option', option: '0' } }],
+    ['params of a BigInt', 'swarm_signIn', 5n,
+      { code: -32602, message: 'nonce must be at least 8 alphanumeric characters', data: { reason: 'invalid_params' } }],
+    ["params of a Buffer's JSON form", 'swarm_signIn', { type: 'Buffer', data: [1] },
+      { code: -32602, message: 'unknown parameter "type"', data: { reason: 'unsupported_option', option: 'type' } }],
+    ['a nonce of bytes', 'swarm_signIn', { nonce: new Uint8Array(12) },
+      { code: -32602, message: 'nonce must be at least 8 alphanumeric characters', data: { reason: 'invalid_params' } }],
+    ['params of bytes', 'swarm_addBatch', new Uint8Array([1]),
+      { code: -32602, message: 'unknown parameter "0"', data: { reason: 'unsupported_option', option: '0' } }],
+    ['params of a BigInt', 'swarm_addBatch', 5n,
+      { code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'invalid_batch_id' } }],
+    ['a batch id of bytes', 'swarm_addBatch', { batchId: new Uint8Array(32) },
+      { code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'invalid_batch_id' } }],
   ])('without storage access, %s: the core\'s refusal, no prompt, nothing written, nothing sent; a valid call still asks', async (_label, method, params, refusal) => {
     const env = await setup({ rules: { ...RULES, storage: false } });
     env.state.storage = false;
@@ -966,6 +990,110 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
       error: { code: 4100, message: 'Origin not authorized. Call swarm_requestAccess first.' },
     });
     expect(env.prompts()).toEqual([]);
+  });
+
+  // Codex's second look at #1648: an invalid call shows no manifest sheet,
+  // whose consent could connect the site and grant storage and its rule
+  // (Allow all), and a record the mirror hides for now is asked of the core
+  // first, so a connected site gets the core's refusal and a disconnected
+  // one main's not_connected.
+  const consentSheet = (origin) => ({
+    kind: 'consent',
+    token: 't',
+    model: {
+      origin,
+      name: 'App',
+      description: '',
+      changed: [{ key: 'storage', label: 'Storage', detail: 'd', why: 'w' }],
+      removed: [],
+      createsIdentity: false,
+      preservedIdentity: true,
+      isUpdate: false,
+    },
+  });
+  const SHORT_NONCE = { code: -32602, message: 'nonce must be at least 8 alphanumeric characters', data: { reason: 'invalid_params' } };
+  const NOT_CONNECTED = { code: 4100, message: 'Origin not authorized. Call swarm_requestAccess first.' };
+
+  test.each([
+    ['a first-contact sheet, the site not connected', false, NOT_CONNECTED],
+    ['a sheet for a connected site (its Allow all would grant storage and the rule)', true, SHORT_NONCE],
+  ])('%s: an invalid call shows no sheet and writes nothing; a valid one still shows it', async (_label, connected, answer) => {
+    const env = await setup({ rules: { ...RULES, storage: false }, manifest: consentSheet(WEB_KEY) });
+    env.state.storage = false;
+    if (!connected) env.state.grants.delete(WEB_KEY);
+    const page = env.tab(WEB_URL);
+    expect(await page.ask('swarm_signIn', { nonce: 'n0nce' })).toEqual({ error: answer });
+    expect(await page.ask('swarm_addBatch', new Uint8Array([1]))).toEqual({
+      error: connected
+        ? { code: -32602, message: 'unknown parameter "0"', data: { reason: 'unsupported_option', option: '0' } }
+        : NOT_CONNECTED,
+    });
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.decides).toEqual([]);
+    expect(env.state.storageWrites).toEqual([]);
+    expect(env.state.ruleGrants).toEqual([]);
+    expect(env.core().requests('swarm.describe')).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+    // A valid call still gets the sheet first.
+    void page.ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4' });
+    await until(() => env.prompts().length === 1, 'the sheet');
+    expect(env.prompts()[0].kind).toBe('swarm.manifest');
+  });
+
+  test.each([
+    ['still connected', true, SHORT_NONCE],
+    ['disconnected meanwhile', false, NOT_CONNECTED],
+  ])('a record the mirror hides for now, the site %s: asked of the core first, then answered with no sheet', async (_label, connected, answer) => {
+    const env = await setup({ manifest: consentSheet(WEB_KEY) });
+    env.state.hidden.add(WEB_KEY);
+    if (!connected) env.state.grants.delete(WEB_KEY);
+    const page = env.tab(WEB_URL);
+    expect(await page.ask('swarm_signIn', { nonce: 'n0nce' })).toEqual({ error: answer });
+    expect(env.state.confirms).toBe(1);
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.decides).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  // A sign-in whose expiry passes while a prompt is open: refused in the
+  // core's words at the write, with nothing written.
+  describe('an expiry that passes while the user decides', () => {
+    let clock;
+    beforeEach(() => {
+      clock = Date.now();
+      jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    });
+    afterEach(() => jest.restoreAllMocks());
+    const PAST = { code: -32602, message: 'expirationTime is in the past', data: { reason: 'invalid_params' } };
+    const expiring = () => ({ nonce: 'k7Xf2Qp9rTz4', expirationTime: new Date(clock + 60_000).toISOString() });
+
+    test("during the grant's prompt: no storage access written, and nothing sent", async () => {
+      const env = await setup({ rules: { ...RULES, storage: false } });
+      env.state.storage = false;
+      const page = env.tab(WEB_URL);
+      const asked = page.ask('swarm_signIn', expiring());
+      await until(() => env.prompts().length === 1, 'the grant prompt');
+      expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { grantMode: true } });
+      clock += 120_000;
+      env.decide(env.prompts()[0].handle, true, {});
+      expect(await asked).toEqual({ error: PAST });
+      expect(env.state.storageWrites).toEqual([]);
+      expect(env.state.ruleGrants).toEqual([]);
+      expect(env.core().requests('swarm.request')).toEqual([]);
+    });
+
+    test('during the sign-in\'s own prompt, with "Always allow": no rule written', async () => {
+      const env = await setup({ rules: { ...RULES, storage: false } });
+      const page = env.tab(WEB_URL);
+      const asked = page.ask('swarm_signIn', expiring());
+      await until(() => env.prompts().length === 1, 'the sign-in prompt');
+      expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { grantMode: false } });
+      clock += 120_000;
+      env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
+      expect(await asked).toEqual({ error: PAST });
+      expect(env.state.ruleGrants).toEqual([]);
+      expect(env.core().requests('swarm.request')).toEqual([]);
+    });
   });
 
   test('without the grant: its prompt first, written for the page, then the sign-in\'s own prompt, which the rule of a fresh grant never answers', async () => {
