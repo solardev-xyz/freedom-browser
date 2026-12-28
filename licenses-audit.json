@@ -938,17 +938,17 @@
     }
   ],
   "production_license_distribution": {
-    "unique_packages": 287,
+    "unique_packages": 278,
     "counts": {
-      "MIT": 172,
+      "MIT": 167,
       "Apache-2.0": 48,
-      "ISC": 22,
+      "ISC": 20,
       "BSD-3-Clause": 15,
       "MPL-2.0": 10,
       "LGPL-3.0-only": 4,
       "LGPL-3.0": 1,
-      "Apache-2.0 OR MIT": 3,
-      "BlueOak-1.0.0": 3,
+      "Apache-2.0 OR MIT": 2,
+      "BlueOak-1.0.0": 4,
       "0BSD": 2,
       "(MIT OR X11)": 1,
       "(MIT OR WTFPL)": 1,
@@ -1106,7 +1106,7 @@
     }
   ],
   "summary": {
-    "green": 279,
+    "green": 270,
     "yellow": 8,
     "orange": 6,
     "red": 0,
