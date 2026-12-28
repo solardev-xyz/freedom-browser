@@ -149,7 +149,7 @@ const CONFINEMENT = Object.freeze({
 const HELLO = Object.freeze({
   protocol: 1,
   service_version: '0.2.1',
-  colibri_version: '3.2.5-dev.717b724',
+  colibri_version: '3.2.5',
   client_version: 197125,
   chain_id: 1,
   build: Object.freeze({ op: false, zk: true, prover: false, verify_flags: 2 }),

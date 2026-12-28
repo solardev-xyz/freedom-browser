@@ -412,18 +412,20 @@ jobs:
       # from which `colibri-replay-parity` replays successful reads on
       # freedom-colibrid. A pin of its own, separate
       # from the one above and moved on purpose when the Colibri vectors
-      # change: freedom-core's main where colibrid-v0.2.2 was tagged
-      # (9e52b7df, #695), the vectors recorded again from Colibri 3.2.5's
-      # code (#1541), with freedom-core #655's methods Colibri no longer
-      # serves (`eth_maxPriorityFeePerGas`, `eth_blockNumber` with params),
-      # which colibri-served.js takes with this pin.
+      # change: freedom-core's main where colibrid-v0.2.3 was tagged
+      # (55673173, #769). The vectors are byte for byte those recorded again
+      # from Colibri 3.2.5's code at 9e52b7df (#695, #1541), with
+      # freedom-core #655's methods Colibri no longer serves
+      # (`eth_maxPriorityFeePerGas`, `eth_blockNumber` with params), which
+      # colibri-served.js takes; colibrid-v0.2.3's native v3.2.5 replays them
+      # unchanged (freedom-core #760).
       # The suites fail if the file FREEDOM_CORE_COLIBRI_VECTORS names, or
       # the fixtures beside it, are missing.
       - name: Check out freedom-core's Colibri vectors
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 9e52b7df41176a607b5df8576facccd1a727acc1
+          ref: 5567317372af1a4554b18d8288a21b9b7d561df8
           path: .freedom-core-colibri
           persist-credentials: false
           sparse-checkout: |
