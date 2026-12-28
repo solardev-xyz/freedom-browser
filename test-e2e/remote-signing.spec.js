@@ -9,14 +9,20 @@
 // real WebRTC between the two browser stacks. Covers, through the real
 // UI: connecting a phone account in one scan (vault locked), then a Safe
 // with it as an owner, which the core refuses until the Safe screen's Check
-// on Phone has the phone sign as the account. A page's personal_sign with a phone account is
-// main's (freedom-core design 0011): the chrome has no signing call of its
-// own since PRQ-9, so the round-trip it once drove from the chrome is gone.
+// on Phone has the phone sign as the account. A page's personal_sign with a
+// phone account is main's (freedom-core design 0011): the chrome has no
+// signing call of its own since PRQ-9, so the second test drives it from a
+// real page: the site connected to the phone account and its personal_sign
+// approved in the window's approvals panel, the phone's code in the phone
+// panel, the phone signing, and the page getting the phone's signature
+// (#1539).
 
-const { Wallet, getBytes } = require('ethers');
+const { Wallet, getBytes, verifyMessage } = require('ethers');
 const { bridgeE2eAvailable } = require('../scripts/serve-bridge');
 const { test, expect } = require('./remote-signing-fixtures');
 const { phonePanelPage, shownBridgeUrl, panelShows } = require('./phone-panel');
+const { decideInPanel, inGuest, openTab } = require('./approvals-fixtures');
+const { connectByPrompt } = require('./dapp-prompts');
 
 // The "phone" side is the bridge page, which lives in its own repo —
 // skip (don't fail) for contributors without the sibling checkout. CI's
@@ -31,12 +37,13 @@ test.skip(
 const PHONE_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
 const phoneWallet = new Wallet(PHONE_KEY);
 
-/** A bridge-page tab whose window.ethereum signs with the test key in Node. */
-async function openPhonePage(phoneBrowser) {
+/** A bridge-page tab whose window.ethereum signs with the test key in Node; each request it got goes to `asked`. */
+async function openPhonePage(phoneBrowser, asked = []) {
   const page = await phoneBrowser.newPage();
 
   await page.exposeFunction('__phoneRequest', async (method, paramsJson) => {
     const params = JSON.parse(paramsJson || '[]');
+    asked.push({ method, params });
     switch (method) {
       case 'eth_requestAccounts':
       case 'eth_accounts':
@@ -171,5 +178,74 @@ test('connect a phone account and sign a message through the bridge page', async
     threshold: 1,
   });
   await win.click('#create-safe-done');
+  expect(await win.evaluate(() => document.documentElement.outerHTML.includes('openlv://'))).toBe(false);
+});
+
+// A dApp page in a tab: it asks through window.ethereum (dapp-prompts.js).
+const DAPP = `bzz://${'d'.repeat(64)}`;
+const DAPP_PAGE = {
+  contentType: 'text/html; charset=utf-8',
+  body: '<!doctype html><title>Phone dapp</title><script>window.__ready = true;</script><h1>Phone dapp</h1>',
+};
+const SIGNED_TEXT = 'Signed on the phone, for the page that asked';
+const SIGNED_HEX = `0x${Buffer.from(SIGNED_TEXT, 'utf8').toString('hex')}`;
+
+test("a page's personal_sign with the phone account: the panel asks, the phone signs, the page gets the signature", async ({
+  electronApp,
+  window: win,
+  phoneBrowser,
+  services,
+}) => {
+  test.setTimeout(180_000);
+
+  // --- The phone account, connected in one scan (the vault stays locked) --
+  await win.click('#wallet-toggle-btn');
+  await win.click('#wallet-selector-btn');
+  await win.click('#wallet-connect-phone-btn');
+  const connectUrl = await shownBridgeUrl(electronApp);
+  const asked = [];
+  const phonePage = await openPhonePage(phoneBrowser, asked);
+  await scanQr(phonePage, services.bridgeOrigin, connectUrl);
+  await expect(win.locator('#connect-phone-accounts-step')).toBeVisible({ timeout: 45_000 });
+  await win.fill('#connect-phone-name-input', 'E2E Phone');
+  await win.click('#connect-phone-submit');
+  await expect(win.locator('#connect-phone-success')).toBeVisible({ timeout: 15_000 });
+  await win.click('#connect-phone-done');
+  await expect.poll(() => panelShows(electronApp), { timeout: 10_000 }).toBe(false);
+
+  // --- A real page, connected to it from the core's prompt ---------------
+  await electronApp.evaluate((_electron, { url, fixture }) => globalThis.__FREEDOM_TEST_HARNESS__.setContentFixture(url, fixture), {
+    url: `${DAPP}/`,
+    fixture: DAPP_PAGE,
+  });
+  const guest = await openTab(electronApp, win, `${DAPP}/`);
+  const run = (js) => inGuest(electronApp, guest, js);
+  const address = await connectByPrompt(electronApp, run, { account: 'E2E Phone' });
+  expect(address.toLowerCase()).toBe(phoneWallet.address.toLowerCase());
+
+  // --- Its personal_sign: approved in the panel, signed on the phone ------
+  await run(`
+    window.__phoneSigned = null;
+    window.ethereum
+      .request({ method: 'personal_sign', params: [${JSON.stringify(SIGNED_HEX)}, ${JSON.stringify(address)}] })
+      .then((ok) => { window.__phoneSigned = { ok }; }, (e) => { window.__phoneSigned = { code: e && e.code, message: String((e && e.message) || e) }; });
+    true
+  `);
+  // A phone account's signature asks for no unlock: its prompt comes first.
+  await decideInPanel(electronApp, { heading: 'Sign Message' });
+  const signUrl = await shownBridgeUrl(electronApp, { previous: connectUrl });
+  expect(await win.evaluate(() => document.documentElement.outerHTML.includes('openlv://'))).toBe(false);
+  expect(await run('window.__phoneSigned')).toBeNull();
+  await scanQr(phonePage, services.bridgeOrigin, signUrl);
+
+  await expect.poll(() => run('window.__phoneSigned'), { timeout: 60_000 }).not.toBeNull();
+  const signed = await run('window.__phoneSigned');
+  expect(signed).toEqual({ ok: expect.stringMatching(/^0x[0-9a-f]{130}$/i) });
+  // The phone's own key signed the page's message, exactly as the page sent it.
+  expect(verifyMessage(SIGNED_TEXT, signed.ok)).toBe(phoneWallet.address);
+  const phoneSign = asked.filter((one) => one.method === 'personal_sign');
+  expect(phoneSign).toHaveLength(1);
+  expect(phoneSign[0].params[0].toLowerCase()).toBe(SIGNED_HEX.toLowerCase());
+  expect(phoneSign[0].params[1].toLowerCase()).toBe(phoneWallet.address.toLowerCase());
   expect(await win.evaluate(() => document.documentElement.outerHTML.includes('openlv://'))).toBe(false);
 });
