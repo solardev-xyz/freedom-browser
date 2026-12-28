@@ -15,6 +15,7 @@
 
 const crypto = require('crypto');
 const { heldOf, swarmVectors } = require('./swarm-vectors');
+const { storageParamsRefusal } = require('../../src/main/page/page-swarm');
 const { swarmIdentityModel } = require('./swarm-identity-model');
 
 // The feed prompt's identities modelled from a case alone
@@ -986,6 +987,25 @@ function deviationAfter(kase, how, answer, beforeAnyNode = false) {
   return { feeds: kase.after.feeds, history: kase.after.history.map(failed) };
 }
 
+/**
+ * Whether main refuses `step` before any prompt, sheet or write: a storage
+ * helper's params the core refuses with the exact error the step recorded
+ * (page-swarm.js `storageParamsRefusal`, the core's checks mirrored until
+ * it offers a params-only one). The reference recorded its prompt and the
+ * core's refusal after it; such a step shows main nothing and sends the
+ * core nothing, with the same answer: the reference's, or the core's in a
+ * deviation's place (`sign-in-expiry`), `want`. `now` is the run's clock,
+ * which the core read too.
+ */
+function mainRefusesFirst(kase, step, now, want) {
+  if (step.method !== 'swarm_signIn' && step.method !== 'swarm_addBatch') return false;
+  if (!want?.error || want.error.code !== -32602) return false;
+  const params = step.plain !== undefined ? step.plain : heldOf(step.params, step.parts || []);
+  const origin = kase.keyless ? null : (step.origin ?? kase.origin);
+  const refused = storageParamsRefusal(step.method, params, origin, now);
+  return refused !== null && isDeepStrictEqual(refused, want.error);
+}
+
 function compareCase(kase, record) {
   const problems = [];
   const deviation = deviationOf(kase);
@@ -1033,6 +1053,9 @@ function compareCase(kase, record) {
         else wantRequests = wantRequests.slice(0, at + 1);
       }
     }
+    // Main's own refusal before any prompt: no node request either.
+    const refusedFirst = !asks && (how === 'reference' || how === 'exact') && mainRefusesFirst(kase, step, record.window.from, want);
+    if (refusedFirst) wantRequests = [];
     let cancelledHere = false;
     if (how === 'cancelled' && k === last) {
       cancelledHere = true;
@@ -1086,7 +1109,7 @@ function compareCase(kase, record) {
       fixedPrompt &&
       stepLooksUp(step) &&
       (!storedFeed(kase, step) || publisherWanted(kase, step, record.mainWallet)?.unavailable === true);
-    const wantSent = sentWanted(step, asks, quiet);
+    const wantSent = refusedFirst ? [] : sentWanted(step, asks, quiet);
     if (!isDeepStrictEqual(sent, wantSent)) problems.push(`step ${k} sent: ${show(sent)} against ${show(wantSent)}`);
     if (!model() && ran.prompts.some((p) => p.kind === 'swarm.feed')) {
       problems.push(`step ${k}: keys.json wasn't found, so the feed prompt's identities can't be modelled`);
@@ -1106,7 +1129,7 @@ function compareCase(kase, record) {
       if (!isDeepStrictEqual(kinds, asks.prompts)) problems.push(`step ${k} prompts: ${show(kinds)} against ${show(asks.prompts)}`);
       return;
     }
-    const wantPrompts = promptsOf(step).map((p) => wantedPrompt(p, step));
+    const wantPrompts = refusedFirst ? [] : promptsOf(step).map((p) => wantedPrompt(p, step));
     const gotPrompts = ran.prompts.map((p, i) => {
       walletRowsHeld(p, { kase, step, k, problems, mainWallet: record.mainWallet });
       return walletLabels(gotPrompt(p, { kase, step, k, problems, mainWallet: record.mainWallet }), wantPrompts[i], record.mainWallet);
