@@ -346,3 +346,42 @@ describeWithVectors(['keys.json', 'swarm.json'], 'the late refusal, the timeout 
     });
   });
 });
+
+// Codex's second look at #1648: the steps main refuses before any prompt
+// are pinned (`MAIN_REFUSES_FIRST`), and the mirror refuses exactly those,
+// each with the vectors' answer (a deviation's, the core's), and lets every
+// other sign-in and add through to the core, at each case's clock.
+describeWithVectors(['swarm.json'], "the storage helpers' steps main refuses first", () => {
+  const { MAIN_REFUSES_FIRST } = require('./swarm-contract-compare');
+  const { heldOf } = require('./swarm-vectors');
+  const { storageParamsRefusal } = require('../../src/main/page/page-swarm');
+  const cases = [];
+  (function walk(x) {
+    if (Array.isArray(x)) x.forEach(walk);
+    else if (x && typeof x === 'object') {
+      if (x.id && Array.isArray(x.steps)) cases.push(x);
+      else Object.values(x).forEach(walk);
+    }
+  })(swarmVectors('swarm.json'));
+
+  test('the mirror refuses the 39 pinned steps, in the core\'s words, and no other', () => {
+    const refused = [];
+    const wrong = [];
+    for (const kase of cases) {
+      kase.steps.forEach((step, k) => {
+        if (step.method !== 'swarm_signIn' && step.method !== 'swarm_addBatch') return;
+        const params = step.plain !== undefined ? step.plain : heldOf(step.params, step.parts || []);
+        const origin = kase.keyless ? null : (step.origin ?? kase.origin);
+        const got = storageParamsRefusal(step.method, params, origin, kase.clock);
+        if (!got) return;
+        refused.push(k === 0 ? kase.id : `${kase.id}#${k}`);
+        const want = kase.deviation === 'sign-in-expiry' && kase.core?.error ? kase.core.error : step.error;
+        if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(kase.id);
+      });
+    }
+    expect(MAIN_REFUSES_FIRST.size).toBe(39);
+    expect(refused.sort()).toEqual([...MAIN_REFUSES_FIRST].sort());
+    expect(wrong).toEqual([]);
+  });
+});
+
