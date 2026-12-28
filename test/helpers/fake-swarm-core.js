@@ -53,6 +53,7 @@ const {
 const { registerSwarmShell } = require('../../src/main/core/swarm-shell');
 
 const STREAM_KINDS = new Set([KIND_DATA, KIND_END, KIND_ABORT, KIND_STREAM_CREDIT]);
+const isParamsCheck = (m) => m.method === 'swarm.describe' && m.params?.check === 'params';
 
 // Real turns of the event loop, whatever Jest has done to the global timers
 // (it fakes the globals only).
@@ -78,6 +79,12 @@ class FakeSwarmCore extends EventEmitter {
     // The core's own requests to main, awaiting their response.
     this.outstanding = new Set();
     this.decoder = new FrameDecoder({ kinds: CORE_KINDS });
+    // freedom-core #766's params check (`swarm.describe` with `check:
+    // "params"`), answered as it comes: `paramsCheck(params)` gives the
+    // reply's `result` (`{ result_typed }` or `{ error_typed }`), `{ fail:
+    // { code, message } }` for a protocol error, or undefined to leave it
+    // unanswered for the test; none set, every check passes.
+    this.paramsCheck = null;
     this.reassembler = new Reassembler();
     this.stdin = new Writable({
       write: (chunk, _encoding, callback) => {
@@ -110,6 +117,13 @@ class FakeSwarmCore extends EventEmitter {
   }
 
   onMessage(message) {
+    if (message?.type === 'request' && message.method === 'swarm.describe' && message.params?.check === 'params') {
+      const answer = this.paramsCheck ? this.paramsCheck(message.params) : { result_typed: { null: true } };
+      if (answer === undefined) return;
+      if (answer.fail) this.send({ type: 'response', id: message.id, error: answer.fail });
+      else this.respond(message.id, answer);
+      return;
+    }
     if (message.method === 'core.hello') {
       this.send({
         type: 'response',
@@ -188,9 +202,14 @@ class FakeSwarmCore extends EventEmitter {
     this.send({ type: 'response', id, result });
   }
 
-  /** Main's requests named `method`. */
+  /** Main's requests named `method`: a `swarm.describe` that is a params check isn't one (`checks()`). */
   requests(method) {
-    return this.messages.filter((m) => m?.type === 'request' && m.method === method);
+    return this.messages.filter((m) => m?.type === 'request' && m.method === method && !isParamsCheck(m));
+  }
+
+  /** Main's params checks (`swarm.describe` with `check: "params"`, freedom-core #766). */
+  checks() {
+    return this.messages.filter((m) => m?.type === 'request' && isParamsCheck(m));
   }
 
   /** Main's answer to the core's ask `id`, once it has come. */

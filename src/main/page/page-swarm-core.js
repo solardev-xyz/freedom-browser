@@ -478,6 +478,50 @@ function createSwarmCoreExecute(deps = {}) {
     return send(method, params, null, { context, approval: null, describe: true });
   };
 
+  /**
+   * The core's check of a page request's params before main asks the user
+   * anything (freedom-core #766, cored 0.51.0: `swarm.describe { method,
+   * params, deadline_ms, check: "params" }`), as a call of its own: the
+   * request's typed params as `swarm.request` would carry them, bytes past
+   * the inline bound as part descriptors whose declared lengths the size
+   * checks read; its page, deadline and cancel. No parent is opened and no
+   * part is served: the core asks for none, and the event loop answers the
+   * check as it reads it. Resolves the request's own refusal (`{ code,
+   * message, data? }`, exactly what `swarm.request` would answer for these
+   * params), or null: the params pass, or the check couldn't be made (a
+   * protocol error: `not_moved` before the grants move, `invalid_argument`
+   * from a core without the check, no core, an answer main can't read), and
+   * the request, which checks everything again, decides.
+   */
+  execute.checkParams = async function checkParams(method, params, key, { context = null } = {}) {
+    if (!context?.requester || bindingOf(context.requester) === false) return null;
+    const client = read(coreClient);
+    if (!client) return null;
+    let typed;
+    try {
+      typed = writePageParams(method, params).typed;
+    } catch {
+      return null;
+    }
+    const deadlineMs = methodRow('swarm', method)?.timeoutMs ?? null;
+    const body = { method: { string: method }, params: typed, check: 'params' };
+    if (deadlineMs !== null) body.deadline_ms = deadlineMs;
+    let reply;
+    try {
+      reply = await client.request(DESCRIBE, body, { caller: 'page', page: pageContextOf(context) }, {
+        watchdogMs: watchdogMs(DESCRIBE, deadlineMs ?? undefined),
+        signal: context.signal,
+      });
+    } catch {
+      return null;
+    }
+    if (!isPlainObject(reply) || !Object.hasOwn(reply, 'error_typed') || Object.keys(reply).length !== 1) return null;
+    const answer = pageAnswer(reply);
+    const refusal = answer.error;
+    if (!refusal || (refusal.code === NO_ANSWER.code && refusal.message === NO_ANSWER.message)) return null;
+    return refusal;
+  };
+
   return execute;
 }
 
@@ -494,6 +538,7 @@ function swarmCoreDependencies(deps = {}) {
   return {
     execute,
     describeAddBatch: (params, key, request) => execute.describe('swarm_addBatch', params, key, request),
+    checkParams: (method, params, key, request) => execute.checkParams(method, params, key, request),
     endDocumentSubscriptions: (document) => subscriptions().cancelByDocument(document),
     endDocumentSubscription: (document, subscriptionId) => {
       try {

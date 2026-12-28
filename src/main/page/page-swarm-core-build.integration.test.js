@@ -771,7 +771,9 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(world.node.calls.slice(-2)).toEqual(['POST /bytes', expect.stringMatching(/^POST \/soc\//)]);
 
     // One byte past 10 MiB, within the request's own 64 KiB: past the page
-    // boundary on its ticket, then the core's own refusal, with no node call.
+    // boundary on its ticket, then the core's own refusal, from the part's
+    // declared length, by its params check before the hand-off (freedom-core
+    // #766): no swarm.request, no node call.
     const over = { name: 'blog', data: new Uint8Array(10 * MiB + 1), index: 2 };
     expect(tab.size(method, over)).toBeLessThanOrEqual(10 * MiB + 64 * 1024);
     const second = await tab.reserve(method, tab.size(method, over));
@@ -785,7 +787,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
         data: { reason: 'payload_too_large', limit: 10485760, actual: 10485761 },
       },
     });
-    expect(sends()).toBe(before + 2);
+    expect(sends()).toBe(before + 1);
     expect(nodeCalls()).toBe(calls);
     expect(world.node.uploads).toHaveLength(uploads);
     // The rule answered it: no second prompt.
@@ -1003,8 +1005,8 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       expect(prompts).toEqual([]);
 
       // An entry the core refuses before it looks the feed up (here its
-      // index) is asked as before, and once approved gets the core's own
-      // refusal, not this one.
+      // index) gets the core's own refusal, not this one, from its params
+      // check before any prompt (freedom-core #766).
       const approved = [];
       const approve = async ({ kind }) => {
         approved.push(kind);
@@ -1013,9 +1015,9 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       const invalid = await ask('swarm_writeFeedEntry', { name: 'blog', data: 'by another wallet', index: -1 }, approve);
       expect(invalid).toEqual({
         answer: { error: { code: -32602, message: 'index must be a non-negative integer', data: { reason: 'invalid_params' } } },
-        requests: 1,
+        requests: 0,
       });
-      expect(approved).toEqual(['swarm.feed']);
+      expect(approved).toEqual([]);
 
       // The rule's path: the rule bound to the active signer now, so the
       // write goes `auto`, and the core's own refusal reaches the page.
@@ -1024,7 +1026,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       const ruled = await ask('swarm_writeFeedEntry', { name: 'blog', data: 'by another wallet' }, record);
       expect(ruled).toEqual({ answer: OWNED_ELSEWHERE, requests: 1 });
       expect(prompts).toEqual([]);
-      expect(approved).toEqual(['swarm.feed']);
+      expect(approved).toEqual([]);
       expect(world.node.calls.slice(callsBefore).filter((call) => call.startsWith('POST /soc/'))).toEqual([]);
     } finally {
       await importSeed(ABANDON);
@@ -1087,26 +1089,25 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(ws.sockets[0].readyState).toBe(3);
   });
 
-  // Codex on #1648: main refuses a storage helper's invalid params before
-  // any prompt or write (page-swarm.js `storageParamsRefusal`), so its
-  // refusal must be the core's for every shape a page can send. Each shape
-  // goes to the core as the backend sends it (a sign-in as the user
-  // approved it, an add described), and the core's answer is main's.
-  test("a storage helper's params in every shape a page sends: main's refusal is the core's own", async () => {
-    const { storageParamsRefusal } = require(SRC_PATH('page/page-swarm.js'));
+  // freedom-core #766 (cored 0.51.0): main asks the core's params check
+  // before any prompt or write, for a site with no storage grant too, so an
+  // invalid sign-in or add never gets that grant or its rule. Every shape a
+  // page can send, through main's dispatcher: the check's refusal, with no
+  // prompt and nothing sent, and still no storage grant. Then, with the
+  // grant, the same shapes sent to the core as requests (a sign-in as the
+  // user approved it, an add described) get exactly that refusal.
+  test("a storage helper's params in every shape a page sends: refused by the core's check before any prompt, as its request refuses them", async () => {
     const backend = require(SRC_PATH('page/page-swarm-core.js')).swarmCoreDependencies();
-    // The core checks the connection and the storage grant before the
-    // params: the site holds both here, as when main would have asked.
     const permissions = require(SRC_PATH('swarm/swarm-permissions.js'));
     const page = { origin: KEY, top_origin: KEY, frame: 1, navigation: 1, agent: false };
     if (!(await permissions.confirmPermission(KEY))) await permissions.grantPermission(KEY, { page });
-    expect(await permissions.grantStorage(KEY, { page })).toBe(true);
+    if ((await permissions.confirmPermission(KEY))?.storage?.grantedAt) await permissions.revokeStorage(KEY, { page });
     const NONCE = 'k7Xf2Qp9rTz4';
     const ID = 'a7'.repeat(32);
     const shapes = {
       swarm_signIn: [
         undefined, null, 0, 7, true, 0n, 5n, '', 'x', [], [1], new Array(1), new Uint8Array(0), new Uint8Array([1]),
-        new ArrayBuffer(2), { type: 'Buffer', data: [1] }, {}, { nonce: new Uint8Array(8) }, { nonce: 12345678n },
+        new ArrayBuffer(2), { type: 'Buffer', data: [1] }, {}, { nonce: 'n0nce' }, { nonce: new Uint8Array(8) }, { nonce: 12345678n },
         { nonce: { type: 'Buffer', data: [1, 2, 3, 4, 5, 6, 7, 8] } }, { nonce: NONCE, extra: 1 },
         { nonce: NONCE, expirationTime: new Uint8Array(1) }, { nonce: NONCE, expirationTime: null },
         { nonce: NONCE, expirationTime: '2030-02-31T25:00:00Z' }, { nonce: NONCE, expirationTime: '2020-01-01T24:00:00Z' },
@@ -1115,51 +1116,51 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
         undefined, 5n, 'x', new Array(1), new Uint8Array([1]), new ArrayBuffer(1), { type: 'Buffer', data: [1] },
         { batchId: new Uint8Array(32) }, { batchId: 7n }, { batchId: ID, relay: new Uint8Array(1) },
         { batchId: ID, relay: 5n }, { batchId: ID, relay: 'ws://relay.example/chunks/stream' }, { relay: null, batchId: ID, more: 1 },
+        // A relay host whose IDNA reading the core refuses under its bidi
+        // rules (`àא`), which WHATWG's URL takes.
+        { batchId: ID, relay: 'wss://xn--0ca24w.example/chunks/stream' },
       ],
     };
+    const label = (method, params) =>
+      `${method} ${require('util').inspect(params, { depth: 3, breakLength: Infinity })}`;
+    const refused = [];
+    for (const [method, list] of Object.entries(shapes)) {
+      for (const params of list) {
+        const eventsBefore = world.events.length;
+        const asked = await ask(method, params);
+        const shown = world.events.slice(eventsBefore).filter((event) => event.prompt);
+        expect({ shape: label(method, params), requests: asked.requests, prompts: shown, code: asked.answer.error?.code }).toEqual({
+          shape: label(method, params),
+          requests: 0,
+          prompts: [],
+          code: -32602,
+        });
+        refused.push([method, params, asked.answer]);
+      }
+    }
+    expect((await permissions.confirmPermission(KEY))?.storage?.grantedAt).toBeFalsy();
+    // The requests themselves, with the grant: the very same refusals.
+    expect(await permissions.grantStorage(KEY, { page })).toBe(true);
     const coreAnswer = (method, params) => {
       const context = contextOf(method, params);
       return method === 'swarm_addBatch'
         ? backend.describeAddBatch(params, KEY, { context })
         : backend.execute(method, params, KEY, { page: { document: `${GUEST}:1` } }, { context, approval: 'user' });
     };
-    for (const [method, list] of Object.entries(shapes)) {
-      for (const params of list) {
-        const mirrored = storageParamsRefusal(method, params, KEY);
-        expect({ method, params: String(params), mirrored: Boolean(mirrored) }).toEqual({ method, params: String(params), mirrored: true });
-        expect({ method, params: String(params), answer: await coreAnswer(method, params) }).toEqual({
-          method,
-          params: String(params),
-          answer: { error: mirrored },
-        });
-      }
+    for (const [method, params, answer] of refused) {
+      expect({ shape: label(method, params), answer: await coreAnswer(method, params) }).toEqual({ shape: label(method, params), answer });
     }
-    // A relay host whose IDNA reading the core refuses under its bidi rules
-    // (`àא`, a left-to-right and a right-to-left letter), which WHATWG's URL
-    // and so the mirror take: the core's description refuses it, and main,
-    // which describes a site's add before anything else while the site has
-    // storage access, answers that with no prompt and nothing sent. A
-    // bidi-valid IDN passes the core's params check.
-    const BIDI = { batchId: ID, relay: 'wss://xn--0ca24w.example/chunks/stream' };
-    expect(storageParamsRefusal('swarm_addBatch', BIDI, KEY)).toBeNull();
-    const coreBidi = await coreAnswer('swarm_addBatch', BIDI);
-    expect(coreBidi).toEqual({ error: { code: -32602, message: 'relay is not a URL', data: { reason: 'invalid_relay' } } });
-    const eventsBefore = world.events.length;
-    const asked = await ask('swarm_addBatch', BIDI);
-    expect(asked).toEqual({ answer: coreBidi, requests: 0 });
-    expect(world.events.slice(eventsBefore).filter((event) => event.prompt)).toEqual([]);
+    // What the check passes: two bidi-valid IDN relays, and an expiry the
+    // core reads as the next day's midnight, where Node's Date.parse reads
+    // none.
+    const check = (method, params) => backend.checkParams(method, params, KEY, { context: contextOf(method, params) });
     for (const relay of ['wss://xn--mnchen-3ya.example/chunks/stream', 'wss://xn--4dbrk0ce.example/chunks/stream']) {
-      const valid = await coreAnswer('swarm_addBatch', { batchId: ID, relay });
-      expect({ relay, error: valid.error ?? null }).not.toEqual({ relay, error: expect.objectContaining({ data: { reason: 'invalid_relay' } }) });
+      expect({ relay, refusal: await check('swarm_addBatch', { batchId: ID, relay }) }).toEqual({ relay, refusal: null });
     }
-    // An expiry the core reads as the next day's midnight, where Node's
-    // Date.parse reads none: main lets it through, and so does the core's
-    // check of the params (its answer is no -32602).
     const midnight = { nonce: NONCE, expirationTime: '2030-01-01T24:00:00.0001Z' };
-    expect(storageParamsRefusal('swarm_signIn', midnight, KEY)).toBeNull();
     expect(Number.isNaN(Date.parse(midnight.expirationTime))).toBe(true);
-    const answered = await coreAnswer('swarm_signIn', midnight);
-    expect(answered.error?.code).not.toBe(-32602);
+    expect(await check('swarm_signIn', midnight)).toBeNull();
+    expect(require(SRC_PATH('page/page-swarm.js')).signInExpiryRefusal('swarm_signIn', midnight)).toBeNull();
   });
 
   test('the core never restarted, and nothing went to the setup screen', () => {

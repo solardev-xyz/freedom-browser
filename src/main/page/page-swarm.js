@@ -743,116 +743,23 @@ function refusedBeforeLookup(method, params) {
   return !(index === undefined || index === null || (Number.isInteger(index) && index >= 0));
 }
 
-// The storage helpers' params (#1600, #1611), as the core checks them when
-// the request runs: `fc-swarm-provider` `methods/storage.rs`
-// `sign_in_params` (swarm_signIn: the keys, the nonce, the expiry, then the
-// page's origin, `sign_in.rs` `WebOrigin::of`) and `methods/add_batch.rs`
-// `add_params` (swarm_addBatch: the keys, `normalize_batch_id`, then
-// `validate_relay`), in their order, with their exact errors. Main refuses
-// such a request before its manifest sheet, its grant prompt and any grant
-// or rule it would write, so an invalid request leaves nothing behind; the
-// core still checks it at execution. A mirror until the core offers a
-// params-only check main can ask instead (a freedom-core follow-up): change
-// it with those functions. It reads every shape page-requests admits
-// (`shared/page-request-bounds.js`) as the typed form carries it to the core
-// (`swarm-typed.js` `writePageParams`, where neither helper has a data
-// position): strings, numbers, booleans, BigInts, `undefined`, `null`,
-// bytes (a `Uint8Array`, an `ArrayBuffer`), arrays and plain objects, a
-// `{ type: 'Buffer', data }` among them. Anything else goes on to the core.
-const STORAGE_PARAM_KEYS = Object.freeze({
-  swarm_signIn: Object.freeze(['nonce', 'expirationTime']),
-  swarm_addBatch: Object.freeze(['batchId', 'relay']),
-});
-// sign_in.rs `nonce_ok`, `rfc3339`; add_batch.rs `normalize_batch_id`.
-// The RFC 3339 pattern's parts, for the expiry's time (`signInExpiryMs`).
-const SIGN_IN_NONCE = /^[A-Za-z0-9]{8,}$/;
+// A sign-in's expiry, the one check of its params that needs the moment
+// (freedom-core #766: the core's params check reads it on its clock at the
+// check, and a valid expiry can lapse while a prompt is open). Main reads
+// it again right before each grant and rule write, the sign-in's prompt
+// and its last use, as the core reads it: sign_in.rs `expiry_ms`, the RFC
+// 3339 pattern, then the core's `Date.parse` (`stores/history.rs`
+// `date_parse`) for what the pattern takes. Not Node's: the core takes the
+// fraction's first three digits before it tests hour 24
+// (`T24:00:00.0001Z` is the next day's midnight), and runs a day past the
+// month's end into the next month. Every other check of the params is the
+// core's own, asked before any prompt (`checkParams`).
 const SIGN_IN_RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2}))$/;
-const BATCH_ID_HEX = /^(0x)?[0-9a-fA-F]{64}$/;
-
-const invalidStorageParams = (reason, message, extra = {}) => ({
+const SIGN_IN_PAST = Object.freeze({
   code: -32602,
-  message,
-  data: { reason, ...extra },
+  message: 'expirationTime is in the past',
+  data: Object.freeze({ reason: 'invalid_params' }),
 });
-
-// add_batch.rs `is_loopback_host`, sign_in.rs `loopback`.
-const loopbackHost = (host) =>
-  host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]';
-
-// sign_in.rs `WebOrigin::of`: `https://<host>`, or `http://` on a loopback
-// host, the host as `url.host` writes one (`host_text`).
-function signInWebOrigin(origin) {
-  let host;
-  let https;
-  if (origin.startsWith('https://')) {
-    https = true;
-    host = origin.slice('https://'.length);
-  } else if (origin.startsWith('http://')) {
-    https = false;
-    host = origin.slice('http://'.length);
-  } else {
-    return false;
-  }
-  if (!/^[a-z0-9._:[\]-]+$/.test(host)) return false;
-  const colon = host.lastIndexOf(':');
-  const hostname = colon !== -1 && !host.endsWith(']') ? host.slice(0, colon) : host;
-  return https || loopbackHost(hostname);
-}
-
-// add_batch.rs `validate_relay`, through WHATWG's URL as the core's.
-function relayRefusal(relay) {
-  if (relay === undefined || relay === null) return null;
-  if (typeof relay !== 'string') return invalidStorageParams('invalid_relay', 'relay must be a string');
-  let url;
-  try {
-    url = new URL(relay);
-  } catch {
-    return invalidStorageParams('invalid_relay', 'relay is not a URL');
-  }
-  if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && loopbackHost(url.hostname.toLowerCase()))) {
-    return invalidStorageParams('invalid_relay', 'relay must be a wss:// URL');
-  }
-  if (!url.pathname.endsWith('/chunks/stream') || url.search || url.hash || url.username || url.password) {
-    return invalidStorageParams('invalid_relay', 'relay must be a …/chunks/stream endpoint');
-  }
-  return null;
-}
-
-// A plain object, as page-requests admits one and the typed form writes it.
-const plainParams = (value) =>
-  value !== null &&
-  typeof value === 'object' &&
-  (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
-
-// add_batch.rs `own_keys` over `value.rs` `truthy` and `first_key`:
-// `Object.keys(params || {})` as far as the check reads it. Nothing for
-// falsy params (`0n` and `''` among them) and for a number, a boolean, a
-// BigInt or an `ArrayBuffer`; `"0"` for a non-empty string, array or
-// `Uint8Array` (a hole counts); an object's own keys in order. Undefined
-// for params this doesn't model.
-function storageParamKeys(params) {
-  if (!params) return [];
-  switch (typeof params) {
-    case 'string':
-      return ['0'];
-    case 'number':
-    case 'boolean':
-    case 'bigint':
-      return [];
-    case 'object':
-      break;
-    default:
-      return undefined;
-  }
-  if (Array.isArray(params)) return params.length > 0 ? ['0'] : [];
-  if (params instanceof Uint8Array) return params.byteLength > 0 ? ['0'] : [];
-  if (params instanceof ArrayBuffer) return [];
-  if (plainParams(params)) return Object.keys(params);
-  return undefined;
-}
-
-// `value.rs` `get`: an object's own property, else undefined.
-const storageParam = (params, name) => (plainParams(params) && Object.hasOwn(params, name) ? params[name] : undefined);
 
 const daysFromCivil = (year, month, day) => {
   const y = month <= 2 ? year - 1 : year;
@@ -864,11 +771,7 @@ const daysFromCivil = (year, month, day) => {
   return era * 146_097 + doe - 719_468;
 };
 
-// sign_in.rs `expiry_ms`: the pattern, then the core's `Date.parse`
-// (`stores/history.rs` `date_parse`) for what the pattern takes. Not
-// Node's: the core takes the fraction's first three digits before it
-// tests hour 24 (`T24:00:00.0001Z` is the next day's midnight), and runs a
-// day past the month's end into the next month. NaN for no time.
+/** The expiry's time as the core reads it (above), or NaN for none. */
 function signInExpiryMs(text) {
   const m = typeof text === 'string' ? SIGN_IN_RFC3339.exec(text) : null;
   if (!m) return NaN;
@@ -895,48 +798,15 @@ function signInExpiryMs(text) {
 }
 
 /**
- * The core's refusal of a storage helper's params (above), or null: none,
- * or not one this models (the core answers it). `origin` is the origin the
- * core reads (the page context's, the requester's key), `now` its clock.
+ * A sign-in whose expiry has passed by `now`: the core's refusal of it,
+ * else null (any other method, no expiry, or one the core's check already
+ * judged unreadable, which never gets this far).
  */
-function storageParamsRefusal(method, params, origin, now = Date.now()) {
-  const known = STORAGE_PARAM_KEYS[method];
-  if (!known) return null;
-  const keys = storageParamKeys(params);
-  if (keys === undefined) return null;
-  const unknown = keys.find((key) => !known.includes(key));
-  if (unknown !== undefined) {
-    return invalidStorageParams('unsupported_option', `unknown parameter "${unknown}"`, { option: unknown });
-  }
-  const field = (name) => storageParam(params, name);
-  if (method === 'swarm_addBatch') {
-    const batchId = field('batchId');
-    if (typeof batchId !== 'string' || !BATCH_ID_HEX.test(batchId)) {
-      return invalidStorageParams('invalid_batch_id', 'batchId must be 64 hex characters');
-    }
-    return relayRefusal(field('relay'));
-  }
-  const nonce = field('nonce');
-  if (typeof nonce !== 'string' || !SIGN_IN_NONCE.test(nonce)) {
-    return invalidStorageParams('invalid_params', 'nonce must be at least 8 alphanumeric characters');
-  }
-  const expiry = field('expirationTime');
-  if (expiry !== undefined) {
-    // The pattern, then a time the core's Date.parse reads, then not past.
-    const ms = signInExpiryMs(expiry);
-    if (!Number.isFinite(ms)) return invalidStorageParams('invalid_params', 'expirationTime must be an RFC 3339 time');
-    if (ms <= now) return invalidStorageParams('invalid_params', 'expirationTime is in the past');
-  }
-  if (typeof origin !== 'string' || signInWebOrigin(origin)) return null;
-  let parses = true;
-  try {
-    new URL(origin);
-  } catch {
-    parses = false;
-  }
-  return parses
-    ? invalidStorageParams('unsupported_origin', 'Only https pages can sign in')
-    : invalidStorageParams('unsupported_origin', 'Only web pages can sign in');
+function signInExpiryRefusal(method, params, now = Date.now()) {
+  if (method !== 'swarm_signIn' || params === null || typeof params !== 'object' || Array.isArray(params)) return null;
+  if (!Object.hasOwn(params, 'expirationTime')) return null;
+  const ms = signInExpiryMs(params.expirationTime);
+  return Number.isFinite(ms) && ms <= now ? { ...SIGN_IN_PAST, data: { ...SIGN_IN_PAST.data } } : null;
 }
 
 /**
@@ -1020,6 +890,9 @@ function defaultDependencies() {
     // The core's `swarm.describe` of an add (page-swarm-core.js, freedom-core
     // #681), under the request's PageContext.
     describeAddBatch: (params, key, request) => backend().describeAddBatch(params, key, request),
+    // The core's check of a request's params before any prompt
+    // (page-swarm-core.js, freedom-core #766): its refusal, or null.
+    checkParams: (method, params, key, request) => backend().checkParams(method, params, key, request),
     getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
     // `extra`: a feed or signing rule's `signerActive` (swarm-permissions.js).
     setAutoApprove: (key, type, enabled, page, extra = {}) =>
@@ -1088,6 +961,7 @@ function createSwarmDispatchers(deps = {}) {
     revokeActPublisher,
     grantStorage,
     describeAddBatch,
+    checkParams,
     getAutoApprove,
     setAutoApprove,
     feedSigningIdentity,
@@ -1216,6 +1090,52 @@ function createSwarmDispatchers(deps = {}) {
     return { record };
   }
 
+  /**
+   * freedom-core #766 (cored 0.51.0): the core's check of the request's
+   * params (`checkParams`), first: before the manifest sheet's check, any
+   * touch, grant prompt or grant write, a rule's path and the unlock. A
+   * refusal settles the connection, read again where the mirror can't be
+   * sure of it (`observeGrant`), so the right error goes: for a connected
+   * site the core's refusal is the page's answer, and nothing after the
+   * check is shown, written or handed over; a site that isn't connected
+   * keeps main's not_connected for an invalid call, with no sheet. A check
+   * the core couldn't make (a protocol error: a core without it, the grants
+   * not moved yet) leaves the request to decide, which checks everything
+   * again. Resolves `{ refused }`, or `{ connected }`: whether the mirror
+   * held the site's connection at the check; for one it didn't, the check
+   * is asked again right after the sheet connects it (`checkedAfterSheet`).
+   */
+  async function paramsCheckFirst(context, nameCheck) {
+    const connected = Boolean(getPermission(context.requester.key));
+    const refusal = await askParamsCheck(context);
+    if (!refusal) return { connected };
+    const start = await observeGrant(context, nameCheck);
+    if (start.refused) return { refused: start.refused };
+    return { refused: start.record ? { error: refusal } : error(NOT_CONNECTED) };
+  }
+
+  /**
+   * The check again for a site the manifest sheet has just connected, right
+   * after the connection and before anything else (the sheet itself may
+   * already have granted or unlocked): the core's refusal, or null.
+   */
+  async function checkedAfterSheet(context, checked) {
+    if (checked.connected) return null;
+    const refusal = await askParamsCheck(context);
+    return refusal ? { error: refusal } : null;
+  }
+
+  // The check's refusal, or null: anything that keeps the check from being
+  // made, a throw included, leaves the request to decide.
+  async function askParamsCheck(context) {
+    const { requester, method, params } = context;
+    try {
+      return (await checkParams(method, params, requester.key, { context })) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /** `eager`: a requestAccess's check (connecting), else another call's. */
   async function refreshManifest(context, keyless, eager) {
     const { requester } = context;
@@ -1250,9 +1170,7 @@ function createSwarmDispatchers(deps = {}) {
       // core confirmed (`claimConnection`), never for one another tab made.
       const arrival = outcome.ok && !eager ? claimConnection(requester.key, mark) : 0;
       if (arrival) announceConnect(context, arrival);
-      // A sheet was shown: a wait, after which what a request read before it
-      // is read again (storage's add, `manifestFresh`'s `sheetShown`).
-      return { ...outcome, sheet: true };
+      return outcome;
     } finally {
       signal?.removeEventListener?.('abort', release);
       release();
@@ -1308,19 +1226,12 @@ function createSwarmDispatchers(deps = {}) {
     armDocument(context);
     let cached = manifestChecks.get(document);
     if (!cached || (eager && !cached.eager)) {
-      const entry = { eager, settled: false };
-      entry.promise = refreshManifest(context, keyless, eager).finally(() => {
-        entry.settled = true;
-      });
-      cached = entry;
+      cached = { eager, promise: refreshManifest(context, keyless, eager) };
       manifestChecks.set(document, cached);
     }
-    // Whether this call waited for a sheet: its own check's, or one still
-    // under way when it came; never an earlier call's settled one.
-    const waited = !cached.settled;
     const outcome = await cached.promise;
     if (outcome.error && !outcome.keep && manifestChecks.get(document) === cached) manifestChecks.delete(document);
-    return { ...outcome, sheetShown: waited && outcome.sheet === true };
+    return outcome;
   }
 
   /**
@@ -1498,12 +1409,16 @@ function createSwarmDispatchers(deps = {}) {
     const isSend = SEND_METHODS.has(method);
     const nameCheck = isSend ? {} : keyless;
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
+    const checked = await paramsCheckFirst(context, nameCheck);
+    if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
     const grant = await observeGrant(context, nameCheck);
     if (grant.refused) return grant.refused;
     if (!grant.record) return error(NOT_CONNECTED);
+    const late = await checkedAfterSheet(context, checked);
+    if (late) return late;
     // The tier from the same record as the connection.
     const granted = Boolean(grant.record.messaging);
     // A standing rule is chosen only outside Agent custody, read live now.
@@ -1586,12 +1501,16 @@ function createSwarmDispatchers(deps = {}) {
     // What it opens is the user's: keyless once the name moves.
     const keyless = { keyless: error(NO_ADDRESS) };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    const checked = await paramsCheckFirst(context, keyless);
+    if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
     const grant = await observeGrant(context, keyless);
     if (grant.refused) return grant.refused;
     if (!grant.record) return error(NOT_CONNECTED);
+    const late = await checkedAfterSheet(context, checked);
+    if (late) return late;
     const previous = actConsents.get(key) || Promise.resolve();
     let release;
     const tail = previous.then(
@@ -1718,6 +1637,8 @@ function createSwarmDispatchers(deps = {}) {
     // public. Every refusal before it answers keyless.
     const nameCheck = {};
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
+    const checked = await paramsCheckFirst(context, nameCheck);
+    if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
@@ -1725,6 +1646,8 @@ function createSwarmDispatchers(deps = {}) {
     if (grant.refused) return grant.refused;
     const permission = grant.record;
     if (!permission) return error(NOT_CONNECTED);
+    const late = await checkedAfterSheet(context, checked);
+    if (late) return late;
     // A standing rule is chosen only outside Agent custody, read live now.
     // A request that goes to its prompt keeps it, whatever custody does
     // next; one the rule answers reads custody again just before its upload.
@@ -1781,12 +1704,16 @@ function createSwarmDispatchers(deps = {}) {
     if (!key) return error(NO_ADDRESS);
     const keyless = { keyless: error(NO_ADDRESS) };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    const checked = await paramsCheckFirst(context, keyless);
+    if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
     const grant = await observeGrant(context, keyless);
     if (grant.refused) return grant.refused;
     if (!grant.record) return error(NOT_CONNECTED);
+    const late = await checkedAfterSheet(context, checked);
+    if (late) return late;
     try {
       const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
       if (refused) return refused;
@@ -1815,56 +1742,24 @@ function createSwarmDispatchers(deps = {}) {
     // origin are the user's: keyless once the name moves.
     const keyless = { keyless: error(NO_ADDRESS) };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    // Invalid params (`storageParamsRefusal`, the core's own checks) are
-    // answered as the core answers them, before any sheet, prompt or write:
-    // the connection first, resolved where the mirror is unsure (a record
-    // hidden while a write is out), so a site that isn't connected keeps
-    // main's not_connected; then, for a connected one, the core's refusal.
-    // No manifest sheet is shown for such a call: its consent could grant
-    // the connection, storage and its rule (Allow all) for a request that
-    // can't run. Read again before each write below, after each wait: a
-    // sign-in's expiry can pass while a prompt is open.
-    const refusedParams = () => storageParamsRefusal(method, params, key);
-    const invalid = refusedParams();
-    if (invalid) {
-      const connected = await observeGrant(context, keyless);
-      if (connected.refused) return connected.refused;
-      if (!connected.record) return error(NOT_CONNECTED);
-      return { error: invalid };
-    }
-    // An add's params are the core's own to judge too (add_batch.rs
-    // `add_params`, `validate_relay`), and some only it can: a relay host
-    // whose IDNA reading the core refuses (its bidi rules) where WHATWG's URL
-    // takes it. So a site holding storage access has its add described
-    // first, before the sheet and anything written, and the core's refusal
-    // is the answer. The core describes an add only for a site with storage
-    // access (`Describe::start`: `storage_not_granted`): for any other, the
-    // add is described after its grant, which an add the core then refuses
-    // can leave behind; freedom-core #766's params check, which needs no
-    // storage grant, judges it first once it is pinned.
-    let firstBatch = null;
-    if (method === 'swarm_addBatch') {
-      const start = await observeGrant(context, keyless);
-      if (start.refused) return start.refused;
-      if (start.record?.storage?.grantedAt) {
-        let described;
-        try {
-          described = await describeAddBatch(params, key, { context });
-        } catch (err) {
-          return { error: failure(err, 'Could not read the batch') };
-        }
-        if (described?.error) return { error: described.error };
-        firstBatch = storageBatch(described?.result);
-        if (!firstBatch) return { error: { code: INTERNAL_ERROR_CODE, message: 'Could not read the batch' } };
-        if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-      }
-    }
+    // The core's check of the params, before the sheet and anything
+    // written (`paramsCheckFirst`): no storage grant is needed for it, so an
+    // invalid sign-in or add never gets that grant or its rule. What needs
+    // the moment is main's to read again: a sign-in's expiry, right before
+    // each write and the sign-in's prompt, after each wait
+    // (`signInExpiryRefusal`), and an add's description after the storage
+    // grant, before its prompt.
+    const checked = await paramsCheckFirst(context, keyless);
+    if (checked.refused) return checked.refused;
+    const refusedParams = () => signInExpiryRefusal(method, params);
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
     const grant = await observeGrant(context, keyless);
     if (grant.refused) return grant.refused;
     if (!grant.record) return error(NOT_CONNECTED);
+    const late = await checkedAfterSheet(context, checked);
+    if (late) return late;
     // Again after the sheet's wait, before the grant's prompt.
     const staleBeforePrompt = refusedParams();
     if (staleBeforePrompt) return { error: staleBeforePrompt };
@@ -1892,11 +1787,7 @@ function createSwarmDispatchers(deps = {}) {
     let ruled = false;
     if (perCall) {
       let batch = null;
-      if (method === 'swarm_addBatch' && firstBatch && heldBefore && !manifest.sheetShown) {
-        // Described first, and nothing waited since: that reading is the
-        // prompt's.
-        batch = firstBatch;
-      } else if (method === 'swarm_addBatch') {
+      if (method === 'swarm_addBatch') {
         // The core's own reading of the batch and its claim check, before
         // any per-call prompt: a request it refuses gets its error and no
         // prompt, and the prompt shows the reading, never the page's text
@@ -2431,12 +2322,16 @@ function createSwarmDispatchers(deps = {}) {
     const keyless = { keyless: error(NO_ADDRESS) };
     const nameCheck = discloses ? keyless : {};
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
+    const checked = await paramsCheckFirst(context, nameCheck);
+    if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
     const grant = await observeGrant(context, nameCheck);
     if (grant.refused) return grant.refused;
     if (!grant.record) return error(NOT_CONNECTED);
+    const late = await checkedAfterSheet(context, checked);
+    if (late) return late;
     // A shared-secrets request main would refuse gets its -32602 and no
     // prompt: the user is never asked to approve one that can't succeed.
     let promptParams = params;
@@ -2637,5 +2532,5 @@ module.exports = {
   SWARM_PAGE_METHODS,
   createSwarmDispatchers,
   registerSwarmPageEvents,
-  storageParamsRefusal,
+  signInExpiryRefusal,
 };
