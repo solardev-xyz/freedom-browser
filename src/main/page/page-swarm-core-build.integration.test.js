@@ -1220,6 +1220,93 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     await reset();
   });
 
+  // Codex on #1651's second look. (A) A check the client never sent
+  // (`busy`: every outstanding slot taken, free again once it was refused)
+  // gets the request's own 4900 busy before any prompt, every prompt that
+  // would show approved with "Always allow": no storage grant or rule. (B)
+  // The frame a request must fit is the client's own measure at the ID it
+  // takes: a sign-in two bytes under one frame there, which the widest ID
+  // would put over it, is asked of the core and gets the grant's prompt.
+  test("a check the client didn't send is the request's busy, before any prompt; a request just under one frame is checked", async () => {
+    const permissions = require(SRC_PATH('swarm/swarm-permissions.js'));
+    const { writePageParams } = require(SRC_PATH('core/swarm-typed.js'));
+    const { methodRow } = require(SRC_PATH('page/page-methods.js'));
+    const { MAX_PAYLOAD } = require(SRC_PATH('core/frame.js'));
+    const page = { origin: KEY, top_origin: KEY, frame: 1, navigation: 1, agent: false };
+    const reset = async () => {
+      if (!(await permissions.confirmPermission(KEY))) await permissions.grantPermission(KEY, { page });
+      if ((await permissions.confirmPermission(KEY))?.storage?.grantedAt) await permissions.revokeStorage(KEY, { page });
+      if (permissions.getAutoApprove(KEY, 'storage')) await permissions.setAutoApprove(KEY, 'storage', false, { page });
+    };
+    const approveAll = (shown) => async (spec) => {
+      shown.push(spec.kind);
+      return { approve: true, choices: spec.choices(spec.view?.grantMode ? {} : { alwaysAllow: true }) };
+    };
+    const client = world.client;
+    const request = client.request;
+    const maxPending = client.maxPending;
+    try {
+      for (const [method, params] of [['swarm_signIn', { nonce: 'short' }], ['swarm_addBatch', { batchId: 'zz' }]]) {
+        await reset();
+        client.maxPending = 0;
+        client.request = (coreMethod, body, ...rest) => {
+          const out = request.call(client, coreMethod, body, ...rest);
+          if (coreMethod === 'swarm.describe' && body?.check === 'params') client.maxPending = maxPending;
+          return out;
+        };
+        const shown = [];
+        const before = world.sent.length;
+        const asked = await ask(method, params, approveAll(shown));
+        client.request = request;
+        const after = await permissions.confirmPermission(KEY);
+        // Main asked for the check alone, which the client refused unsent.
+        expect({ method, answer: asked.answer, shown, asked: world.sent.slice(before).filter((name) => name.startsWith('swarm.')), storage: Boolean(after?.storage?.grantedAt), rule: permissions.getAutoApprove(KEY, 'storage') }).toEqual({
+          method,
+          answer: { error: { code: 4900, message: 'busy', data: { reason: 'busy' } } },
+          shown: [],
+          asked: ['swarm.describe'],
+          storage: false,
+          rule: false,
+        });
+      }
+      // Just under one frame at the next ID.
+      await reset();
+      const framed = (id, nonce) =>
+        Buffer.byteLength(
+          JSON.stringify({
+            type: 'request',
+            id,
+            method: 'swarm.request',
+            params: {
+              method: { string: 'swarm_signIn' },
+              params: writePageParams('swarm_signIn', { nonce }).typed,
+              approval: 'user',
+              deadline_ms: methodRow('swarm', 'swarm_signIn').timeoutMs,
+            },
+            context: { caller: 'page', page },
+          })
+        );
+      const id = client.current.nextId;
+      const nonce = 'k'.repeat(MAX_PAYLOAD - framed(id, '') - 2);
+      expect(framed(Number.MAX_SAFE_INTEGER, nonce)).toBeGreaterThan(MAX_PAYLOAD);
+      const shown = [];
+      const before = world.sent.length;
+      const asked = await ask('swarm_signIn', { nonce }, async (spec) => {
+        shown.push(spec.kind);
+        return { approve: false };
+      });
+      expect({ answer: asked.answer.error?.code, shown, checked: world.sent.slice(before).includes('swarm.describe') }).toEqual({
+        answer: 4001,
+        shown: ['swarm.storage'],
+        checked: true,
+      });
+    } finally {
+      client.request = request;
+      client.maxPending = maxPending;
+      await reset();
+    }
+  });
+
   test('the core never restarted, and nothing went to the setup screen', () => {
     expect(world.exits).toEqual([]);
     expect(world.events.filter((e) => e.route_to_setup)).toEqual([]);

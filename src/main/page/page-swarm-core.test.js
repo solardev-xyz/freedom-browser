@@ -42,7 +42,7 @@ const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const { EventEmitter } = require('events');
 const { SigningKey } = require('ethers');
 const { STATE_UNKNOWN_MESSAGE } = require('../core/core-client');
-const { KIND_ABORT } = require('../core/frame');
+const { KIND_ABORT, MAX_PAYLOAD } = require('../core/frame');
 const { SwarmIoPool } = require('../core/swarm-io-pool');
 const { readTyped, writePageParams, writeTyped } = require('../core/swarm-typed');
 const { rowFor, feedUpdateAddress } = require('../core/swarm-grammar');
@@ -1072,6 +1072,94 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     expect(await page.ask('swarm_signIn', { nonce: '"'.repeat(520000) })).toEqual({ error: SHORT_NONCE });
     expect(env.core().checks()).toHaveLength(1);
     expect(env.prompts()).toEqual([]);
+  });
+
+  // Codex on #1651's second look (B): the frame a request must fit is the
+  // client's own measure, at the ID it really takes (only a request waiting
+  // for the core reserves the widest), with the approval the request goes
+  // with or none. A sign-in a few bytes under one frame at its ID, which the
+  // widest ID would put over it, is checked, and asks for the grant.
+  test("a sign-in just under one frame at the client's ID is checked and asks for the grant, though the widest ID wouldn't fit it", async () => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.state.storage = false;
+    const page = env.tab(WEB_URL);
+    const pageContext = { origin: WEB_KEY, top_origin: WEB_KEY, frame: 1000 + page.guest.id, navigation: page.navigation, agent: false };
+    const framed = (id, nonce) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          type: 'request',
+          id,
+          method: 'swarm.request',
+          params: {
+            method: { string: 'swarm_signIn' },
+            params: writePageParams('swarm_signIn', { nonce }).typed,
+            approval: 'user',
+            deadline_ms: methodRow('swarm', 'swarm_signIn').timeoutMs,
+          },
+          context: { caller: 'page', page: pageContext },
+        })
+      );
+    // Two bytes under at the next ID, with room for its digits to grow by one.
+    const id = env.client.current.nextId;
+    const nonce = 'k'.repeat(MAX_PAYLOAD - framed(id, '') - 2);
+    expect(framed(id, nonce)).toBe(MAX_PAYLOAD - 2);
+    expect(framed(Number.MAX_SAFE_INTEGER, nonce)).toBeGreaterThan(MAX_PAYLOAD);
+    const asked = page.ask('swarm_signIn', { nonce });
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { method: 'swarm_signIn', grantMode: true } });
+    expect(env.core().checks()).toHaveLength(1);
+    env.decide(env.prompts()[0].handle, false);
+    expect((await asked).error).toMatchObject({ code: 4001 });
+  });
+
+  // Codex on #1651's second look (A): only a protocol error the core
+  // answered leaves the request to decide. A check the client never sent
+  // (`busy`: every one of its outstanding slots taken) gets the request's
+  // own answer for that, 4900 busy, before any prompt: even with the slots
+  // free again while the user decided, and every prompt approved with
+  // "Always allow", no storage grant, rule or last use is written for a
+  // call the core would refuse.
+  test.each([
+    ['a sign-in', 'swarm_signIn', { nonce: 'short' }],
+    ['an add', 'swarm_addBatch', { batchId: 'zz' }],
+  ])("%s whose check the client refuses unsent as busy: 4900 busy before any prompt, nothing written", async (_label, method, params) => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.state.storage = false;
+    const page = env.tab(WEB_URL);
+    // Every slot taken for the check, and free again once it was refused.
+    const maxPending = env.client.maxPending;
+    env.client.maxPending = 0;
+    const request = env.client.request.bind(env.client);
+    env.client.request = (coreMethod, body, ...rest) => {
+      const out = request(coreMethod, body, ...rest);
+      if (coreMethod === 'swarm.describe' && body?.check === 'params') env.client.maxPending = maxPending;
+      return out;
+    };
+    let settled = false;
+    const asked = page.ask(method, params).finally(() => {
+      settled = true;
+    });
+    const decided = new Set();
+    while (!settled) {
+      for (const prompt of env.prompts()) {
+        if (decided.has(prompt.handle)) continue;
+        decided.add(prompt.handle);
+        env.decide(prompt.handle, true, prompt.view?.grantMode ? {} : { alwaysAllow: true });
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(await asked).toEqual({ error: { code: 4900, message: 'busy', data: { reason: 'busy' } } });
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.storageWrites).toEqual([]);
+    expect(env.state.ruleGrants).toEqual([]);
+    expect(env.state.lastUsedWrites).toBe(0);
+    expect(env.core().checks()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+    expect(env.client.maxPending).toBe(maxPending);
+    // Its slots free, the same call gets the core's check.
+    refuseChecks(env, SHORT_NONCE);
+    expect(await page.ask(method, params)).toEqual({ error: SHORT_NONCE });
+    expect(env.core().checks()).toHaveLength(1);
   });
 
   // Codex on #1651 (B): main's own refusal of a subscription's `history`

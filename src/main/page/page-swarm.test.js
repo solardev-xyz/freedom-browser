@@ -147,6 +147,8 @@ function setup({ grantsLoaded } = {}) {
     dispatchers: createSwarmDispatchers({
       identityWalletEnabled: () => state.enabled,
       execute,
+      // The params check is the core's: this suite's requests answer without one.
+      checkParams: async () => null,
       ...(grantsLoaded ? { grantsLoaded } : {}),
     }),
     hooks: { onTrace: (entry) => trace.push(entry) },
@@ -520,6 +522,8 @@ describe('connect after a permission manifest sheet (#1158)', () => {
       getAutoApprove: () => true,
       isVaultUnlocked: async () => true,
       execute: async () => ({ result: { connected: true } }),
+      // The params check is the core's: this suite's requests answer without one.
+      checkParams: async () => null,
       guestContents: () => ({ isDestroyed: () => false }),
       inCustody: () => false,
     });
@@ -621,6 +625,8 @@ describe("a sign-in's expiry that passes while its approval is being written", (
       identityWalletEnabled: () => true,
       checkManifest: async () => ({ kind: 'legacy' }),
       execute,
+      // The params check is the core's: this suite's requests answer without one.
+      checkParams: async () => null,
       guestContents: () => ({ isDestroyed: () => false }),
       inCustody: () => false,
     });

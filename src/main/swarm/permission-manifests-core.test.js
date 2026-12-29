@@ -1000,6 +1000,8 @@ describe("Permissions opening on a manifest site keeps the manifest's later feed
     const dispatchers = createSwarmDispatchers({
       identityWalletEnabled: () => true,
       execute,
+      // The params check is the core's: this suite's requests answer without one.
+      checkParams: async () => null,
       guestContents: () => liveGuest(),
       inCustody: () => false,
       isVaultUnlocked: async () => true,

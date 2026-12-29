@@ -1118,18 +1118,22 @@ function createSwarmDispatchers(deps = {}) {
    * site the core's refusal is the page's answer, and nothing after the
    * check is shown, written or handed over; a site that isn't connected
    * keeps main's not_connected for an invalid call, with no sheet. A check
-   * the core couldn't make (a protocol error: a core without it, the grants
-   * not moved yet) leaves the request to decide, which checks everything
-   * again. `ownRefusal`, a tier's own refusal of params the core's check
-   * passed (a subscription's `history`), is taken as the core's is.
+   * the core answered it couldn't make (a protocol error: a core without
+   * it, the grants not moved yet) leaves the request to decide, which
+   * checks everything again; one main couldn't send (`busy`, no core, past
+   * a frame) is refused with the request's own answer (`checkParams`).
+   * `approved`: whether this tier's request goes with an approval, which
+   * the frame it must fit holds. `ownRefusal`, a tier's own refusal of
+   * params the core's check passed (a subscription's `history`), is taken
+   * as the core's is.
    * Resolves `{ refused }`, or `{ connected }`: whether the mirror held the
    * site's connection at the check; for one it didn't, the check is asked
    * again right after the sheet connects it (`checkedAfterSheet`).
    */
-  async function paramsCheckFirst(context, nameCheck, ownRefusal = () => null) {
+  async function paramsCheckFirst(context, nameCheck, { approved, ownRefusal = () => null }) {
     const connected = Boolean(getPermission(context.requester.key));
-    const refusal = (await askParamsCheck(context)) ?? ownRefusal();
-    if (!refusal) return { connected, ownRefusal };
+    const refusal = (await askParamsCheck(context, approved)) ?? ownRefusal();
+    if (!refusal) return { connected, approved, ownRefusal };
     const start = await observeGrant(context, nameCheck);
     if (start.refused) return { refused: start.refused };
     return { refused: start.record ? { error: refusal } : error(NOT_CONNECTED) };
@@ -1143,16 +1147,16 @@ function createSwarmDispatchers(deps = {}) {
    */
   async function checkedAfterSheet(context, checked) {
     if (checked.connected) return null;
-    const refusal = (await askParamsCheck(context)) ?? checked.ownRefusal();
+    const refusal = (await askParamsCheck(context, checked.approved)) ?? checked.ownRefusal();
     return refusal ? { error: refusal } : null;
   }
 
-  // The check's refusal, or null: anything that keeps the check from being
-  // made, a throw included, leaves the request to decide.
-  async function askParamsCheck(context) {
+  // The check's refusal, or null: a throw of main's own code (a backend
+  // without the check) leaves the request to decide.
+  async function askParamsCheck(context, approved) {
     const { requester, method, params } = context;
     try {
-      return (await checkParams(method, params, requester.key, { context })) ?? null;
+      return (await checkParams(method, params, requester.key, { context, approved })) ?? null;
     } catch {
       return null;
     }
@@ -1416,7 +1420,10 @@ function createSwarmDispatchers(deps = {}) {
     // A subscription's `history` main refuses itself (`historyRefusal`),
     // after the core's check and as its refusal is, before the manifest
     // check and any prompt.
-    const checked = await paramsCheckFirst(context, nameCheck, () => historyRefusal(method, params));
+    const checked = await paramsCheckFirst(context, nameCheck, {
+      approved: isSend,
+      ownRefusal: () => historyRefusal(method, params),
+    });
     if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
@@ -1508,7 +1515,7 @@ function createSwarmDispatchers(deps = {}) {
     // What it opens is the user's: keyless once the name moves.
     const keyless = { keyless: error(NO_ADDRESS) };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    const checked = await paramsCheckFirst(context, keyless);
+    const checked = await paramsCheckFirst(context, keyless, { approved: true });
     if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
@@ -1644,7 +1651,7 @@ function createSwarmDispatchers(deps = {}) {
     // public. Every refusal before it answers keyless.
     const nameCheck = {};
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
-    const checked = await paramsCheckFirst(context, nameCheck);
+    const checked = await paramsCheckFirst(context, nameCheck, { approved: true });
     if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };
@@ -1711,7 +1718,7 @@ function createSwarmDispatchers(deps = {}) {
     if (!key) return error(NO_ADDRESS);
     const keyless = { keyless: error(NO_ADDRESS) };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-    const checked = await paramsCheckFirst(context, keyless);
+    const checked = await paramsCheckFirst(context, keyless, { approved: false });
     if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, keyless, false);
     if (manifest.error) return { error: manifest.error };
@@ -1756,7 +1763,7 @@ function createSwarmDispatchers(deps = {}) {
     // each write and the sign-in's prompt, after each wait
     // (`signInExpiryRefusal`), and an add's description after the storage
     // grant, before its prompt.
-    const checked = await paramsCheckFirst(context, keyless);
+    const checked = await paramsCheckFirst(context, keyless, { approved: STORAGE_PER_CALL.has(method) });
     if (checked.refused) return checked.refused;
     const refusedParams = () => signInExpiryRefusal(method, params);
     const manifest = await manifestFresh(context, keyless, false);
@@ -2329,7 +2336,7 @@ function createSwarmDispatchers(deps = {}) {
     const keyless = { keyless: error(NO_ADDRESS) };
     const nameCheck = discloses ? keyless : {};
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
-    const checked = await paramsCheckFirst(context, nameCheck);
+    const checked = await paramsCheckFirst(context, nameCheck, { approved: true });
     if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };

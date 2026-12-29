@@ -75,7 +75,6 @@
 
 const defaultLog = require('../logger');
 const { readPlain, readTyped, writePageParams } = require('../core/swarm-typed');
-const { MAX_PAYLOAD } = require('../core/frame');
 const { paramParts, rowFor } = require('../core/swarm-grammar');
 const { watchdogMs } = require('../core/core-deadlines');
 const { isStateUnknown } = require('../core/core-client');
@@ -103,11 +102,10 @@ const INVALID_PARAMS = Object.freeze({ code: -32602, message: 'Invalid parameter
 // A request past one frame, which the client refuses unsent
 // (service-client.js `send`), as `failure` answers that refusal.
 const TOO_LARGE = Object.freeze({ code: INTERNAL_ERROR_CODE, message: 'Request too large' });
-// The widest request ID the client writes (service-client.js `MAX_ID`).
-const WIDEST_ID = Number.MAX_SAFE_INTEGER;
-// The two methods the params check covers that main hands over with no
-// approval (freedom-core #770); every other one it checks goes approved.
-const HANDED_OVER = new Set(['swarm_getUploadStatus', 'swarm_subscribe']);
+// The protocol errors with which the core says it couldn't make the params
+// check (freedom-core #766): the grants not moved yet, a core without the
+// check (or a malformed one), a caller it doesn't take. The request decides.
+const CHECK_NOT_MADE = new Set(['not_moved', 'invalid_argument', 'forbidden']);
 // As the core's admission answers a page's request it has no place for
 // (D5), and as main answers one whose result it has no room to hold.
 const BUSY = Object.freeze({ code: 4900, message: 'busy', data: Object.freeze({ reason: 'busy' }) });
@@ -508,46 +506,62 @@ function createSwarmCoreExecute(deps = {}) {
    * part is served: the core asks for none, and the event loop answers the
    * check as it reads it. Resolves the request's own refusal (`{ code,
    * message, data? }`, exactly what `swarm.request` would answer for these
-   * params), or null: the params pass, or the check couldn't be made (a
-   * protocol error: `not_moved` before the grants move, `invalid_argument`
-   * from a core without the check, no core, an answer main can't read), and
-   * the request, which checks everything again, decides.
+   * params), or null: the params pass, or the core answered that it
+   * couldn't make the check (`CHECK_NOT_MADE`: `not_moved` before the
+   * grants move, `invalid_argument` from a core without it), and the
+   * request, which checks everything again, decides. `approved`: whether
+   * the request goes with an approval (`user` or `auto`, the same length).
    *
-   * What main itself won't send is the request's refusal here, before the
-   * core is asked, so it never waits for a consent the request can't use:
-   * params `send` can't carry (bytes past 64 KiB where no method reads
-   * data, which neither main's reader nor the core's takes) get its
-   * INVALID_PARAMS, and a request no frame holds, measured as the client
-   * frames it, with the widest ID and the approval it goes with (none for
-   * a hand-off) but no approved owner, its TOO_LARGE.
+   * Only an answer from the core leaves the request to decide. What keeps
+   * main from asking, or from sending the request, is the request's own
+   * answer here, before any consent the request couldn't use:
+   * - main not running the core or its shell: NOT_RUNNING; a key no name
+   *   check passes: NO_ADDRESS;
+   * - params `send` can't carry (bytes past 64 KiB where no method reads
+   *   data, which neither main's reader nor the core's takes):
+   *   INVALID_PARAMS;
+   * - a request no frame holds (`fitsOneFrame`, the client's own measure,
+   *   with the approval it goes with but no approved owner): TOO_LARGE;
+   * - a check the client didn't send (`busy` past its outstanding
+   *   requests, the core gone, the page's request ended) or that got no
+   *   answer once sent: `failure`'s answer, as the request's would be.
+   * A check too large for its frame where its request isn't (its
+   * `check` member past an unapproved request's size) can't be made: the
+   * request decides.
    */
-  execute.checkParams = async function checkParams(method, params, key, { context = null } = {}) {
-    if (!context?.requester || bindingOf(context.requester) === false) return null;
+  execute.checkParams = async function checkParams(method, params, key, { context = null, approved = true } = {}) {
+    if (!context?.requester) return null;
+    if (bindingOf(context.requester) === false) return error(NO_ADDRESS).error;
     const client = read(coreClient);
-    if (!client) return null;
+    if (!client || !read(swarmShell)) return error(NOT_RUNNING).error;
     let typed;
     try {
       ({ typed } = encodeRequest(method, params, false).encoded);
     } catch {
-      return { ...INVALID_PARAMS };
+      return error(INVALID_PARAMS).error;
     }
     const deadlineMs = methodRow('swarm', method)?.timeoutMs ?? null;
     const requestContext = { caller: 'page', page: pageContextOf(context) };
     const sent = { method: { string: method }, params: typed };
-    if (!HANDED_OVER.has(method)) sent.approval = 'user';
+    if (approved) sent.approval = 'user';
     if (deadlineMs !== null) sent.deadline_ms = deadlineMs;
-    const framed = { type: 'request', id: WIDEST_ID, method: METHOD, params: sent, context: requestContext };
-    if (Buffer.byteLength(JSON.stringify(framed), 'utf8') > MAX_PAYLOAD) return { ...TOO_LARGE };
+    if (!client.fitsOneFrame(METHOD, sent, requestContext)) return error(TOO_LARGE).error;
     const body = { method: { string: method }, params: typed, check: 'params' };
     if (deadlineMs !== null) body.deadline_ms = deadlineMs;
+    if (!client.fitsOneFrame(DESCRIBE, body, requestContext)) return null;
+    let written = false;
     let reply;
     try {
       reply = await client.request(DESCRIBE, body, requestContext, {
         watchdogMs: watchdogMs(DESCRIBE, deadlineMs ?? undefined),
         signal: context.signal,
+        onSent: () => {
+          written = true;
+        },
       });
-    } catch {
-      return null;
+    } catch (err) {
+      if (written && CHECK_NOT_MADE.has(err?.code)) return null;
+      return failure(err).error;
     }
     if (!isPlainObject(reply) || !Object.hasOwn(reply, 'error_typed') || Object.keys(reply).length !== 1) return null;
     const answer = pageAnswer(reply);
