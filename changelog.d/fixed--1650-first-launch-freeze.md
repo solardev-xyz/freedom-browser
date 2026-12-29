@@ -1,0 +1,1 @@
+- The browser no longer freezes for a second or more about a minute after a new profile's first launch ([#1650](https://github.com/solardev-xyz/freedom-browser/pull/1650))
