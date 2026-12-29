@@ -1514,7 +1514,37 @@ function colibriTxLookupUnbound(method, params, result) {
   return `Colibri's proven ${method} answer is not for the requested transaction`;
 }
 
-async function requestRpcUrl(url, method, params, timeoutMs, { signal } = {}) {
+// An answer larger than the caller's maxResponseBytes. Worded and coded as a
+// response-size limit, so a caller that narrows its window on one (Ant's log
+// scan, via the bridge's rankLogScanError) does so here too.
+class OversizedResponseError extends Error {
+  constructor(maxBytes) {
+    super(`response size exceeds ${maxBytes} bytes; narrow the block range`);
+    this.name = 'OversizedResponseError';
+    this.code = -32005;
+  }
+}
+
+// Reads a response body as JSON, giving up as soon as it passes `maxBytes`:
+// parsing tens of megabytes blocks the main process for a second or more.
+async function readBoundedJson(response, maxBytes) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.length;
+    if (length > maxBytes) throw new OversizedResponseError(maxBytes);
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks, length).toString('utf8'));
+}
+
+async function requestRpcUrl(
+  url,
+  method,
+  params,
+  timeoutMs,
+  { signal, maxResponseBytes = null } = {}
+) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (signal?.aborted) controller.abort();
@@ -1532,7 +1562,9 @@ async function requestRpcUrl(url, method, params, timeoutMs, { signal } = {}) {
       signal: controller.signal,
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
+    const data = maxResponseBytes
+      ? await readBoundedJson(response, maxResponseBytes)
+      : await response.json();
     if (data.error) {
       const error = new Error(data.error.message || 'RPC request failed');
       error.code = data.error.code;
@@ -1631,6 +1663,7 @@ function requestQuorumRound(
     deadlineMs = null,
     keeper = createErrorKeeper(null),
     quorumTimeoutMs = null,
+    maxResponseBytes = null,
     logRange = null,
     // Answers earlier rounds of the same range-capped log scan got
     // ({ url, result }): they count as votes, so an endpoint asked now can
@@ -1800,6 +1833,7 @@ function requestQuorumRound(
     urls.forEach((url, index) => {
       requestRpcUrl(url, method, params, endpointTimeoutMs, {
         signal: controllers[index].signal,
+        maxResponseBytes,
       }).then(
         (value) => {
           if (finished) return;
@@ -1994,6 +2028,7 @@ async function requestDirect(
     keeper = createErrorKeeper(null),
     signal,
     timeoutMs: requestedTimeoutMs = null,
+    maxResponseBytes = null,
     // Optional sink: set to { url } of the endpoint whose answer is returned,
     // so a follow-up query (checkLogTruncation) can go back to that endpoint.
     answeredBy = null,
@@ -2035,7 +2070,10 @@ async function requestDirect(
   for (const url of [...untried, ...retries].filter(serves)) {
     signal?.throwIfAborted();
     try {
-      const result = await requestRpcUrl(url, method, params, timeoutMs, { signal });
+      const result = await requestRpcUrl(url, method, params, timeoutMs, {
+        signal,
+        maxResponseBytes,
+      });
       if (logRange) noteLogRangeAnswer(chainId, url, logRange.span);
       if (answeredBy) answeredBy.url = url;
       return directResponse(chainId, url, result, includeTrust);
@@ -2111,6 +2149,7 @@ async function requestSource(
     background = false,
     directTimeoutMs = null,
     quorumTimeoutMs = null,
+    maxResponseBytes = null,
     logRange = null,
     directAnsweredBy = null,
   } = {}
@@ -2133,6 +2172,7 @@ async function requestSource(
       deadlineMs,
       keeper,
       quorumTimeoutMs,
+      maxResponseBytes,
       logRange,
     });
   }
@@ -2145,6 +2185,7 @@ async function requestSource(
       keeper,
       signal,
       timeoutMs: directTimeoutMs,
+      maxResponseBytes,
       answeredBy: directAnsweredBy,
       logRange,
     });
@@ -2189,6 +2230,11 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
       options.signal?.removeEventListener?.('abort', abort);
     };
   }
+  // Keeps a quorum member's oversized answer, which the quorum's own error
+  // does not name.
+  const keeper = createErrorKeeper((error) =>
+    error instanceof OversizedResponseError ? ERROR_RANK.REQUEST : ERROR_RANK.ENDPOINT
+  );
   let earlier;
   try {
     earlier = source === 'direct' && directUrl
@@ -2197,10 +2243,11 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
         method,
         probe.params,
         directUrlTimeoutMs(chainId, options.directTimeoutMs),
-        { signal: checkSignal }
+        { signal: checkSignal, maxResponseBytes: options.maxResponseBytes }
       )
       : await requestSource(source, chainId, method, probe.params, {
         ...rest,
+        keeper,
         signal: checkSignal,
         logRange: logRange && SOURCE_CAPABILITIES[source]?.logSpan === 'learned-per-endpoint'
           ? { ...logRange, span: probe.span, learn: false }
@@ -2208,6 +2255,10 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
       });
   } catch (err) {
     options.signal?.throwIfAborted();
+    // Too many earlier logs to read is still earlier logs.
+    if (err instanceof OversizedResponseError || keeper.final) {
+      throw new TruncatedLogsError(probe.evidence);
+    }
     log.verbose(
       `[chain-data] ${chainId} ${method} via ${source}: truncation check failed, ` +
         `answer accepted: ${safeErrorMessage(err)}`
@@ -2261,6 +2312,10 @@ async function request(
     directTimeoutMs = null,
     // Widens the quorum tier's budget for background work (never narrows it).
     quorumTimeoutMs = null,
+    // Refuses an RPC answer larger than this (OversizedResponseError) without
+    // reading the rest of it or parsing it. Only for a caller that can ask for
+    // less. Null: no limit.
+    maxResponseBytes = null,
     // Optional error -> ERROR_RANK classifier. When set, the most useful
     // failure across every tier and retry is kept and reported, and a
     // REQUEST-ranked one ends the request (see createErrorKeeper).
@@ -2358,6 +2413,7 @@ async function request(
         background,
         directTimeoutMs,
         quorumTimeoutMs,
+        maxResponseBytes,
         logRange: SOURCE_CAPABILITIES[source]?.logSpan === 'learned-per-endpoint' ? logRange : null,
         includeTrust,
         routeKey,
@@ -2416,6 +2472,7 @@ async function request(
           background,
           directTimeoutMs,
           quorumTimeoutMs,
+          maxResponseBytes,
           logRange,
           directUrl: directAnsweredBy.url || null,
           deadlineMs: sourceDeadlineMs(Number(chainId), {

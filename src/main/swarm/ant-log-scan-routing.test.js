@@ -120,7 +120,8 @@ const QUORUM_ONLY = ['myotis', 'colibri', 'quorum'];
 const DEFAULT_ORDER = ['myotis', 'colibri', 'quorum', 'direct'];
 
 function rpcReply(body) {
-  return Promise.resolve({ ok: true, status: 200, json: async () => body });
+  const chunks = [Buffer.from(JSON.stringify(body))];
+  return Promise.resolve({ ok: true, status: 200, body: chunks });
 }
 
 // One fetch behaviour. `{ kind, after }` delays it by `after` ms; a function
@@ -878,6 +879,60 @@ describe('silent truncation (#496)', () => {
     expect(got).toMatchObject({ result: [log(HEAD - 120)], source: 'quorum' });
     expect(got.fetches).toHaveLength(6);
   });
+});
+
+// Ant v0.5.81 reads every BatchCreated log ever emitted, about 44 MB. Parsing
+// that blocks the main process, so the download stops at the bridge's limit.
+describe('answers over the size limit', () => {
+  const LIMIT = LOG_SCAN_ROUTER_OPTIONS.maxResponseBytes;
+  const MB = 1024 * 1024;
+
+  test('the download is dropped at the limit, unparsed, and Ant halves its window', async () => {
+    useEndpoints({ a: FULL, b: FULL }, ['direct']);
+    let sent = 0;
+    global.fetch = jest.fn((url) => {
+      fetches.push(host(url));
+      return Promise.resolve({
+        ok: true,
+        body: (async function* endless() {
+          for (;;) {
+            sent += MB;
+            yield Buffer.alloc(MB, ' ');
+          }
+        })(),
+      });
+    });
+    const got = await scanOnce(logsOver(FULL_HISTORY));
+    expect(got).toMatchObject({ code: -32005, shrinks: true });
+    expect(got.message).toContain('response size exceeds');
+    expect(sent).toBe(LIMIT + MB);
+    // It depends on the query, so no other endpoint is asked for it.
+    expect(got.fetches).toEqual(['a']);
+  });
+
+  test('is not learned as a block-range cap: a sparse filter still gets the span', async () => {
+    const big = { kind: 'logs', logs: ['x'.repeat(LIMIT)] };
+    useEndpoints({ a: [big, 'success'] }, ['direct']);
+    expect(await scanOnce(logsOver(FULL_HISTORY))).toMatchObject({ shrinks: true });
+    expect(await scanOnce(logsOver(FULL_HISTORY))).toMatchObject({
+      result: LOGS,
+      source: 'direct',
+    });
+  });
+
+  test.each([['quorum'], ['direct']])(
+    'earlier logs too large to read still prove a %s answer cut short',
+    async (source) => {
+      const log = { blockNumber: `0x${(HEAD - 120).toString(16)}` };
+      const cut = (_span, { toBlock }) =>
+        Number(toBlock) === HEAD
+          ? { kind: 'logs', logs: [log] }
+          : { kind: 'logs', logs: ['x'.repeat(LIMIT)] };
+      const got = await scan({ a: cut, b: cut, c: cut }, logsOver(FULL_HISTORY), [source]);
+      expect(got).toMatchObject({ code: -32005, shrinks: true });
+      expect(got.message).toContain('query matched too many logs');
+    }
+  );
 });
 
 // 3. Freedom's default read order, where Direct follows the quorum: a span no

@@ -53,6 +53,13 @@ const MAX_ERROR_MESSAGE = 500;
 // 30 s); see docs/ant-chain-bridge.md, "Log scans: the quorum where it can
 // verify, direct RPC beyond it".
 const LOG_SCAN_QUORUM_TIMEOUT_MS = 30000;
+// The largest eth_getLogs answer the router reads for Ant. Every answer is
+// parsed and re-encoded on the main process's thread, so its size is how long
+// the browser freezes. Ant v0.5.81's scan for batches another address paid
+// for (freedom-hq/ant#368) asks for every BatchCreated log since the contract
+// was deployed, about 44 MB in Dec 2026: over a second on a slow machine. Past
+// this size the download is dropped and Ant halves its window.
+const LOG_SCAN_MAX_RESPONSE = 4 * 1024 * 1024;
 
 // Ant v0.5.80 `is_range_limit_error` (crates/ant-chain/src/discover.rs): its
 // eth_getLogs scan shrinks the window only when the error message contains one
@@ -261,6 +268,7 @@ const LOG_SCAN_ROUTER_OPTIONS = Object.freeze({
   excludeSources: Object.freeze(['myotis', 'colibri']),
   quorumTimeoutMs: LOG_SCAN_QUORUM_TIMEOUT_MS,
   directTimeoutMs: LOG_SCAN_QUORUM_TIMEOUT_MS,
+  maxResponseBytes: LOG_SCAN_MAX_RESPONSE,
   rankError: rankLogScanError,
   rangeCapOf: logScanRangeCap,
 });
@@ -477,13 +485,16 @@ async function startAntChainBridge({
   // 1 s keep-alive timeout plus Node's 1 s buffer on about one poll in six.
   // A new loopback connection per request costs next to nothing.
   function send(res, status, body) {
+    sendText(res, status, JSON.stringify(body));
+  }
+  function sendText(res, status, text) {
     if (res.destroyed || res.writableEnded) return;
     res.writeHead(status, {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
       Connection: 'close',
     });
-    res.end(JSON.stringify(body));
+    res.end(text);
   }
   const server = http.createServer(async (req, res) => {
     // Host check prevents DNS rebinding; Origin/Sec-Fetch rejection and the
@@ -614,8 +625,8 @@ async function startAntChainBridge({
       if (receiptHash && answer.result !== null && receiptWaits.get(receiptHash) === receiptWait)
         receiptWaits.delete(receiptHash);
 
-      const body = { jsonrpc: '2.0', id, result: answer.result };
-      if (Buffer.byteLength(JSON.stringify(body)) > MAX_RESPONSE) {
+      const body = JSON.stringify({ jsonrpc: '2.0', id, result: answer.result });
+      if (Buffer.byteLength(body) > MAX_RESPONSE) {
         fail(-32002, 'Chain response exceeds bridge limit');
         return;
       }
@@ -626,7 +637,7 @@ async function startAntChainBridge({
       // One line per Ant chain read (hundreds during a startup scan): verbose
       // keeps it out of main.log (#511). Failures below stay at warn.
       log.verbose(`[Ant chain] ${method} via ${source}`);
-      send(res, 200, body);
+      sendText(res, 200, body);
     } catch (error) {
       if (
         !controller.signal.aborted &&

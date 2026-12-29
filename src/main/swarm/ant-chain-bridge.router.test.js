@@ -50,6 +50,9 @@ function post(url, body) {
 }
 const getLogs = { jsonrpc: '2.0', id: 1, method: 'eth_getLogs', params: [{}] };
 
+// An RPC's answer, its body as the stream of chunks fetch gives.
+const rpcReply = (body) => ({ ok: true, body: [Buffer.from(JSON.stringify(body))] });
+
 beforeEach(async () => {
   router.clearAdaptiveRoutingForTest();
   mockRegistry.getNetwork.mockReturnValue({
@@ -67,12 +70,9 @@ afterEach(async () => {
 });
 
 test('forwards the range-limit error when quorum tried every RPC', async () => {
-  global.fetch = jest.fn(async () => ({
-    ok: true,
-    json: async () => ({
-      error: { code: -32005, message: 'query exceeds max block range 50000' },
-    }),
-  }));
+  global.fetch = jest.fn(async () =>
+    rpcReply({ error: { code: -32005, message: 'query exceeds max block range 50000' } })
+  );
   const { error } = await post(bridge.url, getLogs);
   expect(error.code).toBe(-32005);
   expect(error.message).toContain('max block range');
@@ -84,7 +84,7 @@ test('quorum members slower than the configured timeout still agree on a log sca
   global.fetch = jest.fn(
     () =>
       new Promise((resolve) =>
-        setTimeout(() => resolve({ ok: true, json: async () => ({ result: [] }) }), 700)
+        setTimeout(() => resolve(rpcReply({ result: [] })), 700)
       )
   );
   const response = await post(bridge.url, getLogs);
@@ -97,7 +97,7 @@ test('a single answering RPC settles a log scan only through Direct (#596)', asy
     role === 'prover' ? ['https://prover.example'] : [...RPCS, 'https://d.example']
   );
   global.fetch = jest.fn(async (url) => {
-    if (url === 'https://a.example') return { ok: true, json: async () => ({ result: ['ok'] }) };
+    if (url === 'https://a.example') return rpcReply({ result: ['ok'] });
     throw new TypeError('fetch failed');
   });
   // Direct reuses the quorum member's answer: a.example is asked once.
@@ -123,7 +123,7 @@ test('with two quorum members down, a fourth RPC joins the scan', async () => {
     if (url === 'https://a.example' || url === 'https://b.example') {
       throw new TypeError('fetch failed');
     }
-    return { ok: true, json: async () => ({ result: ['ok'] }) };
+    return rpcReply({ result: ['ok'] });
   });
   const range = [{ fromBlock: '0x1', toBlock: '0x2710' }];
   const response = await post(bridge.url, { ...getLogs, params: range });
@@ -135,14 +135,11 @@ test('with two quorum members down, a fourth RPC joins the scan', async () => {
 test('an endpoint-specific error does not stop two agreeing answers', async () => {
   global.fetch = jest.fn(async (url) => {
     if (url === 'https://c.example') {
-      return {
-        ok: true,
-        json: async () => ({
-          error: { code: -32601, message: 'the method eth_getLogs does not exist' },
-        }),
-      };
+      return rpcReply({
+        error: { code: -32601, message: 'the method eth_getLogs does not exist' },
+      });
     }
-    return { ok: true, json: async () => ({ result: [] }) };
+    return rpcReply({ result: [] });
   });
   const response = await post(bridge.url, getLogs);
   expect(response).toMatchObject({ result: [] });
