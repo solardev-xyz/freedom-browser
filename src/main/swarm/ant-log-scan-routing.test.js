@@ -973,6 +973,33 @@ describe('answers over the size limit', () => {
       expect(got.message).toContain('query matched too many logs');
     }
   });
+
+  // A later round counts the earlier rounds' votes the same way: with m = 3,
+  // round 1's oversized and non-empty answers are two agreeing votes, so the
+  // round that asks d can still reach m and is not skipped.
+  test('a later truncation-check round counts an oversized and a non-empty vote as one', async () => {
+    const log = { blockNumber: `0x${(HEAD - 120).toString(16)}` };
+    const member =
+      (probe) =>
+      (_span, { toBlock }) => {
+        if (Number(toBlock) === HEAD) return { kind: 'logs', logs: [log] };
+        if (probe === 'big') return { kind: 'logs', logs: ['x'.repeat(LIMIT)] };
+        if (probe === 'under') return { kind: 'logs', logs: ['x'.repeat(LIMIT - MB)] };
+        return probe;
+      };
+    useEndpoints(
+      { a: member('big'), b: member('under'), c: member(lateDown), d: member('under') },
+      ['quorum']
+    );
+    mockRegistry.getNetwork.mockReturnValue({
+      access: { readOrder: ['quorum'] },
+      quorum: { k: 3, m: 3, timeoutMs: QUORUM_MS },
+    });
+    const got = await scanOnce(logsOver(FULL_HISTORY));
+    expect(got).toMatchObject({ code: -32005, shrinks: true });
+    expect(got.message).toContain('query matched too many logs');
+    expect(got.fetches.map((entry) => entry.split('@')[0])).toContain('d');
+  });
 });
 
 // 3. Freedom's default read order, where Direct follows the quorum: a span no

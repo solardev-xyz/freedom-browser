@@ -1966,6 +1966,10 @@ async function requestQuorum(chainId, method, params, options = {}) {
   // still in flight when its round gave up, or cut at its deadline, may be.
   const asked = new Set();
   const queried = [];
+  // Groups prior answers the way requestQuorumRound will (an oversized vote
+  // and a non-empty log list agree on the truncation check), so a round that
+  // could still reach m is not skipped.
+  const voteKey = options.oversizedVotes ? earlierLogsVoteKey : stableValue;
   let answers = [];
   let lastError = null;
   for (let round = 1; round <= endpoints.length; round += 1) {
@@ -1975,7 +1979,7 @@ async function requestQuorum(chainId, method, params, options = {}) {
       .slice(0, k);
     const votes = new Map();
     for (const { result } of answers) {
-      const key = stableValue(result);
+      const key = voteKey(result);
       votes.set(key, (votes.get(key) || 0) + 1);
     }
     const leading = Math.max(0, ...votes.values());
