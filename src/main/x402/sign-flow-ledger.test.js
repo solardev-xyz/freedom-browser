@@ -76,6 +76,8 @@ const mockState = {
 jest.mock('../token-registry', () => ({
   getToken: () => ({ symbol: 'USDC', decimals: 6 }),
   getTokenKey: (chainId, address) => `${chainId}:${String(address).toLowerCase()}`,
+  // The wallet's tokens a cap's `assets` names (freedom-core #763).
+  getTokens: () => ({ '8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': { symbol: 'USDC' }, '8453:native': { symbol: 'ETH' } }),
 }));
 
 jest.mock('electron', () => ({
@@ -915,6 +917,36 @@ describeIfVectors('a Ledger payment on the core: settled', () => {
     }
   );
 
+  // freedom-core #763 (cored 0.51.0): a padded chain, `eip155:08453`, is
+  // chain 8453 to the core, which pays it now (`x402-wallet-limits`), and
+  // to main's rebuild, which reads it as the core does: the core's typed
+  // data matches it, the device signs and the payment is stashed, on the
+  // token's path and the cap's.
+  test.each(['token', 'cap'])("a padded chain (eip155:08453) on the %s's path: rebuilt as 8453, signed on the device, stashed", async (path) => {
+    const [, base] = FORMS.find(([, one]) => one.x402.version === 2 && one.x402.requirements.extra?.assetTransferMethod !== 'permit2');
+    const c = { ...base, x402: { ...base.x402, requirements: { ...base.x402.requirements, network: 'eip155:08453' } } };
+    const byCap = path === 'cap';
+    recordFor(c);
+    if (byCap) capFor(c);
+    started.devices.respond = answersOf(c);
+    const fc = serveX402({
+      authorize: () => authorizeReply(c, { charged: byCap }),
+      settle: (message) => {
+        playLane(fc, message.id, honest.get(c.id)).then(() =>
+          fc.respond(message.id, { payload: JSON.parse(c.result.payload), charged: byCap })
+        );
+      },
+    });
+
+    const { error } = await pay(c, byCap ? { authorizedBy: 'cap' } : {});
+
+    expect(error).toBeUndefined();
+    expect(ledgerSettles()).toEqual([{ reservation: reservations[0], typed_data: c.request.typed_data }]);
+    expect(started.devices.bytes()).toEqual(honest.get(c.id));
+    expect(setPendingPayment).toHaveBeenCalledTimes(1);
+    expect(outcomeSettles()).toEqual([]);
+  });
+
   test("a cap's auto-pay: the hold charged at authorize, the payment signed on the device and stashed", async () => {
     const [, c] = FORMS[0];
     recordFor(c);
@@ -934,7 +966,7 @@ describeIfVectors('a Ledger payment on the core: settled', () => {
     expect(error).toBeUndefined();
     expect(requests('x402.authorize')[0]).toMatchObject({
       now_s: c.x402.now_s,
-      authorization: { cap: { agent: false, attributable: true } },
+      authorization: { cap: { agent: false, attributable: true, assets: ['8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'] } },
     });
     expect(sendToHost).toHaveBeenCalledWith(TAB, 'x402:cap-consumed', { origin: ORIGIN });
     expect(setPendingPayment.mock.calls[0][2]).toMatchObject({ reservation: reservations[0], charged: true });

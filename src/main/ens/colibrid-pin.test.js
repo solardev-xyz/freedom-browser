@@ -30,8 +30,8 @@ test("main's pinned freedom-colibrid version is the fetch script's pinned releas
 test('hello must name the pinned Colibri and its version number', () => {
   // What colibrid-client.js's validHello requires of `colibri_version`.
   expect(HELLO_COLIBRI_VERSION).toBe(COLIBRI_VERSION);
-  // The release's X.Y.Z, before any pre-release label (3.2.5-dev.717b724:
-  // 3.2.5's code before its tag).
+  // The release's X.Y.Z, before any pre-release label (colibrid-v0.2.2's
+  // 3.2.5-dev.717b724 was 3.2.5's code before its tag).
   const [major, minor, patch] = /^(\d+)\.(\d+)\.(\d+)/.exec(COLIBRI_VERSION).slice(1).map(Number);
   expect(CLIENT_VERSION).toBe((major << 16) | (minor << 8) | patch);
   // The version the fetch contract admits in a prover request's path, and

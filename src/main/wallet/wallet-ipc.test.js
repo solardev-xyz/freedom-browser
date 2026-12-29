@@ -986,6 +986,22 @@ describe('signing handlers require a main-side confirmation', () => {
       expect(outstanding()).toBe(tokensBefore);
     });
 
+    // Codex on freedom-core #770: a manual V2 payment in an asset outside the
+    // wallet's token list is main's to refuse before the prompt, which
+    // paymentApprovalRequest does (x402/ipc.test.js, "outside the token
+    // list"): the panel is never asked and no token is minted.
+    test('a payment in an asset outside the token list asks nothing and mints nothing', async () => {
+      mockX402Record.build = () => {
+        throw new Error('Refusing to pay: this site asks for an asset Freedom does not recognise');
+      };
+      expect(await handlers['wallet:confirm-signing'](AUTO, 'x402-payment', 0, X402_PAYMENT)).toEqual({
+        success: false,
+        error: 'Refusing to pay: this site asks for an asset Freedom does not recognise',
+      });
+      expect(asked).toEqual([]);
+      expect(outstanding()).toBe(0);
+    });
+
     test('a payment main can\'t find as asked, or on another window\'s tab, asks nothing', async () => {
       mockX402Record.build = () => {
         throw new Error('Approval is stale — the detection has been superseded');

@@ -347,14 +347,12 @@ describeWithVectors(['keys.json', 'swarm.json'], 'the late refusal, the timeout 
   });
 });
 
-// Codex's second look at #1648: the steps main refuses before any prompt
-// are pinned (`MAIN_REFUSES_FIRST`), and the mirror refuses exactly those,
-// each with the vectors' answer (a deviation's, the core's), and lets every
-// other sign-in and add through to the core, at each case's clock.
-describeWithVectors(['swarm.json'], "the storage helpers' steps main refuses first", () => {
-  const { MAIN_REFUSES_FIRST } = require('./swarm-contract-compare');
-  const { heldOf } = require('./swarm-vectors');
-  const { storageParamsRefusal } = require('../../src/main/page/page-swarm');
+// freedom-core #766 (cored 0.51.0): the steps main refuses before any
+// prompt or hand-off, the core's params check answering them, by
+// fc-swarm-provider's `tests/check_vectors.rs` classification
+// (`refusedByCheck`): its counts, as that test pins them.
+describeWithVectors(['swarm.json'], "the steps the core's params check refuses first", () => {
+  const { OWNER_FIRST, PARAMS_CHECKED, refusedByCheck } = require('./swarm-contract-compare');
   const cases = [];
   (function walk(x) {
     if (Array.isArray(x)) x.forEach(walk);
@@ -364,23 +362,26 @@ describeWithVectors(['swarm.json'], "the storage helpers' steps main refuses fir
     }
   })(swarmVectors('swarm.json'));
 
-  test('the mirror refuses the 39 pinned steps, in the core\'s words, and no other', () => {
-    const refused = [];
-    const wrong = [];
+  test('173 prompted steps, 21 upload statuses and subscriptions, and the nine SOCs', () => {
+    const counts = { prompted: 0, handedOver: 0, ownerFirst: 0 };
+    const methods = new Set();
     for (const kase of cases) {
       kase.steps.forEach((step, k) => {
-        if (step.method !== 'swarm_signIn' && step.method !== 'swarm_addBatch') return;
-        const params = step.plain !== undefined ? step.plain : heldOf(step.params, step.parts || []);
-        const origin = kase.keyless ? null : (step.origin ?? kase.origin);
-        const got = storageParamsRefusal(step.method, params, origin, kase.clock);
-        if (!got) return;
-        refused.push(k === 0 ? kase.id : `${kase.id}#${k}`);
-        const want = kase.deviation === 'sign-in-expiry' && kase.core?.error ? kase.core.error : step.error;
-        if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(kase.id);
+        const prompted = (step.events || []).some((event) => event.prompt);
+        const checked = refusedByCheck(kase, k);
+        if (!checked) return;
+        methods.add(step.method);
+        expect(checked.answer.error.code).toBe(-32602);
+        if (OWNER_FIRST.has(`${kase.id}/${k}`)) counts.ownerFirst += 1;
+        else if (prompted) counts.prompted += 1;
+        else counts.handedOver += 1;
       });
     }
-    expect(MAIN_REFUSES_FIRST.size).toBe(39);
-    expect(refused.sort()).toEqual([...MAIN_REFUSES_FIRST].sort());
-    expect(wrong).toEqual([]);
+    expect({ prompted: counts.prompted, handedOver: counts.handedOver, ownerFirst: counts.ownerFirst }).toEqual({
+      prompted: 173,
+      handedOver: 21,
+      ownerFirst: OWNER_FIRST.size,
+    });
+    for (const method of methods) expect(PARAMS_CHECKED.has(method)).toBe(true);
   });
 });

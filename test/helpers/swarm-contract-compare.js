@@ -987,63 +987,116 @@ function deviationAfter(kase, how, answer, beforeAnyNode = false) {
 }
 
 /**
- * The cases whose one step main refuses before any prompt, sheet or write:
- * a storage helper's params the core refuses (page-swarm.js
- * `storageParamsRefusal`, the core's own checks mirrored until it offers a
- * params-only one; Codex on #1648). The reference recorded its storage
- * prompt and the core's refusal after it; such a step shows main nothing
- * and sends the core nothing, with the same answer: the reference's, or
- * the core's in a deviation's place (`sign-in-expiry-impossible`). Pinned
- * here, not read from the mirror, so a check taken out of it fails these
- * cases instead of bringing back the old expectations; the compare test
- * holds the mirror to exactly this list.
+ * The steps main now refuses before any prompt or hand-off: freedom-core
+ * #766's params check (cored 0.51.0, design 0015's deviation
+ * `params-before-prompt`), which main asks before any sheet, prompt, touch,
+ * grant write, rule or unlock (page-swarm.js `paramsCheckFirst`). The
+ * reference prompted first (or handed the request over) and refused after;
+ * such a step shows main nothing and sends the core nothing: no prompt, no
+ * `swarm.request`, no node request, no history row. Read from the step by
+ * fc-swarm-provider's `tests/check_vectors.rs`'s own classification, not
+ * from main, so a check main stops asking fails these cases:
+ * - a step main handed over (its `service` event) of one of the 16 methods
+ *   the check checks (`PARAMS_CHECKED`), answered (the case's `core` where
+ *   a deviation changes its last step) -32602 on its params: not a state's
+ *   refusal (`STATE_REASONS`, and the six named in `STATE_REFUSED`);
+ * - the nine SOCs whose owner is one of Freedom's keys (`OWNER_FIRST`),
+ *   which their request refuses `freedom_identity` and the check, which
+ *   reads neither the vault nor the node, on their signature
+ *   (`SIGNATURE_REFUSED`): main's answer now.
+ * The compare test pins the classification's counts: 173 prompted steps,
+ * 21 upload statuses and subscriptions, the nine SOCs.
  */
-const MAIN_REFUSES_FIRST = Object.freeze(
+const PARAMS_CHECKED = Object.freeze(
   new Set([
-  'add-batch-params-null',
-  'add-batch-params-string',
-  'add-batch-unknown-key',
-  'add-batch-unknown-key-first',
-  'add-batch-batch-id-missing',
-  'add-batch-batch-id-number',
-  'add-batch-batch-id-short',
-  'add-batch-batch-id-non-hex',
-  'add-batch-batch-id-0X',
-  'add-batch-batch-id-invalid-relay-bad',
-  'add-batch-relay-number',
-  'add-batch-relay-not-url',
-  'add-batch-relay-empty',
-  'add-batch-relay-https',
-  'add-batch-relay-ws-public',
-  'add-batch-relay-ws-127-2',
-  'add-batch-relay-path',
-  'add-batch-relay-trailing-slash',
-  'add-batch-relay-query',
-  'add-batch-relay-hash',
-  'add-batch-relay-userinfo',
-  'add-batch-relay-user',
-  'add-batch-relay-percent',
-  'sign-in-params-null',
-  'sign-in-params-string',
-  'sign-in-unknown-key',
-  'sign-in-nonce-missing',
-  'sign-in-nonce-short',
-  'sign-in-nonce-symbol',
-  'sign-in-nonce-number',
-  'sign-in-expiry-number',
-  'sign-in-expiry-null',
-  'sign-in-expiry-date-only',
-  'sign-in-expiry-lowercase-z',
-  'sign-in-expiry-past',
-  'sign-in-expiry-now',
-  'sign-in-expiry-impossible',
-  'sign-in-http-public',
-  'sign-in-ens-name',
+    'swarm_publishData',
+    'swarm_publishFiles',
+    'swarm_publishChunk',
+    'swarm_getUploadStatus',
+    'swarm_createFeed',
+    'swarm_updateFeed',
+    'swarm_writeFeedEntry',
+    'swarm_writeSingleOwnerChunk',
+    'swarm_publishSingleOwnerChunk',
+    'swarm_deriveSharedSecrets',
+    'swarm_sendPss',
+    'swarm_sendGsoc',
+    'swarm_subscribe',
+    'swarm_openAct',
+    'swarm_addBatch',
+    'swarm_signIn',
   ])
 );
+// The -32602 refusals that come from the state, not the params.
+const STATE_REASONS = Object.freeze(
+  new Set([
+    'feed_not_found',
+    'feed_owner_changed',
+    'index_already_exists',
+    'rate_limited',
+    'batch_in_use',
+    'batch_not_found',
+    'not_batch_owner',
+    'batch_expired',
+    'limit_exceeded',
+    'act_not_found',
+    'content_not_found',
+    'chunk_not_found',
+    'feed_empty',
+    'entry_not_found',
+    'chunk_type_mismatch',
+    'too_many_subscriptions',
+    'data_too_large',
+  ])
+);
+// Refusals with a reason a params check also gives, which the state gave.
+const STATE_REFUSED = Object.freeze(
+  new Set([
+    'subscribe-no-page/0',
+    'subscribe-pss-history-starting-node/0',
+    'subscribe-pss-history-starting-node-no-grant/0',
+    'open-act-node-400/0',
+    'add-batch-connect-400-relay/0',
+    'add-batch-connect-400-relay-chain-capability/0',
+  ])
+);
+const OWNER_FIRST = Object.freeze(
+  new Set([
+    'publish-soc-owner-bee-wallet/0',
+    'publish-soc-owner-bee-wallet-locked/0',
+    'publish-soc-owner-bee-wallet-not-in-meta/0',
+    'publish-soc-owner-bee-wallet-no-meta/0',
+    'publish-soc-owner-user-wallet/0',
+    'publish-soc-owner-user-wallet-locked/0',
+    'publish-soc-owner-second-account/0',
+    'publish-soc-owner-device-account/0',
+    'publish-soc-owner-before-readiness/0',
+  ])
+);
+const SIGNATURE_REFUSED = Object.freeze({
+  code: -32602,
+  message: 'The signature does not recover to owner for this identifier and chunk',
+  data: Object.freeze({ reason: 'invalid_signature' }),
+});
 
-/** Whether main refuses the case's step `k` first (`MAIN_REFUSES_FIRST`). */
-const mainRefusesFirst = (kase, k) => k === 0 && MAIN_REFUSES_FIRST.has(kase.id);
+/**
+ * Main's answer for step `k` of `kase` where the params check refuses it
+ * first (above): `{ answer }`, or null where the step goes as the
+ * reference's did.
+ */
+function refusedByCheck(kase, k) {
+  const step = kase.steps[k];
+  if (step.page === false || !(step.events || []).some((event) => event.service)) return null;
+  const sid = `${kase.id}/${k}`;
+  if (OWNER_FIRST.has(sid)) return { answer: { error: { ...SIGNATURE_REFUSED, data: { ...SIGNATURE_REFUSED.data } } } };
+  if (!PARAMS_CHECKED.has(step.method)) return null;
+  const core = kase.deviation && kase.core && typeof kase.core === 'object' ? kase.core : null;
+  const want = core && k === kase.steps.length - 1 ? core : step;
+  const error = want.error;
+  if (!error || error.code !== -32602) return null;
+  if (STATE_REASONS.has(error.data?.reason) || STATE_REFUSED.has(sid)) return null;
+  return { answer: { error } };
+}
 
 function compareCase(kase, record) {
   const problems = [];
@@ -1053,6 +1106,8 @@ function compareCase(kase, record) {
   const last = kase.steps.length - 1;
   // The core's answer in the deviation's place, for its stores.
   let deviated = null;
+  // The steps the core's params check refuses first (`refusedByCheck`).
+  let refusedSteps = 0;
   // A refusal of the core's own before any node call, which writes no row.
   let beforeAnyNode = false;
   const asks = closesPrompts(kase) ? MAIN_ASKS[kase.id] : null;
@@ -1092,9 +1147,16 @@ function compareCase(kase, record) {
         else wantRequests = wantRequests.slice(0, at + 1);
       }
     }
-    // Main's own refusal before any prompt: no node request either.
-    const refusedFirst = !asks && (how === 'reference' || how === 'exact') && mainRefusesFirst(kase, k);
-    if (refusedFirst) wantRequests = [];
+    // The core's params check refuses it before any prompt or hand-off:
+    // no node request either, and main's answer is the check's.
+    const checked = !asks && (how === 'reference' || how === 'exact') ? refusedByCheck(kase, k) : null;
+    const refusedFirst = checked !== null;
+    if (refusedFirst) {
+      wantRequests = [];
+      want = checked.answer;
+      if (how === 'exact' && k === last) deviated = want;
+      refusedSteps += 1;
+    }
     let cancelledHere = false;
     if (how === 'cancelled' && k === last) {
       cancelledHere = true;
@@ -1186,7 +1248,13 @@ function compareCase(kase, record) {
     if (kase.steps.length !== 1) problems.push(`a deviation (${how}) of ${kase.steps.length} steps: its rows can't be told apart`);
     if (!deviated) problems.push(`no answer in the deviation's place (${how})`);
   }
-  const wantAfter = afterWanted(kase, deviated, beforeAnyNode);
+  let wantAfter = afterWanted(kase, deviated, beforeAnyNode);
+  if (refusedSteps > 0) {
+    // Nothing ran: the stores as the case began, no identity touched and no
+    // history row. Every such case is one step.
+    if (kase.steps.length !== 1) problems.push(`a step the params check refuses in a case of ${kase.steps.length} steps: its rows can't be told apart`);
+    wantAfter = { feeds: kase.feeds ?? null, history: [] };
+  }
   if (fixedText(record.after.feeds, wantAfter.feeds, fix) !== wantAfter.feeds) {
     problems.push(`feeds after: ${show(record.after.feeds)} against ${show(wantAfter.feeds)}`);
   }
@@ -1252,7 +1320,10 @@ module.exports = {
   KNOWN_CORE_VECTOR_DIFFERENCES,
   LEFT_OUT_ON_CORE,
   MAIN_ASKS,
-  MAIN_REFUSES_FIRST,
+  OWNER_FIRST,
+  PARAMS_CHECKED,
+  SIGNATURE_REFUSED,
+  refusedByCheck,
   closesPrompts,
   compareCase,
   coreWants,

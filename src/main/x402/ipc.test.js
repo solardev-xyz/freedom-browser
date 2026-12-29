@@ -102,7 +102,12 @@ const mockGetToken = jest.fn();
 jest.mock('../token-registry', () => ({
   getToken: (key) => mockGetToken(key),
   getTokenKey: (chainId, addr) => `${chainId}:${addr}`,
+  // The wallet's tokens a cap's `assets` names (freedom-core #763).
+  getTokens: () => ({ '8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': { symbol: 'USDC' }, '100:0x2a22f9c3b484c3629090feed35f17ff8f88f76f0': { symbol: 'USDC.e' }, '8453:native': { symbol: 'ETH' } }),
 }));
+// What a cap's payment sends the core as `assets`: the list's ERC-20 keys.
+const WALLET_ASSETS = ['8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', '100:0x2a22f9c3b484c3629090feed35f17ff8f88f76f0'];
+
 
 const mockGetRecentReceipts = jest.fn();
 jest.mock('../payment-history', () => ({
@@ -820,7 +825,7 @@ describe('x402:approve', () => {
     // A cap's payment, asked of the core with no token: #1024, the core
     // charged the cap before it signed the authorization.
     expect(corePayments().map(({ params }) => params.authorization)).toEqual([
-      { cap: { agent: false, attributable: true } },
+      { cap: { agent: false, attributable: true, assets: WALLET_ASSETS } },
     ]);
     expect(spentAtSign).toBe('10000');
     // The cap was revoked before the retry: withheld, and its charge
@@ -864,7 +869,7 @@ describe('x402:approve', () => {
     const result = await approveAsCard(42);
     expect(result.success).toBe(true);
     expect(corePayments().map(({ params }) => params.authorization)).toEqual([
-      { cap: { agent: false, attributable: true } },
+      { cap: { agent: false, attributable: true, assets: WALLET_ASSETS } },
     ]);
     expect(mockCore.cap(ORIGIN, 8453, USDC).spentAmount).toBe('10000');
 
@@ -2221,7 +2226,7 @@ describe('x402:approve requires a confirmation token for exactly this payment', 
       await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
 
       expect(corePayments().map(({ params }) => ({ account: params.account, authorization: params.authorization }))).toEqual([
-        { account: 0, authorization: { cap: { agent: false, attributable: true } } },
+        { account: 0, authorization: { cap: { agent: false, attributable: true, assets: WALLET_ASSETS } } },
       ]);
       expect(loadURL).toHaveBeenCalledWith('https://api.example/article');
       expect(coreCalls('approval.issue')).toEqual([]);
@@ -2761,10 +2766,19 @@ describe("the panel's request checks the entry and the allowance before anything
     expect(ask(8401, { capAmount: '20000', windowSeconds: DAY })).toThrow('Refusing to pay: unsupported payment network');
   });
 
-  test('a V2 entry outside the token list is refused', () => {
+  // Codex on freedom-core #770: the core's approval.issue mints a token for
+  // an unlisted asset too, so main's check is the only one before the
+  // prompt, with or without an allowance. The listed asset passes.
+  test('a V2 entry outside the token list is refused before any prompt: nothing minted, nothing asked of the core', () => {
     detectWith(8402, v2Detected().requirements);
     mockGetToken.mockReturnValue(undefined);
-    expect(ask(8402)).toThrow(/does not recognise/);
+    expect(ask(8402)).toThrow('Refusing to pay: this site asks for an asset Freedom does not recognise');
+    expect(ask(8402, { capAmount: '20000', windowSeconds: DAY })).toThrow(/does not recognise/);
+    expect(mockGetToken).toHaveBeenCalledWith('8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913');
+    expect(coreCalls('approval.issue')).toEqual([]);
+    expect(coreCalls('x402.authorize')).toEqual([]);
+    mockGetToken.mockReturnValue({ symbol: 'USDC', decimals: 6 });
+    expect(ask(8402)()).toMatchObject({ detectionId: 'req-8402', accept: V2_ACCEPT });
   });
 
   test.each([

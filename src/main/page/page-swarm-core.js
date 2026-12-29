@@ -99,6 +99,13 @@ const NOT_HELD = Object.freeze({
 // Params main can't write in the typed form, or read back from it: bytes
 // past 64 KiB where no method reads bytes, which every method refuses.
 const INVALID_PARAMS = Object.freeze({ code: -32602, message: 'Invalid parameters' });
+// A request past one frame, which the client refuses unsent
+// (service-client.js `send`), as `failure` answers that refusal.
+const TOO_LARGE = Object.freeze({ code: INTERNAL_ERROR_CODE, message: 'Request too large' });
+// The protocol errors with which the core says it couldn't make the params
+// check (freedom-core #766): the grants not moved yet, a core without the
+// check (or a malformed one), a caller it doesn't take. The request decides.
+const CHECK_NOT_MADE = new Set(['not_moved', 'invalid_argument', 'forbidden']);
 // As the core's admission answers a page's request it has no place for
 // (D5), and as main answers one whose result it has no room to hold.
 const BUSY = Object.freeze({ code: 4900, message: 'busy', data: Object.freeze({ reason: 'busy' }) });
@@ -339,6 +346,18 @@ function createSwarmCoreExecute(deps = {}) {
   }
 
   /**
+   * The page's params as the request carries them: written in the typed
+   * form and read back as its parent holds them (`captureOf`). Throws
+   * where the request can't carry them, which `send` answers
+   * INVALID_PARAMS.
+   */
+  function encodeRequest(method, params, describe) {
+    const encoded = writePageParams(method, params);
+    const capture = captureOf(describe ? DESCRIBE : method, encoded);
+    return { encoded, capture };
+  }
+
+  /**
    * One page request to the core: `swarm.request` for the page's method, or
    * `swarm.describe` (`describe`) for main's description of it before its
    * prompt, whose parent takes the `swarm.describe` row with the method's
@@ -355,8 +374,7 @@ function createSwarmCoreExecute(deps = {}) {
     let encoded;
     let capture;
     try {
-      encoded = writePageParams(method, params);
-      capture = captureOf(describe ? DESCRIBE : method, encoded);
+      ({ encoded, capture } = encodeRequest(method, params, describe));
     } catch (err) {
       log.warn('[Swarm] a page request the typed form refuses', { reason: err?.name || 'Error' });
       return error(INVALID_PARAMS);
@@ -478,6 +496,80 @@ function createSwarmCoreExecute(deps = {}) {
     return send(method, params, null, { context, approval: null, describe: true });
   };
 
+  /**
+   * The core's check of a page request's params before main asks the user
+   * anything (freedom-core #766, cored 0.51.0: `swarm.describe { method,
+   * params, deadline_ms, check: "params" }`), as a call of its own: the
+   * request's typed params as `swarm.request` would carry them, bytes past
+   * the inline bound as part descriptors whose declared lengths the size
+   * checks read; its page, deadline and cancel. No parent is opened and no
+   * part is served: the core asks for none, and the event loop answers the
+   * check as it reads it. Resolves the request's own refusal (`{ code,
+   * message, data? }`, exactly what `swarm.request` would answer for these
+   * params), or null: the params pass, or the core answered that it
+   * couldn't make the check (`CHECK_NOT_MADE`: `not_moved` before the
+   * grants move, `invalid_argument` from a core without it), and the
+   * request, which checks everything again, decides. `approved`: whether
+   * the request goes with an approval (`user` or `auto`, the same length).
+   *
+   * Only an answer from the core leaves the request to decide. What keeps
+   * main from asking, or from sending the request, is the request's own
+   * answer here, before any consent the request couldn't use:
+   * - main not running the core or its shell: NOT_RUNNING; a key no name
+   *   check passes: NO_ADDRESS;
+   * - params `send` can't carry (bytes past 64 KiB where no method reads
+   *   data, which neither main's reader nor the core's takes):
+   *   INVALID_PARAMS;
+   * - a request no frame holds (`fitsOneFrame`, the client's own measure,
+   *   with the approval it goes with but no approved owner): TOO_LARGE;
+   * - a check the client didn't send (`busy` past its outstanding
+   *   requests, the core gone, the page's request ended) or that got no
+   *   answer once sent: `failure`'s answer, as the request's would be.
+   * A check too large for its frame where its request isn't (its
+   * `check` member past an unapproved request's size) can't be made: the
+   * request decides.
+   */
+  execute.checkParams = async function checkParams(method, params, key, { context = null, approved = true } = {}) {
+    if (!context?.requester) return null;
+    if (bindingOf(context.requester) === false) return error(NO_ADDRESS).error;
+    const client = read(coreClient);
+    if (!client || !read(swarmShell)) return error(NOT_RUNNING).error;
+    let typed;
+    try {
+      ({ typed } = encodeRequest(method, params, false).encoded);
+    } catch {
+      return error(INVALID_PARAMS).error;
+    }
+    const deadlineMs = methodRow('swarm', method)?.timeoutMs ?? null;
+    const requestContext = { caller: 'page', page: pageContextOf(context) };
+    const sent = { method: { string: method }, params: typed };
+    if (approved) sent.approval = 'user';
+    if (deadlineMs !== null) sent.deadline_ms = deadlineMs;
+    if (!client.fitsOneFrame(METHOD, sent, requestContext)) return error(TOO_LARGE).error;
+    const body = { method: { string: method }, params: typed, check: 'params' };
+    if (deadlineMs !== null) body.deadline_ms = deadlineMs;
+    if (!client.fitsOneFrame(DESCRIBE, body, requestContext)) return null;
+    let written = false;
+    let reply;
+    try {
+      reply = await client.request(DESCRIBE, body, requestContext, {
+        watchdogMs: watchdogMs(DESCRIBE, deadlineMs ?? undefined),
+        signal: context.signal,
+        onSent: () => {
+          written = true;
+        },
+      });
+    } catch (err) {
+      if (written && CHECK_NOT_MADE.has(err?.code)) return null;
+      return failure(err).error;
+    }
+    if (!isPlainObject(reply) || !Object.hasOwn(reply, 'error_typed') || Object.keys(reply).length !== 1) return null;
+    const answer = pageAnswer(reply);
+    const refusal = answer.error;
+    if (!refusal || (refusal.code === NO_ANSWER.code && refusal.message === NO_ANSWER.message)) return null;
+    return refusal;
+  };
+
   return execute;
 }
 
@@ -494,6 +586,7 @@ function swarmCoreDependencies(deps = {}) {
   return {
     execute,
     describeAddBatch: (params, key, request) => execute.describe('swarm_addBatch', params, key, request),
+    checkParams: (method, params, key, request) => execute.checkParams(method, params, key, request),
     endDocumentSubscriptions: (document) => subscriptions().cancelByDocument(document),
     endDocumentSubscription: (document, subscriptionId) => {
       try {

@@ -23,15 +23,15 @@ const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[ke
 const originalExitCode = process.exitCode;
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 const TEST_TAG = 'colibrid-v0.1.0-test';
-const PINNED_TAG = 'colibrid-v0.2.2';
-// The SHA256SUMS colibrid-v0.2.2 published, byte for byte. Its sha256 is the
+const PINNED_TAG = 'colibrid-v0.2.3';
+// The SHA256SUMS colibrid-v0.2.3 published, byte for byte. Its sha256 is the
 // pinned digest, so a bump has to replace it along with the tag and digest.
 const PUBLISHED_SUMS = [
-  '8a54a04770a3b67031c2c1e052ecbaaaffbfa3676c9cafa9e711adb965f34342  freedom-colibrid-v0.2.2-darwin-amd64.tar.gz',
-  'a229cedff21bdb45977a7c1a3b71f847505fb1cf8f865c61c9ea06f47fad1189  freedom-colibrid-v0.2.2-darwin-arm64.tar.gz',
-  '3cae2a3e47861e33d41c9d7b8bdc336e826c6dd100cde175972cb131571c2e82  freedom-colibrid-v0.2.2-linux-amd64.tar.gz',
-  '4ece35aa9b1ecd061aae0ead083f27108901278bdb96728b977b3557d54a9706  freedom-colibrid-v0.2.2-linux-arm64.tar.gz',
-  '656939532f3e0abb34a3b5008094fbc79cd2ed6248db79d87c3f68b79a0c979b *freedom-colibrid-v0.2.2-windows-amd64.zip',
+  '6c1745c29224554a82b04b64f16fe6e1d253965bd948b86d3a7acc161c17c5fb  freedom-colibrid-v0.2.3-darwin-amd64.tar.gz',
+  '804f3e718aef2d73652263a4bf33bdbc3e6890657a39357bc23a99e95180886b  freedom-colibrid-v0.2.3-darwin-arm64.tar.gz',
+  'be7a386972b49b05e2e4575cfb7eeb007d42264a5386b686ca556caf5df31f7b  freedom-colibrid-v0.2.3-linux-amd64.tar.gz',
+  '7fc33bcb2aa7567b74d04a393853e463df1921eef332c6dd2769ff261e4e5c5a  freedom-colibrid-v0.2.3-linux-arm64.tar.gz',
+  '6ad038432abde87de504c8e7c029eaaec7e76d2736c4044ca2afc4f6d2d3057b *freedom-colibrid-v0.2.3-windows-amd64.zip',
   '',
 ].join('\n');
 const noWait = { sleep: () => Promise.resolve(), log: () => {} };
@@ -268,7 +268,7 @@ describe('manifest and asset selection', () => {
   });
 
   test('a colibrid-v tag names its archives by the version alone', () => {
-    expect(fetcher.archiveVersion(PINNED_TAG)).toBe('v0.2.2');
+    expect(fetcher.archiveVersion(PINNED_TAG)).toBe('v0.2.3');
     // Only the service's prefix is dropped.
     expect(fetcher.archiveVersion('cored-v0.1.0')).toBe('cored-v0.1.0');
     expect(fetcher.archiveVersion('ipfsd-v0.1.0')).toBe('ipfsd-v0.1.0');
@@ -276,7 +276,7 @@ describe('manifest and asset selection', () => {
     const { release } = releaseFixture(PINNED_TAG);
     for (const target of fetcher.TARGETS) {
       const asset = fetcher.assetFor(release.assets, target, PINNED_TAG);
-      expect(asset.name).toMatch(/^freedom-colibrid-v0\.2\.2-/);
+      expect(asset.name).toMatch(/^freedom-colibrid-v0\.2\.3-/);
       // The tag's own spelling is never an archive name.
       const prefixed = {
         ...asset,
@@ -362,7 +362,7 @@ describe('verified installation', () => {
       'Error:',
       expect.objectContaining({
         message: expect.stringMatching(
-          /^Checksum mismatch for freedom-colibrid-v0\.2\.2-darwin-arm64\.tar\.gz: expected a229cedf/
+          /^Checksum mismatch for freedom-colibrid-v0\.2\.3-darwin-arm64\.tar\.gz: expected 804f3e71/
         ),
       })
     );

@@ -60,7 +60,7 @@ const {
 } = require('./caps');
 const { checkLedgerAuthorization, nonceOf } = require('./ledger-authorization');
 const { tupleFromAccept } = require('./payment-utils');
-const { getToken, getTokenKey } = require('../token-registry');
+const { getToken, getTokenKey, getTokens } = require('../token-registry');
 const { holdIfCovered, releaseHold, awaitSpend } = require('./cap-holds');
 const { createLedgerError } = require('../wallet/ledger/errors');
 const {
@@ -234,6 +234,16 @@ function authorizationRunwaySeconds(payload) {
   const validBefore = Number(payload?.payload?.authorization?.validBefore);
   if (!Number.isFinite(validBefore)) return null;
   return validBefore - Math.floor(Date.now() / 1000);
+}
+
+/**
+ * The wallet's ERC-20 tokens, as `getTokenKey` writes them
+ * (`"<chain id>:<address>"`): the assets a cap's payment may be in
+ * (freedom-core #763, `x402.authorize`'s `cap.assets`). A chain's native
+ * asset is no x402 asset, and is left out.
+ */
+function walletAssets() {
+  return Object.keys(getTokens()).filter((key) => !key.endsWith(':native'));
 }
 
 /**
@@ -587,12 +597,17 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   if (ledger) params.now_s = ledger.nowS;
   // An auto-pay is for a tab the user controls now, before the core is
   // asked: one resumed after an unlock included. The core is told the
-  // same, and refuses a cap's payment for a tab in custody.
+  // same, and refuses a cap's payment for a tab in custody. With it go the
+  // wallet's ERC-20 tokens as the list reads now (`assets`, freedom-core
+  // #763, cored 0.51.0): the core picks the entry, from all of them, and
+  // only an entry in a listed asset is a candidate, so a cap a site holds
+  // for a token since removed from the list pays nothing. Read each time
+  // the core is asked, never when the 402 came.
   const capAuthorization = () => {
     refuseUnlessUserTab(webContentsId, detected.custodyVersion);
     const agent = isAgentPageId(webContentsId);
     const attributable = agent || userPageCustodyVersion(webContentsId) !== null;
-    return { cap: { agent, attributable } };
+    return { cap: { agent, attributable, assets: walletAssets() } };
   };
   if (authorizedBy === AUTHORIZED_BY.CAP) {
     params.authorization = capAuthorization();

@@ -100,7 +100,7 @@ const { ColibriMarkers, deathRecord } = require('./colibri-markers');
 
 const PROTOCOL_VERSION = 1;
 /** The Colibri release the service links (design 0014, COL-2's pin). */
-const COLIBRI_VERSION = '3.2.5-dev.717b724';
+const COLIBRI_VERSION = '3.2.5';
 const VERSION = /^[0-9A-Za-z.+-]{1,64}$/;
 const KINDS = new Set(['persistent', 'private', 'checkpoint']);
 // A service's requests are main's own: no caller context reaches it.

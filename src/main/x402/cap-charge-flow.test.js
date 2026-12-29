@@ -63,7 +63,13 @@ jest.mock('../wallet/balance-service', () => ({
 }));
 jest.mock('../webrequest-dispatcher', () => ({ registerWebRequestHandler: jest.fn() }));
 // Every asset is in the wallet's token list (#1590).
-jest.mock('../token-registry', () => ({ getToken: () => ({ symbol: 'USDC', decimals: 6 }), getTokenKey: (c, a) => `${c}:${a}` }));
+jest.mock('../token-registry', () => ({
+  getToken: () => ({ symbol: 'USDC', decimals: 6 }),
+  getTokenKey: (c, a) => `${c}:${a}`,
+  // The wallet's tokens: Base's USDC, and Base's native coin, which a cap's
+  // `assets` leaves out (freedom-core #763).
+  getTokens: () => ({ '8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': { symbol: 'USDC' }, '8453:native': { symbol: 'ETH' } }),
+}));
 jest.mock('../payment-history', () => ({
   getRecent: () => [],
   appendOnce: jest.fn(),
@@ -101,7 +107,7 @@ const REQUIREMENTS = {
   ],
 };
 const CHROME = { id: 1, send: mockHostSend, isDestroyed: () => false };
-const AUTO_PAY = { cap: { agent: false, attributable: true } };
+const AUTO_PAY = { cap: { agent: false, attributable: true, assets: ['8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'] } };
 
 // The core's signature of a payment, each one counted: the account's
 // authorization, with a runway the facilitator accepts.

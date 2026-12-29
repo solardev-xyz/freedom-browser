@@ -1377,7 +1377,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
         'mainnet: true',
         'full-node: false',
         'skip-postage-snapshot: true',
-        'resolver-options: https://ethereum.publicnode.com',
+        'resolver-options: https://ethereum-rpc.publicnode.com',
         'storage-incentives-enable: false',
         `data-dir: ${dataDir}`,
         `password: ${password}`,
