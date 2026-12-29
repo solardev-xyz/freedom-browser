@@ -1514,7 +1514,55 @@ function colibriTxLookupUnbound(method, params, result) {
   return `Colibri's proven ${method} answer is not for the requested transaction`;
 }
 
-async function requestRpcUrl(url, method, params, timeoutMs, { signal } = {}) {
+// An answer larger than the caller's maxResponseBytes. Worded and coded as a
+// response-size limit, so a caller that narrows its window on one (Ant's log
+// scan, via the bridge's rankLogScanError) does so here too.
+class OversizedResponseError extends Error {
+  constructor(maxBytes) {
+    super(`response size exceeds ${maxBytes} bytes; narrow the block range`);
+    this.name = 'OversizedResponseError';
+    this.code = -32005;
+  }
+}
+
+// Reads a response body as JSON, giving up as soon as it passes `maxBytes`:
+// parsing tens of megabytes blocks the main process for a second or more.
+async function readBoundedJson(response, maxBytes) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.length;
+    if (length > maxBytes) throw new OversizedResponseError(maxBytes);
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks, length).toString('utf8'));
+}
+
+// What a quorum member's oversized answer counts as when the caller asks for
+// it (oversizedVotes: the truncation check). It is a vote like any answer, so
+// it takes m members saying so, as an answer takes m agreeing: one endpoint
+// that sends any large body must not overrule an answer the quorum agreed on.
+const OVERSIZED_VOTE = Object.freeze({ oversizedResponse: true });
+
+// How the truncation check's quorum groups votes. The check asks one thing,
+// whether the blocks before the answer hold logs, so an oversized answer and
+// any non-empty log list are the same vote: members sending the same logs, one
+// just over the size limit and one just under, agree. Only an empty list says
+// there are none.
+function earlierLogsVoteKey(value) {
+  if (value === OVERSIZED_VOTE || (Array.isArray(value) && value.length > 0)) {
+    return 'earlier-logs';
+  }
+  return stableValue(value);
+}
+
+async function requestRpcUrl(
+  url,
+  method,
+  params,
+  timeoutMs,
+  { signal, maxResponseBytes = null } = {}
+) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (signal?.aborted) controller.abort();
@@ -1532,7 +1580,9 @@ async function requestRpcUrl(url, method, params, timeoutMs, { signal } = {}) {
       signal: controller.signal,
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
+    const data = maxResponseBytes
+      ? await readBoundedJson(response, maxResponseBytes)
+      : await response.json();
     if (data.error) {
       const error = new Error(data.error.message || 'RPC request failed');
       error.code = data.error.code;
@@ -1631,6 +1681,8 @@ function requestQuorumRound(
     deadlineMs = null,
     keeper = createErrorKeeper(null),
     quorumTimeoutMs = null,
+    maxResponseBytes = null,
+    oversizedVotes = false,
     logRange = null,
     // Answers earlier rounds of the same range-capped log scan got
     // ({ url, result }): they count as votes, so an endpoint asked now can
@@ -1658,6 +1710,8 @@ function requestQuorumRound(
   // asking again, and its filter leaves out an endpoint the quorum timed out.
   const endpointTimeoutMs = allowDirectFallback && !logRange ? configuredTimeoutMs : timeoutMs;
 
+  const voteKey = oversizedVotes ? earlierLogsVoteKey : stableValue;
+
   return new Promise((resolve, reject) => {
     const controllers = urls.map(() => new AbortController());
     const groups = new Map();
@@ -1666,7 +1720,7 @@ function requestQuorumRound(
     const errors = [];
     priorAnswers.forEach(({ url, result }, index) => {
       directCandidates.push({ index: index - priorAnswers.length, url, result });
-      const key = stableValue(result);
+      const key = voteKey(result);
       const group = groups.get(key) || { count: 0, value: result, urls: [] };
       group.count += 1;
       group.urls.push(url);
@@ -1754,14 +1808,14 @@ function requestQuorumRound(
       // Direct tier can reuse it rather than issuing the same RPC again.
       const directFallback = directCandidates.sort((a, b) => a.index - b.index)[0];
       if (directFallback) {
-        const fallbackKey = stableValue(directFallback.result);
+        const fallbackKey = voteKey(directFallback.result);
         error.directFallback = {
           ...directFallback,
           agreedUrls: directCandidates
-            .filter((candidate) => stableValue(candidate.result) === fallbackKey)
+            .filter((candidate) => voteKey(candidate.result) === fallbackKey)
             .map((candidate) => candidate.url),
           dissentedUrls: directCandidates
-            .filter((candidate) => stableValue(candidate.result) !== fallbackKey)
+            .filter((candidate) => voteKey(candidate.result) !== fallbackKey)
             .map((candidate) => candidate.url),
           queriedUrls,
           quorum: { k: queriedUrls.length, m, achieved: false },
@@ -1798,36 +1852,45 @@ function requestQuorumRound(
     }, timeoutMs);
 
     urls.forEach((url, index) => {
-      requestRpcUrl(url, method, params, endpointTimeoutMs, {
+      const answer = requestRpcUrl(url, method, params, endpointTimeoutMs, {
         signal: controllers[index].signal,
-      }).then(
-        (value) => {
-          if (finished) return;
-          pending -= 1;
-          answered[index] = true;
-          fulfilledUrls.push(url);
-          directCandidates.push({ index, url, result: value });
-          const key = stableValue(value);
-          const group = groups.get(key) || { count: 0, value, urls: [] };
-          group.count += 1;
-          group.urls.push(url);
-          groups.set(key, group);
-          if (group.count >= m) succeed(group);
-          else if (verificationImpossible) fail();
-          else rejectIfImpossible();
-        },
-        (error) => {
-          if (finished) return;
-          pending -= 1;
-          errors.push(error);
-          const endpointCap = logRange
-            ? noteLogRangeFailure(chainId, url, logRange.span, error, logRange, Date.now())
-            : false;
-          keeper.note(error, { endpointCap });
-          if (failureKind(error) !== 'timeout') answered[index] = true;
-          rejectIfImpossible();
-        }
-      );
+        maxResponseBytes,
+      });
+      (oversizedVotes
+        ? answer.catch((error) => {
+          if (error instanceof OversizedResponseError) return OVERSIZED_VOTE;
+          throw error;
+        })
+        : answer
+      )
+        .then(
+          (value) => {
+            if (finished) return;
+            pending -= 1;
+            answered[index] = true;
+            fulfilledUrls.push(url);
+            directCandidates.push({ index, url, result: value });
+            const key = voteKey(value);
+            const group = groups.get(key) || { count: 0, value, urls: [] };
+            group.count += 1;
+            group.urls.push(url);
+            groups.set(key, group);
+            if (group.count >= m) succeed(group);
+            else if (verificationImpossible) fail();
+            else rejectIfImpossible();
+          },
+          (error) => {
+            if (finished) return;
+            pending -= 1;
+            errors.push(error);
+            const endpointCap = logRange
+              ? noteLogRangeFailure(chainId, url, logRange.span, error, logRange, Date.now())
+              : false;
+            keeper.note(error, { endpointCap });
+            if (failureKind(error) !== 'timeout') answered[index] = true;
+            rejectIfImpossible();
+          }
+        );
     });
   });
 }
@@ -1903,6 +1966,10 @@ async function requestQuorum(chainId, method, params, options = {}) {
   // still in flight when its round gave up, or cut at its deadline, may be.
   const asked = new Set();
   const queried = [];
+  // Groups prior answers the way requestQuorumRound will (an oversized vote
+  // and a non-empty log list agree on the truncation check), so a round that
+  // could still reach m is not skipped.
+  const voteKey = options.oversizedVotes ? earlierLogsVoteKey : stableValue;
   let answers = [];
   let lastError = null;
   for (let round = 1; round <= endpoints.length; round += 1) {
@@ -1912,7 +1979,7 @@ async function requestQuorum(chainId, method, params, options = {}) {
       .slice(0, k);
     const votes = new Map();
     for (const { result } of answers) {
-      const key = stableValue(result);
+      const key = voteKey(result);
       votes.set(key, (votes.get(key) || 0) + 1);
     }
     const leading = Math.max(0, ...votes.values());
@@ -1994,6 +2061,7 @@ async function requestDirect(
     keeper = createErrorKeeper(null),
     signal,
     timeoutMs: requestedTimeoutMs = null,
+    maxResponseBytes = null,
     // Optional sink: set to { url } of the endpoint whose answer is returned,
     // so a follow-up query (checkLogTruncation) can go back to that endpoint.
     answeredBy = null,
@@ -2035,7 +2103,10 @@ async function requestDirect(
   for (const url of [...untried, ...retries].filter(serves)) {
     signal?.throwIfAborted();
     try {
-      const result = await requestRpcUrl(url, method, params, timeoutMs, { signal });
+      const result = await requestRpcUrl(url, method, params, timeoutMs, {
+        signal,
+        maxResponseBytes,
+      });
       if (logRange) noteLogRangeAnswer(chainId, url, logRange.span);
       if (answeredBy) answeredBy.url = url;
       return directResponse(chainId, url, result, includeTrust);
@@ -2111,6 +2182,8 @@ async function requestSource(
     background = false,
     directTimeoutMs = null,
     quorumTimeoutMs = null,
+    maxResponseBytes = null,
+    oversizedVotes = false,
     logRange = null,
     directAnsweredBy = null,
   } = {}
@@ -2133,6 +2206,8 @@ async function requestSource(
       deadlineMs,
       keeper,
       quorumTimeoutMs,
+      maxResponseBytes,
+      oversizedVotes,
       logRange,
     });
   }
@@ -2145,6 +2220,7 @@ async function requestSource(
       keeper,
       signal,
       timeoutMs: directTimeoutMs,
+      maxResponseBytes,
       answeredBy: directAnsweredBy,
       logRange,
     });
@@ -2197,10 +2273,13 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
         method,
         probe.params,
         directUrlTimeoutMs(chainId, options.directTimeoutMs),
-        { signal: checkSignal }
+        { signal: checkSignal, maxResponseBytes: options.maxResponseBytes }
       )
       : await requestSource(source, chainId, method, probe.params, {
         ...rest,
+        // A member's oversized answer counts as a vote (OVERSIZED_VOTE), the same
+        // vote as a non-empty log list (earlierLogsVoteKey).
+        oversizedVotes: true,
         signal: checkSignal,
         logRange: logRange && SOURCE_CAPABILITIES[source]?.logSpan === 'learned-per-endpoint'
           ? { ...logRange, span: probe.span, learn: false }
@@ -2208,6 +2287,10 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
       });
   } catch (err) {
     options.signal?.throwIfAborted();
+    // Too many earlier logs to read is still earlier logs.
+    if (err instanceof OversizedResponseError) {
+      throw new TruncatedLogsError(probe.evidence);
+    }
     log.verbose(
       `[chain-data] ${chainId} ${method} via ${source}: truncation check failed, ` +
         `answer accepted: ${safeErrorMessage(err)}`
@@ -2216,7 +2299,7 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
   } finally {
     releaseBound();
   }
-  if (Array.isArray(earlier) && earlier.length > 0) {
+  if (earlier === OVERSIZED_VOTE || (Array.isArray(earlier) && earlier.length > 0)) {
     throw new TruncatedLogsError(probe.evidence);
   }
 }
@@ -2261,6 +2344,10 @@ async function request(
     directTimeoutMs = null,
     // Widens the quorum tier's budget for background work (never narrows it).
     quorumTimeoutMs = null,
+    // Refuses an RPC answer larger than this (OversizedResponseError) without
+    // reading the rest of it or parsing it. Only for a caller that can ask for
+    // less. Null: no limit.
+    maxResponseBytes = null,
     // Optional error -> ERROR_RANK classifier. When set, the most useful
     // failure across every tier and retry is kept and reported, and a
     // REQUEST-ranked one ends the request (see createErrorKeeper).
@@ -2358,6 +2445,7 @@ async function request(
         background,
         directTimeoutMs,
         quorumTimeoutMs,
+        maxResponseBytes,
         logRange: SOURCE_CAPABILITIES[source]?.logSpan === 'learned-per-endpoint' ? logRange : null,
         includeTrust,
         routeKey,
@@ -2416,6 +2504,7 @@ async function request(
           background,
           directTimeoutMs,
           quorumTimeoutMs,
+          maxResponseBytes,
           logRange,
           directUrl: directAnsweredBy.url || null,
           deadlineMs: sourceDeadlineMs(Number(chainId), {

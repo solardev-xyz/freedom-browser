@@ -120,7 +120,8 @@ const QUORUM_ONLY = ['myotis', 'colibri', 'quorum'];
 const DEFAULT_ORDER = ['myotis', 'colibri', 'quorum', 'direct'];
 
 function rpcReply(body) {
-  return Promise.resolve({ ok: true, status: 200, json: async () => body });
+  const chunks = [Buffer.from(JSON.stringify(body))];
+  return Promise.resolve({ ok: true, status: 200, body: chunks });
 }
 
 // One fetch behaviour. `{ kind, after }` delays it by `after` ms; a function
@@ -877,6 +878,127 @@ describe('silent truncation (#496)', () => {
     const got = await scan({ a: recent, b: recent, c: recent }, logsOver(FULL_HISTORY));
     expect(got).toMatchObject({ result: [log(HEAD - 120)], source: 'quorum' });
     expect(got.fetches).toHaveLength(6);
+  });
+});
+
+// Ant v0.5.81 reads every BatchCreated log ever emitted, about 44 MB. Parsing
+// that blocks the main process, so the download stops at the bridge's limit.
+describe('answers over the size limit', () => {
+  const LIMIT = LOG_SCAN_ROUTER_OPTIONS.maxResponseBytes;
+  const MB = 1024 * 1024;
+
+  test('the download is dropped at the limit, unparsed, and Ant halves its window', async () => {
+    useEndpoints({ a: FULL, b: FULL }, ['direct']);
+    let sent = 0;
+    global.fetch = jest.fn((url) => {
+      fetches.push(host(url));
+      return Promise.resolve({
+        ok: true,
+        body: (async function* endless() {
+          for (;;) {
+            sent += MB;
+            yield Buffer.alloc(MB, ' ');
+          }
+        })(),
+      });
+    });
+    const got = await scanOnce(logsOver(FULL_HISTORY));
+    expect(got).toMatchObject({ code: -32005, shrinks: true });
+    expect(got.message).toContain('response size exceeds');
+    expect(sent).toBe(LIMIT + MB);
+    // It depends on the query, so no other endpoint is asked for it.
+    expect(got.fetches).toEqual(['a']);
+  });
+
+  test('is not learned as a block-range cap: a sparse filter still gets the span', async () => {
+    const big = { kind: 'logs', logs: ['x'.repeat(LIMIT)] };
+    useEndpoints({ a: [big, 'success'] }, ['direct']);
+    expect(await scanOnce(logsOver(FULL_HISTORY))).toMatchObject({ shrinks: true });
+    expect(await scanOnce(logsOver(FULL_HISTORY))).toMatchObject({
+      result: LOGS,
+      source: 'direct',
+    });
+  });
+
+  test.each([['quorum'], ['direct']])(
+    'earlier logs too large to read still prove a %s answer cut short',
+    async (source) => {
+      const log = { blockNumber: `0x${(HEAD - 120).toString(16)}` };
+      const cut = (_span, { toBlock }) =>
+        Number(toBlock) === HEAD
+          ? { kind: 'logs', logs: [log] }
+          : { kind: 'logs', logs: ['x'.repeat(LIMIT)] };
+      const got = await scan({ a: cut, b: cut, c: cut }, logsOver(FULL_HISTORY), [source]);
+      expect(got).toMatchObject({ code: -32005, shrinks: true });
+      expect(got.message).toContain('query matched too many logs');
+    }
+  );
+
+  // The quorum needs m members to say so, as it needs m to agree on an answer.
+  // The others fail after the oversized one, so its answer is in before the
+  // quorum gives up.
+  const lateDown = { kind: 'down', after: 50 };
+  test.each([
+    ['one member (of m = 2) is not enough: the answer stands', ['big', lateDown, lateDown], true],
+    ['m members are: the answer is cut', ['big', 'big', lateDown], false],
+    // The same logs, one body just over the limit and one just under: both say
+    // the earlier blocks hold logs, so they agree.
+    [
+      'an oversized and a non-empty answer agree: the answer is cut',
+      ['big', 'under', lateDown],
+      false,
+    ],
+    [
+      'an oversized and an empty answer do not: the answer stands',
+      ['big', 'none', lateDown],
+      true,
+    ],
+  ])('an oversized truncation check through the quorum: %s', async (_name, probes, accepted) => {
+    const log = { blockNumber: `0x${(HEAD - 120).toString(16)}` };
+    const member =
+      (probe) =>
+      (_span, { toBlock }) => {
+        if (Number(toBlock) === HEAD) return { kind: 'logs', logs: [log] };
+        if (probe === 'big') return { kind: 'logs', logs: ['x'.repeat(LIMIT)] };
+        if (probe === 'under') return { kind: 'logs', logs: ['x'.repeat(LIMIT - MB)] };
+        if (probe === 'none') return { kind: 'logs', logs: [] };
+        return probe;
+      };
+    const [a, b, c] = probes.map(member);
+    const got = await scan({ a, b, c }, logsOver(FULL_HISTORY), ['quorum']);
+    if (accepted) {
+      expect(got).toMatchObject({ result: [log], source: 'quorum' });
+    } else {
+      expect(got).toMatchObject({ code: -32005, shrinks: true });
+      expect(got.message).toContain('query matched too many logs');
+    }
+  });
+
+  // A later round counts the earlier rounds' votes the same way: with m = 3,
+  // round 1's oversized and non-empty answers are two agreeing votes, so the
+  // round that asks d can still reach m and is not skipped.
+  test('a later truncation-check round counts an oversized and a non-empty vote as one', async () => {
+    const log = { blockNumber: `0x${(HEAD - 120).toString(16)}` };
+    const member =
+      (probe) =>
+      (_span, { toBlock }) => {
+        if (Number(toBlock) === HEAD) return { kind: 'logs', logs: [log] };
+        if (probe === 'big') return { kind: 'logs', logs: ['x'.repeat(LIMIT)] };
+        if (probe === 'under') return { kind: 'logs', logs: ['x'.repeat(LIMIT - MB)] };
+        return probe;
+      };
+    useEndpoints(
+      { a: member('big'), b: member('under'), c: member(lateDown), d: member('under') },
+      ['quorum']
+    );
+    mockRegistry.getNetwork.mockReturnValue({
+      access: { readOrder: ['quorum'] },
+      quorum: { k: 3, m: 3, timeoutMs: QUORUM_MS },
+    });
+    const got = await scanOnce(logsOver(FULL_HISTORY));
+    expect(got).toMatchObject({ code: -32005, shrinks: true });
+    expect(got.message).toContain('query matched too many logs');
+    expect(got.fetches.map((entry) => entry.split('@')[0])).toContain('d');
   });
 });
 

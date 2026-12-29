@@ -157,6 +157,7 @@ test('Ant reads are background work, and its log scans skip Myotis and Colibri',
   expect(router.request).toHaveBeenLastCalledWith(100, 'eth_getLogs', [{}], {
     signal: expect.any(AbortSignal),
     background: true,
+    maxResponseBytes: 4 * 1024 * 1024,
     excludeSources: ['myotis', 'colibri'],
     quorumTimeoutMs: 30000,
     directTimeoutMs: 30000,
