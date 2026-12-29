@@ -122,22 +122,35 @@ consults it before trying a source:
   against the endpoints: it neither cools them down nor bounds their span.
   An answer direct RPC gives a log scan is checked the same way, against the
   endpoint that gave it.
-- **Answer size.** Main reads at most 18 MiB of an RPC answer for the core
+- **Answer size.** Main reads an RPC answer for the core only up to 18 MiB
   (design 0005, Transport, deviation `response-caps`) and never parses it:
-  past the cap the download is dropped, and that source fails with the
-  core's `The RPC answer is too large`. Ant v0.5.81's scan for batches
-  another address paid for matches about 44 MB of logs, which froze the
-  browser for over a second while the JS router parsed and re-encoded it on
-  main's thread ([#1650](https://github.com/solardev-xyz/freedom-browser/pull/1650));
-  here it stops at the cap. An answer within it is parsed once in main, as
-  the core's reply, and encoded once by the bridge. Not yet in the core
-  (known limit): #1650's 4 MiB limit for log scans, and its answer to an
-  oversized one. The core's `too_large` carries no code, so the Ant profile
-  ranks it as an endpoint failure, the other endpoints are asked too, and
-  Ant receives `-32002 Chain request failed: endpoint unavailable` (or the
-  core's all-sources-failed text), on which it does not halve its window.
-  A truncation check whose earlier blocks are too large to read accepts the
-  answer it checks, as a failed check does.
+  it may read the chunk that crosses the cap, then drops the download, and
+  that source fails with the core's `The RPC answer is too large`. Ant
+  v0.5.81's scan for batches another address paid for matches about 44 MB
+  of logs, which froze the browser for over a second while the JS router
+  parsed and re-encoded it on main's thread
+  ([#1650](https://github.com/solardev-xyz/freedom-browser/pull/1650)); here
+  it is never parsed. An answer within the cap is parsed once in main, as
+  the core's reply, and encoded once by the bridge.
+  - **Two limits, two answers to Ant.** A core result whose encoded reply
+    is over the bridge's 16 MiB still reaches Ant as `Chain response exceeds
+bridge limit`, on which Ant halves its window. An answer over the core's
+    18 MiB doesn't (known limit, below).
+  - **Not yet in the core (known limit).** #1650's 4 MiB limit for log
+    scans, and its answer to an oversized one. The core's `too_large`
+    carries no code, so the Ant profile ranks it as an endpoint failure,
+    the other endpoints are asked too, and Ant receives `-32002 Chain
+request failed: endpoint unavailable` (or the core's all-sources-failed
+    text), on which it does not halve its window.
+  - **The truncation check's votes (known limit).** On `main` (#1650), the
+    check asks only whether the blocks before an answer hold logs, so an
+    oversized answer and any non-empty log list are the same vote; two
+    members with different non-empty lists agree that there are earlier
+    logs. The core groups its votes by the whole result, across rounds too
+    (`fc-chain` `quorum.rs`), and accepts the answer it checks when no m
+    members agree or the earlier blocks are too large to read (`read.rs`).
+    So a quorum can fail to prove earlier logs, and pass a cut answer, even
+    for answers below both caps.
 
 ### Log scans: the quorum where it can verify, direct RPC beyond it
 
