@@ -1020,6 +1020,60 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     expect(env.core().checks()).toHaveLength(1);
   });
 
+  // Codex on #1651 (A): params main itself won't send never wait for a
+  // consent. A nonce or batch ID of bytes past 64 KiB (where no method reads
+  // data, so `bytes_elsewhere`, which neither main's reader nor the core's
+  // takes) is the request's INVALID_PARAMS; a string whose escaping takes
+  // the request past one frame (530,000 double quotes, 1,060,000 bytes as
+  // JSON) is its TOO_LARGE, which the client refuses unsent. Both before
+  // the core's check is asked: no prompt, and so no storage grant, rule or
+  // last use, though every prompt that showed would be approved with
+  // "Always allow".
+  const INVALID_PARAMS = { code: -32602, message: 'Invalid parameters' };
+  const REQUEST_TOO_LARGE = { code: -32603, message: 'Request too large' };
+  test.each([
+    ['a sign-in, its nonce 65,537 bytes', 'swarm_signIn', () => ({ nonce: new Uint8Array(65537) }), INVALID_PARAMS],
+    ['an add, its batch ID 65,537 bytes', 'swarm_addBatch', () => ({ batchId: new Uint8Array(65537) }), INVALID_PARAMS],
+    ['a sign-in, its nonce 530,000 double quotes', 'swarm_signIn', () => ({ nonce: '"'.repeat(530000) }), REQUEST_TOO_LARGE],
+    ['an add, its batch ID 530,000 double quotes', 'swarm_addBatch', () => ({ batchId: '"'.repeat(530000) }), REQUEST_TOO_LARGE],
+  ])("without storage access, %s: the request's own refusal before the check, so no prompt, grant or rule", async (_label, method, paramsOf, answer) => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.state.storage = false;
+    const page = env.tab(WEB_URL);
+    let settled = false;
+    const asked = page.ask(method, paramsOf()).finally(() => {
+      settled = true;
+    });
+    // As a user would: every prompt approved, "Always allow" on.
+    const decided = new Set();
+    while (!settled) {
+      for (const prompt of env.prompts()) {
+        if (decided.has(prompt.handle)) continue;
+        decided.add(prompt.handle);
+        env.decide(prompt.handle, true, prompt.view?.grantMode ? {} : { alwaysAllow: true });
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(await asked).toEqual({ error: answer });
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.storageWrites).toEqual([]);
+    expect(env.state.ruleGrants).toEqual([]);
+    expect(env.state.lastUsedWrites).toBe(0);
+    expect(env.core().checks()).toEqual([]);
+    expect(env.core().requests('swarm.describe')).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test("a request that fits one frame by the approval it goes with still gets the core's check", async () => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.state.storage = false;
+    const page = env.tab(WEB_URL);
+    refuseChecks(env, SHORT_NONCE);
+    expect(await page.ask('swarm_signIn', { nonce: '"'.repeat(520000) })).toEqual({ error: SHORT_NONCE });
+    expect(env.core().checks()).toHaveLength(1);
+    expect(env.prompts()).toEqual([]);
+  });
+
   test("an unconnected site's invalid call gets main's not_connected, with no sheet: the core checks the connection first", async () => {
     const env = await setup({ manifest: consentSheet(WEB_KEY) });
     env.state.grants.delete(WEB_KEY);

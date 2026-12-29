@@ -75,6 +75,7 @@
 
 const defaultLog = require('../logger');
 const { readPlain, readTyped, writePageParams } = require('../core/swarm-typed');
+const { MAX_PAYLOAD } = require('../core/frame');
 const { paramParts, rowFor } = require('../core/swarm-grammar');
 const { watchdogMs } = require('../core/core-deadlines');
 const { isStateUnknown } = require('../core/core-client');
@@ -99,6 +100,14 @@ const NOT_HELD = Object.freeze({
 // Params main can't write in the typed form, or read back from it: bytes
 // past 64 KiB where no method reads bytes, which every method refuses.
 const INVALID_PARAMS = Object.freeze({ code: -32602, message: 'Invalid parameters' });
+// A request past one frame, which the client refuses unsent
+// (service-client.js `send`), as `failure` answers that refusal.
+const TOO_LARGE = Object.freeze({ code: INTERNAL_ERROR_CODE, message: 'Request too large' });
+// The widest request ID the client writes (service-client.js `MAX_ID`).
+const WIDEST_ID = Number.MAX_SAFE_INTEGER;
+// The two methods the params check covers that main hands over with no
+// approval (freedom-core #770); every other one it checks goes approved.
+const HANDED_OVER = new Set(['swarm_getUploadStatus', 'swarm_subscribe']);
 // As the core's admission answers a page's request it has no place for
 // (D5), and as main answers one whose result it has no room to hold.
 const BUSY = Object.freeze({ code: 4900, message: 'busy', data: Object.freeze({ reason: 'busy' }) });
@@ -339,6 +348,18 @@ function createSwarmCoreExecute(deps = {}) {
   }
 
   /**
+   * The page's params as the request carries them: written in the typed
+   * form and read back as its parent holds them (`captureOf`). Throws
+   * where the request can't carry them, which `send` answers
+   * INVALID_PARAMS.
+   */
+  function encodeRequest(method, params, describe) {
+    const encoded = writePageParams(method, params);
+    const capture = captureOf(describe ? DESCRIBE : method, encoded);
+    return { encoded, capture };
+  }
+
+  /**
    * One page request to the core: `swarm.request` for the page's method, or
    * `swarm.describe` (`describe`) for main's description of it before its
    * prompt, whose parent takes the `swarm.describe` row with the method's
@@ -355,8 +376,7 @@ function createSwarmCoreExecute(deps = {}) {
     let encoded;
     let capture;
     try {
-      encoded = writePageParams(method, params);
-      capture = captureOf(describe ? DESCRIBE : method, encoded);
+      ({ encoded, capture } = encodeRequest(method, params, describe));
     } catch (err) {
       log.warn('[Swarm] a page request the typed form refuses', { reason: err?.name || 'Error' });
       return error(INVALID_PARAMS);
@@ -492,6 +512,14 @@ function createSwarmCoreExecute(deps = {}) {
    * protocol error: `not_moved` before the grants move, `invalid_argument`
    * from a core without the check, no core, an answer main can't read), and
    * the request, which checks everything again, decides.
+   *
+   * What main itself won't send is the request's refusal here, before the
+   * core is asked, so it never waits for a consent the request can't use:
+   * params `send` can't carry (bytes past 64 KiB where no method reads
+   * data, which neither main's reader nor the core's takes) get its
+   * INVALID_PARAMS, and a request no frame holds, measured as the client
+   * frames it, with the widest ID and the approval it goes with (none for
+   * a hand-off) but no approved owner, its TOO_LARGE.
    */
   execute.checkParams = async function checkParams(method, params, key, { context = null } = {}) {
     if (!context?.requester || bindingOf(context.requester) === false) return null;
@@ -499,16 +527,22 @@ function createSwarmCoreExecute(deps = {}) {
     if (!client) return null;
     let typed;
     try {
-      typed = writePageParams(method, params).typed;
+      ({ typed } = encodeRequest(method, params, false).encoded);
     } catch {
-      return null;
+      return { ...INVALID_PARAMS };
     }
     const deadlineMs = methodRow('swarm', method)?.timeoutMs ?? null;
+    const requestContext = { caller: 'page', page: pageContextOf(context) };
+    const sent = { method: { string: method }, params: typed };
+    if (!HANDED_OVER.has(method)) sent.approval = 'user';
+    if (deadlineMs !== null) sent.deadline_ms = deadlineMs;
+    const framed = { type: 'request', id: WIDEST_ID, method: METHOD, params: sent, context: requestContext };
+    if (Buffer.byteLength(JSON.stringify(framed), 'utf8') > MAX_PAYLOAD) return { ...TOO_LARGE };
     const body = { method: { string: method }, params: typed, check: 'params' };
     if (deadlineMs !== null) body.deadline_ms = deadlineMs;
     let reply;
     try {
-      reply = await client.request(DESCRIBE, body, { caller: 'page', page: pageContextOf(context) }, {
+      reply = await client.request(DESCRIBE, body, requestContext, {
         watchdogMs: watchdogMs(DESCRIBE, deadlineMs ?? undefined),
         signal: context.signal,
       });

@@ -1169,6 +1169,57 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(require(SRC_PATH('page/page-swarm.js')).signInExpiryRefusal('swarm_signIn', midnight)).toBeNull();
   });
 
+  // Codex on #1651 (A): params main itself won't send. A nonce or batch ID
+  // of 65,537 bytes is `bytes_elsewhere` past 64 KiB, which the core's
+  // reader refuses as a protocol error (`params isn't a typed value`) for a
+  // check and a request alike, and main's own reader before any request;
+  // 530,000 double quotes take the request past one frame, which the
+  // client refuses unsent. Each gets the request's own answer before the
+  // check, every prompt that showed approved with "Always allow": none
+  // shows, and no storage grant or rule is written.
+  test("params main won't send get the request's own refusal before any prompt: no storage grant, no rule", async () => {
+    const backend = require(SRC_PATH('page/page-swarm-core.js')).swarmCoreDependencies();
+    const permissions = require(SRC_PATH('swarm/swarm-permissions.js'));
+    const page = { origin: KEY, top_origin: KEY, frame: 1, navigation: 1, agent: false };
+    const reset = async () => {
+      if (!(await permissions.confirmPermission(KEY))) await permissions.grantPermission(KEY, { page });
+      if ((await permissions.confirmPermission(KEY))?.storage?.grantedAt) await permissions.revokeStorage(KEY, { page });
+      if (permissions.getAutoApprove(KEY, 'storage')) await permissions.setAutoApprove(KEY, 'storage', false, { page });
+    };
+    const cases = [
+      ['swarm_signIn', () => ({ nonce: new Uint8Array(65537) }), { code: -32602, message: 'Invalid parameters' }],
+      ['swarm_addBatch', () => ({ batchId: new Uint8Array(65537) }), { code: -32602, message: 'Invalid parameters' }],
+      ['swarm_signIn', () => ({ nonce: '"'.repeat(530000) }), { code: -32603, message: 'Request too large' }],
+      ['swarm_addBatch', () => ({ batchId: '"'.repeat(530000) }), { code: -32603, message: 'Request too large' }],
+    ];
+    for (const [method, paramsOf, refusal] of cases) {
+      await reset();
+      const shown = [];
+      const before = world.sent.length;
+      const asked = await ask(method, paramsOf(), async (spec) => {
+        shown.push(spec.kind);
+        return { approve: true, choices: spec.choices(spec.view?.grantMode ? {} : { alwaysAllow: true }) };
+      });
+      const after = await permissions.confirmPermission(KEY);
+      expect({ method, answer: asked.answer, shown, sent: world.sent.slice(before).filter((name) => name.startsWith('swarm.')), storage: Boolean(after?.storage?.grantedAt), rule: permissions.getAutoApprove(KEY, 'storage') }).toEqual({
+        method,
+        answer: { error: refusal },
+        shown: [],
+        sent: [],
+        storage: false,
+        rule: false,
+      });
+      // The request itself, once the user had granted storage: the same answer.
+      await permissions.grantStorage(KEY, { page });
+      const context = contextOf(method, paramsOf());
+      const answer = method === 'swarm_addBatch'
+        ? await backend.describeAddBatch(paramsOf(), KEY, { context })
+        : await backend.execute(method, paramsOf(), KEY, { page: { document: `${GUEST}:1` } }, { context, approval: 'user' });
+      expect({ method, answer }).toEqual({ method, answer: { error: refusal } });
+    }
+    await reset();
+  });
+
   test('the core never restarted, and nothing went to the setup screen', () => {
     expect(world.exits).toEqual([]);
     expect(world.events.filter((e) => e.route_to_setup)).toEqual([]);
