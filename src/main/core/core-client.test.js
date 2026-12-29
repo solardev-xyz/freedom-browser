@@ -290,6 +290,35 @@ describe('CoreClient', () => {
     expect(error.message).toBe('Vault is locked');
   });
 
+  // fitsOneFrame (Codex on freedom-browser #1651): the client's own measure
+  // of a request it would write now, at the ID the next one takes; before
+  // the core is ready, at the widest, as a request waiting for it is
+  // measured. Exactly the bytes the request's frame holds.
+  test('fitsOneFrame measures a request as it would be framed: the next ID once ready, the widest before', async () => {
+    const { client, children } = makeClient([
+      helloHandler((message, core) => core.reply({ type: 'response', id: message.id, result: { exists: false } })),
+    ]);
+    const context = { caller: 'chrome' };
+    const framed = (id, text) =>
+      Buffer.byteLength(JSON.stringify({ type: 'request', id, method: 'vault.status', params: { text }, context }));
+    const fill = (id, under) => 'x'.repeat(MAX_PAYLOAD - framed(id, '') - under);
+    // Not ready: the widest ID.
+    expect(client.fitsOneFrame('vault.status', { text: fill(Number.MAX_SAFE_INTEGER, 0) }, context)).toBe(true);
+    expect(client.fitsOneFrame('vault.status', { text: fill(Number.MAX_SAFE_INTEGER, -1) }, context)).toBe(false);
+    await client.start();
+    const id = client.current.nextId;
+    const exact = fill(id, 0);
+    expect(client.fitsOneFrame('vault.status', { text: exact }, context)).toBe(true);
+    expect(client.fitsOneFrame('vault.status', { text: `${exact}x` }, context)).toBe(false);
+    // What it passes is written whole, at that ID.
+    await client.request('vault.status', { text: exact }, context);
+    const written = children[0].requests.find((r) => r.method === 'vault.status');
+    expect(written.id).toBe(id);
+    expect(Buffer.byteLength(JSON.stringify(written))).toBe(MAX_PAYLOAD);
+    // Params that can't be serialized don't fit.
+    expect(client.fitsOneFrame('vault.status', { n: 1n }, context)).toBe(false);
+  });
+
   // freedom-core #697 (cored 0.47.0): a change's success past one frame is
   // answered `{ reply_too_large: true, state: "unknown", reread }`, which
   // claims nothing about what the call changed. It is no result: the caller

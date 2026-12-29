@@ -1035,6 +1035,27 @@ class ServiceClient extends EventEmitter {
   }
 
   /**
+   * Whether a request of `method` with `params` and `context`, sent now,
+   * goes in one frame: measured as `send` frames it, with the ID the next
+   * request takes, or, while the process isn't ready, the largest one, as
+   * a request waiting for it is measured. False for params that can't be
+   * serialized.
+   * @param {string} method
+   * @param {object} params
+   * @param {object} context
+   * @returns {boolean}
+   */
+  fitsOneFrame(method, params, context) {
+    const id = this.state === STATE.READY && this.current ? this.current.nextId : MAX_ID;
+    try {
+      const request = { type: 'request', id, method, params, context };
+      return Buffer.byteLength(JSON.stringify(request), 'utf8') <= MAX_PAYLOAD;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Sends a request and resolves with its result.
    * @param {string} method
    * @param {object} [params]
