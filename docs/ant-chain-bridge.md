@@ -122,6 +122,35 @@ consults it before trying a source:
   against the endpoints: it neither cools them down nor bounds their span.
   An answer direct RPC gives a log scan is checked the same way, against the
   endpoint that gave it.
+- **Answer size.** Main reads an RPC answer for the core only up to 18 MiB
+  (design 0005, Transport, deviation `response-caps`) and never parses it:
+  it may read the chunk that crosses the cap, then drops the download, and
+  that source fails with the core's `The RPC answer is too large`. Ant
+  v0.5.81's scan for batches another address paid for matches about 44 MB
+  of logs, which froze the browser for over a second while the JS router
+  parsed and re-encoded it on main's thread
+  ([#1650](https://github.com/solardev-xyz/freedom-browser/pull/1650)); here
+  it is never parsed. An answer within the cap is parsed once in main, as
+  the core's reply, and encoded once by the bridge.
+  - **Two limits, two answers to Ant.** A core result whose encoded reply
+    is over the bridge's 16 MiB still reaches Ant as `Chain response exceeds
+bridge limit`, on which Ant halves its window. An answer over the core's
+    18 MiB doesn't (known limit, below).
+  - **Not yet in the core (known limit).** #1650's 4 MiB limit for log
+    scans, and its answer to an oversized one. The core's `too_large`
+    carries no code, so the Ant profile ranks it as an endpoint failure,
+    the other endpoints are asked too, and Ant receives `-32002 Chain
+request failed: endpoint unavailable` (or the core's all-sources-failed
+    text), on which it does not halve its window.
+  - **The truncation check's votes (known limit).** On `main` (#1650), the
+    check asks only whether the blocks before an answer hold logs, so an
+    oversized answer and any non-empty log list are the same vote; two
+    members with different non-empty lists agree that there are earlier
+    logs. The core groups its votes by the whole result, across rounds too
+    (`fc-chain` `quorum.rs`), and accepts the answer it checks when no m
+    members agree or the earlier blocks are too large to read (`read.rs`).
+    So a quorum can fail to prove earlier logs, and pass a cut answer, even
+    for answers below both caps.
 
 ### Log scans: the quorum where it can verify, direct RPC beyond it
 
@@ -343,6 +372,7 @@ broadcasts go without the Ant profile, so the ranking above, and its early end
 on a range limit, don't apply to them. Since cored 0.50.0 (freedom-core #711,
 design 0005's Quorum), `eth_call` and `eth_estimateGas` keep what a quorum's
 members said, Ant's and every other caller's, in two cases:
+
 - **A shared revert** (deviation `revert-agreement`), only for a verifying
   quorum (m > 1): m members that report the same eligible contract error within
   the round's verification window (code 3, or a node's revert code with
@@ -403,7 +433,8 @@ the existing Ant startup-error state, not a silent bypass of configured policy.
 Requests require the exact loopback Host and secret path, JSON POST and no
 Origin or Fetch Metadata. There is no CORS response or OPTIONS support. Batch
 requests and notifications are refused. The bridge bounds bodies at 256 KiB,
-responses at 16 MiB, active requests at eight, connections at 32 and request
+responses at 16 MiB (an RPC answer reaches the core only within 18 MiB, see
+_What each source can serve_ above), active requests at eight, connections at 32 and request
 lifetime at two minutes. A request past the eight active ones waits in a
 first-come, first-served queue of at most 16 for at most 10 s, and gets the
 next free slot (#1587: Make Bigger and Keep Longer ask Ant for 13 quotes at
