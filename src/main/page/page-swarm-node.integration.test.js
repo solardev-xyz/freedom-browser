@@ -993,11 +993,12 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
             data: { reason: 'payload_too_large', limit: 10485760, actual: 10485761 },
           },
         });
-        // The core had it (one swarm.request), and asked the node nothing:
-        // no stamps read, no index probe, no upload.
-        expect(world.sent.slice(sent).filter((method) => method === 'swarm.request')).toHaveLength(
-          1
-        );
+        // The core's params check had it (one swarm.describe, cored 0.51.0's
+        // #766), before any prompt and with no swarm.request; the node was
+        // asked nothing: no stamps read, no index probe, no upload.
+        const since = world.sent.slice(sent);
+        expect(since.filter((method) => method === 'swarm.describe')).toHaveLength(1);
+        expect(since.filter((method) => method === 'swarm.request')).toEqual([]);
         await sleep(300);
         expect(crossedSince(from).map(line)).toEqual([]);
         expect(shared.node.manifestRoots().length).toBe(rootsFrom);
