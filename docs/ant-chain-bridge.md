@@ -96,12 +96,17 @@ source, `SOURCE_CAPABILITIES`, and consults it before trying a source
   An answer direct RPC gives a log scan is checked the same way, against the
   endpoint that gave it.
 - An `eth_getLogs` answer over 4 MiB (`LOG_SCAN_MAX_RESPONSE`) is dropped while
-  it downloads, before it is parsed, and fails with `-32005 response size
-  exceeds ... bytes; narrow the block range`, on which Ant halves its window.
+  it downloads, before it is parsed, and fails with
+  `-32005 response size exceeds ... bytes; narrow the block range`, on which
+  Ant halves its window.
   Parsing and re-encoding happen on the main process's thread, and Ant
   v0.5.81's scan for batches another address paid for matches about 44 MB of
   logs, which froze the browser for over a second on a slow machine. The size
   depends on the filter, so it is not learned as the endpoint's block-range cap.
+  A truncation check that gets an answer too large to read takes it as earlier
+  logs, so the answer it checks is cut short; from the quorum that takes m
+  members answering so, as an answer takes m agreeing, so one endpoint sending
+  a large body cannot overrule an answer the quorum agreed on.
 
 ### Log scans: the quorum where it can verify, direct RPC beyond it
 
@@ -363,7 +368,8 @@ the existing Ant startup-error state, not a silent bypass of configured policy.
 Requests require the exact loopback Host and secret path, JSON POST and no
 Origin or Fetch Metadata. There is no CORS response or OPTIONS support. Batch
 requests and notifications are refused. The bridge bounds bodies at 256 KiB,
-responses at 16 MiB (an `eth_getLogs` answer at 4 MiB, below), active requests at eight, connections at 32 and request
+responses at 16 MiB (an `eth_getLogs` answer at 4 MiB, see _What each source
+can serve_ above), active requests at eight, connections at 32 and request
 lifetime at two minutes. A request past the eight active ones waits in a
 first-come, first-served queue of at most 16 for at most 10 s, and gets the
 next free slot (#1587: Make Bigger and Keep Longer ask Ant for 13 quotes at

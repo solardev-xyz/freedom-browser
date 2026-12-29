@@ -1538,6 +1538,12 @@ async function readBoundedJson(response, maxBytes) {
   return JSON.parse(Buffer.concat(chunks, length).toString('utf8'));
 }
 
+// What a quorum member's oversized answer counts as when the caller asks for
+// it (oversizedVotes: the truncation check). It is a vote like any answer, so
+// it takes m members saying so, as an answer takes m agreeing: one endpoint
+// that sends any large body must not overrule an answer the quorum agreed on.
+const OVERSIZED_VOTE = Object.freeze({ oversizedResponse: true });
+
 async function requestRpcUrl(
   url,
   method,
@@ -1664,6 +1670,7 @@ function requestQuorumRound(
     keeper = createErrorKeeper(null),
     quorumTimeoutMs = null,
     maxResponseBytes = null,
+    oversizedVotes = false,
     logRange = null,
     // Answers earlier rounds of the same range-capped log scan got
     // ({ url, result }): they count as votes, so an endpoint asked now can
@@ -1831,37 +1838,45 @@ function requestQuorumRound(
     }, timeoutMs);
 
     urls.forEach((url, index) => {
-      requestRpcUrl(url, method, params, endpointTimeoutMs, {
+      const answer = requestRpcUrl(url, method, params, endpointTimeoutMs, {
         signal: controllers[index].signal,
         maxResponseBytes,
-      }).then(
-        (value) => {
-          if (finished) return;
-          pending -= 1;
-          answered[index] = true;
-          fulfilledUrls.push(url);
-          directCandidates.push({ index, url, result: value });
-          const key = stableValue(value);
-          const group = groups.get(key) || { count: 0, value, urls: [] };
-          group.count += 1;
-          group.urls.push(url);
-          groups.set(key, group);
-          if (group.count >= m) succeed(group);
-          else if (verificationImpossible) fail();
-          else rejectIfImpossible();
-        },
-        (error) => {
-          if (finished) return;
-          pending -= 1;
-          errors.push(error);
-          const endpointCap = logRange
-            ? noteLogRangeFailure(chainId, url, logRange.span, error, logRange, Date.now())
-            : false;
-          keeper.note(error, { endpointCap });
-          if (failureKind(error) !== 'timeout') answered[index] = true;
-          rejectIfImpossible();
-        }
-      );
+      });
+      (oversizedVotes
+        ? answer.catch((error) => {
+          if (error instanceof OversizedResponseError) return OVERSIZED_VOTE;
+          throw error;
+        })
+        : answer
+      )
+        .then(
+          (value) => {
+            if (finished) return;
+            pending -= 1;
+            answered[index] = true;
+            fulfilledUrls.push(url);
+            directCandidates.push({ index, url, result: value });
+            const key = stableValue(value);
+            const group = groups.get(key) || { count: 0, value, urls: [] };
+            group.count += 1;
+            group.urls.push(url);
+            groups.set(key, group);
+            if (group.count >= m) succeed(group);
+            else if (verificationImpossible) fail();
+            else rejectIfImpossible();
+          },
+          (error) => {
+            if (finished) return;
+            pending -= 1;
+            errors.push(error);
+            const endpointCap = logRange
+              ? noteLogRangeFailure(chainId, url, logRange.span, error, logRange, Date.now())
+              : false;
+            keeper.note(error, { endpointCap });
+            if (failureKind(error) !== 'timeout') answered[index] = true;
+            rejectIfImpossible();
+          }
+        );
     });
   });
 }
@@ -2150,6 +2165,7 @@ async function requestSource(
     directTimeoutMs = null,
     quorumTimeoutMs = null,
     maxResponseBytes = null,
+    oversizedVotes = false,
     logRange = null,
     directAnsweredBy = null,
   } = {}
@@ -2173,6 +2189,7 @@ async function requestSource(
       keeper,
       quorumTimeoutMs,
       maxResponseBytes,
+      oversizedVotes,
       logRange,
     });
   }
@@ -2230,11 +2247,6 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
       options.signal?.removeEventListener?.('abort', abort);
     };
   }
-  // Keeps a quorum member's oversized answer, which the quorum's own error
-  // does not name.
-  const keeper = createErrorKeeper((error) =>
-    error instanceof OversizedResponseError ? ERROR_RANK.REQUEST : ERROR_RANK.ENDPOINT
-  );
   let earlier;
   try {
     earlier = source === 'direct' && directUrl
@@ -2247,7 +2259,8 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
       )
       : await requestSource(source, chainId, method, probe.params, {
         ...rest,
-        keeper,
+        // A member's oversized answer counts as a vote (OVERSIZED_VOTE).
+        oversizedVotes: true,
         signal: checkSignal,
         logRange: logRange && SOURCE_CAPABILITIES[source]?.logSpan === 'learned-per-endpoint'
           ? { ...logRange, span: probe.span, learn: false }
@@ -2256,7 +2269,7 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
   } catch (err) {
     options.signal?.throwIfAborted();
     // Too many earlier logs to read is still earlier logs.
-    if (err instanceof OversizedResponseError || keeper.final) {
+    if (err instanceof OversizedResponseError) {
       throw new TruncatedLogsError(probe.evidence);
     }
     log.verbose(
@@ -2267,7 +2280,7 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
   } finally {
     releaseBound();
   }
-  if (Array.isArray(earlier) && earlier.length > 0) {
+  if (earlier === OVERSIZED_VOTE || (Array.isArray(earlier) && earlier.length > 0)) {
     throw new TruncatedLogsError(probe.evidence);
   }
 }

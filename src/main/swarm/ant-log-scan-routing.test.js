@@ -933,6 +933,31 @@ describe('answers over the size limit', () => {
       expect(got.message).toContain('query matched too many logs');
     }
   );
+
+  // The quorum needs m members to say so, as it needs m to agree on an answer.
+  // The others fail after the oversized one, so its answer is in before the
+  // quorum gives up.
+  const lateDown = { kind: 'down', after: 50 };
+  test.each([
+    ['one member (of m = 2) is not enough: the answer stands', ['big', lateDown, lateDown], true],
+    ['m members are: the answer is cut', ['big', 'big', lateDown], false],
+  ])('an oversized truncation check through the quorum: %s', async (_name, probes, accepted) => {
+    const log = { blockNumber: `0x${(HEAD - 120).toString(16)}` };
+    const member =
+      (probe) =>
+      (_span, { toBlock }) => {
+        if (Number(toBlock) === HEAD) return { kind: 'logs', logs: [log] };
+        return probe === 'big' ? { kind: 'logs', logs: ['x'.repeat(LIMIT)] } : probe;
+      };
+    const [a, b, c] = probes.map(member);
+    const got = await scan({ a, b, c }, logsOver(FULL_HISTORY), ['quorum']);
+    if (accepted) {
+      expect(got).toMatchObject({ result: [log], source: 'quorum' });
+    } else {
+      expect(got).toMatchObject({ code: -32005, shrinks: true });
+      expect(got.message).toContain('query matched too many logs');
+    }
+  });
 });
 
 // 3. Freedom's default read order, where Direct follows the quorum: a span no
