@@ -1,0 +1,2 @@
+- On Linux, the key store's connection to the Secret Service is updated for RUSTSEC-2026-0724, so another program on your session bus can no longer make a key-store call fail ([#762](https://github.com/solardev-xyz/freedom-core/pull/762))
+  - Saving and opening keys with KWallet no longer fails now and then
