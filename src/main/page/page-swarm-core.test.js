@@ -1080,6 +1080,48 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     expect(env.state.storageWrites).toEqual([]);
   });
 
+  // The check's own call carries bytes past the inline bound as part
+  // descriptors, their declared lengths what the core's size checks read
+  // (10 MiB + 1 is its payload_too_large, with limit and actual): main
+  // serves no part and opens no shell parent for it.
+  test('a body past 64 KiB goes to the check as a part descriptor: no part served, no parent opened', async () => {
+    const env = await setup({ rules: { ...RULES, publish: false } });
+    const page = env.tab();
+    const TOO_LARGE = {
+      code: -32602,
+      message: 'Payload exceeds maximum size of 10485760 bytes',
+      data: { reason: 'payload_too_large', limit: 10485760, actual: 10485761 },
+    };
+    refuseChecks(env, TOO_LARGE);
+    const data = new Uint8Array(100 * KIB).fill(3);
+    expect(await page.ask('swarm_publishData', { data })).toEqual({ error: TOO_LARGE });
+    const [check] = env.core().checks();
+    expect(check.params.params).toEqual({ object: [['data', { bytes: 100 * KIB, kind: 'Uint8Array', part: 0 }]] });
+    expect(env.opened).toEqual([]);
+    expect(env.shell.stats()).toMatchObject({ parents: 0, parts: 0 });
+    expect(env.core().requests('swarm.request')).toEqual([]);
+    expect(env.prompts()).toEqual([]);
+  });
+
+  // A SOC whose owner is one of Freedom's keys and whose signature doesn't
+  // recover: the check answers the signature's -32602, where the request
+  // would answer 4100 freedom_identity. Main answers the check's refusal as
+  // it is, mapped to nothing.
+  test("a SOC the check refuses on its signature gets exactly that refusal, never the request's freedom_identity", async () => {
+    const env = await setup({ rules: { ...RULES, publish: false } });
+    const page = env.tab();
+    const SIGNATURE = {
+      code: -32602,
+      message: 'The signature does not recover to owner for this identifier and chunk',
+      data: { reason: 'invalid_signature' },
+    };
+    refuseChecks(env, SIGNATURE);
+    const params = { owner: `0x${OWNER}`, identifier: ID, signature: SIG, data: new Uint8Array([1, 2, 3]) };
+    expect(await page.ask('swarm_publishSingleOwnerChunk', params)).toEqual({ error: SIGNATURE });
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
   // Every tier main prompts for, and the two that hand over with no
   // prompt (an upload's status, a subscription): the refusal before the
   // prompt or the hand-off.

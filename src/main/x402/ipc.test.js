@@ -2766,10 +2766,19 @@ describe("the panel's request checks the entry and the allowance before anything
     expect(ask(8401, { capAmount: '20000', windowSeconds: DAY })).toThrow('Refusing to pay: unsupported payment network');
   });
 
-  test('a V2 entry outside the token list is refused', () => {
+  // Codex on freedom-core #770: the core's approval.issue mints a token for
+  // an unlisted asset too, so main's check is the only one before the
+  // prompt, with or without an allowance. The listed asset passes.
+  test('a V2 entry outside the token list is refused before any prompt: nothing minted, nothing asked of the core', () => {
     detectWith(8402, v2Detected().requirements);
     mockGetToken.mockReturnValue(undefined);
-    expect(ask(8402)).toThrow(/does not recognise/);
+    expect(ask(8402)).toThrow('Refusing to pay: this site asks for an asset Freedom does not recognise');
+    expect(ask(8402, { capAmount: '20000', windowSeconds: DAY })).toThrow(/does not recognise/);
+    expect(mockGetToken).toHaveBeenCalledWith('8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913');
+    expect(coreCalls('approval.issue')).toEqual([]);
+    expect(coreCalls('x402.authorize')).toEqual([]);
+    mockGetToken.mockReturnValue({ symbol: 'USDC', decimals: 6 });
+    expect(ask(8402)()).toMatchObject({ detectionId: 'req-8402', accept: V2_ACCEPT });
   });
 
   test.each([

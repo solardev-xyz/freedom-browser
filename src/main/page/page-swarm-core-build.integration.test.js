@@ -780,6 +780,8 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(second).toEqual({ ticket: expect.stringMatching(/^[0-9a-f]{64}$/) });
     const calls = nodeCalls();
     const uploads = world.node.uploads.length;
+    const shellBefore = world.swarmShell.stats();
+    const describesBefore = world.sent.filter((name) => name === 'swarm.describe').length;
     expect(await tab.request(method, over, second.ticket)).toEqual({
       error: {
         code: -32602,
@@ -790,6 +792,10 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(sends()).toBe(before + 1);
     expect(nodeCalls()).toBe(calls);
     expect(world.node.uploads).toHaveLength(uploads);
+    // The check's own call, with the entry as a part descriptor: no part
+    // served, no parent opened for it.
+    expect(world.sent.filter((name) => name === 'swarm.describe').length).toBe(describesBefore + 1);
+    expect(world.swarmShell.stats()).toMatchObject({ parents: 0, parts: shellBefore.parts, calls: shellBefore.calls });
     // The rule answered it: no second prompt.
     expect(tab.prompts()).toHaveLength(1);
     expect(tab.trace.filter((entry) => entry.kind === 'ticket-burnt')).toHaveLength(2);
