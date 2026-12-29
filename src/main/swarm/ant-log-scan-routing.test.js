@@ -941,13 +941,28 @@ describe('answers over the size limit', () => {
   test.each([
     ['one member (of m = 2) is not enough: the answer stands', ['big', lateDown, lateDown], true],
     ['m members are: the answer is cut', ['big', 'big', lateDown], false],
+    // The same logs, one body just over the limit and one just under: both say
+    // the earlier blocks hold logs, so they agree.
+    [
+      'an oversized and a non-empty answer agree: the answer is cut',
+      ['big', 'under', lateDown],
+      false,
+    ],
+    [
+      'an oversized and an empty answer do not: the answer stands',
+      ['big', 'none', lateDown],
+      true,
+    ],
   ])('an oversized truncation check through the quorum: %s', async (_name, probes, accepted) => {
     const log = { blockNumber: `0x${(HEAD - 120).toString(16)}` };
     const member =
       (probe) =>
       (_span, { toBlock }) => {
         if (Number(toBlock) === HEAD) return { kind: 'logs', logs: [log] };
-        return probe === 'big' ? { kind: 'logs', logs: ['x'.repeat(LIMIT)] } : probe;
+        if (probe === 'big') return { kind: 'logs', logs: ['x'.repeat(LIMIT)] };
+        if (probe === 'under') return { kind: 'logs', logs: ['x'.repeat(LIMIT - MB)] };
+        if (probe === 'none') return { kind: 'logs', logs: [] };
+        return probe;
       };
     const [a, b, c] = probes.map(member);
     const got = await scan({ a, b, c }, logsOver(FULL_HISTORY), ['quorum']);

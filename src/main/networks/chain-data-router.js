@@ -1544,6 +1544,18 @@ async function readBoundedJson(response, maxBytes) {
 // that sends any large body must not overrule an answer the quorum agreed on.
 const OVERSIZED_VOTE = Object.freeze({ oversizedResponse: true });
 
+// How the truncation check's quorum groups votes. The check asks one thing,
+// whether the blocks before the answer hold logs, so an oversized answer and
+// any non-empty log list are the same vote: members sending the same logs, one
+// just over the size limit and one just under, agree. Only an empty list says
+// there are none.
+function earlierLogsVoteKey(value) {
+  if (value === OVERSIZED_VOTE || (Array.isArray(value) && value.length > 0)) {
+    return 'earlier-logs';
+  }
+  return stableValue(value);
+}
+
 async function requestRpcUrl(
   url,
   method,
@@ -1698,6 +1710,8 @@ function requestQuorumRound(
   // asking again, and its filter leaves out an endpoint the quorum timed out.
   const endpointTimeoutMs = allowDirectFallback && !logRange ? configuredTimeoutMs : timeoutMs;
 
+  const voteKey = oversizedVotes ? earlierLogsVoteKey : stableValue;
+
   return new Promise((resolve, reject) => {
     const controllers = urls.map(() => new AbortController());
     const groups = new Map();
@@ -1706,7 +1720,7 @@ function requestQuorumRound(
     const errors = [];
     priorAnswers.forEach(({ url, result }, index) => {
       directCandidates.push({ index: index - priorAnswers.length, url, result });
-      const key = stableValue(result);
+      const key = voteKey(result);
       const group = groups.get(key) || { count: 0, value: result, urls: [] };
       group.count += 1;
       group.urls.push(url);
@@ -1794,14 +1808,14 @@ function requestQuorumRound(
       // Direct tier can reuse it rather than issuing the same RPC again.
       const directFallback = directCandidates.sort((a, b) => a.index - b.index)[0];
       if (directFallback) {
-        const fallbackKey = stableValue(directFallback.result);
+        const fallbackKey = voteKey(directFallback.result);
         error.directFallback = {
           ...directFallback,
           agreedUrls: directCandidates
-            .filter((candidate) => stableValue(candidate.result) === fallbackKey)
+            .filter((candidate) => voteKey(candidate.result) === fallbackKey)
             .map((candidate) => candidate.url),
           dissentedUrls: directCandidates
-            .filter((candidate) => stableValue(candidate.result) !== fallbackKey)
+            .filter((candidate) => voteKey(candidate.result) !== fallbackKey)
             .map((candidate) => candidate.url),
           queriedUrls,
           quorum: { k: queriedUrls.length, m, achieved: false },
@@ -1856,7 +1870,7 @@ function requestQuorumRound(
             answered[index] = true;
             fulfilledUrls.push(url);
             directCandidates.push({ index, url, result: value });
-            const key = stableValue(value);
+            const key = voteKey(value);
             const group = groups.get(key) || { count: 0, value, urls: [] };
             group.count += 1;
             group.urls.push(url);
@@ -2259,7 +2273,8 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
       )
       : await requestSource(source, chainId, method, probe.params, {
         ...rest,
-        // A member's oversized answer counts as a vote (OVERSIZED_VOTE).
+        // A member's oversized answer counts as a vote (OVERSIZED_VOTE), the same
+        // vote as a non-empty log list (earlierLogsVoteKey).
         oversizedVotes: true,
         signal: checkSignal,
         logRange: logRange && SOURCE_CAPABILITIES[source]?.logSpan === 'learned-per-endpoint'
