@@ -9,25 +9,25 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_CORE_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'cored-v0.50.0';
+const PINNED_RELEASE_TAG = 'cored-v0.51.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// cored-v0.50.0: published as an immutable release (run 52079012540, its
-// first attempt, from freedom-core 4687bf6c, its tag's commit); this digest
+// cored-v0.51.0: published as an immutable release (run 52548361641, its
+// third attempt, from freedom-core 21fcbd65, its tag's commit); this digest
 // matches the one its publish job printed, the release API's asset digest
 // and the hash of the published file, a subject of its provenance
-// attestation 87384362 (release.yml at refs/tags/cored-v0.50.0). It wasn't
+// attestation 88461221 (release.yml at refs/tags/cored-v0.51.0). It wasn't
 // re-checked here against downloaded assets: the fetch verifies every
-// archive against it, in CI and on every install. It carries a quorum's
-// shared revert and its members' errors for a call (#711), a lookup's
-// block disagreement (#710), a colon in a typed-data type's name (#712), a
-// payment for another network and another wallet's feed refused (#736,
-// #744), `host.lifecycle` and `broadcast_exclude_sources` (#707, #750),
-// and the engine as a library an app links, whose phone parts a desktop
-// doesn't run. Its archives also hold `LICENSE` (MPL-2.0), which this
-// fetcher doesn't extract.
-const PINNED_SHA256SUMS_DIGEST = 'b96ea1968b033bd91d07c98a1db1a47177f2e7e2d57b8879edc99a352687bc83';
+// archive against it, in CI and on every install. It carries the Swarm
+// params check main asks before any prompt (`swarm.describe`'s
+// `check: "params"`, #766), the wallet's limits on x402 payments (a cap's
+// `assets`, #763), `personal_sign`'s -32602 for a message that isn't text
+// (#764), Bee's resolver at ethereum-rpc.publicnode.com (#765), and zbus
+// 6.9 and secret-service 6.0 in the Linux key store (RUSTSEC-2026-0724,
+// #762). Its archives also hold `LICENSE` (MPL-2.0), which this fetcher
+// doesn't extract.
+const PINNED_SHA256SUMS_DIGEST = '693841dac868dd4c4fa7a24666595bd5606e4d8f7cc18475ea1fc2f107c2754f';
 
 // freedom-core tags the core's releases `cored-vX.Y.Z` from 0.6.0 on (its
 // service binaries get tags of their own, `ipfsd-v*`, `radicled-v*` and

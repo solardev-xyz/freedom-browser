@@ -1456,7 +1456,7 @@ describe('signAndQueueRetry — Freedom spending checks', () => {
   });
 
   // An x402 V1 payment as freedom-core's pinned vectors have the core make
-  // it (`vectors/approvals.json`, x402 payload `v1-base`, at cored-v0.50.0):
+  // it (`vectors/approvals.json`, x402 payload `v1-base`, at cored-v0.51.0):
   // the seller's V1 requirements (`maxAmountRequired`, network `base`, Base
   // USDC) and the core's payment for them, which carries `scheme` and
   // `network` at its top and no `accepted` (fc-approval x402.rs: only V2's
