@@ -434,6 +434,25 @@ function pssHistoryPossible() {
   return ant.isNodeSettled() ? ant.isBundledAntNode() === true : ant.isManagedAntNode() === true;
 }
 
+/**
+ * A subscription's `history` main refuses before the manifest check and any
+ * prompt, so it can't leave a grant behind (#1157), or null: one that isn't
+ * a boolean, which the core's params check refuses the same way, and a PSS
+ * mailbox on a node without one, which only main knows. Only a valid kind
+ * is refused for `history`, since the service checks `kind` first. A node
+ * still starting may turn out to have the mailbox: the request goes on, and
+ * the service decides once it has settled.
+ */
+function historyRefusal(method, params) {
+  if (method !== 'swarm_subscribe' || !params || typeof params !== 'object') return null;
+  const { kind, history } = params;
+  if ((kind === 'pss' || kind === 'gsoc') && history !== undefined && typeof history !== 'boolean') {
+    return error(HISTORY_NOT_BOOLEAN).error;
+  }
+  if (kind === 'pss' && history === true && !pssHistoryPossible()) return error(HISTORY_UNAVAILABLE).error;
+  return null;
+}
+
 function failure(err, fallback) {
   const message = typeof err?.message === 'string' && err.message ? err.message : fallback;
   return { code: INTERNAL_ERROR_CODE, message };
@@ -1101,14 +1120,16 @@ function createSwarmDispatchers(deps = {}) {
    * keeps main's not_connected for an invalid call, with no sheet. A check
    * the core couldn't make (a protocol error: a core without it, the grants
    * not moved yet) leaves the request to decide, which checks everything
-   * again. Resolves `{ refused }`, or `{ connected }`: whether the mirror
-   * held the site's connection at the check; for one it didn't, the check
-   * is asked again right after the sheet connects it (`checkedAfterSheet`).
+   * again. `ownRefusal`, a tier's own refusal of params the core's check
+   * passed (a subscription's `history`), is taken as the core's is.
+   * Resolves `{ refused }`, or `{ connected }`: whether the mirror held the
+   * site's connection at the check; for one it didn't, the check is asked
+   * again right after the sheet connects it (`checkedAfterSheet`).
    */
-  async function paramsCheckFirst(context, nameCheck) {
+  async function paramsCheckFirst(context, nameCheck, ownRefusal = () => null) {
     const connected = Boolean(getPermission(context.requester.key));
-    const refusal = await askParamsCheck(context);
-    if (!refusal) return { connected };
+    const refusal = (await askParamsCheck(context)) ?? ownRefusal();
+    if (!refusal) return { connected, ownRefusal };
     const start = await observeGrant(context, nameCheck);
     if (start.refused) return { refused: start.refused };
     return { refused: start.record ? { error: refusal } : error(NOT_CONNECTED) };
@@ -1117,11 +1138,12 @@ function createSwarmDispatchers(deps = {}) {
   /**
    * The check again for a site the manifest sheet has just connected, right
    * after the connection and before anything else (the sheet itself may
-   * already have granted or unlocked): the core's refusal, or null.
+   * already have granted or unlocked): the core's refusal, or main's own
+   * the tier gave `paramsCheckFirst`, or null.
    */
   async function checkedAfterSheet(context, checked) {
     if (checked.connected) return null;
-    const refusal = await askParamsCheck(context);
+    const refusal = (await askParamsCheck(context)) ?? checked.ownRefusal();
     return refusal ? { error: refusal } : null;
   }
 
@@ -1383,24 +1405,6 @@ function createSwarmDispatchers(deps = {}) {
     const { requester, method, params } = context;
     const key = requester.key;
     if (!key) return error(NO_ADDRESS);
-    // A malformed `history`, or a PSS mailbox on a node without one, is
-    // refused before the manifest check and any prompt, so it can't leave a
-    // grant behind (#1157); the service refuses both too. Only a valid kind
-    // is refused for `history`, since the service checks `kind` first. A
-    // node still starting may turn out to have the mailbox: the request goes
-    // on, and the service decides once it has settled.
-    if (method === 'swarm_subscribe' && params && typeof params === 'object') {
-      const { kind, history } = params;
-      if (
-        (kind === 'pss' || kind === 'gsoc') &&
-        history !== undefined &&
-        typeof history !== 'boolean'
-      ) {
-        return error(HISTORY_NOT_BOOLEAN);
-      }
-      if (kind === 'pss' && history === true && !pssHistoryPossible())
-        return error(HISTORY_UNAVAILABLE);
-    }
     const keyless = { keyless: error(NO_ADDRESS) };
     // A send that went out after a passing check answers as sent, even if
     // the name moves afterwards: the message is on the network for the
@@ -1409,7 +1413,10 @@ function createSwarmDispatchers(deps = {}) {
     const isSend = SEND_METHODS.has(method);
     const nameCheck = isSend ? {} : keyless;
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
-    const checked = await paramsCheckFirst(context, nameCheck);
+    // A subscription's `history` main refuses itself (`historyRefusal`),
+    // after the core's check and as its refusal is, before the manifest
+    // check and any prompt.
+    const checked = await paramsCheckFirst(context, nameCheck, () => historyRefusal(method, params));
     if (checked.refused) return checked.refused;
     const manifest = await manifestFresh(context, nameCheck, false);
     if (manifest.error) return { error: manifest.error };

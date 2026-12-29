@@ -1074,6 +1074,24 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     expect(env.prompts()).toEqual([]);
   });
 
+  // Codex on #1651 (B): main's own refusal of a subscription's `history`
+  // comes after the core's check and is settled as the check's is: a site
+  // that isn't connected gets 4100, with no sheet.
+  test.each([
+    ["the core's check refuses it", true],
+    ['only main refuses it (the check passed)', false],
+  ])("an unconnected site's subscription with a `history` that is no boolean: not_connected, no sheet (%s)", async (_label, coreRefuses) => {
+    const env = await setup({ manifest: consentSheet(KEY) });
+    env.state.grants.delete(KEY);
+    const page = env.tab();
+    if (coreRefuses) refuseChecks(env, { code: -32602, message: 'history must be a boolean', data: { reason: 'invalid_params' } });
+    expect(await page.ask('swarm_subscribe', { kind: 'pss', topic: 'chat', history: 'yes' })).toEqual({ error: NOT_CONNECTED });
+    expect(env.core().checks()).toHaveLength(1);
+    expect(env.prompts()).toEqual([]);
+    expect(env.state.decides).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
   test("an unconnected site's invalid call gets main's not_connected, with no sheet: the core checks the connection first", async () => {
     const env = await setup({ manifest: consentSheet(WEB_KEY) });
     env.state.grants.delete(WEB_KEY);
