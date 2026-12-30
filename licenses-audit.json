@@ -55,7 +55,7 @@
     },
     {
       "name": "electron",
-      "version": "45.8.2",
+      "version": "45.8.3",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/electron/electron" },
