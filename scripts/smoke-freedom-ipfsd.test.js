@@ -1,4 +1,9 @@
-const { fetchLiveWithRetry, loadLocalContent } = require('./smoke-freedom-ipfsd');
+const {
+  fetchLiveWithRetry,
+  liveAttempt,
+  loadLocalContent,
+  LiveNetworkError,
+} = require('./smoke-freedom-ipfsd');
 
 function cancelledError() {
   return Object.assign(new Error('Cancelled'), { code: 'cancelled' });
@@ -67,6 +72,142 @@ describe('fetchLiveWithRetry', () => {
     expect(node.calls).toHaveLength(1);
     expect(result.failures).toHaveLength(1);
     expect(result.summary).toMatch(/after 1 attempt\(s\)/);
+  });
+});
+
+// A body that sends `first`, then fails on the next read with an error of its
+// own, not ours.
+function failingBody(first = '') {
+  let sent = !first;
+  return new ReadableStream({
+    pull(controller) {
+      if (!sent) {
+        sent = true;
+        controller.enqueue(new TextEncoder().encode(first));
+        return;
+      }
+      controller.error(new Error('connection reset'));
+    },
+  });
+}
+
+describe('liveAttempt (one attempt of the live leg)', () => {
+  const gatewayBusy = { 'x-freedom-ipfs-error-code': 'gateway_busy' };
+  const attempt = (node, { timeoutMs = 60_000, expectedText = 'hello' } = {}) =>
+    liveAttempt(node, '/ipfs/x', expectedText, timeoutMs, 'live page', { detailWaitMs: 20 });
+  // What the attempt threw, so a test can tell weather from a node fault.
+  const failure = (promise) =>
+    promise.then(
+      () => {
+        throw new Error('the attempt passed');
+      },
+      (err) => err
+    );
+
+  test('a 200 whose body has the expected text passes', async () => {
+    const node = fakeNode([{ status: 200, body: '<h1>Hello from the page</h1>' }]);
+    await expect(attempt(node)).resolves.toMatchObject({
+      status: 200,
+      body: '<h1>Hello from the page</h1>',
+    });
+  });
+
+  test('a 200 without the expected text, or an empty one, fails', async () => {
+    const wrong = await failure(attempt(fakeNode([{ status: 200, body: 'something else' }])));
+    expect(wrong).not.toBeInstanceOf(LiveNetworkError);
+    expect(wrong.message).toContain('did not contain expected text: hello');
+    const empty = await failure(
+      attempt(fakeNode([{ status: 200, body: '' }]), { expectedText: '' })
+    );
+    expect(empty).not.toBeInstanceOf(LiveNetworkError);
+    expect(empty.message).toContain('body is empty');
+  });
+
+  // The weakness #1657 fixed in the identity-CID leg: the whole body used to
+  // be read before the status was looked at, so a coded 503 whose body
+  // stalled ended at our deadline as a timeout, which only warns.
+  test('a 503 gateway_busy whose body stalls fails at once, on its head', async () => {
+    let body;
+    const node = fakeNode([
+      {
+        status: 503,
+        headers: gatewayBusy,
+        stream: (signal) => {
+          body = stalledBody(signal, 'busy');
+          return body.stream;
+        },
+      },
+    ]);
+    const started = Date.now();
+    const err = await failure(attempt(node, { timeoutMs: 5_000 }));
+    expect(err).not.toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain(
+      'live page returned HTTP 503 (x-freedom-ipfs-error-code: gateway_busy), body "busy", then stalled'
+    );
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(body.state.cancelled).toBe(true);
+  });
+
+  test('a 500 fails on its head, quoting its body', async () => {
+    const err = await failure(attempt(fakeNode([{ status: 500, body: 'store broke' }])));
+    expect(err).not.toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain('live page returned HTTP 500, body "store broke"');
+  });
+
+  test('a 502 with an error code fails; without one it is weather', async () => {
+    const coded = await failure(
+      attempt(
+        fakeNode([
+          { status: 502, headers: { 'x-freedom-ipfs-error-code': 'unixfs' }, body: 'bad dag' },
+        ])
+      )
+    );
+    expect(coded).not.toBeInstanceOf(LiveNetworkError);
+    const weather = await failure(
+      attempt(fakeNode([{ status: 504, body: 'retrieval timed out' }]))
+    );
+    expect(weather).toBeInstanceOf(LiveNetworkError);
+    expect(weather.message).toContain('live page returned HTTP 504, body "retrieval timed out"');
+  });
+
+  test('a 502 without an error code whose body stalls is weather, at the deadline', async () => {
+    const node = fakeNode([
+      { status: 502, stream: (signal) => stalledBody(signal, 'no provider').stream },
+    ]);
+    const err = await failure(attempt(node, { timeoutMs: 50 }));
+    expect(err).toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain('HTTP 502, body "no provider", then stalled');
+  });
+
+  test('a read error on a 502 without an error code fails', async () => {
+    const node = fakeNode([{ status: 502, stream: () => failingBody('no pro') }]);
+    const err = await failure(attempt(node));
+    expect(err).not.toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain('then a read error: connection reset');
+  });
+
+  test('a 200 whose body is still coming at the deadline is weather', async () => {
+    const node = fakeNode([
+      { status: 200, stream: (signal) => stalledBody(signal, '<h1>Hel').stream },
+    ]);
+    const err = await failure(attempt(node, { timeoutMs: 50 }));
+    expect(err).toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain(
+      'live page returned HTTP 200, but its body did not end within 50ms (7 bytes came)'
+    );
+  });
+
+  test('a read error on a 200 body fails', async () => {
+    const node = fakeNode([{ status: 200, stream: () => failingBody('<h1>Hel') }]);
+    const err = await failure(attempt(node));
+    expect(err).not.toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain('live page returned HTTP 200, body "<h1>Hel", then a read error');
+  });
+
+  test('no head within the deadline is weather', async () => {
+    const err = await failure(attempt(fakeNode([{ hang: true }]), { timeoutMs: 50 }));
+    expect(err).toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain('live page sent no head within 50ms');
   });
 });
 
