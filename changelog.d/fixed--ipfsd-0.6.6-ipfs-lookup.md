@@ -1,0 +1,1 @@
+- IPFS finds more working gateways when a provider listing names one unreachable gateway several times, and tiny inline content (identity CIDs) loads without the network ([#1659](https://github.com/solardev-xyz/freedom-browser/pull/1659))
