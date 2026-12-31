@@ -66,6 +66,17 @@ describe('fetchLiveWithRetry', () => {
     expect(result.page).toMatchObject({ status: 200, attempt: 1 });
   });
 
+  test('a read error deep in a 502 without an error code fails at once, with no retry', async () => {
+    const node = fakeNode([
+      { status: 502, stream: () => failingBody('x'.repeat(800)) },
+      { status: 200, body: 'hello' },
+    ]);
+    await expect(fetchLiveWithRetry(node, { ...base, budgetMs: 60_000 })).rejects.toThrow(
+      'then a read error: connection reset'
+    );
+    expect(node.calls).toEqual(['/ipfs/x']);
+  });
+
   test('a network failure on a tiny budget is reported with one real attempt, not zero', async () => {
     const node = fakeNode([{ status: 504, body: 'timeout' }]);
     const result = await fetchLiveWithRetry(node, { ...base, budgetMs: 0 });
@@ -76,19 +87,37 @@ describe('fetchLiveWithRetry', () => {
 });
 
 // A body that sends `first`, then fails on the next read with an error of its
-// own, not ours.
+// own, not ours. Pulled only on demand, as the node's body is
+// (freedom-ipfsd-node.js' nativeBody): the error comes only if it is read.
 function failingBody(first = '') {
   let sent = !first;
-  return new ReadableStream({
-    pull(controller) {
-      if (!sent) {
-        sent = true;
-        controller.enqueue(new TextEncoder().encode(first));
-        return;
-      }
-      controller.error(new Error('connection reset'));
+  return new ReadableStream(
+    {
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(new TextEncoder().encode(first));
+          return;
+        }
+        controller.error(new Error('connection reset'));
+      },
     },
-  });
+    { highWaterMark: 0 }
+  );
+}
+
+// A body that sends `chunks`, one per read, then ends.
+function chunkedBody(chunks) {
+  const queue = [...chunks];
+  return new ReadableStream(
+    {
+      pull(controller) {
+        if (queue.length) controller.enqueue(new TextEncoder().encode(queue.shift()));
+        else controller.close();
+      },
+    },
+    { highWaterMark: 0 }
+  );
 }
 
 describe('liveAttempt (one attempt of the live leg)', () => {
@@ -184,6 +213,25 @@ describe('liveAttempt (one attempt of the live leg)', () => {
     const err = await failure(attempt(node));
     expect(err).not.toBeInstanceOf(LiveNetworkError);
     expect(err.message).toContain('then a read error: connection reset');
+  });
+
+  // The quote keeps only the body's start, but the body is read to its end,
+  // so a read error past what is quoted still fails.
+  test('a read error after a long start of a 502 without an error code fails', async () => {
+    const node = fakeNode([{ status: 502, stream: () => failingBody('x'.repeat(800)) }]);
+    const err = await failure(attempt(node));
+    expect(err).not.toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain(`body "${'x'.repeat(200)}" (first 200 of 800+ chars)`);
+    expect(err.message).toContain('then a read error: connection reset');
+  });
+
+  test('a long 502 without an error code that ends is weather, quoting its start', async () => {
+    const node = fakeNode([
+      { status: 502, stream: () => chunkedBody(['x'.repeat(900), 'y'.repeat(900)]) },
+    ]);
+    const err = await failure(attempt(node));
+    expect(err).toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain(`body "${'x'.repeat(200)}" (its first 200 chars, of 1800 bytes)`);
   });
 
   test('a 200 whose body is still coming at the deadline is weather', async () => {

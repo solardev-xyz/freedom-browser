@@ -25,12 +25,12 @@
 // as it arrives, as the identity-CID leg does. Network weather: no head within
 // the attempt's deadline (ours, or the service's own head deadline); a 502/504
 // without a freedom-ipfs error code, whose body ends or stalls until the
-// deadline (a read error on that body fails); a 2xx/3xx whose body is still
-// coming at the deadline (the node sends the head before every block of a
-// page has come from the network). If the network still can't be reached, it
-// prints a GitHub Actions ::warning:: annotation and passes, unless strict
-// mode is set. Any other live-leg failure still fails the run: a status
-// outside 200-399 (a 4xx, a 500, a 503 gateway_busy, a 502/504 with a
+// deadline (it is read to its end: a read error anywhere in it fails); a
+// 2xx/3xx whose body is still coming at the deadline (the node sends the
+// head before every block of a page has come from the network). If the
+// network still can't be reached, it prints a GitHub Actions ::warning::
+// annotation and passes, unless strict mode is set. Any other live-leg failure still fails the run: any other
+// status outside 200-399 (a 4xx, a 500, a 503 gateway_busy, a 502/504 with a
 // freedom-ipfs error code), decided on the head alone, whatever its body
 // later does; a read error on a 2xx/3xx body; an empty or wrong body; another
 // request error; the node going unhealthy. A 2xx/3xx that carries an error
@@ -261,11 +261,20 @@ const STOPPED = Symbol('stopped');
 
 // Reads `response`'s body until it ends, `maxBytes` have come, `signal`
 // aborts or `waitMs` passes, whichever is first, then lets go of the rest.
-// Never throws. Resolves `{ text, bytes, ended, stalled, error }`: `stalled`
-// if the signal or the wait stopped it with the body still open, `error` if
-// the read failed otherwise.
-async function readBody(response, { signal, maxBytes, waitMs = null }) {
-  const read = { text: '', bytes: 0, ended: false, stalled: false, error: null };
+// It keeps the text of the first `keepBytes` or so (whole chunks) and counts
+// the rest. Never throws. Resolves `{ text, bytes, ended, stalled, error,
+// truncated }`: `stalled` if the signal or the wait stopped it with the body
+// still open, `error` if the read failed otherwise, `truncated` if text past
+// `keepBytes` was dropped.
+async function readBody(response, { signal, maxBytes, keepBytes = Infinity, waitMs = null }) {
+  const read = {
+    text: '',
+    bytes: 0,
+    ended: false,
+    stalled: false,
+    error: null,
+    truncated: false,
+  };
   if (!response.body) {
     read.ended = true;
     return read;
@@ -291,8 +300,9 @@ async function readBody(response, { signal, maxBytes, waitMs = null }) {
         read.ended = true;
         break;
       }
+      if (read.bytes < keepBytes) read.text += decoder.decode(next.value, { stream: true });
+      else read.truncated = true;
       read.bytes += next.value.byteLength;
-      read.text += decoder.decode(next.value, { stream: true });
     }
   } catch (err) {
     // Our abort errors the body too, and may reach the read first.
@@ -319,8 +329,11 @@ function describeHead(status, code) {
 // The start of what came of the body, and how the read ended.
 function describeBody(read) {
   let text = JSON.stringify(read.text.slice(0, BODY_SNIPPET_CHARS));
-  if (read.text.length > BODY_SNIPPET_CHARS) {
-    text += ` (first ${BODY_SNIPPET_CHARS} of ${read.text.length}${read.ended ? '' : '+'} chars)`;
+  const more = read.ended ? '' : '+';
+  if (read.truncated) {
+    text += ` (its first ${Math.min(read.text.length, BODY_SNIPPET_CHARS)} chars, of ${read.bytes}${more} bytes)`;
+  } else if (read.text.length > BODY_SNIPPET_CHARS) {
+    text += ` (first ${BODY_SNIPPET_CHARS} of ${read.text.length}${more} chars)`;
   }
   if (read.error) return `body ${text}, then a read error: ${read.error.message}`;
   if (read.stalled) return `body ${text}, then stalled`;
@@ -407,8 +420,13 @@ async function liveAttempt(
     const snippetBytes = 4 * BODY_SNIPPET_CHARS;
     if (isNetworkStatus(response.status, code)) {
       // Weather whether its body ends or stalls until the deadline: it is
-      // read only to be quoted. A read error other than our abort fails.
-      const read = await readBody(response, { signal, maxBytes: snippetBytes });
+      // read to its end (keeping only the start, to quote) so that a read
+      // error anywhere in it, other than our abort, fails.
+      const read = await readBody(response, {
+        signal,
+        maxBytes: Infinity,
+        keepBytes: snippetBytes,
+      });
       const message = `${head}, ${describeBody(read)}`;
       if (read.error) throw new Error(message, { cause: read.error });
       throw new LiveNetworkError(message);
