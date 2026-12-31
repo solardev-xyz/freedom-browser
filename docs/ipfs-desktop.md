@@ -109,17 +109,20 @@ npm test
 ```
 
 `npm run ipfsd:smoke` starts the production `FreedomIpfsdNode` on the binary,
-serves an identity CID through the local gateway, and retrieves an immutable,
-widely provided `/ipfs/<cid>` from the live network. Network-only live
-failures (HTTP 502/504 with no freedom-ipfs error code, and timeouts) are
-retried within a bounded budget and then reported as a GitHub Actions warning
-rather than a failure; node faults (a 500, a 503 `gateway_busy`, any 4xx or
-wrong body) still fail. The issue #102 high-fanout check
+asks its gateway for the empty identity CID `bafkqaaa`, and retrieves an
+immutable, widely provided `/ipfs/<cid>` from the live network. The identity
+CID needs the network too: freedom-ipfs has no inline path for identity CIDs
+yet, so it goes through the delegated routers and a provider
+(solardev-xyz/freedom-core#767). Network-only failures (HTTP 502/504 with no freedom-ipfs error code, and
+timeouts) are reported as a GitHub Actions warning rather than a failure, after
+retries within a bounded budget for the live fetch; node faults (any
+freedom-ipfs error code, a 500, a 503 `gateway_busy`, any 4xx or wrong body)
+still fail. The issue #102 high-fanout check
 (`FREEDOM_IPFSD_SMOKE_ISSUE_102=1`) treats its root page fetch the same way.
-Set `FREEDOM_IPFSD_SMOKE_LIVE=strict` (or `FREEDOM_IPFSD_SMOKE_ISSUE_102=strict`)
-to make network failures fail, or `FREEDOM_IPFSD_SMOKE_LIVE=0` for
-startup/diagnostics-only checks. The script header lists every environment
-variable.
+Set `FREEDOM_IPFSD_SMOKE_IDENTITY=strict`, `FREEDOM_IPFSD_SMOKE_LIVE=strict`
+(or `FREEDOM_IPFSD_SMOKE_ISSUE_102=strict`) to make network failures fail, or
+`FREEDOM_IPFSD_SMOKE_LIVE=0` to skip the live fetch. The script header lists
+every environment variable.
 
 The backend contract suite (`src/main/ipfs/ipfs-backend.contract.test.js`,
 design 0007) drives `ipfsBackend()` and the `ipfs:` handler against the real
