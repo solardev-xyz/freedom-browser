@@ -9,19 +9,15 @@
 // snapshots aren't valid.
 //
 // The identity-CID leg asks the gateway for the empty identity CID
-// `bafkqaaa`. Its (zero) bytes are inlined in the CID, but this leg is not
-// local: freedom-ipfs has no inline path for identity CIDs yet, so the node
-// looks the CID up through its delegated routers and fetches it from a
-// provider, like any other block (upstream fix tracked in freedom-core #767).
-// It makes one request (no retries) and decides on the head as soon as it
-// arrives. Network weather, a ::warning:: unless strict mode is set: no head
-// within the deadline (ours, or the service's own head deadline), or a 502/504
-// without a freedom-ipfs error code whose body ends or stalls until the
-// deadline (a read error on that body fails). Hard failures, at once and
-// whatever the body later does: any freedom-ipfs error code, any other status
-// than 200 (a 500, a 503 gateway_busy, a 4xx...), another request error, the
-// node going unhealthy. A 200 must have an empty body: its first
-// byte fails the run, and so does a body that doesn't end by the deadline.
+// `bafkqaaa`. Its (zero) bytes are the CID's own digest, and freedom-ipfs
+// answers an identity CID from the CID, asking no router or provider
+// (freedom-ipfs #97, in freedom-ipfsd 0.6.6), so this leg is local. It makes
+// one request and decides on the head as soon as it arrives, and every
+// failure fails the run, at once and whatever the body later does: no head
+// within the deadline (ours, or the service's own head deadline), any status
+// but 200, any freedom-ipfs error code, another request error. A 200 must have
+// an empty body: its first byte fails the run, and so does a body that doesn't
+// end by the deadline.
 //
 // The live-network leg fetches an immutable, widely provided /ipfs/<cid> (no
 // IPNS lookup) and retries the failures only the network can explain, with
@@ -45,10 +41,6 @@
 // Environment:
 //   FREEDOM_IPFSD_PATH                   the binary; default freedom-ipfsd-bin/<os>-<arch>/.
 //   FREEDOM_IPFSD_SMOKE_TARGET     expected `<platform>-<arch>`; fail on mismatch.
-//   FREEDOM_IPFSD_SMOKE_IDENTITY   identity-CID leg mode: unset/`1`/`warn` (default) =
-//                                        network failure is a warning; `strict` = it
-//                                        fails the run. The leg always runs (no `0`): it
-//                                        is the only request when the live leg is off.
 //   FREEDOM_IPFSD_SMOKE_LIVE       live leg mode: unset/`1`/`warn` (default) =
 //                                        network failure is a warning; `strict` = it
 //                                        fails the run; `0`/`off` = skip the live leg.
@@ -93,19 +85,14 @@ const LIVE_DETAIL_WAIT_MS = 2_000;
 // -> 502, retrieval timeout -> 504), i.e. network weather. Its own faults use
 // other statuses (500 Internal, 503 + `x-freedom-ipfs-error-code: gateway_busy`)
 // and stay hard failures, as does a 502/504 carrying a freedom-ipfs error code.
-// (Any other coded response fails the identity-CID leg; the live leg passes a
-// 2xx/3xx with a code if its body matches.)
+// (The live leg passes a 2xx/3xx with a code if its body matches. The
+// identity-CID leg is local and has no weather: every failure fails it.)
 const LIVE_NETWORK_STATUSES = new Set([502, 504]);
 // The empty identity CID, also the fingerprint the app's own IPFS gateway
-// probes use. Its (zero) bytes are inlined in the CID itself, but freedom-ipfs
-// (freedom-ipfsd 0.6.5) has no inline path for identity multihashes: a store
-// miss goes to a provider lookup through the delegated routers
-// (delegated-ipfs.dev, cid.contact) and an HTTP fetch from a provider, so this
-// leg depends on the public network, and its network-only failures warn (see
-// loadLocalContent). The upstream fix, answering identity CIDs from their
-// digest before any routing, is tracked in freedom-core #767; once a release
-// with it is pinned, this leg is local again. The LOCAL_* names predate this.
-// Its content is empty, so a 200's first body byte is already wrong.
+// probes use. Its (zero) bytes are the CID's own digest, which freedom-ipfs
+// answers from the CID before any routing (freedom-ipfs #97, freedom-ipfsd
+// 0.6.6), so the leg needs no network (see loadLocalContent). Its content is
+// empty, so a 200's first body byte is already wrong.
 const LOCAL_PATH = '/ipfs/bafkqaaa';
 // The leg's deadline, head and body together.
 const LOCAL_TIMEOUT_MS = 30_000;
@@ -240,19 +227,6 @@ function parseMode(name, defaultMode) {
   throw new Error(`${name}=${JSON.stringify(raw)} is not one of warn, strict, 0`);
 }
 
-// The identity-CID leg has its own mode rather than FREEDOM_IPFSD_SMOKE_LIVE's:
-// ci.yml's issue #102 step sets that to `0` to skip the live leg, which must
-// not skip (or harden) this one.
-function identityMode() {
-  const mode = parseMode('FREEDOM_IPFSD_SMOKE_IDENTITY', 'warn');
-  if (mode === 'off') {
-    throw new Error(
-      'FREEDOM_IPFSD_SMOKE_IDENTITY cannot skip the identity-CID leg: use warn or strict'
-    );
-  }
-  return mode;
-}
-
 function liveMode() {
   return parseMode('FREEDOM_IPFSD_SMOKE_LIVE', 'warn');
 }
@@ -275,8 +249,8 @@ function annotationEscape(value) {
 
 // A failure the network, not the node, can explain: the attempt timed out
 // (our abort, or the service's own head deadline), or the gateway answered
-// 502/504 with no freedom-ipfs error code. Both the live leg and the
-// identity-CID leg (which goes through the routers too) raise it.
+// 502/504 with no freedom-ipfs error code; a 2xx/3xx body still coming at
+// the deadline. The live leg raises it.
 class LiveNetworkError extends Error {}
 
 function isNetworkStatus(status, code) {
@@ -354,10 +328,13 @@ function describeBody(read) {
   return `body ${text}`;
 }
 
-// One request for the identity CID, decided on its head as soon as it
-// arrives (see the header): throws a LiveNetworkError for network weather,
-// an Error for anything else.
-async function identityAttempt(node, timeoutMs, detailWaitMs) {
+// The identity-CID leg (see LOCAL_PATH): one request, no retries, decided on
+// its head as soon as it arrives. It is local, so every failure fails it.
+// `timeoutMs` and `detailWaitMs` are for tests.
+async function loadLocalContent(
+  node,
+  { timeoutMs = LOCAL_TIMEOUT_MS, detailWaitMs = LOCAL_DETAIL_WAIT_MS } = {}
+) {
   const label = `identity CID ${LOCAL_PATH}`;
   const controller = new AbortController();
   const { signal } = controller;
@@ -367,80 +344,34 @@ async function identityAttempt(node, timeoutMs, detailWaitMs) {
     try {
       response = await gatewayGet(node, LOCAL_PATH, signal);
     } catch (err) {
-      // No head yet: the lookup through the routers was still out.
       if (signal.aborted) {
-        throw new LiveNetworkError(`${label} sent no head within ${timeoutMs}ms`, { cause: err });
+        throw new Error(`${label} sent no head within ${timeoutMs}ms`, { cause: err });
       }
-      if (REQUEST_TIMEOUT_CODES.has(err?.code)) {
-        throw new LiveNetworkError(`${label}: ${err.message}`, { cause: err });
-      }
-      throw err;
+      throw new Error(`${label}: ${err.message}`, { cause: err });
     }
     const code = response.headers.get('x-freedom-ipfs-error-code');
     const head = `${label} returned ${describeHead(response.status, code)}`;
-    const snippetBytes = 4 * BODY_SNIPPET_CHARS;
-    if (isNetworkStatus(response.status, code)) {
-      // Weather whether its body ends or stalls until the deadline: it is
-      // read only to be quoted. A read error other than our abort fails.
-      const read = await readBody(response, { signal, maxBytes: snippetBytes });
-      const message = `${head}, ${describeBody(read)}`;
-      if (read.error) throw new Error(message, { cause: read.error });
-      throw new LiveNetworkError(message);
-    }
     if (response.status !== 200 || code) {
-      // A node fault, decided on the head alone: the body only gets a
-      // moment to give the message some text.
+      // Decided on the head alone: the body only gets a moment to give the
+      // message some text.
       const read = await readBody(response, {
         signal,
-        maxBytes: snippetBytes,
+        maxBytes: 4 * BODY_SNIPPET_CHARS,
         waitMs: detailWaitMs,
       });
       throw new Error(`${head}, ${describeBody(read)}`);
     }
-    // A 200. The content is empty, so its first byte fails the leg. And the
-    // node sends the head only once it holds the block (a failed fetch is a
-    // 502), so with the head in it has all there is to send, which is
-    // nothing: a body that doesn't end by the deadline is the node's fault,
-    // not the network's.
+    // A 200. The content is empty, so its first byte fails the leg, and the
+    // node has all of it (nothing) once the head is sent: a body that doesn't
+    // end by the deadline fails too.
     const read = await readBody(response, { signal, maxBytes: 1 });
-    if (read.ended && read.bytes === 0) return { status: 200, bytes: 0 };
+    if (read.ended && read.bytes === 0) return { path: LOCAL_PATH, status: 200, bytes: 0 };
     if (read.stalled && read.bytes === 0) {
       throw new Error(`${head}, but its empty body did not end within ${timeoutMs}ms`);
     }
     throw new Error(`${head}, ${describeBody(read)}, expected an empty body`);
   } finally {
     clearTimeout(timeout);
-  }
-}
-
-// The identity-CID leg (see LOCAL_PATH): one request, no retries. Network
-// weather warns in warn mode and fails in strict mode; anything else fails.
-// `timeoutMs` and `detailWaitMs` are for tests.
-async function loadLocalContent(
-  node,
-  { timeoutMs = LOCAL_TIMEOUT_MS, detailWaitMs = LOCAL_DETAIL_WAIT_MS } = {}
-) {
-  const mode = identityMode();
-  try {
-    const result = await identityAttempt(node, timeoutMs, detailWaitMs);
-    return { path: LOCAL_PATH, mode, ...result };
-  } catch (err) {
-    if (!(err instanceof LiveNetworkError)) throw err;
-    // A node that fell over while we waited is a real failure.
-    assert(
-      node.isHealthy(),
-      `native node became unhealthy during the identity CID fetch (${err.message})`
-    );
-    reportNetworkSkip({
-      title: 'freedom-ipfs identity-CID leg skipped',
-      envName: 'FREEDOM_IPFSD_SMOKE_IDENTITY',
-      mode,
-      summary: `identity-CID leg failed: ${err.message}`,
-      consequence:
-        'freedom-ipfs has no inline path for identity CIDs yet, so this one goes through ' +
-        'the delegated routers and a provider (freedom-core #767).',
-    });
-    return { path: LOCAL_PATH, mode, skipped: true, failure: err.message };
   }
 }
 
@@ -701,7 +632,6 @@ async function loadIssue102Fanout(node) {
 
 async function main() {
   // Reject a bad mode value before starting anything.
-  identityMode();
   liveMode();
   issue102Mode();
   const expectedTarget = process.env.FREEDOM_IPFSD_SMOKE_TARGET;
