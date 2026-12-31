@@ -106,14 +106,24 @@ function failingBody(first = '') {
   );
 }
 
-// A body that sends `chunks`, one per read, then ends.
-function chunkedBody(chunks) {
+// A body that sends `chunks`, one per read, pulled on demand as the node's
+// body is, then `then`: ends ('close'), fails with an error of its own
+// ('error'), or sends nothing more until `signal` aborts it ('stall').
+function chunkedBody(chunks, { then = 'close', signal = null } = {}) {
   const queue = [...chunks];
   return new ReadableStream(
     {
+      start(controller) {
+        if (then === 'stall') {
+          signal.addEventListener('abort', () => controller.error(cancelledError()), {
+            once: true,
+          });
+        }
+      },
       pull(controller) {
         if (queue.length) controller.enqueue(new TextEncoder().encode(queue.shift()));
-        else controller.close();
+        else if (then === 'error') controller.error(new Error('connection reset'));
+        else if (then === 'close') controller.close();
       },
     },
     { highWaterMark: 0 }
@@ -232,6 +242,41 @@ describe('liveAttempt (one attempt of the live leg)', () => {
     const err = await failure(attempt(node));
     expect(err).toBeInstanceOf(LiveNetworkError);
     expect(err.message).toContain(`body "${'x'.repeat(200)}" (its first 200 chars, of 1800 bytes)`);
+  });
+
+  test('a long 502 without an error code that stalls is weather, quoting its start', async () => {
+    const node = fakeNode([
+      {
+        status: 502,
+        stream: (signal) =>
+          chunkedBody(['x'.repeat(900), 'y'.repeat(900)], { then: 'stall', signal }),
+      },
+    ]);
+    const err = await failure(attempt(node, { timeoutMs: 50 }));
+    expect(err).toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain(
+      `body "${'x'.repeat(200)}" (its first 200 chars, of 1800+ bytes), then stalled`
+    );
+  });
+
+  test('a read error past the quoted start of a long 502 without an error code fails', async () => {
+    const node = fakeNode([
+      {
+        status: 502,
+        stream: () => chunkedBody(['x'.repeat(900), 'y'.repeat(900)], { then: 'error' }),
+      },
+    ]);
+    const err = await failure(attempt(node));
+    expect(err).not.toBeInstanceOf(LiveNetworkError);
+    expect(err.message).toContain(
+      `body "${'x'.repeat(200)}" (its first 200 chars, of 1800+ bytes), then a read error: connection reset`
+    );
+  });
+
+  test('a quote never splits a character made of two UTF-16 units', async () => {
+    const node = fakeNode([{ status: 500, body: `${'x'.repeat(199)}\u{1F600}${'z'.repeat(10)}` }]);
+    const err = await failure(attempt(node));
+    expect(err.message).toContain(`body "${'x'.repeat(199)}\u{1F600}" (first 200 of 210 chars)`);
   });
 
   test('a 200 whose body is still coming at the deadline is weather', async () => {

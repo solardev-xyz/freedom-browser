@@ -326,14 +326,17 @@ function describeHead(status, code) {
   return `HTTP ${status} (x-freedom-ipfs-error-code: ${shown})`;
 }
 
-// The start of what came of the body, and how the read ended.
+// The start of what came of the body, and how the read ended. Characters
+// are counted as code points, so a quote never splits one.
 function describeBody(read) {
-  let text = JSON.stringify(read.text.slice(0, BODY_SNIPPET_CHARS));
+  const chars = Array.from(read.text);
+  const shown = chars.slice(0, BODY_SNIPPET_CHARS);
+  let text = JSON.stringify(shown.join(''));
   const more = read.ended ? '' : '+';
   if (read.truncated) {
-    text += ` (its first ${Math.min(read.text.length, BODY_SNIPPET_CHARS)} chars, of ${read.bytes}${more} bytes)`;
-  } else if (read.text.length > BODY_SNIPPET_CHARS) {
-    text += ` (first ${BODY_SNIPPET_CHARS} of ${read.text.length}${more} chars)`;
+    text += ` (its first ${shown.length} chars, of ${read.bytes}${more} bytes)`;
+  } else if (chars.length > BODY_SNIPPET_CHARS) {
+    text += ` (first ${BODY_SNIPPET_CHARS} of ${chars.length}${more} chars)`;
   }
   if (read.error) return `body ${text}, then a read error: ${read.error.message}`;
   if (read.stalled) return `body ${text}, then stalled`;

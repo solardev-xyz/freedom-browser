@@ -125,8 +125,8 @@ immutable, widely provided `/ipfs/<cid>` from the live network.
   budget, then reports it as a GitHub Actions warning rather than a failure.
   Any other status outside 200–399, a coded 502/504 included, fails at once,
   whatever its body later does. So does a read error anywhere in a body (an
-  uncoded 502/504's is read to its end for that), an empty body, or one
-  without the expected text. A 200–399 that carries an error code passes if
+  uncoded 502/504's is read to its end for that), and a 200–399 whose body is
+  empty or lacks the expected text. A 200–399 that carries an error code passes if
   its body matches. The issue #102 high-fanout check
   (`FREEDOM_IPFSD_SMOKE_ISSUE_102=1`) treats its root page fetch the same way.
 
