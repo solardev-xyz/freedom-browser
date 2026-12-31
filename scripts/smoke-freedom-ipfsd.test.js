@@ -1,5 +1,11 @@
 const { fetchLiveWithRetry, loadLocalContent } = require('./smoke-freedom-ipfsd');
 
+function cancelledError() {
+  return Object.assign(new Error('Cancelled'), { code: 'cancelled' });
+}
+
+// Like the service client, the fakes honour the request's signal: a request
+// still waiting for its head rejects on abort, and so does an open body.
 function fakeNode(responses, { healthy = true } = {}) {
   const calls = [];
   return {
@@ -9,9 +15,38 @@ function fakeNode(responses, { healthy = true } = {}) {
       calls.push(req.path);
       const next = responses.shift();
       if (next.error) throw next.error;
-      return new Response(next.body, { status: next.status, headers: next.headers });
+      if (next.hang) {
+        return new Promise((resolve, reject) => {
+          req.signal.addEventListener('abort', () => reject(cancelledError()), { once: true });
+        });
+      }
+      const body = next.stream ? next.stream(req.signal) : next.body;
+      return new Response(body, { status: next.status, headers: next.headers });
     },
   };
+}
+
+// A body that sends `first`, if any, then nothing more until the signal
+// aborts it.
+function stalledBody(signal, first = '') {
+  const state = { aborted: false, cancelled: false };
+  const stream = new ReadableStream({
+    start(controller) {
+      if (first) controller.enqueue(new TextEncoder().encode(first));
+      signal.addEventListener(
+        'abort',
+        () => {
+          state.aborted = true;
+          controller.error(cancelledError());
+        },
+        { once: true }
+      );
+    },
+    cancel() {
+      state.cancelled = true;
+    },
+  });
+  return { stream, state };
 }
 
 describe('fetchLiveWithRetry', () => {
@@ -53,6 +88,11 @@ describe('loadLocalContent (the identity-CID leg)', () => {
   const warnings = () =>
     log.mock.calls.map(([line]) => line).filter((line) => line.startsWith('::warning'));
   const routerFailure = { status: 502, body: 'no provider answered: connection refused' };
+  const gatewayBusy = { 'x-freedom-ipfs-error-code': 'gateway_busy' };
+  // A deadline the test never reaches: a failure decided on the head or the
+  // first byte must not wait for it.
+  const farDeadline = { timeoutMs: 60_000, detailWaitMs: 20 };
+  const nearDeadline = { timeoutMs: 50, detailWaitMs: 20 };
 
   test('a 200 with an empty body passes', async () => {
     const node = fakeNode([{ status: 200, body: '' }]);
@@ -80,6 +120,12 @@ describe('loadLocalContent (the identity-CID leg)', () => {
     expect(warnings()[0]).toContain('no response headers in time');
   });
 
+  test('no head before our deadline warns in warn mode', async () => {
+    const node = fakeNode([{ hang: true }]);
+    await expect(loadLocalContent(node, nearDeadline)).resolves.toMatchObject({ skipped: true });
+    expect(warnings()[0]).toContain('sent no head within 50ms');
+  });
+
   test('a 502 without an error code fails in strict mode', async () => {
     process.env.FREEDOM_IPFSD_SMOKE_IDENTITY = 'strict';
     const node = fakeNode([routerFailure]);
@@ -87,6 +133,30 @@ describe('loadLocalContent (the identity-CID leg)', () => {
       /HTTP 502, body "no provider answered.*FREEDOM_IPFSD_SMOKE_IDENTITY=strict/
     );
     expect(warnings()).toEqual([]);
+  });
+
+  describe('a 502 without an error code whose body stalls until the deadline', () => {
+    test('warns in warn mode', async () => {
+      let body;
+      const node = fakeNode([
+        { status: 502, stream: (signal) => (body = stalledBody(signal, 'routing')).stream },
+      ]);
+      await expect(loadLocalContent(node, nearDeadline)).resolves.toMatchObject({
+        skipped: true,
+      });
+      expect(body.state.aborted).toBe(true);
+      expect(warnings()).toHaveLength(1);
+      expect(warnings()[0]).toContain('HTTP 502, body "routing", then stalled');
+    });
+
+    test('fails in strict mode', async () => {
+      process.env.FREEDOM_IPFSD_SMOKE_IDENTITY = 'strict';
+      const node = fakeNode([{ status: 502, stream: (signal) => stalledBody(signal).stream }]);
+      await expect(loadLocalContent(node, nearDeadline)).rejects.toThrow(
+        /HTTP 502, body "", then stalled.*FREEDOM_IPFSD_SMOKE_IDENTITY=strict/
+      );
+      expect(warnings()).toEqual([]);
+    });
   });
 
   test('network weather on a node that went unhealthy fails', async () => {
@@ -110,19 +180,63 @@ describe('loadLocalContent (the identity-CID leg)', () => {
   });
 
   test('a 503 gateway_busy fails', async () => {
-    const node = fakeNode([
-      { status: 503, body: 'busy', headers: { 'x-freedom-ipfs-error-code': 'gateway_busy' } },
-    ]);
+    const node = fakeNode([{ status: 503, body: 'busy', headers: gatewayBusy }]);
     await expect(loadLocalContent(node)).rejects.toThrow(
-      'HTTP 503 (x-freedom-ipfs-error-code: gateway_busy)'
+      'HTTP 503 (x-freedom-ipfs-error-code: gateway_busy), body "busy"'
     );
     expect(warnings()).toEqual([]);
+  });
+
+  test('a 503 gateway_busy whose body never ends fails on its head, without waiting', async () => {
+    let body;
+    const node = fakeNode([
+      {
+        status: 503,
+        headers: gatewayBusy,
+        stream: (signal) => (body = stalledBody(signal, 'busy')).stream,
+      },
+    ]);
+    await expect(loadLocalContent(node, farDeadline)).rejects.toThrow(
+      'HTTP 503 (x-freedom-ipfs-error-code: gateway_busy), body "busy", then stalled'
+    );
+    expect(body.state).toEqual({ aborted: false, cancelled: true });
+    expect(warnings()).toEqual([]);
+  });
+
+  test('an error code is quoted up to 100 characters', async () => {
+    const code = 'c'.repeat(150);
+    const node = fakeNode([
+      { status: 502, body: '', headers: { 'x-freedom-ipfs-error-code': code } },
+    ]);
+    await expect(loadLocalContent(node)).rejects.toThrow(
+      `(x-freedom-ipfs-error-code: ${'c'.repeat(100)}... (150 chars))`
+    );
   });
 
   test('a 200 with a non-empty body fails, quoting a bounded part of it', async () => {
     const node = fakeNode([{ status: 200, body: 'x'.repeat(500) }]);
     await expect(loadLocalContent(node)).rejects.toThrow(
-      `HTTP 200, body "${'x'.repeat(200)}" (first 200 of 500 chars), expected an empty body`
+      `HTTP 200, body starting "${'x'.repeat(200)}" (first 200 of 500+ chars), expected an empty body`
+    );
+    expect(warnings()).toEqual([]);
+  });
+
+  test('a 200 that sends one byte and then stalls fails at that byte', async () => {
+    let body;
+    const node = fakeNode([
+      { status: 200, stream: (signal) => (body = stalledBody(signal, 'x')).stream },
+    ]);
+    await expect(loadLocalContent(node, farDeadline)).rejects.toThrow(
+      'HTTP 200, body starting "x", expected an empty body'
+    );
+    expect(body.state).toEqual({ aborted: false, cancelled: true });
+    expect(warnings()).toEqual([]);
+  });
+
+  test('a 200 whose empty body never ends fails: with the head in, that is the node', async () => {
+    const node = fakeNode([{ status: 200, stream: (signal) => stalledBody(signal).stream }]);
+    await expect(loadLocalContent(node, nearDeadline)).rejects.toThrow(
+      'HTTP 200, but its empty body did not end within 50ms'
     );
     expect(warnings()).toEqual([]);
   });

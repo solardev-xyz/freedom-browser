@@ -113,12 +113,24 @@ asks its gateway for the empty identity CID `bafkqaaa`, and retrieves an
 immutable, widely provided `/ipfs/<cid>` from the live network. The identity
 CID needs the network too: freedom-ipfs has no inline path for identity CIDs
 yet, so it goes through the delegated routers and a provider
-(solardev-xyz/freedom-core#767). Network-only failures (HTTP 502/504 with no freedom-ipfs error code, and
-timeouts) are reported as a GitHub Actions warning rather than a failure, after
-retries within a bounded budget for the live fetch; node faults (any
-freedom-ipfs error code, a 500, a 503 `gateway_busy`, any 4xx or wrong body)
-still fail. The issue #102 high-fanout check
-(`FREEDOM_IPFSD_SMOKE_ISSUE_102=1`) treats its root page fetch the same way.
+(solardev-xyz/freedom-core#767). Both legs treat the same failures as network
+weather and report them as a GitHub Actions warning rather than a failure: a
+502 or 504 with no freedom-ipfs error code, and a timeout (the script's own, or
+the service's head deadline).
+
+- The identity-CID leg makes one request and decides on the head as soon as it
+  arrives, so its timeout is weather only before the head. An uncoded 502/504
+  warns however its body ends, even if it stalls until the deadline. Every
+  other head fails at once: any freedom-ipfs error code, any status but 200. A
+  200 fails on its first body byte, or if its empty body doesn't end by the
+  deadline.
+- The live fetch reads the whole response within its timeout and retries
+  network weather within a bounded budget before it warns. It fails on a
+  status outside 200–399 (a coded 502/504 included) and on an empty body or
+  one without the expected text. A 200–399 that carries an error code passes
+  if its body matches. The issue #102 high-fanout check
+  (`FREEDOM_IPFSD_SMOKE_ISSUE_102=1`) treats its root page fetch the same way.
+
 Set `FREEDOM_IPFSD_SMOKE_IDENTITY=strict`, `FREEDOM_IPFSD_SMOKE_LIVE=strict`
 (or `FREEDOM_IPFSD_SMOKE_ISSUE_102=strict`) to make network failures fail, or
 `FREEDOM_IPFSD_SMOKE_LIVE=0` to skip the live fetch. The script header lists

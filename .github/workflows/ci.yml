@@ -637,9 +637,10 @@ jobs:
           FREEDOM_IPFSD_SMOKE_TARGET: ${{ matrix.ipfsd_target }}
           # The identity-CID leg (FREEDOM_IPFSD_SMOKE_IDENTITY) and the
           # live-network leg (FREEDOM_IPFSD_SMOKE_LIVE) default to warn mode:
-          # a 502/504 without a freedom-ipfs error code, or a timeout, becomes
-          # a ::warning:: (see the script header and #747). Start failures,
-          # error-coded responses, 500s, 4xx and wrong bodies still fail the job.
+          # a 502/504 without a freedom-ipfs error code, or no response head in
+          # time, becomes a ::warning:: (see the script header and #747). Start
+          # failures, 500s, 503 gateway_busy, 4xx, error-coded 502/504s and
+          # wrong bodies still fail the job.
 
       - name: Smoke test issue #102 high-fanout IPFS page (freedom-ipfsd)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfsd != '' && matrix.target == 'linux-x64' }}
