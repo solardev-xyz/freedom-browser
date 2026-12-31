@@ -1,0 +1,1 @@
+- The Swarm node's search for postage batches narrows its range when an answer is too large, instead of failing on every try ([#1656](https://github.com/solardev-xyz/freedom-browser/pull/1656))

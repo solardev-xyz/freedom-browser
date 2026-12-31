@@ -48,7 +48,7 @@ function isPropagatingStamp(batch) {
  * raw `/stamps` JSON: `utilization` at `2^(depth - bucketDepth)`. An
  * immutable one then refuses a stamp; a mutable one takes it over an
  * earlier stamp in that bucket (other buckets may still have room). The
- * pinned core (cored-v0.46.0 stamps.rs) reports no room left for either,
+ * core (stamps.rs, since cored-v0.46.0) reports no room left for either,
  * and Freedom publishes with neither (canPublishWith).
  */
 function isFullStamp(batch) {
@@ -64,7 +64,7 @@ function isFullStamp(batch) {
  * #1571), over the node's raw `/stamps` JSON:
  *
  *   - canPublishWith: Freedom publishes with it: usable, and not full, of
- *     either kind. The pinned core (cored-v0.46.0 stamps.rs) needs room
+ *     either kind. The core (stamps.rs, since cored-v0.46.0) needs room
  *     unless full mutable batches are explicitly allowed, and Publish and a
  *     site's uploads pass allow_full_mutable: false (Codex round 29).
  *     Readiness counts these.

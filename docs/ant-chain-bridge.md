@@ -112,8 +112,9 @@ consults it before trying a source:
   log there proves the first answer incomplete, and the request fails at once
   with `-32005 query matched too many logs ...; narrow the block range`; no
   later source is asked, since the RPCs behind it cut the answer the same way.
-  Ant ranks that as a range limit and halves its window until the answer is
-  complete. An empty or failed check accepts the answer as before. A range
+  Ant ranks that as a range limit and, for a window wider than one block,
+  halves it until the answer is complete; at one block it keeps its progress
+  and retries later. An empty or failed check accepts the answer as before. A range
   ending at a tag (`latest`) is not checked: its end is unknown without
   another request. The cut depends on how many logs match, not on the span, so
   a window Ant halved after one such error is checked the same way; only a
@@ -122,35 +123,63 @@ consults it before trying a source:
   against the endpoints: it neither cools them down nor bounds their span.
   An answer direct RPC gives a log scan is checked the same way, against the
   endpoint that gave it.
-- **Answer size.** Main reads an RPC answer for the core only up to 18 MiB
-  (design 0005, Transport, deviation `response-caps`) and never parses it:
-  it may read the chunk that crosses the cap, then drops the download, and
-  that source fails with the core's `The RPC answer is too large`. Ant
-  v0.5.81's scan for batches another address paid for matches about 44 MB
-  of logs, which froze the browser for over a second while the JS router
-  parsed and re-encoded it on main's thread
+- **Answer size.** Main reads an RPC answer for the core only up to the
+  cap the core sets for it, and never parses it. An Ant log scan's
+  `shell.rpc` carries `max_bytes` 4 MiB (`ant::LOG_SCAN_MAX_RESPONSE`,
+  freedom-core #771), as main's router caps a scan's answer since #1650;
+  every other chain read keeps 18 MiB (design 0005, Transport, deviation
+  `response-caps`).
+  Ant v0.5.81's scan for batches another address paid for matches about
+  44 MB of logs, which froze the browser for over a second while the JS
+  router parsed and re-encoded it on main's thread
   ([#1650](https://github.com/solardev-xyz/freedom-browser/pull/1650)); here
   it is never parsed. An answer within the cap is parsed once in main, as
   the core's reply, and encoded once by the bridge.
-  - **Two limits, two answers to Ant.** A core result whose encoded reply
-    is over the bridge's 16 MiB still reaches Ant as `Chain response exceeds
-bridge limit`, on which Ant halves its window. An answer over the core's
-    18 MiB doesn't (known limit, below).
-  - **Not yet in the core (known limit).** #1650's 4 MiB limit for log
-    scans, and its answer to an oversized one. The core's `too_large`
-    carries no code, so the Ant profile ranks it as an endpoint failure,
-    the other endpoints are asked too, and Ant receives `-32002 Chain
-request failed: endpoint unavailable` (or the core's all-sources-failed
-    text), on which it does not halve its window.
-  - **The truncation check's votes (known limit).** On `main` (#1650), the
-    check asks only whether the blocks before an answer hold logs, so an
-    oversized answer and any non-empty log list are the same vote; two
-    members with different non-empty lists agree that there are earlier
-    logs. The core groups its votes by the whole result, across rounds too
-    (`fc-chain` `quorum.rs`), and accepts the answer it checks when no m
-    members agree or the earlier blocks are too large to read (`read.rs`).
-    So a quorum can fail to prove earlier logs, and pass a cut answer, even
-    for answers below both caps.
+  - **Streamed bytes only.** The chain thread's `shell.rpc` executor
+    (`chain-shell.js`) fails a reply only once the bytes it has received
+    pass the cap, as main's router (`readBoundedJson`) does: it may read
+    the chunk that crosses, then drops the download. A `Content-Length`
+    over the cap is not refused at the headers, for scans, other chain
+    reads and direct broadcasts alike, so an answer crosses where it does
+    on main. Naming, the endpoint check and Colibri keep their header check.
+  - **A scan's answer over 4 MiB** is the endpoint's
+    `OversizedResponseError` the moment it crosses, as on main:
+    `-32005 Chain request failed: response size exceeds 4194304 bytes;
+narrow the block range`, in the same words at one block. It ranks as the
+    request's (a range limit, below), not as a cap learned for the
+    endpoint, since the size depends on the filter. It ends that member's
+    answer only: the quorum or Direct can still serve another member's logs
+    or `[]`. When the refusal is what reaches Ant, the bridge passes it on as
+    it is; Ant halves a window wider than one block, and at one block keeps
+    its progress and retries later. Every other choice is main's too:
+    served spans, votes, a round's end and the members it cuts, Direct's
+    eligibility and reuse, cooldowns, caps and the kept error.
+  - **JSON-RPC ids as wide as main's.** Endpoints echo the id, so it counts
+    toward the 4 MiB. A scan's id, its truncation probe's included, is 13
+    digits, as main's `Date.now()` is, so an answer crosses 4 MiB where it
+    does on main.
+  - **Other reads** over 18 MiB fail with the core's `The RPC answer is too
+large`, a source failure. A core result whose encoded reply is over the
+    bridge's 16 MiB reaches Ant as `Chain response exceeds bridge limit`.
+  - **The truncation check fails closed, as on main.** A probe answer over
+    the scan's 4 MiB is earlier logs, so the answer it checks is cut short:
+    from Direct that fails the request as logs found, and through the
+    quorum it is one vote, so it takes m members. Any other failed probe,
+    or an empty one, still accepts the answer. Only a scan's probe has the
+    4 MiB cap, so only there is a probe over it earlier logs. For every read
+    the check's votes group by whether the earlier blocks hold logs, as
+    main's `oversizedVotes` does: any non-empty lists are the same vote, two
+    different lists included, and for a scan so is a probe over 4 MiB. A
+    default read's probe over 18 MiB stays a failure.
+  - **Narrowing can lose logs an answer over the cap held (known limit,
+    shared with main).** For the same endpoint events in the same order,
+    the core's answer to Ant is main's, and so are main's gaps (freedom-core
+    #767, freedom-browser
+    [#1653](https://github.com/solardev-xyz/freedom-browser/issues/1653)):
+    beside an answer over the cap, another member's stale `[]` can be
+    reused; another answer can be served at once, without the logs the
+    answer over the cap held; and narrowing after the refusal can reach a
+    truncated or stale answer, and lose those logs.
 
 ### Log scans: the quorum where it can verify, direct RPC beyond it
 
@@ -363,8 +392,10 @@ unavailable`, so Ant does not halve its window on a throttle.
    endpoint-dependent was seen, the usual aggregate error is reported and Ant
    gives up, as it would against a single failing RPC.
 3. **Only a range limit ends the request early.** As soon as one is seen and
-   the quorum can no longer agree on a result, the core stops and Ant gets
-   it within the time of that answer. Any other failure leaves the quorum
+   the quorum can no longer agree on a result, the quorum stops. Direct can
+   still serve the span where main's rules allow it (reusing an answer a
+   member gave, for one); otherwise Ant gets the range limit within the time
+   of that answer. Any other failure leaves the quorum
    waiting for its remaining members, up to its budget.
 
 Only `eth_getLogs` is ranked. Ant's other reads and all wallet/app reads and
@@ -433,8 +464,8 @@ the existing Ant startup-error state, not a silent bypass of configured policy.
 Requests require the exact loopback Host and secret path, JSON POST and no
 Origin or Fetch Metadata. There is no CORS response or OPTIONS support. Batch
 requests and notifications are refused. The bridge bounds bodies at 256 KiB,
-responses at 16 MiB (an RPC answer reaches the core only within 18 MiB, see
-_What each source can serve_ above), active requests at eight, connections at 32 and request
+responses at 16 MiB (an RPC answer reaches the core only within 18 MiB, a log
+scan's within 4 MiB, see _What each source can serve_ above), active requests at eight, connections at 32 and request
 lifetime at two minutes. A request past the eight active ones waits in a
 first-come, first-served queue of at most 16 for at most 10 s, and gets the
 next free slot (#1587: Make Bigger and Keep Longer ask Ant for 13 quotes at

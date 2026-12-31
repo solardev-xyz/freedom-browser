@@ -675,7 +675,7 @@ function signed(params, { authorization = null, expect = null } = {}) {
 
 /**
  * `params` with `expect: { address, kind }`, the signer the caller expects,
- * where it has one: the pinned core (freedom-cored 0.48.0, freedom-core
+ * where it has one: the core (since freedom-cored 0.48.0, freedom-core
  * #702) takes it on each of the eleven signing and spending requests, and
  * refuses with `SIGNER_CHANGED` when the account resolves to another.
  * Every caller that has one passes it (wallet/approved-accounts.js

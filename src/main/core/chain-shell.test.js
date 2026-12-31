@@ -44,6 +44,27 @@ function endless(first = '') {
   return { stream, state };
 }
 
+/** A body of `total` bytes, streamed in 256 KiB chunks, each made as it is
+ * pulled: `state.sent` counts the bytes made, `state.cancelled` its cancel. */
+function streamed(total) {
+  const state = { sent: 0, cancelled: false };
+  const stream = new ReadableStream({
+    pull(controller) {
+      const size = Math.min(256 * 1024, total - state.sent);
+      if (size <= 0) {
+        controller.close();
+        return;
+      }
+      state.sent += size;
+      controller.enqueue(new Uint8Array(size).fill(0x61));
+    },
+    cancel() {
+      state.cancelled = true;
+    },
+  });
+  return { stream, state };
+}
+
 /** A hop's answer. */
 const answer = (status, body = '', headers = {}) => ({
   status,
@@ -338,15 +359,17 @@ describe('shell.rpc', () => {
   test('the answer cap is the smaller of max_bytes and 18 MiB, enforced while reading', async () => {
     const { call, hop } = setUp();
     await call('shell.rpc', rpc({ max_bytes: 64 * MIB }));
-    expect(hop.mock.calls[0][1].max).toBe(18 * MIB);
+    expect(hop.mock.calls[0][1]).toMatchObject({ max: 18 * MIB, declared: false });
     await call('shell.rpc', rpc({ max_bytes: 1000 }));
-    expect(hop.mock.calls[1][1].max).toBe(1000);
+    expect(hop.mock.calls[1][1]).toMatchObject({ max: 1000, declared: false });
     const over = setUp({
       hop: makeHop({
         fetch: jest.fn(async () => new Response(new Blob(['x'.repeat(600), 'y'.repeat(600)]))),
       }),
     });
     expect(await failure(over.call('shell.rpc', rpc({ max_bytes: 1000 })))).toBe('too_large');
+    // A declared length past the cap doesn't fail the answer at its
+    // headers: only the bytes received count, as on `main` (#1650).
     const declared = setUp({
       hop: makeHop({
         fetch: jest.fn(
@@ -354,9 +377,61 @@ describe('shell.rpc', () => {
         ),
       }),
     });
-    expect(await failure(declared.call('shell.rpc', rpc({ max_bytes: 32 * MIB })))).toBe(
-      'too_large'
-    );
+    expect(await declared.call('shell.rpc', rpc({ max_bytes: 32 * MIB }))).toEqual({
+      status: 200,
+      body: base64('x'),
+    });
+  });
+
+  // `main`'s router (#1650's readBoundedJson) gives a log scan 4 MiB and
+  // fails an answer only once the bytes received pass it, so an answer
+  // fails no sooner here than there.
+  // The mock streams close cleanly: a real HTTP stream cut short before the
+  // cap can fail as `network` instead (gateway-transport.js).
+  describe("a log scan's 4 MiB cap", () => {
+    const LOG_SCAN = rpc({
+      max_bytes: 4 * MIB,
+      body: '{"jsonrpc":"2.0","id":1000000000001,"method":"eth_getLogs","params":[{"fromBlock":"0x0","toBlock":"0xf423f"}]}',
+    });
+    const declared = { 'content-length': String(5 * MIB) };
+
+    test('a body declaring 5 MiB is read past its headers, and fails once 4 MiB is passed', async () => {
+      const { stream, state } = streamed(5 * MIB);
+      const charged = [];
+      const { call } = setUp({
+        hop: makeHop({ fetch: jest.fn(async () => new Response(stream, { headers: declared })) }),
+        charge: (bytes) => charged.push(bytes) > 0,
+      });
+      expect(await failure(call('shell.rpc', LOG_SCAN))).toBe('too_large');
+      // Every byte up to the cap was kept, and the chunk crossing it had
+      // arrived; the rest was never read.
+      expect(charged.reduce((sum, bytes) => sum + bytes, 0)).toBe(4 * MIB);
+      expect(state.sent).toBeGreaterThan(4 * MIB);
+      await tick();
+      expect(state.cancelled).toBe(true);
+      expect(state.sent).toBeLessThan(5 * MIB);
+    });
+
+    test('a body declaring 5 MiB that sends 3 MiB is answered whole', async () => {
+      const { stream } = streamed(3 * MIB);
+      const { call } = setUp({
+        hop: makeHop({ fetch: jest.fn(async () => new Response(stream, { headers: declared })) }),
+      });
+      const reply = await call('shell.rpc', LOG_SCAN);
+      expect(reply.status).toBe(200);
+      expect(Buffer.from(reply.body, 'base64').equals(Buffer.alloc(3 * MIB, 0x61))).toBe(true);
+    });
+
+    test('a body with no declared length that streams past 4 MiB is too_large', async () => {
+      const { stream, state } = streamed(5 * MIB);
+      const { call } = setUp({
+        hop: makeHop({ fetch: jest.fn(async () => new Response(stream)) }),
+      });
+      expect(await failure(call('shell.rpc', LOG_SCAN))).toBe('too_large');
+      expect(state.sent).toBeGreaterThan(4 * MIB);
+      await tick();
+      expect(state.cancelled).toBe(true);
+    });
   });
 
   test("a body past main's pool is busy, its stream cancelled", async () => {

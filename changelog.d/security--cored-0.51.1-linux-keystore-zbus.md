@@ -1,0 +1,1 @@
+- On Linux, the key store's connection to the Secret Service is updated for RUSTSEC-2026-0740, so one message from another program on your session bus can no longer make a key-store call fail ([#1656](https://github.com/solardev-xyz/freedom-browser/pull/1656))

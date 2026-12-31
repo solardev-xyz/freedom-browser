@@ -95,8 +95,10 @@ const MAX_ABANDONED = 64;
  * isn't, as the references discard it, is cancelled unread and answered
  * empty, or, when `excerpt(status)` keeps some of it, read to that many
  * bytes and then cancelled (an error's details, which a reference quotes).
- * A wanted body is read up to `max` bytes (a larger declared length is
- * refused unread); each chunk kept is charged as it arrives
+ * A wanted body is read up to `max` bytes; a larger declared length is
+ * refused unread, unless `declared` is false: then only the bytes received
+ * count, and the body fails once they pass `max` (chain data's reads, as
+ * `main`'s router reads them). Each chunk kept is charged as it arrives
  * (`charge(bytes)`, false past main's pool: `busy`); `inactivityMs` of
  * silence ends the attempt as `timeout`. A redirect whose target is hidden (a browser-style opaque
  * redirect) can't be checked, so it is refused. Every wait settles as the
@@ -116,6 +118,7 @@ function makeHop({ fetch = netGatewayFetch, inactivityMs = EXCHANGE_MS } = {}) {
       body,
       signal,
       max = ANSWER_BYTES,
+      declared = true,
       read = () => true,
       excerpt = () => 0,
       charge = () => true,
@@ -173,7 +176,7 @@ function makeHop({ fetch = netGatewayFetch, inactivityMs = EXCHANGE_MS } = {}) {
         discard();
         return { status: response.status, headers: responseHeaders, body: Buffer.alloc(0) };
       }
-      if (keep === null && Number(responseHeaders['content-length']) > max) {
+      if (keep === null && declared && Number(responseHeaders['content-length']) > max) {
         discard();
         throw new ShellError('too_large');
       }
@@ -236,15 +239,15 @@ function makeHop({ fetch = netGatewayFetch, inactivityMs = EXCHANGE_MS } = {}) {
  *
  * `plain` is chain data's policy (design 0005, Transport): no back-off, so
  * a 429 is the answer, as today's router has it; redirects are followed as
- * above. `read`, `max` and `charge` go to each hop.
+ * above. `read`, `max`, `declared` and `charge` go to each hop.
  *
  * @param {string} url
  * @param {string} body - the JSON-RPC request
- * @param {object} deps - { hop, allowed, signal, plain, read, max, charge,
- *   now, random, wait }
+ * @param {object} deps - { hop, allowed, signal, plain, read, max, declared,
+ *   charge, now, random, wait }
  */
 async function fetchLoop(url, body, deps) {
-  const { hop, allowed, signal, plain = false, read, max, charge } = deps;
+  const { hop, allowed, signal, plain = false, read, max, declared, charge } = deps;
   const { now = Date.now, random = Math.random, wait = sleep } = deps;
   const expires = now() + EXCHANGE_MS;
   let last = { status: 0, headers: {}, body: Buffer.alloc(0) };
@@ -261,6 +264,7 @@ async function fetchLoop(url, body, deps) {
       signal,
       read,
       max,
+      declared,
       charge,
     });
     if (REDIRECTS.has(response.status)) {
