@@ -1,0 +1,1 @@
+- IPFS content no longer fails to load when a provider listing names one unreachable gateway several times before a working one, and tiny inline content (identity CIDs) loads without the network ([#1659](https://github.com/solardev-xyz/freedom-browser/pull/1659))
