@@ -112,8 +112,9 @@ consults it before trying a source:
   log there proves the first answer incomplete, and the request fails at once
   with `-32005 query matched too many logs ...; narrow the block range`; no
   later source is asked, since the RPCs behind it cut the answer the same way.
-  Ant ranks that as a range limit and halves its window until the answer is
-  complete. An empty or failed check accepts the answer as before. A range
+  Ant ranks that as a range limit and, for a window wider than one block,
+  halves it until the answer is complete; at one block it keeps its progress
+  and retries later. An empty or failed check accepts the answer as before. A range
   ending at a tag (`latest`) is not checked: its end is unknown without
   another request. The cut depends on how many logs match, not on the span, so
   a window Ant halved after one such error is checked the same way; only a
@@ -146,8 +147,11 @@ consults it before trying a source:
     `-32005 Chain request failed: response size exceeds 4194304 bytes;
 narrow the block range`, in the same words at one block. It ranks as the
     request's (a range limit, below), not as a cap learned for the
-    endpoint, since the size depends on the filter. The bridge passes it on
-    as it is, and Ant halves its window. Every other choice is main's too:
+    endpoint, since the size depends on the filter. It ends that member's
+    answer only: the quorum or Direct can still serve another member's logs
+    or `[]`. When the refusal is what reaches Ant, the bridge passes it on as
+    it is; Ant halves a window wider than one block, and at one block keeps
+    its progress and retries later. Every other choice is main's too:
     served spans, votes, a round's end and the members it cuts, Direct's
     eligibility and reuse, cooldowns, caps and the kept error.
   - **JSON-RPC ids as wide as main's.** Endpoints echo the id, so it counts
@@ -161,10 +165,12 @@ large`, a source failure. A core result whose encoded reply is over the
     the scan's 4 MiB is earlier logs, so the answer it checks is cut short:
     from Direct that fails the request as logs found, and through the
     quorum it is one vote, so it takes m members. Any other failed probe,
-    or an empty one, still accepts the answer. For every read the check's
-    votes group by whether the earlier blocks hold logs, as main's
-    `oversizedVotes` does: an answer over the cap and any non-empty list
-    are the same vote, two different lists included.
+    or an empty one, still accepts the answer. Only a scan's probe has the
+    4 MiB cap, so only there is a probe over it earlier logs. For every read
+    the check's votes group by whether the earlier blocks hold logs, as
+    main's `oversizedVotes` does: any non-empty lists are the same vote, two
+    different lists included, and for a scan so is a probe over 4 MiB. A
+    default read's probe over 18 MiB stays a failure.
   - **Narrowing can lose logs an answer over the cap held (known limit,
     shared with main).** For the same endpoint events in the same order,
     the core's answer to Ant is main's, and so are main's gaps (freedom-core
@@ -386,8 +392,10 @@ unavailable`, so Ant does not halve its window on a throttle.
    endpoint-dependent was seen, the usual aggregate error is reported and Ant
    gives up, as it would against a single failing RPC.
 3. **Only a range limit ends the request early.** As soon as one is seen and
-   the quorum can no longer agree on a result, the core stops and Ant gets
-   it within the time of that answer. Any other failure leaves the quorum
+   the quorum can no longer agree on a result, the quorum stops. Direct can
+   still serve the span where main's rules allow it (reusing an answer a
+   member gave, for one); otherwise Ant gets the range limit within the time
+   of that answer. Any other failure leaves the quorum
    waiting for its remaining members, up to its budget.
 
 Only `eth_getLogs` is ranked. Ant's other reads and all wallet/app reads and

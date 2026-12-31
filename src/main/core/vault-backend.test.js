@@ -194,7 +194,7 @@ describe('vaultBackend', () => {
     ]);
   });
 
-  // freedom-core #702 (cored 0.48.0, the pinned core): `expect`, the signer
+  // freedom-core #702 (since cored 0.48.0): `expect`, the signer
   // the caller expects, goes at the top level beside the authorization, and
   // only when one is given; a rule's send passes on the core's own.
   test("sign.*'s expect goes beside the authorization as given, and not at all without one", async () => {
@@ -658,7 +658,7 @@ describe('vaultBackend', () => {
   // reference's refusals with their codes.
   // Codex's ninth look at #1566: main passes the signer the user approved
   // (`expect`, freedom-core #702) with each of the eleven requests that take
-  // it; the pinned core (freedom-cored 0.48.0) takes it on every one. Each
+  // it; the core (since freedom-cored 0.48.0) takes it on every one. Each
   // carries the approved address and kind, exactly.
   test('`expect` goes with each of the eleven requests that take it, exactly as given', async () => {
     const core = new FakeCore(() => ({ raw: '0x', hash: '0x', signature: '0x', job: 'j', state: {}, session: 's' }));
