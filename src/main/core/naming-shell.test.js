@@ -206,13 +206,20 @@ describe("main's FetchRequest loop matches ethers'", () => {
     const response = await fetchLoop(START, BODY, {
       hop: async (url, init) => {
         const next = answers[calls.length];
-        calls.push({ url, read: init.read, max: init.max, charge: init.charge });
+        calls.push({
+          url,
+          read: init.read,
+          max: init.max,
+          declared: init.declared,
+          charge: init.charge,
+        });
         return { status: next.status, headers: next.headers, body: Buffer.from(next.body) };
       },
       allowed: () => true,
       plain: true,
       read: isOk,
       max: 1000,
+      declared: false,
       charge: () => true,
       now: () => t,
       wait: async (ms) => {
@@ -221,7 +228,9 @@ describe("main's FetchRequest loop matches ethers'", () => {
     });
     expect(response.status).toBe(429);
     expect(calls.map((c) => c.url)).toEqual([START, 'https://b.rpc.example/']);
-    expect(calls.every((c) => c.read === isOk && c.max === 1000 && c.charge)).toBe(true);
+    expect(
+      calls.every((c) => c.read === isOk && c.max === 1000 && c.declared === false && c.charge)
+    ).toBe(true);
     expect(t).toBe(0);
   });
 
@@ -465,6 +474,35 @@ describe('a hop', () => {
     });
     await tick();
     expect(state.cancelled).toBe(true);
+  });
+
+  test('with `declared: false`, only the bytes received count against the cap', async () => {
+    const declared = { 'content-length': '11' };
+    // A shorter body than declared is answered whole.
+    const short = makeHop({ fetch: fakeFetch({ headers: declared, chunks: ['x'.repeat(10)] }) });
+    const whole = await short('https://a.example', { max: 10, declared: false });
+    expect(whole.body.toString()).toBe('x'.repeat(10));
+    // One that sends what it declared fails once the bytes pass the cap,
+    // the chunks within it kept and charged first.
+    const charged = [];
+    const chunks = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(Buffer.from('x'.repeat(6))));
+        controller.enqueue(new Uint8Array(Buffer.from('y'.repeat(5))));
+        controller.close();
+      },
+    });
+    const long = makeHop({
+      fetch: jest.fn(async () => new Response(chunks, { headers: declared })),
+    });
+    await expect(
+      long('https://a.example', {
+        max: 10,
+        declared: false,
+        charge: (bytes) => charged.push(bytes) > 0,
+      })
+    ).rejects.toMatchObject({ code: 'too_large' });
+    expect(charged).toEqual([6]);
   });
 
   test('a fetch that ignores the abort is abandoned: the hop settles, the work is bounded', async () => {

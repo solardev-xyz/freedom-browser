@@ -180,6 +180,11 @@ function registerChainShell(client, config, deps = {}) {
             // A non-2xx answer is `HTTP <status>`, its body unread.
             read: isOk,
             max,
+            // Only the bytes received count against `max`, as `main`'s
+            // router reads an answer (#1650's `readBoundedJson`): failing
+            // a declared length at the headers ends an answer sooner than
+            // `main` does, which can change the endpoint a quorum hears.
+            declared: false,
             charge,
           })
         );
