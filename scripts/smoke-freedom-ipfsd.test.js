@@ -203,6 +203,16 @@ describe('loadLocalContent (the identity-CID leg)', () => {
     expect(warnings()).toEqual([]);
   });
 
+  test('a 200 with an empty body that carries an error code fails', async () => {
+    const node = fakeNode([
+      { status: 200, body: '', headers: { 'x-freedom-ipfs-error-code': 'internal' } },
+    ]);
+    await expect(loadLocalContent(node)).rejects.toThrow(
+      'HTTP 200 (x-freedom-ipfs-error-code: internal), body ""'
+    );
+    expect(warnings()).toEqual([]);
+  });
+
   test('an error code is quoted up to 100 characters', async () => {
     const code = 'c'.repeat(150);
     const node = fakeNode([

@@ -16,10 +16,11 @@
 // It makes one request (no retries) and decides on the head as soon as it
 // arrives. Network weather, a ::warning:: unless strict mode is set: no head
 // within the deadline (ours, or the service's own head deadline), or a 502/504
-// without a freedom-ipfs error code, however its body then ends. Hard failures,
-// at once and whatever the body later does: any freedom-ipfs error code, any
-// other status than 200 (a 500, a 503 gateway_busy, a 4xx...), another request
-// error, the node going unhealthy. A 200 must have an empty body: its first
+// without a freedom-ipfs error code whose body ends or stalls until the
+// deadline (a read error on that body fails). Hard failures, at once and
+// whatever the body later does: any freedom-ipfs error code, any other status
+// than 200 (a 500, a 503 gateway_busy, a 4xx...), another request error, the
+// node going unhealthy. A 200 must have an empty body: its first
 // byte fails the run, and so does a body that doesn't end by the deadline.
 //
 // The live-network leg fetches an immutable, widely provided /ipfs/<cid> (no
@@ -82,7 +83,9 @@ const LIVE_MIN_ATTEMPT_MS = 10_000;
 // failed or timed out (freedom-ipfs v0.4.6 gateway_error(): BadGateway/Unixfs
 // -> 502, retrieval timeout -> 504), i.e. network weather. Its own faults use
 // other statuses (500 Internal, 503 + `x-freedom-ipfs-error-code: gateway_busy`)
-// and stay hard failures, as does any response carrying a freedom-ipfs error code.
+// and stay hard failures, as does a 502/504 carrying a freedom-ipfs error code.
+// (Any other coded response fails the identity-CID leg; the live leg passes a
+// 2xx/3xx with a code if its body matches.)
 const LIVE_NETWORK_STATUSES = new Set([502, 504]);
 // The empty identity CID, also the fingerprint the app's own IPFS gateway
 // probes use. Its (zero) bytes are inlined in the CID itself, but freedom-ipfs
@@ -374,8 +377,8 @@ async function identityAttempt(node, timeoutMs, detailWaitMs) {
     const head = `${label} returned ${describeHead(response.status, code)}`;
     const snippetBytes = 4 * BODY_SNIPPET_CHARS;
     if (isNetworkStatus(response.status, code)) {
-      // Weather however the body ends, even one that stalls until the
-      // deadline: it is read only to be quoted. Another read error is not.
+      // Weather whether its body ends or stalls until the deadline: it is
+      // read only to be quoted. A read error other than our abort fails.
       const read = await readBody(response, { signal, maxBytes: snippetBytes });
       const message = `${head}, ${describeBody(read)}`;
       if (read.error) throw new Error(message, { cause: read.error });

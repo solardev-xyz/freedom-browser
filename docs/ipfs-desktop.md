@@ -120,10 +120,10 @@ the service's head deadline).
 
 - The identity-CID leg makes one request and decides on the head as soon as it
   arrives, so its timeout is weather only before the head. An uncoded 502/504
-  warns however its body ends, even if it stalls until the deadline. Every
-  other head fails at once: any freedom-ipfs error code, any status but 200. A
-  200 fails on its first body byte, or if its empty body doesn't end by the
-  deadline.
+  warns whether its body ends or stalls until the deadline; a read error on
+  that body fails. Every other head fails at once: any freedom-ipfs error code,
+  any status but 200. A 200 fails on its first body byte, or if its empty body
+  doesn't end by the deadline.
 - The live fetch reads the whole response within its timeout and retries
   network weather within a bounded budget before it warns. It fails on a
   status outside 200–399 (a coded 502/504 included) and on an empty body or
