@@ -624,23 +624,31 @@ jobs:
 
       # ── was integration/rust-core's `freedom-ipfsd-smoke` job ──
       # The IPFS smoke: the production FreedomIpfsdNode on the pinned release
-      # binary serves the identity CID bafkqaaa locally, then an immutable
-      # /ipfs/<cid> from the live network, whose network-only failures are a
-      # ::warning:: (#747); and on linux #102's fan-out.
+      # binary serves the identity CID bafkqaaa, then an immutable /ipfs/<cid>
+      # from the live network; and on linux #102's fan-out. Neither fetch is
+      # local: freedom-ipfs has no inline path for identity CIDs yet, so
+      # bafkqaaa goes through the delegated routers and a provider too
+      # (upstream fix tracked in freedom-core #767). Both legs' network-only
+      # failures are a ::warning:: by default (#747).
       - name: Smoke test freedom-ipfsd
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfsd != '' }}
         run: npm run ipfsd:smoke
         env:
           FREEDOM_IPFSD_SMOKE_TARGET: ${{ matrix.ipfsd_target }}
-          # The live-network leg fetches an immutable /ipfs/<cid> and turns a
-          # network-only failure into a ::warning:: (see the script header and
-          # #747); start/local-content failures still fail the job.
+          # The identity-CID leg (FREEDOM_IPFSD_SMOKE_IDENTITY) and the
+          # live-network leg (FREEDOM_IPFSD_SMOKE_LIVE) default to warn mode:
+          # a 502/504 without a freedom-ipfs error code, or no response head in
+          # time, becomes a ::warning:: (see the script header and #747). Start
+          # failures, 500s, 503 gateway_busy, 4xx, error-coded 502/504s and
+          # wrong bodies still fail the job.
 
       - name: Smoke test issue #102 high-fanout IPFS page (freedom-ipfsd)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfsd != '' && matrix.target == 'linux-x64' }}
         run: npm run ipfsd:smoke
         env:
           FREEDOM_IPFSD_SMOKE_TARGET: ${{ matrix.ipfsd_target }}
+          # Skips the live leg only; the identity-CID leg still runs, in its
+          # own warn mode (FREEDOM_IPFSD_SMOKE_IDENTITY, unset).
           FREEDOM_IPFSD_SMOKE_LIVE: '0'
           # `1` = warn mode: the root page fetch retries and turns network
           # weather into a ::warning:: like the live leg; gateway_busy during
