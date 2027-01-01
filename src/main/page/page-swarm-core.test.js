@@ -2510,6 +2510,141 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     await asked;
   });
 
+  // Codex on freedom-core #787 (A1): the request a feed prompt would send
+  // carries the owner it shows (`approved_owner`), so the description
+  // measures that request with one at its width. An entry that fits one
+  // frame without the owner but not with it is refused before the prompt:
+  // nothing asked, granted or described. Two bytes under with the owner,
+  // it is described and asked.
+  test.each([
+    ['past one frame only with its owner', 60, false],
+    ['two bytes under one frame with its owner', -2, true],
+  ])('an entry %s: %s', async (_what, over, fits) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.state.feedGrant = false;
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
+    const page = env.tab();
+    const pageContext = { origin: KEY, top_origin: KEY, frame: 1000 + page.guest.id, navigation: page.navigation, agent: false };
+    const OWNER = `0x${'0'.repeat(40)}`;
+    const paramsOf = (note) => ({ name: 'blog', data: 'entry', note });
+    const framed = (id, note, owner) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          type: 'request',
+          id,
+          method: 'swarm.request',
+          params: {
+            method: { string: 'swarm_writeFeedEntry' },
+            params: writePageParams('swarm_writeFeedEntry', paramsOf(note)).typed,
+            approval: 'user',
+            ...(owner ? { approved_owner: OWNER } : {}),
+            deadline_ms: methodRow('swarm', 'swarm_writeFeedEntry').timeoutMs,
+          },
+          context: { caller: 'page', page: pageContext },
+        })
+      );
+    // Measured at an ID two past the next, the params check's and the
+    // description's: with the owner, `over` bytes past one frame.
+    const id = env.client.current.nextId + 2;
+    const note = 'k'.repeat(MAX_PAYLOAD + over - framed(id, '', true));
+    expect(framed(id, note, true)).toBe(MAX_PAYLOAD + over);
+    expect(framed(env.client.current.nextId, note, false)).toBeLessThan(MAX_PAYLOAD);
+    const params = paramsOf(note);
+    const { ticket } = await page.reserve('swarm_writeFeedEntry', params);
+    const asked = page.ask('swarm_writeFeedEntry', params, ticket);
+    if (!fits) {
+      expect(await asked).toEqual({ error: { code: -32603, message: 'Request too large' } });
+      expect({
+        prompts: env.prompts().length,
+        checks: env.core().checks().length,
+        descriptions: env.core().descriptions().length,
+        feedGrants: env.state.feedGrants,
+        sent: methodsOf(env),
+      }).toEqual({ prompts: 0, checks: 1, descriptions: 0, feedGrants: 0, sent: [] });
+      return;
+    }
+    await until(() => env.prompts().length === 1, 'the feed prompt');
+    expect(env.core().descriptions()).toHaveLength(1);
+    env.decide(env.prompts()[0].handle, false);
+    expect((await asked).error).toMatchObject({ code: 4001 });
+  }, 30_000);
+
+  // Codex on freedom-core #787 (A2): a lock the description meets is
+  // unlocked once, on main's prompt, which asks nothing where another window
+  // has unlocked the vault since, and the write is described again; a
+  // publisher read again for a mismatch doesn't use that retry up. Both of
+  // the core's lock refusals (fc-swarm-provider's writes.rs `owner`) are
+  // read so.
+  test.each([
+    ['the Bee wallet\'s', 'Vault is locked'],
+    ['a publisher key\'s', 'Vault must be unlocked to derive publisher keys'],
+  ])("%s lock refusal, the vault unlocked by another window meanwhile: described again, then asked", async (_what, message) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
+    const base = env.core().describeWrite;
+    let described = 0;
+    env.core().describeWrite = (body) => {
+      described += 1;
+      return described === 1 ? { error_typed: writeTyped({ code: -32603, message }) } : base(body);
+    };
+    const asked = env.tab().ask('swarm_updateFeed', { feedId: 'blog', reference: REF });
+    await until(() => env.prompts().length === 1, 'the feed prompt');
+    expect(env.prompts().map((p) => p.kind)).toEqual(['swarm.feed']);
+    expect(env.state.unlocks).toBe(0);
+    env.decide(env.prompts()[0].handle, true, {});
+    const write = await env.swarmRequest();
+    expect(write.params.approved_owner).toBe(OWNER_A.toLowerCase());
+    env.core().respond(write.id, typedResult({ feedId: 'blog', reference: REF }));
+    await asked;
+    // The lock's, again before the prompt, and under the lock after it.
+    expect(described).toBe(3);
+  });
+
+  test('a lock refusal after a publisher read again for a mismatch: still unlocked and described again', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const base = env.core().describeWrite;
+    let described = 0;
+    env.core().describeWrite = (body) => {
+      described += 1;
+      // A mismatch with the identities, then the vault locked as it is read
+      // again, then the publisher.
+      if (described === 1) return typedResult({ identityId: 'app-scoped:a', owner: OWNER_C });
+      if (described === 2) {
+        env.state.unlocked = false;
+        return { error_typed: writeTyped({ code: -32603, message: 'Vault must be unlocked to derive publisher keys' }) };
+      }
+      env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
+      return base(body);
+    };
+    const asked = env.tab().ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
+    await until(() => env.prompts().length === 1, 'the unlock');
+    expect(env.prompts()[0].kind).toBe('vault.unlock');
+    env.decide(env.prompts()[0].handle, true, { password: 'pw' });
+    await until(() => env.prompts().length === 2, 'the feed prompt');
+    expect(env.prompts()[1].view.publisher).toMatchObject({ id: 'app-scoped:a', owner: OWNER_A });
+    env.decide(env.prompts()[1].handle, true, {});
+    const write = await env.swarmRequest();
+    expect(write.params.approved_owner).toBe(OWNER_A.toLowerCase());
+    env.core().respond(write.id, typedResult({ index: 0 }));
+    await asked;
+  });
+
+  test('a lock refusal met twice: the core\'s refusal, with one unlock and nothing sent', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    const LOCKED = { code: -32603, message: 'Vault is locked' };
+    env.core().describeWrite = () => ({ error_typed: writeTyped(LOCKED) });
+    expect(await env.tab().ask('swarm_updateFeed', { feedId: 'blog', reference: REF })).toEqual({ error: LOCKED });
+    expect({ prompts: env.prompts().length, descriptions: env.core().descriptions().length, sent: methodsOf(env) }).toEqual({
+      prompts: 0,
+      descriptions: 2,
+      sent: [],
+    });
+  });
+
   // #756: a write the user approved that the core refuses `signer_changed`
   // (another window switched the identity while it waited) is asked once
   // more, from the site as it is, and sent once more; refused again, the

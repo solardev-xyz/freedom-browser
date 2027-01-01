@@ -2024,18 +2024,25 @@ function createSwarmDispatchers(deps = {}) {
       let view;
       let preview;
       // A fixed feed's signing identity as the core reads it (`feedPublisher`),
-      // and whether it and the identities were read again to agree.
+      // and whether it and the identities were read again to agree; and,
+      // apart from that, whether a lock met while reading them was unlocked
+      // and the reads made again.
       let feedSigner = null;
       let rereadSigner = false;
-      for (let relocked = false; ; relocked = true) {
+      let lockRetried = false;
+      for (;;) {
         try {
           preview = await previewIdentity(key);
           view = feedView(method, promptParams, await identityState(key), preview);
           if (fixed) {
             feedSigner = await feedPublisher(context, method, promptParams, view);
             if (feedSigner.refusal) {
-              // A vault locked since the unlock: unlocked, then read again.
-              if (!relocked && lockFailure(feedSigner.refusal) && !(await vaultUnlocked())) {
+              // The vault's lock, in the core's words (`Vault is locked`,
+              // `Vault must be unlocked…`): unlocked on main's prompt, which
+              // asks nothing where another window has unlocked it since,
+              // then read again, once.
+              if (!lockRetried && lockFailure(feedSigner.refusal)) {
+                lockRetried = true;
                 const unlocked = await unlockFirst(context, nameCheck, rule);
                 if (unlocked) return noted(unlocked);
                 continue;
@@ -2058,7 +2065,8 @@ function createSwarmDispatchers(deps = {}) {
           break;
         } catch (err) {
           // The vault locked again while the prompt's identities were read.
-          if (!relocked && lockFailure(err)) {
+          if (!lockRetried && lockFailure(err)) {
+            lockRetried = true;
             const unlocked = await unlockFirst(context, nameCheck, rule);
             if (unlocked) return noted(unlocked);
             continue;

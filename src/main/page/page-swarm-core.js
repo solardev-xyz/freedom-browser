@@ -143,6 +143,12 @@ const VAULT_TIMER_METHODS = new Set([
 // The writes the core describes before main's prompt (freedom-core #783):
 // a fixed feed's update and entry, and a sign-in.
 const DESCRIBED_WRITES = new Set(['swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_signIn']);
+// Of those, the ones whose request main sends, once the user approved it,
+// with the owner the prompt showed (`approved_owner`, freedom-core #756).
+const PINNED_WRITES = new Set(['swarm_updateFeed', 'swarm_writeFeedEntry']);
+// An `approved_owner` at its width (`0x` and 40 hex digits): what a
+// user-approved pinned write carries, measured before the prompt.
+const OWNER_WIDTH = `0x${'0'.repeat(40)}`;
 
 // The methods whose request is only ever main's after its prompt or the
 // site's rule (#1416): never sent without how main approved it, which the
@@ -548,12 +554,13 @@ function createSwarmCoreExecute(deps = {}) {
    * cancel; no parent and no part (the core asks for none). Resolves `{
    * reply }`, the core's answer as it came; `{ refused }`, the request's
    * own answer for one main couldn't send (NOT_RUNNING, NO_ADDRESS,
-   * INVALID_PARAMS, TOO_LARGE with the approval it goes with, or the
-   * client's failure); `{ unasked }` for a describe past its frame where
-   * the request fits; or `{ failed, written }`, the client's error, and
-   * whether the call was written.
+   * INVALID_PARAMS, TOO_LARGE with the approval it goes with, and with
+   * `pinned` an `approved_owner` at its width, or the client's failure);
+   * `{ unasked }` for a describe past its frame where the request fits; or
+   * `{ failed, written }`, the client's error, and whether the call was
+   * written.
    */
-  async function askDescribe(method, params, context, { approved, check }) {
+  async function askDescribe(method, params, context, { approved, pinned = false, check }) {
     if (bindingOf(context.requester) === false) return { refused: error(NO_ADDRESS).error };
     const client = read(coreClient);
     if (!client || !read(swarmShell)) return { refused: error(NOT_RUNNING).error };
@@ -567,6 +574,7 @@ function createSwarmCoreExecute(deps = {}) {
     const requestContext = { caller: 'page', page: pageContextOf(context) };
     const sent = { method: { string: method }, params: typed };
     if (approved) sent.approval = 'user';
+    if (approved && pinned) sent.approved_owner = OWNER_WIDTH;
     if (deadlineMs !== null) sent.deadline_ms = deadlineMs;
     if (!client.fitsOneFrame(METHOD, sent, requestContext)) return { refused: error(TOO_LARGE).error };
     const body = { method: { string: method }, params: typed };
@@ -615,11 +623,16 @@ function createSwarmCoreExecute(deps = {}) {
    * }`, the write's own refusal; or main's `{ error }` for a description
    * it couldn't get: the request's own answer for one it couldn't send,
    * the client's failure (a protocol error among them) for one the core
-   * didn't answer. Main asks nothing without it.
+   * didn't answer. Main asks nothing without it. It is asked before the
+   * user's prompt, so the request it measures against one frame is the one
+   * that prompt would send: with the user's approval, and for an update or
+   * entry the owner it shows (`approved_owner`, at its width). A request
+   * the site's rule answers is sent with neither, and was measured so by
+   * the params check.
    */
   execute.describeWrite = async function describeWrite(method, params, key, { context = null } = {}) {
     if (!DESCRIBED_WRITES.has(method) || !context?.requester) return error(UNAPPROVED);
-    const asked = await askDescribe(method, params, context, { approved: true, check: false });
+    const asked = await askDescribe(method, params, context, { approved: true, pinned: PINNED_WRITES.has(method), check: false });
     if (asked.refused) return { error: asked.refused };
     if (asked.unasked) return error(TOO_LARGE);
     if (asked.failed) return failure(asked.failed);
