@@ -942,6 +942,11 @@ const ASSET_CHANGED_TEXT =
 const ACCOUNT_CHANGED_TEXT =
   'The account changed after this payment was reviewed, so nothing was sent. Open Send again to pay from the account selected now.';
 
+/** The reviewed asset's entry changed: nothing more is asked for it. */
+function assetChangedError() {
+  return Object.assign(new Error(ASSET_CHANGED_TEXT), { code: ASSET_CHANGED });
+}
+
 /** The review's account is no longer the active one: nothing more is asked for it. */
 function accountChangedError() {
   return Object.assign(new Error(ACCOUNT_CHANGED_TEXT), { failure: { code: ACCOUNT_CHANGED, closed: true } });
@@ -1511,7 +1516,15 @@ function renderSendAssetList() {
 
 // The user's pick in the asset list. The asset already selected changes
 // nothing: a preparation or MAX on its way for it goes on.
-function pickSendAsset(token) {
+function pickSendAsset(row) {
+  // The row's asset as the wallet has it now. A row for an asset it no
+  // longer has (a list drawn before a reload) is no pick at all: nothing is
+  // marked as the user's (freedom-core #784).
+  const token = tokenByKey(row?.key);
+  if (!token) {
+    closeSendAssetDropdown();
+    return;
+  }
   // Picked by hand: the user's asset now, whatever the opener named.
   const missing = requestedAssetMissing();
   touchSendField('asset');
@@ -2620,6 +2633,13 @@ async function handleSendConfirm() {
   });
   // An opener's payment to the user's own node key, as reviewed.
   const own = ownKeyOf(form);
+  // Whether the asset the amount's units are computed with (form.token, its
+  // decimals) is no longer the wallet's entry under its key, or changed
+  // while this Confirm was under way. Checked last before each approval,
+  // with no await between the check and the approval asked for: the units
+  // that approval covers are those of the entry the wallet has then
+  // (freedom-core #784). An approval already asked for runs its course.
+  const assetMoved = () => sendAssetChanged || !sameAsset(form.token, tokenByKey(form.token?.key));
 
   try {
     const token = form.token;
@@ -2670,8 +2690,10 @@ async function handleSendConfirm() {
       // signatures) and hand over to the signing board — collecting the
       // remaining signatures is the user's task, at their pace.
       const safeTx = { to: txParams.to, value: txParams.value, data: txParams.data };
-      // No approval for a review of an account that is no longer active.
+      // No approval for a review of an account that is no longer active,
+      // nor for units of an asset entry that changed meanwhile.
       if (sendAccountMoved()) throw accountChangedError();
+      if (assetMoved()) throw assetChangedError();
       const signing = await confirmSigning('safe-send', safe.index, { tx: safeTx, chainId: form.chainId });
       if (superseded()) return;
       // A payment to the user's own node key: still that key.
@@ -2719,6 +2741,9 @@ async function handleSendConfirm() {
     // made while another one was active (#1599). An approval already asked
     // for runs its course, and its payment's outcome is shown.
     if (sendAccountMoved()) throw accountChangedError();
+    // Nor for units of an asset entry that changed since (the amount's parse
+    // and the transfer's encoding were awaited): checked last.
+    if (assetMoved()) throw assetChangedError();
     // The user pressed Confirm on the review of exactly these fields, on
     // this account: main asks for nothing if its own active account is
     // another by now (another window switched it), answering
@@ -2765,6 +2790,11 @@ async function handleSendConfirm() {
   } catch (err) {
     // Another screen has it now: its views are not this flow's.
     if (superseded()) return;
+    // The asset's entry changed before the approval: nothing was asked.
+    if (err?.code === ASSET_CHANGED) {
+      showSendErrorView(ASSET_CHANGED_TEXT, { code: ASSET_CHANGED, closed: true });
+      return;
+    }
     // Main's account was another than this review's: nothing was asked.
     // The draft is over, and this window reads main's account again.
     if (err?.code === ACCOUNT_CHANGED) {

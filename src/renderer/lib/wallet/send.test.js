@@ -678,6 +678,46 @@ describe('send screen sidebar ownership', () => {
       expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
     });
 
+    // Codex's third review of #788 (C1): the list comes while Confirm awaits
+    // the amount's parse, or the transfer's encoding.
+    test.each([
+      ['the amount is parsed', 'parseAmount'],
+      ['the transfer is encoded', 'buildErc20Data'],
+    ])('18 decimals becoming 6 while %s: no approval is asked for the old units', async (_label, awaited) => {
+      const { state, elements, registryListeners, entry } = await reviewing();
+      const pending = deferred();
+      const real = window.wallet[awaited].getMockImplementation();
+      window.wallet[awaited].mockImplementationOnce(() => pending.promise);
+      elements['send-confirm-btn'].dispatch('click');
+      await flush();
+      expect(window.wallet[awaited]).toHaveBeenCalled();
+      state.walletState.registeredTokens = { [key]: { ...entry, name: 'USD Coin', decimals: 6, builtin: true } };
+      registryListeners.forEach((fn) => fn());
+      pending.resolve(await real());
+      await flush();
+      await flush();
+      expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
+      expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+      expect(elements['send-error-view'].classList.contains('hidden')).toBe(false);
+      expect(elements['send-error-text'].textContent).toMatch(/details changed/);
+    });
+
+    test('an approval already asked for runs its course', async () => {
+      const { state, elements, registryListeners, entry, send } = await reviewing();
+      const approval = deferred();
+      window.wallet.confirmSigning.mockImplementationOnce(() => approval.promise);
+      elements['send-confirm-btn'].dispatch('click');
+      await flush();
+      expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(1);
+      state.walletState.registeredTokens = { [key]: { ...entry, decimals: 6 } };
+      registryListeners.forEach((fn) => fn());
+      approval.resolve({ success: true, token: 'confirm-token' });
+      await flush();
+      expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
+      send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
+      await flush();
+    });
+
     test('an asset picked from a list drawn before the reload is taken as the wallet has it now', async () => {
       const xdai = { key: 'gnosis-native', chainId: 100, address: null, symbol: 'xDAI', decimals: 18 };
       const usdc = { key: 'gnosis-usdc', chainId: 100, address: '0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83', symbol: 'USDC', decimals: 18 };
@@ -3336,6 +3376,39 @@ describe('round 19: one account per Send, from open to result', () => {
     window.wallet.buildErc20Data = jest.fn().mockResolvedValue({ success: true, data: '0xa9059cbb' });
     await continueToReview(elements);
     expect(elements['send-review-amount'].textContent).toBe(`2 ${other.symbol}`);
+  });
+
+  // Codex's third review of freedom-core #788 (C2): a row for an asset the
+  // wallet no longer has is no pick, and marks nothing as the user's.
+  test("a click on a removed asset's row picks nothing: the asked-for asset is still missing", async () => {
+    const xbzz = { key: 'gnosis-xbzz', symbol: 'xBZZ', decimals: 16, address: '0x' + 'db'.repeat(20), chainId: 100 };
+    const eure = { key: 'gnosis-eure', symbol: 'EURe', decimals: 18, address: '0x' + 'ee'.repeat(20), chainId: 100 };
+    const { mod, state, elements, balanceListeners } = await loadSendScreen({ balancesKnown: false, tokens: [] });
+    await mod.openSend({ chainId: 100, tokenKey: '100:native', tokenSymbol: 'xDAI', recipient: ADDRESS, amount: '0.45', ownKey: true });
+    elements['send-amount'].value = '2';
+    elements['send-amount'].dispatch('input');
+    const balances = await import('./balance-display.js');
+    balances.balancesKnown.mockReturnValue(true);
+    balances.getTokensWithBalance.mockReturnValue([xbzz, eure]);
+    state.walletState.currentBalances = { [xbzz.key]: BALANCE, [eure.key]: BALANCE };
+    balanceListeners.forEach((fn) => fn());
+    // xDAI, asked for, isn't there: the form stands in xBZZ, and says so.
+    expect(elements['send-asset-name'].textContent).toBe('xBZZ');
+    expect(elements['send-amount-error'].textContent).toBe("xDAI isn't available on this account. Pick the asset to send.");
+    elements['send-asset-btn'].dispatch('click');
+    const eureRow = elements['send-asset-list'].children.at(-1);
+    // The list is read again, and EURe is gone: from the registry and from
+    // every list (no fallback to the one drawn before).
+    const { key: _key, ...xbzzEntry } = xbzz;
+    state.walletState.registeredTokens = { [xbzz.key]: xbzzEntry };
+    balances.getTokensWithBalance.mockReturnValue([xbzz]);
+    eureRow.dispatch('click');
+    elements['send-continue-btn'].dispatch('click');
+    await settle();
+    // Still refused: the stand-in isn't the user's pick.
+    expect(shown(elements, 'send-review-view')).toBe(false);
+    expect(window.wallet.parseAmount).not.toHaveBeenCalled();
+    expect(elements['send-amount-error'].textContent).toBe("xDAI isn't available on this account. Pick the asset to send.");
   });
 
   // Codex's fourth review of #1599, §8: a network picked by hand carries
