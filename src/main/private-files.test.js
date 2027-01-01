@@ -64,6 +64,21 @@ posix('private files (K-3)', () => {
     expect(modeOf(target)).toBe(0o755);
   });
 
+  test('moves a regular file aside and creates the directory in its place', () => {
+    const dir = path.join(root, 'identity');
+    fs.writeFileSync(dir, 'maybe key material');
+    expect(ensurePrivateDir(dir)).toBe(dir);
+    expect(fs.statSync(dir).isDirectory()).toBe(true);
+    expect(modeOf(dir)).toBe(0o700);
+    // The file is preserved untouched, never deleted or read.
+    expect(fs.readFileSync(`${dir}.file-aside`, 'utf8')).toBe('maybe key material');
+    // A second stray file gets the next aside name.
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.writeFileSync(dir, 'again');
+    ensurePrivateDir(dir);
+    expect(fs.readFileSync(`${dir}.file-aside-1`, 'utf8')).toBe('again');
+  });
+
   test('writes files owner-only through a fresh temp file', () => {
     const file = path.join(root, 'config.yaml');
     writePrivateFileSync(file, 'password: one\n');

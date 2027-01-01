@@ -1,0 +1,1 @@
+- Opening the wallet no longer dead-ends with a "not a directory" error when a stray file sits where the identity directory belongs; the file is moved aside untouched and the directory is created ([#1646](https://github.com/solardev-xyz/freedom-browser/issues/1646))
