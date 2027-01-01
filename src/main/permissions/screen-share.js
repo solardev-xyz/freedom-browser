@@ -281,7 +281,11 @@ const INTERNAL_PAGE_NAMES = new Map(
 const RADICLE_RID_RE = /^z[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 
 // The name-resolution interstitials, which stand for the name in `?name=`.
-const NAME_INTERSTITIALS = new Set(['ens-unverified.html', 'ens-conflict.html']);
+const NAME_INTERSTITIALS = new Set([
+  'ens-unverified.html',
+  'ens-conflict.html',
+  'hns-attested.html',
+]);
 
 // What a tab row says under its title: the site's host, as the address bar
 // shows it. Freedom's own pages are `file:` URLs, whose host is empty, so they

@@ -140,6 +140,7 @@ export const state = {
 
   // Feature flags
   enableTorIntegration: false,
+  enableHandshake: false,
   blockUnverifiedEns: true, // When true, unverified ENS resolutions route through an interstitial
 
   // Address-bar search provider id, synced from settings. buildSearchUrl in
@@ -192,6 +193,10 @@ export const setTorIntegrationEnabled = (enabled) => {
   state.enableTorIntegration = enabled === true;
 };
 
+export const setHandshakeEnabled = (enabled) => {
+  state.enableHandshake = enabled === true;
+};
+
 export const setBlockUnverifiedEns = (enabled) => {
   state.blockUnverifiedEns = enabled !== false;
 };
@@ -205,6 +210,7 @@ export const setSearchProvider = (providerId, customProviders = []) => {
 // unavailable) resets every flag to its default.
 export const applySettingsToState = (settings) => {
   setTorIntegrationEnabled(settings?.enableTorIntegration === true);
+  setHandshakeEnabled(settings?.enableHandshake === true);
   setBlockUnverifiedEns(settings?.blockUnverifiedEns !== false);
   setSearchProvider(settings?.searchProvider, settings?.customSearchProviders);
 };

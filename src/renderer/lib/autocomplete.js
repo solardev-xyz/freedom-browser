@@ -1,4 +1,6 @@
 // Autocomplete module for address bar suggestions
+import { state } from './state.js';
+import { inspectHnsInput } from './hns-input.js';
 import { pushDebug } from './debug.js';
 import { getOpenTabs, switchTab, hideTabContextMenu } from './tabs.js';
 import { closeMenus } from './menus.js';
@@ -372,7 +374,9 @@ const handleInput = () => {
     clearTimeout(debounceTimer);
   }
 
-  if (query.length < 1) {
+  // A Handshake name goes to the resolver the user chose and nowhere else.
+  const isHns = state.enableHandshake && inspectHnsInput(addressInput?.value).kind !== 'unhandled';
+  if (query.length < 1 || isHns) {
     hide();
     return;
   }

@@ -17,6 +17,7 @@
     "rad-browser.html",
     "ens-conflict.html",
     "ens-unverified.html",
+    "hns-attested.html",
     "onchain-unverified.html"
   ]
 }

@@ -1,0 +1,3 @@
+- Handshake names that point to IPFS open from the address bar, as a Beta that is off by default ([#1478](https://github.com/solardev-xyz/freedom-browser/issues/1478))
+  - Settings > Advanced > Enable Handshake (hns:// names), with a DNS-over-HTTPS resolver you choose
+  - Before a site opens, Freedom shows its content ID and which resolver vouches for it

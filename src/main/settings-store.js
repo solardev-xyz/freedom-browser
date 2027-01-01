@@ -7,6 +7,7 @@ const { broadcastToAllWebContents } = require('./lib/broadcast-to-all-webcontent
 const { sanitizeOverrides } = require('../shared/shortcuts');
 const { normalizeCacheBytes } = require('./swarm/ant-cache');
 const { SECURE_DNS_DEFAULTS, SECURE_DNS_KEYS, secureDnsSaveValue } = require('./secure-dns');
+const { normalizeHnsResolver } = require('./hns-resolver');
 const { refusedSettingsKeys, describeSender } = require('./ipc-sender-policy');
 
 // Apply theme to nativeTheme so webviews get correct prefers-color-scheme
@@ -72,6 +73,10 @@ const DEFAULT_SETTINGS = {
   // addon (npm run myotis:download, or the packaged resource).
   startMyotisAtLaunch: false,
   startMyotisGnosisAtLaunch: false,
+  // Handshake names that point to IPFS (#1478, hns-resolver.js), a Beta
+  // feature. Nothing is looked up until a DNS-over-HTTPS address is entered.
+  enableHandshake: false,
+  handshakeResolver: '',
   // Tor (.onion) access via the bundled Arti SOCKS proxy. Off by default;
   // when enabled, only *.onion traffic is routed through Tor (clearnet and
   // the decentralized protocols keep connecting directly).
@@ -94,7 +99,7 @@ const DEFAULT_SETTINGS = {
   // this is the one ENS-navigation setting kept here.
   blockUnverifiedEns: true,
   // "Always open without gateway" (#70): when true, a page on an ENS/Swarm
-  // gateway (vitalik.eth.limo, vitalik.bzz.link, <cid>.bzz.link, …) that has
+  // gateway (member.eth.limo, member.bzz.link, <cid>.bzz.link, …) that has
   // a native version opens that `ipfs://` / `bzz://` address instead. Off by
   // default — without it the address bar only *offers* the native version
   // (the "Open without gateway" pill) and never rewrites a URL itself. Set
@@ -392,6 +397,16 @@ function saveSettings(newSettings) {
           newSettings[key] !== null &&
           normalizeCacheBytes(newSettings[key]) === null
         ) {
+          continue;
+        }
+
+        if (key === 'enableHandshake' && typeof newSettings[key] !== 'boolean') continue;
+        // '' forgets the resolver; an address Freedom can't use changes nothing.
+        if (key === 'handshakeResolver') {
+          const value = newSettings[key] === '' ? '' : normalizeHnsResolver(newSettings[key]);
+          if (value === null || value === previous[key]) continue;
+          merged[key] = value;
+          changed = true;
           continue;
         }
 

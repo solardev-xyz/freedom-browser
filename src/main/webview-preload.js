@@ -1951,6 +1951,15 @@ contextBridge.exposeInMainWorld('freedomAPI', {
     ipcRenderer.sendToHost('ens:open-settings');
   }),
 
+  // Signals from the Handshake page (hns-attested.html). It names nothing:
+  // the shell opens the answer it kept for this tab, not one a page sends.
+  hnsContinue: guardInternal('hnsContinue', () => {
+    ipcRenderer.sendToHost('hns:continue');
+  }),
+  hnsOpenSettings: guardInternal('hnsOpenSettings', () => {
+    ipcRenderer.sendToHost('hns:open-settings');
+  }),
+
   // "← Go back" on a block interstitial. The shell traverses, rather than
   // the page calling `window.history.back()` itself: a *renderer*-initiated
   // traversal onto a custom-scheme entry (`ipfs://name.eth/…`, the shape

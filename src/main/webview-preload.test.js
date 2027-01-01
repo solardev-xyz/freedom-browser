@@ -18,7 +18,7 @@ const internalPages = {
     'protocol-test': 'protocol-test.html',
     settings: 'settings.html',
   },
-  other: ['error.html', 'rad-browser.html'],
+  other: ['error.html', 'rad-browser.html', 'hns-attested.html'],
 };
 
 const flushMicrotasks = async () => {
@@ -377,6 +377,19 @@ describe('webview-preload', () => {
     expect(ipcRenderer.send).toHaveBeenCalledWith('update:check');
     exposures.freedomAPI.restartToUpdate();
     expect(ipcRenderer.send).toHaveBeenCalledWith('update:restart-and-install');
+  });
+
+  test('the Handshake page can only say "continue", naming nothing (#1478)', () => {
+    const { exposures, ipcRenderer } = loadWebviewPreloadModule({
+      location: {
+        href: 'file:///app/pages/hns-attested.html?name=hns%3A%2F%2Fsample',
+        protocol: 'file:',
+        pathname: '/app/pages/hns-attested.html',
+      },
+    });
+    exposures.freedomAPI.hnsContinue('ipfs://other/');
+    exposures.freedomAPI.hnsOpenSettings('freedom://home');
+    expect(ipcRenderer.sendToHost.mock.calls).toEqual([['hns:continue'], ['hns:open-settings']]);
   });
 
   test('update state and actions are settings-only (#87)', async () => {

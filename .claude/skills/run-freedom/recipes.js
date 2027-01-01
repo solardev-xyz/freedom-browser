@@ -563,6 +563,21 @@ async function tezInterstitial({ app, win }, kind = 'unverified') {
   await go(win, 'retry.tez', 2_500);
 }
 
+// The page a Handshake name waits on until its IPFS site may open (#1478).
+async function hnsAttested({ app, win }) {
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('hns:resolve');
+    ipcMain.handle('hns:resolve', () => ({
+      type: 'ok',
+      cid: 'bafybeifld3uybj6azujisdnxu6cm7mombldpbt3au4g33nwnqx7dsgjrta',
+      resolver: 'resolver.test',
+      lifetimeSeconds: 60,
+    }));
+  });
+  await win.evaluate(() => window.electronAPI.saveSettings({ enableHandshake: true }));
+  await go(win, 'hns://sample', 2_500);
+}
+
 // Swarm "content not found" error page.
 async function errorPage({ app, win }) {
   await harness.probe(app, HASH_MISSING, { ok: false, reason: 'not_found' });
@@ -613,5 +628,6 @@ module.exports = {
   onchainApp,
   trustPopover,
   tezInterstitial,
+  hnsAttested,
   errorPage,
 };

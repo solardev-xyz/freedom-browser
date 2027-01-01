@@ -791,4 +791,30 @@ describe('autocomplete', () => {
       expect(ctx.dropdown.classList.remove).toHaveBeenCalledWith('hidden');
     });
   });
+
+  test('looks nothing up in history for a Handshake name while that is on (#1478)', async () => {
+    jest.useFakeTimers();
+    try {
+      const { mod, addressInput, electronAPI } = await loadAutocompleteModule();
+      const { applySettingsToState } = require('./state.js');
+      mod.initAutocomplete();
+      const looksUp = async (value) => {
+        electronAPI.autocompleteHistory.mockClear();
+        addressInput.value = value;
+        addressInput.handlers.input();
+        jest.runAllTimers();
+        await flushMicrotasks();
+        return electronAPI.autocompleteHistory.mock.calls.length > 0;
+      };
+      applySettingsToState({ enableHandshake: true });
+      for (const typed of ['hns://sample', ' HNS://Sample', 'hns//sample', 'hns:']) {
+        expect(await looksUp(typed)).toBe(false);
+      }
+      expect(await looksUp('HNS/USD price')).toBe(true);
+      applySettingsToState({ enableHandshake: false });
+      expect(await looksUp('hns://sample')).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

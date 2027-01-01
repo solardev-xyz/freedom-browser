@@ -764,4 +764,5 @@ module.exports = {
   addCustomChain,
   removeCustomChain,
   invalidate,
+  isInternalHostname,
 };

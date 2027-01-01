@@ -455,6 +455,8 @@ test.describe('renderer screenshots', () => {
         await shot('25-tez-unverified');
         await recipes.tezInterstitial(ctx, 'conflict');
         await shot('26-tez-conflict');
+        await recipes.hnsAttested(ctx);
+        await shot('28-hns-attested');
         await recipes.errorPage(ctx);
         // The auto-retry countdown (#618) ticks every second, so a capture a
         // moment later reads a different number.

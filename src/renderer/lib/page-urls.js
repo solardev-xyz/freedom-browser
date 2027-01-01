@@ -72,7 +72,13 @@ export const buildInternalPageUrl = (pageFile, params = null) => {
 // carry the user-facing target in a query param, and — also like the error
 // page — their own `file:///…/pages/*.html` URL must never reach the address
 // bar, history, or any other chrome surface. See issue #235.
-const INTERSTITIAL_PAGE_URLS = ['ens-unverified.html', 'ens-conflict.html'].map(internalPageUrl);
+// A Handshake answer waits on one too, as `hns://<name>`.
+const hnsAttestedUrlBase = internalPageUrl('hns-attested.html');
+const INTERSTITIAL_PAGE_URLS = [
+  internalPageUrl('ens-unverified.html'),
+  internalPageUrl('ens-conflict.html'),
+  hnsAttestedUrlBase,
+];
 
 export const isInterstitialPageUrl = (url) =>
   INTERSTITIAL_PAGE_URLS.some((base) => matchesInternalPage(url, base));
@@ -88,6 +94,10 @@ export const getInterstitialDisplayName = (url) => {
     return null;
   }
 };
+
+// The `hns://<name>` address a Handshake answer is shown for, or null.
+export const getHnsAttestedAddress = (url) =>
+  matchesInternalPage(url, hnsAttestedUrlBase) ? getInterstitialDisplayName(url) : null;
 
 // Detect protocol from display URL for history recording
 export const detectProtocol = (url) => {
@@ -212,15 +222,15 @@ export const getOnchainInterstitialTarget = (url) => {
 };
 
 // Parse Ethereum name input. Accepts:
-//   - bare names (vitalik.eth, name.box, name.wei, name.gwei, with optional path/query/fragment)
+//   - bare names (member.eth, name.box, name.wei, name.gwei, with optional path/query/fragment)
 //   - legacy ens:// URLs (kept for bookmark + history compatibility)
 //   - transport-aware ENS URLs (bzz://name.eth/, ipfs://name.eth/, ipns://name.eth/)
 //
 // Transport URLs whose host is NOT a supported Ethereum name
 // (e.g. bzz://<hash>, ipfs://<cid>)
 // are returned as null so the caller can fall through to direct content
-// navigation. This is what makes `bzz://meinhard.eth/` work the same way as
-// `ens://meinhard.eth/` while leaving raw-hash navigation untouched.
+// navigation. This is what makes `bzz://member.eth/` work the same way as
+// `ens://member.eth/` while leaving raw-hash navigation untouched.
 //
 // `assertedTransport` is the scheme the user explicitly typed (`bzz`, `ipfs`,
 // or `ipns`) when present; `null` for bare names and the legacy `ens://`
