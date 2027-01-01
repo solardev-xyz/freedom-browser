@@ -2570,6 +2570,65 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     expect((await asked).error).toMatchObject({ code: 4001 });
   }, 30_000);
 
+  // Codex on freedom-core #787 (B2): the description measures the request
+  // at the ID the client would give one now, not the ID the approved write
+  // gets. An entry that fits one frame exactly at its description's ID is
+  // asked and, approved, sent, where its own ID has as many digits; where
+  // it gains one (99 to 100), the approved write is refused as too large
+  // when it is sent, after its prompt wrote the feed grant: the limit the
+  // measure leaves, as the params check's (freedom-browser #1651).
+  test.each([
+    ['its ID as wide', 95, true],
+    ['its ID a digit wider (99 to 100)', 97, false],
+  ])('an entry that fits one frame exactly as described, approved with %s', async (_what, start, sent) => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.state.feedGrant = false;
+    env.state.feedSigners = { blog: { identityId: 'app-scoped:a', owner: OWNER_A } };
+    const page = env.tab();
+    const pageContext = { origin: KEY, top_origin: KEY, frame: 1000 + page.guest.id, navigation: page.navigation, agent: false };
+    const paramsOf = (note) => ({ name: 'blog', data: 'entry', note });
+    const framed = (id, note) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          type: 'request',
+          id,
+          method: 'swarm.request',
+          params: {
+            method: { string: 'swarm_writeFeedEntry' },
+            params: writePageParams('swarm_writeFeedEntry', paramsOf(note)).typed,
+            approval: 'user',
+            approved_owner: OWNER_A.toLowerCase(),
+            deadline_ms: methodRow('swarm', 'swarm_writeFeedEntry').timeoutMs,
+          },
+          context: { caller: 'page', page: pageContext },
+        })
+      );
+    // The params check takes `start`, the description `start + 1` (and
+    // measures there), the one under the lock `start + 2`, the write
+    // `start + 3`.
+    env.client.current.nextId = start;
+    const note = 'k'.repeat(MAX_PAYLOAD - framed(start + 1, ''));
+    expect(framed(start + 1, note)).toBe(MAX_PAYLOAD);
+    expect(framed(start + 3, note)).toBe(sent ? MAX_PAYLOAD : MAX_PAYLOAD + 1);
+    const params = paramsOf(note);
+    const { ticket } = await page.reserve('swarm_writeFeedEntry', params);
+    const asked = page.ask('swarm_writeFeedEntry', params, ticket);
+    await until(() => env.prompts().length === 1, 'the feed prompt');
+    env.decide(env.prompts()[0].handle, true, {});
+    if (sent) {
+      const write = await env.swarmRequest();
+      expect({ id: write.id, owner: write.params.approved_owner }).toEqual({ id: start + 3, owner: OWNER_A.toLowerCase() });
+      env.core().respond(write.id, typedResult({ index: 0 }));
+      expect(await asked).toEqual({ result: { index: 0 } });
+    } else {
+      expect(await asked).toEqual({ error: { code: -32603, message: 'Request too large' } });
+      expect(methodsOf(env)).toEqual([]);
+    }
+    // The prompt's feed grant, written either way.
+    expect(env.state.feedGrants).toBe(1);
+  }, 30_000);
+
   // Codex on freedom-core #787 (A2): a lock the description meets is
   // unlocked once, on main's prompt, which asks nothing where another window
   // has unlocked the vault since, and the write is described again; a

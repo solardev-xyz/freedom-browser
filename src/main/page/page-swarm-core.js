@@ -629,6 +629,12 @@ function createSwarmCoreExecute(deps = {}) {
    * entry the owner it shows (`approved_owner`, at its width). A request
    * the site's rule answers is sent with neither, and was measured so by
    * the params check.
+   *
+   * The measure is the client's own, at the ID it would give a request
+   * now (as the params check's, freedom-browser #1651), not the one the
+   * write gets once approved: a write within a byte or so of one frame
+   * whose ID gains a digit meanwhile (99 to 100) is still refused as too
+   * large when it is sent, after its prompt and what that prompt wrote.
    */
   execute.describeWrite = async function describeWrite(method, params, key, { context = null } = {}) {
     if (!DESCRIBED_WRITES.has(method) || !context?.requester) return error(UNAPPROVED);
