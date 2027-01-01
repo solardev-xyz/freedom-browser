@@ -538,8 +538,28 @@ function openDirectory(
  * @throws {UnsafePrivatePathError} when `dir` is a link or not a directory
  */
 function openPrivateDir(dir, { create = true, trusted = false } = {}) {
-  if (create && !trusted && !fs.lstatSync(dir, { throwIfNoEntry: false })) {
-    fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  if (create && !trusted) {
+    const existing = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!existing) {
+      fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+    } else if (existing.isFile()) {
+      // A regular file where a managed directory belongs (seen for
+      // Profiles/<name>/identity after an update) used to dead-end the
+      // wallet: every open refused with "not a directory" and identity
+      // setup stayed disabled. The file may hold key material, so it is
+      // never deleted or read: move it aside untouched and create the
+      // directory, which is what the user would have to do by hand.
+      // A link is still refused below, never followed or moved.
+      let aside = `${dir}.file-aside`;
+      for (let n = 1; fs.lstatSync(aside, { throwIfNoEntry: false }); n += 1) {
+        aside = `${dir}.file-aside-${n}`;
+      }
+      fs.renameSync(dir, aside);
+      console.warn(
+        `[PrivateFiles] Moved the file at ${dir} aside to ${aside} and created the directory.`
+      );
+      fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+    }
   }
   let ioPath = dir;
   if (DARWIN) {
