@@ -222,9 +222,16 @@ class NamingConfig {
     core.initialized = this.initialize(core);
   }
 
-  /** Configures, then sends availability: true once both succeed. */
+  /** Configures, then sends availability: true once both succeed. The
+   * first snapshot waits for the core's built-in chains (the registry's
+   * `whenBuiltinsRead`, bounded): Ethereum's policy is read from them. */
   initialize(core) {
     return this.run(core, async () => {
+      const builtins = this.sources.registry.whenBuiltinsRead?.();
+      if (builtins) {
+        await builtins;
+        if (this.core !== core) return false;
+      }
       await this.sendConfigure(core, false);
       if (this.core !== core) return false;
       await this.sendAvailability(core);

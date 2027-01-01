@@ -7,9 +7,14 @@ const log = require('../logger');
 const { writeFileAtomicSync } = require('../lib/atomic-file');
 const { parseJsonText } = require('../lib/json-text');
 const { migrateLegacyConfig, isFormerBuiltinCopy } = require('./migration');
+const coreBuiltins = require('./core-builtins');
 
 // The unified source of chain + endpoint configuration. Three layers:
-//   - builtin    — ships in src/shared/ (chains.json, endpoint-sources.json)
+//   - builtin    — the identity core's built-in chains (core-builtins.js:
+//                  their IDs, names, native currencies and explorers), each
+//                  with desktop's own settings for it from src/shared/
+//                  chains.json (logo, short name, routing policy), and the
+//                  endpoint sources in src/shared/endpoint-sources.json
 //   - user       — per-app customization (custom-chains.json, network-config.json)
 //   - secrets    — API keys, the identity core's (main's copy in
 //                  wallet/rpc-manager.js), used to resolve keyed sources
@@ -349,11 +354,25 @@ function resolveUserConfig(builtinSources) {
   return migrated; // use it in-memory regardless of write success
 }
 
+// The built-in chains: the core's list, each with desktop's own settings
+// for it (chains.json, by chain ID), the core's facts winning. A chain the
+// core doesn't list isn't built in, whatever chains.json says of it; one
+// chains.json says nothing of has no settings beyond the defaults.
+function coreNetworks() {
+  const own = readJson(builtinPath('chains.json'), {});
+  const out = {};
+  for (const [cid, chain] of Object.entries(coreBuiltins.chains())) {
+    const settings = own && typeof own[cid] === 'object' ? own[cid] : {};
+    out[cid] = { ...settings, ...chain };
+  }
+  return out;
+}
+
 // Merge the layers into the queryable registry. Cached until invalidate().
 function load() {
   if (cache) return cache;
 
-  const builtinNetworks = readJson(builtinPath('chains.json'), {});
+  const builtinNetworks = coreNetworks();
   const builtinSources = readJson(builtinPath('endpoint-sources.json'), {});
   const customChains = readJson(userDataPath('custom-chains.json'), {});
   const userConfig = resolveUserConfig(builtinSources);
@@ -438,6 +457,16 @@ function load() {
 // Drop the cached merge — call after any settings/secret change.
 function invalidate() {
   cache = null;
+}
+
+// The core's built-in chains changed (its first read at each start).
+coreBuiltins.onChange(invalidate);
+
+// Resolves once main holds the core's built-in chains, or has stopped
+// waiting for them (core-builtins.js): what configures the core from this
+// registry waits for it first.
+function whenBuiltinsRead() {
+  return coreBuiltins.whenRead();
 }
 
 // A chain is "custom" when it came from custom-chains.json; every other
@@ -791,4 +820,5 @@ module.exports = {
   addCustomChain,
   removeCustomChain,
   invalidate,
+  whenBuiltinsRead,
 };

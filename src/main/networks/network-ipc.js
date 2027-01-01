@@ -145,6 +145,7 @@ function nativeTokenForChain(chain, chainId) {
 function registerNetworkConfigIpc() {
   ipcMain.handle('networks:get-config', async () => {
     try {
+      await registry.whenBuiltinsRead();
       return { success: true, ...(await getConfig()) };
     } catch (err) {
       return { success: false, error: err?.message || 'Network configuration unavailable' };
@@ -229,24 +230,32 @@ function registerNetworkConfigIpc() {
   });
 
   // The chain set — the wallet and dapp provider read chains from here.
-  ipcMain.handle('networks:get-chains', () => {
+  // These answer once main has the core's built-in chains, or has stopped
+  // waiting for them (core-builtins.js), and a chain is added only then, so
+  // it can't take a built-in chain's ID.
+  ipcMain.handle('networks:get-chains', async () => {
+    await registry.whenBuiltinsRead();
     return { success: true, chains: registry.getAllNetworks() };
   });
 
-  ipcMain.handle('networks:get-chain', (_event, chainId) => {
+  ipcMain.handle('networks:get-chain', async (_event, chainId) => {
+    await registry.whenBuiltinsRead();
     const chain = registry.getNetwork(chainId);
     return chain ? { success: true, chain } : { success: false, error: 'Chain not found' };
   });
 
-  ipcMain.handle('networks:get-available-chains', () => {
+  ipcMain.handle('networks:get-available-chains', async () => {
+    await registry.whenBuiltinsRead();
     return { success: true, chains: registry.getAvailableChains() };
   });
 
-  ipcMain.handle('networks:is-chain-available', (_event, chainId) => {
+  ipcMain.handle('networks:is-chain-available', async (_event, chainId) => {
+    await registry.whenBuiltinsRead();
     return { success: true, available: registry.isChainAvailable(chainId) };
   });
 
   ipcMain.handle('networks:add-chain', async (_event, chain, rpcUrls, options) => {
+    await registry.whenBuiltinsRead();
     const error = await addedServesItsChain(chain, rpcUrls, options);
     if (error) return { success: false, error };
     const normalizedChain = normalizeChainForStorage(chain);
@@ -275,4 +284,4 @@ function registerNetworkConfigIpc() {
   console.log('[NetworkConfig] IPC handlers registered');
 }
 
-module.exports = { registerNetworkConfigIpc };
+module.exports = { registerNetworkConfigIpc, refreshDownstream };

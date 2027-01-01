@@ -199,6 +199,22 @@ function logConfinement(hello) {
   }
 }
 
+let builtinsWired = false;
+
+/**
+ * The core's built-in chains and tokens (networks/core-builtins.js), read
+ * at each handshake of `client`. A change to main's copy refreshes what was
+ * configured from the registries (network-ipc's refreshDownstream): the
+ * core's chain data and naming, the wallet's providers, and the windows.
+ */
+function attachBuiltins(client) {
+  const builtins = require('../networks/core-builtins');
+  builtins.attachCore(client);
+  if (builtinsWired) return;
+  builtinsWired = true;
+  builtins.onChange(() => require('../networks/network-ipc').refreshDownstream());
+}
+
 async function startCore() {
   if (!isCoreEnabled() || shutDown || client) return client;
   guard.setIdentityDir(getIdentityDataDir());
@@ -256,6 +272,12 @@ async function startCore() {
   // The grant stores the core writes (design 0012, APB-3), loaded at each
   // start: attached before the first.
   attachGrants(client);
+  // The built-in chains and tokens, the core's (freedom-core design 0005,
+  // #784): main's copy, read at each handshake, which the network and
+  // token registries take their built-ins from. Naming and chain data wait
+  // for the first read before they configure the core; a copy that changes
+  // refreshes what was configured from the registries.
+  attachBuiltins(client);
   // Before it starts, so its first handshake configures naming.
   const naming = attachNaming(client);
   // Chain data: its configuration, executors (under naming's bound on

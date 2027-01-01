@@ -237,6 +237,30 @@ describe('NamingConfig', () => {
     expect(client.sent[2][2].rpc[0].endpoint).not.toBe(params.rpc[0].endpoint);
   });
 
+  test("the first snapshot waits for the core's built-in chains: Ethereum's policy is read from them", async () => {
+    // Before main holds the core's list the registry has no Ethereum
+    // (networks/core-builtins.js), and the snapshot would take defaults.
+    let read;
+    let network = null;
+    const ethereum = sources().registry.getNetwork();
+    const client = fakeClient();
+    const config = make(client, {
+      registry: {
+        ...sources().registry,
+        getNetwork: () => network,
+        whenBuiltinsRead: () => new Promise((resolve) => (read = resolve)),
+      },
+    });
+    client.start();
+    const ready = config.whenReady();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(client.sent).toEqual([]);
+    network = ethereum;
+    read();
+    expect(await ready).toBe(true);
+    expect(client.sent[0][2].policy).toEqual({ order: ['myotis', 'quorum'], prefer_verified: true });
+  });
+
   test('a settings change resets providers; nothing goes without a core', async () => {
     const client = fakeClient();
     const config = make(client);

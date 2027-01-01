@@ -4,6 +4,15 @@
  * Builtin + user-added ERC-20 token metadata, keyed by `chainId:address`
  * (`chainId:native` for a chain's native asset). Chains themselves live
  * in the network registry — this module owns only tokens.
+ *
+ * The builtin tokens are the identity core's (networks/core-builtins.js;
+ * freedom-core design 0005, "Built-in chains and tokens"): each chain's
+ * native currency and its ERC-20s, with the address, symbol, name and
+ * decimals the core lists. src/shared/tokens.json holds only what is
+ * desktop's own for one of them, by token key: its logo and a swap link.
+ * The user's own tokens stay in custom-tokens.json (design 0013, Q14),
+ * but one at a builtin token's address never shadows it: the core's
+ * address and decimals decide the amount. It stays in the file.
  */
 
 const { app, ipcMain } = require('electron');
@@ -11,13 +20,20 @@ const { getFreedomDataPath } = require('./freedom-root');
 const path = require('path');
 const fs = require('fs');
 const { writeFileAtomicSync } = require('./lib/atomic-file');
+const coreBuiltins = require('./networks/core-builtins');
 
 // Builtin + custom tokens, merged once on first use. This module is the
 // only writer of custom-tokens.json and addCustomToken/removeCustomToken
-// patch this map in step with the file, so there is no invalidate path.
+// patch this map in step with the file; the merge is redone when the
+// core's builtin list changes (its first read at each start).
 let tokens = {};
 let initialized = false;
 
+coreBuiltins.onChange(() => {
+  initialized = false;
+});
+
+// Desktop's own for the builtin tokens: logos and swap links.
 function getBuiltinTokensPath() {
   if (app.isPackaged) {
     return path.join(process.resourcesPath, 'app.asar', 'src', 'shared', 'tokens.json');
@@ -57,14 +73,29 @@ function normalizeTokenKey(rawKey) {
   return `${chain}:${addr.toLowerCase()}`;
 }
 
+// The builtin tokens by key: the core's, each with desktop's own extras
+// for it from tokens.json, the core's fields winning. None until main has
+// read the core's list.
+function builtinTokens() {
+  const extras = {};
+  for (const [rawKey, value] of Object.entries(loadJsonFile(getBuiltinTokensPath(), {}))) {
+    if (value && typeof value === 'object') extras[normalizeTokenKey(rawKey)] = value;
+  }
+  const out = {};
+  for (const [key, token] of Object.entries(coreBuiltins.tokens())) {
+    out[key] = { ...extras[key], ...token, builtin: true };
+  }
+  return out;
+}
+
 function initRegistry() {
   if (initialized) return;
-  const builtinTokens = loadJsonFile(getBuiltinTokensPath(), {});
+  const builtin = builtinTokens();
   const customTokens = loadJsonFile(getCustomTokensPath(), {});
-  const merged = { ...builtinTokens, ...customTokens };
-  tokens = {};
-  for (const [rawKey, value] of Object.entries(merged)) {
-    tokens[normalizeTokenKey(rawKey)] = value;
+  tokens = { ...builtin };
+  for (const [rawKey, value] of Object.entries(customTokens)) {
+    const key = normalizeTokenKey(rawKey);
+    if (!Object.hasOwn(builtin, key)) tokens[key] = value;
   }
   initialized = true;
   console.log(`[TokenRegistry] Initialized with ${Object.keys(tokens).length} tokens`);
@@ -114,8 +145,9 @@ function addCustomToken(token) {
   if (!token.symbol) return { success: false, error: 'Token symbol is required' };
 
   const key = getTokenKey(token.chainId, token.address);
-  const builtinTokens = loadJsonFile(getBuiltinTokensPath(), {});
-  if (builtinTokens[key]) return { success: false, error: 'Cannot override built-in token' };
+  if (Object.hasOwn(builtinTokens(), key)) {
+    return { success: false, error: 'Cannot override built-in token' };
+  }
 
   const customTokens = loadJsonFile(getCustomTokensPath(), {});
   customTokens[key] = { ...token, builtin: false };
@@ -128,8 +160,9 @@ function addCustomToken(token) {
 
 function removeCustomToken(key) {
   initRegistry();
-  const builtinTokens = loadJsonFile(getBuiltinTokensPath(), {});
-  if (builtinTokens[key]) return { success: false, error: 'Cannot remove built-in token' };
+  if (Object.hasOwn(builtinTokens(), normalizeTokenKey(String(key)))) {
+    return { success: false, error: 'Cannot remove built-in token' };
+  }
 
   const customTokens = loadJsonFile(getCustomTokensPath(), {});
   if (!customTokens[key]) return { success: false, error: 'Custom token not found' };
@@ -141,19 +174,31 @@ function removeCustomToken(key) {
   return { success: true };
 }
 
+// Each channel answers once main has the core's builtin list, or has
+// stopped waiting for it (core-builtins.js): a wallet opened as the app
+// starts sees the builtin tokens, and a token added then can't take a
+// builtin's key.
 function registerTokenRegistryIpc() {
-  ipcMain.handle('tokens:get-tokens', (_event, chainId) => {
+  ipcMain.handle('tokens:get-tokens', async (_event, chainId) => {
+    await coreBuiltins.whenRead();
     return { success: true, tokens: getTokens(chainId) };
   });
 
-  ipcMain.handle('tokens:get-token', (_event, key) => {
+  ipcMain.handle('tokens:get-token', async (_event, key) => {
+    await coreBuiltins.whenRead();
     const token = getToken(key);
     return token ? { success: true, token } : { success: false, error: 'Token not found' };
   });
 
-  ipcMain.handle('tokens:add-token', (_event, token) => addCustomToken(token));
+  ipcMain.handle('tokens:add-token', async (_event, token) => {
+    await coreBuiltins.whenRead();
+    return addCustomToken(token);
+  });
 
-  ipcMain.handle('tokens:remove-token', (_event, key) => removeCustomToken(key));
+  ipcMain.handle('tokens:remove-token', async (_event, key) => {
+    await coreBuiltins.whenRead();
+    return removeCustomToken(key);
+  });
 
   console.log('[TokenRegistry] IPC handlers registered');
 }

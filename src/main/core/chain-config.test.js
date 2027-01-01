@@ -557,6 +557,28 @@ describe('ChainConfig', () => {
     expect(methods(client).slice(-1)).toEqual(['1:chain.configure']);
   });
 
+  test("the first snapshot waits for the core's built-in chains, and lists them", async () => {
+    // Before main holds the core's list the registry has none of them
+    // (networks/core-builtins.js); the snapshot is built once it has.
+    let read;
+    let networks = { 777: registry().getAllNetworks()[777] };
+    const reg = registry({
+      getAllNetworks: () => networks,
+      whenBuiltinsRead: jest.fn(() => new Promise((resolve) => (read = resolve))),
+    });
+    const client = fakeClient();
+    const config = make(client, { registry: reg });
+    client.start();
+    const serving = config.whenServing();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(methods(client)).toEqual([]);
+    networks = registry().getAllNetworks();
+    read();
+    expect(await serving).toBe(client.current);
+    expect(reg.whenBuiltinsRead).toHaveBeenCalledTimes(1);
+    expect(client.sent[0][2].chains.map((c) => c.chain_id)).toEqual([1, 100, 777, 8453]);
+  });
+
   test('a failed initialization is retried by the next waiter', async () => {
     let fail = true;
     const client = fakeClient((method, params) => {

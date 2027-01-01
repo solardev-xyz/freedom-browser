@@ -380,15 +380,23 @@ class ChainConfig {
     this.processes.set(core.gen, core);
     // A new process: no endpoint's answer carries over.
     this.checks?.reset();
-    core.checked = this.checks?.settled(this.syncChecks(), STARTUP_CHECKS_MS);
     core.initialized = this.initialize(core);
   }
 
   /** Configures, then sends each Myotis chain's readiness: true once both
-   * succeed. The first snapshot waits for the endpoints' checks, up to
-   * STARTUP_CHECKS_MS. */
+   * succeed. The first snapshot waits for the core's built-in chains (the
+   * registry's `whenBuiltinsRead`, bounded), whose endpoints the checks then
+   * start on, and for those checks, up to STARTUP_CHECKS_MS. */
   initialize(core) {
     return this.run(core, async () => {
+      const builtins = this.sources.registry.whenBuiltinsRead?.();
+      if (builtins) {
+        await builtins;
+        if (this.core !== core) return false;
+      }
+      if (core.checked === undefined) {
+        core.checked = this.checks?.settled(this.syncChecks(), STARTUP_CHECKS_MS) ?? null;
+      }
       if (core.checked) await core.checked;
       await this.sendConfigure(core);
       if (this.core !== core) return false;

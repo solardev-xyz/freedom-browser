@@ -25,6 +25,8 @@ function loadNetworkIpc(options = {}) {
     resetEndpointSourceCoverage: jest.fn(() => ({ success: true })),
     addCustomChain: jest.fn(() => ({ success: true, chainId: '777' })),
     removeCustomChain: jest.fn(() => ({ success: true })),
+    // Main holds the core's built-in chains (core-builtins.js).
+    whenBuiltinsRead: jest.fn(async () => {}),
     validateRpcUrl: jest.fn((url) =>
       typeof url === 'string' && url.startsWith('https://') ? null : 'RPC URL must use https://'
     ),
@@ -94,6 +96,31 @@ function loadNetworkIpc(options = {}) {
 }
 
 describe('network-ipc', () => {
+  // freedom-core #784: the built-in chains are the core's
+  // (core-builtins.js). The chain channels answer once main has them, and a
+  // chain is added only then.
+  test("the chain channels wait for the core's built-in chains", async () => {
+    let read;
+    const builtins = new Promise((resolve) => (read = resolve));
+    const ctx = loadNetworkIpc({
+      registry: {
+        whenBuiltinsRead: jest.fn(() => builtins),
+        getAllNetworks: jest.fn(() => ({ 1: { name: 'Ethereum', builtin: true } })),
+      },
+    });
+    let answered = null;
+    const chains = ctx.ipcMain.invoke('networks:get-chains').then((answer) => (answered = answer));
+    const added = ctx.ipcMain.invoke('networks:add-chain', { chainId: 777, name: 'Mine' }, []);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(answered).toBeNull();
+    expect(ctx.registry.addCustomChain).not.toHaveBeenCalled();
+    read();
+    await chains;
+    expect(answered).toEqual({ success: true, chains: { 1: { name: 'Ethereum', builtin: true } } });
+    await added;
+    expect(ctx.registry.addCustomChain).toHaveBeenCalledTimes(1);
+  });
+
   // freedom-core design 0013, "RPC API keys" (PRF-6(e)): the keys are the
   // identity core's; the settings page sees presence, as the chrome.
   test("get-config tags keyed sources with the core's presence, asked as the chrome", async () => {

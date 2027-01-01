@@ -1,13 +1,7 @@
 {
   "1": {
-    "chainId": 1,
-    "chainIdHex": "0x1",
-    "name": "Ethereum",
     "shortName": "ETH",
-    "nativeSymbol": "ETH",
-    "blockExplorer": "https://etherscan.io",
     "logo": "ethereum.png",
-    "builtin": true,
     "verification": {
       "primary": "colibri",
       "order": ["myotis", "colibri", "quorum"],
@@ -27,14 +21,8 @@
     "zkProof": true
   },
   "100": {
-    "chainId": 100,
-    "chainIdHex": "0x64",
-    "name": "Gnosis Chain",
     "shortName": "GNO",
-    "nativeSymbol": "xDAI",
-    "blockExplorer": "https://gnosisscan.io",
     "logo": "gnosis.png",
-    "builtin": true,
     "verification": {
       "primary": "quorum",
       "order": ["myotis", "colibri", "quorum"],
@@ -53,14 +41,8 @@
     }
   },
   "8453": {
-    "chainId": 8453,
-    "chainIdHex": "0x2105",
-    "name": "Base",
     "shortName": "BASE",
-    "nativeSymbol": "ETH",
-    "blockExplorer": "https://basescan.org",
     "logo": "base.png",
-    "builtin": true,
     "verification": {
       "primary": "quorum"
     },

@@ -23,7 +23,8 @@ const { freedomPath } = require('../test/helpers/freedom-path');
 
 const repoRoot = path.resolve(__dirname, '..');
 const identity = require(path.join(repoRoot, 'test', 'legacy-identity'));
-const BUILTIN_TOKENS = require(path.join(repoRoot, 'src', 'shared', 'tokens.json'));
+// The core's built-in tokens (freedom-core #784), as the pinned core lists them.
+const { CORE_BUILTINS } = require(path.join(repoRoot, 'test', 'helpers', 'core-builtins'));
 const { closeApp } = require('./close-app');
 const { chromeWindow } = require('./chrome-window');
 const { startRpcForwarder } = require('./rpc-forwarder');
@@ -123,8 +124,8 @@ async function rpc(method, params = []) {
 // Safe's status and activation execute: the canonical SafeL2 singleton,
 // proxy factory and compatibility fallback handler on Gnosis, as
 // freedom-cored pins them (design 0016).
-const GNOSIS_TOKENS = Object.values(BUILTIN_TOKENS)
-  .filter((token) => token.chainId === 100 && token.address)
+const GNOSIS_TOKENS = CORE_BUILTINS.tokens
+  .filter((token) => token.chain_id === 100)
   .map((token) => token.address);
 const SAFE_CONTRACTS = [
   '0x29fcB43b46531BcA003ddC8FCB67FFE91900C762',

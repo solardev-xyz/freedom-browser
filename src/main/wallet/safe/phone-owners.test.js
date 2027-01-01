@@ -111,6 +111,9 @@ const safeApprovals = require('./safe-approvals');
 const pendingStore = require('./pending-store');
 const signing = require('../signing-confirmation');
 const { bindsRequest } = require('./phone-owners');
+// Main holds the core's built-in chains (networks/core-builtins.js), as once
+// the core has started: Gnosis's RPCs go with a phone's job.
+require('../../../../test/helpers/core-builtins').useCoreBuiltins();
 
 bridge.registerRemoteSignerIpc();
 

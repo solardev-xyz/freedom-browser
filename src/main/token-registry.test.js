@@ -23,19 +23,32 @@ jest.mock('./lib/atomic-file', () => ({
   writeFileAtomicSync: (...args) => mockWriteFileAtomicSync(...args),
 }));
 
-const BUILTIN_TOKENS = {
-  '1:native': { chainId: 1, address: null, symbol: 'ETH', name: 'Ether', decimals: 18, builtin: true },
-  '1:0xusdc': { chainId: 1, address: '0xusdc', symbol: 'USDC', name: 'USD Coin', decimals: 6, builtin: true },
-  '100:native': { chainId: 100, address: null, symbol: 'xDAI', name: 'xDAI', decimals: 18, builtin: true },
+// The core's built-in list (networks/core-builtins.js), a small one: two
+// chains, one ERC-20. tokens.json holds desktop's extras for them.
+const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+const USDC_KEY = `1:${USDC.toLowerCase()}`;
+const CORE_LIST = {
+  chains: [
+    { chain_id: 1, name: 'Ethereum', native: { symbol: 'ETH', name: 'Ether', decimals: 18 }, explorer: 'https://etherscan.io' },
+    { chain_id: 100, name: 'Gnosis Chain', native: { symbol: 'xDAI', name: 'xDAI', decimals: 18 }, explorer: 'https://gnosisscan.io' },
+  ],
+  tokens: [{ chain_id: 1, address: USDC, symbol: 'USDC', name: 'USD Coin', decimals: 6 }],
+};
+const EXTRAS = {
+  '1:native': { logo: 'eth.png' },
+  [`1:${USDC}`]: { logo: 'usdc-eth.png', symbol: 'NOT-THE-CORE', decimals: 18 },
 };
 
 let registry;
-function reload({ custom } = {}) {
+let coreBuiltins;
+function reload({ custom, core = CORE_LIST } = {}) {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
-  mockFiles['tokens.json'] = JSON.stringify(BUILTIN_TOKENS);
+  mockFiles['tokens.json'] = JSON.stringify(EXTRAS);
   if (custom !== undefined) mockFiles['custom-tokens.json'] = JSON.stringify(custom);
   mockWriteFileAtomicSync.mockClear();
   jest.resetModules();
+  coreBuiltins = require('./networks/core-builtins');
+  if (core) coreBuiltins.adopt(core);
   registry = require('./token-registry');
 }
 
@@ -43,11 +56,11 @@ beforeEach(() => reload());
 
 describe('getTokens', () => {
   test('returns all tokens when no chainId is given', () => {
-    expect(Object.keys(registry.getTokens()).sort()).toEqual(['100:native', '1:0xusdc', '1:native']);
+    expect(Object.keys(registry.getTokens()).sort()).toEqual(['100:native', USDC_KEY, '1:native'].sort());
   });
 
   test('filters by chainId', () => {
-    expect(Object.keys(registry.getTokens(1)).sort()).toEqual(['1:0xusdc', '1:native']);
+    expect(Object.keys(registry.getTokens(1)).sort()).toEqual([USDC_KEY, '1:native'].sort());
     expect(Object.keys(registry.getTokens(100))).toEqual(['100:native']);
   });
 
@@ -85,8 +98,13 @@ describe('addCustomToken', () => {
     expect(registry.addCustomToken({ chainId: 1 }).success).toBe(false);
   });
 
-  test('rejects overriding a builtin token', () => {
+  test('rejects overriding a builtin token, its address in any case', () => {
     expect(registry.addCustomToken({ chainId: 1, address: null, symbol: 'FAKE' }).success).toBe(false);
+    for (const address of [USDC, USDC.toLowerCase(), USDC.toUpperCase().replace('0X', '0x')]) {
+      const res = registry.addCustomToken({ chainId: 1, address, symbol: 'FAKE', decimals: 18 });
+      expect(res).toEqual({ success: false, error: 'Cannot override built-in token' });
+    }
+    expect(mockWriteFileAtomicSync).not.toHaveBeenCalled();
   });
 
   test('reports failure when the custom-tokens file cannot be written', () => {
@@ -107,6 +125,66 @@ describe('removeCustomToken', () => {
 
   test('rejects removing a builtin or unknown token', () => {
     expect(registry.removeCustomToken('1:native').success).toBe(false);
+    expect(registry.removeCustomToken(`1:${USDC}`).success).toBe(false);
     expect(registry.removeCustomToken('nope:nope').success).toBe(false);
+  });
+});
+
+describe("the builtin tokens are the core's (freedom-core #784)", () => {
+  test("each is the core's, with desktop's extras; the core's fields win", () => {
+    expect(registry.getToken(USDC_KEY)).toEqual({
+      logo: 'usdc-eth.png',
+      chainId: 1,
+      address: USDC,
+      symbol: 'USDC',
+      name: 'USD Coin',
+      decimals: 6,
+      builtin: true,
+    });
+    expect(registry.getToken('1:native')).toEqual({
+      logo: 'eth.png',
+      chainId: 1,
+      address: null,
+      symbol: 'ETH',
+      name: 'Ether',
+      decimals: 18,
+      builtin: true,
+    });
+    // A chain's native currency, with no extras.
+    expect(registry.getToken('100:native')).toMatchObject({ symbol: 'xDAI', decimals: 18, builtin: true });
+  });
+
+  test('an extra for a token the core doesn’t list adds no token', () => {
+    mockFiles['tokens.json'] = JSON.stringify({ ...EXTRAS, '1:0x0000000000000000000000000000000000000001': { logo: 'x.png' } });
+    expect(Object.keys(registry.getTokens()).sort()).toEqual(['100:native', USDC_KEY, '1:native'].sort());
+  });
+
+  test("a custom token at a builtin's address never shadows it, and stays in the file", () => {
+    const shadow = { chainId: 1, address: USDC, symbol: 'USDC', name: 'Mine', decimals: 18, builtin: false };
+    const custom = {
+      [`1:${USDC}`]: shadow,
+      '1:native': { chainId: 1, address: null, symbol: 'ETH', decimals: 9, builtin: false },
+      '8453:0xabc': { chainId: 8453, address: '0xabc', symbol: 'DEGEN', decimals: 18 },
+    };
+    reload({ custom });
+    expect(registry.getToken(USDC_KEY)).toMatchObject({ decimals: 6, builtin: true });
+    expect(registry.getToken('1:native')).toMatchObject({ decimals: 18, builtin: true });
+    expect(registry.getToken('8453:0xabc').symbol).toBe('DEGEN');
+    // Nothing was rewritten: the user's entry is still theirs.
+    expect(mockWriteFileAtomicSync).not.toHaveBeenCalled();
+    expect(JSON.parse(mockFiles['custom-tokens.json'])).toEqual(custom);
+  });
+
+  test("before the core's list is read there are no builtin tokens; the custom ones answer", () => {
+    reload({ core: null, custom: { '8453:0xabc': { chainId: 8453, address: '0xabc', symbol: 'DEGEN', decimals: 18 } } });
+    expect(Object.keys(registry.getTokens())).toEqual(['8453:0xabc']);
+    expect(registry.getToken('1:native')).toBeNull();
+  });
+
+  test("the list's first read merges again", () => {
+    reload({ core: null });
+    expect(registry.getTokens()).toEqual({});
+    coreBuiltins.adopt(CORE_LIST);
+    expect(registry.getToken(USDC_KEY)).toMatchObject({ symbol: 'USDC', builtin: true });
   });
 });

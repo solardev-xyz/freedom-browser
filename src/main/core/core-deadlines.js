@@ -326,7 +326,8 @@ const METHOD_CLASSES = Object.freeze({
   'swarm.manifest': IMMEDIATE,
   // cored-v0.52.0 (freedom-core #788; design 0005, "Built-in chains and
   // tokens"): the chains and tokens every app has built in, from constants,
-  // answered at once. Main doesn't ask it yet.
+  // answered at once; main reads it at each handshake
+  // (networks/core-builtins.js).
   'builtins.list': IMMEDIATE,
   'chain.configure': IMMEDIATE,
   'chain.availability': IMMEDIATE,

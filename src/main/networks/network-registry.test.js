@@ -40,6 +40,7 @@ jest.mock('../wallet/rpc-manager', () => ({
 }));
 
 const registry = require('./network-registry');
+const coreBuiltins = require('./core-builtins');
 
 // --- fixtures ---------------------------------------------------------
 const CHAINS = {
@@ -69,9 +70,32 @@ const SOURCES = {
   },
 };
 
-function setFiles({ chains = CHAINS, sources = SOURCES, custom, userConfig, apiKeys, settings } = {}) {
+// The built-in chains are the core's (core-builtins.js): a fixture's ID,
+// name and native symbol go in the core's answer, and the rest, desktop's
+// own settings, in chains.json.
+function coreAnswer(chains) {
+  return {
+    chains: Object.values(chains).map((c) => ({
+      chain_id: c.chainId,
+      name: c.name,
+      native: { symbol: c.nativeSymbol, name: c.nativeSymbol, decimals: 18 },
+      explorer: `https://explorer-${c.chainId}.example`,
+    })),
+    tokens: [],
+  };
+}
+
+function ownSettings(chains) {
+  return Object.fromEntries(
+    Object.entries(chains).map(([cid, { chainId: _id, name: _name, nativeSymbol: _symbol, ...rest }]) => [cid, rest])
+  );
+}
+
+function setFiles({ chains = CHAINS, sources = SOURCES, custom, userConfig, apiKeys, settings, core } = {}) {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
-  mockFiles['chains.json'] = JSON.stringify(chains);
+  mockFiles['chains.json'] = JSON.stringify(ownSettings(chains));
+  coreBuiltins._reset();
+  if (core !== null) coreBuiltins.adopt(core ?? coreAnswer(chains));
   mockFiles['endpoint-sources.json'] = JSON.stringify(sources);
   if (custom !== undefined) mockFiles['custom-chains.json'] = JSON.stringify(custom);
   if (userConfig !== undefined) mockFiles['network-config.json'] = JSON.stringify(userConfig);
@@ -155,6 +179,65 @@ describe('getNetwork / getAllNetworks', () => {
       order: ['myotis', 'direct', 'quorum'],
       preferVerified: false,
     });
+  });
+});
+
+describe("the built-in chains are the core's (freedom-core #784)", () => {
+  test("a built-in chain is the core's, with desktop's settings for it", () => {
+    expect(registry.getNetwork(100)).toMatchObject({
+      chainId: 100,
+      chainIdHex: '0x64',
+      name: 'Gnosis',
+      nativeSymbol: 'xDAI',
+      nativeCurrency: { name: 'xDAI', symbol: 'xDAI', decimals: 18 },
+      blockExplorer: 'https://explorer-100.example',
+      verification: { primary: 'quorum' },
+      quorum: { k: 3, m: 2 },
+      builtin: true,
+    });
+  });
+
+  test("the core's facts win over chains.json's", () => {
+    setFiles();
+    mockFiles['chains.json'] = JSON.stringify({
+      ...ownSettings(CHAINS),
+      '1': { ...ownSettings(CHAINS)['1'], name: 'Not Ethereum', nativeSymbol: 'NOPE', blockExplorer: 'https://x.example' },
+    });
+    registry.invalidate();
+    expect(registry.getNetwork(1)).toMatchObject({
+      name: 'Ethereum',
+      nativeSymbol: 'ETH',
+      blockExplorer: 'https://explorer-1.example',
+      verification: { primary: 'colibri' },
+    });
+  });
+
+  test("chains.json makes no chain built in; a core chain it doesn't name gets the defaults", () => {
+    setFiles({ core: coreAnswer({ '1': CHAINS['1'], '8453': { chainId: 8453, name: 'Base', nativeSymbol: 'ETH' } }) });
+    expect(Object.keys(registry.getAllNetworks()).sort()).toEqual(['1', '8453']);
+    expect(registry.getNetwork(100)).toBeNull();
+    expect(registry.getNetwork(8453)).toMatchObject({ name: 'Base', builtin: true, verification: { primary: 'direct' } });
+  });
+
+  test("before the core's list is read only the user's chains are listed, and a read drops the cache", () => {
+    setFiles({ core: null, custom: { '777': { chainId: 777, name: 'CustomNet' } } });
+    expect(Object.keys(registry.getAllNetworks())).toEqual(['777']);
+    expect(registry.getNetwork(1)).toBeNull();
+    coreBuiltins.adopt(coreAnswer(CHAINS));
+    expect(Object.keys(registry.getAllNetworks()).sort()).toEqual(['1', '100', '777']);
+    expect(registry.getNetwork(1)).toMatchObject({ name: 'Ethereum', builtin: true });
+  });
+
+  test('a built-in chain is refused as a custom chain once the list is read', () => {
+    expect(registry.addCustomChain({ chainId: 100, name: 'Mine' })).toEqual({
+      success: false,
+      error: 'That chain ID is built in already',
+    });
+  });
+
+  test('whenBuiltinsRead resolves at once without a core to read from', async () => {
+    setFiles({ core: null });
+    await expect(registry.whenBuiltinsRead()).resolves.toBeUndefined();
   });
 });
 
