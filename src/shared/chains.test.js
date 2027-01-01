@@ -72,3 +72,11 @@ describe("tokens.json (desktop's extras for the core's tokens)", () => {
     );
   });
 });
+
+// Codex on freedom-core #788: desktop's own Swarm contracts name the same
+// BZZ as the core's list.
+test("wallet/chains.js's BZZ contract is the core's xBZZ", () => {
+  const { CHAIN_METADATA } = require('../main/wallet/chains');
+  const xbzz = CORE_BUILTINS.tokens.find((token) => token.chain_id === 100 && token.symbol === 'xBZZ');
+  expect(CHAIN_METADATA[100].contracts.bzzToken).toBe(xbzz.address);
+});
