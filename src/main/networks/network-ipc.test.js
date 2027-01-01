@@ -25,8 +25,8 @@ function loadNetworkIpc(options = {}) {
     resetEndpointSourceCoverage: jest.fn(() => ({ success: true })),
     addCustomChain: jest.fn(() => ({ success: true, chainId: '777' })),
     removeCustomChain: jest.fn(() => ({ success: true })),
-    // Main holds the core's built-in chains (core-builtins.js).
-    whenBuiltinsRead: jest.fn(async () => {}),
+    // The running core answered its built-in chains (core-builtins.js).
+    builtinsReady: jest.fn(async () => {}),
     validateRpcUrl: jest.fn((url) =>
       typeof url === 'string' && url.startsWith('https://') ? null : 'RPC URL must use https://'
     ),
@@ -104,7 +104,7 @@ describe('network-ipc', () => {
     const builtins = new Promise((resolve) => (read = resolve));
     const ctx = loadNetworkIpc({
       registry: {
-        whenBuiltinsRead: jest.fn(() => builtins),
+        builtinsReady: jest.fn(() => builtins),
         getAllNetworks: jest.fn(() => ({ 1: { name: 'Ethereum', builtin: true } })),
       },
     });
@@ -119,6 +119,27 @@ describe('network-ipc', () => {
     expect(answered).toEqual({ success: true, chains: { 1: { name: 'Ethereum', builtin: true } } });
     await added;
     expect(ctx.registry.addCustomChain).toHaveBeenCalledTimes(1);
+  });
+
+  test("without the built-in chains they refuse with the reason, and add nothing", async () => {
+    const refused = Object.assign(new Error("The identity core is too old: it doesn't list Freedom's built-in chains and tokens"), {
+      code: 'builtins_unsupported',
+    });
+    const ctx = loadNetworkIpc({ registry: { builtinsReady: jest.fn(() => Promise.reject(refused)) } });
+    for (const [channel, ...args] of [
+      ['networks:get-config'],
+      ['networks:get-chains'],
+      ['networks:get-chain', 1],
+      ['networks:get-available-chains'],
+      ['networks:is-chain-available', 1],
+      ['networks:add-chain', { chainId: 100, name: 'Mine' }, []],
+      ['networks:remove-chain', 777],
+    ]) {
+      await expect(ctx.ipcMain.invoke(channel, ...args)).resolves.toEqual({ success: false, error: refused.message });
+    }
+    expect(ctx.registry.addCustomChain).not.toHaveBeenCalled();
+    expect(ctx.registry.removeCustomChain).not.toHaveBeenCalled();
+    expect(ctx.registry.getAllNetworks).not.toHaveBeenCalled();
   });
 
   // freedom-core design 0013, "RPC API keys" (PRF-6(e)): the keys are the

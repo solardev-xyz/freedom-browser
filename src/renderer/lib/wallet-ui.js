@@ -153,6 +153,18 @@ export function initWalletUi() {
     refreshRecentPayments().catch((err) => console.error('[wallet-ui] recent payments upgrade-after-registry failed:', err));
   });
 
+  // The chains or tokens changed in main: the settings page's, or the
+  // identity core's built-in list, which comes at its start (freedom-core
+  // #784). The registry is read again, and the balances with it.
+  window.addEventListener?.('settings:updated', (event) => {
+    if (event?.detail?.networkConfigUpdated !== true) return;
+    loadChainRegistry().then(() => {
+      updateChainSwitcherDisplay();
+      renderAssetList();
+      refreshBalances(true);
+    });
+  });
+
   // Setup coordinator event listeners
   setupCoordinatorListeners();
 

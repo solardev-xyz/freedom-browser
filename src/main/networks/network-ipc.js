@@ -145,7 +145,7 @@ function nativeTokenForChain(chain, chainId) {
 function registerNetworkConfigIpc() {
   ipcMain.handle('networks:get-config', async () => {
     try {
-      await registry.whenBuiltinsRead();
+      await registry.builtinsReady();
       return { success: true, ...(await getConfig()) };
     } catch (err) {
       return { success: false, error: err?.message || 'Network configuration unavailable' };
@@ -230,58 +230,74 @@ function registerNetworkConfigIpc() {
   });
 
   // The chain set — the wallet and dapp provider read chains from here.
-  // These answer once main has the core's built-in chains, or has stopped
-  // waiting for them (core-builtins.js), and a chain is added only then, so
-  // it can't take a built-in chain's ID.
-  ipcMain.handle('networks:get-chains', async () => {
-    await registry.whenBuiltinsRead();
-    return { success: true, chains: registry.getAllNetworks() };
-  });
+  // These answer once the running core has answered a valid list of
+  // built-in chains, and refuse with the reason when it can't
+  // (core-builtins.js): never a chain set without them, and no chain added
+  // that could take a built-in chain's ID.
+  ipcMain.handle('networks:get-chains', () =>
+    withBuiltins(() => ({ success: true, chains: registry.getAllNetworks() }))
+  );
 
-  ipcMain.handle('networks:get-chain', async (_event, chainId) => {
-    await registry.whenBuiltinsRead();
-    const chain = registry.getNetwork(chainId);
-    return chain ? { success: true, chain } : { success: false, error: 'Chain not found' };
-  });
+  ipcMain.handle('networks:get-chain', (_event, chainId) =>
+    withBuiltins(() => {
+      const chain = registry.getNetwork(chainId);
+      return chain ? { success: true, chain } : { success: false, error: 'Chain not found' };
+    })
+  );
 
-  ipcMain.handle('networks:get-available-chains', async () => {
-    await registry.whenBuiltinsRead();
-    return { success: true, chains: registry.getAvailableChains() };
-  });
+  ipcMain.handle('networks:get-available-chains', () =>
+    withBuiltins(() => ({ success: true, chains: registry.getAvailableChains() }))
+  );
 
-  ipcMain.handle('networks:is-chain-available', async (_event, chainId) => {
-    await registry.whenBuiltinsRead();
-    return { success: true, available: registry.isChainAvailable(chainId) };
-  });
+  ipcMain.handle('networks:is-chain-available', (_event, chainId) =>
+    withBuiltins(() => ({ success: true, available: registry.isChainAvailable(chainId) }))
+  );
 
-  ipcMain.handle('networks:add-chain', async (_event, chain, rpcUrls, options) => {
-    await registry.whenBuiltinsRead();
-    const error = await addedServesItsChain(chain, rpcUrls, options);
-    if (error) return { success: false, error };
-    const normalizedChain = normalizeChainForStorage(chain);
-    const result = registry.addCustomChain(normalizedChain, rpcUrls || []);
-    if (result.success) {
-      // Register the chain's native asset so the wallet fetches its
-      // balance — balances iterate token entries, and a custom chain
-      // has none otherwise. Best-effort: a chain with no currency
-      // symbol simply gets no native token.
-      const nativeToken = nativeTokenForChain(normalizedChain, result.chainId);
-      if (nativeToken) tokenRegistry.addCustomToken(nativeToken);
-      refreshDownstream();
-    }
-    return result;
-  });
+  ipcMain.handle('networks:add-chain', (_event, chain, rpcUrls, options) =>
+    withBuiltins(() => addChain(chain, rpcUrls, options))
+  );
 
-  ipcMain.handle('networks:remove-chain', (_event, chainId) => {
-    const result = registry.removeCustomChain(chainId);
-    if (result.success) {
-      tokenRegistry.removeCustomToken(tokenRegistry.getTokenKey(Number(chainId), null));
-      refreshDownstream();
-    }
-    return result;
-  });
+  ipcMain.handle('networks:remove-chain', (_event, chainId) =>
+    withBuiltins(() => removeChain(chainId))
+  );
 
   console.log('[NetworkConfig] IPC handlers registered');
+}
+
+/** `answer()` once the built-in chains are known; else their refusal. */
+async function withBuiltins(answer) {
+  try {
+    await registry.builtinsReady();
+  } catch (err) {
+    return { success: false, error: err?.message || 'Built-in chains unavailable' };
+  }
+  return answer();
+}
+
+async function addChain(chain, rpcUrls, options) {
+  const error = await addedServesItsChain(chain, rpcUrls, options);
+  if (error) return { success: false, error };
+  const normalizedChain = normalizeChainForStorage(chain);
+  const result = registry.addCustomChain(normalizedChain, rpcUrls || []);
+  if (result.success) {
+    // Register the chain's native asset so the wallet fetches its
+    // balance — balances iterate token entries, and a custom chain
+    // has none otherwise. Best-effort: a chain with no currency
+    // symbol simply gets no native token.
+    const nativeToken = nativeTokenForChain(normalizedChain, result.chainId);
+    if (nativeToken) tokenRegistry.addCustomToken(nativeToken);
+    refreshDownstream();
+  }
+  return result;
+}
+
+function removeChain(chainId) {
+  const result = registry.removeCustomChain(chainId);
+  if (result.success) {
+    tokenRegistry.removeCustomToken(tokenRegistry.getTokenKey(Number(chainId), null));
+    refreshDownstream();
+  }
+  return result;
 }
 
 module.exports = { registerNetworkConfigIpc, refreshDownstream };

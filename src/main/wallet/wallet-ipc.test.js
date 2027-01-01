@@ -139,6 +139,17 @@ describe('wallet-ipc', () => {
 });
 
 
+// freedom-core #784: the chains and a fresh balance read need the identity
+// core's built-in list (networks/core-builtins.js); without it they refuse.
+test('the chain channels and a fresh balance read refuse without the core’s built-in list', async () => {
+  registerWalletIpc();
+  const handlerOf = (name) => ipcMain.handle.mock.calls.find(([channel]) => channel === name)[1];
+  const refused = { success: false, error: "Freedom couldn't read its built-in chains and tokens from the identity core" };
+  expect(await handlerOf('wallet:get-chain')({}, 100)).toEqual(refused);
+  expect(await handlerOf('wallet:get-chains')({})).toEqual(refused);
+  expect(await handlerOf('wallet:get-balances')({}, '0xabc')).toEqual(refused);
+});
+
 test('startup cached balance IPC never starts a fresh read', async () => {
   registerWalletIpc();
   const handler = ipcMain.handle.mock.calls.find(([channel]) => channel === 'wallet:get-balances-cached')[1];

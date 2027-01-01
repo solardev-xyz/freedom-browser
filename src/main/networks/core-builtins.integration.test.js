@@ -50,7 +50,7 @@ describeIfBinary('the built-in chains and tokens from the real core', () => {
     const answer = await client.request('builtins.list', {}, { caller: 'shell' });
     expect(answer).toEqual(CORE_BUILTINS);
 
-    await builtins.whenRead();
+    await builtins.ready();
     expect(Object.keys(builtins.chains())).toEqual(['1', '100', '8453']);
     const tokens = require('../token-registry');
     expect(tokens.getToken('100:0xddafbb505ad214d7b80b1f830fccc89b60fb7a83')).toMatchObject({

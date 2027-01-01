@@ -391,6 +391,7 @@ async function loadSendScreen({
 } = {}) {
   const balanceListeners = [];
   const failureListeners = [];
+  const registryListeners = [];
   jest.resetModules();
   // The screen arms focus/balance-refresh timers we don't care about here;
   // faking them keeps no handles alive past the test.
@@ -449,6 +450,7 @@ async function loadSendScreen({
     balancesKnown: jest.fn(() => balancesKnown),
     onBalancesShown: jest.fn((fn) => balanceListeners.push(fn)),
     onBalancesFailed: jest.fn((fn) => failureListeners.push(fn)),
+    onRegistryLoaded: jest.fn((fn) => registryListeners.push(fn)),
     getTokensWithBalance: jest.fn(() => tokens || [token, ...extraTokens]),
     getChainsWithBalance: jest.fn(() => chains),
     sortTokens: jest.fn((tokens) => tokens),
@@ -471,7 +473,7 @@ async function loadSendScreen({
   const mod = await import('./send.js');
   mod.initSend();
 
-  return { mod, state, flight, elements, send, balanceListeners, failureListeners, refreshBalances };
+  return { mod, state, flight, elements, send, balanceListeners, failureListeners, registryListeners, refreshBalances };
 }
 
 describe('send screen sidebar ownership', () => {
@@ -602,6 +604,48 @@ describe('send screen sidebar ownership', () => {
   // #1585: a Send opened from a storage top-up said "Available: 0.35 xDAI"
   // after earlier payments had left 0.27, because the balances in hand were
   // only refreshed while the Wallet tab was on screen.
+  // freedom-core #784: the identity core's built-in list takes the place of
+  // a custom token at the same address. A review built on the custom entry's
+  // 18 decimals must not go on once the registry says 6.
+  describe('a selected asset whose entry changes', () => {
+    const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+    const key = `1:${USDC.toLowerCase()}`;
+    const custom = { key, chainId: 1, address: USDC, symbol: 'USDC', name: 'Mine', decimals: 18 };
+
+    async function reviewing() {
+      const screen = await loadSendScreen({ chains: [{ chainId: 1, name: 'Ethereum' }], token: custom });
+      const { key: _key, ...entry } = custom;
+      screen.state.walletState.registeredTokens = { [key]: entry };
+      screen.state.walletState.currentBalances = { [key]: { formatted: '5', raw: '5000000000000000000' } };
+      window.wallet.buildErc20Data = jest.fn().mockResolvedValue({ success: true, data: '0xa9059cbb' });
+      await screen.mod.openSend({ chainId: 1, tokenKey: key, recipient: ADDRESS, amount: '1' });
+      screen.elements['send-continue-btn'].dispatch('click');
+      for (let i = 0; i < 4; i += 1) await flush();
+      expect(window.wallet.parseAmount).toHaveBeenLastCalledWith('1', 18);
+      expect(screen.elements['send-review-view'].classList.contains('hidden')).toBe(false);
+      return { ...screen, entry };
+    }
+
+    test('18 decimals becoming 6 closes the review: the send is picked and reviewed afresh', async () => {
+      const { state, elements, registryListeners, entry } = await reviewing();
+      state.walletState.registeredTokens = { [key]: { ...entry, name: 'USD Coin', decimals: 6, builtin: true } };
+      registryListeners.forEach((fn) => fn());
+      expect(elements['sidebar-send'].classList.contains('hidden')).toBe(true);
+      // Nothing built on the old review confirms.
+      elements['send-confirm-btn'].dispatch('click');
+      await flush();
+      expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
+    });
+
+    test('an entry read again as it was leaves the review', async () => {
+      const { state, elements, registryListeners, entry } = await reviewing();
+      state.walletState.registeredTokens = { [key]: { ...entry } };
+      registryListeners.forEach((fn) => fn());
+      expect(elements['sidebar-send'].classList.contains('hidden')).toBe(false);
+      expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
+    });
+  });
+
   test('opening reads the balances afresh and repaints Available', async () => {
     const { mod, state, elements, refreshBalances } = await loadSendScreen();
     state.walletState.currentBalances = { 'gnosis-native': { formatted: '0.35' } };

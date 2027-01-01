@@ -536,8 +536,9 @@ function registerWalletIpc() {
       if (!address) {
         return { success: false, error: 'Address is required' };
       }
-      // A fresh read covers the core's built-in tokens: once main has them.
-      await require('../networks/core-builtins').whenRead();
+      // A fresh read covers the core's built-in tokens: only once the
+      // running core has answered them (networks/core-builtins.js).
+      await require('../networks/core-builtins').ready();
       const balances = await getAllBalances(address);
       return { success: true, balances, fromCache: false };
     } catch (err) {
@@ -573,6 +574,9 @@ function registerWalletIpc() {
   // Get chain configuration
   handle('wallet:get-chain', async (_event, chainId) => {
     try {
+      // Only once the running core has answered its built-in chains
+      // (networks/core-builtins.js); else its refusal.
+      await require('../networks/core-builtins').ready();
       const chain = getChain(chainId);
       if (!chain) {
         return { success: false, error: `Chain ${chainId} not supported` };
@@ -586,8 +590,9 @@ function registerWalletIpc() {
   // Get all supported chains
   handle('wallet:get-chains', async () => {
     try {
-      // Once main has the core's built-in chains (networks/core-builtins.js).
-      await require('../networks/core-builtins').whenRead();
+      // Only once the running core has answered its built-in chains
+      // (networks/core-builtins.js); else its refusal.
+      await require('../networks/core-builtins').ready();
       const chains = getAllChains();
       return { success: true, chains };
     } catch (err) {

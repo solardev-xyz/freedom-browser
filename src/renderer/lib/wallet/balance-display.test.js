@@ -1,4 +1,4 @@
-import { startBalanceRefresh, loadCachedBalances, refreshBalances, forgetBalances, balancesKnown, onBalancesShown, onBalancesFailed, loadChainRegistry } from './balance-display.js';
+import { startBalanceRefresh, loadCachedBalances, refreshBalances, forgetBalances, balancesKnown, onBalancesShown, onBalancesFailed, onRegistryLoaded, loadChainRegistry } from './balance-display.js';
 import { walletState } from './wallet-state.js';
 
 beforeEach(() => jest.useFakeTimers());
@@ -234,6 +234,24 @@ describe('reads that fail, and the registry arriving last', () => {
     onBalancesShown(shown);
     await loadChainRegistry();
     expect(shown).toHaveBeenCalledTimes(1);
+  });
+
+  // freedom-core #784: a token's entry may change when the registry is read
+  // again (the core's built-in list taking a custom entry's place).
+  test('the tokens read again: the registry listeners hear it, with the new entries in place', async () => {
+    const tokens = { '1:native': { chainId: 1, address: null, symbol: 'ETH', decimals: 18 } };
+    global.window = {
+      networks: { getChains: jest.fn(async () => ({ success: true, chains: {} })) },
+      tokens: { getTokens: jest.fn(async () => ({ success: true, tokens })) },
+    };
+    const heard = [];
+    onRegistryLoaded(() => heard.push(walletState.registeredTokens));
+    await loadChainRegistry();
+    expect(heard).toEqual([tokens]);
+    // A refusal (no built-in list) changes nothing, and tells no one.
+    window.tokens.getTokens = jest.fn(async () => ({ success: false, error: 'no list' }));
+    await loadChainRegistry();
+    expect(heard).toEqual([tokens]);
   });
 });
 

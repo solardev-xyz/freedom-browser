@@ -219,10 +219,18 @@ describe("the built-in chains are the core's (freedom-core #784)", () => {
     expect(registry.getNetwork(8453)).toMatchObject({ name: 'Base', builtin: true, verification: { primary: 'direct' } });
   });
 
-  test("before the core's list is read only the user's chains are listed, and a read drops the cache", () => {
+  test("without the core's list no chain is listed, the user's included, and none is added or removed", () => {
     setFiles({ core: null, custom: { '777': { chainId: 777, name: 'CustomNet' } } });
-    expect(Object.keys(registry.getAllNetworks())).toEqual(['777']);
-    expect(registry.getNetwork(1)).toBeNull();
+    expect(registry.getAllNetworks()).toEqual({});
+    expect(registry.getNetwork(777)).toBeNull();
+    const refused = {
+      success: false,
+      error: "Freedom can't change its chains until it has read its built-in chains from the identity core",
+    };
+    expect(registry.addCustomChain({ chainId: 100, name: 'Mine' })).toEqual(refused);
+    expect(registry.removeCustomChain(777)).toEqual(refused);
+    expect(mockWriteFileAtomicSync).not.toHaveBeenCalled();
+    // The list comes: the built-in chains and the user's, the cache dropped.
     coreBuiltins.adopt(coreAnswer(CHAINS));
     expect(Object.keys(registry.getAllNetworks()).sort()).toEqual(['1', '100', '777']);
     expect(registry.getNetwork(1)).toMatchObject({ name: 'Ethereum', builtin: true });
@@ -235,9 +243,30 @@ describe("the built-in chains are the core's (freedom-core #784)", () => {
     });
   });
 
-  test('whenBuiltinsRead resolves at once without a core to read from', async () => {
+  test("a custom record under a built-in chain's ID stays on disk, and the built-in chain wins", () => {
+    const record = { chainId: 100, name: 'My Gnosis', nativeSymbol: 'MINE', rpcUrls: ['https://mine.example'] };
+    setFiles({ custom: { '100': record, '777': { chainId: 777, name: 'CustomNet' } } });
+    expect(registry.getNetwork(100)).toMatchObject({
+      name: 'Gnosis',
+      nativeSymbol: 'xDAI',
+      verification: { primary: 'quorum' },
+      builtin: true,
+    });
+    // Its RPCs aren't Gnosis's either: the record isn't in effect.
+    expect(registry.getEndpoints(100, 'rpc')).not.toContain('https://mine.example');
+    // Nor can it be removed: it is left as it is, in the file.
+    expect(registry.removeCustomChain(100)).toEqual({ success: false, error: 'Cannot remove a built-in chain' });
+    expect(registry.addCustomChain({ chainId: 4242, name: 'Mine' })).toMatchObject({ success: true });
+    const written = JSON.parse(mockFiles['custom-chains.json']);
+    expect(written['100']).toEqual(record);
+    expect(Object.keys(written).sort()).toEqual(['100', '4242', '777']);
+  });
+
+  test('builtinsReady answers as main holds the list, without a core to read from', async () => {
     setFiles({ core: null });
-    await expect(registry.whenBuiltinsRead()).resolves.toBeUndefined();
+    await expect(registry.builtinsReady()).rejects.toMatchObject({ code: 'builtins_unavailable' });
+    coreBuiltins.adopt(coreAnswer(CHAINS));
+    await expect(registry.builtinsReady()).resolves.toBeUndefined();
   });
 });
 

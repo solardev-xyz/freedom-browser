@@ -56,3 +56,20 @@ test('different addresses remain independent and subsequent refresh can run', as
   await balances.getAllBalances('0xabc');
   expect(chainData.request).toHaveBeenCalledTimes(3);
 });
+
+// freedom-core #784: a read before the core's built-in list came (x402's,
+// say) is never served once it has, nor cached if it answers after.
+test("the core's built-in list coming drops the cache, and a read on its way isn't cached", async () => {
+  const { CORE_BUILTINS } = require('../../../test/helpers/core-builtins');
+  const replies = [];
+  chainData.request.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
+  const before = balances.getAllBalances('0xabc');
+  require('../networks/core-builtins').adopt(CORE_BUILTINS);
+  replies[0]({ result: '0x1' });
+  await before;
+  expect(cache.setCachedBalances).not.toHaveBeenCalled();
+  const after = balances.getAllBalances('0xabc');
+  expect(chainData.request).toHaveBeenCalledTimes(2);
+  replies[1]({ result: '0x2' });
+  await expect(after).resolves.toMatchObject({ '1:native': { raw: '2' } });
+});

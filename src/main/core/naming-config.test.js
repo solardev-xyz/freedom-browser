@@ -248,7 +248,7 @@ describe('NamingConfig', () => {
       registry: {
         ...sources().registry,
         getNetwork: () => network,
-        whenBuiltinsRead: () => new Promise((resolve) => (read = resolve)),
+        builtinsReady: () => new Promise((resolve) => (read = resolve)),
       },
     });
     client.start();
@@ -259,6 +259,17 @@ describe('NamingConfig', () => {
     read();
     expect(await ready).toBe(true);
     expect(client.sent[0][2].policy).toEqual({ order: ['myotis', 'quorum'], prefer_verified: true });
+  });
+
+  test('a start whose list failed configures nothing, rather than a default policy', async () => {
+    const refused = Object.assign(new Error('too old'), { code: 'builtins_unsupported' });
+    const client = fakeClient();
+    const config = make(client, {
+      registry: { ...sources().registry, builtinsReady: () => Promise.reject(refused) },
+    });
+    client.start();
+    expect(await config.whenReady()).toBe(false);
+    expect(client.sent).toEqual([]);
   });
 
   test('a settings change resets providers; nothing goes without a core', async () => {

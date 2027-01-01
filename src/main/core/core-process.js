@@ -273,10 +273,11 @@ async function startCore() {
   // start: attached before the first.
   attachGrants(client);
   // The built-in chains and tokens, the core's (freedom-core design 0005,
-  // #784): main's copy, read at each handshake, which the network and
-  // token registries take their built-ins from. Naming and chain data wait
-  // for the first read before they configure the core; a copy that changes
-  // refreshes what was configured from the registries.
+  // #784): read at each handshake, into main's copy, which the network and
+  // token registries take their built-ins from. Naming and chain data
+  // configure a start only once it has answered a valid list, and nothing
+  // when it can't; a copy that changes refreshes what was configured from
+  // the registries.
   attachBuiltins(client);
   // Before it starts, so its first handshake configures naming.
   const naming = attachNaming(client);

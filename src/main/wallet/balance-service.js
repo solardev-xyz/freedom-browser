@@ -230,6 +230,11 @@ async function getBalancesWithCache(address, fetchFresh = true) {
 /**
  * Clear balance cache for an address (both in-memory and persistent)
  */
+// The core's built-in tokens changed (a start's list, first or other): no
+// answer read before stays cached, nor one still on its way is cached
+// (freedom-core #784).
+require('../networks/core-builtins').onChange(() => clearBalanceCache());
+
 function clearBalanceCache(address) {
   if (address) {
     const key = address.toLowerCase();

@@ -14,7 +14,7 @@ import { escapeHtml, accountType, walletRecord, bypassUnlockGateForDevice, rende
 import { openSafeSigningBoard } from './safe-signing.js';
 import { confirmSigning } from './signing-confirmation.js';
 import { FeeConfirmation } from './fee-check.js';
-import { refreshBalances, getTokensWithBalance, getChainsWithBalance, sortTokens, balancesKnown, onBalancesShown, onBalancesFailed } from './balance-display.js';
+import { refreshBalances, getTokensWithBalance, getChainsWithBalance, sortTokens, balancesKnown, onBalancesShown, onBalancesFailed, onRegistryLoaded } from './balance-display.js';
 import {
   getTrustStatusSentence,
   describeUnverifiedForward,
@@ -363,6 +363,36 @@ export function initSend() {
   // picks its chain, asset and amount with them.
   onBalancesShown(refreshUntouchedForm);
   onBalancesFailed?.(retryBalancesForForm);
+  // The wallet's tokens read again: an asset whose entry changed is dropped.
+  onRegistryLoaded?.(assetsReread);
+}
+
+/** Whether `entry`, the registry's entry for a selected asset, is still that asset. */
+function sameAsset(token, entry) {
+  return (
+    Boolean(entry) &&
+    entry.address === token.address &&
+    entry.chainId === token.chainId &&
+    entry.decimals === token.decimals
+  );
+}
+
+/**
+ * The wallet's tokens were read again (balance-display.js): a selected
+ * asset whose entry changed (another address, chain or decimals, or none)
+ * is dropped, with what Continue, MAX or a review built on it, and a draft
+ * on screen closes, so the asset is picked and the send reviewed afresh.
+ * The identity core's built-in list taking a custom token's place does this
+ * (freedom-core #784). A signature or a Confirm under way finishes what it
+ * started, as it does for an account change.
+ */
+function assetsReread() {
+  const token = sendTxState.selectedToken;
+  if (!token || sameAsset(token, walletState.registeredTokens?.[token.key])) return;
+  if (sendFlight || sendConfirmLive) return;
+  endSendSession();
+  if (sendScreen && !sendScreen.classList.contains('hidden') && sendDraftShown()) closeSend();
+  else sendTxState.selectedToken = null;
 }
 
 /** Say on the wallet home why Send didn't open, or nothing (null). */

@@ -223,13 +223,16 @@ class NamingConfig {
   }
 
   /** Configures, then sends availability: true once both succeed. The
-   * first snapshot waits for the core's built-in chains (the registry's
-   * `whenBuiltinsRead`, bounded): Ethereum's policy is read from them. */
+   * first snapshot waits for this start's built-in chains (the registry's
+   * `builtinsReady`): Ethereum's policy is read from them. Without a valid
+   * list nothing is sent, rather than a default policy. */
   initialize(core) {
     return this.run(core, async () => {
-      const builtins = this.sources.registry.whenBuiltinsRead?.();
+      // A start whose list failed (core-builtins.js logs why) configures
+      // nothing: every request waits on this, and fails.
+      const builtins = this.sources.registry.builtinsReady?.();
       if (builtins) {
-        await builtins;
+        if (!(await builtins.then(() => true, () => false))) return false;
         if (this.core !== core) return false;
       }
       await this.sendConfigure(core, false);

@@ -175,10 +175,27 @@ describe("the builtin tokens are the core's (freedom-core #784)", () => {
     expect(JSON.parse(mockFiles['custom-tokens.json'])).toEqual(custom);
   });
 
-  test("before the core's list is read there are no builtin tokens; the custom ones answer", () => {
+  test("without the core's list there is no token, the user's included, and none is added or removed", () => {
     reload({ core: null, custom: { '8453:0xabc': { chainId: 8453, address: '0xabc', symbol: 'DEGEN', decimals: 18 } } });
-    expect(Object.keys(registry.getTokens())).toEqual(['8453:0xabc']);
-    expect(registry.getToken('1:native')).toBeNull();
+    expect(registry.getTokens()).toEqual({});
+    expect(registry.getToken('8453:0xabc')).toBeNull();
+    const refused = {
+      success: false,
+      error: "Freedom can't change its tokens until it has read its built-in tokens from the identity core",
+    };
+    expect(registry.addCustomToken({ chainId: 8453, address: '0xdef', symbol: 'X', decimals: 18 })).toEqual(refused);
+    expect(registry.removeCustomToken('8453:0xabc')).toEqual(refused);
+    expect(mockWriteFileAtomicSync).not.toHaveBeenCalled();
+  });
+
+  test("a custom 18-decimal entry at USDC's address never decides an amount: once the list comes it is the core's 6", () => {
+    const custom = { [`1:${USDC}`]: { chainId: 1, address: USDC, symbol: 'USDC', name: 'Mine', decimals: 18, builtin: false } };
+    reload({ core: null, custom });
+    // Before the list: no token at that key, not the custom entry.
+    expect(registry.getToken(USDC_KEY)).toBeNull();
+    coreBuiltins.adopt(CORE_LIST);
+    expect(registry.getToken(USDC_KEY)).toMatchObject({ name: 'USD Coin', decimals: 6, builtin: true });
+    expect(JSON.parse(mockFiles['custom-tokens.json'])).toEqual(custom);
   });
 
   test("the list's first read merges again", () => {
@@ -186,5 +203,29 @@ describe("the builtin tokens are the core's (freedom-core #784)", () => {
     expect(registry.getTokens()).toEqual({});
     coreBuiltins.adopt(CORE_LIST);
     expect(registry.getToken(USDC_KEY)).toMatchObject({ symbol: 'USDC', builtin: true });
+  });
+
+  test('the channels answer only with the list, and refuse with its reason without one', async () => {
+    const { createIpcMainMock } = require('../../test/helpers/main-process-test-utils');
+    reload({ core: null });
+    const ipcMain = createIpcMainMock();
+    require('electron').ipcMain.handle = ipcMain.handle;
+    registry.registerTokenRegistryIpc();
+    for (const [channel, ...args] of [
+      ['tokens:get-tokens'],
+      ['tokens:get-token', USDC_KEY],
+      ['tokens:add-token', { chainId: 8453, address: '0xdef', symbol: 'X', decimals: 18 }],
+      ['tokens:remove-token', '8453:0xabc'],
+    ]) {
+      await expect(ipcMain.invoke(channel, ...args)).resolves.toEqual({
+        success: false,
+        error: "Freedom couldn't read its built-in chains and tokens from the identity core",
+      });
+    }
+    coreBuiltins.adopt(CORE_LIST);
+    await expect(ipcMain.invoke('tokens:get-token', USDC_KEY)).resolves.toMatchObject({
+      success: true,
+      token: { decimals: 6 },
+    });
   });
 });

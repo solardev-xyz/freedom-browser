@@ -374,7 +374,17 @@ function load() {
 
   const builtinNetworks = coreNetworks();
   const builtinSources = readJson(builtinPath('endpoint-sources.json'), {});
-  const customChains = readJson(userDataPath('custom-chains.json'), {});
+  // The user's chains: none until main holds the core's list, so no record
+  // of theirs stands in for a built-in chain meanwhile, and none under a
+  // built-in chain's ID, which takes precedence (freedom-core #784). Such a
+  // record stays in custom-chains.json as it is.
+  const storedChains = readJson(userDataPath('custom-chains.json'), {});
+  const customChains = {};
+  if (coreBuiltins.hasList() && storedChains && typeof storedChains === 'object') {
+    for (const [cid, chain] of Object.entries(storedChains)) {
+      if (!Object.hasOwn(builtinNetworks, cid)) customChains[cid] = chain;
+    }
+  }
   const userConfig = resolveUserConfig(builtinSources);
   // Main's copy of the RPC API keys, which the identity core keeps (design
   // 0013, PRF-6(e)): no file. Required here, as rpc-manager requires this
@@ -459,15 +469,18 @@ function invalidate() {
   cache = null;
 }
 
-// The core's built-in chains changed (its first read at each start).
+// The core's built-in chains changed (a start's list that differs).
 coreBuiltins.onChange(invalidate);
 
-// Resolves once main holds the core's built-in chains, or has stopped
-// waiting for them (core-builtins.js): what configures the core from this
-// registry waits for it first.
-function whenBuiltinsRead() {
-  return coreBuiltins.whenRead();
+// Resolves once the running core has answered a valid list of built-in
+// chains, and rejects with the reason when it can't (core-builtins.js):
+// nothing is configured from this registry, or added to it, before.
+function builtinsReady() {
+  return coreBuiltins.ready();
 }
+
+// What a change to the user's chains answers while main has no list.
+const NO_BUILTINS = "Freedom can't change its chains until it has read its built-in chains from the identity core";
 
 // A chain is "custom" when it came from custom-chains.json; every other
 // chain is builtin. The flag lets the wallet and settings UI decide what
@@ -745,6 +758,7 @@ function resetEndpointSourceCoverage(id, chainId) {
 // its definition. A chainId that collides with a builtin chain is
 // rejected — builtin chains are customized via updateNetwork.
 function addCustomChain(def, rpcUrls = []) {
+  if (!coreBuiltins.hasList()) return { success: false, error: NO_BUILTINS };
   const { networks, customChainIds } = load();
   const chainId = Number(def?.chainId);
   if (!Number.isInteger(chainId) || chainId <= 0) {
@@ -769,6 +783,7 @@ function addCustomChain(def, rpcUrls = []) {
 // override and any hand-added endpoint source that covered only this
 // chain (a multi-chain source is left intact).
 function removeCustomChain(chainId) {
+  if (!coreBuiltins.hasList()) return { success: false, error: NO_BUILTINS };
   const { networks, customChainIds } = load();
   const cid = String(chainId);
   if (networks[cid] && !customChainIds.has(cid)) {
@@ -820,5 +835,5 @@ module.exports = {
   addCustomChain,
   removeCustomChain,
   invalidate,
-  whenBuiltinsRead,
+  builtinsReady,
 };

@@ -49,6 +49,16 @@ export function onBalancesShown(fn) {
   balanceListeners.push(fn);
 }
 
+const registryListeners = [];
+/**
+ * Run `fn` each time the chain registry is read again (loadChainRegistry):
+ * a token's entry may have changed, as when the identity core's built-in
+ * list comes (freedom-core #784).
+ */
+export function onRegistryLoaded(fn) {
+  registryListeners.push(fn);
+}
+
 const failureListeners = [];
 /** Run `fn` each time a read of the active account's balances fails (#1599). */
 export function onBalancesFailed(fn) {
@@ -122,6 +132,7 @@ export async function loadChainRegistry() {
 
     if (tokensResult.success) {
       walletState.registeredTokens = tokensResult.tokens;
+      registryListeners.forEach((fn) => fn());
     }
     // The assets known now: what waited on them with the balances already
     // shown (a Send form's asset) picks again (#1599).

@@ -10,20 +10,31 @@
  * (`tokens.json`). The user's own chains and tokens stay in main's files
  * (design 0013, Q14).
  *
- * - **Read at each start of the core** (`attachCore`): the list is built
- *   into the core, so every start answers the same one, and a read that
- *   fails leaves main's copy as it was. A copy that changes (the first
- *   read, or a core that answers another list) tells `onChange`'s
- *   listeners: the registries drop their caches, and core-process.js
- *   refreshes what was configured from them.
- * - **Until the first read answers** main has no built-in chain or token:
- *   the registries list only the user's own. What configures the core from
- *   them waits for it first (`whenRead`), bounded, so the core's chain data
- *   and naming don't start without the built-in chains; so do the wallet's
- *   and the chain settings' IPC, and the balance reads.
- * - **An answer is taken whole or not at all:** every chain and token is
- *   checked (IDs, a checksummed-form address, decimals, texts), and one bad
- *   entry or a key listed twice refuses the answer, logged.
+ * - **Each start of the core is read** (`attachCore`), and has a state of
+ *   its own: `pending` while its read is under way, `ready` once it
+ *   answered a valid list, `failed` when it can't:
+ *   - a core whose hello doesn't name `builtins.list` is too old
+ *     (`builtins_unsupported`), and isn't asked;
+ *   - an answer that isn't a valid list is refused whole
+ *     (`builtins_invalid`), and isn't asked again: the list is built into
+ *     the core;
+ *   - a read that fails otherwise is tried again, after 1, 2, 4, 8 and
+ *     16 s, then the start fails (`builtins_unavailable`). A later start
+ *     reads again.
+ * - **Nothing is configured from the registries without a valid list**
+ *   (`ready`): the core's chain data and naming, the wallet's chain and
+ *   token IPC, and additions to the user's chains and tokens all wait for
+ *   the start's outcome, and a failed start refuses them with its error.
+ *   Until main holds a list the registries list no chain and no token, the
+ *   user's own included, so nothing decides an amount or a destination
+ *   without the core's list.
+ * - **A valid list** names at least Ethereum, whose policy naming reads,
+ *   and each token's address in canonical EIP-55 form. A refused answer
+ *   never replaces main's copy.
+ * - **A copy that changes** (the first list, or a core that answers
+ *   another) tells `onChange`'s listeners: the registries drop their
+ *   caches, the balance cache is dropped, and core-process.js refreshes
+ *   what was configured from the registries and tells the windows.
  */
 
 // Required when first used, so a module that only reads the copy (a
@@ -35,27 +46,48 @@ const log = {
 const METHOD = 'builtins.list';
 const LOG = '[core-builtins]';
 
-/** How long `whenRead` waits for the first read at most: the client's
- * handshake timeout, plus a round trip. */
-const READ_WAIT_MS = 12_000;
+/** A failed read's retries, in ms: then the start fails. */
+const RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000, 8000, 16000]);
+
+/** How long `ready` waits at most for a start's outcome (a core that
+ * never starts): past it, it fails as unavailable. */
+const READY_WAIT_MS = 60_000;
 
 /** Decimals a `10 ** decimals` can still hold, as the core bounds them. */
 const MAX_DECIMALS = 36;
-const MAX_CHAIN_ID = Number.MAX_SAFE_INTEGER;
 const MAX_TEXT = 64;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+/** The chain naming reads its policy from: a list without it is unusable. */
+const ETHEREUM = 1;
+
+/** Answers that won't change if asked again. */
+const PERMANENT_CODES = new Set(['unknown_method', 'forbidden', 'invalid_argument']);
+
+const MESSAGES = Object.freeze({
+  builtins_unsupported:
+    "The identity core is too old: it doesn't list Freedom's built-in chains and tokens",
+  builtins_invalid: "The identity core's list of built-in chains and tokens isn't valid",
+  builtins_unavailable: "Freedom couldn't read its built-in chains and tokens from the identity core",
+});
 
 // Main's copy: { chains: { [chainId]: chain }, tokens: { [key]: token } }, or
-// null before the first read answered. Replaced whole, never changed.
+// null before a first valid list. Replaced whole, never changed.
 let copy = null;
 // Its JSON text, to tell a changed answer from the same one.
 let copyText = null;
-// The waits for the next outcome of a read (`whenRead`).
+// The current start of the core: { status, error, attempt, timer }, or null
+// between starts.
+let start = null;
+// The waits for a start's outcome (`ready`): each { resolve, reject, timer }.
 let waiters = [];
 const listeners = new Set();
 let attachedCore = null;
-// Whether the attached core has given up starting: no read is coming.
+// Whether the attached core has given up starting: no start is coming.
 let gaveUp = false;
+
+function builtinsError(code) {
+  return Object.assign(new Error(MESSAGES[code]), { code });
+}
 
 function text(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_TEXT;
@@ -66,15 +98,25 @@ function decimals(value) {
 }
 
 function chainId(value) {
-  return Number.isSafeInteger(value) && value > 0 && value <= MAX_CHAIN_ID;
+  return Number.isSafeInteger(value) && value > 0;
 }
 
-/** An explorer's origin: `https`, no path, query or credentials. */
+/** An explorer's origin: `https`, no path, query, fragment or credentials. */
 function explorer(value) {
   if (!text(value) || !value.startsWith('https://')) return false;
   try {
     const url = new URL(value);
     return url.origin === value && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+/** An address in canonical EIP-55 form, as the core writes it. */
+function checksummed(value) {
+  if (typeof value !== 'string' || !ADDRESS.test(value)) return false;
+  try {
+    return require('ethers').getAddress(value) === value;
   } catch {
     return false;
   }
@@ -124,12 +166,12 @@ function parse(answer) {
       decimals: native.decimals,
     };
   }
+  if (!Object.hasOwn(chains, String(ETHEREUM))) return null;
   for (const entry of answer.tokens) {
     if (
       !chainId(entry?.chain_id) ||
       !Object.hasOwn(chains, String(entry.chain_id)) ||
-      typeof entry.address !== 'string' ||
-      !ADDRESS.test(entry.address) ||
+      !checksummed(entry.address) ||
       !text(entry.symbol) ||
       !text(entry.name) ||
       !decimals(entry.decimals)
@@ -149,10 +191,6 @@ function parse(answer) {
   return { chains, tokens };
 }
 
-function settleWaiters() {
-  for (const done of waiters.splice(0)) done();
-}
-
 function changed() {
   for (const listener of listeners) {
     try {
@@ -163,38 +201,82 @@ function changed() {
   }
 }
 
+/** The waits end: each resolves, or rejects with `error`. */
+function settleWaiters(error = null) {
+  for (const waiter of waiters.splice(0)) {
+    clearTimeout(waiter.timer);
+    if (error) waiter.reject(error);
+    else waiter.resolve();
+  }
+}
+
+/** `state`'s outcome, if it is still the current start. */
+function settle(state, status, code = null) {
+  if (start !== state) return;
+  clearTimeout(state.timer);
+  state.timer = null;
+  state.status = status;
+  state.error = code ? builtinsError(code) : null;
+  if (code) log.error(`${LOG} ${MESSAGES[code]} (${code}); chain data, naming and the wallet's chains stay off`);
+  settleWaiters(state.error);
+}
+
 /**
- * The core's answer to `builtins.list` taken as main's copy: whether the
- * copy changed. An answer that isn't one is refused, logged, and leaves the
- * copy as it was. Either way, the waits for a read end.
+ * The core's answer to `builtins.list` taken as main's copy: whether it is
+ * a valid list. A valid one that differs from the copy replaces it and
+ * tells the listeners; an invalid one leaves the copy as it was.
  */
 function adopt(answer) {
   const next = parse(answer);
-  if (!next) {
-    log.error(`${LOG} the core's built-in chains and tokens aren't well formed; kept what main had`);
-    settleWaiters();
-    return false;
-  }
+  if (!next) return false;
   const nextText = JSON.stringify(next);
-  if (nextText === copyText) {
-    settleWaiters();
-    return false;
+  if (nextText !== copyText) {
+    copy = next;
+    copyText = nextText;
+    changed();
   }
-  copy = next;
-  copyText = nextText;
-  settleWaiters();
-  changed();
   return true;
 }
 
-/** One read from `client`'s core. Never rejects. */
-async function read(client) {
+/** One read for `state`, a start of `client`'s core; failures retried. */
+async function read(client, state) {
+  let answer;
   try {
-    adopt(await client.request(METHOD, {}, { caller: 'shell' }));
+    answer = await client.request(METHOD, {}, { caller: 'shell' });
   } catch (err) {
-    log.error(`${LOG} reading the built-in chains and tokens failed (${err?.code || 'error'})`);
-    settleWaiters();
+    if (start !== state) return;
+    if (PERMANENT_CODES.has(err?.code)) {
+      settle(state, 'failed', 'builtins_unsupported');
+      return;
+    }
+    const delay = RETRY_DELAYS_MS[state.attempt];
+    if (delay === undefined) {
+      settle(state, 'failed', 'builtins_unavailable');
+      return;
+    }
+    state.attempt += 1;
+    log.error(`${LOG} reading the built-in chains and tokens failed (${err?.code || 'error'}); trying again`);
+    state.timer = setTimeout(() => read(client, state), delay);
+    state.timer.unref?.();
+    return;
   }
+  if (start !== state) return;
+  if (adopt(answer)) settle(state, 'ready');
+  else settle(state, 'failed', 'builtins_invalid');
+}
+
+/** A new start of the core, as its hello says. */
+function begin(client, hello) {
+  if (start) clearTimeout(start.timer);
+  gaveUp = false;
+  const state = { status: 'pending', error: null, attempt: 0, timer: null };
+  start = state;
+  const capabilities = Array.isArray(hello?.capabilities) ? hello.capabilities : [];
+  if (!capabilities.includes(METHOD)) {
+    settle(state, 'failed', 'builtins_unsupported');
+    return;
+  }
+  read(client, state);
 }
 
 /**
@@ -205,37 +287,49 @@ function attachCore(client) {
   if (!client || typeof client.on !== 'function' || client === attachedCore) return;
   attachedCore = client;
   gaveUp = false;
-  client.on('ready', () => {
-    gaveUp = false;
-    read(client);
+  client.on('ready', (hello) => begin(client, hello ?? client.hello));
+  // Between starts nothing is ready: the waits go on to the next start.
+  client.on('exit', () => {
+    if (start) clearTimeout(start.timer);
+    start = null;
   });
-  // A core that gives up answers no read: nothing waits for one.
+  // A core that gives up has no next start.
   client.on('failed', () => {
     gaveUp = true;
-    settleWaiters();
+    if (start) clearTimeout(start.timer);
+    start = null;
+    settleWaiters(builtinsError('builtins_unavailable'));
   });
 }
 
 /**
- * Resolves once main holds the core's list, or once the read under way has
- * failed, or after `timeoutMs`: a caller goes on without built-ins rather
- * than wait for good, and `onChange` tells it when they come. At once when
- * no read can come: no core is attached (core-process.js attaches it as
- * main starts, before any window or IPC), or it has given up.
+ * Resolves once the current start of the core has answered a valid list;
+ * rejects with its error (`code`: `builtins_unsupported`,
+ * `builtins_invalid`, `builtins_unavailable`) once it has failed. Between
+ * starts it waits for the next, up to `timeoutMs`. Without a core attached
+ * (tests, tools), main's copy decides.
  */
-function whenRead({ timeoutMs = READ_WAIT_MS } = {}) {
-  if (copy || !attachedCore || gaveUp) return Promise.resolve();
-  return new Promise((resolve) => {
-    let timer = null;
-    const done = () => {
-      clearTimeout(timer);
-      waiters = waiters.filter((waiter) => waiter !== done);
-      resolve();
-    };
-    timer = setTimeout(done, timeoutMs);
-    timer.unref?.();
-    waiters.push(done);
+function ready({ timeoutMs = READY_WAIT_MS } = {}) {
+  if (!attachedCore) {
+    return copy ? Promise.resolve() : Promise.reject(builtinsError('builtins_unavailable'));
+  }
+  if (gaveUp) return Promise.reject(builtinsError('builtins_unavailable'));
+  if (start?.status === 'ready') return Promise.resolve();
+  if (start?.status === 'failed') return Promise.reject(start.error);
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve, reject, timer: null };
+    waiter.timer = setTimeout(() => {
+      waiters = waiters.filter((w) => w !== waiter);
+      reject(builtinsError('builtins_unavailable'));
+    }, timeoutMs);
+    waiter.timer.unref?.();
+    waiters.push(waiter);
   });
+}
+
+/** Whether main holds a valid list. */
+function hasList() {
+  return copy !== null;
 }
 
 /** `listener()` after each change to main's copy. */
@@ -243,12 +337,12 @@ function onChange(listener) {
   if (typeof listener === 'function') listeners.add(listener);
 }
 
-/** The built-in chains by ID, in the registry's shape; none before the first read. */
+/** The built-in chains by ID, in the registry's shape; none without a list. */
 function chains() {
   return copy ? { ...copy.chains } : {};
 }
 
-/** The built-in tokens by key, each chain's native currency included; none before the first read. */
+/** The built-in tokens by key, each chain's native currency included; none without a list. */
 function tokens() {
   return copy ? { ...copy.tokens } : {};
 }
@@ -256,19 +350,22 @@ function tokens() {
 /** Tests: no copy and no client; nobody left waiting. The listeners stay:
  * the registries subscribe as they load. */
 function _reset() {
+  if (start) clearTimeout(start.timer);
+  start = null;
   copy = null;
   copyText = null;
-  settleWaiters();
+  settleWaiters(builtinsError('builtins_unavailable'));
   attachedCore = null;
   gaveUp = false;
 }
 
 module.exports = {
   METHOD,
-  READ_WAIT_MS,
+  RETRY_DELAYS_MS,
   adopt,
   attachCore,
-  whenRead,
+  ready,
+  hasList,
   onChange,
   chains,
   tokens,

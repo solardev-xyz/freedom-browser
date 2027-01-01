@@ -12,7 +12,10 @@
  * desktop's own for one of them, by token key: its logo and a swap link.
  * The user's own tokens stay in custom-tokens.json (design 0013, Q14),
  * but one at a builtin token's address never shadows it: the core's
- * address and decimals decide the amount. It stays in the file.
+ * address and decimals decide the amount. It stays in the file. Until main
+ * holds the core's list there is no token at all, the user's included, so
+ * no entry of theirs decides an amount meanwhile, and none is added or
+ * removed.
  */
 
 const { app, ipcMain } = require('electron');
@@ -90,6 +93,11 @@ function builtinTokens() {
 
 function initRegistry() {
   if (initialized) return;
+  if (!coreBuiltins.hasList()) {
+    // Merged once the list comes (onChange, above).
+    tokens = {};
+    return;
+  }
   const builtin = builtinTokens();
   const customTokens = loadJsonFile(getCustomTokensPath(), {});
   tokens = { ...builtin };
@@ -139,7 +147,11 @@ function getTokenKey(chainId, address) {
   return address ? `${chainId}:${address.toLowerCase()}` : `${chainId}:native`;
 }
 
+// What a change to the user's tokens answers while main has no list.
+const NO_BUILTINS = "Freedom can't change its tokens until it has read its built-in tokens from the identity core";
+
 function addCustomToken(token) {
+  if (!coreBuiltins.hasList()) return { success: false, error: NO_BUILTINS };
   initRegistry();
   if (!token.chainId) return { success: false, error: 'Chain ID is required' };
   if (!token.symbol) return { success: false, error: 'Token symbol is required' };
@@ -159,6 +171,7 @@ function addCustomToken(token) {
 }
 
 function removeCustomToken(key) {
+  if (!coreBuiltins.hasList()) return { success: false, error: NO_BUILTINS };
   initRegistry();
   if (Object.hasOwn(builtinTokens(), normalizeTokenKey(String(key)))) {
     return { success: false, error: 'Cannot remove built-in token' };
@@ -174,31 +187,32 @@ function removeCustomToken(key) {
   return { success: true };
 }
 
-// Each channel answers once main has the core's builtin list, or has
-// stopped waiting for it (core-builtins.js): a wallet opened as the app
-// starts sees the builtin tokens, and a token added then can't take a
-// builtin's key.
+/** `answer()` once the running core has answered a valid builtin list
+ * (core-builtins.js); else its refusal, never a list without them. */
+async function withBuiltins(answer) {
+  try {
+    await coreBuiltins.ready();
+  } catch (err) {
+    return { success: false, error: err?.message || 'Built-in tokens unavailable' };
+  }
+  return answer();
+}
+
 function registerTokenRegistryIpc() {
-  ipcMain.handle('tokens:get-tokens', async (_event, chainId) => {
-    await coreBuiltins.whenRead();
-    return { success: true, tokens: getTokens(chainId) };
-  });
+  ipcMain.handle('tokens:get-tokens', (_event, chainId) =>
+    withBuiltins(() => ({ success: true, tokens: getTokens(chainId) }))
+  );
 
-  ipcMain.handle('tokens:get-token', async (_event, key) => {
-    await coreBuiltins.whenRead();
-    const token = getToken(key);
-    return token ? { success: true, token } : { success: false, error: 'Token not found' };
-  });
+  ipcMain.handle('tokens:get-token', (_event, key) =>
+    withBuiltins(() => {
+      const token = getToken(key);
+      return token ? { success: true, token } : { success: false, error: 'Token not found' };
+    })
+  );
 
-  ipcMain.handle('tokens:add-token', async (_event, token) => {
-    await coreBuiltins.whenRead();
-    return addCustomToken(token);
-  });
+  ipcMain.handle('tokens:add-token', (_event, token) => withBuiltins(() => addCustomToken(token)));
 
-  ipcMain.handle('tokens:remove-token', async (_event, key) => {
-    await coreBuiltins.whenRead();
-    return removeCustomToken(key);
-  });
+  ipcMain.handle('tokens:remove-token', (_event, key) => withBuiltins(() => removeCustomToken(key)));
 
   console.log('[TokenRegistry] IPC handlers registered');
 }

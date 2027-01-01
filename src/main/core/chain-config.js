@@ -384,14 +384,17 @@ class ChainConfig {
   }
 
   /** Configures, then sends each Myotis chain's readiness: true once both
-   * succeed. The first snapshot waits for the core's built-in chains (the
-   * registry's `whenBuiltinsRead`, bounded), whose endpoints the checks then
-   * start on, and for those checks, up to STARTUP_CHECKS_MS. */
+   * succeed. The first snapshot waits for this start's built-in chains
+   * (the registry's `builtinsReady`), whose endpoints the checks then start
+   * on, and for those checks, up to STARTUP_CHECKS_MS. Without a valid list
+   * nothing is sent. */
   initialize(core) {
     return this.run(core, async () => {
-      const builtins = this.sources.registry.whenBuiltinsRead?.();
+      // A start whose list failed (core-builtins.js logs why) configures
+      // nothing: every request waits on this, and fails.
+      const builtins = this.sources.registry.builtinsReady?.();
       if (builtins) {
-        await builtins;
+        if (!(await builtins.then(() => true, () => false))) return false;
         if (this.core !== core) return false;
       }
       if (core.checked === undefined) {

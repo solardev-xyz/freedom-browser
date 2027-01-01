@@ -564,7 +564,7 @@ describe('ChainConfig', () => {
     let networks = { 777: registry().getAllNetworks()[777] };
     const reg = registry({
       getAllNetworks: () => networks,
-      whenBuiltinsRead: jest.fn(() => new Promise((resolve) => (read = resolve))),
+      builtinsReady: jest.fn(() => new Promise((resolve) => (read = resolve))),
     });
     const client = fakeClient();
     const config = make(client, { registry: reg });
@@ -575,8 +575,21 @@ describe('ChainConfig', () => {
     networks = registry().getAllNetworks();
     read();
     expect(await serving).toBe(client.current);
-    expect(reg.whenBuiltinsRead).toHaveBeenCalledTimes(1);
+    expect(reg.builtinsReady).toHaveBeenCalledTimes(1);
     expect(client.sent[0][2].chains.map((c) => c.chain_id)).toEqual([1, 100, 777, 8453]);
+  });
+
+  test('a start whose list failed configures nothing: no chain set without the built-ins', async () => {
+    const refused = Object.assign(new Error('too old'), { code: 'builtins_unsupported' });
+    const reg = registry({ builtinsReady: jest.fn(() => Promise.reject(refused)) });
+    const client = fakeClient();
+    const config = make(client, { registry: reg });
+    client.start();
+    expect(await config.whenServing()).toBeNull();
+    // A later wait asks again, and still sends nothing.
+    expect(await config.whenServing()).toBeNull();
+    expect(methods(client)).toEqual([]);
+    expect(reg.builtinsReady.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
   test('a failed initialization is retried by the next waiter', async () => {
