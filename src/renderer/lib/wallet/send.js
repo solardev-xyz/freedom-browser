@@ -14,7 +14,7 @@ import { escapeHtml, accountType, walletRecord, bypassUnlockGateForDevice, rende
 import { openSafeSigningBoard } from './safe-signing.js';
 import { confirmSigning } from './signing-confirmation.js';
 import { FeeConfirmation } from './fee-check.js';
-import { refreshBalances, getTokensWithBalance, getChainsWithBalance, sortTokens, balancesKnown, onBalancesShown, onBalancesFailed, onRegistryLoaded } from './balance-display.js';
+import { refreshBalances, getTokensWithBalance, getChainsWithBalance, sortTokens, balancesKnown, onBalancesShown, onBalancesFailed, onRegistryLoaded, tokenByKey } from './balance-display.js';
 import {
   getTrustStatusSentence,
   describeUnverifiedForward,
@@ -110,6 +110,9 @@ let sendEpoch = 0;
 let sendPrep = null;
 // The latest openSend: an older one whose awaits return later opens nothing.
 let sendOpening = 0;
+// The selected asset's entry changed while a Confirm was under way
+// (assetsReread): that review asks for no new approval (freedom-core #784).
+let sendAssetChanged = false;
 // The latest MAX estimate (handleSendMax): an older one, or one whose
 // asset, amount or screen changed meanwhile, writes nothing.
 let sendMaxRun = null;
@@ -378,18 +381,34 @@ function sameAsset(token, entry) {
 }
 
 /**
+ * Whether the selected asset is no longer the one the wallet has under its
+ * key (another address, chain or decimals, or none), or changed while a
+ * Confirm was under way (`sendAssetChanged`). The form resolves its asset
+ * by key at each step: a pick, Continue, each Confirm and the review a fee
+ * re-prompt goes back to (freedom-core #784: the core's built-in list takes
+ * a custom token's place).
+ */
+function selectedAssetStale() {
+  const token = sendTxState.selectedToken;
+  return Boolean(token) && (sendAssetChanged || !sameAsset(token, tokenByKey(token.key)));
+}
+
+/**
  * The wallet's tokens were read again (balance-display.js): a selected
- * asset whose entry changed (another address, chain or decimals, or none)
- * is dropped, with what Continue, MAX or a review built on it, and a draft
- * on screen closes, so the asset is picked and the send reviewed afresh.
- * The identity core's built-in list taking a custom token's place does this
- * (freedom-core #784). A signature or a Confirm under way finishes what it
- * started, as it does for an account change.
+ * asset whose entry changed is dropped, with what Continue, MAX or a review
+ * built on it, and a draft on screen closes, so the asset is picked and the
+ * send reviewed afresh. A signature or a Confirm under way finishes what it
+ * started, as for an account change; the change is remembered, and no new
+ * approval is asked for that review (a fee re-prompt's included). An open
+ * asset list closes: it shows the entries read before.
  */
 function assetsReread() {
-  const token = sendTxState.selectedToken;
-  if (!token || sameAsset(token, walletState.registeredTokens?.[token.key])) return;
-  if (sendFlight || sendConfirmLive) return;
+  closeSendAssetDropdown();
+  if (!selectedAssetStale()) return;
+  if (sendFlight || sendConfirmLive) {
+    sendAssetChanged = true;
+    return;
+  }
   endSendSession();
   if (sendScreen && !sendScreen.classList.contains('hidden') && sendDraftShown()) closeSend();
   else sendTxState.selectedToken = null;
@@ -763,6 +782,7 @@ async function checkOwnKey(own) {
 }
 
 function resetSendState() {
+  sendAssetChanged = false;
   sendFailedIntent = null;
   sendPaymentClosed = false;
   sendResult = null;
@@ -915,6 +935,10 @@ const LEDGER_CANCELLED = 'LEDGER_CANCELLED';
 // The active account changed after the review (#1599): Confirm asks for no
 // approval for another account, and the screen offers only Close.
 const ACCOUNT_CHANGED = 'ACCOUNT_CHANGED';
+// The selected asset's entry changed after the review (freedom-core #784).
+const ASSET_CHANGED = 'ASSET_CHANGED';
+const ASSET_CHANGED_TEXT =
+  "This asset's details changed after the payment was reviewed, so nothing was sent. Open Send again to review it with the details the wallet has now.";
 const ACCOUNT_CHANGED_TEXT =
   'The account changed after this payment was reviewed, so nothing was sent. Open Send again to pay from the account selected now.';
 
@@ -1000,7 +1024,7 @@ function showSendErrorView(message, failure = {}) {
   if (title) {
     title.textContent = unknown
       ? RESULT_TITLES.unknown
-      : failure.code === LEDGER_CANCELLED || failure.code === ACCOUNT_CHANGED
+      : failure.code === LEDGER_CANCELLED || failure.code === ACCOUNT_CHANGED || failure.code === ASSET_CHANGED
         ? RESULT_TITLES.notSent
       : failure.outcome === 'rejected'
         ? RESULT_TITLES.refused
@@ -1501,8 +1525,13 @@ function pickSendAsset(token) {
   selectSendAsset(token);
 }
 
-function selectSendAsset(token) {
+function selectSendAsset(picked) {
   closeSendAssetDropdown();
+  // The asset as the wallet has it under its key now, not as a list drawn
+  // before a reload showed it (freedom-core #784); none, no pick.
+  const token = tokenByKey(picked?.key);
+  if (!token) return;
+  sendAssetChanged = false;
   // Another asset: a preparation or a MAX for the one before writes nothing.
   abandonSendPrep();
   abandonSendMax();
@@ -1819,6 +1848,18 @@ function clearSendError(field) {
 }
 
 async function handleSendContinue() {
+  // The asset as the wallet has it now: a review is of its current entry.
+  if (selectedAssetStale()) {
+    const current = tokenByKey(sendTxState.selectedToken.key);
+    if (!current) {
+      sendTxState.selectedToken = null;
+      if (sendAssetName) sendAssetName.textContent = 'Choose an asset';
+      updateSendBalanceHint();
+      updateSendContinueButton();
+      return;
+    }
+    selectSendAsset(current);
+  }
   // Continue takes the amount on the form as it is: a MAX still being
   // worked out is dropped, so its figure can't replace the one this
   // preparation reviews (#1571).
@@ -2524,6 +2565,11 @@ async function handleSendConfirm() {
     showSendErrorView(ACCOUNT_CHANGED_TEXT, { code: ACCOUNT_CHANGED, closed: true });
     return;
   }
+  // Reviewed with an asset entry the wallet no longer has: nothing is asked.
+  if (selectedAssetStale()) {
+    showSendErrorView(ASSET_CHANGED_TEXT, { code: ASSET_CHANGED, closed: true });
+    return;
+  }
   const safe = activeSafeWallet();
   // Nothing is confirmed before the fee check's verdict is shown; a fee far
   // above today's network fee is confirmed twice in the approvals panel
@@ -2733,6 +2779,11 @@ async function handleSendConfirm() {
       // Not back to a review of an account that is no longer active.
       if (sendAccountMoved()) {
         showSendErrorView(ACCOUNT_CHANGED_TEXT, { code: ACCOUNT_CHANGED, closed: true });
+        return;
+      }
+      // Nor to one of an asset entry that changed meanwhile.
+      if (selectedAssetStale()) {
+        showSendErrorView(ASSET_CHANGED_TEXT, { code: ASSET_CHANGED, closed: true });
         return;
       }
       showSendReviewView();

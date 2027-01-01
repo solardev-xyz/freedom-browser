@@ -19,18 +19,24 @@
  *     (`builtins_invalid`), and isn't asked again: the list is built into
  *     the core;
  *   - a read that fails otherwise is tried again, after 1, 2, 4, 8 and
- *     16 s, then the start fails (`builtins_unavailable`). A later start
- *     reads again.
- * - **Nothing is configured from the registries without a valid list**
- *   (`ready`): the core's chain data and naming, the wallet's chain and
- *   token IPC, and additions to the user's chains and tokens all wait for
- *   the start's outcome, and a failed start refuses them with its error.
+ *     16 s; then the start fails (`builtins_unavailable`), logged, and one
+ *     read goes on every 30 s on the same core, for everyone. One that
+ *     answers makes the start ready, and tells `onChange`'s listeners,
+ *     which configure what waited for it.
+ * - **Nothing is configured from the registries without a valid list**:
+ *   every chain snapshot, endpoint sync and availability change, the
+ *   naming policy's with them, goes through one gate (`readyFor`, for the
+ *   start it is sent to: a restart waits for its own read, whatever main
+ *   holds), and the wallet's chain and token IPC and additions to the
+ *   user's chains and tokens wait for the current start (`ready`). A
+ *   failed start refuses them with its error.
  *   Until main holds a list the registries list no chain and no token, the
  *   user's own included, so nothing decides an amount or a destination
  *   without the core's list.
  * - **A valid list** names at least Ethereum, whose policy naming reads,
- *   and each token's address in canonical EIP-55 form. A refused answer
- *   never replaces main's copy.
+ *   and Gnosis Chain, which the core pins for Safes and Swarm, and each
+ *   token's address in canonical EIP-55 form. A refused answer never
+ *   replaces main's copy.
  * - **A copy that changes** (the first list, or a core that answers
  *   another) tells `onChange`'s listeners: the registries drop their
  *   caches, the balance cache is dropped, and core-process.js refreshes
@@ -48,6 +54,8 @@ const LOG = '[core-builtins]';
 
 /** A failed read's retries, in ms: then the start fails. */
 const RETRY_DELAYS_MS = Object.freeze([1000, 2000, 4000, 8000, 16000]);
+/** After them, one read on the same core this often, until one answers. */
+const RETRY_LATER_MS = 30_000;
 
 /** How long `ready` waits at most for a start's outcome (a core that
  * never starts): past it, it fails as unavailable. */
@@ -57,8 +65,9 @@ const READY_WAIT_MS = 60_000;
 const MAX_DECIMALS = 36;
 const MAX_TEXT = 64;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
-/** The chain naming reads its policy from: a list without it is unusable. */
-const ETHEREUM = 1;
+/** The chains a usable list names: Ethereum, whose policy naming reads,
+ * and Gnosis Chain, which the core pins for Safes and Swarm (design 0005). */
+const REQUIRED_CHAINS = Object.freeze(['1', '100']);
 
 /** Answers that won't change if asked again. */
 const PERMANENT_CODES = new Set(['unknown_method', 'forbidden', 'invalid_argument']);
@@ -75,10 +84,11 @@ const MESSAGES = Object.freeze({
 let copy = null;
 // Its JSON text, to tell a changed answer from the same one.
 let copyText = null;
-// The current start of the core: { status, error, attempt, timer }, or null
-// between starts.
+// The current start of the core: { gen, status, error, attempt, timer }, or
+// null between starts. `gen` is the client's generation it answers for.
 let start = null;
-// The waits for a start's outcome (`ready`): each { resolve, reject, timer }.
+// The waits for a start's outcome: each { resolve, reject, timer, state },
+// `state` the start it waits for, or null for whichever is current.
 let waiters = [];
 const listeners = new Set();
 let attachedCore = null;
@@ -166,7 +176,7 @@ function parse(answer) {
       decimals: native.decimals,
     };
   }
-  if (!Object.hasOwn(chains, String(ETHEREUM))) return null;
+  if (!REQUIRED_CHAINS.every((cid) => Object.hasOwn(chains, cid))) return null;
   for (const entry of answer.tokens) {
     if (
       !chainId(entry?.chain_id) ||
@@ -201,24 +211,36 @@ function changed() {
   }
 }
 
-/** The waits end: each resolves, or rejects with `error`. */
-function settleWaiters(error = null) {
-  for (const waiter of waiters.splice(0)) {
+/** The waits `matches` picks end: each resolves, or rejects with `error`. */
+function settleWaiters(error = null, matches = () => true) {
+  const ending = waiters.filter(matches);
+  waiters = waiters.filter((waiter) => !ending.includes(waiter));
+  for (const waiter of ending) {
     clearTimeout(waiter.timer);
     if (error) waiter.reject(error);
     else waiter.resolve();
   }
 }
 
-/** `state`'s outcome, if it is still the current start. */
+/** `state`'s outcome, if it is still the current start: its waits end. */
 function settle(state, status, code = null) {
   if (start !== state) return;
-  clearTimeout(state.timer);
-  state.timer = null;
   state.status = status;
   state.error = code ? builtinsError(code) : null;
   if (code) log.error(`${LOG} ${MESSAGES[code]} (${code}); chain data, naming and the wallet's chains stay off`);
-  settleWaiters(state.error);
+  settleWaiters(state.error, (waiter) => waiter.state === state || waiter.state === null);
+}
+
+/** `answer` as main's copy: null when it isn't a valid list (the copy
+ * stays), else whether the copy changed. */
+function take(answer) {
+  const next = parse(answer);
+  if (!next) return null;
+  const nextText = JSON.stringify(next);
+  if (nextText === copyText) return false;
+  copy = next;
+  copyText = nextText;
+  return true;
 }
 
 /**
@@ -227,19 +249,22 @@ function settle(state, status, code = null) {
  * tells the listeners; an invalid one leaves the copy as it was.
  */
 function adopt(answer) {
-  const next = parse(answer);
-  if (!next) return false;
-  const nextText = JSON.stringify(next);
-  if (nextText !== copyText) {
-    copy = next;
-    copyText = nextText;
-    changed();
-  }
-  return true;
+  const taken = take(answer);
+  if (taken) changed();
+  return taken !== null;
+}
+
+/** The next read for `state` after a failure, or null when its retries are
+ * spent (then one every RETRY_LATER_MS). */
+function retryDelay(state) {
+  const delay = RETRY_DELAYS_MS[state.attempt];
+  state.attempt += 1;
+  return delay ?? null;
 }
 
 /** One read for `state`, a start of `client`'s core; failures retried. */
 async function read(client, state) {
+  state.timer = null;
   let answer;
   try {
     answer = await client.request(METHOD, {}, { caller: 'shell' });
@@ -249,27 +274,34 @@ async function read(client, state) {
       settle(state, 'failed', 'builtins_unsupported');
       return;
     }
-    const delay = RETRY_DELAYS_MS[state.attempt];
-    if (delay === undefined) {
-      settle(state, 'failed', 'builtins_unavailable');
-      return;
+    const delay = retryDelay(state);
+    if (delay === null && state.status === 'pending') settle(state, 'failed', 'builtins_unavailable');
+    else if (delay !== null) {
+      log.error(`${LOG} reading the built-in chains and tokens failed (${err?.code || 'error'}); trying again`);
     }
-    state.attempt += 1;
-    log.error(`${LOG} reading the built-in chains and tokens failed (${err?.code || 'error'}); trying again`);
-    state.timer = setTimeout(() => read(client, state), delay);
+    state.timer = setTimeout(() => read(client, state), delay ?? RETRY_LATER_MS);
     state.timer.unref?.();
     return;
   }
   if (start !== state) return;
-  if (adopt(answer)) settle(state, 'ready');
-  else settle(state, 'failed', 'builtins_invalid');
+  const taken = take(answer);
+  if (taken === null) {
+    settle(state, 'failed', 'builtins_invalid');
+    return;
+  }
+  const recovered = state.status === 'failed';
+  settle(state, 'ready');
+  if (recovered) log.error(`${LOG} the built-in chains and tokens were read on a later try; chain data and naming go on`);
+  // A list that changed, or one a failed start now has: what waited for it
+  // is configured now.
+  if (taken || recovered) changed();
 }
 
 /** A new start of the core, as its hello says. */
 function begin(client, hello) {
   if (start) clearTimeout(start.timer);
   gaveUp = false;
-  const state = { status: 'pending', error: null, attempt: 0, timer: null };
+  const state = { gen: client.current, status: 'pending', error: null, attempt: 0, timer: null };
   start = state;
   const capabilities = Array.isArray(hello?.capabilities) ? hello.capabilities : [];
   if (!capabilities.includes(METHOD)) {
@@ -288,10 +320,13 @@ function attachCore(client) {
   attachedCore = client;
   gaveUp = false;
   client.on('ready', (hello) => begin(client, hello ?? client.hello));
-  // Between starts nothing is ready: the waits go on to the next start.
+  // Between starts nothing is ready: the waits for whichever start is
+  // current go on to the next; those for the start that ended fail.
   client.on('exit', () => {
-    if (start) clearTimeout(start.timer);
+    const ended = start;
+    if (ended) clearTimeout(ended.timer);
     start = null;
+    if (ended) settleWaiters(builtinsError('builtins_unavailable'), (waiter) => waiter.state === ended);
   });
   // A core that gives up has no next start.
   client.on('failed', () => {
@@ -314,10 +349,32 @@ function ready({ timeoutMs = READY_WAIT_MS } = {}) {
     return copy ? Promise.resolve() : Promise.reject(builtinsError('builtins_unavailable'));
   }
   if (gaveUp) return Promise.reject(builtinsError('builtins_unavailable'));
-  if (start?.status === 'ready') return Promise.resolve();
-  if (start?.status === 'failed') return Promise.reject(start.error);
+  return outcomeOf(start, null, timeoutMs);
+}
+
+/**
+ * The gate every chain snapshot, endpoint sync and availability change
+ * goes through (chain-config.js, naming-config.js): resolves once the
+ * start of the core with client generation `gen` has answered a valid
+ * list, and rejects when it has failed, or has ended, or isn't the current
+ * start. A restart waits for its own read, whatever main's copy holds.
+ * Without a core attached (tests, tools), main's copy decides.
+ */
+function readyFor(gen, { timeoutMs = READY_WAIT_MS } = {}) {
+  if (!attachedCore) {
+    return copy ? Promise.resolve() : Promise.reject(builtinsError('builtins_unavailable'));
+  }
+  if (gaveUp || !start || start.gen !== gen) return Promise.reject(builtinsError('builtins_unavailable'));
+  return outcomeOf(start, start, timeoutMs);
+}
+
+/** `state`'s outcome as a promise: at once when it has one, else a wait
+ * for it (`bound`: that start, or null for whichever is current). */
+function outcomeOf(state, bound, timeoutMs) {
+  if (state?.status === 'ready') return Promise.resolve();
+  if (state?.status === 'failed') return Promise.reject(state.error);
   return new Promise((resolve, reject) => {
-    const waiter = { resolve, reject, timer: null };
+    const waiter = { resolve, reject, timer: null, state: bound };
     waiter.timer = setTimeout(() => {
       waiters = waiters.filter((w) => w !== waiter);
       reject(builtinsError('builtins_unavailable'));
@@ -362,9 +419,11 @@ function _reset() {
 module.exports = {
   METHOD,
   RETRY_DELAYS_MS,
+  RETRY_LATER_MS,
   adopt,
   attachCore,
   ready,
+  readyFor,
   hasList,
   onChange,
   chains,

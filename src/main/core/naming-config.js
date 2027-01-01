@@ -223,18 +223,15 @@ class NamingConfig {
   }
 
   /** Configures, then sends availability: true once both succeed. The
-   * first snapshot waits for this start's built-in chains (the registry's
-   * `builtinsReady`): Ethereum's policy is read from them. Without a valid
-   * list nothing is sent, rather than a default policy. */
+   * first snapshot waits for this start's built-in chains (builtinsGate):
+   * Ethereum's policy is read from them. Without a valid list nothing is
+   * sent, rather than a default policy. */
   initialize(core) {
     return this.run(core, async () => {
       // A start whose list failed (core-builtins.js logs why) configures
       // nothing: every request waits on this, and fails.
-      const builtins = this.sources.registry.builtinsReady?.();
-      if (builtins) {
-        if (!(await builtins.then(() => true, () => false))) return false;
-        if (this.core !== core) return false;
-      }
+      const gate = this.builtinsGate(core);
+      if (gate && !(await gate.then(() => true, () => false))) return false;
       await this.sendConfigure(core, false);
       if (this.core !== core) return false;
       await this.sendAvailability(core);
@@ -382,7 +379,24 @@ class NamingConfig {
     return result;
   }
 
+  /**
+   * The one gate every naming snapshot (its policy) and availability change
+   * goes through: `core`'s start of the core has answered a valid list of
+   * built-in chains (the registry's `builtinsReadyFor`, core-builtins.js),
+   * and `core` is still the current one. A promise that rejects otherwise,
+   * or null for a registry with no gate (tests).
+   */
+  builtinsGate(core) {
+    const readyFor = this.sources.registry.builtinsReadyFor;
+    if (!readyFor) return null;
+    return readyFor(core.gen).then(() => {
+      if (this.core !== core) throw Object.assign(new Error('The core restarted'), { code: 'core_unavailable' });
+    });
+  }
+
   async sendConfigure(core, reset) {
+    const gate = this.builtinsGate(core);
+    if (gate) await gate;
     // Built as it is sent, with the settings of that moment.
     const params = {
       reset: reset ? 'providers' : 'none',
@@ -408,6 +422,8 @@ class NamingConfig {
   }
 
   async sendAvailability(core) {
+    const gate = this.builtinsGate(core);
+    if (gate) await gate;
     const { myotis } = this.sources;
     const params = { ready: myotis.isReady() === true, enabled: myotis.isEnabled() === true };
     let result;

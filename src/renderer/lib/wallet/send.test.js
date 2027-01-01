@@ -444,7 +444,7 @@ async function loadSendScreen({
 
   const token = tokenOverride || { key: 'gnosis-native', symbol: 'xDAI', decimals: 18, address: null };
   const refreshBalances = jest.fn();
-  jest.doMock('./balance-display.js', () => ({
+  const display = {
     refreshBalances,
     forgetBalances: jest.fn(),
     balancesKnown: jest.fn(() => balancesKnown),
@@ -454,7 +454,17 @@ async function loadSendScreen({
     getTokensWithBalance: jest.fn(() => tokens || [token, ...extraTokens]),
     getChainsWithBalance: jest.fn(() => chains),
     sortTokens: jest.fn((tokens) => tokens),
-  }));
+  };
+  // The wallet's entry under a key now: the registry's when a test sets
+  // one, else the asset the lists hand out (as a test sets them).
+  display.tokenByKey = jest.fn((key) => {
+    const entry = require('./wallet-state.js').walletState.registeredTokens?.[key];
+    if (entry) return { key, ...entry };
+    const listed = [undefined, ...chains.map((chain) => chain.chainId)]
+      .flatMap((chainId) => display.getTokensWithBalance(chainId) || []);
+    return listed.find((asset) => asset?.key === key) ?? null;
+  });
+  jest.doMock('./balance-display.js', () => display);
   jest.doMock('../tabs.js', () => ({ createTab: jest.fn() }));
 
   const state = await import('./wallet-state.js');
@@ -635,6 +645,64 @@ describe('send screen sidebar ownership', () => {
       elements['send-confirm-btn'].dispatch('click');
       await flush();
       expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
+    });
+
+    test('a reload during Confirm is remembered: the fee re-prompt goes to no review, and nothing parses 18 again', async () => {
+      const { state, elements, registryListeners, entry } = await reviewing();
+      const answer = deferred();
+      window.wallet.confirmSigning.mockImplementationOnce(() => answer.promise);
+      elements['send-confirm-btn'].dispatch('click');
+      await flush();
+      expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(1);
+      // The list comes while main asks for approval: the Confirm goes on.
+      state.walletState.registeredTokens = { [key]: { ...entry, name: 'USD Coin', decimals: 6, builtin: true } };
+      registryListeners.forEach((fn) => fn());
+      // Main asks for the fee again: not back to the review of 18 decimals.
+      answer.resolve({
+        success: false,
+        code: 'FEE_CHECK_ASK_AGAIN',
+        error: 'Confirm the fee again',
+        feeCheck: { maxCost: '21000', comparable: true, ratio: '20', above: true, askAgain: true },
+      });
+      await flush();
+      await flush();
+      expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+      expect(elements['send-error-view'].classList.contains('hidden')).toBe(false);
+      expect(elements['send-error-text'].textContent).toMatch(/details changed/);
+      // A press on the old Confirm asks for nothing, and nothing parses 18 again.
+      const parsed = window.wallet.parseAmount.mock.calls.length;
+      elements['send-confirm-btn'].dispatch('click');
+      await flush();
+      expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(1);
+      expect(window.wallet.parseAmount.mock.calls.length).toBe(parsed);
+      expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+    });
+
+    test('an asset picked from a list drawn before the reload is taken as the wallet has it now', async () => {
+      const xdai = { key: 'gnosis-native', chainId: 100, address: null, symbol: 'xDAI', decimals: 18 };
+      const usdc = { key: 'gnosis-usdc', chainId: 100, address: '0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83', symbol: 'USDC', decimals: 18 };
+      const screen = await loadSendScreen({ token: xdai, extraTokens: [usdc] });
+      const { mod, state, elements, registryListeners } = screen;
+      const { key: _x, ...xdaiEntry } = xdai;
+      const { key: _u, ...usdcEntry } = usdc;
+      state.walletState.registeredTokens = { [xdai.key]: xdaiEntry, [usdc.key]: usdcEntry };
+      state.walletState.currentBalances = { [usdc.key]: { formatted: '5', raw: '5' } };
+      window.wallet.buildErc20Data = jest.fn().mockResolvedValue({ success: true, data: '0xa9059cbb' });
+      await mod.openSend({ chainId: 100, tokenKey: xdai.key, recipient: ADDRESS, amount: '1' });
+      // The asset list is drawn with the 18-decimal entry.
+      elements['send-asset-btn'].dispatch('click');
+      // The list as drawn: xDAI, then USDC.
+      expect(elements['send-asset-list'].children).toHaveLength(2);
+      const stale = elements['send-asset-list'].children[1];
+      // The list comes: USDC is 6 decimals; xDAI, the selection, is unchanged.
+      state.walletState.registeredTokens = { [xdai.key]: xdaiEntry, [usdc.key]: { ...usdcEntry, decimals: 6 } };
+      registryListeners.forEach((fn) => fn());
+      expect(elements['sidebar-send'].classList.contains('hidden')).toBe(false);
+      // A click already on its way on the old list's USDC: the pick is today's entry.
+      stale.dispatch('click');
+      elements['send-continue-btn'].dispatch('click');
+      for (let i = 0; i < 4; i += 1) await flush();
+      expect(window.wallet.parseAmount).toHaveBeenLastCalledWith('1', 6);
     });
 
     test('an entry read again as it was leaves the review', async () => {

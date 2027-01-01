@@ -237,19 +237,17 @@ describe('NamingConfig', () => {
     expect(client.sent[2][2].rpc[0].endpoint).not.toBe(params.rpc[0].endpoint);
   });
 
-  test("the first snapshot waits for the core's built-in chains: Ethereum's policy is read from them", async () => {
-    // Before main holds the core's list the registry has no Ethereum
+  test("the first snapshot waits for this start's built-in chains: Ethereum's policy is read from them", async () => {
+    // Before the start's list the registry has no Ethereum
     // (networks/core-builtins.js), and the snapshot would take defaults.
     let read;
+    const list = new Promise((resolve) => (read = resolve));
     let network = null;
     const ethereum = sources().registry.getNetwork();
     const client = fakeClient();
+    const builtinsReadyFor = jest.fn(() => list);
     const config = make(client, {
-      registry: {
-        ...sources().registry,
-        getNetwork: () => network,
-        builtinsReady: () => new Promise((resolve) => (read = resolve)),
-      },
+      registry: { ...sources().registry, getNetwork: () => network, builtinsReadyFor },
     });
     client.start();
     const ready = config.whenReady();
@@ -258,16 +256,21 @@ describe('NamingConfig', () => {
     network = ethereum;
     read();
     expect(await ready).toBe(true);
+    expect(builtinsReadyFor).toHaveBeenCalledWith(client.current);
     expect(client.sent[0][2].policy).toEqual({ order: ['myotis', 'quorum'], prefer_verified: true });
   });
 
-  test('a start whose list failed configures nothing, rather than a default policy', async () => {
+  test('a start without a valid list sends no policy or availability, at first or later', async () => {
     const refused = Object.assign(new Error('too old'), { code: 'builtins_unsupported' });
     const client = fakeClient();
     const config = make(client, {
-      registry: { ...sources().registry, builtinsReady: () => Promise.reject(refused) },
+      registry: { ...sources().registry, builtinsReadyFor: () => Promise.reject(refused) },
     });
     client.start();
+    expect(await config.whenReady()).toBe(false);
+    // A settings change or an RPC key change, and a Myotis transition, after it.
+    await expect(config.configure({ reset: true })).rejects.toMatchObject({ code: 'builtins_unsupported' });
+    await expect(config.availability()).rejects.toMatchObject({ code: 'builtins_unsupported' });
     expect(await config.whenReady()).toBe(false);
     expect(client.sent).toEqual([]);
   });

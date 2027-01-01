@@ -20,7 +20,12 @@ function fakeClient(...answers) {
     if (next instanceof Error) throw next;
     return next;
   });
-  client.start = (hello = HELLO) => client.emit('ready', hello);
+  let number = 0;
+  client.start = (hello = HELLO) => {
+    number += 1;
+    client.current = { number };
+    client.emit('ready', hello);
+  };
   client.exit = () => client.emit('exit', {});
   return client;
 }
@@ -99,6 +104,10 @@ describe('adopt', () => {
     'no Ethereum, whose policy naming reads': (a) => {
       a.chains = a.chains.filter((c) => c.chain_id !== 1);
       a.tokens = a.tokens.filter((t) => t.chain_id !== 1);
+    },
+    'Ethereum alone, without Gnosis Chain': (a) => {
+      a.chains = a.chains.filter((c) => c.chain_id === 1);
+      a.tokens = a.tokens.filter((t) => t.chain_id === 1);
     },
     'tokens not a list': (a) => (a.tokens = {}),
     'a chain ID that is a string': (a) => (a.chains[1].chain_id = '100'),
@@ -232,7 +241,7 @@ describe('each start of the core', () => {
     expect(client.request).toHaveBeenCalledTimes(2);
   });
 
-  test('a read that fails is tried again, after 1, 2, 4, 8 and 16 s, then the start fails', async () => {
+  test('a read that fails is tried again, after 1, 2, 4, 8 and 16 s, then the start fails, visibly', async () => {
     jest.useFakeTimers();
     const client = fakeClient(failure('timeout'));
     builtins.attachCore(client);
@@ -246,6 +255,95 @@ describe('each start of the core', () => {
     await jest.advanceTimersByTimeAsync(0);
     expect(client.request).toHaveBeenCalledTimes(1 + builtins.RETRY_DELAYS_MS.length);
     expect(waiting).toMatchObject({ status: 'failed', code: 'builtins_unavailable' });
+    expect(waiting.message).toMatch(/couldn't read/);
+  });
+
+  test('a failed start goes on reading on the same core, once for everyone, and its list configures what waited', async () => {
+    jest.useFakeTimers();
+    const client = fakeClient(...Array(1 + builtins.RETRY_DELAYS_MS.length).fill(failure('timeout')), coreBuiltinsAnswer());
+    builtins.attachCore(client);
+    const listener = jest.fn();
+    builtins.onChange(listener);
+    client.start();
+    const gen = client.current;
+    await jest.advanceTimersByTimeAsync(builtins.RETRY_DELAYS_MS.reduce((a, b) => a + b, 0));
+    // Failed: every wait fails at once, however many ask.
+    await expect(builtins.ready()).rejects.toMatchObject({ code: 'builtins_unavailable' });
+    await expect(builtins.readyFor(gen)).rejects.toMatchObject({ code: 'builtins_unavailable' });
+    await expect(builtins.ready()).rejects.toMatchObject({ code: 'builtins_unavailable' });
+    const reads = client.request.mock.calls.length;
+    // One read goes on after 30 s, not one per wait.
+    await jest.advanceTimersByTimeAsync(builtins.RETRY_LATER_MS);
+    expect(client.request).toHaveBeenCalledTimes(reads + 1);
+    await expect(builtins.readyFor(gen)).resolves.toBeUndefined();
+    await expect(builtins.ready()).resolves.toBeUndefined();
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  test('a failed start with a copy in hand from before still tells the listeners when it recovers', async () => {
+    jest.useFakeTimers();
+    const client = fakeClient(coreBuiltinsAnswer());
+    builtins.attachCore(client);
+    client.start();
+    await jest.advanceTimersByTimeAsync(0);
+    const listener = jest.fn();
+    builtins.onChange(listener);
+    client.exit();
+    client.request.mockReset();
+    let calls = 0;
+    client.request.mockImplementation(async () => {
+      calls += 1;
+      if (calls <= 1 + builtins.RETRY_DELAYS_MS.length) throw failure('timeout');
+      return coreBuiltinsAnswer();
+    });
+    client.start();
+    await jest.advanceTimersByTimeAsync(builtins.RETRY_DELAYS_MS.reduce((a, b) => a + b, 0));
+    await expect(builtins.readyFor(client.current)).rejects.toMatchObject({ code: 'builtins_unavailable' });
+    await jest.advanceTimersByTimeAsync(builtins.RETRY_LATER_MS);
+    await expect(builtins.readyFor(client.current)).resolves.toBeUndefined();
+    // The same list as before, but what waited for this start goes now.
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  test('incompatible and invalid answers stay failed: no later read', async () => {
+    jest.useFakeTimers();
+    const bad = coreBuiltinsAnswer();
+    bad.tokens[0].address = bad.tokens[0].address.toLowerCase();
+    for (const [answer, code] of [
+      [failure('unknown_method'), 'builtins_unsupported'],
+      [bad, 'builtins_invalid'],
+    ]) {
+      const client = fakeClient(answer);
+      builtins._reset();
+      builtins.attachCore(client);
+      client.start();
+      await jest.advanceTimersByTimeAsync(0);
+      await expect(builtins.ready()).rejects.toMatchObject({ code });
+      await jest.advanceTimersByTimeAsync(10 * builtins.RETRY_LATER_MS);
+      expect(client.request).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  test("readyFor answers for its own start only: a restart's, whatever the copy; an ended one's fails", async () => {
+    const client = fakeClient(coreBuiltinsAnswer());
+    builtins.attachCore(client);
+    client.start();
+    const first = client.current;
+    await tick();
+    await expect(builtins.readyFor(first)).resolves.toBeUndefined();
+    client.exit();
+    client.request.mockImplementationOnce(() => new Promise(() => {}));
+    client.start();
+    await expect(builtins.readyFor(first)).rejects.toMatchObject({ code: 'builtins_unavailable' });
+    const second = outcome(builtins.readyFor(client.current));
+    await tick();
+    expect(second.status).toBe('pending');
+    // Its start ending fails its wait; a wait for whichever is current goes on.
+    const current = outcome(builtins.ready());
+    client.exit();
+    await tick();
+    expect(second).toMatchObject({ status: 'failed', code: 'builtins_unavailable' });
+    expect(current.status).toBe('pending');
   });
 
   test('a retry that answers makes the start ready', async () => {

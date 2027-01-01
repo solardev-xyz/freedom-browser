@@ -213,9 +213,14 @@ describe("the built-in chains are the core's (freedom-core #784)", () => {
   });
 
   test("chains.json makes no chain built in; a core chain it doesn't name gets the defaults", () => {
-    setFiles({ core: coreAnswer({ '1': CHAINS['1'], '8453': { chainId: 8453, name: 'Base', nativeSymbol: 'ETH' } }) });
-    expect(Object.keys(registry.getAllNetworks()).sort()).toEqual(['1', '8453']);
-    expect(registry.getNetwork(100)).toBeNull();
+    setFiles({
+      // chains.json has settings for 137, which the core doesn't list...
+      chains: { ...CHAINS, '137': { chainId: 137, name: 'Polygon', nativeSymbol: 'POL', verification: { primary: 'quorum' } } },
+      // ...and none for 8453, which it does.
+      core: coreAnswer({ ...CHAINS, '8453': { chainId: 8453, name: 'Base', nativeSymbol: 'ETH' } }),
+    });
+    expect(Object.keys(registry.getAllNetworks()).sort()).toEqual(['1', '100', '8453']);
+    expect(registry.getNetwork(137)).toBeNull();
     expect(registry.getNetwork(8453)).toMatchObject({ name: 'Base', builtin: true, verification: { primary: 'direct' } });
   });
 

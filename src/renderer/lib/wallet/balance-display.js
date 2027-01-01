@@ -49,6 +49,16 @@ export function onBalancesShown(fn) {
   balanceListeners.push(fn);
 }
 
+/**
+ * The token the wallet has under `key` now, as the asset lists hand it out
+ * (`{ key, ...entry }`), or null. A form resolves its asset by key with it,
+ * never from a list drawn before the registry was read again.
+ */
+export function tokenByKey(key) {
+  const entry = typeof key === 'string' ? walletState.registeredTokens?.[key] : null;
+  return entry ? { key, ...entry } : null;
+}
+
 const registryListeners = [];
 /**
  * Run `fn` each time the chain registry is read again (loadChainRegistry):

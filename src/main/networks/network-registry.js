@@ -479,6 +479,13 @@ function builtinsReady() {
   return coreBuiltins.ready();
 }
 
+// The gate the core's chain data and naming send every snapshot, endpoint
+// sync and availability change through: the start of the core with client
+// generation `gen` has answered a valid list (core-builtins.js readyFor).
+function builtinsReadyFor(gen) {
+  return coreBuiltins.readyFor(gen);
+}
+
 // What a change to the user's chains answers while main has no list.
 const NO_BUILTINS = "Freedom can't change its chains until it has read its built-in chains from the identity core";
 
@@ -836,4 +843,5 @@ module.exports = {
   removeCustomChain,
   invalidate,
   builtinsReady,
+  builtinsReadyFor,
 };
