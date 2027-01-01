@@ -316,33 +316,33 @@ describeWithVectors(['keys.json', 'swarm.json'], 'the late refusal, the timeout 
       for (const variant of variants) expect(problemsOf(kase, record(variant)).length).toBeGreaterThan(0);
     });
   });
+  // freedom-core #783 (deviation `feed-write-before-prompt`): the core's
+  // description refuses a write whose publisher can't sign before its
+  // prompt, so main shows none, writes nothing and sends nothing.
   describe.each(['update-feed-ethereum-wallet-feed', 'write-feed-ethereum-wallet-feed'])('%s: a publisher that can\'t sign', (id) => {
     const kase = caseOf(id);
     const [step] = kase.steps;
     const recorded = step.events.find((event) => event.prompt).prompt;
     const view = viewWanted(kase, step, MAIN_WALLET);
     const publisher = publisherWanted(kase, step, MAIN_WALLET);
-    const record = (shown) =>
-      run(kase, step, {
-        outcome: { error: step.error },
-        requests: requestsOf(step),
-        prompts: [{ kind: 'swarm.feed', view: shown, answer: { approve: true, choices: {} }, submitted: {} }],
-        sent: [],
-      });
-
-    test('the core\'s main wallet, on the publisher and its row alike, holds', () => {
-      expect(recorded.view.identities.find((identity) => identity.id === 'ethereum-wallet:0')).toMatchObject({ label: 'Ethereum wallet', owner: null });
-      expect(publisher).toMatchObject({ id: 'ethereum-wallet:0', label: 'Main Wallet', owner: MAIN_WALLET, unavailable: true });
-      expect(problemsOf(kase, record({ ...view, publisher }))).toEqual([]);
+    const record = ({ prompts = [], sent = [], after = { feeds: kase.feeds ?? null, history: [] } } = {}) => ({
+      ...run(kase, step, { outcome: { error: step.error }, requests: [], prompts, sent }),
+      after,
     });
 
-    test('its row in the reference\'s form while the publisher shows the main wallet fails', () => {
-      const identities = view.identities.map((identity) =>
-        identity.id === 'ethereum-wallet:0' ? { ...identity, label: 'Ethereum wallet', owner: null } : identity
-      );
-      expect(problemsOf(kase, record({ ...view, identities, publisher }))).toEqual([
-        expect.stringContaining('step 0: the feed prompt listed'),
-      ]);
+    test("the description's refusal, with no prompt, nothing sent and nothing written, holds", () => {
+      expect(recorded.kind).toBe('swarm.feed');
+      expect(publisher).toMatchObject({ id: 'ethereum-wallet:0', unavailable: true });
+      expect(problemsOf(kase, record())).toEqual([]);
+    });
+
+    test("the feed prompt as the reference showed it, a request sent, or the reference's stores each fail", () => {
+      const prompt = { kind: 'swarm.feed', view: { ...view, publisher }, answer: { approve: true, choices: {} }, submitted: {} };
+      expect(problemsOf(kase, record({ prompts: [prompt] })).length).toBeGreaterThan(0);
+      expect(problemsOf(kase, record({ sent: [{ method: step.method, approval: 'user' }] })).length).toBeGreaterThan(0);
+      if (kase.after.feeds !== (kase.feeds ?? null)) {
+        expect(problemsOf(kase, record({ after: kase.after })).length).toBeGreaterThan(0);
+      }
     });
   });
 });
@@ -383,5 +383,41 @@ describeWithVectors(['swarm.json'], "the steps the core's params check refuses f
       ownerFirst: OWNER_FIRST.size,
     });
     for (const method of methods) expect(PARAMS_CHECKED.has(method)).toBe(true);
+  });
+});
+
+// freedom-core #783: the fixed feed writes main refuses before their prompt,
+// the core's description answering them (design 0015's deviation
+// `feed-write-before-prompt`; `refusedByDescription`): the five the
+// reference prompted for and then refused on the feed's state.
+describeWithVectors(['swarm.json', 'keys.json'], "the feed writes the core's description refuses before their prompt", () => {
+  const { refusedByCheck, refusedByDescription } = require('./swarm-contract-compare');
+  const cases = [];
+  (function walk(x) {
+    if (Array.isArray(x)) x.forEach(walk);
+    else if (x && typeof x === 'object') {
+      if (x.id && Array.isArray(x.steps)) cases.push(x);
+      else Object.values(x).forEach(walk);
+    }
+  })(swarmVectors('swarm.json'));
+
+  test('no feed of that name, or an Ethereum wallet publisher: five steps, each its recorded refusal', () => {
+    const refused = [];
+    for (const kase of cases) {
+      kase.steps.forEach((step, k) => {
+        const described = refusedByDescription(kase, k);
+        if (!described) return;
+        // Never one the params check refuses first.
+        expect(refusedByCheck(kase, k)).toBeNull();
+        refused.push([`${kase.id}/${k}`, described.answer.error.data?.reason ?? described.answer.error.code]);
+      });
+    }
+    expect(refused.sort()).toEqual([
+      ['update-feed-ethereum-wallet-feed/0', -32603],
+      ['update-feed-feed-id-invalid-name/0', 'feed_not_found'],
+      ['update-feed-feed-not-found/0', 'feed_not_found'],
+      ['write-feed-ethereum-wallet-feed/0', -32603],
+      ['write-feed-feed-not-found/0', 'feed_not_found'],
+    ]);
   });
 });

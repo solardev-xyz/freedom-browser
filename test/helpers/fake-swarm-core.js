@@ -54,6 +54,10 @@ const { registerSwarmShell } = require('../../src/main/core/swarm-shell');
 
 const STREAM_KINDS = new Set([KIND_DATA, KIND_END, KIND_ABORT, KIND_STREAM_CREDIT]);
 const isParamsCheck = (m) => m.method === 'swarm.describe' && m.params?.check === 'params';
+// The writes the core describes before main's prompt (freedom-core #783).
+const DESCRIBED_WRITES = new Set(['swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_signIn']);
+const isWriteDescription = (m) =>
+  m.method === 'swarm.describe' && m.params?.check === undefined && DESCRIBED_WRITES.has(m.params?.method?.string);
 
 // Real turns of the event loop, whatever Jest has done to the global timers
 // (it fakes the globals only).
@@ -85,6 +89,11 @@ class FakeSwarmCore extends EventEmitter {
     // { code, message } }` for a protocol error, or undefined to leave it
     // unanswered for the test; none set, every check passes.
     this.paramsCheck = null;
+    // freedom-core #783's description of an update, an entry or a sign-in
+    // (`swarm.describe` of one, no `check`), answered as it comes:
+    // `describeWrite(params)` gives the reply's `result`, `{ fail }` or
+    // undefined, as `paramsCheck` does; none set, it is left for the test.
+    this.describeWrite = null;
     this.reassembler = new Reassembler();
     this.stdin = new Writable({
       write: (chunk, _encoding, callback) => {
@@ -119,6 +128,13 @@ class FakeSwarmCore extends EventEmitter {
   onMessage(message) {
     if (message?.type === 'request' && message.method === 'swarm.describe' && message.params?.check === 'params') {
       const answer = this.paramsCheck ? this.paramsCheck(message.params) : { result_typed: { null: true } };
+      if (answer === undefined) return;
+      if (answer.fail) this.send({ type: 'response', id: message.id, error: answer.fail });
+      else this.respond(message.id, answer);
+      return;
+    }
+    if (message?.type === 'request' && isWriteDescription(message) && this.describeWrite) {
+      const answer = this.describeWrite(message.params);
       if (answer === undefined) return;
       if (answer.fail) this.send({ type: 'response', id: message.id, error: answer.fail });
       else this.respond(message.id, answer);
@@ -202,9 +218,20 @@ class FakeSwarmCore extends EventEmitter {
     this.send({ type: 'response', id, result });
   }
 
-  /** Main's requests named `method`: a `swarm.describe` that is a params check isn't one (`checks()`). */
+  /**
+   * Main's requests named `method`: a `swarm.describe` that is a params
+   * check isn't one (`checks()`), nor a write's description
+   * (`descriptions()`).
+   */
   requests(method) {
-    return this.messages.filter((m) => m?.type === 'request' && m.method === method && !isParamsCheck(m));
+    return this.messages.filter(
+      (m) => m?.type === 'request' && m.method === method && !isParamsCheck(m) && !isWriteDescription(m)
+    );
+  }
+
+  /** Main's descriptions of a write (`swarm.describe` of an update, an entry or a sign-in, freedom-core #783). */
+  descriptions() {
+    return this.messages.filter((m) => m?.type === 'request' && isWriteDescription(m));
   }
 
   /** Main's params checks (`swarm.describe` with `check: "params"`, freedom-core #766). */

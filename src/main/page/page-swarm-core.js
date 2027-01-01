@@ -71,6 +71,13 @@
  *     signal, with no `approval`; its parent takes the `swarm.describe` row
  *     with the add's params. `swarm_addBatch` and `swarm_signIn` always
  *     carry their `approval` (the core refuses either without one).
+ *   - **A write's description** (freedom-core #783, design 0015's amendment
+ *     "A feed write's publisher before its prompt"): `swarm.describe` of a
+ *     `swarm_updateFeed` or `swarm_writeFeedEntry` (the write's refusal
+ *     before any node call, or the publisher it signs with) and of a
+ *     `swarm_signIn` (its params' refusal, or when its expiry brings it),
+ *     sent as the params check is, as a call of its own with no parent
+ *     (`describeWrite`).
  */
 
 const defaultLog = require('../logger');
@@ -132,6 +139,10 @@ const VAULT_TIMER_METHODS = new Set([
   // The storage sign-in the vault signs with the Bee wallet (#1416).
   'swarm_signIn',
 ]);
+
+// The writes the core describes before main's prompt (freedom-core #783):
+// a fixed feed's update and entry, and a sign-in.
+const DESCRIBED_WRITES = new Set(['swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_signIn']);
 
 // The methods whose request is only ever main's after its prompt or the
 // site's rule (#1416): never sent without how main approved it, which the
@@ -529,45 +540,90 @@ function createSwarmCoreExecute(deps = {}) {
    * `check` member past an unapproved request's size) can't be made: the
    * request decides.
    */
-  execute.checkParams = async function checkParams(method, params, key, { context = null, approved = true } = {}) {
-    if (!context?.requester) return null;
-    if (bindingOf(context.requester) === false) return error(NO_ADDRESS).error;
+  /**
+   * A `swarm.describe` of a page's request sent as a call of its own (the
+   * params check's, `check`, and a write's description): the request's
+   * typed params exactly as `swarm.request` would carry them, bytes past
+   * the inline bound as part descriptors, with its page, deadline and
+   * cancel; no parent and no part (the core asks for none). Resolves `{
+   * reply }`, the core's answer as it came; `{ refused }`, the request's
+   * own answer for one main couldn't send (NOT_RUNNING, NO_ADDRESS,
+   * INVALID_PARAMS, TOO_LARGE with the approval it goes with, or the
+   * client's failure); `{ unasked }` for a describe past its frame where
+   * the request fits; or `{ failed, written }`, the client's error, and
+   * whether the call was written.
+   */
+  async function askDescribe(method, params, context, { approved, check }) {
+    if (bindingOf(context.requester) === false) return { refused: error(NO_ADDRESS).error };
     const client = read(coreClient);
-    if (!client || !read(swarmShell)) return error(NOT_RUNNING).error;
+    if (!client || !read(swarmShell)) return { refused: error(NOT_RUNNING).error };
     let typed;
     try {
       ({ typed } = encodeRequest(method, params, false).encoded);
     } catch {
-      return error(INVALID_PARAMS).error;
+      return { refused: error(INVALID_PARAMS).error };
     }
     const deadlineMs = methodRow('swarm', method)?.timeoutMs ?? null;
     const requestContext = { caller: 'page', page: pageContextOf(context) };
     const sent = { method: { string: method }, params: typed };
     if (approved) sent.approval = 'user';
     if (deadlineMs !== null) sent.deadline_ms = deadlineMs;
-    if (!client.fitsOneFrame(METHOD, sent, requestContext)) return error(TOO_LARGE).error;
-    const body = { method: { string: method }, params: typed, check: 'params' };
+    if (!client.fitsOneFrame(METHOD, sent, requestContext)) return { refused: error(TOO_LARGE).error };
+    const body = { method: { string: method }, params: typed };
+    if (check) body.check = 'params';
     if (deadlineMs !== null) body.deadline_ms = deadlineMs;
-    if (!client.fitsOneFrame(DESCRIBE, body, requestContext)) return null;
+    if (!client.fitsOneFrame(DESCRIBE, body, requestContext)) return { unasked: true };
     let written = false;
-    let reply;
     try {
-      reply = await client.request(DESCRIBE, body, requestContext, {
+      const reply = await client.request(DESCRIBE, body, requestContext, {
         watchdogMs: watchdogMs(DESCRIBE, deadlineMs ?? undefined),
         signal: context.signal,
         onSent: () => {
           written = true;
         },
       });
+      return { reply };
     } catch (err) {
-      if (written && CHECK_NOT_MADE.has(err?.code)) return null;
-      return failure(err).error;
+      return { failed: err, written };
     }
+  }
+
+  execute.checkParams = async function checkParams(method, params, key, { context = null, approved = true } = {}) {
+    if (!context?.requester) return null;
+    const asked = await askDescribe(method, params, context, { approved, check: true });
+    if (asked.refused) return asked.refused;
+    if (asked.unasked) return null;
+    if (asked.failed) {
+      if (asked.written && CHECK_NOT_MADE.has(asked.failed?.code)) return null;
+      return failure(asked.failed).error;
+    }
+    const { reply } = asked;
     if (!isPlainObject(reply) || !Object.hasOwn(reply, 'error_typed') || Object.keys(reply).length !== 1) return null;
     const answer = pageAnswer(reply);
     const refusal = answer.error;
     if (!refusal || (refusal.code === NO_ANSWER.code && refusal.message === NO_ANSWER.message)) return null;
     return refusal;
+  };
+
+  /**
+   * The core's description of a page's write before main's prompt
+   * (freedom-core #783, design 0015's amendment "A feed write's publisher
+   * before its prompt": `swarm.describe { method, params, deadline_ms }`),
+   * for the methods it describes so (`DESCRIBED_WRITES`), as a call of its
+   * own (`askDescribe`). Answers the core's `{ result }` (an update's or
+   * entry's `{ identityId, owner }`, a sign-in's `{ expiry }`) or `{ error
+   * }`, the write's own refusal; or main's `{ error }` for a description
+   * it couldn't get: the request's own answer for one it couldn't send,
+   * the client's failure (a protocol error among them) for one the core
+   * didn't answer. Main asks nothing without it.
+   */
+  execute.describeWrite = async function describeWrite(method, params, key, { context = null } = {}) {
+    if (!DESCRIBED_WRITES.has(method) || !context?.requester) return error(UNAPPROVED);
+    const asked = await askDescribe(method, params, context, { approved: true, check: false });
+    if (asked.refused) return { error: asked.refused };
+    if (asked.unasked) return error(TOO_LARGE);
+    if (asked.failed) return failure(asked.failed);
+    return pageAnswer(asked.reply);
   };
 
   return execute;
@@ -587,6 +643,7 @@ function swarmCoreDependencies(deps = {}) {
     execute,
     describeAddBatch: (params, key, request) => execute.describe('swarm_addBatch', params, key, request),
     checkParams: (method, params, key, request) => execute.checkParams(method, params, key, request),
+    describeWrite: (method, params, key, request) => execute.describeWrite(method, params, key, request),
     endDocumentSubscriptions: (document) => subscriptions().cancelByDocument(document),
     endDocumentSubscription: (document, subscriptionId) => {
       try {

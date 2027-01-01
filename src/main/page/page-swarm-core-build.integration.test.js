@@ -1166,7 +1166,17 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     const midnight = { nonce: NONCE, expirationTime: '2030-01-01T24:00:00.0001Z' };
     expect(Number.isNaN(Date.parse(midnight.expirationTime))).toBe(true);
     expect(await check('swarm_signIn', midnight)).toBeNull();
-    expect(require(SRC_PATH('page/page-swarm.js')).signInExpiryRefusal('swarm_signIn', midnight)).toBeNull();
+    // The sign-in's description names that moment, which main holds to its
+    // own clock (freedom-core #783), and the refusal it brings.
+    const described = await backend.describeWrite('swarm_signIn', midnight, KEY, { context: contextOf('swarm_signIn', midnight) });
+    expect(described).toEqual({
+      result: {
+        expiry: {
+          ms: Date.UTC(2030, 0, 2),
+          refusal: { code: -32602, message: 'expirationTime is in the past', data: { reason: 'invalid_params' } },
+        },
+      },
+    });
   });
 
   // Codex on #1651 (A): params main itself won't send. A nonce or batch ID
