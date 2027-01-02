@@ -368,8 +368,8 @@ function createSwarmCoreExecute(deps = {}) {
    * where the request can't carry them, which `send` answers
    * INVALID_PARAMS.
    */
-  function encodeRequest(method, params, describe) {
-    const encoded = writePageParams(method, params);
+  function encodeRequest(method, params, describe, { lengthsOnly = false } = {}) {
+    const encoded = writePageParams(method, params, { lengthsOnly });
     const capture = captureOf(describe ? DESCRIBE : method, encoded);
     return { encoded, capture };
   }
@@ -564,12 +564,18 @@ function createSwarmCoreExecute(deps = {}) {
     if (bindingOf(context.requester) === false) return { refused: error(NO_ADDRESS).error };
     const client = read(coreClient);
     if (!client || !read(swarmShell)) return { refused: error(NOT_RUNNING).error };
+    // The params as the request would carry them, a part by its length
+    // alone: the core reads no part of a check or a description, so a large
+    // entry's bytes are copied once, for its request. The inline bytes
+    // (64 KiB each, 256 KiB in all) are written, and that copy reported.
     let typed;
+    let copies;
     try {
-      ({ typed } = encodeRequest(method, params, false).encoded);
+      ({ typed, copies } = encodeRequest(method, params, false, { lengthsOnly: true }).encoded);
     } catch {
       return { refused: error(INVALID_PARAMS).error };
     }
+    if (copies > 0) context.copied?.('typed-data');
     const deadlineMs = methodRow('swarm', method)?.timeoutMs ?? null;
     const requestContext = { caller: 'page', page: pageContextOf(context) };
     const sent = { method: { string: method }, params: typed };
@@ -627,8 +633,8 @@ function createSwarmCoreExecute(deps = {}) {
    * user's prompt, so the request it measures against one frame is the one
    * that prompt would send: with the user's approval, and for an update or
    * entry the owner it shows (`approved_owner`, at its width). A request
-   * the site's rule answers is sent with neither, and was measured so by
-   * the params check.
+   * the site's rule answers is sent with `approval: "auto"` (as wide as
+   * "user") and no owner, as the params check measured it.
    *
    * The measure is the client's own, at the ID it would give a request
    * now (as the params check's, freedom-browser #1651), not the one the

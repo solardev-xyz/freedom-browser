@@ -720,19 +720,28 @@ function ruleRefusal(out) {
   return out?.error?.code === 4100 && out.error.data?.reason === 'not_auto_approved';
 }
 
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
 /**
  * A sign-in's description as the core gives it (`swarm.describe`,
- * freedom-core #783): `{ expiry }`, null for a sign-in with no expiry, or `{
- * ms, refusal }`: from `ms` on (the core's reading of the page's expiry, in
- * milliseconds), the request's own refusal. Undefined for anything else.
+ * freedom-core #783), held to the page's own params: `{ expiry: null }`
+ * only for params with no `expirationTime` (absent or `undefined`, as the
+ * core reads them), else `{ expiry: { ms, refusal } }`, from `ms` on (the
+ * core's reading of the page's expiry, a safe integer of milliseconds) the
+ * request's own refusal (`{ code, message, data? }`). Main reads no date
+ * itself: it only checks that the answer is of that shape for those
+ * params. Undefined for any other answer, which the caller refuses.
  */
-function signInExpiry(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'expiry')) return undefined;
+function signInExpiry(value, params) {
+  if (!isPlainObject(value) || !Object.hasOwn(value, 'expiry')) return undefined;
+  const expires = isPlainObject(params) && params.expirationTime !== undefined;
   const { expiry } = value;
-  if (expiry === null) return null;
-  const refusal = expiry?.refusal;
-  if (!Number.isFinite(expiry?.ms) || !refusal || typeof refusal !== 'object') return undefined;
-  if (!Number.isSafeInteger(refusal.code) || typeof refusal.message !== 'string') return undefined;
+  if (expiry === null) return expires ? undefined : null;
+  if (!expires || !isPlainObject(expiry) || !Number.isSafeInteger(expiry.ms)) return undefined;
+  const { refusal } = expiry;
+  if (!isPlainObject(refusal) || !Number.isSafeInteger(refusal.code) || typeof refusal.message !== 'string') return undefined;
+  if (!Object.keys(refusal).every((name) => ['code', 'message', 'data'].includes(name))) return undefined;
+  if (Object.hasOwn(refusal, 'data') && !isPlainObject(refusal.data)) return undefined;
   return { ms: expiry.ms, refusal };
 }
 
@@ -1681,6 +1690,8 @@ function createSwarmDispatchers(deps = {}) {
     if (!grant.record) return error(NOT_CONNECTED);
     const late = await checkedAfterSheet(context, checked);
     if (late) return late;
+    // The site's grant the request goes on from.
+    let record = grant.record;
     // A sign-in's expiry, as the core reads it (freedom-core #783): the
     // core's description, once the site is connected, before anything is
     // asked or written; a sign-in main can't have described goes no
@@ -1690,9 +1701,16 @@ function createSwarmDispatchers(deps = {}) {
     if (method === 'swarm_signIn') {
       const described = await describeWrite(method, params, key, { context });
       if (described?.error) return { error: described.error };
-      expiry = signInExpiry(described?.result);
+      expiry = signInExpiry(described?.result, params);
       if (expiry === undefined) return { error: { code: INTERNAL_ERROR_CODE, message: 'Could not read the sign-in' } };
       if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+      // The site's grant as it is after the description's wait, never the
+      // copy read before it: a site disconnected meanwhile is refused, and
+      // one whose storage grant went is asked for it again.
+      const again = await observeGrant(context, keyless);
+      if (again.refused) return again.refused;
+      if (!again.record) return error(NO_LONGER_CONNECTED);
+      record = again.record;
     }
     const refusedParams = () =>
       expiry && Date.now() >= expiry.ms ? { ...expiry.refusal, ...(expiry.refusal.data ? { data: { ...expiry.refusal.data } } : {}) } : null;
@@ -1703,7 +1721,21 @@ function createSwarmDispatchers(deps = {}) {
     // A grant held before this request is the only one a rule may answer
     // under, as main's renderer had it: a fresh grant always asks, and the
     // grant's prompt grants access alone.
-    const heldBefore = Boolean(grant.record.storage?.grantedAt);
+    const heldBefore = Boolean(record.storage?.grantedAt);
+    // Right before each write the storage grant stands behind (the rule,
+    // the last use), under the site's lock: the core's record read there.
+    // A grant revoked meanwhile writes neither; the request goes to the
+    // core, which refuses it in its own words.
+    let storageGone = false;
+    const whileStorageHeld = (write) => async (page, beforeWrite) => {
+      const current = await confirmPermission(key);
+      if (!current) return false;
+      if (!current.storage?.grantedAt) {
+        storageGone = true;
+        return true;
+      }
+      return write(page, beforeWrite);
+    };
     if (!heldBefore) {
       const decision = await context.prompt({
         kind: 'swarm.storage',
@@ -1767,7 +1799,7 @@ function createSwarmDispatchers(deps = {}) {
             refused = await writeUnderKey(
               context,
               keyless,
-              (page, beforeWrite) => setAutoApprove(key, 'storage', true, page, { beforeWrite }),
+              whileStorageHeld((page, beforeWrite) => setAutoApprove(key, 'storage', true, page, { beforeWrite })),
               refusedParams
             );
           } catch (err) {
@@ -1779,14 +1811,17 @@ function createSwarmDispatchers(deps = {}) {
     }
     // The site's last use, as the chrome marked it before each call: not
     // for a call whose params went stale meanwhile (a sign-in's expiry),
-    // read again right before the core's write.
+    // read again right before the core's write, nor one whose storage grant
+    // went.
     try {
-      const refused = await writeUnderKey(
-        context,
-        keyless,
-        (page, beforeWrite) => updateLastUsed(key, page, beforeWrite),
-        refusedParams
-      );
+      const refused = storageGone
+        ? null
+        : await writeUnderKey(
+            context,
+            keyless,
+            whileStorageHeld((page, beforeWrite) => updateLastUsed(key, page, beforeWrite)),
+            refusedParams
+          );
       if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
@@ -2075,6 +2110,15 @@ function createSwarmDispatchers(deps = {}) {
         }
       }
       if (!(await context.nameHolds(nameCheck))) return noted(error(NO_ADDRESS));
+      // A fixed feed's description waited on the core: the site's
+      // connection read again after it, so a site disconnected meanwhile is
+      // refused, never asked. (What the prompt writes is checked again
+      // under the site's lock, as before.)
+      if (fixed) {
+        const still = await observeGrant(context, nameCheck);
+        if (still.refused) return noted(still.refused);
+        if (!still.record) return noted(error(NO_LONGER_CONNECTED));
+      }
       const decision = await context.prompt({ kind: 'swarm.feed', view, choices: feedChoices(view) });
       if (decision.error) return noted({ error: decision.error });
       if (decision.closed || decision.approve !== true) return noted(error(FEED_REJECTED));

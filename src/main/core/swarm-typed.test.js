@@ -151,6 +151,39 @@ describe('writePageParams', () => {
   const KIB = 1024;
   const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 
+  // freedom-core #787's review (browser #1664, A3): a check or a description
+  // carries the params as the request would, but the core reads no part of
+  // it, so a part is measured by its length alone and nothing is copied for
+  // it; inline data are written as ever.
+  test('lengthsOnly: the typed params of the full writing, each part its length alone, no copy for it', () => {
+    const cases = [
+      ['a large string, two UTF-8 bytes a character', 'swarm_writeFeedEntry', { name: 'n', data: 'é'.repeat(70 * KIB) }],
+      ['a lone surrogate in a large string, as U+FFFD', 'swarm_publishData', { data: `${'a'.repeat(70 * KIB)}\ud800` }],
+      ['large bytes of each kind', 'swarm_publishFiles', {
+        files: [
+          { path: 'a', bytes: new Uint8Array(80 * KIB) },
+          { path: 'b', bytes: new ArrayBuffer(90 * KIB) },
+          { path: 'c', bytes: { type: 'Buffer', data: new Array(100 * KIB).fill(1) } },
+        ],
+      }],
+      ['inline data past the inline total', 'swarm_publishFiles', {
+        files: Array.from({ length: 5 }, (_, i) => ({ path: String(i), bytes: new Uint8Array(60 * KIB) })),
+      }],
+    ];
+    for (const [what, method, params] of cases) {
+      const full = writePageParams(method, params);
+      const lengths = writePageParams(method, params, { lengthsOnly: true });
+      expect({ what, typed: lengths.typed }).toEqual({ what, typed: full.typed });
+      expect({ what, parts: [...lengths.parts].map(([part, held]) => [part, held.byteLength]) }).toEqual({
+        what,
+        parts: [...full.parts].map(([part, bytes]) => [part, bytes.byteLength]),
+      });
+      // Only what is written inline is copied.
+      const inlineCopies = full.copies - [...full.parts.values()].reduce((sum, bytes) => sum + (Buffer.isBuffer(bytes) ? bytes.byteLength : 0), 0);
+      expect({ what, copies: lengths.copies }).toEqual({ what, copies: inlineCopies });
+    }
+  });
+
   test('data where a method reads it: bytes of each kind, and a string as its UTF-8', () => {
     const bytes = new Uint8Array([1, 2, 3]);
     expect(writePageParams('swarm_publishData', { data: bytes }).typed).toEqual({

@@ -395,7 +395,7 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
       const grant = state.grants.get(key);
       if (!grant) return null;
       const covers = (rule) => (grant.autoApprove?.[rule] === true ? { [`${rule}SignerMatches`]: state.covers[rule] } : {});
-      return { ...grant, ...covers('feeds'), ...covers('signing') };
+      return { ...recordOf(key), ...covers('feeds'), ...covers('signing') };
     },
     setAutoApprove: async (key, type, enabled, page, extra) => {
       if (state.ruleGrantFails) {
@@ -1442,6 +1442,112 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
       expect(env.state.ruleGrants).toEqual([]);
       expect(env.core().requests('swarm.request')).toEqual([]);
     });
+  });
+
+  // Codex on #1664 (A1): what the site's grant was before the sign-in's
+  // description is not relied on after it. The description's reply held
+  // while the grant changes, then let go.
+  describe('the grant changing while the sign-in is described', () => {
+    const NONCE = { nonce: 'k7Xf2Qp9rTz4' };
+    // The description, held: answered by the test.
+    const hold = (env) => {
+      env.core().describeWrite = () => undefined;
+    };
+    const release = async (env) => {
+      await until(() => env.core().descriptions().length === 1, 'the description');
+      env.core().respond(env.core().descriptions()[0].id, typedResult({ expiry: null }));
+    };
+    const written = (env) => ({
+      prompts: env.prompts().map((p) => ({ kind: p.kind, grantMode: p.view.grantMode })),
+      storage: env.state.storageWrites.length,
+      rules: env.state.ruleGrants,
+      lastUsed: env.state.lastUsedWrites,
+      sent: env.core().requests('swarm.request').length,
+    });
+
+    test('the storage grant and its rule revoked: the grant is asked for again, never assumed; rejected, nothing written', async () => {
+      const env = await setup();
+      hold(env);
+      const asked = env.tab(WEB_URL).ask('swarm_signIn', NONCE);
+      await until(() => env.core().descriptions().length === 1, 'the description');
+      env.state.storage = false;
+      env.state.grants.get(WEB_KEY).autoApprove.storage = false;
+      await release(env);
+      await until(() => env.prompts().length === 1, 'a prompt');
+      env.decide(env.prompts()[0].handle, false);
+      expect(await asked).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+      expect(written(env)).toEqual({
+        prompts: [{ kind: 'swarm.storage', grantMode: true }],
+        storage: 0,
+        rules: [],
+        lastUsed: 0,
+        sent: 0,
+      });
+    });
+
+    test('the site disconnected: refused, with no prompt and nothing written', async () => {
+      const env = await setup();
+      hold(env);
+      const asked = env.tab(WEB_URL).ask('swarm_signIn', NONCE);
+      await until(() => env.core().descriptions().length === 1, 'the description');
+      env.state.grants.delete(WEB_KEY);
+      await release(env);
+      expect(await asked).toEqual({
+        error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+      });
+      expect(written(env)).toEqual({ prompts: [], storage: 0, rules: [], lastUsed: 0, sent: 0 });
+    });
+
+    test('the storage grant revoked while the sign-in\'s own prompt is open, "Always allow" chosen: no rule or last use written, and the core\'s refusal', async () => {
+      const env = await setup({ rules: { ...RULES, storage: false } });
+      const asked = env.tab(WEB_URL).ask('swarm_signIn', NONCE);
+      await until(() => env.prompts().length === 1, 'the sign-in prompt');
+      expect(env.prompts()[0].view.grantMode).toBe(false);
+      env.state.storage = false;
+      env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
+      const request = await env.swarmRequest();
+      const NOT_GRANTED = { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'storage_not_granted' } };
+      env.core().respond(request.id, { error_typed: writeTyped(NOT_GRANTED) });
+      expect(await asked).toEqual({ error: NOT_GRANTED });
+      expect({ rules: env.state.ruleGrants, lastUsed: env.state.lastUsedWrites }).toEqual({ rules: [], lastUsed: 0 });
+    });
+  });
+
+  // Codex on #1664 (A2): the core's answer for a sign-in is held to its
+  // params, with no date read by main: `expiry: null` only where the page
+  // gave no expiry, else a safe integer of milliseconds and the request's
+  // own refusal. Anything else fails closed, before any prompt or write.
+  test.each([
+    ['no expiry for params that give one', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: null }],
+    ['a moment past a safe integer', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: 1e28, refusal: { code: -32602, message: 'past' } } }],
+    ['a fractional moment', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: 1.5, refusal: { code: -32602, message: 'past' } } }],
+    ['a moment as text', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: '1893456000000', refusal: { code: -32602, message: 'past' } } }],
+    ['no refusal', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: 1893456000000 } }],
+    ['a refusal with another member', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: 1893456000000, refusal: { code: -32602, message: 'past', extra: 1 } } }],
+    ['a refusal whose data is no object', { expirationTime: '2030-01-01T00:00:00Z' }, { expiry: { ms: 1893456000000, refusal: { code: -32602, message: 'past', data: 'x' } } }],
+    ['an expiry for params that give none', {}, { expiry: { ms: 1893456000000, refusal: { code: -32602, message: 'past' } } }],
+    ['no expiry member', {}, {}],
+  ])("a sign-in answer with %s: refused, with no prompt and nothing written", async (_what, extra, answer) => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.state.storage = false;
+    env.core().describeWrite = () => typedResult(answer);
+    expect(await env.tab(WEB_URL).ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4', ...extra })).toEqual({
+      error: { code: -32603, message: 'Could not read the sign-in' },
+    });
+    expect({ prompts: env.prompts().length, storage: env.state.storageWrites, lastUsed: env.state.lastUsedWrites }).toEqual({
+      prompts: 0,
+      storage: [],
+      lastUsed: 0,
+    });
+  });
+
+  test('a sign-in whose expirationTime is undefined is one with no expiry', async () => {
+    const env = await setup({ rules: { ...RULES, storage: false } });
+    env.core().describeWrite = () => typedResult({ expiry: null });
+    const asked = env.tab(WEB_URL).ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4', expirationTime: undefined });
+    await until(() => env.prompts().length === 1, 'the sign-in prompt');
+    env.decide(env.prompts()[0].handle, false);
+    expect((await asked).error).toMatchObject({ code: 4001 });
   });
 
   test('without the grant: its prompt first, written for the page, then the sign-in\'s own prompt, which the rule of a fresh grant never answers', async () => {
@@ -2569,6 +2675,27 @@ describe("the rule's signer (freedom-cored 0.49.0, freedom-core #753)", () => {
     env.decide(env.prompts()[0].handle, false);
     expect((await asked).error).toMatchObject({ code: 4001 });
   }, 30_000);
+
+  // Codex on #1664 (A1): a site disconnected while a fixed feed's write
+  // is described is refused, never asked.
+  test('a site disconnected while a fixed feed\'s write is described: refused, with no prompt and nothing written', async () => {
+    const env = await setup({ rules: { ...RULES, feeds: false } });
+    env.state.identities = identities('app-scoped:b');
+    env.core().describeWrite = () => undefined;
+    const asked = env.tab().ask('swarm_writeFeedEntry', { name: 'blog', data: 'entry' });
+    await until(() => env.core().descriptions().length === 1, 'the description');
+    env.state.grants.delete(KEY);
+    env.core().respond(env.core().descriptions()[0].id, typedResult({ identityId: 'app-scoped:a', owner: OWNER_A }));
+    expect(await asked).toEqual({
+      error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+    });
+    expect({ prompts: env.prompts().length, sent: methodsOf(env), steps: env.state.signerSteps, feedGrants: env.state.feedGrants }).toEqual({
+      prompts: 0,
+      sent: [],
+      steps: [],
+      feedGrants: 0,
+    });
+  });
 
   // Codex on freedom-core #787 (B2): the description measures the request
   // at the ID the client would give one now, not the ID the approved write

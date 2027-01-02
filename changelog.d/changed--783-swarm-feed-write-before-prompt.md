@@ -1,2 +1,2 @@
 - A site's Swarm feed update that can't be written is now refused before Freedom asks you about it, with nothing saved ([freedom-core#783](https://github.com/solardev-xyz/freedom-core/issues/783))
-  - This covers a feed the site doesn't have, a feed whose publisher identity can't sign, and another wallet's feed; before, the feed screen came first, and approving it gave the site feed access for a write that then failed
+  - This covers a feed the site doesn't have, and a feed whose publisher identity can't sign; before, the feed screen came first, and approving it gave the site feed access for a write that then failed
