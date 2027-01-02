@@ -431,6 +431,9 @@ const HISTORY_UNAVAILABLE = Object.freeze({
   data: Object.freeze({ reason: 'unsupported_option', option: 'history' }),
 });
 const INTERNAL_ERROR_CODE = -32603;
+// A storage method's write whose storage grant the writer's read found gone
+// (page-swarm.js `storage`): nothing written, and no page error of main's.
+const STORAGE_GONE = Object.freeze({ reason: 'storage_gone' });
 // The key a keyless document's permission-free reads are rated on.
 const KEYLESS_BUCKET = '';
 
@@ -984,11 +987,11 @@ function createSwarmDispatchers(deps = {}) {
       if (!context.holdsKey()) return error(NO_ADDRESS);
       // What could have gone stale while the request waited (a sign-in's
       // expiry), read here and again by the writer right before the core's
-      // write, after its own read (`beforeWrite`): its refusal, and nothing
-      // written.
+      // write, after its own read (`beforeWrite`, given the record the
+      // writer read): its refusal, and nothing written.
       let stale = null;
-      const beforeWrite = () => {
-        stale = recheck?.() ?? null;
+      const beforeWrite = (record) => {
+        stale = recheck?.(record) ?? null;
         return stale === null;
       };
       if (!beforeWrite()) return { error: stale };
@@ -1690,7 +1693,9 @@ function createSwarmDispatchers(deps = {}) {
     if (!grant.record) return error(NOT_CONNECTED);
     const late = await checkedAfterSheet(context, checked);
     if (late) return late;
-    // The site's grant the request goes on from.
+    // The storage grant as the request found it, and the site's grant the
+    // request goes on from.
+    const grantedFirst = grant.record.storage?.grantedAt ?? null;
     let record = grant.record;
     // A sign-in's expiry, as the core reads it (freedom-core #783): the
     // core's description, once the site is connected, before anything is
@@ -1718,25 +1723,27 @@ function createSwarmDispatchers(deps = {}) {
     const staleBeforePrompt = refusedParams();
     if (staleBeforePrompt) return { error: staleBeforePrompt };
     const perCall = STORAGE_PER_CALL.has(method);
+    // Whether the grant's prompt is needed: the access the site has now.
     // A grant held before this request is the only one a rule may answer
-    // under, as main's renderer had it: a fresh grant always asks, and the
-    // grant's prompt grants access alone.
-    const heldBefore = Boolean(record.storage?.grantedAt);
+    // under, as main's renderer had it: that very grant, held when the
+    // request came and still (one given or given again meanwhile is a fresh
+    // grant, which always asks); and the grant's prompt grants access alone.
+    const heldNow = Boolean(record.storage?.grantedAt);
+    const heldBefore = heldNow && grantedFirst !== null && record.storage.grantedAt === grantedFirst;
     // Right before each write the storage grant stands behind (the rule,
-    // the last use), under the site's lock: the core's record read there.
-    // A grant revoked meanwhile writes neither; the request goes to the
-    // core, which refuses it in its own words.
+    // the last use), on the record the writer reads under the site's lock:
+    // a grant revoked meanwhile writes neither (`STORAGE_GONE`), and the
+    // request goes to the core, which refuses it in its own words. The
+    // expiry is read there too, as for every write.
     let storageGone = false;
-    const whileStorageHeld = (write) => async (page, beforeWrite) => {
-      const current = await confirmPermission(key);
-      if (!current) return false;
-      if (!current.storage?.grantedAt) {
-        storageGone = true;
-        return true;
-      }
-      return write(page, beforeWrite);
+    const recheckStorage = (current) =>
+      refusedParams() ?? (current && !current.storage?.grantedAt ? STORAGE_GONE : null);
+    const storageRefused = (refused) => {
+      if (refused?.error !== STORAGE_GONE) return refused;
+      storageGone = true;
+      return null;
     };
-    if (!heldBefore) {
+    if (!heldNow) {
       const decision = await context.prompt({
         kind: 'swarm.storage',
         view: storageView(method, true),
@@ -1796,11 +1803,13 @@ function createSwarmDispatchers(deps = {}) {
         if (decision.choices.alwaysAllow) {
           let refused;
           try {
-            refused = await writeUnderKey(
-              context,
-              keyless,
-              whileStorageHeld((page, beforeWrite) => setAutoApprove(key, 'storage', true, page, { beforeWrite })),
-              refusedParams
+            refused = storageRefused(
+              await writeUnderKey(
+                context,
+                keyless,
+                (page, beforeWrite) => setAutoApprove(key, 'storage', true, page, { beforeWrite }),
+                recheckStorage
+              )
             );
           } catch (err) {
             return { error: failure(err, 'Failed to save the storage rule') };
@@ -1816,11 +1825,8 @@ function createSwarmDispatchers(deps = {}) {
     try {
       const refused = storageGone
         ? null
-        : await writeUnderKey(
-            context,
-            keyless,
-            whileStorageHeld((page, beforeWrite) => updateLastUsed(key, page, beforeWrite)),
-            refusedParams
+        : storageRefused(
+            await writeUnderKey(context, keyless, (page, beforeWrite) => updateLastUsed(key, page, beforeWrite), recheckStorage)
           );
       if (refused) return refused;
     } catch {

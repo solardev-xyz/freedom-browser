@@ -413,8 +413,11 @@ const base64Of = (view) => Buffer.from(view.buffer, view.byteOffset, view.byteLe
  *
  * With `lengthsOnly`, for a call that carries the params but whose core
  * reads no part (the params check, a write's description): the same typed
- * params, but a part is only its length (`{ byteLength }`, from
- * `dataLength`, nothing copied); inline data are written as ever.
+ * params, but a string's part is only its UTF-8 length (`{ byteLength }`,
+ * `Buffer.byteLength`, nothing copied), which is exact and whose writing
+ * can't fail. Every other value is written as ever: bytes are already
+ * views, copied by nothing, and a `{ type: 'Buffer', data }` is converted,
+ * so what the conversion refuses is refused here too.
  *
  * @param {string} method
  * @param {*} params - as the page sent them
@@ -431,12 +434,12 @@ function writePageParams(method, params, { lengthsOnly = false } = {}) {
   const write = (value, path) => {
     const reads = dataAt(method, path);
     if (reads && (reads === 'data' || typeof value !== 'string')) {
-      const length = lengthsOnly ? dataLength(value) : null;
+      const length = lengthsOnly && typeof value === 'string' ? dataLength(value) : null;
       if (length !== null && !(length <= INLINE_BYTES && state.inline + length <= INLINE_TOTAL)) {
-        // A part's length alone, measured without a copy.
+        // A string's part by its UTF-8 length alone, measured without a copy.
         const part = parts.size;
         parts.set(part, { byteLength: length });
-        return typeof value === 'string' ? { string_bytes: length, part } : { bytes: length, kind: kindOf(value), part };
+        return { string_bytes: length, part };
       }
       const bytes = dataBytes(value);
       if (bytes) {

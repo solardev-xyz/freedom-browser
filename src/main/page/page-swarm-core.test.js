@@ -261,7 +261,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     return {
       ...grant,
       ...(state.messaging ? { messaging: { grantedAt: 1 } } : {}),
-      ...(state.storage ? { storage: { grantedAt: 1 } } : {}),
+      // `state.storage`: true (granted at 1), or the time it was granted.
+      ...(state.storage ? { storage: { grantedAt: state.storage === true ? 1 : state.storage } } : {}),
     };
   };
   // The core's description of an update or entry before main's prompt
@@ -349,7 +350,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     updateLastUsed: async (key, _page, beforeWrite) => {
       if (state.lastUsedFails) throw new Error('The identity core gave no answer');
       if (!state.grants.has(key)) return false;
-      if (beforeWrite && beforeWrite() === false) return false;
+      // The caller's last check, on the record the writer read.
+      if (beforeWrite && beforeWrite(recordOf(key)) === false) return false;
       state.lastUsedWrites += 1;
       return true;
     },
@@ -381,7 +383,7 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
     hasStorageGrant: () => state.storage,
     grantStorage: async (key, page, beforeWrite) => {
       if (!state.grants.has(key)) return false;
-      if (beforeWrite && beforeWrite() === false) return false;
+      if (beforeWrite && beforeWrite(recordOf(key)) === false) return false;
       state.storageWrites.push({ key, page });
       state.storage = true;
       return true;
@@ -403,6 +405,8 @@ async function setup({ poolBytes, rules = RULES, custody = false, manifest = nul
         state.ruleGrantFails = null;
         throw err;
       }
+      if (!state.grants.has(key)) return false;
+      if (enabled && extra?.beforeWrite && extra.beforeWrite(recordOf(key)) === false) return false;
       state.ruleGrants.push({ key, type, enabled, extra });
       return state.grants.has(key);
     },
@@ -1316,6 +1320,25 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     expect(env.core().requests('swarm.request')).toEqual([]);
   });
 
+  // Codex on #1664's second look (B2): a `{ type: 'Buffer', data }` past
+  // the inline total is converted by the params check as by the request, so
+  // one the conversion refuses is refused before the prompt, with no rule or
+  // last use written.
+  test("a Buffer JSON file past the inline total that the request can't write: refused before the prompt, nothing written", async () => {
+    const env = await setup({ rules: { ...RULES, publish: false } });
+    const files = [
+      ...Array.from({ length: 4 }, (_, i) => ({ path: `${i}.bin`, bytes: new Uint8Array(64 * KIB) })),
+      { path: 'x.bin', bytes: { type: 'Buffer', data: [1n] } },
+    ];
+    expect(await env.tab().ask('swarm_publishFiles', { files })).toEqual({ error: { code: -32602, message: 'Invalid parameters' } });
+    expect({ prompts: env.prompts().length, rules: env.state.ruleGrants, lastUsed: env.state.lastUsedWrites, sent: env.core().requests('swarm.request').length }).toEqual({
+      prompts: 0,
+      rules: [],
+      lastUsed: 0,
+      sent: 0,
+    });
+  });
+
   // Every tier main prompts for, and the two that hand over with no
   // prompt (an upload's status, a subscription): the refusal before the
   // prompt or the hand-off.
@@ -1483,6 +1506,46 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
         lastUsed: 0,
         sent: 0,
       });
+    });
+
+    // Codex on #1664's second look (B1): the current grant decides whether
+    // the grant's prompt is needed, but the rule answers only under the
+    // grant the request came with, held still: one given or given again
+    // meanwhile asks for the sign-in itself.
+    test.each([
+      ['given while it was described, with its rule', false, 5],
+      ['revoked and given again while it was described', true, 7],
+    ])('a storage grant %s: no grant prompt, but the sign-in is asked, never the rule\'s', async (_what, heldFirst, grantedAt) => {
+      const env = await setup();
+      env.state.storage = heldFirst;
+      hold(env);
+      const asked = env.tab(WEB_URL).ask('swarm_signIn', NONCE);
+      await until(() => env.core().descriptions().length === 1, 'the description');
+      env.state.storage = grantedAt;
+      env.state.grants.get(WEB_KEY).autoApprove.storage = true;
+      await release(env);
+      await until(() => env.prompts().length === 1, 'the sign-in prompt');
+      env.decide(env.prompts()[0].handle, false);
+      expect(await asked).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+      expect(written(env)).toEqual({
+        prompts: [{ kind: 'swarm.storage', grantMode: false }],
+        storage: 0,
+        rules: [],
+        lastUsed: 0,
+        sent: 0,
+      });
+    });
+
+    test('the same storage grant held throughout, with its rule: the rule answers, with no prompt', async () => {
+      const env = await setup();
+      hold(env);
+      const asked = env.tab(WEB_URL).ask('swarm_signIn', NONCE);
+      await release(env);
+      const request = await env.swarmRequest();
+      expect(request.params.approval).toBe('auto');
+      env.core().respond(request.id, typedResult({ message: 'm', signature: `0x${'11'.repeat(65)}`, address: `0x${'22'.repeat(20)}` }));
+      expect((await asked).result).toMatchObject({ message: 'm' });
+      expect(env.prompts()).toEqual([]);
     });
 
     test('the site disconnected: refused, with no prompt and nothing written', async () => {

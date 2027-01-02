@@ -178,10 +178,25 @@ describe('writePageParams', () => {
         what,
         parts: [...full.parts].map(([part, bytes]) => [part, bytes.byteLength]),
       });
-      // Only what is written inline is copied.
-      const inlineCopies = full.copies - [...full.parts.values()].reduce((sum, bytes) => sum + (Buffer.isBuffer(bytes) ? bytes.byteLength : 0), 0);
-      expect({ what, copies: lengths.copies }).toEqual({ what, copies: inlineCopies });
+      // Only a string's part goes uncopied.
+      const stringParts = [...lengths.parts.values()].reduce((sum, held) => sum + (held instanceof Uint8Array ? 0 : held.byteLength), 0);
+      expect({ what, copies: lengths.copies }).toEqual({ what, copies: full.copies - stringParts });
     }
+  });
+
+  // Codex on #1664 (B2): a `{ type: 'Buffer', data }` past the inline total
+  // is converted as ever under `lengthsOnly`, so what its conversion refuses
+  // (a bigint among its bytes) is refused by the check and the description
+  // too, not only by the request after its prompt.
+  test("lengthsOnly converts a Buffer JSON part, and refuses what its conversion refuses", () => {
+    const inline = Array.from({ length: 4 }, (_, i) => ({ path: String(i), bytes: new Uint8Array(64 * KIB) }));
+    const bad = { files: [...inline, { path: 'x', bytes: { type: 'Buffer', data: [1n] } }] };
+    expect(() => writePageParams('swarm_publishFiles', bad)).toThrow('Cannot convert a BigInt value to a number');
+    expect(() => writePageParams('swarm_publishFiles', bad, { lengthsOnly: true })).toThrow('Cannot convert a BigInt value to a number');
+    const good = { files: [...inline, { path: 'x', bytes: { type: 'Buffer', data: [1, 2] } }] };
+    const lengths = writePageParams('swarm_publishFiles', good, { lengthsOnly: true });
+    expect(lengths.parts.get(0)).toBeInstanceOf(Uint8Array);
+    expect([...lengths.parts.get(0)]).toEqual([1, 2]);
   });
 
   test('data where a method reads it: bytes of each kind, and a string as its UTF-8', () => {
