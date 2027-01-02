@@ -324,6 +324,10 @@ const METHOD_CLASSES = Object.freeze({
   'swarm.identities': IMMEDIATE,
   'swarm.history': IMMEDIATE,
   'swarm.manifest': IMMEDIATE,
+  // cored-v0.52.0 (freedom-core #788; design 0005, "Built-in chains and
+  // tokens"): the chains and tokens every app has built in, from constants,
+  // answered at once. Main doesn't ask it yet.
+  'builtins.list': IMMEDIATE,
   'chain.configure': IMMEDIATE,
   'chain.availability': IMMEDIATE,
   'chain.request': SESSION,
