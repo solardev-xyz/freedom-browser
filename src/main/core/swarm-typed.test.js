@@ -151,11 +151,13 @@ describe('writePageParams', () => {
   const KIB = 1024;
   const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 
-  // freedom-core #787's review (browser #1664, A3): a check or a description
-  // carries the params as the request would, but the core reads no part of
-  // it, so a part is measured by its length alone and nothing is copied for
-  // it; inline data are written as ever.
-  test('lengthsOnly: the typed params of the full writing, each part its length alone, no copy for it', () => {
+  // freedom-core #787's review (browser #1664, A3, then B2 and C1): a check or
+  // a description carries the params as the request would, but the core reads
+  // no part of it. So a string's part is measured by its UTF-8 length alone,
+  // with no copy. Bytes are views and copy nothing anyway. A `{ type: 'Buffer',
+  // data }` is still converted (a copy), so what the conversion refuses is
+  // refused here too. Inline data are written as ever.
+  test('lengthsOnly: the typed params of the full writing, a string part by its length alone, Buffer JSON converted', () => {
     const cases = [
       ['a large string, two UTF-8 bytes a character', 'swarm_writeFeedEntry', { name: 'n', data: 'é'.repeat(70 * KIB) }],
       ['a lone surrogate in a large string, as U+FFFD', 'swarm_publishData', { data: `${'a'.repeat(70 * KIB)}\ud800` }],

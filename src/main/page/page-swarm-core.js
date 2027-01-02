@@ -564,10 +564,13 @@ function createSwarmCoreExecute(deps = {}) {
     if (bindingOf(context.requester) === false) return { refused: error(NO_ADDRESS).error };
     const client = read(coreClient);
     if (!client || !read(swarmShell)) return { refused: error(NOT_RUNNING).error };
-    // The params as the request would carry them, a part by its length
-    // alone: the core reads no part of a check or a description, so a large
-    // entry's bytes are copied once, for its request. The inline bytes
-    // (64 KiB each, 256 KiB in all) are written, and that copy reported.
+    // The params as the request would carry them. The core reads no part of a
+    // check or a description, so a string part is measured by its length
+    // alone, and a large string entry's bytes are copied once, for its
+    // request. Bytes are views and copy nothing. A `{ type: 'Buffer', data }`
+    // is converted here too (a copy, reported), so its errors come before any
+    // prompt. The inline bytes (64 KiB each, 256 KiB in all) are written, and
+    // that copy reported.
     let typed;
     let copies;
     try {
