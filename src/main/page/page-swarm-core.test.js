@@ -36,7 +36,12 @@ jest.mock('../ant-manager', () => ({
 jest.mock('../core/dweb-verify', () => ({ dwebVerifier: () => null }));
 jest.mock('../core/naming', () => ({ namingDriver: () => null }));
 // The page's errors leave with no stored API key in them: none here.
-jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
+jest.mock('../networks/network-registry', () => ({
+  withoutApiKeys: (text) => String(text),
+  // Freedom sends on every chain in these tests (freedom-browser #1665).
+  chainSendable: () => true,
+  assertChainSendable: () => {},
+}));
 
 const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const { EventEmitter } = require('events');

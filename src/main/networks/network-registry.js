@@ -812,6 +812,60 @@ function addCustomChain(def, rpcUrls = []) {
   return { success: true, chainId: cid };
 }
 
+// freedom-browser #1665: Freedom supports only chains whose currency has 18
+// decimals. A custom chain saved before with others is kept, with its
+// payment history, but Freedom sends nothing on it: every send asks
+// `chainSendable` (a page's, the wallet's own, a held payment's, the
+// Agent's, an x402 payment's), and refuses with CHAIN_NOT_SENDABLE before
+// anything is approved or signed.
+const NATIVE_DECIMALS = 18;
+const CHAIN_NOT_SENDABLE =
+  "Freedom can't send on this chain: it supports only chains whose currency has 18 decimals. Nothing was sent.";
+
+/**
+ * A saved custom chain's currency decimals, read as its native token was
+ * saved with them before #1663: a whole number from 0 up (`Number()`, so
+ * null is 0 and "6" is 6), and 18 for anything else or none.
+ */
+function savedNativeDecimals(def) {
+  const decimals = Number(def?.nativeCurrency?.decimals);
+  return Number.isInteger(decimals) && decimals >= 0 ? decimals : NATIVE_DECIMALS;
+}
+
+/**
+ * The currency decimals of the chain `chainId` (a number, or its decimal
+ * or hex string): a built-in chain's the core's (18, core-builtins.js), a
+ * custom chain's as custom-chains.json saved them; null for a chain
+ * Freedom has neither way. A custom record at a built-in chain's ID, or
+ * under a key that isn't its own ID, is no chain of Freedom's (load()).
+ */
+function nativeDecimalsOf(chainId) {
+  const id = Number(chainId);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  const cid = String(id);
+  const builtin = coreBuiltins.chains()[cid];
+  if (builtin) return builtin.nativeCurrency?.decimals ?? NATIVE_DECIMALS;
+  const def = readCustomChains()?.[cid];
+  if (!def || typeof def !== 'object' || !ownChainRecord(cid, def)) return null;
+  return savedNativeDecimals(def);
+}
+
+/**
+ * Whether Freedom sends on the chain `chainId`: every chain but a custom
+ * one saved with currency decimals other than 18. One Freedom doesn't have
+ * isn't refused here; the send's own checks refuse it.
+ */
+function chainSendable(chainId) {
+  const decimals = nativeDecimalsOf(chainId);
+  return decimals === null || decimals === NATIVE_DECIMALS;
+}
+
+/** Throws CHAIN_NOT_SENDABLE (its code too) unless `chainSendable`. */
+function assertChainSendable(chainId) {
+  if (chainSendable(chainId)) return;
+  throw Object.assign(new Error(CHAIN_NOT_SENDABLE), { code: 'CHAIN_NOT_SENDABLE' });
+}
+
 /** The user-defined chain `chainId` as custom-chains.json holds it, or null. */
 function getCustomChain(chainId) {
   const stored = readCustomChains()[String(chainId)];
@@ -888,6 +942,10 @@ module.exports = {
   addCustomChain,
   getCustomChain,
   restoreCustomChain,
+  CHAIN_NOT_SENDABLE,
+  nativeDecimalsOf,
+  chainSendable,
+  assertChainSendable,
   removeCustomChain,
   invalidate,
   builtinsReady,

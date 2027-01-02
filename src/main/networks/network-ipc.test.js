@@ -30,6 +30,9 @@ function loadNetworkIpc(options = {}) {
     restoreCustomChain: jest.fn(),
     // The running core answered its built-in chains (core-builtins.js).
     builtinsReady: jest.fn(async () => {}),
+    // Freedom sends on every chain unless a test says (freedom-browser #1665).
+    chainSendable: jest.fn(() => true),
+    nativeDecimalsOf: jest.fn(() => 18),
     validateRpcUrl: jest.fn((url) =>
       typeof url === 'string' && url.startsWith('https://') ? null : 'RPC URL must use https://'
     ),
@@ -307,6 +310,31 @@ describe('network-ipc', () => {
     expect(ctx.chain.checkEndpointChain).not.toHaveBeenCalled();
     expect(ctx.chain.chainSettingsChanged).not.toHaveBeenCalled();
     expect(ctx.send).not.toHaveBeenCalled();
+  });
+
+  // freedom-browser #1665 (Codex on #1667, A1): the Settings page says why
+  // nothing is sent on a custom chain saved with other currency decimals.
+  // Main marks it, as network-registry.js `chainSendable` decides; a
+  // built-in chain is never asked.
+  test('get-config marks a custom chain Freedom sends nothing on', async () => {
+    const ctx = loadNetworkIpc({
+      registry: {
+        getAllNetworks: jest.fn(() => ({
+          1: { name: 'Ethereum', builtin: true },
+          777: { name: 'SixNet', builtin: false, nativeCurrency: { symbol: 'SIX', decimals: 6 } },
+          778: { name: 'EightNet', builtin: false, nativeCurrency: { symbol: 'E', decimals: 18 } },
+        })),
+        chainSendable: jest.fn((cid) => String(cid) !== '777'),
+        nativeDecimalsOf: jest.fn(() => 6),
+      },
+    });
+    const answer = await ctx.ipcMain.invoke('networks:get-config');
+    expect(answer.networks).toEqual({
+      1: { name: 'Ethereum', builtin: true },
+      777: { name: 'SixNet', builtin: false, nativeCurrency: { symbol: 'SIX', decimals: 6 }, sendable: false, currencyDecimals: 6 },
+      778: { name: 'EightNet', builtin: false, nativeCurrency: { symbol: 'E', decimals: 18 } },
+    });
+    expect(ctx.registry.chainSendable.mock.calls.map(([cid]) => String(cid)).sort()).toEqual(['777', '778']);
   });
 
   test('add-chain registers the native token of a catalog chain', async () => {

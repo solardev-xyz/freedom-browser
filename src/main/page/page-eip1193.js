@@ -331,8 +331,17 @@ function defaultDependencies() {
     // A Safe and the owners main's record lists, each one account the core
     // reads (safe-accounts.js), or ACCOUNT_UNKNOWN.
     checkSafeAccounts: (safeIndex) => require('../wallet/safe/safe-accounts').checkRecord(safeIndex),
+    // Why nothing is sent on `chainId`, or null when it may be
+    // (network-registry.js `chainSendable`, freedom-browser #1665).
+    unsendableChain: (chainId) => {
+      const registry = require('../networks/network-registry');
+      return registry.chainSendable(chainId) ? null : registry.CHAIN_NOT_SENDABLE;
+    },
   };
 }
+
+// A send whose chain couldn't be checked (freedom-browser #1665): refused.
+const CHAIN_UNCHECKED = "Freedom couldn't check this chain, so nothing was sent.";
 
 /**
  * The connect prompt's view, rebuilt to main's form from the core's, and
@@ -566,6 +575,7 @@ function createEip1193Relay(deps = {}) {
     chainServingGeneration,
     coreRequests,
     checkSafeAccounts,
+    unsendableChain,
   } = { ...defaultDependencies(), ...deps };
 
   // The requests main sent the core, while they run: shared with window.swarm
@@ -972,6 +982,24 @@ function createEip1193Relay(deps = {}) {
     // the request waits doesn't move its send or its signature to a chain
     // the page wasn't told (#938).
     const askedOn = askedChainOf(context, method);
+    // Nothing is sent on a chain whose currency doesn't have 18 decimals
+    // (freedom-browser #1665): a custom chain saved before with others.
+    // Refused here, before the core prepares, prompts or signs anything,
+    // so a site's "Always allow" rule sends nothing either. The chain is
+    // the one the core sends on: the page's own (an onchain app's), else
+    // the one it asked on, else Gnosis, which is built in.
+    if (method === SEND_METHOD) {
+      const sendChain = positive(context.requester?.chain) ?? askedOn;
+      if (sendChain !== null) {
+        let refusal;
+        try {
+          refusal = unsendableChain(sendChain);
+        } catch {
+          refusal = CHAIN_UNCHECKED;
+        }
+        if (refusal) return { error: { code: INTERNAL_ERROR_CODE, message: refusal } };
+      }
+    }
     let to = null;
     if (READS_CHAIN.has(method)) {
       try {

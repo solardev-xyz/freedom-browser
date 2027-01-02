@@ -117,7 +117,24 @@ async function getConfig() {
   const sources = registry.getEndpointSourceList().map((src) =>
     src.keyed ? { ...src, hasKey: withKey ? withKey.has(src.id) : null } : src
   );
-  return { networks: registry.getAllNetworks(), sources };
+  return { networks: withSendability(registry.getAllNetworks()), sources };
+}
+
+/**
+ * `networks` with each custom chain Freedom sends nothing on marked
+ * (`sendable: false`, and the currency decimals it was saved with), as
+ * network-registry.js `chainSendable` decides it: the Settings page says
+ * why on its page (freedom-browser #1665).
+ */
+function withSendability(networks) {
+  const out = {};
+  for (const [cid, network] of Object.entries(networks || {})) {
+    out[cid] =
+      network && !network.builtin && !registry.chainSendable(cid)
+        ? { ...network, sendable: false, currencyDecimals: registry.nativeDecimalsOf(cid) }
+        : network;
+  }
+  return out;
 }
 
 function normalizeChainForStorage(chain) {

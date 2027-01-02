@@ -3392,16 +3392,14 @@ freedomAPI.onSettingsUpdated?.((settings) => {
       }</div>`;
 
     // A custom chain saved before Freedom took only currencies of 18
-    // decimals (freedom-browser #1665), with others: its currency isn't in
-    // the wallet (token-registry.js leaves its native token out), so it
-    // can't be sent. Said, with what to do: correct a wrong count by adding
-    // the chain again with 18, or keep it for its history, which goes with
-    // it. Read as its native token was saved then: a whole number from 0
-    // up, else 18.
-    const currencyDecimals = Number(config.networks[cid]?.nativeCurrency?.decimals);
+    // decimals (freedom-browser #1665), with others: main marks it
+    // (`sendable: false`, network-ipc.js) and sends nothing on it. Said,
+    // with what to do: correct a wrong count by adding the chain again with
+    // 18, or keep it for its history, which goes with it.
+    const unsendable = config.networks[cid]?.sendable === false ? config.networks[cid] : null;
     const decimalsNotice =
-      isCustom && Number.isInteger(currencyDecimals) && currencyDecimals >= 0 && currencyDecimals !== 18
-        ? `<p class="rpc-status error" data-chain-decimals-notice style="margin-bottom: 16px">Its currency is saved with ${esc(String(currencyDecimals))} decimals. Freedom supports only chains whose currency has 18 decimals, so the wallet can't send it. If that number is wrong, remove this chain and add it again with 18. If it's right, keep the chain to keep its payment history.</p>`
+      isCustom && unsendable
+        ? `<p class="rpc-status error" data-chain-decimals-notice style="margin-bottom: 16px">Its currency is saved with ${esc(String(unsendable.currencyDecimals))} decimals. Freedom supports only chains whose currency has 18 decimals, so it sends nothing on this chain. If that number is wrong, remove this chain and add it again with 18. If it's right, keep the chain to keep its payment history.</p>`
         : '';
     view.innerHTML = `
       <button type="button" class="back-link" data-action="back">‹ Networks</button>

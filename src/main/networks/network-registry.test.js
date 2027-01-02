@@ -1008,3 +1008,68 @@ describe('a saved config naming a builtin that has left the catalog', () => {
     expect(written.endpointSources).toEqual({});
   });
 });
+
+// freedom-browser #1665: Freedom sends nothing on a custom chain saved with
+// currency decimals other than 18 (Codex on freedom-browser #1667, A1). The
+// saved number is read as its native token was saved before #1663: a whole
+// number from 0 up, else 18.
+describe('chainSendable', () => {
+  const custom = (cid, nativeCurrency) => ({ chainId: Number(cid), name: `Chain ${cid}`, nativeSymbol: 'C', ...(nativeCurrency === undefined ? {} : { nativeCurrency }) });
+
+  test('a built-in chain, a custom chain saved with 18 or none, and an unknown chain are sendable', () => {
+    setFiles({
+      custom: {
+        '777': custom('777', { symbol: 'C', decimals: 18 }),
+        '778': custom('778', { symbol: 'C', decimals: '18' }),
+        '779': custom('779'),
+        '780': custom('780', { symbol: 'C' }),
+        // Read as 18 then: not a whole number from 0 up.
+        '781': custom('781', { symbol: 'C', decimals: 1.5 }),
+        '782': custom('782', { symbol: 'C', decimals: -1 }),
+        '783': custom('783', { symbol: 'C', decimals: 'six' }),
+      },
+    });
+    for (const chainId of [1, 100, '100', '0x64', 777, 778, 779, 780, 781, 782, 783, 999, 0, -1, 'x', null, undefined]) {
+      expect([chainId, registry.chainSendable(chainId)]).toEqual([chainId, true]);
+      expect(() => registry.assertChainSendable(chainId)).not.toThrow();
+    }
+    expect(registry.nativeDecimalsOf(100)).toBe(18);
+    expect(registry.nativeDecimalsOf(777)).toBe(18);
+    expect(registry.nativeDecimalsOf(999)).toBeNull();
+  });
+
+  test('a custom chain saved with other decimals is not, with one error', () => {
+    setFiles({
+      custom: {
+        '777': custom('777', { symbol: 'C', decimals: 6 }),
+        '778': custom('778', { symbol: 'C', decimals: '6' }),
+        '779': custom('779', { symbol: 'C', decimals: null }),
+        '780': custom('780', { symbol: 'C', decimals: 0 }),
+        '781': custom('781', { symbol: 'C', decimals: 37 }),
+      },
+    });
+    for (const [chainId, decimals] of [[777, 6], ['0x309', 6], [778, 6], [779, 0], [780, 0], [781, 37]]) {
+      expect(registry.chainSendable(chainId)).toBe(false);
+      expect(registry.nativeDecimalsOf(chainId)).toBe(decimals);
+      expect(() => registry.assertChainSendable(chainId)).toThrow(
+        expect.objectContaining({ code: 'CHAIN_NOT_SENDABLE', message: registry.CHAIN_NOT_SENDABLE })
+      );
+    }
+    expect(registry.CHAIN_NOT_SENDABLE).toBe(
+      "Freedom can't send on this chain: it supports only chains whose currency has 18 decimals. Nothing was sent."
+    );
+  });
+
+  test("a custom record at a built-in chain's ID, or under another key, is no chain of Freedom's", () => {
+    setFiles({
+      custom: {
+        '100': custom('100', { symbol: 'C', decimals: 6 }),
+        '777': { ...custom('778', { symbol: 'C', decimals: 6 }) },
+      },
+    });
+    expect(registry.chainSendable(100)).toBe(true);
+    expect(registry.nativeDecimalsOf(100)).toBe(18);
+    expect(registry.chainSendable(777)).toBe(true);
+    expect(registry.nativeDecimalsOf(777)).toBeNull();
+  });
+});

@@ -143,7 +143,12 @@ jest.mock('./balance-service', () => ({}));
 jest.mock('./provider-manager', () => ({}));
 jest.mock('./chains', () => ({ getTxExplorerUrl: () => null, getChain: () => null, getAllChains: () => ({}) }));
 jest.mock('./rpc-manager', () => ({ retiredApiKeys: () => [], getEffectiveRpcUrls: () => [] }));
-jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
+jest.mock('../networks/network-registry', () => ({
+  withoutApiKeys: (text) => String(text),
+  // Freedom sends on every chain in these tests (freedom-browser #1665).
+  chainSendable: () => true,
+  assertChainSendable: () => {},
+}));
 jest.mock('./intent-ipc', () => ({ intentFailure: async () => ({}) }));
 // The account's pending nonce, as the chain answers it, and the bytes
 // broadcast, each named by its hash.

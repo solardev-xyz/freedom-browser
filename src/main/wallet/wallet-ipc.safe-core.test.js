@@ -44,7 +44,12 @@ jest.mock('../identity-manager', () => ({
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 jest.mock('./rpc-manager', () => ({ retiredApiKeys: () => [] }));
-jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
+jest.mock('../networks/network-registry', () => ({
+  withoutApiKeys: (text) => String(text),
+  // Freedom sends on every chain in these tests (freedom-browser #1665).
+  chainSendable: () => true,
+  assertChainSendable: () => {},
+}));
 jest.mock('./signers', () => ({ getSigner: jest.fn() }));
 jest.mock('./dapp-permissions', () => ({ getPermission: jest.fn(() => null), getSigningAutoApprove: jest.fn(() => false) }));
 jest.mock('../ens-resolver', () => ({ resolveEnsContent: jest.fn() }));

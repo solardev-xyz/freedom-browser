@@ -187,6 +187,8 @@ class AgentWalletController {
     this.resolveEnsAddress = options.resolveEnsAddress || resolveEnsAddress;
     this.buildErc20TransferData = options.buildErc20TransferData || buildErc20TransferData;
     this.parseAmount = options.parseAmount || parseAmount;
+    // Whether Freedom sends on a chain (network-registry.js, freedom-browser #1665).
+    this.chainSendable = options.chainSendable || ((chainId) => require('../networks/network-registry').chainSendable(chainId));
   }
 
   async transfer(input, context = {}) {
@@ -197,7 +199,13 @@ class AgentWalletController {
       );
     }
     abortIfRequested(context.signal);
+    // Nothing is sent on a chain whose currency doesn't have 18 decimals
+    // (freedom-browser #1665), an ERC-20 included: said before the asset,
+    // the fee or the balance is looked up (Codex on freedom-browser #1667,
+    // A4), so the Agent hears why, not that a currency is missing.
+    if (input.chainId) this.#assertChainSendable(input.chainId);
     const token = this.#resolveTransferToken(input.asset, input.chainId);
+    this.#assertChainSendable(token.chainId);
     const chain = this.getChain(token.chainId);
     if (!chain) {
       throw new AutomationError(
@@ -413,6 +421,15 @@ class AgentWalletController {
       cause: error,
       retryable: error.code === 'ACCOUNTS_UNAVAILABLE',
     });
+  }
+
+  #assertChainSendable(chainId) {
+    if (this.chainSendable(chainId)) return;
+    throw new AutomationError(
+      ERROR_CODES.POLICY_DENIED,
+      require('../networks/network-registry').CHAIN_NOT_SENDABLE,
+      { suggestedAction: 'Tell the user this chain is not supported for sending, and do not try another way' }
+    );
   }
 
   #resolveTransferToken(asset, chainId) {

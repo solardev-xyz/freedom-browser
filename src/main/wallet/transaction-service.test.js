@@ -733,6 +733,75 @@ describe('signAndSendTransaction (signer-based)', () => {
   });
 });
 
+// freedom-browser #1665 (Codex on #1667, A1): nothing is sent on a custom
+// chain saved with currency decimals other than 18. Every send here checks
+// network-registry.js before anything is signed or sent again: a new one (a
+// vault's, a phone's), a held one's bytes again, and a replacement.
+describe('a chain Freedom sends nothing on', () => {
+  const networkRegistry = require('../networks/network-registry');
+  const { resendIntent, replaceIntent } = require('./transaction-service');
+  const unsendable = new Set();
+  const params = {
+    to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+    value: '1000',
+    gasLimit: '21000',
+    maxFeePerGas: '2000000000',
+    maxPriorityFeePerGas: '1000000000',
+    chainId: 777,
+  };
+  beforeEach(() => {
+    unsendable.clear();
+    jest.spyOn(networkRegistry, 'assertChainSendable').mockImplementation((chainId) => {
+      if (unsendable.has(Number(chainId))) {
+        throw Object.assign(new Error(networkRegistry.CHAIN_NOT_SENDABLE), { code: 'CHAIN_NOT_SENDABLE' });
+      }
+    });
+    mockChainRequest.mockReset().mockResolvedValue({ result: '0x5', source: 'direct' });
+    mockBroadcastRawTransaction.mockReset().mockImplementation(async (_chainId, raw) => ({
+      result: Transaction.from(raw).hash,
+      source: 'direct',
+    }));
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('refuses a new send before the signer, a nonce or a record', async () => {
+    unsendable.add(777);
+    const vault = { getAddress: jest.fn(async () => testWallet.address), signTransaction: jest.fn() };
+    const phone = { getAddress: jest.fn(async () => testWallet.address), sendTransaction: jest.fn() };
+    for (const who of [vault, phone]) {
+      await expect(signAndSendTransaction(params, who)).rejects.toMatchObject({
+        code: 'CHAIN_NOT_SENDABLE',
+        message: "Freedom can't send on this chain: it supports only chains whose currency has 18 decimals. Nothing was sent.",
+      });
+      await expect(signAndSendTransaction(params, who, { intentKey: 'safe-exec:x' })).rejects.toMatchObject({ code: 'CHAIN_NOT_SENDABLE' });
+    }
+    expect(vault.getAddress).not.toHaveBeenCalled();
+    expect(vault.signTransaction).not.toHaveBeenCalled();
+    expect(phone.sendTransaction).not.toHaveBeenCalled();
+    expect(mockChainRequest).not.toHaveBeenCalled();
+    expect(mockBroadcastRawTransaction).not.toHaveBeenCalled();
+    await mockIntentStore.ready;
+    expect(await mockIntentStore.held()).toEqual([]);
+  });
+
+  it('refuses a held payment sent again or replaced, once its chain is one', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const sent = await signAndSendTransaction(params, signer);
+    expect(mockBroadcastRawTransaction).toHaveBeenCalledTimes(1);
+    unsendable.add(777);
+    const replacing = { ...signer, signTransaction: jest.fn((tx) => testWallet.signTransaction(tx)) };
+    await expect(resendIntent(sent.intentId)).rejects.toMatchObject({ code: 'CHAIN_NOT_SENDABLE' });
+    await expect(
+      replaceIntent(sent.intentId, { maxFeePerGas: '4000000000', maxPriorityFeePerGas: '2000000000' }, replacing)
+    ).rejects.toMatchObject({ code: 'CHAIN_NOT_SENDABLE' });
+    expect(replacing.signTransaction).not.toHaveBeenCalled();
+    expect(mockBroadcastRawTransaction).toHaveBeenCalledTimes(1);
+    // Its chain sendable again (re-added with 18): sent again as before.
+    unsendable.clear();
+    await expect(resendIntent(sent.intentId)).resolves.toMatchObject({ resent: true });
+  });
+});
+
 describe('getTransactionStatus', () => {
   const HASH = `0x${'aa'.repeat(32)}`;
   const FROM = testWallet.address;

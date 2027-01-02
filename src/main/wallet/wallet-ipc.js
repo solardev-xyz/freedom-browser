@@ -80,6 +80,14 @@ const CHROME_REFUSED_KINDS = new Set([
   CONFIRM_KINDS.SAFE_MESSAGE,
 ]);
 const PAGE_KIND_REFUSED = 'This request comes from a page: main confirms it itself';
+// The wallet's own sends, by the chain their payload names: none is asked
+// for on a chain Freedom sends nothing on (freedom-browser #1665).
+const CHAIN_CHECKED_KINDS = new Set([
+  CONFIRM_KINDS.WALLET_SEND,
+  CONFIRM_KINDS.SAFE_SEND,
+  CONFIRM_KINDS.INTENT_RESEND,
+  CONFIRM_KINDS.INTENT_REPLACE,
+]);
 // A Safe executor's fee: confirmed by the ask main holds for it, never with
 // a token of main's (freedom-core design 0016, C1).
 const EXECUTOR_FEE_ON_CORE = "This fee is confirmed through the identity core's own offer: nothing was minted";
@@ -775,6 +783,17 @@ function registerWalletIpc() {
       // here: a dApp send and a Safe send that names a site among them.
       if (CHROME_REFUSED_KINDS.has(kind) || isPageKind(kind, payload)) {
         return { success: false, error: PAGE_KIND_REFUSED, code: NOT_CONFIRMED };
+      }
+      // Nothing is sent on a chain whose currency doesn't have 18 decimals
+      // (freedom-browser #1665): nothing is asked for a send on one. The
+      // send itself checks main's own record of its chain again before it
+      // signs (transaction-service.js); an x402 payment's entry is checked
+      // where it is read (x402/sign-flow.js `assertPayableAccept`).
+      if (CHAIN_CHECKED_KINDS.has(kind)) {
+        const registry = require('../networks/network-registry');
+        if (!registry.chainSendable(payload?.chainId)) {
+          return { success: false, error: registry.CHAIN_NOT_SENDABLE, code: NOT_CONFIRMED };
+        }
       }
       // The wallet's own Safe send (freedom-core design 0016, SAFE-3):
       // prepared by the core first, so its approval shows the SafeTx its

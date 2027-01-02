@@ -728,9 +728,10 @@ test('no rendered control bakes a glyph into its label, and removals follow the 
 
 // freedom-browser #1665: Freedom supports only chains whose currency has 18
 // decimals. A custom chain saved before with others (Codex on #1663, E3 and
-// F2) has no native token in the wallet, and its page says so: remove and add
-// it again with 18 if the count is wrong, or keep it for its payment history.
-// None with others is added: main refuses it, whoever asks.
+// F2) has no native token in the wallet, Freedom sends nothing on it (Codex
+// on #1667, A1), and its page says so: remove and add it again with 18 if the
+// count is wrong, or keep it for its payment history. None with others is
+// added: main refuses it, whoever asks.
 test('a custom chain saved with other than 18 currency decimals says why its currency cannot be sent', async ({
   relaunchApp,
   userDataDir,
@@ -740,9 +741,12 @@ test('a custom chain saved with other than 18 currency decimals says why its cur
   const fs = require('fs');
   const { freedomPath } = require('../test/helpers/freedom-path');
   const { chromeWindow, chromeStarted } = require('./chrome-window');
+  // Chain ID, name, symbol, the chain's decimals and its token's: MixNet's
+  // token says 18 on a chain saved with 6 (Codex on #1667, A2).
   const legacy = [
-    [424243, 'WideNet', 'WIDE', 37],
-    [424245, 'SixNet', 'SIX', 6],
+    [424243, 'WideNet', 'WIDE', 37, 37],
+    [424245, 'SixNet', 'SIX', 6, 6],
+    [424249, 'MixNet', 'MIX', 6, 18],
   ];
   fs.writeFileSync(
     freedomPath(userDataDir, 'custom-chains.json'),
@@ -759,7 +763,7 @@ test('a custom chain saved with other than 18 currency decimals says why its cur
     freedomPath(userDataDir, 'custom-tokens.json'),
     JSON.stringify(
       Object.fromEntries(
-        legacy.map(([chainId, name, symbol, decimals]) => [
+        legacy.map(([chainId, name, symbol, , decimals]) => [
           `${chainId}:native`,
           { chainId, address: null, symbol, name, decimals, builtin: false },
         ])
@@ -786,7 +790,7 @@ test('a custom chain saved with other than 18 currency decimals says why its cur
       .toBe(name);
   };
   const said = (decimals) =>
-    `Its currency is saved with ${decimals} decimals. Freedom supports only chains whose currency has 18 decimals, so the wallet can't send it. If that number is wrong, remove this chain and add it again with 18. If it's right, keep the chain to keep its payment history.`;
+    `Its currency is saved with ${decimals} decimals. Freedom supports only chains whose currency has 18 decimals, so it sends nothing on this chain. If that number is wrong, remove this chain and add it again with 18. If it's right, keep the chain to keep its payment history.`;
   await open(424243, 'WideNet');
   await expect.poll(notice).toBe(said(37));
   await open(424245, 'SixNet');
@@ -795,9 +799,12 @@ test('a custom chain saved with other than 18 currency decimals says why its cur
     settingsEval(window, `window.freedomAPI.getTokens(${chainId}).then((r) => r.success ? r.tokens['${chainId}:native'] ?? null : 'failed')`);
   const chainSaved = (chainId) =>
     settingsEval(window, `window.freedomAPI.getNetworkConfig().then((r) => r.success ? Boolean(r.networks['${chainId}']) : 'failed')`);
-  // Neither has its currency in the wallet.
+  await open(424249, 'MixNet');
+  await expect.poll(notice).toBe(said(6));
+  // None has its currency in the wallet, MixNet's 18-decimal entry included.
   expect(await nativeOf(424243)).toBeNull();
   expect(await nativeOf(424245)).toBeNull();
+  expect(await nativeOf(424249)).toBeNull();
 
   // A chain whose currency has other decimals isn't added, nor one added
   // before updated to them.
@@ -828,7 +835,7 @@ test('a custom chain saved with other than 18 currency decimals says why its cur
   expect(await nativeOf(424244)).toMatchObject({ symbol: 'EIGHT', decimals: 18 });
 
   // Removed, a chain's currency goes with it, the one left out included.
-  for (const chainId of [424243, 424244, 424245]) {
+  for (const chainId of [424243, 424244, 424245, 424249]) {
     expect(await settingsEval(window, `window.freedomAPI.removeChain('${chainId}')`)).toEqual({ success: true });
   }
   expect(Object.keys(JSON.parse(fs.readFileSync(freedomPath(userDataDir, 'custom-tokens.json'), 'utf-8')))).toEqual([]);
