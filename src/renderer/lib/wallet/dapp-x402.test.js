@@ -1927,6 +1927,10 @@ describe('dapp-x402 approval card lifecycle', () => {
     await flushMicrotasks();
     await flushMicrotasks();
     expect({ locked: !unlock.classList.contains('hidden'), pay: !pay.disabled }).toEqual(after);
+    // The failure is still said: an unlocked answer's repaint doesn't clear
+    // it (F1).
+    expect(ctx.elements['x402-approval-error'].textContent).toContain("couldn't be read again");
+    expect(ctx.elements['x402-approval-error'].classList.contains('hidden')).toBe(false);
   });
 
   test("main's refusal of a changed token reads the card again, with nothing asked", async () => {

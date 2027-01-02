@@ -726,9 +726,10 @@ test('no rendered control bakes a glyph into its label, and removals follow the 
   await settingsEval(window, `window.freedomAPI.removeChain('424242')`);
 });
 
-// Codex on freedom-browser #1663, E3: a custom chain saved before the wallet
-// took only 0 to 36 currency decimals, with more, has no native token in the
-// wallet. Its page says so, and how to correct it.
+// Codex on freedom-browser #1663, E3 and F2: a custom chain saved before the
+// wallet took only 0 to 36 currency decimals, with more, has no native token
+// in the wallet. Its page says so: remove and add it again if the count is
+// wrong, or keep it for its payment history.
 test('a custom chain saved with more than 36 currency decimals says why its currency cannot be sent', async ({
   window,
   electronApp,
@@ -756,7 +757,7 @@ test('a custom chain saved with more than 36 currency decimals says why its curr
     .poll(() => settingsEval(window, `location.hash = 'networks/424243'; location.hash`))
     .toBe('#networks/424243');
   await expect.poll(notice).toBe(
-    "Its currency has 37 decimals, more than the wallet takes (0 to 36), so the wallet can't send it. Remove this chain and add it again with its currency's decimals."
+    "Its currency is saved with 37 decimals, more than the wallet takes (0 to 36), so the wallet can't send it. If that number is wrong, remove this chain and add it again with the right one. If it's right, keep the chain to keep its payment history."
   );
   // A chain within the range says nothing.
   await settingsEval(

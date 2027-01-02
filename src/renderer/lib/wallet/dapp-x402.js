@@ -1605,7 +1605,12 @@ async function rereadCard(request, { reason = 'account' } = {}) {
     await checkUnlockState(live);
     if (superseded()) return;
     request.rereading = null;
-    if (!request.signing && unlockChecked(request)) updatePayButton();
+    if (request.signing) return;
+    if (unlockChecked(request)) updatePayButton();
+    // An unlocked answer repaints the card, which clears its error: said
+    // again while this read still owns the card, or its end instead (F1).
+    if (request.ended) showEnded(request);
+    else showError(REREAD_FAILED_TEXT);
     return;
   }
   const chosen = request.accepts?.[request.selectedAcceptIndex]?.accept;
