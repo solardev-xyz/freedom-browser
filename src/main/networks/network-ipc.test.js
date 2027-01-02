@@ -265,9 +265,17 @@ describe('network-ipc', () => {
     });
     expect(ctx.registry.addCustomChain).not.toHaveBeenCalled();
     expect(ctx.tokenRegistry.addCustomToken).not.toHaveBeenCalled();
-    // None given: 18, as before.
-    await ctx.ipcMain.invoke('networks:add-chain', chain(undefined), ['https://rpc.odd.example']);
-    expect(ctx.tokenRegistry.addCustomToken).toHaveBeenLastCalledWith(expect.objectContaining({ decimals: 18 }));
+    // Read as the base read them (Codex on freedom-browser #1663, E1):
+    // none given is 18, an explicit null 0, "6" is 6. The chain is saved
+    // with the same number as its token.
+    for (const [given, decimals] of [[undefined, 18], [null, 0], ['6', 6]]) {
+      await ctx.ipcMain.invoke('networks:add-chain', chain(given), ['https://rpc.odd.example']);
+      expect(ctx.tokenRegistry.addCustomToken).toHaveBeenLastCalledWith(expect.objectContaining({ decimals }));
+      expect(ctx.registry.addCustomChain).toHaveBeenLastCalledWith(
+        expect.objectContaining({ nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals } }),
+        ['https://rpc.odd.example']
+      );
+    }
 
     // Re-added with 36 after 6, the token's save failing: the chain is put back.
     const before = { chainId: 777, name: 'Odd Chain', nativeSymbol: 'ODD', nativeCurrency: { name: 'Odd Gas', symbol: 'ODD', decimals: 6 }, rpcUrls: [] };

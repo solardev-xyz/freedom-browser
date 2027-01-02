@@ -1887,6 +1887,48 @@ describe('dapp-x402 approval card lifecycle', () => {
     expect(shown()).toEqual(after);
   });
 
+  // Codex on freedom-browser #1663, E2: a token reread overtakes the card's
+  // first unlock check, and its details read fails. Pay stays off, through
+  // repaints, until a fresh status check answers; the first check's answer
+  // is written over nothing. Pay then follows the fresh check.
+  test.each([
+    ['unlocked', { locked: false, pay: true }],
+    ['locked', { locked: true, pay: false }],
+  ])('a failed reread reads the vault afresh, Pay off until it answers (%s)', async (fresh, after) => {
+    const ctx = await loadDappX402();
+    const listeners = {};
+    for (const [event, handler] of window.addEventListener.mock.calls) listeners[event] = handler;
+    const statuses = [];
+    window.identity.getStatus.mockImplementation(() => new Promise((resolve) => statuses.push(resolve)));
+    const showing = ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(statuses).toHaveLength(1);
+    ctx.electronAPI.x402GetDetails.mockResolvedValueOnce({ success: false, error: 'gone' });
+    listeners['tokens:changed']({ detail: { version: 9 } });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const pay = ctx.elements['x402-approval-approve'];
+    const unlock = ctx.elements['x402-approval-unlock'];
+    expect(ctx.elements['x402-approval-error'].textContent).toContain("couldn't be read again");
+    // A fresh status check is out, and Pay is off, a repaint included.
+    expect(statuses).toHaveLength(2);
+    expect(pay.disabled).toBe(true);
+    await ctx.elements['x402-approval-grant-toggle'].fire('change');
+    expect(pay.disabled).toBe(true);
+    // The first check answers "locked": overtaken, nothing of it written.
+    statuses[0]({ isUnlocked: false });
+    await showing;
+    await flushMicrotasks();
+    expect(pay.disabled).toBe(true);
+    expect(unlock.classList.contains('hidden')).toBe(true);
+    // The fresh one decides.
+    statuses[1]({ isUnlocked: fresh === 'unlocked' });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect({ locked: !unlock.classList.contains('hidden'), pay: !pay.disabled }).toEqual(after);
+  });
+
   test("main's refusal of a changed token reads the card again, with nothing asked", async () => {
     const ctx = await loadDappX402();
     await ctx.approvalNeededHandlers[0]({ webContentsId: 7, detectionId: 'event-det', url: 'https://pay.example/article', resourceType: 'mainFrame' });
@@ -2219,6 +2261,8 @@ describe('dapp-x402 approval card lifecycle', () => {
       resourceType: 'image',
     });
 
+    // Shown once its unlock check is written: Pay comes with it (E2).
+    await flushMicrotasks();
     await ctx.elements['x402-approval-approve'].fire('click');
 
     expect(ctx.elements['sidebar-x402-approval'].classList.contains('hidden')).toBe(false);
@@ -2336,6 +2380,8 @@ describe('dapp-x402 approval card lifecycle', () => {
       url: 'https://pay.example/article',
       resourceType: 'image',
     });
+    // Shown once its unlock check is written: Pay comes with it (E2).
+    await flushMicrotasks();
     await ctx.elements['x402-approval-approve'].fire('click');
     expect(ctx.elements['x402-approval-approve'].textContent).toMatch(/^Signing/);
     // The payment owns the sidebar for the whole flight.
@@ -2371,6 +2417,8 @@ describe('dapp-x402 approval card lifecycle', () => {
       url: 'https://pay.example/article',
       resourceType: 'image',
     });
+    // Shown once its unlock check is written: Pay comes with it (E2).
+    await flushMicrotasks();
     await ctx.elements['x402-approval-approve'].fire('click');
     expect(flight.isSignatureInFlight()).toBe(true);
 
@@ -2460,6 +2508,8 @@ describe('dapp-x402 approval card lifecycle', () => {
       url: 'https://pay.example/article',
       resourceType: 'image',
     });
+    // Shown once its unlock check is written: Pay comes with it (E2).
+    await flushMicrotasks();
     await ctx.elements['x402-approval-approve'].fire('click');
 
     ctx.approvalResultHandlers[0]({ detectionId: 'other-det', success: false, cancelled: true });

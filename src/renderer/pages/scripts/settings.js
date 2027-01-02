@@ -3381,10 +3381,19 @@ freedomAPI.onSettingsUpdated?.((settings) => {
           : `<div class="rpc-block" style="border-top: none"><p class="rpc-hint">${emptyHint}</p></div>`
       }</div>`;
 
+    // A custom chain saved before the wallet took only 0 to 36 currency
+    // decimals (freedom-browser #1663), with more: its currency isn't in
+    // the wallet, so it can't be sent. Said, with the way to correct it.
+    const currencyDecimals = Number(config.networks[cid]?.nativeCurrency?.decimals);
+    const decimalsNotice =
+      isCustom && Number.isInteger(currencyDecimals) && currencyDecimals > 36
+        ? `<p class="rpc-status error" data-chain-decimals-notice style="margin-bottom: 16px">Its currency has ${esc(String(currencyDecimals))} decimals, more than the wallet takes (0 to 36), so the wallet can't send it. Remove this chain and add it again with its currency's decimals.</p>`
+        : '';
     view.innerHTML = `
       <button type="button" class="back-link" data-action="back">‹ Networks</button>
       <h2 class="section-title">${esc(chainName(cid))}</h2>
       <p class="row-help" style="margin-bottom: 16px">chain ${esc(cid)}${isCustom ? ' · custom chain' : ''}</p>
+      ${decimalsNotice}
 
       <p class="row-help" style="margin-bottom: 4px">
         Freedom routes wallet, transaction, and compatible dapp requests

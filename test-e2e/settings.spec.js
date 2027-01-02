@@ -726,6 +726,57 @@ test('no rendered control bakes a glyph into its label, and removals follow the 
   await settingsEval(window, `window.freedomAPI.removeChain('424242')`);
 });
 
+// Codex on freedom-browser #1663, E3: a custom chain saved before the wallet
+// took only 0 to 36 currency decimals, with more, has no native token in the
+// wallet. Its page says so, and how to correct it.
+test('a custom chain saved with more than 36 currency decimals says why its currency cannot be sent', async ({
+  window,
+  electronApp,
+}) => {
+  await openSettings(window, expect);
+  await expect
+    .poll(() => settingsEval(window, `typeof window.freedomAPI?.addChain`))
+    .toBe('function');
+  // As an earlier version saved it: written to custom-chains.json as it is.
+  await electronApp.evaluate(({ app }) => {
+    const nodeRequire = process.mainModule.require.bind(process.mainModule);
+    const registry = nodeRequire(nodeRequire('path').join(app.getAppPath(), 'src/main/networks/network-registry.js'));
+    registry.restoreCustomChain(424243, {
+      chainId: 424243,
+      name: 'WideNet',
+      nativeSymbol: 'WIDE',
+      nativeCurrency: { name: 'Wide', symbol: 'WIDE', decimals: 37 },
+      rpcUrls: ['https://rpc.wide.example'],
+    });
+  });
+  const notice = () =>
+    settingsEval(window, `document.querySelector('#chains-view [data-chain-decimals-notice]')?.textContent?.trim() ?? null`);
+  await settingsEval(window, `location.hash = 'general'`);
+  await expect
+    .poll(() => settingsEval(window, `location.hash = 'networks/424243'; location.hash`))
+    .toBe('#networks/424243');
+  await expect.poll(notice).toBe(
+    "Its currency has 37 decimals, more than the wallet takes (0 to 36), so the wallet can't send it. Remove this chain and add it again with its currency's decimals."
+  );
+  // A chain within the range says nothing.
+  await settingsEval(
+    window,
+    `window.freedomAPI.addChain({ chainId: 424244, name: 'SixNet', nativeCurrency: { name: 'Six', symbol: 'SIX', decimals: 6 } }, ['https://rpc.six.example'])`
+  );
+  await settingsEval(window, `location.hash = 'general'`);
+  await expect
+    .poll(() => settingsEval(window, `location.hash = 'networks/424244'; location.hash`))
+    .toBe('#networks/424244');
+  await expect
+    .poll(() => settingsEval(window, `document.querySelector('#chains-view .section-title')?.textContent`))
+    .toBe('SixNet');
+  expect(await notice()).toBeNull();
+
+  // Leave the shared fixture as it was found.
+  await settingsEval(window, `window.freedomAPI.removeChain('424243')`);
+  await settingsEval(window, `window.freedomAPI.removeChain('424244')`);
+});
+
 // ---------------------------------------------------------------------------
 // #281: Settings had exactly one search field and it searched one section
 // (the Shortcuts list), so a user who found it reasonably concluded Settings

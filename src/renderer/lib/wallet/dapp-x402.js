@@ -377,7 +377,9 @@ function updatePayButton() {
   // (#1599; Codex on #1648): `approve` refuses it too. So does a card
   // being read again (`rereadCard`): its figures are about to change
   // (Codex on freedom-browser #1663, B6).
-  if (pending.ended || pending.rereading || screen?.classList.contains('is-locked')) {
+  // Nor while the card's latest unlock check is still out: Pay never comes
+  // back without a current one (E2).
+  if (pending.ended || pending.rereading || !unlockChecked(pending) || screen?.classList.contains('is-locked')) {
     approveBtn.disabled = true;
     return;
   }
@@ -1212,6 +1214,9 @@ function nextUnlockGeneration(card) {
   return card.unlockGeneration;
 }
 
+/** Whether `card`'s latest unlock check has been written: Pay is off until it is (E2). */
+const unlockChecked = (card) => (card?.unlockWritten ?? 0) === (card?.unlockGeneration ?? 0);
+
 // `isCurrent`: whether what is read is still to be shown, on the card it
 // was read for. Read first, written after (#1599): an answer for an older
 // card or turn changes nothing of the card up now. Nor does one overtaken
@@ -1222,6 +1227,8 @@ async function checkUnlockState(isCurrent = () => true) {
   const card = pending;
   const generation = nextUnlockGeneration(card);
   const latest = () => !card || (pending === card && card.unlockGeneration === generation && !card.signing);
+  // No Pay until this answer is written (`unlockChecked`).
+  if (card && !card.signing) approveBtn.disabled = true;
   let state;
   try {
     // Device accounts sign payment authorizations on the device — no
@@ -1341,7 +1348,7 @@ async function approve() {
   // Pay) would start a second, concurrent device signature and let
   // whichever finishes first settle the other one's flight. Nor while the
   // card is read again: Pay is off until its answer is drawn (B6).
-  if (!pending || pending.signing || pending.ended || pending.rereading) return;
+  if (!pending || pending.signing || pending.ended || pending.rereading || !unlockChecked(pending)) return;
 
   // Read the grant before anything else, from the same inputs the user
   // is looking at. An invalid cap refuses the click (Pay should already
@@ -1509,7 +1516,11 @@ function restoreCardWithError(request, error) {
   if (backBtn) backBtn.disabled = false;
   updatePayButton();
   showError(error || 'Payment failed.');
-  if (/locked/i.test(error || '')) {
+  // Read afresh when the vault may have locked, or when no unlock check is
+  // current (one overtaken, or answering while a payment was signed):
+  // Pay follows the vault's state now, never an older check's (E2). A
+  // reread reads its own.
+  if (/locked/i.test(error || '') || (!request?.rereading && !unlockChecked(request))) {
     checkUnlockState(() => pending === request);
   }
 }
@@ -1588,8 +1599,13 @@ async function rereadCard(request, { reason = 'account' } = {}) {
     return;
   }
   if (!details?.success) {
-    request.rereading = null;
+    // Said, with Pay still off: the check this read overtook (the card's
+    // first, say) is read afresh, and Pay follows it (E2).
     restoreCardWithError(request, REREAD_FAILED_TEXT);
+    await checkUnlockState(live);
+    if (superseded()) return;
+    request.rereading = null;
+    if (!request.signing && unlockChecked(request)) updatePayButton();
     return;
   }
   const chosen = request.accepts?.[request.selectedAcceptIndex]?.accept;
@@ -1612,7 +1628,7 @@ async function rereadCard(request, { reason = 'account' } = {}) {
   // Pay as the card now is (off while the vault is locked), once the
   // card's latest unlock check is written; a newer one still out sets it
   // when it answers.
-  if (request.unlockWritten === request.unlockGeneration) updatePayButton();
+  if (unlockChecked(request)) updatePayButton();
   // Ended while its unlock state was read (its wait expired): the reason
   // stays, never "Press Pay again" over it (#1599).
   if (request.ended) {
